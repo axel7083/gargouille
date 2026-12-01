@@ -6,3 +6,6 @@ exclude = ['^https://github\.com/axel7083/gargouille(/|$)']
 
 max_retries = 3
 accept = [200, 429]
+
+# Build output (rustdoc copies third-party Markdown licences there).
+exclude_path = ["target"]

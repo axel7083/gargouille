@@ -1,0 +1,448 @@
+//! HTTP for source kinds: one place for conditional requests, rate limits, poll intervals,
+//! pagination and error mapping. A kind talks to its API through a [`Transport`]: [`Http`] in the
+//! app, recorded responses in tests.
+
+use std::sync::Once;
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use gargouille_model::Timestamp;
+use serde::de::DeserializeOwned;
+
+use crate::{Error, Quota, Result};
+
+/// A request to a source's API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// GET, POST, PUT, PATCH, DELETE.
+    pub method: Method,
+    /// A path under the API's base URL (`/notifications`), or a full URL (pagination links).
+    pub path: String,
+    /// Query parameters.
+    pub query: Vec<(String, String)>,
+    /// The `ETag` of what the caller already has: a 304 answers without a body.
+    pub etag: Option<String>,
+    /// A JSON body.
+    pub body: Option<serde_json::Value>,
+}
+
+/// An HTTP method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Method {
+    /// Read.
+    Get,
+    /// Create.
+    Post,
+    /// Replace.
+    Put,
+    /// Change.
+    Patch,
+    /// Delete.
+    Delete,
+}
+
+impl Request {
+    /// A GET of `path`.
+    #[must_use]
+    pub fn get(path: impl Into<String>) -> Self {
+        Self::new(Method::Get, path)
+    }
+
+    /// A request of `method` on `path`.
+    #[must_use]
+    pub fn new(method: Method, path: impl Into<String>) -> Self {
+        Self {
+            method,
+            path: path.into(),
+            query: Vec::new(),
+            etag: None,
+            body: None,
+        }
+    }
+
+    /// Adds a query parameter.
+    #[must_use]
+    pub fn query(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.query.push((name.to_owned(), value.into()));
+        self
+    }
+
+    /// Makes the request conditional on `etag` (`If-None-Match`).
+    #[must_use]
+    pub fn etag(mut self, etag: Option<String>) -> Self {
+        self.etag = etag;
+        self
+    }
+
+    /// Sets a JSON body.
+    #[must_use]
+    pub fn json(mut self, body: serde_json::Value) -> Self {
+        self.body = Some(body);
+        self
+    }
+}
+
+/// A successful (2xx or 304) response, with what the engine and kinds need from its headers.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Response {
+    /// The status code.
+    pub status: u16,
+    /// Its headers, names in lower case.
+    pub headers: Vec<(String, String)>,
+    /// Its body.
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    /// A 304: what the caller has is still current.
+    #[must_use]
+    pub fn not_modified(&self) -> bool {
+        self.status == 304
+    }
+
+    /// The value of header `name` (lower case).
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(header, _)| header == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// Its `ETag`.
+    #[must_use]
+    pub fn etag(&self) -> Option<&str> {
+        self.header("etag")
+    }
+
+    /// How long the server asks to wait before polling again (`X-Poll-Interval`, seconds).
+    #[must_use]
+    pub fn poll_interval(&self) -> Option<Duration> {
+        self.header("x-poll-interval")?.parse().ok().map(Duration::from_secs)
+    }
+
+    /// The rate limit, from GitHub's `X-RateLimit-*` or GitLab's `RateLimit-*` headers.
+    #[must_use]
+    pub fn quota(&self) -> Option<Quota> {
+        quota(|name| self.header(name))
+    }
+
+    /// The next page, from the `Link` header.
+    #[must_use]
+    pub fn next_page(&self) -> Option<String> {
+        link(self.header("link")?, "next")
+    }
+
+    /// The last page, from the `Link` header.
+    #[must_use]
+    pub fn last_page(&self) -> Option<String> {
+        link(self.header("link")?, "last")
+    }
+
+    /// The body as JSON.
+    ///
+    /// # Errors
+    ///
+    /// When the body is not that JSON.
+    pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
+        serde_json::from_slice(&self.body).map_err(|error| Error::Other(format!("unexpected response: {error}")))
+    }
+}
+
+/// How a request reaches a source: HTTP in the app, recorded responses in tests.
+pub trait Transport: Send + Sync {
+    /// Sends `request`; an error status becomes an [`Error`].
+    fn send(&self, request: Request) -> BoxFuture<'_, Result<Response>>;
+}
+
+/// How a connection authenticates its requests.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Authorization {
+    /// `Authorization: Bearer <token>`.
+    Bearer(String),
+    /// A header of its own: `PRIVATE-TOKEN: <token>`.
+    Header {
+        /// The header's name.
+        name: String,
+        /// Its value.
+        value: String,
+    },
+    /// `Authorization: Basic` (Jira: email and API token).
+    Basic {
+        /// The user.
+        user: String,
+        /// The password or API token.
+        password: String,
+    },
+}
+
+impl std::fmt::Debug for Authorization {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never print a token.
+        let kind = match self {
+            Self::Bearer(_) => "Bearer",
+            Self::Header { .. } => "Header",
+            Self::Basic { .. } => "Basic",
+        };
+        f.write_str(kind)
+    }
+}
+
+/// HTTP over reqwest: TLS verified against the operating system's trust store (internal
+/// certificate authorities work), the system proxy, timeouts.
+#[derive(Debug, Clone)]
+pub struct Http {
+    client: reqwest::Client,
+    base: String,
+    authorization: Option<Authorization>,
+}
+
+impl Http {
+    /// A client for the API at `base` (`https://api.github.com`), authenticating with
+    /// `authorization` when given.
+    ///
+    /// # Errors
+    ///
+    /// When the HTTP client cannot be built.
+    pub fn new(base: &str, authorization: Option<Authorization>) -> Result<Self> {
+        static PROVIDER: Once = Once::new();
+        PROVIDER.call_once(|| {
+            // One process-wide TLS provider: ring, as the updater already uses. Installing it
+            // twice is harmless (it is already installed).
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        });
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("gargouille/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|error| Error::Other(format!("cannot build the HTTP client: {error}")))?;
+        Ok(Self {
+            client,
+            base: base.trim_end_matches('/').to_owned(),
+            authorization,
+        })
+    }
+
+    async fn send_request(&self, request: Request) -> Result<Response> {
+        let url = if request.path.starts_with("https://") || request.path.starts_with("http://") {
+            request.path.clone()
+        } else {
+            format!("{}{}", self.base, request.path)
+        };
+        let method = match request.method {
+            Method::Get => reqwest::Method::GET,
+            Method::Post => reqwest::Method::POST,
+            Method::Put => reqwest::Method::PUT,
+            Method::Patch => reqwest::Method::PATCH,
+            Method::Delete => reqwest::Method::DELETE,
+        };
+        let mut builder = self.client.request(method, &url).query(&request.query);
+        builder = match &self.authorization {
+            Some(Authorization::Bearer(token)) => builder.bearer_auth(token),
+            Some(Authorization::Header { name, value }) => builder.header(name.as_str(), value.as_str()),
+            Some(Authorization::Basic { user, password }) => builder.basic_auth(user, Some(password)),
+            None => builder,
+        };
+        if let Some(etag) = &request.etag {
+            builder = builder.header("if-none-match", etag.as_str());
+        }
+        if let Some(body) = &request.body {
+            builder = builder
+                .header("content-type", "application/json")
+                .body(body.to_string());
+        }
+        let response = builder
+            .send()
+            .await
+            .map_err(|error| Error::Unreachable(error.without_url().to_string()))?;
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned())))
+            .collect();
+        let body = response
+            .bytes()
+            .await
+            .map_err(|error| Error::Unreachable(error.without_url().to_string()))?
+            .to_vec();
+        check(Response { status, headers, body })
+    }
+}
+
+impl Transport for Http {
+    fn send(&self, request: Request) -> BoxFuture<'_, Result<Response>> {
+        Box::pin(self.send_request(request))
+    }
+}
+
+/// Turns an error status into an [`Error`]; passes 2xx and 304 through.
+///
+/// # Errors
+///
+/// For any other status.
+pub fn check(response: Response) -> Result<Response> {
+    let status = response.status;
+    if (200..300).contains(&status) || status == 304 {
+        return Ok(response);
+    }
+    let message = response
+        .json::<serde_json::Value>()
+        .ok()
+        .and_then(|body| {
+            body.get("message")
+                .and_then(|message| message.as_str().map(str::to_owned))
+        })
+        .unwrap_or_else(|| String::from_utf8_lossy(&response.body).chars().take(200).collect());
+    let quota = response.quota();
+    // GitHub answers 403 both when the token may not and when the quota is spent (primary: no
+    // requests left; secondary: `Retry-After`).
+    let retry_after = response
+        .header("retry-after")
+        .and_then(|seconds| seconds.trim().parse::<i64>().ok())
+        .map(|seconds| Timestamp(Timestamp::now().0.saturating_add(seconds.saturating_mul(1000))));
+    let spent = quota.is_some_and(|quota| quota.remaining == 0) || retry_after.is_some();
+    Err(match status {
+        429 => Error::RateLimited {
+            reset_at: retry_after.or(quota.and_then(|quota| quota.reset_at)),
+        },
+        403 if spent => Error::RateLimited {
+            reset_at: retry_after.or(quota.and_then(|quota| quota.reset_at)),
+        },
+        401 | 403 => Error::Unauthorized(message),
+        404 => Error::NotFound,
+        _ => Error::Other(format!("HTTP {status}: {message}")),
+    })
+}
+
+fn quota<'a>(header: impl Fn(&str) -> Option<&'a str>) -> Option<Quota> {
+    let number = |name: &str| header(name)?.trim().parse::<u64>().ok();
+    let (remaining, limit, reset) = ["x-ratelimit-", "ratelimit-"].iter().find_map(|prefix| {
+        Some((
+            number(&format!("{prefix}remaining"))?,
+            number(&format!("{prefix}limit"))?,
+            number(&format!("{prefix}reset")),
+        ))
+    })?;
+    Some(Quota {
+        remaining,
+        limit,
+        // Both GitHub and GitLab give the reset as Unix seconds.
+        reset_at: reset
+            .and_then(|seconds| i64::try_from(seconds).ok())
+            .map(|seconds| Timestamp(seconds.saturating_mul(1000))),
+    })
+}
+
+/// The URL of relation `rel` in a `Link` header.
+fn link(header: &str, rel: &str) -> Option<String> {
+    let wanted = format!("rel=\"{rel}\"");
+    header.split(',').find_map(|part| {
+        let (url, params) = part.split_once(';')?;
+        params
+            .split(';')
+            .any(|param| param.trim() == wanted)
+            .then(|| url.trim().trim_start_matches('<').trim_end_matches('>').to_owned())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn response(status: u16, headers: &[(&str, &str)], body: &str) -> Response {
+        Response {
+            status,
+            headers: headers
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn github_and_gitlab_rate_limit_headers_give_a_quota() {
+        let github = response(
+            200,
+            &[
+                ("x-ratelimit-remaining", "4990"),
+                ("x-ratelimit-limit", "5000"),
+                ("x-ratelimit-reset", "1700000000"),
+            ],
+            "",
+        );
+        assert_eq!(
+            github.quota(),
+            Some(Quota {
+                remaining: 4990,
+                limit: 5000,
+                reset_at: Some(Timestamp(1_700_000_000_000))
+            })
+        );
+        let gitlab = response(200, &[("ratelimit-remaining", "10"), ("ratelimit-limit", "2000")], "");
+        assert_eq!(gitlab.quota().map(|q| q.remaining), Some(10));
+        assert_eq!(response(200, &[], "").quota(), None);
+    }
+
+    #[test]
+    fn the_next_page_comes_from_the_link_header() {
+        let link = r#"<https://api.github.com/notifications?page=2>; rel="next", <https://api.github.com/notifications?page=5>; rel="last""#;
+        assert_eq!(
+            response(200, &[("link", link)], "").next_page().as_deref(),
+            Some("https://api.github.com/notifications?page=2")
+        );
+        let last = r#"<https://api.github.com/notifications?page=1>; rel="prev""#;
+        assert_eq!(response(200, &[("link", last)], "").next_page(), None);
+        assert_eq!(
+            response(200, &[("link", link)], "").last_page().as_deref(),
+            Some("https://api.github.com/notifications?page=5")
+        );
+    }
+
+    #[test]
+    fn the_poll_interval_is_read_in_seconds() {
+        assert_eq!(
+            response(200, &[("x-poll-interval", "60")], "").poll_interval(),
+            Some(Duration::from_secs(60))
+        );
+    }
+
+    #[test]
+    fn statuses_map_to_errors() {
+        assert!(check(response(304, &[], "")).is_ok());
+        assert!(
+            matches!(check(response(401, &[], r#"{"message":"Bad credentials"}"#)), Err(Error::Unauthorized(m)) if m == "Bad credentials")
+        );
+        assert!(matches!(
+            check(response(
+                403,
+                &[
+                    ("x-ratelimit-remaining", "0"),
+                    ("x-ratelimit-limit", "5000"),
+                    ("x-ratelimit-reset", "1")
+                ],
+                ""
+            )),
+            Err(Error::RateLimited {
+                reset_at: Some(Timestamp(1000))
+            })
+        ));
+        assert!(matches!(
+            check(response(403, &[("retry-after", "60")], "")),
+            Err(Error::RateLimited { reset_at: Some(_) })
+        ));
+        assert!(matches!(
+            check(response(403, &[], r#"{"message":"Resource not accessible"}"#)),
+            Err(Error::Unauthorized(_))
+        ));
+        assert!(matches!(check(response(404, &[], "")), Err(Error::NotFound)));
+        assert!(matches!(check(response(502, &[], "bad gateway")), Err(Error::Other(m)) if m.contains("502")));
+    }
+
+    #[test]
+    fn tokens_never_print() {
+        assert_eq!(format!("{:?}", Authorization::Bearer("secret".into())), "Bearer");
+    }
+}

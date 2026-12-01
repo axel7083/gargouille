@@ -10,6 +10,7 @@
 
 mod config;
 mod error;
+pub mod http;
 
 use std::sync::Arc;
 use std::time::Duration;

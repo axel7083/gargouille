@@ -8,9 +8,10 @@ modules.
 <!-- crates:start -->
 | Crate | Role |
 |---|---|
-| `gargouille` | The app: setup (identity, fonts, theme), commands and key bindings, the main window; strings in `locales/ui.yml` ([decision](decisions/0003-i18n.md)) |
+| `gargouille` | The app: setup (identity, fonts, theme), commands and key bindings, the main window, `gargouille update`; strings in `locales/ui.yml` ([decision](decisions/0003-i18n.md)) |
 | `gargouille-ui` | Components on top of gpui-kit; feature `stories` and the `gallery` binary to review them; feature `test-support` renders stories offscreen for the [visual tests](testing.md) |
-| `gargouille-platform` | The app's identity and where its files go; the only crate that reads the environment |
+| `gargouille-update` | The app updating itself: `UpdateState` (what the UI shows), the `Updater` trait and cargo-packager's implementation, the update channels and keys ([updates](updates.md)) |
+| `gargouille-platform` | The app's identity, where its files go, how it was installed; the only crate that reads the environment |
 | `xtask` | Repository tasks: `check-docs`, `check-deps`, `visual`, `bless`, `smoke` |
 <!-- crates:end -->
 

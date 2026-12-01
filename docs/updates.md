@@ -1,0 +1,77 @@
+# Updates
+
+Gargouille updates itself on macOS, Windows and as an AppImage, with
+[cargo-packager](https://github.com/crabnebula-dev/cargo-packager)'s updater
+([decision](decisions/0004-updater.md)). Flatpak updates the Flatpak: that build leaves the
+updater out (feature `self-update` of `gargouille` and `gargouille-update`).
+
+The packages and the end-to-end update test are not built yet
+([#7](https://github.com/axel7083/gargouille/issues/7)).
+
+## Who updates what
+
+`gargouille_platform::Install::detect()` decides:
+
+| Installation | Detected by | Updated by |
+|---|---|---|
+| Flatpak | `/.flatpak-info` exists | Flatpak |
+| AppImage | `APPIMAGE` is set (the AppImage runtime sets it) | the app, replacing the file |
+| macOS app | the binary is in `<Name>.app/Contents/MacOS/` | the app, replacing the bundle |
+| Windows installer | `uninstall.exe` next to the binary | the app, running the new installer |
+| anything else (`cargo run`…) | | nobody |
+
+## How an update is trusted
+
+- The app reads `latest.json` from its channel's endpoint, **over HTTPS only**. The updater
+  refuses plain HTTP in builds without debug assertions; the method that would allow it is a
+  disallowed method (`clippy.toml`), and a test pins the `Config` field to `false`.
+- Each package must carry a **minisign signature** by the channel's key, and the signature must
+  name the **version** the manifest advertises (anti-rollback: an old, validly signed package
+  cannot be served as a new one).
+- That check exists only on cargo-packager's main branch: the updater is pinned to one git
+  revision (`Cargo.toml`), and the signing CLI must be installed from the same one.
+- **Known gap:** nothing detects a frozen manifest, a server that keeps serving an old, validly
+  signed release.
+
+## Channels and keys
+
+| Channel | Endpoint | Key | Key id |
+|---|---|---|---|
+| Release | `https://github.com/axel7083/gargouille/releases/latest/download/latest.json` | `crates/update/keys/release.pub` | `55495E00C5E4DEA7` |
+| End-to-end test (feature `e2e-key`) | `http://127.0.0.1:38917/latest.json` | `crates/update/keys/e2e-test.pub` | `12719E2CC679EAA0` |
+
+- The endpoint and the key are in the source, never read from the environment.
+- `gargouille update --info` prints the key id, the endpoint, the detected installation and
+  whether the updater is compiled in.
+- **The test key cannot reach a release build:** `e2e-key` refuses to compile without debug
+  assertions. Its private half (`keys/e2e-test.key`, no password) is committed on purpose.
+- The release endpoint answers only once the repository is public.
+
+### The release key
+
+- Generated offline by the maintainer with `cargo packager signer generate` (password
+  protected), backed up offline. Its public half is `crates/update/keys/release.pub`.
+- The private key and its password are the secrets `CARGO_PACKAGER_SIGN_PRIVATE_KEY` and
+  `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD` of the GitHub Environment `release`, which only the
+  release workflow uses. Pull requests never see them.
+- **Losing it** means installed copies can no longer be updated.
+
+### Rotating the release key
+
+The app trusts the one key compiled into it, so a new key has to travel in an update signed
+with the old one:
+
+1. Generate key B offline, as above.
+2. Release N: commit B's public key as `release.pub`, but sign N with the old key A (A's secrets
+   still in the `release` environment). Installed copies accept N, and N trusts B.
+3. Replace the secrets with B's. Release N+1 is signed with B.
+
+Copies older than N must update through N; skipping it fails the signature check.
+
+## From the command line
+
+```sh
+gargouille update --info   # key id, endpoint, installation, updater on/off
+gargouille update          # checks for a newer version
+gargouille update --yes    # checks and installs it
+```

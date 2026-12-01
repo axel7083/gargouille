@@ -15,6 +15,8 @@ use gpui_kit::{
     WindowOptions,
 };
 
+pub mod update;
+
 rust_i18n::i18n!("locales", fallback = "en");
 
 gpui_kit::actions!(

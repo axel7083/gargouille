@@ -19,4 +19,7 @@ disallowed-methods = [
     { path = "scheduler::FallibleTask::detach", reason = "a view owns its tasks; detach only one-shot work, with a reason (docs/guidelines.md)", allow-invalid = true },
     { path = "gpui::TaskExt::detach_and_log_err", reason = "a view owns its tasks; a failure is shown as state, not only logged (docs/guidelines.md)", allow-invalid = true },
     { path = "gpui::TaskExt::detach_and_log_err_with_backtrace", reason = "a view owns its tasks; a failure is shown as state, not only logged (docs/guidelines.md)", allow-invalid = true },
+
+    # The updater only accepts HTTPS in builds users get; never turn that off (docs/updates.md).
+    { path = "cargo_packager_updater::UpdaterBuilder::dangerous_insecure_transport_protocol", reason = "updates are fetched over HTTPS only (docs/updates.md)", allow-invalid = true },
 ]

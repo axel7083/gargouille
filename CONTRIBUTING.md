@@ -40,12 +40,14 @@ cargo xtask check-deps
 ```
 
 CI ([`ci.yml`](.github/workflows/ci.yml)) runs them on every pull request: clippy and the tests on
-Linux, macOS and Windows; formatting, `cargo deny`, spelling ([typos](https://github.com/crate-ci/typos)),
+Linux, macOS and Windows; the [visual tests](docs/testing.md) on Linux; formatting, `cargo deny`, spelling ([typos](https://github.com/crate-ci/typos)),
 workflow analysis ([zizmor](https://docs.zizmor.sh)), rustdoc with `-D warnings` and a link check
 ([lychee](https://lychee.cli.rs), `lychee.toml`) on Linux.
 
 Actions are official or widely maintained, and pinned by commit SHA with the version as a comment.
 Renovate bumps both.
+
+A change to a component's look updates its golden images: see [docs/testing.md](docs/testing.md).
 
 ## Rules for a change
 

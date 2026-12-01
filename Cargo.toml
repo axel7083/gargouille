@@ -17,6 +17,9 @@ cargo_metadata = "0.23"
 etcetera = "0.11"
 # Exact: gpui-kit pins gpui-pre, and every gpui crate must come from its pins.
 gpui-kit = "=0.12.0"
+# PNG only: the version gpui already uses.
+image = { version = "0.25", default-features = false, features = ["png"] }
+sha2 = "0.11"
 thiserror = "2"
 
 [workspace.lints.rust]

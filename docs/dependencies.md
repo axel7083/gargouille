@@ -14,5 +14,15 @@ Then add a row here, in the same pull request.
 | `anyhow` | Errors in binaries and `xtask` | The standard for application errors |
 | `cargo_metadata` | `xtask`: the workspace's packages | Typed `cargo metadata`, maintained by the Rust tooling community |
 | `gpui-kit` (`=0.12.0`) | `gargouille-ui`: GPUI, its components, icons | The kit the app is built on. Pinned exactly: it pins `gpui-pre`, and a bump is reviewed by hand |
+| `image` (PNG only) | `gargouille-ui` feature `test-support`: reading and writing golden images | Already in the graph through gpui, same version |
 | `etcetera` | `gargouille-platform`: the platform's data, config, state and cache directories | Follows XDG (so the Flatpak sandbox), Apple and Windows conventions; two publishers, released within the year. `directories` and `dirs` have one publisher, and `directories` no release since January 2025 |
+| `sha2` | `xtask`: checking the pinned Mesa build | RustCrypto |
 | `thiserror` | Error types of library crates | The standard derive for `std::error::Error` |
+
+## Other inputs
+
+| What | For | Pinned by |
+|---|---|---|
+| [Inter](https://github.com/rsms/inter) 4.1, Regular (SIL Open Font License, `crates/ui/assets/fonts`) | The font of the golden images | The file in the repository |
+| Mesa 26.2.6 from [`gfx-rs/ci-build`](https://github.com/gfx-rs/ci-build) build31 | The renderer of the golden images | URL and SHA-256 in `xtask/src/visual.rs` |
+

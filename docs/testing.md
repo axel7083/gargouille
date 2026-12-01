@@ -1,0 +1,44 @@
+# Testing
+
+| Level | What | Where it runs |
+|---|---|---|
+| Unit | `#[test]` for logic, run by `cargo test` / `cargo nextest run` | Linux, macOS, Windows |
+| Visual | Every component story, light and dark, rendered offscreen and compared with a reviewed golden image | Linux (CI job `visual`) |
+
+## Visual tests
+
+`crates/ui/tests/visual.rs` renders each entry of `gargouille_ui::stories::stories()` in both
+themes and compares it with `crates/ui/tests/goldens/<story>-<light|dark>.png`.
+
+What makes an image reproducible:
+
+- **The renderer:** Mesa's software Vulkan (lavapipe) from one pinned build, wgpu's
+  [`gfx-rs/ci-build` build31](https://github.com/gfx-rs/ci-build/releases/tag/build31)
+  (Mesa 26.2.6), checked against its SHA-256 digest. It is the only Vulkan driver the test sees,
+  and its vector width is fixed (`LP_NATIVE_VECTOR_WIDTH=256`). It needs `libLLVM.so.22.1`.
+- **The font:** Inter Regular, bundled in `crates/ui/assets/fonts` (SIL Open Font License).
+- **The rest:** the versions in `Cargo.lock`, no motion, the story's fixed size.
+
+The comparison allows a difference of 2 per colour channel, and up to 16 pixels beyond it
+(`TOLERANCE` in `visual.rs`). On a mismatch, the rendered image goes to
+`target/tmp/visual/actual/` and the difference, with differing pixels in red, to
+`target/tmp/visual/diff/`. CI uploads both as the `visual-images` artifact.
+
+### Changing a component
+
+1. Change it, push, and let the `visual` job fail: it reports which images differ.
+2. Look at the `visual-images` artifact of that run (`actual/` and `diff/`).
+3. If the new images are right: `cargo xtask bless --from-run <run id>` copies them into
+   `tests/goldens/` (it uses the [GitHub CLI](https://cli.github.com)). Commit them: a changed
+   golden is reviewed like code.
+
+A new story has no golden: its first run fails the same way, and is blessed the same way.
+
+### Running it locally
+
+`cargo xtask visual` downloads the pinned Mesa build into `target/` and runs the test with it.
+It needs a Linux host providing `libLLVM.so.22.1`, like the CI runner (Ubuntu 26.04). Goldens
+come from CI only: images rendered by another Mesa or a GPU are not blessed.
+
+Windows has no offscreen renderer in gpui-kit, and macOS draws through Metal: neither renders
+goldens.

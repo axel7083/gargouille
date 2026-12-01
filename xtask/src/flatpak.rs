@@ -52,11 +52,16 @@ pub fn flatpak() -> Result<()> {
         command.args(["run", "--command=flatpak-builder", BUILDER]).args(args);
         command
     };
-    run(builder(&["--user", "--force-clean", "--disable-rofiles-fuse"])
-        .arg(format!("--repo={}", repo.display()))
-        .arg(format!("--state-dir={}", work.join("state").display()))
-        .arg(work.join("build"))
-        .arg(root.join(MANIFEST)))?;
+    run(builder(&[
+        "--user",
+        "--force-clean",
+        "--disable-rofiles-fuse",
+        "--install-deps-from=flathub",
+    ])
+    .arg(format!("--repo={}", repo.display()))
+    .arg(format!("--state-dir={}", work.join("state").display()))
+    .arg(work.join("build"))
+    .arg(root.join(MANIFEST)))?;
 
     let lint = |kind: &str, path: &Path| {
         let mut command = Command::new("flatpak");

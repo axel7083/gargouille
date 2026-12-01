@@ -88,7 +88,7 @@ pub fn package(build: &Build) -> Result<Package> {
         std::fs::remove_dir_all(&out)?;
     }
     let status = Command::new(env!("CARGO"))
-        .args(["packager", "--package", "gargouille", "--formats", format])
+        .args(["packager", "--packages", "gargouille", "--formats", format])
         .arg("--binaries-dir")
         .arg(target.join(build.output_dir()))
         .arg("--out-dir")

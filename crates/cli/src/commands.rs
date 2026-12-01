@@ -63,6 +63,9 @@ pub enum Command {
         /// Seconds between reads, at least (sources may ask for longer).
         #[arg(long, default_value_t = 60)]
         every: u64,
+        /// Stop after telling this many items.
+        #[arg(long)]
+        count: Option<usize>,
     },
 }
 
@@ -113,7 +116,7 @@ pub struct Env {
     /// The source kinds this build knows.
     pub kinds: Vec<Arc<dyn SourceKind>>,
     /// What was piped on stdin; `None` when stdin is a terminal (a token is never typed in clear).
-    pub stdin: Box<dyn Fn() -> Option<String>>,
+    pub stdin: Box<dyn Fn() -> std::io::Result<Option<String>>>,
 }
 
 /// Tokens: read by the engine, written by `connections add` and `connections token`.
@@ -150,10 +153,10 @@ impl Env {
     }
 }
 
-/// Runs `command`, writing what it has to say to `out`.
-pub fn run(command: Command, env: &Env, out: &mut dyn Write) -> anyhow::Result<ExitCode> {
+/// Runs `command`, writing its results to `out` and the problems it met to `err`.
+pub fn run(command: Command, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> anyhow::Result<ExitCode> {
     match command {
-        Command::Connections(Connections::List) => list(env, out),
+        Command::Connections(Connections::List) => list(env, out, err),
         Command::Connections(Connections::Add {
             id,
             kind,
@@ -166,20 +169,31 @@ pub fn run(command: Command, env: &Env, out: &mut dyn Write) -> anyhow::Result<E
         Command::Sync => {
             let engine = env.engine_on_demand()?;
             block_on(engine.sync_once())?;
-            output::status(out, &engine.status().borrow())?;
-            Ok(ExitCode::SUCCESS)
+            let status = engine.status().borrow().clone();
+            output::status(out, err, &status)?;
+            Ok(exit_code(&status))
         }
         Command::Inbox { needs_me, all, sync } => {
             let engine = env.engine_on_demand()?;
-            if sync {
+            let status = if sync {
                 block_on(engine.sync_once())?;
-            }
+                Some(engine.status().borrow().clone())
+            } else {
+                None
+            };
             let rows = block_on(engine.inbox(InboxQuery {
                 include_done: all,
                 care: needs_me.then_some(Care::NeedsMe),
             }))?;
             output::inbox(out, &rows)?;
-            Ok(ExitCode::SUCCESS)
+            // What could not be read is said, and the list may be out of date: not a success.
+            match status {
+                Some(status) => {
+                    output::problems(err, &status)?;
+                    Ok(exit_code(&status))
+                }
+                None => Ok(ExitCode::SUCCESS),
+            }
         }
         Command::Done { key } => {
             let engine = env.engine_on_demand()?;
@@ -188,30 +202,50 @@ pub fn run(command: Command, env: &Env, out: &mut dyn Write) -> anyhow::Result<E
                     writeln!(out, "Done: {key}")?;
                     Ok(ExitCode::SUCCESS)
                 }
-                Err(gargouille_engine::Error::Source(error)) => {
-                    writeln!(out, "Done here, but not at its source: {error}")?;
+                Err(error @ (gargouille_engine::Error::Source(_) | gargouille_engine::Error::NotConnected(_))) => {
+                    writeln!(
+                        err,
+                        "Done here, but not at its source: {}",
+                        output::clean(&error.to_string())
+                    )?;
                     Ok(ExitCode::FAILURE)
                 }
                 Err(error) => Err(error.into()),
             }
         }
-        Command::Watch { notify, every } => watch(env, out, notify, Duration::from_secs(every.max(10))),
+        Command::Watch { notify, every, count } => {
+            watch(env, out, err, notify, Duration::from_secs(every.max(10)), count)
+        }
     }
 }
 
-fn list(env: &Env, out: &mut dyn Write) -> anyhow::Result<ExitCode> {
+/// Failure when a connection or a feed could not be read.
+fn exit_code(status: &gargouille_engine::Status) -> ExitCode {
+    let failed = status.connections.values().any(|connection| connection.error.is_some())
+        || status.feeds.values().any(|feed| feed.error.is_some());
+    if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+fn list(env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> anyhow::Result<ExitCode> {
     let sources = env.sources()?;
     let mut rows = Vec::new();
+    let mut keychain_failed = None;
     for connection in &sources.connections {
         let stored = |usage| {
             block_on(env.secrets.get(&gargouille_engine::account(&connection.id, usage))).map(|token| token.is_some())
         };
         let token = match connection.auth {
             gargouille_source::Auth::None => "no account",
-            gargouille_source::Auth::Token => match (stored(TokenUse::Read)?, stored(TokenUse::Write)?) {
-                (true, true) => "read and write tokens",
-                (true, false) => "token",
-                (false, _) => "no token stored",
+            gargouille_source::Auth::Token => match (stored(TokenUse::Read), stored(TokenUse::Write)) {
+                (Ok(true), Ok(true)) => "read and write tokens",
+                (Ok(true), Ok(false)) => "token",
+                (Ok(false), Ok(true)) => "write token only",
+                (Ok(false), Ok(false)) => "no token stored",
+                // The connections are still worth listing when the keychain cannot be read.
+                (Err(error), _) | (_, Err(error)) => {
+                    keychain_failed.get_or_insert(error.to_string());
+                    "token unknown"
+                }
             },
         };
         let feeds: Vec<&str> = sources
@@ -229,6 +263,10 @@ fn list(env: &Env, out: &mut dyn Write) -> anyhow::Result<ExitCode> {
         });
     }
     output::connections(out, &rows, &env.sources_path())?;
+    if let Some(error) = keychain_failed {
+        writeln!(err, "cannot read the system keychain: {}", output::clean(&error))?;
+        return Ok(ExitCode::FAILURE);
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -256,12 +294,23 @@ fn add(
         }
     }
 
+    let url = https_url(url)?;
+    // Read the token before writing anything: a failure leaves no half-added connection.
+    let token = if no_auth {
+        None
+    } else {
+        match (env.stdin)().context("cannot read stdin")? {
+            Some(token) if token.trim().is_empty() => bail!("the piped token is empty"),
+            token => token,
+        }
+    };
+
     let quote = |text: &str| toml::Value::String(text.to_owned()).to_string();
     let mut text = format!(
         "\n[[connection]]\nid = {}\nkind = {}\nurl = {}\n",
         quote(id),
         quote(kind),
-        quote(url)
+        quote(&url)
     );
     if no_auth {
         text.push_str("auth = \"none\"\n");
@@ -283,14 +332,13 @@ fn add(
     std::fs::write(&path, format!("{current}{text}")).with_context(|| format!("cannot write {}", path.display()))?;
     writeln!(out, "Added {id} to {}", path.display())?;
 
-    if !no_auth {
-        match (env.stdin)() {
-            Some(token) => store_token(env, out, id, TokenUse::Read, &token)?,
-            None => writeln!(
-                out,
-                "No token yet: pipe one into `gargouille-cli connections token {id}`"
-            )?,
-        }
+    match token {
+        Some(token) => store_token(env, out, id, TokenUse::Read, &token)?,
+        None if !no_auth => writeln!(
+            out,
+            "No token yet: pipe one into `gargouille-cli connections token {id}`"
+        )?,
+        None => {}
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -299,7 +347,7 @@ fn token(env: &Env, out: &mut dyn Write, id: &str, write: bool) -> anyhow::Resul
     if !env.sources()?.connections.iter().any(|connection| connection.id == id) {
         bail!("no connection {id:?}");
     }
-    let Some(token) = (env.stdin)() else {
+    let Some(token) = (env.stdin)().context("cannot read stdin")? else {
         bail!("pipe the token on stdin, for example `gh auth token | gargouille-cli connections token {id}`");
     };
     let usage = if write { TokenUse::Write } else { TokenUse::Read };
@@ -342,31 +390,86 @@ fn test(env: &Env, out: &mut dyn Write, id: &str) -> anyhow::Result<ExitCode> {
     }
 }
 
-fn watch(env: &Env, out: &mut dyn Write, notify: bool, every: Duration) -> anyhow::Result<ExitCode> {
+fn watch(
+    env: &Env,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    notify: bool,
+    every: Duration,
+    count: Option<usize>,
+) -> anyhow::Result<ExitCode> {
+    use futures::future::{Either, select};
+
     let engine = env.engine(true, every)?;
     let mut notifications = engine.notifications();
+    let mut status = engine.status();
+    // Problems already said, so each is said once, when it appears.
+    let mut said = std::collections::BTreeSet::new();
+    let mut told = 0;
     writeln!(out, "Watching; Ctrl-C to stop.")?;
     out.flush()?;
-    loop {
-        match block_on(notifications.recv()) {
-            Ok(notification) => {
+    while count.is_none_or(|count| told < count) {
+        // Whichever comes first; the other future is dropped, which loses nothing (a notification
+        // stays queued, a status change stays marked).
+        let next = block_on(async {
+            let notification = std::pin::pin!(notifications.recv());
+            let changed = std::pin::pin!(status.changed());
+            match select(notification, changed).await {
+                Either::Left((told, _)) => Either::Left(told),
+                Either::Right((changed, _)) => Either::Right(changed.is_ok()),
+            }
+        });
+        match next {
+            Either::Left(Ok(notification)) => {
                 output::notification(out, &notification)?;
                 out.flush()?;
+                told += 1;
                 if notify {
-                    let shown = notify_rust::Notification::new()
-                        .appname("Gargouille")
-                        .summary(&notification.title)
-                        .body(&notification.url)
-                        .show();
-                    if let Err(error) = shown {
-                        tracing::warn!("cannot show a desktop notification: {error}");
-                    }
+                    show(&notification);
                 }
             }
-            Err(gargouille_engine::RecvError::Lagged(missed)) => {
-                tracing::warn!("{missed} notifications were missed");
+            Either::Left(Err(gargouille_engine::RecvError::Lagged(missed))) => {
+                writeln!(err, "{missed} notifications were missed")?;
             }
-            Err(gargouille_engine::RecvError::Closed) => return Ok(ExitCode::SUCCESS),
+            Either::Left(Err(gargouille_engine::RecvError::Closed)) | Either::Right(false) => break,
+            Either::Right(true) => {
+                let current: std::collections::BTreeSet<String> =
+                    output::problem_lines(&status.borrow_and_update()).into_iter().collect();
+                for line in current.difference(&said) {
+                    writeln!(err, "{line}")?;
+                }
+                said = current;
+            }
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A desktop notification: plain text only (some daemons read markup in the body), and a link
+/// only when it is one.
+fn show(notification: &gargouille_engine::Notification) {
+    let url = notification
+        .url
+        .starts_with("https://")
+        .then(|| output::escape_markup(&output::clean(&notification.url)));
+    let shown = notify_rust::Notification::new()
+        .appname("Gargouille")
+        .summary(&output::clean(&notification.title))
+        .body(&url.unwrap_or_default())
+        .show();
+    if let Err(error) = shown {
+        tracing::warn!("cannot show a desktop notification: {error}");
+    }
+}
+
+/// `url` without a trailing slash, if it is an `https://` URL.
+fn https_url(url: &str) -> anyhow::Result<String> {
+    let url = url.trim().trim_end_matches('/');
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| anyhow::anyhow!("{url:?} is not an https:// URL: tokens are only sent over HTTPS"))?;
+    if rest.is_empty() || rest.contains(char::is_whitespace) {
+        bail!("{url:?} is not a URL");
+    }
+    Ok(url.to_owned())
 }

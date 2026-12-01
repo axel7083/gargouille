@@ -30,11 +30,19 @@ fn main() -> ExitCode {
         })
         .init();
 
-    let outcome = env().and_then(|env| commands::run(cli.command, &env, &mut std::io::stdout().lock()));
+    let outcome = env().and_then(|env| {
+        commands::run(
+            cli.command,
+            &env,
+            &mut std::io::stdout().lock(),
+            &mut std::io::stderr().lock(),
+        )
+    });
     match outcome {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("error: {error:#}");
+            // Errors may quote a forge's message.
+            eprintln!("error: {}", output::clean(&format!("{error:#}")));
             ExitCode::FAILURE
         }
     }
@@ -49,7 +57,10 @@ fn env() -> anyhow::Result<Env> {
         kinds: vec![Arc::new(gargouille_github::GitHub)],
         stdin: Box::new(|| {
             let stdin = std::io::stdin();
-            (!stdin.is_terminal()).then(|| std::io::read_to_string(stdin).unwrap_or_default())
+            if stdin.is_terminal() {
+                return Ok(None);
+            }
+            std::io::read_to_string(stdin).map(Some)
         }),
     })
 }

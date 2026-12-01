@@ -505,3 +505,22 @@ fn the_account_of_a_connection_is_asked_to_its_source() {
         Err(Error::NotConnected(_))
     ));
 }
+
+#[test]
+fn done_on_an_item_no_feed_lists_with_a_thread_tells_the_source_nothing() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let mut unthreaded = entry(1, Reason::Mention, Timestamp(100));
+    unthreaded.thread = None;
+    script.polls.lock().unwrap().push_back(Ok(poll(vec![unthreaded], "e1")));
+    let engine = start(&dir, &script);
+    eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
+
+    futures::executor::block_on(engine.mark_done(key(1), Origin::Cli)).unwrap();
+
+    assert!(script.performed.lock().unwrap().is_empty());
+    assert!(
+        engine.shared.store.read(|r| r.writes(10)).unwrap().is_empty(),
+        "nothing to log"
+    );
+}

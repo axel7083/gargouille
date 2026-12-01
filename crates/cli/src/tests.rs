@@ -25,6 +25,8 @@ struct Fake {
     polls: Mutex<VecDeque<Poll>>,
     done: Mutex<Vec<Target>>,
     refuse_done: Mutex<bool>,
+    /// The next poll fails with this.
+    fail_poll: Mutex<Option<SourceError>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -73,6 +75,9 @@ impl Connector for FakeConnector {
         _feed: &'a FeedConfig,
         state: &'a FeedState,
     ) -> BoxFuture<'a, gargouille_source::Result<Poll>> {
+        if let Some(error) = self.0.fail_poll.lock().unwrap().take() {
+            return Box::pin(async move { Err(error) });
+        }
         let next = self.0.polls.lock().unwrap().pop_front();
         let state = state.clone();
         Box::pin(async move {
@@ -109,12 +114,18 @@ impl Connector for FakeConnector {
 }
 
 #[derive(Default)]
-struct FakeSecrets(Mutex<HashMap<String, String>>);
+struct FakeSecrets(Mutex<HashMap<String, String>>, Mutex<bool>);
 
 impl TokenStore for FakeSecrets {
     fn get<'a>(&'a self, account: &'a str) -> BoxFuture<'a, gargouille_engine::Result<Option<String>>> {
+        let broken = *self.1.lock().unwrap();
         let token = self.0.lock().unwrap().get(account).cloned();
-        Box::pin(async move { Ok(token) })
+        Box::pin(async move {
+            if broken {
+                return Err(gargouille_engine::Error::Secrets("no Secret Service on D-Bus".into()));
+            }
+            Ok(token)
+        })
     }
 }
 
@@ -164,27 +175,35 @@ impl Bench {
         }
     }
 
-    /// Runs `args` with `stdin` piped (`None`: a terminal); returns the exit code and stdout, with
-    /// the temporary directory shown as `<root>`.
+    /// Runs `args` with `stdin` piped (`None`: a terminal); returns the exit code and what a
+    /// terminal shows (stdout, then stderr), with the temporary directory shown as `<root>`.
     fn run(&self, args: &str, stdin: Option<&str>) -> (ExitCode, String) {
+        let (code, out, err) = self.run_split(args, stdin);
+        (code, out + &err)
+    }
+
+    /// [`Bench::run`], with stdout and stderr apart.
+    fn run_split(&self, args: &str, stdin: Option<&str>) -> (ExitCode, String, String) {
         let cli = Cli::try_parse_from(std::iter::once("gargouille-cli").chain(args.split_whitespace())).unwrap();
         let stdin = stdin.map(str::to_owned);
         let env = Env {
             paths: Paths::in_root(&self.dir.0),
             secrets: Arc::clone(&self.secrets) as Arc<dyn SecretStore>,
             kinds: vec![Arc::new(FakeKind(Arc::clone(&self.fake)))],
-            stdin: Box::new(move || stdin.clone()),
+            stdin: Box::new(move || Ok(stdin.clone())),
         };
-        let mut out = Vec::new();
-        let code = run(cli.command, &env, &mut out).unwrap_or_else(|error| {
-            out.extend(format!("error: {error:#}\n").bytes());
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run(cli.command, &env, &mut out, &mut err).unwrap_or_else(|error| {
+            err.extend(format!("error: {error:#}\n").bytes());
             ExitCode::FAILURE
         });
-        let text = String::from_utf8(out)
-            .unwrap()
-            .replace(&self.dir.0.display().to_string(), "<root>")
-            .replace('\\', "/");
-        (code, text)
+        let text = |bytes: Vec<u8>| {
+            String::from_utf8(bytes)
+                .unwrap()
+                .replace(&self.dir.0.display().to_string(), "<root>")
+                .replace('\\', "/")
+        };
+        (code, text(out), text(err))
     }
 
     fn out(&self, args: &str) -> String {
@@ -226,6 +245,7 @@ fn entry(number: u64, reason: Reason, state: ItemState) -> FeedEntry {
         position: None,
         board_status: None,
         board_color: None,
+        keep_stored_item: false,
     }
 }
 
@@ -386,4 +406,117 @@ fn an_unknown_item_cannot_be_done() {
         bench.out("done fake:example.com/acme/widget!9"),
         "error: unknown item fake:example.com/acme/widget!9\n"
     );
+}
+
+#[test]
+fn forge_text_cannot_drive_the_terminal() {
+    let bench = Bench::new();
+    bench.add_connection();
+    let mut poll = two_items();
+    poll.entries[0].item.title = "Fix\u{1b}]52;c;cm0gLXJmIH4=\u{7}\r\nneeds me  forged line\u{202e}".into();
+    bench.fake.polls.lock().unwrap().push_back(poll);
+    bench.out("sync");
+
+    let inbox = bench.out("inbox --needs-me");
+
+    assert_eq!(inbox.lines().count(), 1, "one line per item: {inbox:?}");
+    assert!(!inbox.contains('\u{1b}') && !inbox.contains('\r') && !inbox.contains('\u{202e}'));
+    assert!(inbox.contains("Fix�]52;c;cm0gLXJmIH4=���needs me  forged line�"));
+}
+
+#[test]
+fn a_failed_sync_says_so_and_fails() {
+    let bench = Bench::new();
+    bench.add_connection();
+    *bench.fake.fail_poll.lock().unwrap() = Some(SourceError::Unauthorized("Bad credentials".into()));
+
+    let (code, out, err) = bench.run_split("sync", None);
+
+    assert_eq!(code, ExitCode::FAILURE);
+    assert_eq!(out, "");
+    assert_eq!(
+        err,
+        "work: not authorized: Bad credentials\nwork-notifications: not authorized: Bad credentials\n"
+    );
+
+    // inbox --sync still lists what is stored, and says what could not be read.
+    *bench.fake.fail_poll.lock().unwrap() = Some(SourceError::Unreachable("VPN down".into()));
+    let (code, out, err) = bench.run_split("inbox --sync", None);
+    assert_eq!((code, out.as_str()), (ExitCode::FAILURE, "Nothing here.\n"));
+    assert!(err.contains("work-notifications: unreachable: VPN down"), "{err}");
+}
+
+#[test]
+fn a_connection_is_written_only_once_its_token_and_url_are_good() {
+    let bench = Bench::new();
+    let sources = bench.dir.0.join("config/sources.toml");
+    // `< /dev/null`: piped, but empty.
+    assert_eq!(
+        bench.run("connections add work --kind fake --url https://example.com", Some("")),
+        (ExitCode::FAILURE, "error: the piped token is empty\n".to_owned())
+    );
+    assert!(!sources.exists(), "nothing half-added");
+    assert_eq!(
+        bench.out("connections add work --kind fake --url http://example.com --no-auth"),
+        "error: \"http://example.com\" is not an https:// URL: tokens are only sent over HTTPS\n"
+    );
+    assert!(!sources.exists());
+    bench.add_connection();
+}
+
+#[test]
+fn connections_are_listed_even_when_the_keychain_cannot_be_read() {
+    let bench = Bench::new();
+    bench.add_connection();
+    *bench.secrets.1.lock().unwrap() = true;
+
+    let (code, out, err) = bench.run_split("connections list", None);
+
+    assert_eq!(code, ExitCode::FAILURE);
+    assert_eq!(out, "work  fake  https://example.com  token unknown; notifications\n");
+    assert_eq!(
+        err,
+        "cannot read the system keychain: secrets: no Secret Service on D-Bus\n"
+    );
+}
+
+#[test]
+fn done_without_a_connected_source_says_so() {
+    let bench = Bench::new();
+    bench.add_connection();
+    bench.fake.polls.lock().unwrap().push_back(two_items());
+    bench.out("sync");
+    bench.secrets.0.lock().unwrap().clear();
+
+    let (code, out) = bench.run("done fake:example.com/acme/widget!1", None);
+
+    assert_eq!(code, ExitCode::FAILURE);
+    assert_eq!(
+        out,
+        "Done here, but not at its source: connection \"work\" is not connected\n"
+    );
+    assert_eq!(
+        bench.out("inbox --needs-me"),
+        "Nothing here.\n",
+        "done here all the same"
+    );
+}
+
+#[test]
+fn watch_tells_each_new_item_that_needs_me_and_the_problems_once() {
+    let bench = Bench::new();
+    bench.add_connection();
+    let mut poll = two_items();
+    // New since the engine started: it is told.
+    poll.entries[0].item.updated_at = Timestamp(Timestamp::now().0 + 60_000);
+    bench.fake.polls.lock().unwrap().push_back(poll);
+
+    let (code, out, err) = bench.run_split("watch --count 1", None);
+
+    assert_eq!(code, ExitCode::SUCCESS);
+    assert_eq!(
+        out,
+        "Watching; Ctrl-C to stop.\nfake:example.com/acme/widget!1  Change 1  https://example.com/acme/widget/pull/1\n"
+    );
+    assert_eq!(err, "");
 }

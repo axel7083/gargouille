@@ -8,6 +8,7 @@ modules.
 <!-- crates:start -->
 | Crate | Role |
 |---|---|
+| `gargouille-ui` | Components on top of gpui-kit; feature `stories` and the `gallery` binary to review them |
 | `gargouille-platform` | The app's identity and where its files go; the only crate that reads the environment |
 | `xtask` | Repository tasks: `cargo xtask check-docs` |
 <!-- crates:end -->

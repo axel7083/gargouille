@@ -15,6 +15,8 @@ publish = false
 anyhow = "1"
 cargo_metadata = "0.23"
 etcetera = "0.11"
+# Exact: gpui-kit pins gpui-pre, and every gpui crate must come from its pins.
+gpui-kit = "=0.12.0"
 thiserror = "2"
 
 [workspace.lints.rust]
@@ -25,3 +27,14 @@ missing_debug_implementations = "warn"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+
+# gpui-kit's recommendation: an optimised UI stack in debug builds, so `cargo run` stays usable.
+[profile.dev.package]
+gpui-pre = { opt-level = 3 }
+gpui-component = { opt-level = 3 }
+gpui-kit = { opt-level = 3 }
+gpui-kit-assets = { opt-level = 3 }
+gpui-pre-platform = { opt-level = 3 }
+taffy = { opt-level = 3 }
+ttf-parser = { opt-level = 3 }
+

@@ -8,7 +8,23 @@ Start with [docs/architecture.md](docs/architecture.md) for the map and
 ## Build
 
 The toolchain is pinned in `rust-toolchain.toml`; with [rustup](https://rustup.rs) it is installed on
-first use.
+first use. [gpui-kit](https://gpui-kit.com/docs/installation) needs:
+
+| OS | Install |
+|---|---|
+| Fedora | `sudo dnf install gcc clang fontconfig-devel wayland-devel libxkbcommon-x11-devel libxcb-devel openssl-devel libzstd-devel vulkan-loader` |
+| Ubuntu | `sudo apt install gcc g++ clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1` |
+| macOS 15+ | `xcode-select --install` |
+| Windows 10+ | Visual Studio 2022 Build Tools ("Desktop development with C++"), CMake on `PATH`, the MSVC Rust toolchain |
+
+Linux also needs a working Vulkan driver to draw.
+
+The components can be reviewed in the gallery:
+
+```sh
+cargo run -p gargouille-ui --features stories --bin gallery            # light
+cargo run -p gargouille-ui --features stories --bin gallery -- --dark  # dark
+```
 
 ## Checks
 
@@ -16,10 +32,11 @@ Every commit passes:
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
 cargo deny check
 cargo xtask check-docs
+cargo xtask check-deps
 ```
 
 CI ([`ci.yml`](.github/workflows/ci.yml)) runs them on every pull request: clippy and the tests on

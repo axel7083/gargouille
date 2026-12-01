@@ -12,16 +12,28 @@ ignore = []
 [licenses]
 # Permissive licences only.
 allow = [
+    "0BSD",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
     "ISC",
     "MIT",
+    "NCSA",
     "Unicode-3.0",
     "Zlib",
 ]
 confidence-threshold = 0.93
+
+# MPL-2.0 is copyleft per file: using these crates unmodified puts no obligation on our code.
+# Allowed crate by crate, so a new MPL dependency is a decision, not a default.
+exceptions = [
+    { crate = "cbindgen", allow = ["MPL-2.0"] },   # build tool of a gpui dependency
+    { crate = "dwrote", allow = ["MPL-2.0"] },     # DirectWrite fonts (Windows)
+    { crate = "option-ext", allow = ["MPL-2.0"] }, # through dirs-sys
+]
 
 [bans]
 multiple-versions = "warn"

@@ -7,4 +7,16 @@ disallowed-methods = [
     { path = "std::env::var", reason = "no configuration or test hook from environment variables (docs/guidelines.md)" },
     { path = "std::env::var_os", reason = "no configuration or test hook from environment variables (docs/guidelines.md)" },
     { path = "std::env::vars", reason = "no configuration or test hook from environment variables (docs/guidelines.md)" },
+
+    # gpui-pre's lib is `gpui`; `px` and the colours are defined in private modules re-exported at its root.
+    { path = "gpui::px", reason = "sizes come from rem helpers and theme values (docs/guidelines.md)", allow-invalid = true },
+    { path = "gpui::rgb", reason = "colours come from theme roles (docs/guidelines.md)", allow-invalid = true },
+    { path = "gpui::rgba", reason = "colours come from theme roles (docs/guidelines.md)", allow-invalid = true },
+    { path = "gpui::hsla", reason = "colours come from theme roles (docs/guidelines.md)", allow-invalid = true },
+
+    # `Task` is defined in gpui-pre-scheduler (lib `scheduler`); `detach_and_log_err` in gpui's `TaskExt`.
+    { path = "scheduler::Task::detach", reason = "a view owns its tasks; detach only one-shot work, with a reason (docs/guidelines.md)", allow-invalid = true },
+    { path = "scheduler::FallibleTask::detach", reason = "a view owns its tasks; detach only one-shot work, with a reason (docs/guidelines.md)", allow-invalid = true },
+    { path = "gpui::TaskExt::detach_and_log_err", reason = "a view owns its tasks; a failure is shown as state, not only logged (docs/guidelines.md)", allow-invalid = true },
+    { path = "gpui::TaskExt::detach_and_log_err_with_backtrace", reason = "a view owns its tasks; a failure is shown as state, not only logged (docs/guidelines.md)", allow-invalid = true },
 ]

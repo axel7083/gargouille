@@ -13,5 +13,6 @@ Then add a row here, in the same pull request.
 |---|---|---|
 | `anyhow` | Errors in binaries and `xtask` | The standard for application errors |
 | `cargo_metadata` | `xtask`: the workspace's packages | Typed `cargo metadata`, maintained by the Rust tooling community |
+| `gpui-kit` (`=0.12.0`) | `gargouille-ui`: GPUI, its components, icons | The kit the app is built on. Pinned exactly: it pins `gpui-pre`, and a bump is reviewed by hand |
 | `etcetera` | `gargouille-platform`: the platform's data, config, state and cache directories | Follows XDG (so the Flatpak sandbox), Apple and Windows conventions; two publishers, released within the year. `directories` and `dirs` have one publisher, and `directories` no release since January 2025 |
 | `thiserror` | Error types of library crates | The standard derive for `std::error::Error` |

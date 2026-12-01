@@ -1,0 +1,57 @@
+//! Shows every story of `gargouille-ui`, to review components by eye.
+//!
+//! ```sh
+//! cargo run -p gargouille-ui --features stories --bin gallery            # light
+//! cargo run -p gargouille-ui --features stories --bin gallery -- --dark  # dark
+//! ```
+
+use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Context, Window, WindowOptions};
+
+use gargouille_ui::MetaLabel;
+use gargouille_ui::stories::{Story, stories};
+
+struct Gallery {
+    stories: Vec<Story>,
+}
+
+impl Render for Gallery {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .id("gallery")
+            .size_full()
+            .overflow_y_scroll()
+            .gap_6()
+            .p_6()
+            .bg(theme.secondary)
+            .children(self.stories.iter().map(|story| {
+                v_flex().gap_2().child(MetaLabel::new(story.name).id(story.name)).child(
+                    h_flex()
+                        .w(story.size.width)
+                        .h(story.size.height)
+                        .child((story.render)(window, cx)),
+                )
+            }))
+    }
+}
+
+fn main() {
+    let mode = if std::env::args().any(|arg| arg == "--dark") {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_kit::init(cx);
+            Theme::change(mode, None, cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Gallery { stories: stories() })
+            })
+            .expect("the gallery window opens");
+        });
+}

@@ -34,7 +34,7 @@ linter). It:
    metadata (`flatpak/`), with `flatpak-builder`;
 3. lints the manifest and the repository with `flatpak-builder-lint` from `org.flatpak.Builder`,
    as Flathub does, except the checks listed with their reason in `flatpak/lint-exceptions.json`
-   (`appid-url-not-reachable`: `gargouille.dev` does not serve a site);
+   (`gargouille.dev` does not serve a site; no screenshots until the app has its first screens);
 4. installs the bundle (`target/flatpak/gargouille.flatpak`) for the user, and checks that
    `gargouille --version` and `gargouille update --info` (`install Flatpak`, `updater off`) are
    right.

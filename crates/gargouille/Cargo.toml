@@ -40,7 +40,7 @@ binaries = [{ path = "gargouille", main = true }]
 
 [package.metadata.packager.nsis]
 # Per user, without administrator rights: the updater can replace it.
-install-mode = "currentUser"
+installer-mode = "currentUser"
 
 [package.metadata.packager.macos]
 # gpui-kit's minimum.

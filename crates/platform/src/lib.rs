@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use etcetera::app_strategy::{AppStrategy as _, AppStrategyArgs, choose_native_strategy};
 
 mod install;
+mod secrets;
 
 pub use install::Install;
+pub use secrets::{Keychain, SecretsError};
 
 /// The app's identity. One id names the app everywhere: the Flatpak, the desktop file and icon,
 /// the macOS bundle, the Windows `AppUserModelID`, notifications, the keyring service and the

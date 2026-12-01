@@ -2,7 +2,8 @@
 //!
 //! Commands:
 //! - `check-docs`: the crate table of `docs/architecture.md` lists exactly the workspace's packages.
-//! - `check-deps`: no gpui crate is in the dependency graph twice (gpui-kit pins them together).
+//! - `check-deps`: no gpui crate twice in the graph (gpui-kit pins them together), and no gpui in
+//!   the backend crates (the CLI builds without it).
 //! - `visual [cargo test arguments]`: the golden-image test of the component stories, with the
 //!   pinned Mesa (Linux).
 //! - `flatpak`: the Flatpak, built, linted, installed for the user and run (Linux).
@@ -102,10 +103,69 @@ fn check_deps() -> Result<()> {
             .iter()
             .map(|package| (package.name.as_str(), package.version.to_string())),
     );
-    if duplicates.is_empty() {
-        return Ok(());
+    if !duplicates.is_empty() {
+        bail!("gpui crates in several versions (they must all come from gpui-kit's pins): {duplicates:?}");
     }
-    bail!("gpui crates in several versions (they must all come from gpui-kit's pins): {duplicates:?}");
+    let leaks = backend_crates_reaching_gpui(&metadata)?;
+    if !leaks.is_empty() {
+        bail!("backend crates depend on gpui (only {UI_CRATES:?} may; the CLI must build without it): {leaks:?}");
+    }
+    Ok(())
+}
+
+/// The crates allowed to depend on gpui: the desktop app and what only it uses. Every other
+/// workspace crate is backend, shared with the CLI.
+const UI_CRATES: &[&str] = &["gargouille", "gargouille-ui", "gargouille-update", "xtask"];
+
+/// The backend crates whose dependencies (normal ones, transitively) include a `gpui*` crate.
+fn backend_crates_reaching_gpui(metadata: &cargo_metadata::Metadata) -> Result<Vec<String>> {
+    use std::collections::{HashMap, HashSet};
+
+    let resolve = metadata
+        .resolve
+        .as_ref()
+        .context("cargo metadata has no dependency graph")?;
+    let names: HashMap<_, _> = metadata
+        .packages
+        .iter()
+        .map(|package| (&package.id, package.name.as_str()))
+        .collect();
+    let edges: HashMap<_, Vec<_>> = resolve
+        .nodes
+        .iter()
+        .map(|node| {
+            let normal = node
+                .deps
+                .iter()
+                .filter(|dep| {
+                    dep.dep_kinds
+                        .iter()
+                        .any(|kind| kind.kind == cargo_metadata::DependencyKind::Normal)
+                })
+                .map(|dep| &dep.pkg)
+                .collect();
+            (&node.id, normal)
+        })
+        .collect();
+    let mut leaks = Vec::new();
+    for package in metadata.workspace_packages() {
+        if UI_CRATES.contains(&package.name.as_str()) {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        let mut stack = vec![&package.id];
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if names.get(id).is_some_and(|name| name.starts_with("gpui")) {
+                leaks.push(package.name.to_string());
+                break;
+            }
+            stack.extend(edges.get(id).into_iter().flatten());
+        }
+    }
+    Ok(leaks)
 }
 
 /// The gpui crates (`gpui*`) present in more than one version, with their versions.

@@ -20,10 +20,14 @@ outside it, such as a new major version or a new gpui-kit.
 | `base64` | `gargouille-update`: reading the minisign key id | The standard |
 | `cargo-packager-updater` (git revision) | `gargouille-update`: checking, verifying and installing updates | Signed packages and signed versions ([decision](decisions/0004-updater.md)); pinned to a revision of its main branch for the version check |
 | `cargo_metadata` | `xtask`: the workspace's packages | Typed `cargo metadata`, maintained by the Rust tooling community |
+| `futures` | `gargouille-source`: boxed futures in the source traits | rust-lang organisation |
 | `gpui-kit` (`=0.12.0`) | `gargouille-ui`: GPUI, its components, icons | The kit the app is built on. Pinned exactly: it pins `gpui-pre`, and a bump is reviewed by hand |
 | `image` (PNG only) | `gargouille-ui` feature `test-support`: reading and writing golden images | Already in the graph through gpui, same version |
 | `etcetera` | `gargouille-platform`: the platform's data, config, state and cache directories | Follows XDG (so the Flatpak sandbox), Apple and Windows conventions; two publishers, released within the year. `directories` and `dirs` have one publisher, and `directories` no release since January 2025 |
+| `regex` | `gargouille-model`: fencing untrusted text | rust-lang organisation |
+| `rusqlite` (bundled SQLite) | `gargouille-store`: the local database | Two publishers; bundles SQLite so every platform has the same version |
 | `rust-i18n` | `gargouille`: UI strings ([decision](decisions/0003-i18n.md)) | gpui-kit's own choice, maintained by Longbridge (gpui-component) |
+| `serde`, `serde_json` | Plain types, configuration, JSON columns | The standard |
 | `sha2` | `xtask`: checking the pinned Mesa build | RustCrypto |
 | `thiserror` | Error types of library crates | The standard derive for `std::error::Error` |
 | `tracing`, `tracing-subscriber` | `gargouille`: the log, on stderr | tokio-rs; the logging the Rust async ecosystem uses |

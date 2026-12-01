@@ -1,0 +1,24 @@
+//! Gargouille's plain types, shared by the backend, the CLI and the desktop app.
+//!
+//! No I/O and no gpui: a source kind fills these types, the store keeps them, the frontends show
+//! them. A capability a source lacks is visible as a missing `Section` or `Action`, never as
+//! source-specific code in the app.
+
+mod action;
+mod feed;
+mod item;
+mod key;
+mod section;
+mod time;
+mod untrusted;
+
+pub use action::{Action, LineComment, MergeMethod, Side, Verdict};
+pub use feed::{FeedEntry, Reason};
+pub use item::{Care, Item, ItemState, ItemType, Label};
+pub use key::{ItemKey, ItemRef, KeyError};
+pub use section::{
+    Check, CheckConclusion, CheckStatus, Comment, Fact, Link, MergeStatus, Mergeability, Relation, Review, ReviewState,
+    Section,
+};
+pub use time::{Revision, Timestamp};
+pub use untrusted::{defang, fence};

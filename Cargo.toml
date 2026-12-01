@@ -47,6 +47,9 @@ missing_debug_implementations = "warn"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+# Suggests method paths (`Reader::entries`) for closures over lifetime-parametrised receivers,
+# which do not type-check: `store.read(|reader| reader.entries())` must stay a closure.
+redundant_closure_for_method_calls = "allow"
 
 # gpui-kit's recommendation: an optimised UI stack in debug builds, so `cargo run` stays usable.
 [profile.dev.package]

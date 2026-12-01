@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
 use gargouille_model::{Care, FeedEntry, Item, ItemKey, Revision, Timestamp};
+
+use crate::read::Tier;
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
 use crate::{Change, Entity, Result};
@@ -11,6 +13,47 @@ pub struct Writer<'a> {
     transaction: &'a Transaction<'a>,
     revision: Revision,
     touched: BTreeSet<Change>,
+}
+
+/// A connection's state, as the status bar and diagnostics show it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectionStatus {
+    /// Who the token belongs to.
+    pub login: Option<String>,
+    /// Requests left in the window.
+    pub quota_remaining: Option<u64>,
+    /// Requests per window.
+    pub quota_limit: Option<u64>,
+    /// When the window resets.
+    pub quota_reset_at: Option<Timestamp>,
+    /// Since when the source cannot be reached.
+    pub offline_since: Option<Timestamp>,
+    /// What went wrong last.
+    pub last_error: Option<String>,
+}
+
+/// Where a write came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// A click in the desktop app.
+    Click,
+    /// An explicit CLI command.
+    Cli,
+    /// A follow-up of another write.
+    FollowUp,
+    /// An agent session.
+    Agent,
+}
+
+impl Origin {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Click => "click",
+            Self::Cli => "cli",
+            Self::FollowUp => "follow_up",
+            Self::Agent => "agent",
+        }
+    }
 }
 
 /// How a feed is polled, kept between polls.
@@ -283,5 +326,94 @@ impl<'a> Writer<'a> {
         )?;
         self.touch(Entity::ItemState, key.clone());
         Ok(key)
+    }
+
+    /// Stores a connection's state.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn put_connection_status(&mut self, connection: &str, status: &ConnectionStatus) -> Result<()> {
+        let changed = self.transaction.execute(
+            "INSERT INTO connection_state (connection, login, quota_remaining, quota_limit, quota_reset_at, offline_since, last_error, rev)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (connection) DO UPDATE SET login = ?2, quota_remaining = ?3, quota_limit = ?4, quota_reset_at = ?5,
+               offline_since = ?6, last_error = ?7, rev = ?8
+             WHERE (connection_state.login, connection_state.quota_remaining, connection_state.quota_limit,
+                    connection_state.quota_reset_at, connection_state.offline_since, connection_state.last_error)
+                IS NOT (?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                connection,
+                status.login,
+                status.quota_remaining.and_then(|value| i64::try_from(value).ok()),
+                status.quota_limit.and_then(|value| i64::try_from(value).ok()),
+                status.quota_reset_at.map(|at| at.0),
+                status.offline_since.map(|at| at.0),
+                status.last_error,
+                self.revision.0,
+            ],
+        )?;
+        if changed > 0 {
+            self.touch(Entity::Connection, connection);
+        }
+        Ok(())
+    }
+
+    /// Logs a write about to be sent; returns its id for [`Writer::finish_write`].
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    #[allow(clippy::too_many_arguments, reason = "one column each, named at the call site")]
+    pub fn start_write(
+        &mut self,
+        key: &ItemKey,
+        connection: &str,
+        action: &str,
+        payload: Option<&serde_json::Value>,
+        origin: Origin,
+        parent: Option<i64>,
+        now: Timestamp,
+    ) -> Result<i64> {
+        self.transaction.execute(
+            "INSERT INTO write_log (at, connection, key, action, payload, origin, parent, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending')",
+            params![
+                now.0,
+                connection,
+                key.to_string(),
+                action,
+                payload.map(serde_json::Value::to_string),
+                origin.as_str(),
+                parent
+            ],
+        )?;
+        Ok(self.transaction.last_insert_rowid())
+    }
+
+    /// Records how a logged write ended.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn finish_write(&mut self, id: i64, error: Option<&str>, link: Option<&str>) -> Result<()> {
+        self.transaction.execute(
+            "UPDATE write_log SET status = ?2, error = ?3, link = ?4 WHERE id = ?1",
+            params![id, if error.is_some() { "error" } else { "ok" }, error, link],
+        )?;
+        Ok(())
+    }
+
+    /// Records that the user was told about `key` at this `version`, so they are not told again.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn record_notified(&mut self, key: &ItemKey, version: Timestamp, tier: Tier, now: Timestamp) -> Result<()> {
+        self.transaction.execute(
+            "INSERT INTO notified (key, version, tier, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (key, version) DO NOTHING",
+            params![key.to_string(), version.0, tier.as_str(), now.0],
+        )?;
+        Ok(())
     }
 }

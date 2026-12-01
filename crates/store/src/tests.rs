@@ -68,10 +68,6 @@ fn entry(item: Item, reason: Reason) -> FeedEntry {
     }
 }
 
-#[allow(
-    clippy::redundant_closure_for_method_calls,
-    reason = "Reader::revision as a path is not general enough over the reader's lifetime"
-)]
 fn revision(store: &Store) -> Revision {
     store.read(|reader| reader.revision()).unwrap()
 }
@@ -334,4 +330,97 @@ fn a_database_from_a_newer_version_is_refused() {
     connection.pragma_update(None, "user_version", 99).unwrap();
     drop(connection);
     assert!(matches!(Store::open(&dir.db()), Err(Error::TooNew { found: 99, .. })));
+}
+
+#[test]
+fn a_write_is_logged_and_finished() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let (id, _) = store
+        .write(|w| {
+            w.start_write(
+                &key(1),
+                "github",
+                "comment",
+                Some(&serde_json::json!({"body": "hi"})),
+                crate::Origin::Click,
+                None,
+                Timestamp(1),
+            )
+        })
+        .unwrap();
+    store
+        .write(|w| w.finish_write(id, None, Some("https://example.com/c/1")))
+        .unwrap();
+    let writes = store.read(|r| r.writes(10)).unwrap();
+    assert_eq!(writes.len(), 1);
+    assert_eq!((writes[0].status.as_str(), writes[0].origin.as_str()), ("ok", "click"));
+    assert_eq!(writes[0].link.as_deref(), Some("https://example.com/c/1"));
+}
+
+#[test]
+fn notifications_are_remembered_per_version() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.record_notified(&key(1), Timestamp(100), crate::Tier::Interrupt, Timestamp(1)))
+        .unwrap();
+    assert!(store.read(|r| r.was_notified(&key(1), Timestamp(100))).unwrap());
+    assert!(
+        !store.read(|r| r.was_notified(&key(1), Timestamp(200))).unwrap(),
+        "a newer version is news again"
+    );
+}
+
+#[test]
+fn an_unchanged_connection_status_is_not_a_change() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let status = crate::ConnectionStatus {
+        login: Some("me".into()),
+        quota_remaining: Some(4000),
+        ..crate::ConnectionStatus::default()
+    };
+    let ((), first) = store.write(|w| w.put_connection_status("github", &status)).unwrap();
+    let ((), second) = store.write(|w| w.put_connection_status("github", &status)).unwrap();
+    assert_eq!(first.changes.len(), 1);
+    assert_eq!(second.changes, []);
+}
+
+#[test]
+fn a_feed_cursor_round_trips_and_entries_span_feeds() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let cursor = crate::FeedCursor {
+        etag: Some("W/\"1\"".into()),
+        next_poll_at: Some(Timestamp(60)),
+        ..crate::FeedCursor::default()
+    };
+    store
+        .write(|w| {
+            w.put_feed(
+                "notifications",
+                "github",
+                &[entry(item(1, 100), Reason::Mention)],
+                true,
+                Timestamp(1),
+            )?;
+            w.put_feed(
+                "board",
+                "github",
+                &[entry(item(2, 200), Reason::Assigned)],
+                true,
+                Timestamp(1),
+            )?;
+            w.put_feed_cursor("notifications", "github", &cursor)
+        })
+        .unwrap();
+    assert_eq!(store.read(|r| r.feed_cursor("notifications")).unwrap(), Some(cursor));
+    let feeds: Vec<_> = store
+        .read(|r| r.entries())
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.feed)
+        .collect();
+    assert_eq!(feeds, ["board", "notifications"], "newest item first");
 }

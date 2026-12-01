@@ -1,16 +1,41 @@
 //! Starts Gargouille.
 
 use std::io::IsTerminal as _;
+use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 /// Gargouille: a workbench for the notifications of GitHub, GitLab and Jira.
 #[derive(Debug, Parser)]
 #[command(version)]
-struct Cli {}
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
 
-fn main() {
-    Cli::parse();
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Checks for a newer version; installs it with --yes.
+    Update {
+        /// Install the newer version.
+        #[arg(long)]
+        yes: bool,
+        /// Print the update channel (key id, endpoint) and how this copy was installed.
+        #[arg(long, conflicts_with = "yes")]
+        info: bool,
+    },
+}
+
+fn main() -> ExitCode {
+    if let Some(Command::Update { yes, info }) = Cli::parse().command {
+        return match gargouille::update::run(yes, info) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error: {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
@@ -26,4 +51,5 @@ fn main() {
             }
         }
     });
+    ExitCode::SUCCESS
 }

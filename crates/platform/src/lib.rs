@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 
 use etcetera::app_strategy::{AppStrategy as _, AppStrategyArgs, choose_native_strategy};
 
+mod install;
+
+pub use install::Install;
+
 /// The app's identity. One id names the app everywhere: the Flatpak, the desktop file and icon,
 /// the macOS bundle, the Windows `AppUserModelID`, notifications, the keyring service and the
 /// data directories ([decision](https://github.com/axel7083/gargouille/blob/main/docs/decisions/0002-app-id.md)).

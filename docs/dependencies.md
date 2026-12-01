@@ -13,6 +13,8 @@ Then add a row here, in the same pull request.
 |---|---|---|
 | `anyhow` | Errors in the app, `xtask` and test support | The standard for application errors |
 | `clap` | `gargouille`: the command line (`--version` for now) | The standard; derive API |
+| `base64` | `gargouille-update`: reading the minisign key id | The standard |
+| `cargo-packager-updater` (git revision) | `gargouille-update`: checking, verifying and installing updates | Signed packages and signed versions ([decision](decisions/0004-updater.md)); pinned to a revision of its main branch for the version check |
 | `cargo_metadata` | `xtask`: the workspace's packages | Typed `cargo metadata`, maintained by the Rust tooling community |
 | `gpui-kit` (`=0.12.0`) | `gargouille-ui`: GPUI, its components, icons | The kit the app is built on. Pinned exactly: it pins `gpui-pre`, and a bump is reviewed by hand |
 | `image` (PNG only) | `gargouille-ui` feature `test-support`: reading and writing golden images | Already in the graph through gpui, same version |

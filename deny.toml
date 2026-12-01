@@ -33,6 +33,8 @@ exceptions = [
     { crate = "cbindgen", allow = ["MPL-2.0"] },   # build tool of a gpui dependency
     { crate = "dwrote", allow = ["MPL-2.0"] },     # DirectWrite fonts (Windows)
     { crate = "option-ext", allow = ["MPL-2.0"] }, # through dirs-sys
+    # Mozilla's root certificates as data, bundled by the updater's TLS stack.
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
 ]
 
 [bans]
@@ -44,4 +46,5 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+# cargo-packager at the revision of [workspace.dependencies] (docs/updates.md).
+allow-git = ["https://github.com/crabnebula-dev/cargo-packager"]

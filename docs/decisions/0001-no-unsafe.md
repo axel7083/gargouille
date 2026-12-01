@@ -1,4 +1,4 @@
-# 0004. No unsafe Rust
+# 0001. No unsafe Rust
 
 Date: 2026-12-01. Status: accepted.
 

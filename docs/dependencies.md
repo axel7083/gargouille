@@ -11,5 +11,7 @@ Then add a row here, in the same pull request.
 
 | Crate | For | Why this one |
 |---|---|---|
-| `anyhow` | Errors in `xtask` | The standard for application errors |
+| `anyhow` | Errors in binaries and `xtask` | The standard for application errors |
 | `cargo_metadata` | `xtask`: the workspace's packages | Typed `cargo metadata`, maintained by the Rust tooling community |
+| `etcetera` | `gargouille-platform`: the platform's data, config, state and cache directories | Follows XDG (so the Flatpak sandbox), Apple and Windows conventions; two publishers, released within the year. `directories` and `dirs` have one publisher, and `directories` no release since January 2025 |
+| `thiserror` | Error types of library crates | The standard derive for `std::error::Error` |

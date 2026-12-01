@@ -1,0 +1,16 @@
+[package]
+name = "gargouille-platform"
+description = "What Gargouille knows about the operating system: its identity and where its files go."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+etcetera.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

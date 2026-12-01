@@ -80,9 +80,8 @@ pub(crate) async fn mark_done(shared: Arc<Shared>, key: ItemKey, origin: Origin)
     let Some(item) = shared.store(move |store| store.read(|r| r.item(&lookup))).await? else {
         return Ok(());
     };
-    let Ok(connector) = shared.connector(&item.connection) else {
-        return Ok(());
-    };
+    // Done here already; the source must hear of it too, or the caller is told why not.
+    let connector = shared.connector(&item.connection)?;
     if connector.actions(&item, &[]).contains(&Action::MarkDone) {
         tokio::spawn(async move {
             if let Err(error) = perform(Arc::clone(&shared), key.clone(), Action::MarkDone, origin, None).await {

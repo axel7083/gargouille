@@ -12,9 +12,13 @@ pub trait TokenStore: Send + Sync {
 
 impl TokenStore for Keychain {
     fn get<'a>(&'a self, account: &'a str) -> BoxFuture<'a, Result<Option<String>>> {
+        let (keychain, account) = (*self, account.to_owned());
         Box::pin(async move {
-            Keychain::get(self, account)
+            // The system store may block (macOS and Windows calls are synchronous; a prompt can
+            // wait on the user): never on a runtime worker.
+            tokio::task::spawn_blocking(move || futures::executor::block_on(keychain.get(&account)))
                 .await
+                .map_err(|_| Error::Stopped)?
                 .map_err(|error| Error::Secrets(error.to_string()))
         })
     }
@@ -30,10 +34,20 @@ pub fn account(connection: &str, usage: TokenUse) -> String {
 }
 
 /// A connection's tokens, read once when connecting: sources ask synchronously.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Tokens {
     read: Option<String>,
     write: Option<String>,
+}
+
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never print a token: only whether there is one.
+        f.debug_struct("Tokens")
+            .field("read", &self.read.is_some())
+            .field("write", &self.write.is_some())
+            .finish()
+    }
 }
 
 impl Tokens {
@@ -69,5 +83,15 @@ mod tests {
         };
         assert_eq!(tokens.token("github", TokenUse::Write).as_deref(), Some("r"));
         assert_eq!(account("github", TokenUse::Write), "github:write");
+    }
+
+    #[test]
+    fn tokens_never_print() {
+        let tokens = Tokens {
+            read: Some("secret-read".into()),
+            write: Some("secret-write".into()),
+        };
+        let printed = format!("{tokens:?}");
+        assert!(!printed.contains("secret"), "{printed}");
     }
 }

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gargouille_model::{Care, Timestamp};
 use gargouille_source::{Auth, Error as SourceError, FeedConfig, FeedState, Poll, Quota, SourceKind};
-use gargouille_store::{ConnectionStatus as StoredConnection, FeedCursor, Tier};
+use gargouille_store::{FeedCursor, Tier};
 
 use crate::tokens::{TokenStore, Tokens};
 use crate::{Notification, Shared, inbox};
@@ -64,7 +64,10 @@ async fn run_feed(shared: Arc<Shared>, feed: FeedConfig) {
         return;
     };
     let mut failures = 0u32;
+    let mut wake = shared.wake.subscribe();
     loop {
+        // What arrives from now on wakes the next wait; an earlier request is served by this poll.
+        wake.mark_unchanged();
         shared
             .status
             .send_modify(|status| status.feeds.entry(feed.id.clone()).or_default().syncing = true);
@@ -101,11 +104,12 @@ async fn run_feed(shared: Arc<Shared>, feed: FeedConfig) {
         shared.status.send_modify(|status| {
             let entry = status.feeds.entry(feed.id.clone()).or_default();
             entry.syncing = false;
+            entry.polls += 1;
             entry.next_poll_at = Some(later(now, wait));
         });
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
-            () = shared.wake.notified() => {}
+            _ = wake.changed() => {}
         }
     }
 }
@@ -130,22 +134,16 @@ async fn store_poll(
         last_poll_at: Some(now),
         last_error: None,
     };
-    let connection_status = StoredConnection {
-        quota_remaining: poll.quota.map(|quota| quota.remaining),
-        quota_limit: poll.quota.map(|quota| quota.limit),
-        quota_reset_at: poll.quota.and_then(|quota| quota.reset_at),
-        ..StoredConnection::default()
-    };
     let (feed_id, connection) = (feed.id.clone(), feed.connection.clone());
     let quota = poll.quota;
     let ((), commit) = shared
         .store(move |store| {
             store.write(|w| {
                 if !poll.unchanged {
-                    w.put_feed(&feed_id, &connection, &poll.entries, poll.complete, now)?;
+                    w.put_feed(&feed_id, &connection, &poll.entries, poll.complete)?;
                 }
                 w.put_feed_cursor(&feed_id, &connection, &cursor)?;
-                w.put_connection_status(&connection, &connection_status)
+                w.connection_reached(&connection, quota)
             })
         })
         .await?;
@@ -185,14 +183,7 @@ async fn record_failure(
         .store(move |store| {
             store.write(|w| {
                 w.put_feed_cursor(&feed_id, &connection, &cursor)?;
-                w.put_connection_status(
-                    &connection,
-                    &StoredConnection {
-                        offline_since: offline.then_some(now),
-                        last_error: Some(stored_error),
-                        ..StoredConnection::default()
-                    },
-                )
+                w.connection_failed(&connection, &stored_error, offline, now)
             })
         })
         .await;
@@ -221,11 +212,12 @@ async fn notify_new(shared: &Shared) {
                 if row.care != Care::NeedsMe || row.done || version < started_at {
                     continue;
                 }
-                if store.read(|r| r.was_notified(&row.item.key, version))? {
-                    continue;
+                // Checked and recorded in one transaction: two feeds finishing together tell once.
+                let (new, _) =
+                    store.write(|w| w.record_notified(&row.item.key, version, Tier::Interrupt, Timestamp::now()))?;
+                if new {
+                    fresh.push(row.item);
                 }
-                store.write(|w| w.record_notified(&row.item.key, version, Tier::Interrupt, Timestamp::now()))?;
-                fresh.push(row.item);
             }
             Ok(fresh)
         })

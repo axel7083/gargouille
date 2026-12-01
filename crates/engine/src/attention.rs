@@ -27,8 +27,13 @@ pub fn care(facts: Facts) -> Care {
         Some(Reason::ReviewRequested | Reason::Assigned | Reason::Mention | Reason::ApprovalRequired)
     );
     let finished = matches!(facts.state, ItemState::Merged | ItemState::Closed | ItemState::Done);
-    if finished && !direct {
-        return Care::Dismissed;
+    if finished {
+        // Nothing left to review, approve or do on a finished item; a mention may still want an
+        // answer, later.
+        return match facts.reason {
+            Some(Reason::Mention | Reason::TeamMention) => Care::Later,
+            _ => Care::Dismissed,
+        };
     }
     if facts.author_is_bot && !direct {
         return Care::Dismissed;
@@ -82,13 +87,16 @@ mod tests {
     }
 
     #[test]
-    fn a_merged_change_is_dismissed_unless_it_was_asked_of_me() {
+    fn a_finished_change_needs_nothing_and_a_mention_on_it_can_wait() {
         let merged = |reason| Facts {
             state: ItemState::Merged,
             ..facts(reason)
         };
         assert_eq!(care(merged(Reason::Comment)), Care::Dismissed);
-        assert_eq!(care(merged(Reason::Mention)), Care::NeedsMe);
+        assert_eq!(care(merged(Reason::ReviewRequested)), Care::Dismissed);
+        assert_eq!(care(merged(Reason::Assigned)), Care::Dismissed);
+        assert_eq!(care(merged(Reason::ApprovalRequired)), Care::Dismissed);
+        assert_eq!(care(merged(Reason::Mention)), Care::Later);
     }
 
     #[test]

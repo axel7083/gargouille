@@ -24,7 +24,7 @@ use std::time::Duration;
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
 use gargouille_source::{Connector, Quota, Receipt, SourceKind};
 use gargouille_store::{Commit, Store};
-use tokio::sync::{Notify, broadcast, watch};
+use tokio::sync::{broadcast, watch};
 
 pub use attention::{Facts, care};
 pub use config::SourcesConfig;
@@ -125,6 +125,8 @@ pub struct ConnectionStatus {
 pub struct FeedStatus {
     /// Being read right now.
     pub syncing: bool,
+    /// How many times it was read since the engine started, successfully or not.
+    pub polls: u64,
     /// When it was last read.
     pub last_poll_at: Option<Timestamp>,
     /// When it will be read next.
@@ -136,7 +138,8 @@ pub struct FeedStatus {
 /// The engine. Dropping it stops its runtime and every sync.
 pub struct Engine {
     shared: Arc<Shared>,
-    runtime: tokio::runtime::Runtime,
+    /// Taken on drop, to shut down without waiting.
+    runtime: Option<tokio::runtime::Runtime>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -154,9 +157,12 @@ pub(crate) struct Shared {
     changes: broadcast::Sender<Commit>,
     notifications: broadcast::Sender<Notification>,
     status: watch::Sender<Status>,
-    wake: Notify,
+    /// Bumped by `sync_now`; each feed loop watches it, so a request made while a feed is being
+    /// read is not lost.
+    wake: watch::Sender<u64>,
     poll_interval: Duration,
     /// Items updated before this were known before the engine started: no notification for them.
+    /// A few minutes before the start: forges stamp to the second, and their clock and ours differ.
     started_at: Timestamp,
 }
 
@@ -212,19 +218,23 @@ impl Engine {
             changes: broadcast::channel(256).0,
             notifications: broadcast::channel(64).0,
             status: watch::channel(Status::default()).0,
-            wake: Notify::new(),
+            wake: watch::channel(0).0,
             poll_interval: options.poll_interval,
-            started_at: Timestamp::now(),
+            started_at: Timestamp(Timestamp::now().0 - NOTIFY_GRACE_MS),
         });
         runtime.spawn(sync::start(Arc::clone(&shared), options.kinds, options.tokens));
-        Ok(Self { shared, runtime })
+        Ok(Self {
+            shared,
+            runtime: Some(runtime),
+        })
     }
 
     fn spawn<T: Send + 'static>(
         &self,
         work: impl FnOnce(Arc<Shared>) -> futures::future::BoxFuture<'static, Result<T>>,
     ) -> Handle<T> {
-        Handle::spawn(self.runtime.handle(), work(Arc::clone(&self.shared)))
+        let runtime = self.runtime.as_ref().expect("the runtime lives until drop");
+        Handle::spawn(runtime.handle(), work(Arc::clone(&self.shared)))
     }
 
     /// The inbox: every feed's entries merged per item, with the care the rules give them.
@@ -268,7 +278,9 @@ impl Engine {
 
     /// Reads every feed now instead of waiting.
     pub fn sync_now(&self) {
-        self.shared.wake.notify_waiters();
+        self.shared
+            .wake
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
 
     /// What every write transaction changed: the desktop's bridge listens to this.
@@ -289,6 +301,21 @@ impl Engine {
         self.shared.status.subscribe()
     }
 }
+
+impl Drop for Engine {
+    /// Stops the runtime without waiting for its work: a UI thread dropping the engine never
+    /// blocks on a database call or a keychain prompt, and a drop inside an async context does not
+    /// panic. Work in flight is abandoned; every write is a transaction, so nothing half-written
+    /// stays.
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+/// How far before the engine's start an item's update still counts as new.
+const NOTIFY_GRACE_MS: i64 = 5 * 60 * 1000;
 
 #[cfg(test)]
 mod tests;

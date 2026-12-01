@@ -325,30 +325,101 @@ fn a_follow_up_is_performed_and_logged_with_its_parent() {
     assert_eq!(follow_up.parent, Some(comment.id));
 }
 
+/// Waits until the feed was read more than `before` times, and the reader is idle again.
+fn polled_after(engine: &Engine, before: u64) {
+    let status = engine.status();
+    eventually(|| {
+        status
+            .borrow()
+            .feeds
+            .get("inbox")
+            .is_some_and(|feed| !feed.syncing && feed.polls > before)
+    });
+}
+
+fn last_poll(engine: &Engine) -> u64 {
+    engine.status().borrow().feeds.get("inbox").map_or(0, |feed| feed.polls)
+}
+
 #[test]
 fn a_new_needs_me_item_is_notified_once() {
     let dir = TempDir::new();
     let script = Arc::new(Script::default());
-    let engine_start = Timestamp::now();
-    let fresh = Timestamp(engine_start.0 + 60_000);
-    script.polls.lock().unwrap().extend([
-        Ok(poll(
-            vec![
-                entry(1, Reason::ReviewRequested, fresh),
-                entry(2, Reason::Mention, Timestamp(1)),
-            ],
-            "e1",
-        )),
-        Ok(poll(vec![entry(1, Reason::ReviewRequested, fresh)], "e2")),
-    ]);
+    let fresh = Timestamp(Timestamp::now().0 + 60_000);
     let engine = start(&dir, &script);
+    // The first poll (nothing scripted: unchanged) is done before we listen.
+    polled_after(&engine, 0);
     let mut notifications = engine.notifications();
 
-    let first = futures::executor::block_on(notifications.recv()).unwrap();
-    assert_eq!(first.key, key(1), "item 2 was known before the engine started");
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, fresh),
+            entry(2, Reason::Mention, Timestamp(1)),
+        ],
+        "e1",
+    )));
+    let before = last_poll(&engine);
     engine.sync_now();
-    std::thread::sleep(Duration::from_millis(200));
+    polled_after(&engine, before);
+    let first = notifications.try_recv().unwrap();
+    assert_eq!(first.key, key(1), "item 2 was known long before the engine started");
+    assert!(notifications.try_recv().is_err());
+
+    // The same version again: not told twice.
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, fresh)], "e2")));
+    let before = last_poll(&engine);
+    engine.sync_now();
+    polled_after(&engine, before);
+    assert!(script.polls.lock().unwrap().is_empty(), "the second poll ran");
     assert!(notifications.try_recv().is_err(), "the same version is not told twice");
+}
+
+#[test]
+fn a_sync_requested_while_a_feed_is_read_is_not_lost() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start(&dir, &script);
+    polled_after(&engine, 0);
+    // Ask twice in a row: the second request lands while the first poll may be running.
+    let before = last_poll(&engine);
+    engine.sync_now();
+    engine.sync_now();
+    polled_after(&engine, before);
+    let between = last_poll(&engine);
+    // Whatever the timing, one more poll follows a request made during a poll.
+    engine.sync_now();
+    polled_after(&engine, between);
+}
+
+#[test]
+fn done_on_an_item_whose_source_is_not_connected_says_so() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::Mention, Timestamp(100))], "e1")));
+    let engine = start(&dir, &script);
+    eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
+    engine.shared.connectors.write().unwrap().clear();
+
+    let outcome = futures::executor::block_on(engine.mark_done(key(1), Origin::Cli));
+
+    assert!(matches!(outcome, Err(Error::NotConnected(_))), "{outcome:?}");
+    assert!(inbox(&engine, InboxQuery::default()).is_empty(), "still done here");
+}
+
+#[test]
+fn dropping_the_engine_inside_async_code_neither_blocks_nor_panics() {
+    let dir = TempDir::new();
+    let engine = start(&dir, &Arc::new(Script::default()));
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    runtime.block_on(async move { drop(engine) });
 }
 
 #[test]

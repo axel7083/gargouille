@@ -17,6 +17,8 @@ const FLATHUB: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
 /// flatpak-builder-lint, as Flathub runs it (building uses the system's flatpak-builder: inside
 /// this sandbox it would not see the user installation holding the SDK).
 const BUILDER: &str = "org.flatpak.Builder";
+/// Checks of flatpak-builder-lint we do not pass, each with its reason.
+const LINT_EXCEPTIONS: &str = "flatpak/lint-exceptions.json";
 
 /// Builds the Flatpak, lints it, installs it for the user and checks the installed app.
 pub fn flatpak() -> Result<()> {
@@ -65,7 +67,15 @@ pub fn flatpak() -> Result<()> {
     let lint = |kind: &str, path: &Path| {
         let mut command = Command::new("flatpak");
         command
-            .args(["run", "--command=flatpak-builder-lint", BUILDER, kind])
+            .args([
+                "run",
+                "--command=flatpak-builder-lint",
+                BUILDER,
+                "--exceptions",
+                "--user-exceptions",
+            ])
+            .arg(root.join(LINT_EXCEPTIONS))
+            .arg(kind)
             .arg(path);
         run(&mut command)
     };

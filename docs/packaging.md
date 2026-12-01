@@ -33,7 +33,8 @@ linter). It:
 2. builds the manifest, which only installs that binary, the desktop file and the AppStream
    metadata (`flatpak/`), with `flatpak-builder`;
 3. lints the manifest and the repository with `flatpak-builder-lint` from `org.flatpak.Builder`,
-   as Flathub does;
+   as Flathub does, except the checks listed with their reason in `flatpak/lint-exceptions.json`
+   (`appid-url-not-reachable`: `gargouille.dev` does not serve a site);
 4. installs the bundle (`target/flatpak/gargouille.flatpak`) for the user, and checks that
    `gargouille --version` and `gargouille update --info` (`install Flatpak`, `updater off`) are
    right.

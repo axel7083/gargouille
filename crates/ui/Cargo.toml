@@ -9,15 +9,26 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-# Every component state as a story, rendered by the gallery.
+# Every component state as a story, rendered by the gallery and the visual tests.
 stories = []
+# Offscreen rendering of stories and golden-image comparison (`test_support`).
+test-support = ["stories", "gpui-kit/test-support", "dep:anyhow", "dep:image"]
 
 [dependencies]
+anyhow = { workspace = true, optional = true }
 gpui-kit.workspace = true
+image = { workspace = true, optional = true }
 
 [[bin]]
 name = "gallery"
 required-features = ["stories"]
+
+# Only through `cargo xtask visual`: it needs the pinned Mesa build (docs/testing.md).
+[[test]]
+name = "visual"
+test = false
+harness = false
+required-features = ["test-support"]
 
 [lints]
 workspace = true

@@ -3,6 +3,12 @@
 //! Commands:
 //! - `check-docs`: the crate table of `docs/architecture.md` lists exactly the workspace's packages.
 //! - `check-deps`: no gpui crate is in the dependency graph twice (gpui-kit pins them together).
+//! - `visual [cargo test arguments]`: the golden-image test of the component stories, with the
+//!   pinned Mesa (Linux).
+//! - `bless [--from-run <id>]`: rendered images become the goldens, from a CI run or the last
+//!   local `visual`.
+
+mod visual;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -15,27 +21,34 @@ const ARCHITECTURE: &str = "docs/architecture.md";
 const TABLE_START: &str = "<!-- crates:start -->";
 const TABLE_END: &str = "<!-- crates:end -->";
 
+const USAGE: &str = "usage: cargo xtask <command>
+
+commands:
+  check-docs
+  check-deps
+  visual [cargo test arguments]
+  bless [--from-run <CI run id>]";
+
 fn main() -> ExitCode {
-    let command = std::env::args().nth(1);
-    let Some(task) = command.as_deref().and_then(task) else {
-        eprintln!("usage: cargo xtask <command>\n\ncommands:\n  check-docs\n  check-deps");
-        return ExitCode::FAILURE;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match args.as_slice() {
+        ["check-docs"] => check_docs(),
+        ["check-deps"] => check_deps(),
+        ["visual", cargo_args @ ..] => visual::visual(cargo_args),
+        ["bless"] => visual::bless(None),
+        ["bless", "--from-run", run] => visual::bless(Some(run)),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::FAILURE;
+        }
     };
-    match task() {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");
             ExitCode::FAILURE
         }
-    }
-}
-
-/// The function behind a command name.
-fn task(name: &str) -> Option<fn() -> Result<()>> {
-    match name {
-        "check-docs" => Some(check_docs),
-        "check-deps" => Some(check_deps),
-        _ => None,
     }
 }
 

@@ -6,7 +6,7 @@ Gargouille will do the same with the flood of notifications from GitHub, GitLab 
 **Status: nothing to run yet.** The work is tracked in the
 [1.0.0 milestone](https://github.com/axel7083/gargouille/milestone/1).
 
-- [Architecture](docs/architecture.md) · [Guidelines](docs/guidelines.md) ·
+- [Architecture](docs/architecture.md) · [Guidelines](docs/guidelines.md) · [Testing](docs/testing.md) ·
   [Dependencies](docs/dependencies.md) · [Decisions](docs/decisions/)
 - [Contributing](CONTRIBUTING.md) · [Reporting a vulnerability](SECURITY.md)
 

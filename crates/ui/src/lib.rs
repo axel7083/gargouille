@@ -8,6 +8,8 @@ mod card;
 mod meta_label;
 #[cfg(feature = "stories")]
 pub mod stories;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 pub use card::Card;
 pub use meta_label::MetaLabel;

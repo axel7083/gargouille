@@ -11,7 +11,7 @@ use crate::{Card, MetaLabel};
 pub struct Story {
     /// Unique, kebab-case: it names the story's image in the visual tests.
     pub name: &'static str,
-    /// The area the story is drawn in.
+    /// The area the story is drawn in, padding included (`p_2` on each side).
     pub size: Size<Rems>,
     /// Draws the story.
     pub render: fn(&mut Window, &mut App) -> AnyElement,
@@ -23,12 +23,12 @@ pub fn stories() -> Vec<Story> {
     vec![
         Story {
             name: "meta-label",
-            size: size(rems(16.), rems(2.)),
+            size: size(rems(18.), rems(2.5)),
             render: |_, _| MetaLabel::new("Opened 3 days ago by acme-bot").into_any_element(),
         },
         Story {
             name: "card",
-            size: size(rems(20.), rems(6.)),
+            size: size(rems(21.), rems(7.)),
             render: |_, _| {
                 Card::new("card")
                     .label("Brief")
@@ -38,7 +38,7 @@ pub fn stories() -> Vec<Story> {
         },
         Story {
             name: "card-with-meta-label",
-            size: size(rems(20.), rems(7.)),
+            size: size(rems(21.), rems(9.)),
             render: |_, _| {
                 Card::new("card")
                     .label("Brief")

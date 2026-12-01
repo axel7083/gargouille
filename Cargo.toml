@@ -17,6 +17,9 @@ cargo_metadata = "0.23"
 etcetera = "0.11"
 # Exact: gpui-kit pins gpui-pre, and every gpui crate must come from its pins.
 gpui-kit = "=0.12.0"
+# PNG only: the version gpui already uses.
+image = { version = "0.25", default-features = false, features = ["png"] }
+sha2 = "0.11"
 thiserror = "2"
 
 [workspace.lints.rust]
@@ -38,3 +41,18 @@ gpui-pre-platform = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 
+
+# CI builds everything once and runs little of it: no debug info (faster links, smaller caches)
+# and none of the dev profile's optimisation of the UI stack.
+[profile.ci]
+inherits = "dev"
+debug = false
+
+[profile.ci.package]
+gpui-pre = { opt-level = 0 }
+gpui-component = { opt-level = 0 }
+gpui-kit = { opt-level = 0 }
+gpui-kit-assets = { opt-level = 0 }
+gpui-pre-platform = { opt-level = 0 }
+taffy = { opt-level = 0 }
+ttf-parser = { opt-level = 0 }

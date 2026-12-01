@@ -50,6 +50,11 @@ CI builds with the `ci` profile (`Cargo.toml`): no debug info and no optimisatio
 builds and caches small; `Swatinem/rust-cache` (through the toolchain action) restores `target/`
 between runs.
 
+Pull requests also get a dependency review (a new dependency with a known vulnerability fails
+it). [CodeQL](.github/workflows/codeql.yml) scans the Rust code and the workflows, and
+[OpenSSF Scorecard](.github/workflows/scorecard.yml) the repository's supply-chain practices,
+on every change to `main` and weekly; both report in Security → Code scanning.
+
 Actions are official or widely maintained, and pinned by commit SHA with the version as a comment.
 Renovate bumps both.
 

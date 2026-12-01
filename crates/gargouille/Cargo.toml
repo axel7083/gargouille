@@ -31,3 +31,17 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
+
+# Packages (docs/packaging.md): `cargo xtask package` builds the binary and runs cargo-packager.
+[package.metadata.packager]
+product-name = "Gargouille"
+identifier = "dev.gargouille.Gargouille"
+binaries = [{ path = "gargouille", main = true }]
+
+[package.metadata.packager.nsis]
+# Per user, without administrator rights: the updater can replace it.
+installer-mode = "currentUser"
+
+[package.metadata.packager.macos]
+# gpui-kit's minimum.
+minimum-system-version = "15.0"

@@ -5,7 +5,7 @@
 | Unit | `#[test]` for logic, run by `cargo test` / `cargo nextest run` | Linux, macOS, Windows |
 | Interaction | `#[gpui_kit::test]` with gpui-kit's `test-support`: open the real window, find elements by id, check role, label and key bindings (`crates/gargouille/tests/ui.rs`) | Linux, macOS, Windows |
 | Visual | Every component story, light and dark, rendered offscreen and compared with a reviewed golden image | Linux (CI job `visual`) |
-| Smoke | `cargo xtask smoke`: the built app prints `gargouille <version>` for `--version`, starts, and logs `window opened` within a minute, with no panic or error | Linux (on Xvfb), macOS, Windows (CI job `smoke`) |
+| Smoke | `cargo xtask smoke`: the app prints `gargouille <version>` for `--version` and its installation for `update --info`, starts, and logs `window opened` within a minute, with no panic or error. With `--packaged`, the app runs from its [package](packaging.md), installed (macOS: `MacApp`, Windows: `WindowsInstaller`) | Linux (the binary, on Xvfb), macOS and Windows (packaged); CI job `smoke` |
 
 ## Visual tests
 

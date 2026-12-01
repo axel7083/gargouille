@@ -19,7 +19,8 @@ first use. [gpui-kit](https://gpui-kit.com/docs/installation) needs:
 
 Linux also needs a working Vulkan driver to draw.
 
-Run the app with `cargo run -p gargouille`.
+Run the app with `cargo run -p gargouille`. Its package for your OS (macOS, Windows): `cargo xtask package`, see
+[docs/packaging.md](docs/packaging.md).
 
 The components can be reviewed in the gallery:
 

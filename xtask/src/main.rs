@@ -5,10 +5,13 @@
 //! - `check-deps`: no gpui crate is in the dependency graph twice (gpui-kit pins them together).
 //! - `visual [cargo test arguments]`: the golden-image test of the component stories, with the
 //!   pinned Mesa (Linux).
-//! - `smoke [cargo build arguments]`: the app binary prints its version, starts and opens its window.
+//! - `package [--profile P] [--features F]`: the app's package for this OS (macOS, Windows).
+//! - `smoke [cargo build arguments | --packaged [--profile P] [--features F]]`: the app prints its
+//!   version and installation, starts and opens its window.
 //! - `bless [--from-run <id>]`: rendered images become the goldens, from a CI run or the last
 //!   local `visual`.
 
+mod package;
 mod smoke;
 mod visual;
 
@@ -29,7 +32,8 @@ commands:
   check-docs
   check-deps
   visual [cargo test arguments]
-  smoke [cargo build arguments]
+  package [--profile P] [--features F]
+  smoke [cargo build arguments | --packaged [--profile P] [--features F]]
   bless [--from-run <CI run id>]";
 
 fn main() -> ExitCode {
@@ -39,7 +43,10 @@ fn main() -> ExitCode {
         ["check-docs"] => check_docs(),
         ["check-deps"] => check_deps(),
         ["visual", cargo_args @ ..] => visual::visual(cargo_args),
-        ["smoke", cargo_args @ ..] => smoke::smoke(cargo_args),
+        ["package", args @ ..] => package::Build::parse(args)
+            .and_then(|build| package::package(&build))
+            .map(drop),
+        ["smoke", args @ ..] => smoke::smoke(args),
         ["bless"] => visual::bless(None),
         ["bless", "--from-run", run] => visual::bless(Some(run)),
         _ => {

@@ -1,4 +1,5 @@
-//! `cargo xtask smoke`: the real app binary starts and opens its window.
+//! `cargo xtask smoke`: the real app starts and opens its window; with `--packaged`, the app
+//! installed from its package (docs/testing.md).
 
 use std::io::{BufRead as _, BufReader};
 use std::path::PathBuf;
@@ -10,15 +11,21 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail, ensure};
 use cargo_metadata::{Message, MetadataCommand};
 
+use crate::package::{self, Package};
+
 /// How long the app may take to open its window (cold start on a CI runner).
 const TIMEOUT: Duration = Duration::from_secs(60);
 /// The log line `main.rs` writes once the window is open.
 const OPENED: &str = "window opened";
 
-/// Builds the app (`cargo_args` go to `cargo build`), checks `--version`, then starts it and
+/// Builds the app (`args` go to `cargo build`), or with `--packaged [--profile P] [--features F]`
+/// packages and installs it; checks `--version` and how it was installed, then starts it and
 /// waits for its window.
-pub fn smoke(cargo_args: &[&str]) -> Result<()> {
-    let app = build(cargo_args)?;
+pub fn smoke(args: &[&str]) -> Result<()> {
+    let (app, install) = match args {
+        ["--packaged", rest @ ..] => installed(&package::package(&package::Build::parse(rest)?)?)?,
+        cargo_args => (build(cargo_args)?, "Other"),
+    };
 
     let version = Command::new(&app)
         .arg("--version")
@@ -31,6 +38,17 @@ pub fn smoke(cargo_args: &[&str]) -> Result<()> {
         "`gargouille --version` printed {printed:?}, expected {expected:?}"
     );
     println!("ok {expected}");
+
+    let info = Command::new(&app)
+        .args(["update", "--info"])
+        .output()
+        .context("running update --info")?;
+    let info = String::from_utf8_lossy(&info.stdout);
+    ensure!(
+        info.lines().any(|line| line == format!("install {install}")),
+        "`gargouille update --info` printed {info:?}, expected `install {install}`"
+    );
+    println!("ok install {install}");
 
     let mut child = Command::new(&app)
         .stdout(Stdio::null())
@@ -74,6 +92,25 @@ pub fn smoke(cargo_args: &[&str]) -> Result<()> {
             Ok(())
         }
         Err(message) => bail!(message),
+    }
+}
+
+/// The app's binary inside `package`, installed when the package is an installer, and the
+/// installation `update --info` must report.
+fn installed(package: &Package) -> Result<(PathBuf, &'static str)> {
+    match package {
+        Package::MacApp(app) => Ok((app.join("Contents/MacOS/gargouille"), "MacApp")),
+        Package::WindowsInstaller(setup) => {
+            let dir = setup.with_file_name("installed");
+            // NSIS: /S silent, /D the directory (last, unquoted, absolute).
+            let status = Command::new(setup)
+                .arg("/S")
+                .arg(format!("/D={}", std::path::absolute(&dir)?.display()))
+                .status()
+                .with_context(|| format!("running {}", setup.display()))?;
+            ensure!(status.success(), "the installer failed: {status}");
+            Ok((dir.join("gargouille.exe"), "WindowsInstaller"))
+        }
     }
 }
 

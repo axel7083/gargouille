@@ -12,61 +12,113 @@ use gargouille_source::http::{Request, Transport};
 use crate::api;
 
 /// The latest comments shown.
-const COMMENTS: &str = "50";
+const COMMENTS: usize = 50;
+/// Pages read at most for one list (reviews, check runs): 1 000 entries.
+const MAX_PAGES: usize = 10;
 
-/// Facts, merge box (while open), reviews, checks and the latest comments of pull request
-/// `number` in `repository`.
+/// Description, facts, merge box (while open), reviews, checks and the latest comments of pull
+/// request `number` in `repository`.
 pub(crate) async fn pull_request(transport: &dyn Transport, repository: &str, number: u64) -> Result<Vec<Section>> {
     let base = format!("/repos/{repository}");
     let (pull, reviews, settings, comments) = futures::try_join!(
         get::<api::Pull>(transport, Request::get(format!("{base}/pulls/{number}"))),
-        get::<Vec<api::Review>>(
+        pages::<api::Review, Vec<api::Review>>(
             transport,
-            Request::get(format!("{base}/pulls/{number}/reviews")).query("per_page", "100")
+            Request::get(format!("{base}/pulls/{number}/reviews")).query("per_page", "100"),
+            |page| page,
         ),
         get::<api::RepositorySettings>(transport, Request::get(base.clone())),
         comments(transport, &base, number),
     )?;
-    let checks: api::CheckRuns = get(
-        transport,
-        Request::get(format!("{base}/commits/{}/check-runs", pull.head.sha)).query("per_page", "100"),
-    )
-    .await?;
+    let commit = format!("{base}/commits/{}", pull.head.sha);
+    let (runs, statuses) = futures::try_join!(
+        pages::<api::CheckRun, api::CheckRuns>(
+            transport,
+            Request::get(format!("{commit}/check-runs")).query("per_page", "100"),
+            |page| page.check_runs,
+        ),
+        get::<api::CombinedStatus>(
+            transport,
+            Request::get(format!("{commit}/status")).query("per_page", "100")
+        ),
+    )?;
 
-    let mut sections = vec![Section::Facts(vec![
-        fact("base", &pull.base.name),
-        fact("head", &pull.head.name),
-        fact("changes", &format!("+{} −{}", pull.additions, pull.deletions)),
-        fact("files", &pull.changed_files.to_string()),
-    ])];
+    let mut sections = vec![
+        Section::Description(pull.body.clone()),
+        Section::Facts(vec![
+            fact("base", &pull.base.name),
+            fact("head", &pull.head.name),
+            fact("changes", &format!("+{} −{}", pull.additions, pull.deletions)),
+            fact("files", &pull.changed_files.to_string()),
+        ]),
+    ];
     if pull.state == "open" && !pull.merged {
         sections.push(Section::Merge(mergeability(&pull, &settings)));
     }
     sections.push(Section::Reviews(reviews_of(&pull, reviews)));
-    sections.push(Section::Checks(checks.check_runs.into_iter().map(check).collect()));
+    let checks = runs
+        .into_iter()
+        .map(check)
+        .chain(statuses.statuses.into_iter().map(status_check))
+        .collect();
+    sections.push(Section::Checks(checks));
     sections.push(Section::Discussion(comments));
     Ok(sections)
 }
 
-/// The latest comments of issue `number` in `repository`.
+/// The description and the latest comments of issue `number` in `repository`.
 pub(crate) async fn issue(transport: &dyn Transport, repository: &str, number: u64) -> Result<Vec<Section>> {
-    let comments = comments(transport, &format!("/repos/{repository}"), number).await?;
-    Ok(vec![Section::Discussion(comments)])
+    let base = format!("/repos/{repository}");
+    let (issue, comments) = futures::try_join!(
+        get::<api::Issue>(transport, Request::get(format!("{base}/issues/{number}"))),
+        comments(transport, &base, number),
+    )?;
+    Ok(vec![Section::Description(issue.body), Section::Discussion(comments)])
 }
 
 async fn get<T: serde::de::DeserializeOwned>(transport: &dyn Transport, request: Request) -> Result<T> {
     transport.send(request).await?.json()
 }
 
-/// The latest page of comments: GitHub lists them oldest first.
+/// Every page of a list, following `Link: rel="next"`, at most [`MAX_PAGES`].
+async fn pages<T, P: serde::de::DeserializeOwned>(
+    transport: &dyn Transport,
+    first: Request,
+    entries: impl Fn(P) -> Vec<T>,
+) -> Result<Vec<T>> {
+    let mut response = transport.send(first).await?;
+    let mut all = entries(response.json()?);
+    for _ in 1..MAX_PAGES {
+        let Some(next) = response.next_page() else { break };
+        response = transport.send(Request::get(next)).await?;
+        all.extend(entries(response.json()?));
+    }
+    Ok(all)
+}
+
+/// The latest [`COMMENTS`] comments. GitHub lists them oldest first: read the last page, and the
+/// one before when the last is short.
 async fn comments(transport: &dyn Transport, base: &str, number: u64) -> Result<Vec<Comment>> {
     let first = transport
-        .send(Request::get(format!("{base}/issues/{number}/comments")).query("per_page", COMMENTS))
+        .send(Request::get(format!("{base}/issues/{number}/comments")).query("per_page", COMMENTS.to_string()))
         .await?;
-    let page: Vec<api::Comment> = match first.last_page() {
-        Some(last) => transport.send(Request::get(last)).await?.json()?,
+    let mut page: Vec<api::Comment> = match first.last_page() {
+        Some(last) => {
+            let last = transport.send(Request::get(last)).await?;
+            let mut page: Vec<api::Comment> = last.json()?;
+            if page.len() < COMMENTS
+                && let Some(previous) = last.prev_page()
+            {
+                let mut before: Vec<api::Comment> = transport.send(Request::get(previous)).await?.json()?;
+                before.append(&mut page);
+                page = before;
+            }
+            page
+        }
         None => first.json()?,
     };
+    let skip = page.len().saturating_sub(COMMENTS);
+    page.drain(..skip);
     Ok(page
         .into_iter()
         .map(|comment| Comment {
@@ -166,6 +218,27 @@ fn reviews_of(pull: &api::Pull, reviews: Vec<api::Review>) -> Vec<Review> {
         }
     }
     latest
+}
+
+/// A commit status, as a check.
+fn status_check(status: api::Status) -> Check {
+    let (state, conclusion) = match status.state.as_str() {
+        "success" => (CheckStatus::Completed, Some(CheckConclusion::Success)),
+        "pending" => (CheckStatus::InProgress, None),
+        _ => (CheckStatus::Completed, Some(CheckConclusion::Failure)),
+    };
+    Check {
+        name: status.context,
+        status: state,
+        conclusion,
+        url: status.target_url,
+        run_id: None,
+        job_id: None,
+        started_at: status.created_at.as_deref().and_then(Timestamp::parse),
+        completed_at: (state == CheckStatus::Completed)
+            .then(|| status.updated_at.as_deref().and_then(Timestamp::parse))
+            .flatten(),
+    }
 }
 
 fn check(run: api::CheckRun) -> Check {

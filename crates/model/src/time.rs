@@ -26,6 +26,15 @@ impl Timestamp {
         text.parse::<jiff::Timestamp>().ok().map(|at| Self(at.as_millisecond()))
     }
 
+    /// Parses an HTTP date (`Retry-After`, `Last-Modified`): `Wed, 21 Oct 2015 07:28:00 GMT`.
+    #[must_use]
+    pub fn parse_http_date(text: &str) -> Option<Self> {
+        jiff::fmt::rfc2822::DateTimeParser::new()
+            .parse_timestamp(text)
+            .ok()
+            .map(|at| Self(at.as_millisecond()))
+    }
+
     /// As RFC 3339 in UTC, to the second: `2026-11-24T12:13:02Z`.
     #[must_use]
     pub fn to_rfc3339(self) -> String {

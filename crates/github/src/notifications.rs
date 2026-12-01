@@ -1,10 +1,10 @@
 //! The notifications feed: `GET /notifications`, read and unread, over the last days, then each
 //! changed thread's pull request or issue.
 
+use std::collections::HashMap;
 use std::sync::PoisonError;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use futures::StreamExt as _;
+use futures::{StreamExt as _, TryStreamExt as _};
 use gargouille_model::{FeedEntry, Item, ItemKey, ItemState, ItemType, Label, Reason, Timestamp};
 use gargouille_source::http::{Request, Response};
 use gargouille_source::{Error, FeedConfig, FeedState, Poll, Quota, Result};
@@ -22,13 +22,6 @@ const MAX_PAGES: usize = 20;
 /// Pull requests and issues read at once.
 const CONCURRENCY: usize = 8;
 const DAY_MS: i64 = 86_400_000;
-
-/// What a thread was last read as.
-#[derive(Debug, Clone)]
-pub(crate) struct Cached {
-    updated_at: String,
-    item: Item,
-}
 
 pub(crate) async fn poll(connector: &GitHubConnector, feed: &FeedConfig, state: &FeedState) -> Result<Poll> {
     let days = feed
@@ -86,87 +79,60 @@ pub(crate) async fn poll(connector: &GitHubConnector, feed: &FeedConfig, state: 
         pages += 1;
     }
 
-    let failed = AtomicBool::new(false);
+    // Every changed subject is read; the first failure fails the poll, so the engine backs off
+    // (the quota may be spent) and keeps what it stored: nothing half-read overwrites it.
     let read: Vec<(Option<FeedEntry>, Option<Quota>)> = futures::stream::iter(notifications)
-        .map(|notification| entry(connector, notification, &failed))
+        .map(|notification| entry(connector, notification, &state.known))
         .buffered(CONCURRENCY)
-        .collect()
-        .await;
+        .try_collect()
+        .await?;
     let mut entries = Vec::with_capacity(read.len());
     for (entry, read_quota) in read {
         quota = read_quota.or(quota);
         entries.extend(entry);
     }
-    let complete = !failed.load(Ordering::Relaxed);
     Ok(Poll {
         entries,
         unchanged: false,
-        complete,
+        complete: true,
         state: FeedState { etag, ..state.clone() },
         next_poll_after,
         quota,
     })
 }
 
-/// The entry of one notification, reading its subject unless it is unchanged. After a first
-/// failed read the others are not tried (the quota may be spent): they keep what was read before.
+/// The entry of one notification. Its subject is read unless the stored item is already as
+/// recent as the notification (`known`).
 async fn entry(
     connector: &GitHubConnector,
     notification: api::Notification,
-    failed: &AtomicBool,
-) -> (Option<FeedEntry>, Option<Quota>) {
+    known: &HashMap<ItemKey, Timestamp>,
+) -> Result<(Option<FeedEntry>, Option<Quota>)> {
     let Some((item_type, key)) = key(connector, &notification) else {
         tracing::debug!(
             kind = notification.subject.kind,
             "notification subject not supported yet; left out"
         );
-        return (None, None);
+        return Ok((None, None));
     };
-    let cached = connector
-        .subjects
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&notification.id)
-        .cloned();
+    let notified_at = Timestamp::parse(&notification.updated_at);
+    let current = notified_at.is_some_and(|at| known.get(&key).is_some_and(|stored| *stored >= at));
     let mut quota = None;
-    let item = match cached {
-        Some(cached) if cached.updated_at == notification.updated_at => cached.item,
-        cached => {
-            let read = match (&notification.subject.url, failed.load(Ordering::Relaxed)) {
-                (Some(url), false) => Some(read_subject(connector, url).await),
-                _ => None,
-            };
-            match read {
-                Some(Ok((subject, response))) => {
-                    quota = response.quota();
-                    let item = item(connector, key.clone(), item_type, &notification, Some(&subject));
-                    connector
-                        .subjects
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(
-                            notification.id.clone(),
-                            Cached {
-                                updated_at: notification.updated_at.clone(),
-                                item: item.clone(),
-                            },
-                        );
-                    item
-                }
-                // Gone, or no longer visible to the token: keep what the notification says.
-                Some(Err(Error::NotFound)) => item(connector, key.clone(), item_type, &notification, None),
-                other => {
-                    if let Some(Err(error)) = other {
-                        tracing::warn!(item = %key, "cannot read the subject: {error}");
-                    }
-                    failed.store(true, Ordering::Relaxed);
-                    cached.map_or_else(
-                        || item(connector, key.clone(), item_type, &notification, None),
-                        |cached| cached.item,
-                    )
-                }
+    let (item, keep_stored_item) = match (&notification.subject.url, current) {
+        (Some(url), false) => match read_subject(connector, url).await {
+            Ok((subject, response)) => {
+                quota = response.quota();
+                (
+                    item(connector, key.clone(), item_type, &notification, Some(&subject)),
+                    false,
+                )
             }
-        }
+            // Gone, or no longer visible to the token: listed with what the notification says,
+            // without replacing what is stored.
+            Err(Error::NotFound) => (item(connector, key.clone(), item_type, &notification, None), true),
+            Err(error) => return Err(error),
+        },
+        _ => (item(connector, key.clone(), item_type, &notification, None), true),
     };
     connector
         .threads
@@ -181,8 +147,9 @@ async fn entry(
         position: None,
         board_status: None,
         board_color: None,
+        keep_stored_item,
     };
-    (Some(entry), quota)
+    Ok((Some(entry), quota))
 }
 
 async fn read_subject(connector: &GitHubConnector, url: &str) -> Result<(api::Issue, Response)> {

@@ -1,6 +1,15 @@
 //! The parts of GitHub's REST responses we read.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+
+/// A field GitHub may send as `null` as well as leave out: both mean its default.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct User {
@@ -48,11 +57,13 @@ pub(crate) struct Issue {
     pub user: Option<User>,
     pub created_at: Option<String>,
     pub updated_at: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub labels: Vec<Label>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub draft: bool,
     pub merged_at: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub body: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,10 +89,12 @@ pub(crate) struct Pull {
     pub deletions: u64,
     #[serde(default)]
     pub changed_files: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub requested_reviewers: Vec<User>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub requested_teams: Vec<Team>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub body: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -105,7 +118,24 @@ pub(crate) struct Review {
 }
 
 #[derive(Debug, Deserialize)]
+pub(crate) struct CombinedStatus {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub statuses: Vec<Status>,
+}
+
+/// A commit status (the API before check runs; still used by many CI services).
+#[derive(Debug, Deserialize)]
+pub(crate) struct Status {
+    pub context: String,
+    pub state: String,
+    pub target_url: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub(crate) struct CheckRuns {
+    #[serde(default, deserialize_with = "null_as_default")]
     pub check_runs: Vec<CheckRun>,
 }
 
@@ -122,7 +152,7 @@ pub(crate) struct CheckRun {
 #[derive(Debug, Deserialize)]
 pub(crate) struct Comment {
     pub user: Option<User>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub body: String,
     pub created_at: String,
 }

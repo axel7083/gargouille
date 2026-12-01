@@ -45,9 +45,13 @@ impl SourceKind for GitHub {
     }
 
     fn connect(&self, connection: &ConnectionConfig, secrets: &dyn Secrets) -> Result<Arc<dyn Connector>> {
-        let host =
-            host(&connection.url).ok_or_else(|| Error::Other(format!("not a GitHub URL: {:?}", connection.url)))?;
-        let base = api_base(&connection.url, host);
+        let host = host(&connection.url).ok_or_else(|| {
+            Error::Other(format!(
+                "not an https:// GitHub URL: {:?} (tokens are only sent over HTTPS)",
+                connection.url
+            ))
+        })?;
+        let base = api_base(&host);
         let token = |usage| match connection.auth {
             Auth::None => Ok(None),
             Auth::Token => secrets
@@ -59,7 +63,7 @@ impl SourceKind for GitHub {
         let write = Http::new(&base, token(TokenUse::Write)?)?;
         Ok(Arc::new(GitHubConnector::new(
             &connection.id,
-            host,
+            &host,
             Arc::new(read),
             Arc::new(write),
         )))
@@ -67,6 +71,8 @@ impl SourceKind for GitHub {
 
     fn parse_link(&self, text: &str) -> Option<ItemKey> {
         // https://<host>/<owner>/<repo>/pull/<n>, …/issues/<n>, with anything after the number.
+        // Only hosts that are GitHub whatever the configuration: github.com and GitHub Enterprise
+        // Cloud (`*.ghe.com`). A GitLab or Gitea link has the same shape and is not ours.
         let rest = text.trim().strip_prefix("https://")?;
         let mut parts = rest.split(['/', '#', '?']);
         let (host, owner, repo, kind, number) = (
@@ -76,6 +82,11 @@ impl SourceKind for GitHub {
             parts.next()?,
             parts.next()?,
         );
+        let host = host.to_ascii_lowercase();
+        if !is_github_host(&host) || owner.is_empty() || repo.is_empty() {
+            return None;
+        }
+        let host = host.as_str();
         let number = number.parse().ok()?;
         let path = format!("{owner}/{repo}");
         match kind {
@@ -92,9 +103,6 @@ pub struct GitHubConnector {
     host: String,
     read: Arc<dyn Transport>,
     write: Arc<dyn Transport>,
-    /// The item each notification thread was last read as, with the thread's `updated_at`: an
-    /// unchanged thread is not read again.
-    subjects: Mutex<HashMap<String, notifications::Cached>>,
     /// The notification thread of each item, to mark it done.
     threads: Mutex<HashMap<ItemKey, String>>,
 }
@@ -118,7 +126,6 @@ impl GitHubConnector {
             host: host.to_owned(),
             read,
             write,
-            subjects: Mutex::default(),
             threads: Mutex::default(),
         }
     }
@@ -137,20 +144,20 @@ impl Connector for GitHubConnector {
         Box::pin(async move {
             let response = self.read.send(Request::get("/user")).await?;
             let user: api::User = response.json()?;
-            // Classic tokens list their scopes; fine-grained tokens do not say, so we assume they
-            // can do what they were given.
-            let scopes: Vec<String> = response
-                .header("x-oauth-scopes")
-                .unwrap_or_default()
-                .split(',')
-                .map(str::trim)
-                .filter(|scope| !scope.is_empty())
-                .map(str::to_owned)
-                .collect();
-            let can_write = scopes.is_empty() || scopes.iter().any(|scope| scope == "repo" || scope == "public_repo");
+            let listed = scopes(&response);
+            // Writes use the write token (the read one when there is no other): check that one.
+            let written = self.write.send(Request::get("/user")).await?;
+            let can_write = match written.header("x-oauth-scopes") {
+                // A classic token lists its scopes, possibly none.
+                Some(_) => scopes(&written)
+                    .iter()
+                    .any(|scope| scope == "repo" || scope == "public_repo"),
+                // A fine-grained token does not say; it can do what it was given.
+                None => true,
+            };
             Ok(Account {
                 login: user.login,
-                scopes,
+                scopes: listed,
                 can_write,
             })
         })
@@ -218,19 +225,37 @@ impl Connector for GitHubConnector {
     }
 }
 
-/// The host of a connection URL: `https://github.com` gives `github.com`.
-fn host(url: &str) -> Option<&str> {
-    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
-    let host = rest.split('/').next()?;
+/// The host of an `https://` connection URL, in lower case: `https://GitHub.com` gives
+/// `github.com`.
+fn host(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("https://")?;
+    let host = rest.split('/').next()?.to_ascii_lowercase();
     (!host.is_empty()).then_some(host)
 }
 
-/// The REST API of a connection: `api.github.com` for github.com, `/api/v3` on Enterprise.
-fn api_base(url: &str, host: &str) -> String {
-    if host == "github.com" {
-        "https://api.github.com".to_owned()
+/// Whether `host` is GitHub whatever the configuration: github.com, or GitHub Enterprise Cloud.
+fn is_github_host(host: &str) -> bool {
+    host == "github.com" || host.ends_with(".ghe.com")
+}
+
+/// The REST API of a host: `api.github.com`, `api.<tenant>.ghe.com` for Enterprise Cloud with
+/// data residency, `/api/v3` on an Enterprise Server.
+fn api_base(host: &str) -> String {
+    if host == "github.com" || host.ends_with(".ghe.com") {
+        format!("https://api.{host}")
     } else {
-        let scheme = if url.starts_with("http://") { "http" } else { "https" };
-        format!("{scheme}://{host}/api/v3")
+        format!("https://{host}/api/v3")
     }
+}
+
+/// The scopes a classic token lists (none for a fine-grained token).
+fn scopes(response: &gargouille_source::http::Response) -> Vec<String> {
+    response
+        .header("x-oauth-scopes")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty())
+        .map(str::to_owned)
+        .collect()
 }

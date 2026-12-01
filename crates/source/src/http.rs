@@ -133,6 +133,12 @@ impl Response {
         link(self.header("link")?, "next")
     }
 
+    /// The previous page, from the `Link` header.
+    #[must_use]
+    pub fn prev_page(&self) -> Option<String> {
+        link(self.header("link")?, "prev")
+    }
+
     /// The last page, from the `Link` header.
     #[must_use]
     pub fn last_page(&self) -> Option<String> {
@@ -190,11 +196,24 @@ impl std::fmt::Debug for Authorization {
 
 /// HTTP over reqwest: TLS verified against the operating system's trust store (internal
 /// certificate authorities work), the system proxy, timeouts.
+///
+/// Credentials only ever go to the API's own origin over HTTPS: a full URL from a response
+/// (pagination, a subject's link) must be on that origin, and redirects are followed only within
+/// it.
 #[derive(Debug, Clone)]
 pub struct Http {
     client: reqwest::Client,
-    base: String,
+    base: reqwest::Url,
     authorization: Option<Authorization>,
+}
+
+/// Redirects followed, at most.
+const MAX_REDIRECTS: usize = 5;
+
+fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str().map(str::to_ascii_lowercase) == b.host_str().map(str::to_ascii_lowercase)
+        && a.port_or_known_default() == b.port_or_known_default()
 }
 
 impl Http {
@@ -203,7 +222,7 @@ impl Http {
     ///
     /// # Errors
     ///
-    /// When the HTTP client cannot be built.
+    /// When `base` is not an `https://` URL, or the HTTP client cannot be built.
     pub fn new(base: &str, authorization: Option<Authorization>) -> Result<Self> {
         static PROVIDER: Once = Once::new();
         PROVIDER.call_once(|| {
@@ -211,7 +230,23 @@ impl Http {
             // twice is harmless (it is already installed).
             let _ = rustls::crypto::ring::default_provider().install_default();
         });
+        let base = reqwest::Url::parse(base.trim_end_matches('/'))
+            .map_err(|error| Error::Other(format!("not a URL: {base:?} ({error})")))?;
+        if base.scheme() != "https" {
+            return Err(Error::Other(format!(
+                "{base} is not HTTPS: tokens are only sent over HTTPS"
+            )));
+        }
+        let origin = base.clone();
+        let redirects = reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= MAX_REDIRECTS || !same_origin(attempt.url(), &origin) {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        });
         let client = reqwest::Client::builder()
+            .redirect(redirects)
             .user_agent(concat!("gargouille/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(60))
@@ -219,17 +254,30 @@ impl Http {
             .map_err(|error| Error::Other(format!("cannot build the HTTP client: {error}")))?;
         Ok(Self {
             client,
-            base: base.trim_end_matches('/').to_owned(),
+            base,
             authorization,
         })
     }
 
+    /// The URL of `path`: under the base, or a full URL on the base's origin.
+    fn url(&self, path: &str) -> Result<reqwest::Url> {
+        if path.contains("://") {
+            let url = reqwest::Url::parse(path).map_err(|error| Error::Other(format!("not a URL: {error}")))?;
+            if !same_origin(&url, &self.base) {
+                return Err(Error::Other(format!(
+                    "refusing to send credentials to {}: not {}",
+                    url.origin().ascii_serialization(),
+                    self.base.origin().ascii_serialization()
+                )));
+            }
+            return Ok(url);
+        }
+        reqwest::Url::parse(&format!("{}{path}", self.base.as_str().trim_end_matches('/')))
+            .map_err(|error| Error::Other(format!("not a URL: {error}")))
+    }
+
     async fn send_request(&self, request: Request) -> Result<Response> {
-        let url = if request.path.starts_with("https://") || request.path.starts_with("http://") {
-            request.path.clone()
-        } else {
-            format!("{}{}", self.base, request.path)
-        };
+        let url = self.url(&request.path)?;
         let method = match request.method {
             Method::Get => reqwest::Method::GET,
             Method::Post => reqwest::Method::POST,
@@ -237,10 +285,15 @@ impl Http {
             Method::Patch => reqwest::Method::PATCH,
             Method::Delete => reqwest::Method::DELETE,
         };
-        let mut builder = self.client.request(method, &url).query(&request.query);
+        let mut builder = self.client.request(method, url).query(&request.query);
         builder = match &self.authorization {
             Some(Authorization::Bearer(token)) => builder.bearer_auth(token),
-            Some(Authorization::Header { name, value }) => builder.header(name.as_str(), value.as_str()),
+            Some(Authorization::Header { name, value }) => {
+                let mut value = reqwest::header::HeaderValue::from_str(value)
+                    .map_err(|_| Error::Other(format!("the {name} token is not a valid header value")))?;
+                value.set_sensitive(true);
+                builder.header(name.as_str(), value)
+            }
             Some(Authorization::Basic { user, password }) => builder.basic_auth(user, Some(password)),
             None => builder,
         };
@@ -296,13 +349,16 @@ pub fn check(response: Response) -> Result<Response> {
         })
         .unwrap_or_else(|| String::from_utf8_lossy(&response.body).chars().take(200).collect());
     let quota = response.quota();
-    // GitHub answers 403 both when the token may not and when the quota is spent (primary: no
-    // requests left; secondary: `Retry-After`).
-    let retry_after = response
-        .header("retry-after")
-        .and_then(|seconds| seconds.trim().parse::<i64>().ok())
-        .map(|seconds| Timestamp(Timestamp::now().0.saturating_add(seconds.saturating_mul(1000))));
-    let spent = quota.is_some_and(|quota| quota.remaining == 0) || retry_after.is_some();
+    // GitHub answers 403 both when the token may not and when a limit is hit: the primary limit
+    // (no requests left), or a secondary one (`Retry-After`, or only a message saying so).
+    let retry_after = response.header("retry-after").and_then(retry_at);
+    let secondary = {
+        let message = message.to_ascii_lowercase();
+        message.contains("secondary rate limit") || message.contains("abuse")
+    };
+    let spent = quota.is_some_and(|quota| quota.remaining == 0) || retry_after.is_some() || secondary;
+    // Without a time to wait for a secondary limit, GitHub asks for at least a minute.
+    let retry_after = retry_after.or_else(|| secondary.then(|| Timestamp(Timestamp::now().0.saturating_add(60_000))));
     Err(match status {
         429 => Error::RateLimited {
             reset_at: retry_after.or(quota.and_then(|quota| quota.reset_at)),
@@ -314,6 +370,17 @@ pub fn check(response: Response) -> Result<Response> {
         404 => Error::NotFound,
         _ => Error::Other(format!("HTTP {status}: {message}")),
     })
+}
+
+/// When `Retry-After` allows the next request: seconds from now, or an HTTP date.
+fn retry_at(value: &str) -> Option<Timestamp> {
+    let value = value.trim();
+    match value.parse::<i64>() {
+        Ok(seconds) => Some(Timestamp(
+            Timestamp::now().0.saturating_add(seconds.saturating_mul(1000)),
+        )),
+        Err(_) => Timestamp::parse_http_date(value),
+    }
 }
 
 fn quota<'a>(header: impl Fn(&str) -> Option<&'a str>) -> Option<Quota> {
@@ -439,6 +506,41 @@ mod tests {
         ));
         assert!(matches!(check(response(404, &[], "")), Err(Error::NotFound)));
         assert!(matches!(check(response(502, &[], "bad gateway")), Err(Error::Other(m)) if m.contains("502")));
+    }
+
+    #[test]
+    fn secondary_rate_limits_are_rate_limits() {
+        let without_header = response(
+            403,
+            &[("x-ratelimit-remaining", "4000"), ("x-ratelimit-limit", "5000")],
+            r#"{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}"#,
+        );
+        assert!(matches!(
+            check(without_header),
+            Err(Error::RateLimited { reset_at: Some(_) })
+        ));
+        let dated = response(403, &[("retry-after", "Wed, 21 Oct 2015 07:28:00 GMT")], "");
+        assert!(matches!(
+            check(dated),
+            Err(Error::RateLimited {
+                reset_at: Some(Timestamp(1_445_412_480_000))
+            })
+        ));
+    }
+
+    #[test]
+    fn credentials_go_only_to_the_api_origin_over_https() {
+        let http = Http::new("https://api.github.com", Some(Authorization::Bearer("t".into()))).unwrap();
+        assert!(http.url("/notifications").is_ok());
+        assert!(http.url("https://API.github.com/notifications?page=2").is_ok());
+        for elsewhere in [
+            "https://evil.example.com/notifications",
+            "http://api.github.com/notifications",
+            "https://api.github.com:8443/notifications",
+        ] {
+            assert!(http.url(elsewhere).is_err(), "{elsewhere}");
+        }
+        assert!(Http::new("http://ghe.example.com/api/v3", None).is_err());
     }
 
     #[test]

@@ -92,7 +92,9 @@ impl<'a> Writer<'a> {
         )?;
         let mut membership_changed = false;
         for entry in entries {
-            self.put_item(&entry.item)?;
+            if !entry.keep_stored_item || !self.has_item(&entry.item.key)? {
+                self.put_item(&entry.item)?;
+            }
             let key = entry.item.key.to_string();
             let reason = entry.reason.map(gargouille_model::Reason::as_str);
             // Only a new entry, or a change of what lists show, counts as a change of the feed.
@@ -199,6 +201,14 @@ impl<'a> Writer<'a> {
             self.touch(Entity::Item, key);
         }
         Ok(())
+    }
+
+    fn has_item(&self, key: &ItemKey) -> Result<bool> {
+        Ok(self
+            .transaction
+            .query_row("SELECT 1 FROM items WHERE key = ?1", [key.to_string()], |_| Ok(()))
+            .optional()?
+            .is_some())
     }
 
     fn put_labels(&self, key: &str, item: &Item) -> Result<bool> {

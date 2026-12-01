@@ -72,16 +72,23 @@ async fn run_feed(shared: Arc<Shared>, feed: FeedConfig) {
             .status
             .send_modify(|status| status.feeds.entry(feed.id.clone()).or_default().syncing = true);
         let id = feed.id.clone();
-        let previous = shared
-            .store(move |store| store.read(|r| r.feed_cursor(&id)))
+        let (previous, known) = shared
+            .store(move |store| {
+                Ok((
+                    store.read(|r| r.feed_cursor(&id))?,
+                    store.read(|r| r.feed_versions(&id))?,
+                ))
+            })
             .await
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+            .map_or_else(
+                |_| Default::default(),
+                |(cursor, known)| (cursor.unwrap_or_default(), known),
+            );
         let state = FeedState {
             cursor: previous.cursor.clone(),
             etag: previous.etag.clone(),
             last_poll_at: previous.last_poll_at,
+            known,
         };
         let now = Timestamp::now();
         let wait = match connector.poll(&feed, &state).await {

@@ -19,6 +19,8 @@ pub enum Section {
     Links(Vec<Link>),
     /// Short facts: branches, priority, fix version…
     Facts(Vec<Fact>),
+    /// What the author wrote to describe it (untrusted text).
+    Description(String),
 }
 
 /// One check of a change.

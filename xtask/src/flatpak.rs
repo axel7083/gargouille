@@ -14,7 +14,8 @@ use cargo_metadata::MetadataCommand;
 const APP_ID: &str = "dev.gargouille.Gargouille";
 const MANIFEST: &str = "flatpak/dev.gargouille.Gargouille.yml";
 const FLATHUB: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
-/// flatpak-builder and flatpak-builder-lint, as Flathub runs them.
+/// flatpak-builder-lint, as Flathub runs it (building uses the system's flatpak-builder: inside
+/// this sandbox it would not see the user installation holding the SDK).
 const BUILDER: &str = "org.flatpak.Builder";
 
 /// Builds the Flatpak, lints it, installs it for the user and checks the installed app.
@@ -47,21 +48,19 @@ pub fn flatpak() -> Result<()> {
     build_binary(root, &work, &sdk)?;
 
     let repo = work.join("repo");
-    let builder = |args: &[&str]| {
-        let mut command = Command::new("flatpak");
-        command.args(["run", "--command=flatpak-builder", BUILDER]).args(args);
-        command
-    };
-    run(builder(&[
-        "--user",
-        "--force-clean",
-        "--disable-rofiles-fuse",
-        "--install-deps-from=flathub",
-    ])
-    .arg(format!("--repo={}", repo.display()))
-    .arg(format!("--state-dir={}", work.join("state").display()))
-    .arg(work.join("build"))
-    .arg(root.join(MANIFEST)))?;
+    ensure!(
+        Command::new("flatpak-builder")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success()),
+        "flatpak-builder is not installed (apt/dnf install flatpak-builder)"
+    );
+    run(Command::new("flatpak-builder")
+        .args(["--user", "--force-clean", "--disable-rofiles-fuse"])
+        .arg(format!("--repo={}", repo.display()))
+        .arg(format!("--state-dir={}", work.join("state").display()))
+        .arg(work.join("build"))
+        .arg(root.join(MANIFEST)))?;
 
     let lint = |kind: &str, path: &Path| {
         let mut command = Command::new("flatpak");

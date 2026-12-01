@@ -22,16 +22,18 @@ configuration is `[package.metadata.packager]` in `crates/gargouille/Cargo.toml`
 cargo xtask flatpak
 ```
 
-It needs `flatpak` (the rest comes from Flathub, installed for the user: the runtime and SDK of
-`flatpak/dev.gargouille.Gargouille.yml`, and `org.flatpak.Builder`). It:
+It needs `flatpak` and `flatpak-builder` (the rest comes from Flathub, installed for the user: the
+runtime and SDK of `flatpak/dev.gargouille.Gargouille.yml`, and `org.flatpak.Builder` for the
+linter). It:
 
 1. compiles `gargouille` with `--no-default-features` (no updater) **inside
    `org.freedesktop.Sdk`**, with the rustup toolchain of `rust-toolchain.toml`: the SDK provides
    glibc and the system libraries the runtime has; the compiler is the same as everywhere else,
    so there is only one Rust version to maintain;
 2. builds the manifest, which only installs that binary, the desktop file and the AppStream
-   metadata (`flatpak/`), with `flatpak-builder` from `org.flatpak.Builder`;
-3. lints the manifest and the repository with `flatpak-builder-lint`;
+   metadata (`flatpak/`), with `flatpak-builder`;
+3. lints the manifest and the repository with `flatpak-builder-lint` from `org.flatpak.Builder`,
+   as Flathub does;
 4. installs the bundle (`target/flatpak/gargouille.flatpak`) for the user, and checks that
    `gargouille --version` and `gargouille update --info` (`install Flatpak`, `updater off`) are
    right.

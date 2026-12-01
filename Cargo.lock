@@ -2395,6 +2395,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "gargouille-engine"
+version = "0.0.0"
+dependencies = [
+ "futures",
+ "gargouille-model",
+ "gargouille-platform",
+ "gargouille-source",
+ "gargouille-store",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
 name = "gargouille-model"
 version = "0.0.0"
 dependencies = [

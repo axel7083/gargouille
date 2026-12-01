@@ -24,6 +24,8 @@ etcetera = "0.11"
 gpui-kit = "=0.12.0"
 gargouille-model = { path = "crates/model" }
 gargouille-platform = { path = "crates/platform" }
+gargouille-source = { path = "crates/source" }
+gargouille-store = { path = "crates/store" }
 gargouille-ui = { path = "crates/ui" }
 gargouille-update = { path = "crates/update", default-features = false }
 futures = "0.3"

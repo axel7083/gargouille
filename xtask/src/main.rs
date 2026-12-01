@@ -5,9 +5,11 @@
 //! - `check-deps`: no gpui crate is in the dependency graph twice (gpui-kit pins them together).
 //! - `visual [cargo test arguments]`: the golden-image test of the component stories, with the
 //!   pinned Mesa (Linux).
+//! - `smoke [cargo build arguments]`: the app binary prints its version, starts and opens its window.
 //! - `bless [--from-run <id>]`: rendered images become the goldens, from a CI run or the last
 //!   local `visual`.
 
+mod smoke;
 mod visual;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,6 +29,7 @@ commands:
   check-docs
   check-deps
   visual [cargo test arguments]
+  smoke [cargo build arguments]
   bless [--from-run <CI run id>]";
 
 fn main() -> ExitCode {
@@ -36,6 +39,7 @@ fn main() -> ExitCode {
         ["check-docs"] => check_docs(),
         ["check-deps"] => check_deps(),
         ["visual", cargo_args @ ..] => visual::visual(cargo_args),
+        ["smoke", cargo_args @ ..] => smoke::smoke(cargo_args),
         ["bless"] => visual::bless(None),
         ["bless", "--from-run", run] => visual::bless(Some(run)),
         _ => {

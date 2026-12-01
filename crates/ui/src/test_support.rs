@@ -3,23 +3,18 @@
 //!
 //! Offscreen rendering needs GPUI's headless renderer: WGPU on Linux (Mesa's lavapipe in CI).
 
-use std::borrow::Cow;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::{Bounds, Context, HeadlessAppContext, Render, Window, WindowBounds, WindowOptions, div};
 use image::{Rgba, RgbaImage};
 
 use crate::stories::Story;
-
-/// The font every image is drawn with, bundled so that no system font changes a golden.
-pub const FONT_FAMILY: &str = "Inter";
-const FONT: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 
 /// An app with a real offscreen renderer, the bundled font and no motion.
 ///
@@ -34,9 +29,7 @@ pub fn headless_app() -> HeadlessAppContext {
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(|cx| {
-        cx.text_system()
-            .add_fonts(vec![Cow::Borrowed(FONT)])
-            .expect("the bundled font loads");
+        crate::fonts::register(cx).expect("the bundled fonts load");
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
     });
@@ -50,8 +43,7 @@ pub fn headless_app() -> HeadlessAppContext {
 /// When the window cannot be opened or the renderer is missing.
 pub fn render_story(cx: &mut HeadlessAppContext, story: &Story, mode: ThemeMode) -> anyhow::Result<RgbaImage> {
     let handle = cx.update(|cx| {
-        Theme::change(mode, None, cx);
-        Theme::update(cx, |theme| theme.font_family = FONT_FAMILY.into());
+        crate::fonts::set_theme_mode(mode, cx);
         let size = story.size.map(|length| length.to_pixels(cx.theme().font_size));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {

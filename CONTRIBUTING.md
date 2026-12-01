@@ -19,6 +19,8 @@ first use. [gpui-kit](https://gpui-kit.com/docs/installation) needs:
 
 Linux also needs a working Vulkan driver to draw.
 
+Run the app with `cargo run -p gargouille`.
+
 The components can be reviewed in the gallery:
 
 ```sh

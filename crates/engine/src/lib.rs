@@ -22,7 +22,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
-use gargouille_source::{Account, Connector, Quota, Receipt, SourceKind};
+use gargouille_source::{Account, Connector, Fetched, Quota, Receipt, SourceKind};
 use gargouille_store::{Commit, Store};
 use tokio::sync::{broadcast, watch};
 
@@ -30,7 +30,7 @@ pub use attention::{Facts, care};
 pub use config::SourcesConfig;
 pub use gargouille_store::Origin;
 pub use handle::Handle;
-pub use inbox::{InboxQuery, InboxRow};
+pub use inbox::{InboxQuery, InboxRow, ItemView};
 pub use tokens::{TokenStore, account};
 /// Why receiving a notification or a change failed: missed some (`Lagged`), or the engine stopped.
 pub use tokio::sync::broadcast::error::RecvError;
@@ -253,6 +253,44 @@ impl Engine {
     /// The inbox: every feed's entries merged per item, with the care the rules give them.
     pub fn inbox(&self, query: InboxQuery) -> Handle<Vec<InboxRow>> {
         self.spawn(move |shared| Box::pin(async move { inbox::query(&shared, query).await }))
+    }
+
+    /// One item as the item panel shows it: its row, its cached details, its actions.
+    pub fn item(&self, key: ItemKey) -> Handle<Option<ItemView>> {
+        self.spawn(move |shared| Box::pin(async move { inbox::item(&shared, key).await }))
+    }
+
+    /// Reads `key`'s details from its source and stores them; a change is published when they
+    /// differ from the cached ones.
+    pub fn refresh_details(&self, key: ItemKey) -> Handle<()> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                ready(&shared).await?;
+                let lookup = key.clone();
+                let (item, cached) = shared
+                    .store(move |store| Ok((store.read(|r| r.item(&lookup))?, store.read(|r| r.details(&lookup))?)))
+                    .await?;
+                let item = item.ok_or_else(|| Error::UnknownItem(key.clone()))?;
+                let connector = shared.connector(&item.connection)?;
+                let validator = cached
+                    .and_then(|cached| cached.validator)
+                    .map(gargouille_source::Validator);
+                let fetched = connector.details(&key, validator.as_ref()).await?;
+                let now = Timestamp::now();
+                let ((), commit) = shared
+                    .store(move |store| {
+                        store.write(|w| match fetched {
+                            Fetched::Fresh { value, validator } => {
+                                w.put_details(&key, &value, validator.as_ref().map(|v| v.0.as_str()), now)
+                            }
+                            Fetched::Unchanged => Ok(()),
+                        })
+                    })
+                    .await?;
+                shared.publish(commit);
+                Ok(())
+            })
+        })
     }
 
     /// Resolves once every connection was tried: connected, or its error is in [`Engine::status`].

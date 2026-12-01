@@ -22,7 +22,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use gargouille_model::Revision;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior};
 
-pub use read::{ConnectionRow, EntryRow, FeedRow, Reader, Tier, UserState, WriteRow};
+pub use read::{ConnectionRow, Details, EntryRow, FeedRow, Reader, Tier, UserState, WriteRow};
 pub use write::{FeedCursor, Origin, Writer};
 
 /// The cache's schema version: bump it with any change to `sql/cache.sql`.

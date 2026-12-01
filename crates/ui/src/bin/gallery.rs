@@ -5,7 +5,7 @@
 //! cargo run -p gargouille-ui --features stories --bin gallery -- --dark  # dark
 //! ```
 
-use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Window, WindowOptions};
@@ -48,7 +48,8 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
-            Theme::change(mode, None, cx);
+            gargouille_ui::fonts::register(cx).expect("the bundled fonts load");
+            gargouille_ui::fonts::set_theme_mode(mode, cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|_| Gallery { stories: stories() })
             })

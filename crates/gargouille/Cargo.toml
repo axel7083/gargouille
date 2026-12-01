@@ -1,0 +1,25 @@
+[package]
+name = "gargouille"
+description = "The Gargouille app."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+gargouille-platform.workspace = true
+gargouille-ui.workspace = true
+gpui-kit.workspace = true
+rust-i18n.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

@@ -14,13 +14,19 @@ publish = false
 [workspace.dependencies]
 anyhow = "1"
 cargo_metadata = "0.23"
+clap = { version = "4", features = ["derive"] }
 etcetera = "0.11"
 # Exact: gpui-kit pins gpui-pre, and every gpui crate must come from its pins.
 gpui-kit = "=0.12.0"
+gargouille-platform = { path = "crates/platform" }
+gargouille-ui = { path = "crates/ui" }
 # PNG only: the version gpui already uses.
 image = { version = "0.25", default-features = false, features = ["png"] }
+rust-i18n = "4.2"
 sha2 = "0.11"
 thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "fmt", "std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

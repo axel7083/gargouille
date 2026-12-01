@@ -5,6 +5,7 @@
 //! Each one renders with an element id, an accessibility role and, where it has one, a label.
 
 mod card;
+pub mod fonts;
 mod meta_label;
 #[cfg(feature = "stories")]
 pub mod stories;

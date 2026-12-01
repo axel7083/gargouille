@@ -1,0 +1,8 @@
+_version: 2
+
+app.name:
+  en: Gargouille
+menu.quit:
+  en: Quit Gargouille
+workspace.empty:
+  en: Nothing here yet.

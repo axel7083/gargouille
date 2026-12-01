@@ -1,0 +1,8 @@
+# Link check of the Markdown files (CI `lint` job).
+
+# The repository is private: its own issue, milestone and advisory pages answer 404 to an
+# anonymous request.
+exclude = ['^https://github\.com/axel7083/gargouille(/|$)']
+
+max_retries = 3
+accept = [200, 429]

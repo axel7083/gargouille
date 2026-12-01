@@ -1,0 +1,23 @@
+[package]
+name = "gargouille-ui"
+description = "Gargouille's components, on top of gpui-kit."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Every component state as a story, rendered by the gallery.
+stories = []
+
+[dependencies]
+gpui-kit.workspace = true
+
+[[bin]]
+name = "gallery"
+required-features = ["stories"]
+
+[lints]
+workspace = true

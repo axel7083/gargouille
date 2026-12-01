@@ -11,3 +11,16 @@ Where a tool can enforce a rule, it does; the column says which.
 | Formatting | `rustfmt` (`max_width = 120`) |
 | A maintained crate over our own code | review, [dependencies](dependencies.md), `cargo deny` |
 | One crate per capability once its state and boundary merit it; no catch-all `shared` crate; group by capability, not by `models/`, `views/` | review |
+
+## GPUI
+
+From the [gpui-kit Coding Guides](https://gpui-kit.com/docs/coding-guides).
+
+| Rule | Enforced by |
+|---|---|
+| No `px(…)` or raw colour (`rgb`, `rgba`, `hsla`): sizes from rem helpers (`p_4`, `gap_2`, `text_xs`) and theme values, colours from theme roles (`cx.theme().border`) | clippy `disallowed-methods` |
+| A view owns its background work: it stores the `Task` (dropping it cancels it) and shows a failure as state | clippy `disallowed-methods` (`Task::detach`, `detach_and_log_err`); one-shot work may detach with an `#[allow]` and its reason |
+| Components are `RenderOnce` builders implementing `Styled` (and `ParentElement` when they hold children) | review |
+| Every component renders with an element id and an accessibility role; a label when it has a name | review |
+| One version of each gpui crate: gpui-kit pins them | `cargo xtask check-deps` |
+

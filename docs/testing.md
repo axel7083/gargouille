@@ -6,6 +6,7 @@
 | Interaction | `#[gpui_kit::test]` with gpui-kit's `test-support`: open the real window, find elements by id, check role, label and key bindings (`crates/gargouille/tests/ui.rs`) | Linux, macOS, Windows |
 | Visual | Every component story, light and dark, rendered offscreen and compared with a reviewed golden image | Linux (CI job `visual`) |
 | Smoke | `cargo xtask smoke`: the app prints `gargouille <version>` for `--version` and its installation for `update --info`, starts, and logs `window opened` within a minute, with no panic or error. With `--packaged`, the app runs from its [package](packaging.md), installed (macOS: `MacApp`, Windows: `WindowsInstaller`) | Linux (the binary, on Xvfb), macOS and Windows (packaged); CI job `smoke` |
+| Update | `cargo xtask update-e2e`: version 0.0.1 and 0.0.2 are built, packaged and signed with the test key; 0.0.1 is installed and must refuse a package signed for another file, and one signed as another version than the manifest advertises; then `gargouille update --yes` must leave 0.0.2 installed ([updates](updates.md)) | macOS (CI job `update`, required); Windows (workflow `update-e2e.yml`, nightly and on demand) |
 
 ## Visual tests
 

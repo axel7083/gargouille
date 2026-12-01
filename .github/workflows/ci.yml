@@ -163,3 +163,17 @@ jobs:
       - name: The packaged app installs, starts and opens its window
         if: runner.os != 'Linux'
         run: cargo xtask smoke --packaged --profile ci
+
+  update:
+    name: update (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - name: An installed 0.0.1 updates itself to 0.0.2, and refuses bad packages
+        run: cargo xtask update-e2e

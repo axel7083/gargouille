@@ -9,13 +9,20 @@ use cargo_metadata::{Metadata, MetadataCommand};
 
 const PACKAGER_REPOSITORY: &str = "https://github.com/crabnebula-dev/cargo-packager";
 
-/// What to build: a cargo profile and the app's features.
+/// What to build: a cargo profile and the app's features; where, and signed with what.
 #[derive(Debug, Clone, Default)]
 pub struct Build {
     /// `--profile`; `dev` when absent.
     pub profile: Option<String>,
     /// `--features` of the `gargouille` crate.
     pub features: Option<String>,
+    /// The workspace to build; the current one when absent.
+    pub workspace: Option<PathBuf>,
+    /// The target directory; the workspace's when absent.
+    pub target_dir: Option<PathBuf>,
+    /// A minisign private key without password: cargo-packager signs the packages with it.
+    /// Without one, the `CARGO_PACKAGER_SIGN_PRIVATE_KEY…` variables are used, if set.
+    pub signing_key: Option<PathBuf>,
 }
 
 impl Build {
@@ -34,12 +41,24 @@ impl Build {
         Ok(build)
     }
 
+    /// A cargo command in the workspace and target directory to build.
+    fn cargo(&self) -> Command {
+        let mut cargo = Command::new(env!("CARGO"));
+        if let Some(workspace) = &self.workspace {
+            cargo.current_dir(workspace);
+        }
+        if let Some(target_dir) = &self.target_dir {
+            cargo.env("CARGO_TARGET_DIR", target_dir);
+        }
+        cargo
+    }
+
     fn profile(&self) -> &str {
         self.profile.as_deref().unwrap_or("dev")
     }
 
     /// The directory under `target/` cargo writes this profile's binaries to.
-    fn output_dir(&self) -> &str {
+    pub fn output_dir(&self) -> &str {
         match self.profile() {
             "dev" | "test" => "debug",
             "release" | "bench" => "release",
@@ -67,10 +86,17 @@ pub fn package(build: &Build) -> Result<Package> {
     } else {
         bail!("Linux ships as a Flatpak only (docs/packaging.md)");
     };
-    let metadata = MetadataCommand::new().exec().context("cargo metadata")?;
+    let mut metadata = MetadataCommand::new();
+    if let Some(workspace) = &build.workspace {
+        metadata.current_dir(workspace);
+    }
+    if let Some(target_dir) = &build.target_dir {
+        metadata.env("CARGO_TARGET_DIR", target_dir);
+    }
+    let metadata = metadata.exec().context("cargo metadata")?;
     install_packager(&metadata)?;
 
-    let mut cargo = Command::new(env!("CARGO"));
+    let mut cargo = build.cargo();
     cargo
         .args(["build", "--package", "gargouille", "--bin", "gargouille", "--locked"])
         .args(["--profile", build.profile()]);
@@ -87,14 +113,19 @@ pub fn package(build: &Build) -> Result<Package> {
     if out.exists() {
         std::fs::remove_dir_all(&out)?;
     }
-    let status = Command::new(env!("CARGO"))
+    let mut packager = build.cargo();
+    packager
         .args(["packager", "--packages", "gargouille", "--formats", format])
         .arg("--binaries-dir")
         .arg(target.join(build.output_dir()))
         .arg("--out-dir")
-        .arg(&out)
-        .status()
-        .context("running cargo packager")?;
+        .arg(&out);
+    if let Some(key) = &build.signing_key {
+        packager
+            .env("CARGO_PACKAGER_SIGN_PRIVATE_KEY", key)
+            .env("CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD", "");
+    }
+    let status = packager.status().context("running cargo packager")?;
     ensure!(status.success(), "cargo packager failed");
 
     let package = if cfg!(target_os = "macos") {
@@ -176,7 +207,7 @@ mod tests {
         let dir = |profile: Option<&str>| {
             Build {
                 profile: profile.map(str::to_owned),
-                features: None,
+                ..Build::default()
             }
             .output_dir()
             .to_owned()

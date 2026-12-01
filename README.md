@@ -1,0 +1,15 @@
+# Gargouille
+
+A gargoyle carries the rain off the roof, away from the walls, and keeps watch over the cathedral.
+Gargouille will do the same with the flood of notifications from GitHub, GitLab and Jira.
+
+**Status: nothing to run yet.** The work is tracked in the
+[1.0.0 milestone](https://github.com/axel7083/gargouille/milestone/1).
+
+- [Architecture](docs/architecture.md) · [Guidelines](docs/guidelines.md) ·
+  [Dependencies](docs/dependencies.md) · [Decisions](docs/decisions/)
+- [Contributing](CONTRIBUTING.md) · [Reporting a vulnerability](SECURITY.md)
+
+## License
+
+[Apache-2.0](LICENSE).

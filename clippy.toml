@@ -1,0 +1,10 @@
+# Rules the compiler enforces instead of a review (docs/guidelines.md).
+#
+# Pedantic is on for the whole workspace (Cargo.toml). A lint we turn off is listed there with
+# its reason, never as a scattered #[allow].
+
+disallowed-methods = [
+    { path = "std::env::var", reason = "no configuration or test hook from environment variables (docs/guidelines.md)" },
+    { path = "std::env::var_os", reason = "no configuration or test hook from environment variables (docs/guidelines.md)" },
+    { path = "std::env::vars", reason = "no configuration or test hook from environment variables (docs/guidelines.md)" },
+]

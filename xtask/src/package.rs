@@ -1,0 +1,194 @@
+//! `cargo xtask package`: the app's package for this OS, built with cargo-packager
+//! (docs/packaging.md).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context as _, Result, bail, ensure};
+use cargo_metadata::{Metadata, MetadataCommand};
+
+const PACKAGER_REPOSITORY: &str = "https://github.com/crabnebula-dev/cargo-packager";
+
+/// What to build: a cargo profile and the app's features.
+#[derive(Debug, Clone, Default)]
+pub struct Build {
+    /// `--profile`; `dev` when absent.
+    pub profile: Option<String>,
+    /// `--features` of the `gargouille` crate.
+    pub features: Option<String>,
+}
+
+impl Build {
+    /// Reads `--profile <name>` and `--features <list>`.
+    pub fn parse(args: &[&str]) -> Result<Self> {
+        let mut build = Self::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let value = args.next().with_context(|| format!("{arg} needs a value"));
+            match *arg {
+                "--profile" => build.profile = Some((*value?).to_owned()),
+                "--features" => build.features = Some((*value?).to_owned()),
+                other => bail!("unknown argument {other}: expected --profile or --features"),
+            }
+        }
+        Ok(build)
+    }
+
+    fn profile(&self) -> &str {
+        self.profile.as_deref().unwrap_or("dev")
+    }
+
+    /// The directory under `target/` cargo writes this profile's binaries to.
+    fn output_dir(&self) -> &str {
+        match self.profile() {
+            "dev" | "test" => "debug",
+            "release" | "bench" => "release",
+            custom => custom,
+        }
+    }
+}
+
+/// The package built for this OS.
+#[derive(Debug)]
+pub enum Package {
+    /// macOS: the `.app` bundle.
+    MacApp(PathBuf),
+    /// Windows: the NSIS installer.
+    WindowsInstaller(PathBuf),
+}
+
+/// Builds the app and packages it for this OS; returns the package. Signing keys in the
+/// environment (`CARGO_PACKAGER_SIGN_PRIVATE_KEY…`) make cargo-packager sign the outputs.
+pub fn package(build: &Build) -> Result<Package> {
+    let format = if cfg!(target_os = "macos") {
+        "app"
+    } else if cfg!(windows) {
+        "nsis"
+    } else {
+        bail!("Linux ships as a Flatpak only (docs/packaging.md)");
+    };
+    let metadata = MetadataCommand::new().exec().context("cargo metadata")?;
+    install_packager(&metadata)?;
+
+    let mut cargo = Command::new(env!("CARGO"));
+    cargo
+        .args(["build", "--package", "gargouille", "--bin", "gargouille", "--locked"])
+        .args(["--profile", build.profile()]);
+    if let Some(features) = &build.features {
+        cargo.args(["--features", features]);
+    }
+    ensure!(
+        cargo.status().context("running cargo build")?.success(),
+        "cargo build failed"
+    );
+
+    let target = metadata.target_directory.as_std_path();
+    let out = target.join("packages").join(build.output_dir());
+    if out.exists() {
+        std::fs::remove_dir_all(&out)?;
+    }
+    let status = Command::new(env!("CARGO"))
+        .args(["packager", "--package", "gargouille", "--formats", format])
+        .arg("--binaries-dir")
+        .arg(target.join(build.output_dir()))
+        .arg("--out-dir")
+        .arg(&out)
+        .status()
+        .context("running cargo packager")?;
+    ensure!(status.success(), "cargo packager failed");
+
+    let package = if cfg!(target_os = "macos") {
+        Package::MacApp(find(&out, |path| {
+            path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        })?)
+    } else {
+        Package::WindowsInstaller(find(&out, |path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().to_lowercase().ends_with("-setup.exe"))
+        })?)
+    };
+    println!("packaged {package:?}");
+    Ok(package)
+}
+
+/// Installs the cargo-packager CLI from the revision the updater library is pinned to, unless
+/// it is already installed: packages must be signed by the same code that verifies them.
+fn install_packager(metadata: &Metadata) -> Result<()> {
+    let source = metadata
+        .packages
+        .iter()
+        .find(|package| package.name.as_str() == "cargo-packager-updater")
+        .and_then(|package| package.source.as_ref())
+        .context("cargo-packager-updater is not a dependency")?
+        .to_string();
+    let rev = revision(&source).with_context(|| format!("no revision in {source}"))?;
+
+    let installed = Command::new(env!("CARGO")).args(["install", "--list"]).output()?;
+    if String::from_utf8_lossy(&installed.stdout).contains(&format!("?rev={rev}")) {
+        return Ok(());
+    }
+    let status = Command::new(env!("CARGO"))
+        .args([
+            "install",
+            "cargo-packager",
+            "--locked",
+            "--git",
+            PACKAGER_REPOSITORY,
+            "--rev",
+            rev,
+        ])
+        .status()
+        .context("running cargo install")?;
+    ensure!(status.success(), "could not install cargo-packager {rev}");
+    Ok(())
+}
+
+/// `rev` of a git source: `git+https://…?rev=<rev>#<commit>`.
+fn revision(source: &str) -> Option<&str> {
+    let (_, query) = source.split_once("?rev=")?;
+    Some(query.split(['#', '&']).next().unwrap_or(query))
+}
+
+fn find(dir: &Path, matches: impl Fn(&Path) -> bool) -> Result<PathBuf> {
+    std::fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| matches(path))
+        .with_context(|| format!("no package in {}", dir.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_revision_comes_from_the_git_source() {
+        let source = "git+https://github.com/crabnebula-dev/cargo-packager?rev=a028a9e#a028a9e9d38d";
+        assert_eq!(revision(source), Some("a028a9e"));
+        assert_eq!(revision("registry+https://github.com/rust-lang/crates.io-index"), None);
+    }
+
+    #[test]
+    fn profiles_map_to_their_target_directory() {
+        let dir = |profile: Option<&str>| {
+            Build {
+                profile: profile.map(str::to_owned),
+                features: None,
+            }
+            .output_dir()
+            .to_owned()
+        };
+        assert_eq!(dir(None), "debug");
+        assert_eq!(dir(Some("release")), "release");
+        assert_eq!(dir(Some("ci")), "ci");
+    }
+
+    #[test]
+    fn arguments_are_parsed_and_unknown_ones_refused() {
+        let build = Build::parse(&["--profile", "ci", "--features", "e2e-key"]).unwrap();
+        assert_eq!(build.profile.as_deref(), Some("ci"));
+        assert_eq!(build.features.as_deref(), Some("e2e-key"));
+        assert!(Build::parse(&["--release"]).is_err());
+        assert!(Build::parse(&["--profile"]).is_err());
+    }
+}

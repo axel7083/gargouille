@@ -1,12 +1,13 @@
 # Updates
 
-Gargouille updates itself on macOS, Windows and as an AppImage, with
+Gargouille updates itself on macOS and Windows, with
 [cargo-packager](https://github.com/crabnebula-dev/cargo-packager)'s updater
 ([decision](decisions/0004-updater.md)). Flatpak updates the Flatpak: that build leaves the
-updater out (feature `self-update` of `gargouille` and `gargouille-update`).
+updater out (feature `self-update` of `gargouille` and `gargouille-update`). Linux ships as a
+Flatpak only: cargo-packager builds AppImages with tools it downloads without verifying them.
 
-The packages and the end-to-end update test are not built yet
-([#7](https://github.com/axel7083/gargouille/issues/7)).
+The packages are described in [packaging](packaging.md). The end-to-end update test is not
+built yet ([#7](https://github.com/axel7083/gargouille/issues/7)).
 
 ## Who updates what
 
@@ -15,7 +16,6 @@ The packages and the end-to-end update test are not built yet
 | Installation | Detected by | Updated by |
 |---|---|---|
 | Flatpak | `/.flatpak-info` exists | Flatpak |
-| AppImage | `APPIMAGE` is set (the AppImage runtime sets it) | the app, replacing the file |
 | macOS app | the binary is in `<Name>.app/Contents/MacOS/` | the app, replacing the bundle |
 | Windows installer | `uninstall.exe` next to the binary | the app, running the new installer |
 | anything else (`cargo run`…) | | nobody |

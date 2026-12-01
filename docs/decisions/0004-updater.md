@@ -5,8 +5,8 @@ Date: 2026-12-01. Status: accepted.
 ## Context
 
 gpui-kit ships no updater: its [Auto Update](https://gpui-kit.com/docs/auto-update) page leaves the
-policy to the app or the package manager. Linux ships as a Flatpak, which updates itself. macOS,
-Windows and the AppImage need an updater, and an update must be verified beyond HTTPS.
+policy to the app or the package manager. Linux ships as a Flatpak, which updates itself. macOS
+and Windows need an updater, and an update must be verified beyond HTTPS.
 
 ## Options
 
@@ -25,6 +25,8 @@ the signing CLI from the same revision. Details: [updates](../updates.md).
 ## Consequences
 
 - No delta updates.
+- No AppImage: cargo-packager downloads the AppImage tools (`linuxdeploy` and its AppImage
+  plugin, from a moving `continuous` release) without verifying them. Linux is Flatpak only.
 - On Windows the app exits and the installer replaces the files; if file locks become a
   problem, the Restart Manager approach (as in Zed) gets written, from scratch.
 - Moving to a released cargo-packager once it carries the version check.

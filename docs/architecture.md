@@ -12,7 +12,7 @@ modules.
 | `gargouille-ui` | Components on top of gpui-kit; feature `stories` and the `gallery` binary to review them; feature `test-support` renders stories offscreen for the [visual tests](testing.md) |
 | `gargouille-update` | The app updating itself: `UpdateState` (what the UI shows), the `Updater` trait and cargo-packager's implementation, the update channels and keys ([updates](updates.md)) |
 | `gargouille-platform` | The app's identity, where its files go, how it was installed; the only crate that reads the environment |
-| `xtask` | Repository tasks: `check-docs`, `check-deps`, `visual`, `bless`, `smoke` |
+| `xtask` | Repository tasks: `check-docs`, `check-deps`, `visual`, `bless`, `package`, `smoke` |
 <!-- crates:end -->
 
 `cargo xtask check-docs` fails when this table and the workspace disagree.

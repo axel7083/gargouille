@@ -139,6 +139,6 @@ jobs:
       - name: The app starts and opens its window (Linux, on Xvfb)
         if: runner.os == 'Linux'
         run: xvfb-run --auto-servernum cargo xtask smoke --profile ci
-      - name: The app starts and opens its window
+      - name: The packaged app installs, starts and opens its window
         if: runner.os != 'Linux'
-        run: cargo xtask smoke --profile ci
+        run: cargo xtask smoke --packaged --profile ci

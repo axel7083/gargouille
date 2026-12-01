@@ -18,7 +18,8 @@ const MESA_DIR: &str = "mesa-26.2.6-build31";
 pub const ARTIFACT: &str = "visual-images";
 
 /// Runs the visual test with lavapipe from the pinned Mesa build as the only Vulkan driver.
-pub fn visual() -> Result<()> {
+/// `cargo_args` go to `cargo test` (CI passes `--profile ci`).
+pub fn visual(cargo_args: &[&str]) -> Result<()> {
     ensure!(cfg!(target_os = "linux"), "golden images are rendered on Linux only");
     let target = target_dir()?;
     let icd = install_mesa(&target)?;
@@ -26,6 +27,7 @@ pub fn visual() -> Result<()> {
     let status = Command::new(env!("CARGO"))
         .args(["test", "--package", "gargouille-ui", "--features", "test-support"])
         .args(["--test", "visual", "--locked"])
+        .args(cargo_args)
         .env("VK_DRIVER_FILES", &icd)
         .env("LD_LIBRARY_PATH", &lib)
         // llvmpipe picks its vector width from the CPU; fix it so every machine draws alike.

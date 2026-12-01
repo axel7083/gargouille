@@ -3,7 +3,8 @@
 //! Commands:
 //! - `check-docs`: the crate table of `docs/architecture.md` lists exactly the workspace's packages.
 //! - `check-deps`: no gpui crate is in the dependency graph twice (gpui-kit pins them together).
-//! - `visual`: the golden-image test of the component stories, with the pinned Mesa (Linux).
+//! - `visual [cargo test arguments]`: the golden-image test of the component stories, with the
+//!   pinned Mesa (Linux).
 //! - `bless [--from-run <id>]`: rendered images become the goldens, from a CI run or the last
 //!   local `visual`.
 
@@ -25,7 +26,7 @@ const USAGE: &str = "usage: cargo xtask <command>
 commands:
   check-docs
   check-deps
-  visual
+  visual [cargo test arguments]
   bless [--from-run <CI run id>]";
 
 fn main() -> ExitCode {
@@ -34,7 +35,7 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         ["check-docs"] => check_docs(),
         ["check-deps"] => check_deps(),
-        ["visual"] => visual::visual(),
+        ["visual", cargo_args @ ..] => visual::visual(cargo_args),
         ["bless"] => visual::bless(None),
         ["bless", "--from-run", run] => visual::bless(Some(run)),
         _ => {

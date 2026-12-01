@@ -44,6 +44,10 @@ Linux, macOS and Windows; the [visual tests](docs/testing.md) on Linux; formatti
 workflow analysis ([zizmor](https://docs.zizmor.sh)), rustdoc with `-D warnings` and a link check
 ([lychee](https://lychee.cli.rs), `lychee.toml`) on Linux.
 
+CI builds with the `ci` profile (`Cargo.toml`): no debug info and no optimisation, which keeps cold
+builds and caches small; `Swatinem/rust-cache` (through the toolchain action) restores `target/`
+between runs.
+
 Actions are official or widely maintained, and pinned by commit SHA with the version as a comment.
 Renovate bumps both.
 

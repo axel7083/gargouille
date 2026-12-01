@@ -62,6 +62,7 @@ cargo-packager downloads the tools that build an AppImage (`linuxdeploy`, `AppRu
 Linux ships as a Flatpak only ([decision](decisions/0004-updater.md)). The NSIS tools it
 downloads on Windows are pinned and checked by hash.
 
-## Not yet
+## The icon
 
-No app icon: the packages use the platform's default.
+`assets/icon/dev.gargouille.Gargouille.png` (512×512), the MVP's icon. The Flatpak installs it;
+the macOS and Windows packages still use the platform's default.

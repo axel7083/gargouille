@@ -22,7 +22,10 @@ modules:
         path: dev.gargouille.Gargouille.desktop
       - type: file
         path: dev.gargouille.Gargouille.metainfo.xml
+      - type: file
+        path: ../assets/icon/dev.gargouille.Gargouille.png
     build-commands:
       - install -Dm755 gargouille /app/bin/gargouille
       - install -Dm644 dev.gargouille.Gargouille.desktop /app/share/applications/dev.gargouille.Gargouille.desktop
       - install -Dm644 dev.gargouille.Gargouille.metainfo.xml /app/share/metainfo/dev.gargouille.Gargouille.metainfo.xml
+      - install -Dm644 dev.gargouille.Gargouille.png /app/share/icons/hicolor/512x512/apps/dev.gargouille.Gargouille.png

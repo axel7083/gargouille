@@ -5,6 +5,7 @@
 //! - `check-deps`: no gpui crate is in the dependency graph twice (gpui-kit pins them together).
 //! - `visual [cargo test arguments]`: the golden-image test of the component stories, with the
 //!   pinned Mesa (Linux).
+//! - `flatpak`: the Flatpak, built, linted, installed for the user and run (Linux).
 //! - `package [--profile P] [--features F]`: the app's package for this OS (macOS, Windows).
 //! - `smoke [cargo build arguments | --packaged [--profile P] [--features F]]`: the app prints its
 //!   version and installation, starts and opens its window.
@@ -13,6 +14,7 @@
 //! - `bless [--from-run <id>]`: rendered images become the goldens, from a CI run or the last
 //!   local `visual`.
 
+mod flatpak;
 mod package;
 mod smoke;
 mod update_e2e;
@@ -35,6 +37,7 @@ commands:
   check-docs
   check-deps
   visual [cargo test arguments]
+  flatpak
   package [--profile P] [--features F]
   smoke [cargo build arguments | --packaged [--profile P] [--features F]]
   update-e2e
@@ -47,6 +50,7 @@ fn main() -> ExitCode {
         ["check-docs"] => check_docs(),
         ["check-deps"] => check_deps(),
         ["visual", cargo_args @ ..] => visual::visual(cargo_args),
+        ["flatpak"] => flatpak::flatpak(),
         ["package", args @ ..] => package::Build::parse(args)
             .and_then(|build| package::package(&build))
             .map(drop),

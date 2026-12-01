@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.gargouille.Gargouille</id>
+  <name>Gargouille</name>
+  <summary>A workbench for notifications from GitHub, GitLab and Jira</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <developer id="dev.gargouille">
+    <name>The Gargouille authors</name>
+  </developer>
+  <description>
+    <p>Gargouille is in early development: it opens an empty window.</p>
+  </description>
+  <launchable type="desktop-id">dev.gargouille.Gargouille.desktop</launchable>
+  <url type="homepage">https://github.com/axel7083/gargouille</url>
+  <url type="bugtracker">https://github.com/axel7083/gargouille/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.0.0" date="2026-12-01"/>
+  </releases>
+</component>

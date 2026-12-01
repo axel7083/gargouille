@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Gargouille
+Comment=A workbench for notifications from GitHub, GitLab and Jira
+Exec=gargouille
+Icon=dev.gargouille.Gargouille
+Terminal=false
+Categories=Development;
+StartupWMClass=dev.gargouille.Gargouille

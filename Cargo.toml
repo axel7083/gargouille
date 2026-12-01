@@ -12,7 +12,7 @@ repository = "https://github.com/axel7083/gargouille"
 publish = false
 
 [workspace.dependencies]
-anyhow = "1"
+anyhow = "1.0.105"
 base64 = "0.22"
 # A git revision for the updater's version-in-signature check (anti-rollback), not released yet.
 # The signing CLI in CI is installed from the same revision (docs/updates.md).

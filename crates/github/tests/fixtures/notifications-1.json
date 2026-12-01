@@ -1,0 +1,18 @@
+[
+  {
+    "id": "101",
+    "unread": true,
+    "reason": "review_requested",
+    "updated_at": "2026-11-30T10:00:00Z",
+    "subject": { "title": "Add a cache", "url": "https://api.github.com/repos/acme/widget/pulls/12", "type": "PullRequest" },
+    "repository": { "full_name": "acme/widget", "html_url": "https://github.com/acme/widget" }
+  },
+  {
+    "id": "102",
+    "unread": false,
+    "reason": "team_mention",
+    "updated_at": "2026-11-29T09:00:00Z",
+    "subject": { "title": "Crash on start", "url": "https://api.github.com/repos/acme/widget/issues/7", "type": "Issue" },
+    "repository": { "full_name": "acme/widget", "html_url": "https://github.com/acme/widget" }
+  }
+]

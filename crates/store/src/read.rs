@@ -1,4 +1,6 @@
-use gargouille_model::{Care, Item, ItemKey, ItemState, ItemType, Label, Reason, Revision, Timestamp};
+use std::collections::HashMap;
+
+use gargouille_model::{Care, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Revision, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
 use crate::{Change, Entity, Error, Result};
@@ -7,6 +9,19 @@ use crate::{Change, Entity, Error, Result};
 #[derive(Debug)]
 pub struct Reader<'a> {
     connection: &'a Connection,
+}
+
+/// A connection's stored state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectionRow {
+    /// Who the token belongs to.
+    pub login: Option<String>,
+    /// The last quota a response reported.
+    pub quota: Option<Quota>,
+    /// Since when it cannot be reached.
+    pub offline_since: Option<Timestamp>,
+    /// What went wrong last.
+    pub last_error: Option<String>,
 }
 
 /// What the user decided about an item.
@@ -190,11 +205,12 @@ impl<'a> Reader<'a> {
                 state_from(row, 14),
             ))
         })?;
+        let mut labels = self.labels()?;
         let mut feed_rows = Vec::new();
         for row in rows {
             let (item, reason, unread, thread, state) = row?;
             feed_rows.push(FeedRow {
-                item: self.with_labels(item?)?,
+                item: with_labels(item?, &mut labels),
                 reason: reason.map(|reason| parse(&reason, "feed_items.reason")).transpose()?,
                 unread,
                 thread,
@@ -254,13 +270,14 @@ impl<'a> Reader<'a> {
                 row.get::<_, String>(18)?,
             ))
         })?;
+        let mut labels = self.labels()?;
         let mut entries = Vec::new();
         for row in rows {
             let (item, reason, unread, thread, state, feed) = row?;
             entries.push(EntryRow {
                 feed,
                 row: FeedRow {
-                    item: self.with_labels(item?)?,
+                    item: with_labels(item?, &mut labels),
                     reason: reason.map(|reason| parse(&reason, "feed_items.reason")).transpose()?,
                     unread,
                     thread,
@@ -289,6 +306,38 @@ impl<'a> Reader<'a> {
                         next_poll_at: row.get::<_, Option<i64>>(2)?.map(Timestamp),
                         last_poll_at: row.get::<_, Option<i64>>(3)?.map(Timestamp),
                         last_error: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// What is stored about `connection`'s state, if anything.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub fn connection_status(&self, connection: &str) -> Result<Option<ConnectionRow>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT login, quota_remaining, quota_limit, quota_reset_at, offline_since, last_error
+                 FROM connection_state WHERE connection = ?1",
+                [connection],
+                |row| {
+                    let remaining: Option<i64> = row.get(1)?;
+                    let limit: Option<i64> = row.get(2)?;
+                    let quota = remaining.zip(limit).map(|(remaining, limit)| Quota {
+                        remaining: u64::try_from(remaining).unwrap_or(0),
+                        limit: u64::try_from(limit).unwrap_or(0),
+                        reset_at: None,
+                    });
+                    let reset_at = row.get::<_, Option<i64>>(3)?.map(Timestamp);
+                    Ok(ConnectionRow {
+                        login: row.get(0)?,
+                        quota: quota.map(|quota| Quota { reset_at, ..quota }),
+                        offline_since: row.get::<_, Option<i64>>(4)?.map(Timestamp),
+                        last_error: row.get(5)?,
                     })
                 },
             )
@@ -340,6 +389,28 @@ impl<'a> Reader<'a> {
             .map_err(Into::into)
     }
 
+    /// Every item's labels, in one query (lists read them all at once, not one query per row).
+    fn labels(&self) -> Result<HashMap<String, Vec<Label>>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT key, name, color FROM item_labels ORDER BY key, name")?;
+        let mut labels: HashMap<String, Vec<Label>> = HashMap::new();
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                Label {
+                    name: row.get(1)?,
+                    color: row.get(2)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (key, label) = row?;
+            labels.entry(key).or_default().push(label);
+        }
+        Ok(labels)
+    }
+
     fn with_labels(&self, mut item: Item) -> Result<Item> {
         let mut statement = self
             .connection
@@ -354,6 +425,12 @@ impl<'a> Reader<'a> {
             .collect::<rusqlite::Result<_>>()?;
         Ok(item)
     }
+}
+
+/// `item` with its labels, taken from `labels`.
+fn with_labels(mut item: Item, labels: &mut HashMap<String, Vec<Label>>) -> Item {
+    item.labels = labels.get(&item.key.to_string()).cloned().unwrap_or_default();
+    item
 }
 
 /// Reads the item columns starting at `at` (see [`ITEM_COLUMNS`]); labels come separately.

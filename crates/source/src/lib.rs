@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
+pub use gargouille_model::Quota;
 use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, Section, Timestamp};
 
 pub use config::{Auth, ConnectionConfig, FeedConfig, Secrets, TokenUse};
@@ -138,17 +139,6 @@ pub struct Poll {
     pub next_poll_after: Option<Duration>,
     /// What is left of the quota.
     pub quota: Option<Quota>,
-}
-
-/// A rate limit, as the source reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Quota {
-    /// Requests left.
-    pub remaining: u64,
-    /// Requests per window.
-    pub limit: u64,
-    /// When the window resets.
-    pub reset_at: Option<Timestamp>,
 }
 
 /// What identifies a version of an item's details (an `ETag`, an update time).

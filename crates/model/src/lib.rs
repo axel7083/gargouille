@@ -20,5 +20,5 @@ pub use section::{
     Check, CheckConclusion, CheckStatus, Comment, Fact, Link, MergeStatus, Mergeability, Relation, Review, ReviewState,
     Section,
 };
-pub use time::{Revision, Timestamp};
+pub use time::{Quota, Revision, Timestamp};
 pub use untrusted::{defang, fence};

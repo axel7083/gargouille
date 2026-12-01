@@ -25,7 +25,7 @@ outside it, such as a new major version or a new gpui-kit.
 | `gpui-kit` (`=0.12.0`) | `gargouille-ui`: GPUI, its components, icons | The kit the app is built on. Pinned exactly: it pins `gpui-pre`, and a bump is reviewed by hand |
 | `image` (PNG only) | `gargouille-ui` feature `test-support`: reading and writing golden images | Already in the graph through gpui, same version |
 | `etcetera` | `gargouille-platform`: the platform's data, config, state and cache directories | Follows XDG (so the Flatpak sandbox), Apple and Windows conventions; two publishers, released within the year. `directories` and `dirs` have one publisher, and `directories` no release since January 2025 |
-| `oo7` | `gargouille-platform` on Linux: the Secret Service, or the Secret portal inside the Flatpak | Two publishers (linux-credentials); the one crate that does both |
+| `oo7` (0.6, `async-std`) | `gargouille-platform` on Linux: the Secret Service, or the Secret portal inside the Flatpak | Two publishers (linux-credentials); the one crate that does both. The version and features gpui already uses, so there is one copy and no tokio runtime is needed |
 | `regex` | `gargouille-model`: fencing untrusted text | rust-lang organisation |
 | `rusqlite` (bundled SQLite) | `gargouille-store`: the local database | Two publishers; bundles SQLite so every platform has the same version |
 | `rust-i18n` | `gargouille`: UI strings ([decision](decisions/0003-i18n.md)) | gpui-kit's own choice, maintained by Longbridge (gpui-component) |

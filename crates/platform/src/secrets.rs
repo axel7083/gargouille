@@ -80,8 +80,8 @@ mod imp {
             return Ok(None);
         };
         let secret = item.secret().await.map_err(|e| error(&e))?;
-        secret
-            .as_str()
+        std::str::from_utf8(secret.as_bytes())
+            .ok()
             .map(|text| Some(text.to_owned()))
             .ok_or_else(|| SecretsError(format!("the secret of {account} is not text")))
     }

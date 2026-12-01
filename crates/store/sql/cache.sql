@@ -44,7 +44,7 @@ CREATE TABLE feed_items (
   position     INTEGER,                       -- board order
   board_status TEXT,                          -- Projects v2 / Jira status
   board_color  TEXT,
-  seen_at      INTEGER NOT NULL,              -- last poll that returned it
+  seen_seq     INTEGER NOT NULL,              -- the feed's poll sequence that last returned it
   PRIMARY KEY (feed, key)
 ) STRICT;
 CREATE INDEX feed_items_key ON feed_items (key);

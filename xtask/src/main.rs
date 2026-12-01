@@ -8,11 +8,14 @@
 //! - `package [--profile P] [--features F]`: the app's package for this OS (macOS, Windows).
 //! - `smoke [cargo build arguments | --packaged [--profile P] [--features F]]`: the app prints its
 //!   version and installation, starts and opens its window.
+//! - `update-e2e`: an installed 0.0.1 updates itself to 0.0.2, and refuses bad packages (macOS,
+//!   Windows).
 //! - `bless [--from-run <id>]`: rendered images become the goldens, from a CI run or the last
 //!   local `visual`.
 
 mod package;
 mod smoke;
+mod update_e2e;
 mod visual;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +37,7 @@ commands:
   visual [cargo test arguments]
   package [--profile P] [--features F]
   smoke [cargo build arguments | --packaged [--profile P] [--features F]]
+  update-e2e
   bless [--from-run <CI run id>]";
 
 fn main() -> ExitCode {
@@ -47,6 +51,7 @@ fn main() -> ExitCode {
             .and_then(|build| package::package(&build))
             .map(drop),
         ["smoke", args @ ..] => smoke::smoke(args),
+        ["update-e2e"] => update_e2e::update_e2e(),
         ["bless"] => visual::bless(None),
         ["bless", "--from-run", run] => visual::bless(Some(run)),
         _ => {

@@ -6,8 +6,7 @@ Gargouille updates itself on macOS and Windows, with
 updater out (feature `self-update` of `gargouille` and `gargouille-update`). Linux ships as a
 Flatpak only: cargo-packager builds AppImages with tools it downloads without verifying them.
 
-The packages are described in [packaging](packaging.md). The end-to-end update test is not
-built yet ([#7](https://github.com/axel7083/gargouille/issues/7)).
+The packages are described in [packaging](packaging.md).
 
 ## Who updates what
 
@@ -75,3 +74,15 @@ gargouille update --info   # key id, endpoint, installation, updater on/off
 gargouille update          # checks for a newer version
 gargouille update --yes    # checks and installs it
 ```
+
+## The end-to-end test
+
+`cargo xtask update-e2e` (macOS and Windows) builds versions 0.0.1 and 0.0.2 from copies of the
+tracked files, with the `e2e-key` feature, packaged and signed with the test key. It serves the
+0.0.2 package and a `latest.json` on `127.0.0.1:38917`, installs 0.0.1 (the `.app` copied, the
+NSIS installer run silently), then:
+
+1. a manifest with another package's signature: `update --yes` must fail, 0.0.1 stays;
+2. a manifest advertising 0.0.3 for the package signed as 0.0.2: it must fail, 0.0.1 stays;
+3. the right manifest: `update --yes` succeeds, and the installed app reports 0.0.2.
+

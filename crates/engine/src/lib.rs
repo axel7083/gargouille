@@ -22,7 +22,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
-use gargouille_source::{Connector, Quota, Receipt, SourceKind};
+use gargouille_source::{Account, Connector, Quota, Receipt, SourceKind};
 use gargouille_store::{Commit, Store};
 use tokio::sync::{broadcast, watch};
 
@@ -32,6 +32,8 @@ pub use gargouille_store::Origin;
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow};
 pub use tokens::{TokenStore, account};
+/// Why receiving a notification or a change failed: missed some (`Lagged`), or the engine stopped.
+pub use tokio::sync::broadcast::error::RecvError;
 
 /// What the engine needs to start.
 pub struct EngineOptions {
@@ -45,6 +47,9 @@ pub struct EngineOptions {
     pub tokens: Arc<dyn TokenStore>,
     /// How often feeds are polled, at least (sources may ask for longer).
     pub poll_interval: Duration,
+    /// Read the feeds in the background (the desktop, `watch`). Off for one-shot commands, which
+    /// read them with [`Engine::sync_once`] when they need to.
+    pub background_sync: bool,
 }
 
 impl std::fmt::Debug for EngineOptions {
@@ -54,6 +59,7 @@ impl std::fmt::Debug for EngineOptions {
             .field("sources", &self.sources)
             .field("kinds", &self.kinds.iter().map(|kind| kind.id()).collect::<Vec<_>>())
             .field("poll_interval", &self.poll_interval)
+            .field("background_sync", &self.background_sync)
             .finish_non_exhaustive()
     }
 }
@@ -101,6 +107,8 @@ pub struct Notification {
 /// Where syncing stands: what the status bar and diagnostics show.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Status {
+    /// Every connection was tried (connected or failed).
+    pub ready: bool,
     /// Per connection.
     pub connections: BTreeMap<String, ConnectionStatus>,
     /// Per feed.
@@ -222,7 +230,12 @@ impl Engine {
             poll_interval: options.poll_interval,
             started_at: Timestamp(Timestamp::now().0 - NOTIFY_GRACE_MS),
         });
-        runtime.spawn(sync::start(Arc::clone(&shared), options.kinds, options.tokens));
+        runtime.spawn(sync::start(
+            Arc::clone(&shared),
+            options.kinds,
+            options.tokens,
+            options.background_sync,
+        ));
         Ok(Self {
             shared,
             runtime: Some(runtime),
@@ -242,7 +255,35 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { inbox::query(&shared, query).await }))
     }
 
-    /// Marks `key` done here at once, then at its source when the source can (logged).
+    /// Resolves once every connection was tried: connected, or its error is in [`Engine::status`].
+    pub fn ready(&self) -> Handle<()> {
+        self.spawn(|shared| Box::pin(async move { ready(&shared).await }))
+    }
+
+    /// Who `connection`'s token belongs to, asked to the source (the "test" of a connection).
+    pub fn account(&self, connection: String) -> Handle<Account> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                ready(&shared).await?;
+                Ok(shared.connector(&connection)?.account().await?)
+            })
+        })
+    }
+
+    /// Reads every feed once, now; resolves when all are stored.
+    pub fn sync_once(&self) -> Handle<()> {
+        self.spawn(|shared| {
+            Box::pin(async move {
+                ready(&shared).await?;
+                sync::once(&shared).await;
+                Ok(())
+            })
+        })
+    }
+
+    /// Marks `key` done here at once (the change is published), then at its source when the
+    /// source can, logged. Resolves after both; a failure at the source is its error, and the
+    /// item stays done here.
     pub fn mark_done(&self, key: ItemKey, origin: Origin) -> Handle<()> {
         self.spawn(move |shared| Box::pin(async move { writes::mark_done(shared, key, origin).await }))
     }
@@ -316,6 +357,17 @@ impl Drop for Engine {
 
 /// How far before the engine's start an item's update still counts as new.
 const NOTIFY_GRACE_MS: i64 = 5 * 60 * 1000;
+
+/// Waits until every connection was tried.
+async fn ready(shared: &Shared) -> Result<()> {
+    shared
+        .status
+        .subscribe()
+        .wait_for(|status| status.ready)
+        .await
+        .map(|_| ())
+        .map_err(|_| Error::Stopped)
+}
 
 #[cfg(test)]
 mod tests;

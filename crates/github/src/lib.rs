@@ -10,8 +10,7 @@ mod notifications;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -19,7 +18,7 @@ use gargouille_model::{Action, CheckStatus, Item, ItemKey, ItemRef, Section};
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
     Account, Auth, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched, LiveSpec, Poll,
-    Receipt, Result, Secrets, SourceKind, TokenUse, Validator,
+    Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -103,8 +102,6 @@ pub struct GitHubConnector {
     host: String,
     read: Arc<dyn Transport>,
     write: Arc<dyn Transport>,
-    /// The notification thread of each item, to mark it done.
-    threads: Mutex<HashMap<ItemKey, String>>,
 }
 
 impl std::fmt::Debug for GitHubConnector {
@@ -126,16 +123,7 @@ impl GitHubConnector {
             host: host.to_owned(),
             read,
             write,
-            threads: Mutex::default(),
         }
-    }
-
-    fn thread(&self, key: &ItemKey) -> Option<String> {
-        self.threads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(key)
-            .cloned()
     }
 }
 
@@ -197,19 +185,16 @@ impl Connector for GitHubConnector {
         running.then_some(LiveSpec { every: LIVE_EVERY })
     }
 
-    fn actions(&self, item: &Item, _sections: &[Section]) -> Vec<Action> {
-        if self.thread(&item.key).is_some() {
-            vec![Action::MarkDone]
-        } else {
-            Vec::new()
-        }
+    fn actions(&self, _item: &Item, _sections: &[Section]) -> Vec<Action> {
+        vec![Action::MarkDone]
     }
 
-    fn perform<'a>(&'a self, key: &'a ItemKey, action: &'a Action) -> BoxFuture<'a, Result<Receipt>> {
+    fn perform<'a>(&'a self, target: &'a Target, action: &'a Action) -> BoxFuture<'a, Result<Receipt>> {
         Box::pin(async move {
             match action {
                 Action::MarkDone => {
-                    let thread = self.thread(key).ok_or(Error::NotFound)?;
+                    // Done on GitHub is a notification's: without a thread there is none.
+                    let thread = target.thread.as_deref().ok_or(Error::NotFound)?;
                     let response = self
                         .write
                         .send(Request::new(Method::Delete, format!("/notifications/threads/{thread}")))

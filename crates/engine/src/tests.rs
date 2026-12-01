@@ -10,7 +10,7 @@ use futures::future::BoxFuture;
 use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Timestamp};
 use gargouille_source::{
     Account, ConnectionConfig, Connector, Error as SourceError, FeedConfig, FeedKind, FeedState, Poll, Receipt,
-    Secrets, SourceKind, TokenUse,
+    Secrets, SourceKind, Target, TokenUse,
 };
 
 use crate::{Engine, EngineOptions, Error, InboxQuery, Origin, SourcesConfig, TokenStore};
@@ -23,6 +23,7 @@ struct Script {
     performed: Mutex<Vec<(ItemKey, Action)>>,
     tokens_seen: Mutex<Option<String>>,
     follow_up: Mutex<Option<Action>>,
+    threads: Mutex<Vec<Option<String>>>,
 }
 
 struct FakeKind(Arc<Script>);
@@ -77,10 +78,15 @@ impl Connector for FakeConnector {
 
     fn perform<'a>(
         &'a self,
-        key: &'a ItemKey,
+        target: &'a Target,
         action: &'a Action,
     ) -> BoxFuture<'a, gargouille_source::Result<Receipt>> {
-        self.0.performed.lock().unwrap().push((key.clone(), action.clone()));
+        self.0
+            .performed
+            .lock()
+            .unwrap()
+            .push((target.key.clone(), action.clone()));
+        self.0.threads.lock().unwrap().push(target.thread.clone());
         let follow_ups = match action {
             Action::Comment { .. } => self.0.follow_up.lock().unwrap().take().into_iter().collect(),
             _ => Vec::new(),
@@ -194,12 +200,17 @@ kind = "notifications"
 "#;
 
 fn start(dir: &TempDir, script: &Arc<Script>) -> Engine {
+    start_with(dir, script, true)
+}
+
+fn start_with(dir: &TempDir, script: &Arc<Script>, background_sync: bool) -> Engine {
     Engine::start(EngineOptions {
         database: dir.0.join("gargouille.db"),
         sources: SourcesConfig::parse(SOURCES).unwrap(),
         kinds: vec![Arc::new(FakeKind(Arc::clone(script)))],
         tokens: Arc::new(FakeTokens),
         poll_interval: Duration::from_secs(3600),
+        background_sync,
     })
     .unwrap()
 }
@@ -281,7 +292,9 @@ fn done_hides_an_item_here_and_marks_it_done_at_its_source() {
         inbox(&engine, InboxQuery::default()).is_empty(),
         "hidden at once, before the source answers"
     );
-    eventually(|| script.performed.lock().unwrap().contains(&(key(1), Action::MarkDone)));
+    // The source was told before the call resolved, with the thread its feed listed.
+    assert!(script.performed.lock().unwrap().contains(&(key(1), Action::MarkDone)));
+    assert_eq!(*script.threads.lock().unwrap(), [Some("thread-1".to_owned())]);
 
     let writes = engine.shared.store.read(|r| r.writes(10)).unwrap();
     eventually(|| {
@@ -456,4 +469,39 @@ fn writing_to_an_unknown_item_is_an_error() {
     let engine = start(&dir, &Arc::new(Script::default()));
     let outcome = futures::executor::block_on(engine.perform(key(9), Action::MarkRead, Origin::Cli));
     assert!(matches!(outcome, Err(Error::UnknownItem(_))));
+}
+
+#[test]
+fn without_background_sync_feeds_are_read_on_demand() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::Mention, Timestamp(100))], "e1")));
+    let engine = start_with(&dir, &script, false);
+    futures::executor::block_on(engine.ready()).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        inbox(&engine, InboxQuery::default()).is_empty(),
+        "nothing read in the background"
+    );
+
+    futures::executor::block_on(engine.sync_once()).unwrap();
+
+    assert_eq!(inbox(&engine, InboxQuery::default()).len(), 1);
+    assert!(engine.status().borrow().feeds["inbox"].last_poll_at.is_some());
+}
+
+#[test]
+fn the_account_of_a_connection_is_asked_to_its_source() {
+    let dir = TempDir::new();
+    let engine = start_with(&dir, &Arc::new(Script::default()), false);
+    let account = futures::executor::block_on(engine.account("fake".into())).unwrap();
+    assert_eq!(account.login, "me");
+    assert!(matches!(
+        futures::executor::block_on(engine.account("nope".into())),
+        Err(Error::NotConnected(_))
+    ));
 }

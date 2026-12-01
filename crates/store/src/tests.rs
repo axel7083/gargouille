@@ -92,15 +92,7 @@ fn the_cache_survives_a_reopen() {
     let dir = TempDir::new();
     let store = open(&dir.db());
     store
-        .write(|w| {
-            w.put_feed(
-                "notifications",
-                "github",
-                &[entry(item(1, 100), Reason::Mention)],
-                true,
-                Timestamp(1),
-            )
-        })
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 100), Reason::Mention)], true))
         .unwrap();
     drop(store);
     let store = open(&dir.db());

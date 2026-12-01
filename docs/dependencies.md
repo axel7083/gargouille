@@ -9,6 +9,10 @@ A maintained crate beats our own code. Before adding one, check:
 
 Then add a row here, in the same pull request.
 
+Renovate keeps them current: it updates `Cargo.lock` (the exact versions we build with) when a
+newer version fits the requirement in `Cargo.toml`, and changes `Cargo.toml` only for a version
+outside it, such as a new major version or a new gpui-kit.
+
 | Crate | For | Why this one |
 |---|---|---|
 | `anyhow` | Errors in the app, `xtask` and test support | The standard for application errors |

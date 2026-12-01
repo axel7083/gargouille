@@ -5,7 +5,7 @@
     "helpers:pinGitHubActionDigests",
     ":semanticCommits"
   ],
-  "rangeStrategy": "bump",
+  "rangeStrategy": "update-lockfile",
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": [

@@ -137,6 +137,9 @@ fn install_packager(metadata: &Metadata) -> Result<()> {
             "--rev",
             rev,
         ])
+        // Its warnings are not ours to fix: CI denies warnings for our code
+        // (`CARGO_BUILD_WARNINGS=deny` from the toolchain action).
+        .env("CARGO_BUILD_WARNINGS", "allow")
         .status()
         .context("running cargo install")?;
     ensure!(status.success(), "could not install cargo-packager {rev}");

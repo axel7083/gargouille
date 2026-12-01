@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use etcetera::app_strategy::{AppStrategy as _, AppStrategyArgs, choose_app_strategy};
+use etcetera::app_strategy::{AppStrategy as _, AppStrategyArgs, choose_native_strategy};
 
 /// The app's identity. One id names the app everywhere: the Flatpak, the desktop file and icon,
 /// the macOS bundle, the Windows `AppUserModelID`, notifications, the keyring service and the
@@ -63,7 +63,7 @@ impl Paths {
     ///
     /// When the current user has no home directory.
     pub fn detect(app: &AppIdentity) -> Result<Self, NoHomeDir> {
-        let strategy = choose_app_strategy(AppStrategyArgs {
+        let strategy = choose_native_strategy(AppStrategyArgs {
             top_level_domain: app.qualifier.to_owned(),
             author: app.organization.to_owned(),
             app_name: app.name.to_owned(),

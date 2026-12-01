@@ -10,6 +10,7 @@ Where a tool can enforce a rule, it does; the column says which.
 | Updates over HTTPS only: never `dangerous_insecure_transport_protocol` | clippy `disallowed-methods`, a test on the `Config` ([updates](updates.md)) |
 | No configuration or test hook from environment variables | clippy `disallowed-methods` (`std::env::var*`) |
 | Formatting | `rustfmt` (`max_width = 120`) |
+| The backend crates never depend on gpui ([architecture](architecture.md)) | `cargo xtask check-deps` |
 | A maintained crate over our own code | review, [dependencies](dependencies.md), `cargo deny` |
 | One crate per capability once its state and boundary merit it; no catch-all `shared` crate; group by capability, not by `models/`, `views/` | review |
 

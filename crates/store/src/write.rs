@@ -1,0 +1,287 @@
+use std::collections::BTreeSet;
+
+use gargouille_model::{Care, FeedEntry, Item, ItemKey, Revision, Timestamp};
+use rusqlite::{OptionalExtension as _, Transaction, params};
+
+use crate::{Change, Entity, Result};
+
+/// Writes, inside one transaction ([`crate::Store::write`]). Each records what it touched.
+#[derive(Debug)]
+pub struct Writer<'a> {
+    transaction: &'a Transaction<'a>,
+    revision: Revision,
+    touched: BTreeSet<Change>,
+}
+
+/// How a feed is polled, kept between polls.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FeedCursor {
+    /// Where to continue from.
+    pub cursor: Option<String>,
+    /// For a conditional request.
+    pub etag: Option<String>,
+    /// When to poll next.
+    pub next_poll_at: Option<Timestamp>,
+    /// When it was last polled.
+    pub last_poll_at: Option<Timestamp>,
+    /// What went wrong last time, if something did.
+    pub last_error: Option<String>,
+}
+
+impl<'a> Writer<'a> {
+    pub(crate) fn new(transaction: &'a Transaction<'a>, revision: Revision) -> Self {
+        Self {
+            transaction,
+            revision,
+            touched: BTreeSet::new(),
+        }
+    }
+
+    pub(crate) fn into_changes(self) -> Vec<Change> {
+        self.touched.into_iter().collect()
+    }
+
+    fn touch(&mut self, entity: Entity, key: impl Into<String>) {
+        self.touched.insert(Change {
+            entity,
+            key: key.into(),
+        });
+    }
+
+    /// Stores what a poll of `feed` (read through `connection`) returned. With `complete`, entries
+    /// missing from `entries` leave the feed (the items themselves stay cached).
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn put_feed(
+        &mut self,
+        feed: &str,
+        connection: &str,
+        entries: &[FeedEntry],
+        complete: bool,
+        now: Timestamp,
+    ) -> Result<()> {
+        self.ensure_feed(feed, connection)?;
+        let mut membership_changed = false;
+        for entry in entries {
+            self.put_item(&entry.item)?;
+            let key = entry.item.key.to_string();
+            let reason = entry.reason.map(gargouille_model::Reason::as_str);
+            // Only a new entry, or a change of what lists show, counts as a change of the feed.
+            membership_changed |= self.transaction.execute(
+                "INSERT INTO feed_items (feed, key, thread, reason, unread, position, board_status, board_color, seen_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT (feed, key) DO UPDATE SET thread = ?3, reason = ?4, unread = ?5, position = ?6,
+                   board_status = ?7, board_color = ?8
+                 WHERE (feed_items.thread, feed_items.reason, feed_items.unread, feed_items.position,
+                        feed_items.board_status, feed_items.board_color) IS NOT (?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    feed,
+                    key,
+                    entry.thread,
+                    reason,
+                    entry.unread,
+                    entry.position,
+                    entry.board_status,
+                    entry.board_color,
+                    now.0
+                ],
+            )? > 0;
+            self.transaction.execute(
+                "UPDATE feed_items SET seen_at = ?3 WHERE feed = ?1 AND key = ?2",
+                params![feed, key, now.0],
+            )?;
+        }
+        if complete {
+            membership_changed |= self.transaction.execute(
+                "DELETE FROM feed_items WHERE feed = ?1 AND seen_at < ?2",
+                params![feed, now.0],
+            )? > 0;
+        }
+        if membership_changed {
+            self.touch(Entity::Feed, feed);
+        }
+        Ok(())
+    }
+
+    /// Stores how `feed` is polled.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn put_feed_cursor(&mut self, feed: &str, connection: &str, cursor: &FeedCursor) -> Result<()> {
+        self.ensure_feed(feed, connection)?;
+        self.transaction.execute(
+            "UPDATE feed_state SET cursor = ?2, etag = ?3, next_poll_at = ?4, last_poll_at = ?5, last_error = ?6 WHERE feed = ?1",
+            params![
+                feed,
+                cursor.cursor,
+                cursor.etag,
+                cursor.next_poll_at.map(|at| at.0),
+                cursor.last_poll_at.map(|at| at.0),
+                cursor.last_error,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Stores an item from a source (feeds call it; lookups too).
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails or `ext` cannot be serialized.
+    pub fn put_item(&mut self, item: &Item) -> Result<()> {
+        let key = item.key.to_string();
+        let container = (!item.key.path().is_empty()).then(|| item.key.path());
+        let number = match item.key.item() {
+            gargouille_model::ItemRef::Issue(number) | gargouille_model::ItemRef::Change(number) => number.to_string(),
+            gargouille_model::ItemRef::Ticket(ticket) => ticket.clone(),
+        };
+        let ext = item.ext.as_ref().map(serde_json::Value::to_string);
+        let changed = self.transaction.execute(
+            "INSERT INTO items (key, kind, host, connection, item_type, container, number, title, state, url, author,
+                                author_is_bot, created_at, updated_at, ext, rev)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             ON CONFLICT (key) DO UPDATE SET connection = ?4, item_type = ?5, title = ?8, state = ?9, url = ?10,
+               author = ?11, author_is_bot = ?12, created_at = ?13, updated_at = ?14, ext = ?15, rev = ?16
+             WHERE (items.connection, items.item_type, items.title, items.state, items.url, items.author,
+                    items.author_is_bot, items.created_at, items.updated_at, items.ext)
+                IS NOT (?4, ?5, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                key,
+                item.key.kind(),
+                item.key.host(),
+                item.connection,
+                item.item_type.as_str(),
+                container,
+                number,
+                item.title,
+                item.state.as_str(),
+                item.url,
+                item.author,
+                item.author_is_bot,
+                item.created_at.map(|at| at.0),
+                item.updated_at.0,
+                ext,
+                self.revision.0,
+            ],
+        )?;
+        let labels_changed = self.put_labels(&key, item)?;
+        if changed > 0 || labels_changed {
+            self.touch(Entity::Item, key);
+        }
+        Ok(())
+    }
+
+    fn put_labels(&self, key: &str, item: &Item) -> Result<bool> {
+        let mut stored = self
+            .transaction
+            .prepare("SELECT name, color FROM item_labels WHERE key = ?1 ORDER BY name")?;
+        let before: Vec<(String, Option<String>)> = stored
+            .query_map([key], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut after: Vec<(String, Option<String>)> = item
+            .labels
+            .iter()
+            .map(|label| (label.name.clone(), label.color.clone()))
+            .collect();
+        after.sort();
+        after.dedup_by(|a, b| a.0 == b.0);
+        if before == after {
+            return Ok(false);
+        }
+        self.transaction
+            .execute("DELETE FROM item_labels WHERE key = ?1", [key])?;
+        let mut insert = self
+            .transaction
+            .prepare("INSERT INTO item_labels (key, name, color) VALUES (?1, ?2, ?3)")?;
+        for (name, color) in &after {
+            insert.execute(params![key, name, color])?;
+        }
+        Ok(true)
+    }
+
+    fn ensure_feed(&mut self, feed: &str, connection: &str) -> Result<()> {
+        self.transaction.execute(
+            "INSERT INTO connection_state (connection, rev) VALUES (?1, ?2) ON CONFLICT (connection) DO NOTHING",
+            params![connection, self.revision.0],
+        )?;
+        self.transaction.execute(
+            "INSERT INTO feed_state (feed, connection) VALUES (?1, ?2) ON CONFLICT (feed) DO UPDATE SET connection = ?2",
+            params![feed, connection],
+        )?;
+        Ok(())
+    }
+
+    /// Marks `key` done at `now`. It comes back when the source changes it after this.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn mark_done(&mut self, key: &ItemKey, now: Timestamp) -> Result<()> {
+        let key = self.state_row(key)?;
+        let version: Option<i64> = self
+            .transaction
+            .query_row("SELECT updated_at FROM items WHERE key = ?1", [&key], |row| row.get(0))
+            .optional()?;
+        self.transaction.execute(
+            "UPDATE item_state SET done_at = ?2, done_version = ?3, rev = ?4 WHERE key = ?1",
+            params![key, now.0, version, self.revision.0],
+        )?;
+        Ok(())
+    }
+
+    /// Takes `key` out of done.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn reopen(&mut self, key: &ItemKey) -> Result<()> {
+        let key = self.state_row(key)?;
+        self.transaction.execute(
+            "UPDATE item_state SET done_at = NULL, done_version = NULL, rev = ?2 WHERE key = ?1",
+            params![key, self.revision.0],
+        )?;
+        Ok(())
+    }
+
+    /// Records the user's own verdict on `key` (`None`: back to what the rules and brief say).
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn set_care(&mut self, key: &ItemKey, care: Option<Care>, now: Timestamp) -> Result<()> {
+        let key = self.state_row(key)?;
+        self.transaction.execute(
+            "UPDATE item_state SET care = ?2, care_at = ?3, rev = ?4 WHERE key = ?1",
+            params![key, care.map(Care::as_str), care.map(|_| now.0), self.revision.0],
+        )?;
+        Ok(())
+    }
+
+    /// Records that the user read `key`.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn mark_read(&mut self, key: &ItemKey, now: Timestamp) -> Result<()> {
+        let key = self.state_row(key)?;
+        self.transaction.execute(
+            "UPDATE item_state SET read_at = ?2, rev = ?3 WHERE key = ?1",
+            params![key, now.0, self.revision.0],
+        )?;
+        Ok(())
+    }
+
+    /// Makes sure `key` has a row in `item_state` and records the change; returns the key as text.
+    fn state_row(&mut self, key: &ItemKey) -> Result<String> {
+        let key = key.to_string();
+        self.transaction.execute(
+            "INSERT INTO item_state (key, rev) VALUES (?1, ?2) ON CONFLICT (key) DO NOTHING",
+            params![key, self.revision.0],
+        )?;
+        self.touch(Entity::ItemState, key.clone());
+        Ok(key)
+    }
+}

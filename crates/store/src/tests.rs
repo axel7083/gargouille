@@ -1,0 +1,337 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use gargouille_model::{Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Label, Reason, Revision, Timestamp};
+
+use crate::{CACHE_VERSION, Change, Entity, Error, Store};
+
+/// A folder of its own under the system's temp directory, removed on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "gargouille-store-{}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            Timestamp::now().0
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn db(&self) -> PathBuf {
+        self.0.join("gargouille.db")
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn key(number: u64) -> ItemKey {
+    ItemKey::change("github", "github.com", "acme/widget", number)
+}
+
+fn item(number: u64, updated_at: i64) -> Item {
+    Item {
+        key: key(number),
+        connection: "github".into(),
+        item_type: ItemType::PullRequest,
+        title: format!("Change {number}"),
+        state: ItemState::Open,
+        url: format!("https://github.com/acme/widget/pull/{number}"),
+        author: Some("octocat".into()),
+        author_is_bot: false,
+        created_at: None,
+        updated_at: Timestamp(updated_at),
+        labels: vec![Label {
+            name: "bug".into(),
+            color: Some("d73a4a".into()),
+        }],
+        ext: Some(serde_json::json!({"draft": false})),
+    }
+}
+
+fn entry(item: Item, reason: Reason) -> FeedEntry {
+    FeedEntry {
+        item,
+        thread: Some("thread-1".into()),
+        reason: Some(reason),
+        unread: true,
+        position: None,
+        board_status: None,
+        board_color: None,
+    }
+}
+
+#[allow(
+    clippy::redundant_closure_for_method_calls,
+    reason = "Reader::revision as a path is not general enough over the reader's lifetime"
+)]
+fn revision(store: &Store) -> Revision {
+    store.read(|reader| reader.revision()).unwrap()
+}
+
+fn open(path: &Path) -> Store {
+    Store::open(path).unwrap()
+}
+
+#[test]
+fn a_new_store_starts_at_revision_zero_and_reopens() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    assert_eq!(revision(&store), Revision(0));
+    drop(store);
+    let store = open(&dir.db());
+    assert_eq!(revision(&store), Revision(0));
+}
+
+#[test]
+fn a_poll_is_stored_and_read_back_with_its_labels_and_reason() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let ((), commit) = store
+        .write(|w| {
+            w.put_feed(
+                "notifications",
+                "github",
+                &[entry(item(1, 100), Reason::ReviewRequested)],
+                true,
+                Timestamp(1),
+            )
+        })
+        .unwrap();
+
+    assert_eq!(commit.revision, Revision(1));
+    assert!(commit.changes.contains(&Change {
+        entity: Entity::Item,
+        key: key(1).to_string()
+    }));
+    assert!(commit.changes.contains(&Change {
+        entity: Entity::Feed,
+        key: "notifications".into()
+    }));
+
+    let rows = store.read(|r| r.feed("notifications")).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].item, item(1, 100));
+    assert_eq!(rows[0].reason, Some(Reason::ReviewRequested));
+    assert!(rows[0].unread);
+}
+
+#[test]
+fn polling_the_same_data_again_changes_nothing() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let entries = [entry(item(1, 100), Reason::Mention)];
+    store
+        .write(|w| w.put_feed("notifications", "github", &entries, true, Timestamp(1)))
+        .unwrap();
+    let ((), commit) = store
+        .write(|w| w.put_feed("notifications", "github", &entries, true, Timestamp(2)))
+        .unwrap();
+    assert!(commit.changes.is_empty(), "{:?}", commit.changes);
+    assert_eq!(commit.revision, Revision(1), "no change, no new revision");
+}
+
+#[test]
+fn a_complete_poll_drops_entries_that_left_the_feed() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| {
+            w.put_feed(
+                "notifications",
+                "github",
+                &[
+                    entry(item(1, 100), Reason::Mention),
+                    entry(item(2, 100), Reason::Mention),
+                ],
+                true,
+                Timestamp(1),
+            )
+        })
+        .unwrap();
+    store
+        .write(|w| {
+            w.put_feed(
+                "notifications",
+                "github",
+                &[entry(item(2, 100), Reason::Mention)],
+                true,
+                Timestamp(2),
+            )
+        })
+        .unwrap();
+    let keys: Vec<_> = store
+        .read(|r| r.feed("notifications"))
+        .unwrap()
+        .into_iter()
+        .map(|row| row.item.key)
+        .collect();
+    assert_eq!(keys, [key(2)]);
+    assert!(
+        store.read(|r| r.item(&key(1))).unwrap().is_some(),
+        "the item itself stays cached"
+    );
+}
+
+#[test]
+fn an_incomplete_poll_keeps_entries_it_did_not_reach() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| {
+            w.put_feed(
+                "notifications",
+                "github",
+                &[entry(item(1, 100), Reason::Mention)],
+                true,
+                Timestamp(1),
+            )
+        })
+        .unwrap();
+    store
+        .write(|w| {
+            w.put_feed(
+                "notifications",
+                "github",
+                &[entry(item(2, 100), Reason::Mention)],
+                false,
+                Timestamp(2),
+            )
+        })
+        .unwrap();
+    assert_eq!(store.read(|r| r.feed("notifications")).unwrap().len(), 2);
+}
+
+#[test]
+fn a_done_item_comes_back_when_its_source_changes_it() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| {
+            w.put_feed(
+                "notifications",
+                "github",
+                &[entry(item(1, 100), Reason::Mention)],
+                true,
+                Timestamp(1),
+            )
+        })
+        .unwrap();
+    let ((), commit) = store.write(|w| w.mark_done(&key(1), Timestamp(150))).unwrap();
+    assert_eq!(
+        commit.changes,
+        [Change {
+            entity: Entity::ItemState,
+            key: key(1).to_string()
+        }]
+    );
+    let state = store.read(|r| r.user_state(&key(1))).unwrap();
+    assert!(state.is_done(Timestamp(100)));
+    assert!(!state.is_done(Timestamp(200)), "a newer update brings it back");
+
+    store.write(|w| w.reopen(&key(1))).unwrap();
+    assert!(!store.read(|r| r.user_state(&key(1))).unwrap().is_done(Timestamp(100)));
+}
+
+#[test]
+fn the_users_verdict_is_kept_and_can_be_cleared() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.set_care(&key(1), Some(Care::Dismissed), Timestamp(1)))
+        .unwrap();
+    assert_eq!(
+        store.read(|r| r.user_state(&key(1))).unwrap().care,
+        Some(Care::Dismissed)
+    );
+    store.write(|w| w.set_care(&key(1), None, Timestamp(2))).unwrap();
+    assert_eq!(store.read(|r| r.user_state(&key(1))).unwrap().care, None);
+}
+
+#[test]
+fn a_cache_version_change_wipes_the_cache_but_keeps_user_data() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| {
+            w.put_feed(
+                "notifications",
+                "github",
+                &[entry(item(1, 100), Reason::Mention)],
+                true,
+                Timestamp(1),
+            )
+        })
+        .unwrap();
+    store.write(|w| w.mark_done(&key(1), Timestamp(2))).unwrap();
+    drop(store);
+
+    let connection = rusqlite::Connection::open(dir.db()).unwrap();
+    connection
+        .execute(
+            "UPDATE meta SET value = ?1 WHERE name = 'cache_version'",
+            [(CACHE_VERSION - 1).to_string()],
+        )
+        .unwrap();
+    drop(connection);
+
+    let store = open(&dir.db());
+    assert!(
+        store.read(|r| r.item(&key(1))).unwrap().is_none(),
+        "the cache was rebuilt"
+    );
+    assert!(
+        store.read(|r| r.user_state(&key(1))).unwrap().done_at.is_some(),
+        "user data survived"
+    );
+}
+
+#[test]
+fn changes_are_read_back_in_order_and_can_be_pruned() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store.write(|w| w.mark_read(&key(1), Timestamp(1))).unwrap();
+    store.write(|w| w.mark_read(&key(2), Timestamp(2))).unwrap();
+    let changes = store.read(|r| r.changes_since(Revision(0))).unwrap();
+    let keys: Vec<_> = changes
+        .iter()
+        .map(|(rev, change)| (rev.0, change.key.clone()))
+        .collect();
+    assert_eq!(keys, [(1, key(1).to_string()), (2, key(2).to_string())]);
+
+    store.prune_changes(Revision(2)).unwrap();
+    assert_eq!(store.read(|r| r.changes_since(Revision(0))).unwrap().len(), 1);
+}
+
+#[test]
+fn a_failed_write_leaves_nothing_behind() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let failed = store.write(|w| {
+        w.mark_done(&key(1), Timestamp(1))?;
+        Err::<(), _>(Error::Corrupt {
+            column: "test",
+            reason: "abort".into(),
+        })
+    });
+    assert!(failed.is_err());
+    assert_eq!(revision(&store), Revision(0));
+    assert!(store.read(|r| r.user_state(&key(1))).unwrap().done_at.is_none());
+}
+
+#[test]
+fn a_database_from_a_newer_version_is_refused() {
+    let dir = TempDir::new();
+    drop(open(&dir.db()));
+    let connection = rusqlite::Connection::open(dir.db()).unwrap();
+    connection.pragma_update(None, "user_version", 99).unwrap();
+    drop(connection);
+    assert!(matches!(Store::open(&dir.db()), Err(Error::TooNew { found: 99, .. })));
+}

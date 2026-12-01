@@ -1,0 +1,264 @@
+//! Gargouille's local database (SQLite, WAL), shared by the CLI and the desktop app.
+//!
+//! Two areas (`sql/`):
+//! - **the cache** (`cache.sql`): what the sources said. Rebuildable: when [`CACHE_VERSION`]
+//!   changes, its tables are dropped and created again;
+//! - **user data** (`user/NNNN.sql`): what the user decided, wrote, was told. Authoritative: only
+//!   migrated forward, never wiped.
+//!
+//! Every write transaction bumps the store's [`Revision`] and records what it touched in the
+//! `changes` table. [`Store::write`] returns them as a [`Commit`], which the engine broadcasts; a
+//! second process reads them back with [`Reader::changes_since`].
+//!
+//! The API is synchronous: the engine calls it from its runtime's blocking pool, never from a UI
+//! thread.
+
+mod read;
+mod write;
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use gargouille_model::Revision;
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+
+pub use read::{FeedRow, Reader, UserState};
+pub use write::{FeedCursor, Writer};
+
+/// The cache's schema version: bump it with any change to `sql/cache.sql`.
+pub const CACHE_VERSION: i64 = 1;
+
+const CACHE: &str = include_str!("../sql/cache.sql");
+const CACHE_TABLES: &[&str] = &[
+    "item_labels",
+    "feed_items",
+    "details",
+    "relations",
+    "http_cache",
+    "feed_state",
+    "connection_state",
+    "items",
+];
+const MIGRATIONS: &[&str] = &[include_str!("../sql/user/0001.sql")];
+const READERS: usize = 3;
+
+/// The database.
+#[derive(Debug)]
+pub struct Store {
+    path: std::path::PathBuf,
+    writer: Mutex<Connection>,
+    readers: Mutex<Vec<Connection>>,
+}
+
+/// What a write transaction changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    /// The revision it created; unchanged when it touched nothing.
+    pub revision: Revision,
+    /// What it touched.
+    pub changes: Vec<Change>,
+}
+
+/// One thing a commit touched.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Change {
+    /// What kind of thing.
+    pub entity: Entity,
+    /// Which one: an item key, a feed id…
+    pub key: String,
+}
+
+/// The kinds of things a change can touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Entity {
+    /// An item from a source.
+    Item,
+    /// What the user decided about an item.
+    ItemState,
+    /// A feed's entries or state.
+    Feed,
+    /// An item's details.
+    Details,
+    /// A connection's state.
+    Connection,
+}
+
+impl Entity {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Item => "item",
+            Self::ItemState => "item_state",
+            Self::Feed => "feed",
+            Self::Details => "details",
+            Self::Connection => "connection",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        [Self::Item, Self::ItemState, Self::Feed, Self::Details, Self::Connection]
+            .into_iter()
+            .find(|entity| entity.as_str() == text)
+    }
+}
+
+/// What can go wrong with the database.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// SQLite reported an error.
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    /// A stored value could not be read back.
+    #[error("corrupt value in {column}: {reason}")]
+    Corrupt {
+        /// Where.
+        column: &'static str,
+        /// What was wrong.
+        reason: String,
+    },
+    /// The database is newer than this program.
+    #[error("the database is at migration {found}; this version knows {known}")]
+    TooNew {
+        /// Its migration.
+        found: i64,
+        /// The last one this program knows.
+        known: i64,
+    },
+}
+
+/// A database result.
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl Store {
+    /// Opens (or creates) the database at `path`, migrates user data, rebuilds the cache when its
+    /// version changed.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be opened, a migration fails, or the database is newer than this
+    /// program.
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut writer = connect(path)?;
+        migrate(&mut writer)?;
+        Ok(Self {
+            path: path.to_owned(),
+            writer: Mutex::new(writer),
+            readers: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Runs `read` on a read connection (WAL: readers never wait for the writer).
+    ///
+    /// # Errors
+    ///
+    /// When `read` fails, or a connection cannot be opened.
+    pub fn read<T>(&self, read: impl FnOnce(&Reader<'_>) -> Result<T>) -> Result<T> {
+        let connection = lock(&self.readers).pop();
+        let connection = match connection {
+            Some(connection) => connection,
+            None => connect(&self.path)?,
+        };
+        let result = read(&Reader::new(&connection));
+        let mut readers = lock(&self.readers);
+        if readers.len() < READERS {
+            readers.push(connection);
+        }
+        result
+    }
+
+    /// Runs `write` in one transaction. When it touched something, the revision is bumped and the
+    /// changes recorded; on error nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// When `write` fails or the transaction cannot commit.
+    pub fn write<T>(&self, write: impl FnOnce(&mut Writer<'_>) -> Result<T>) -> Result<(T, Commit)> {
+        let mut connection = lock(&self.writer);
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = read::revision(&transaction)?;
+        let mut writer = Writer::new(&transaction, Revision(current.0 + 1));
+        let value = write(&mut writer)?;
+        let changes = writer.into_changes();
+        let revision = if changes.is_empty() {
+            current
+        } else {
+            let next = Revision(current.0 + 1);
+            transaction.execute(
+                "UPDATE meta SET value = ?1 WHERE name = 'revision'",
+                [next.0.to_string()],
+            )?;
+            let mut insert = transaction.prepare("INSERT INTO changes (rev, entity, key) VALUES (?1, ?2, ?3)")?;
+            for change in &changes {
+                insert.execute(rusqlite::params![next.0, change.entity.as_str(), change.key])?;
+            }
+            drop(insert);
+            next
+        };
+        transaction.commit()?;
+        Ok((value, Commit { revision, changes }))
+    }
+
+    /// Forgets recorded changes older than `revision`: readers behind it reload everything.
+    ///
+    /// # Errors
+    ///
+    /// When the delete fails.
+    pub fn prune_changes(&self, revision: Revision) -> Result<()> {
+        lock(&self.writer).execute("DELETE FROM changes WHERE rev < ?1", [revision.0])?;
+        Ok(())
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A panic while holding the lock left no transaction open (it rolled back on drop).
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn connect(path: &Path) -> Result<Connection> {
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    connection.pragma_update(None, "journal_mode", "WAL")?;
+    connection.pragma_update(None, "synchronous", "NORMAL")?;
+    connection.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(connection)
+}
+
+fn migrate(connection: &mut Connection) -> Result<()> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let applied: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let known = i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX);
+    if applied > known {
+        return Err(Error::TooNew { found: applied, known });
+    }
+    for migration in MIGRATIONS.iter().skip(usize::try_from(applied).unwrap_or(usize::MAX)) {
+        transaction.execute_batch(migration)?;
+    }
+    transaction.pragma_update(None, "user_version", known)?;
+    transaction.execute(
+        "INSERT INTO meta (name, value) VALUES ('revision', '0') ON CONFLICT (name) DO NOTHING",
+        [],
+    )?;
+
+    let cache_version: Option<i64> = transaction
+        .query_row("SELECT value FROM meta WHERE name = 'cache_version'", [], |row| {
+            row.get(0)
+        })
+        .ok();
+    if cache_version != Some(CACHE_VERSION) {
+        for table in CACHE_TABLES {
+            transaction.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))?;
+        }
+        transaction.execute_batch(CACHE)?;
+        transaction.execute(
+            "INSERT INTO meta (name, value) VALUES ('cache_version', ?1) ON CONFLICT (name) DO UPDATE SET value = ?1",
+            [CACHE_VERSION.to_string()],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

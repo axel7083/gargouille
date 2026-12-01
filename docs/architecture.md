@@ -5,12 +5,20 @@
 Dependencies point down: no crate depends on the one that uses it, or on a sibling's private
 modules.
 
+**The backend never depends on gpui.** The backend crates (`gargouille-model`, `-source`,
+`-store`, `-platform`) are shared by the desktop app and, later, a command-line client;
+`cargo xtask check-deps` fails if one of them reaches a gpui crate, even indirectly. Only the
+desktop crates (`gargouille`, `gargouille-ui`, `gargouille-update`) may.
+
 <!-- crates:start -->
 | Crate | Role |
 |---|---|
 | `gargouille` | The app: setup (identity, fonts, theme), commands and key bindings, the main window, `gargouille update`; strings in `locales/ui.yml` ([decision](decisions/0003-i18n.md)) |
 | `gargouille-ui` | Components on top of gpui-kit; feature `stories` and the `gallery` binary to review them; feature `test-support` renders stories offscreen for the [visual tests](testing.md) |
 | `gargouille-update` | The app updating itself: `UpdateState` (what the UI shows), the `Updater` trait and cargo-packager's implementation, the update channels and keys ([updates](updates.md)) |
+| `gargouille-model` | Plain types: item keys (`github:github.com/acme/widget!12`), items, details sections, actions, feed entries; fencing of untrusted text |
+| `gargouille-source` | The traits a source kind implements (`SourceKind`, `Connector`) and their types; unsupported capabilities have defaults that say so |
+| `gargouille-store` | The local database (SQLite, WAL): a rebuildable cache and authoritative user data; revisions and recorded changes |
 | `gargouille-platform` | The app's identity, where its files go, how it was installed; the only crate that reads the environment |
 | `xtask` | Repository tasks: `check-docs`, `check-deps`, `visual`, `bless`, `package`, `smoke`, `update-e2e` |
 <!-- crates:end -->

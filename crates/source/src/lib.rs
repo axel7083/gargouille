@@ -1,0 +1,282 @@
+//! What a source kind implements: GitHub, GitLab and Jira today, any forge or tracker tomorrow.
+//!
+//! A **kind** ([`SourceKind`]) is registered once and turns a configured **connection**
+//! (`sources.toml`: github.com, an enterprise GitHub, a self-hosted GitLab…) into a
+//! [`Connector`]. A connector reads **feeds** (notifications, a board, a query) and items, and
+//! performs **actions**. Everything optional has a default that says it is unsupported, so a kind
+//! implements only what it has and a gap stays visible.
+//!
+//! Reads use the connection's read token; only [`Connector::perform`] uses the write token.
+
+mod config;
+mod error;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, Section, Timestamp};
+
+pub use config::{Auth, ConnectionConfig, FeedConfig, Secrets, TokenUse};
+pub use error::{Error, Result};
+
+/// A source kind: GitHub, GitLab, Jira. Registered once; connects each configured connection.
+pub trait SourceKind: Send + Sync {
+    /// Its id in `sources.toml` and in item keys: `github`, `gitlab`, `jira`.
+    fn id(&self) -> &'static str;
+
+    /// The feeds a connection of this kind can read.
+    fn feed_kinds(&self) -> &'static [FeedKind];
+
+    /// A connector for `connection`, with its tokens from `secrets`.
+    ///
+    /// # Errors
+    ///
+    /// When the configuration is invalid for this kind (a bad URL, a missing token).
+    fn connect(&self, connection: &ConnectionConfig, secrets: &dyn Secrets) -> Result<Arc<dyn Connector>>;
+
+    /// The item a pasted link or reference names, if it belongs to this kind.
+    fn parse_link(&self, _text: &str) -> Option<ItemKey> {
+        None
+    }
+}
+
+/// One configured connection of a kind.
+pub trait Connector: Send + Sync {
+    /// Who the token belongs to and what it may do (the settings' "Test" button, onboarding).
+    fn account(&self) -> BoxFuture<'_, Result<Account>>;
+
+    /// The choices for a feed's settings: my projects, my filters…
+    fn options(&self, _kind: &str) -> BoxFuture<'_, Result<Vec<FeedOption>>> {
+        unsupported()
+    }
+
+    /// Reads a feed. `state` is what the previous poll returned: a source uses it for conditional
+    /// requests (`ETag`) and incremental reads (cursor).
+    fn poll<'a>(&'a self, feed: &'a FeedConfig, state: &'a FeedState) -> BoxFuture<'a, Result<Poll>>;
+
+    /// An item's details, as sections. With `cached`, the source may answer
+    /// [`Fetched::Unchanged`] without reading them again.
+    fn details<'a>(
+        &'a self,
+        _key: &'a ItemKey,
+        _cached: Option<&'a Validator>,
+    ) -> BoxFuture<'a, Result<Fetched<Vec<Section>>>> {
+        unsupported()
+    }
+
+    /// What to keep re-reading while a panel shows the item (running CI jobs), and how often.
+    fn live(&self, _key: &ItemKey, _sections: &[Section]) -> Option<LiveSpec> {
+        None
+    }
+
+    /// How often to re-read an item's details in the background, given how much it matters to
+    /// the user (the checks of a "needs me" pull request).
+    fn refresh_every(&self, _item: &Item, _care: Option<Care>) -> Option<Duration> {
+        None
+    }
+
+    /// Items found another way than through a feed: a reference, the change of a branch, a search.
+    fn lookup<'a>(&'a self, _query: &'a Lookup) -> BoxFuture<'a, Result<Vec<Item>>> {
+        unsupported()
+    }
+
+    /// Repositories the user works on, for clone pickers.
+    fn repositories(&self) -> BoxFuture<'_, Result<Vec<Repository>>> {
+        unsupported()
+    }
+
+    /// The actions a click may perform on the item, with the ids they need taken from `sections`.
+    fn actions(&self, _item: &Item, _sections: &[Section]) -> Vec<Action> {
+        Vec::new()
+    }
+
+    /// Performs `action` with the write token. It may take several requests; follow-ups (mark the
+    /// notification done after a comment) are returned for the engine to perform and log.
+    fn perform<'a>(&'a self, _key: &'a ItemKey, _action: &'a Action) -> BoxFuture<'a, Result<Receipt>> {
+        unsupported()
+    }
+}
+
+fn unsupported<'a, T: Send + 'a>() -> BoxFuture<'a, Result<T>> {
+    Box::pin(async { Err(Error::Unsupported) })
+}
+
+/// A feed a kind can read: `notifications`, `project`, `jql`…
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FeedKind {
+    /// Its id in `sources.toml`.
+    pub id: &'static str,
+    /// What it is, for settings.
+    pub label: &'static str,
+}
+
+/// What a feed's previous poll left for the next one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FeedState {
+    /// Where to continue from (a time, a page token).
+    pub cursor: Option<String>,
+    /// For a conditional request.
+    pub etag: Option<String>,
+    /// When the feed was last read.
+    pub last_poll_at: Option<Timestamp>,
+}
+
+/// What a poll returned.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Poll {
+    /// The entries read; empty when `unchanged`.
+    pub entries: Vec<FeedEntry>,
+    /// Nothing changed since the previous poll (a 304): keep the entries already stored.
+    pub unchanged: bool,
+    /// Every page was read. When not, the engine keeps the previous `ETag`, so the next poll reads
+    /// everything again.
+    pub complete: bool,
+    /// The state for the next poll.
+    pub state: FeedState,
+    /// The earliest the source wants to be polled again (its own poll interval).
+    pub next_poll_after: Option<Duration>,
+    /// What is left of the quota.
+    pub quota: Option<Quota>,
+}
+
+/// A rate limit, as the source reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quota {
+    /// Requests left.
+    pub remaining: u64,
+    /// Requests per window.
+    pub limit: u64,
+    /// When the window resets.
+    pub reset_at: Option<Timestamp>,
+}
+
+/// What identifies a version of an item's details (an `ETag`, an update time).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Validator(pub String);
+
+/// A read that may find nothing new.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fetched<T> {
+    /// Same as the cached version.
+    Unchanged,
+    /// A new version, with what identifies it.
+    Fresh {
+        /// The value.
+        value: T,
+        /// What identifies it, for the next conditional read.
+        validator: Option<Validator>,
+    },
+}
+
+/// What to keep re-reading while an item is on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveSpec {
+    /// How often.
+    pub every: Duration,
+}
+
+/// An item to find without a feed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lookup {
+    /// A known item (a pasted link, a reference in a body).
+    Reference(ItemKey),
+    /// The pull or merge request of a branch.
+    Branch {
+        /// The repository (`acme/widget`).
+        repository: String,
+        /// The branch.
+        branch: String,
+    },
+    /// A search in the source's own syntax.
+    Search(String),
+}
+
+/// Who a token belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    /// The login.
+    pub login: String,
+    /// The scopes the token has, as the source names them.
+    pub scopes: Vec<String>,
+    /// Whether it can write.
+    pub can_write: bool,
+}
+
+/// A choice for a feed's settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedOption {
+    /// What goes in `sources.toml`.
+    pub value: String,
+    /// What the user sees.
+    pub label: String,
+}
+
+/// A repository the user works on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repository {
+    /// `acme/widget`, `group/sub/app`.
+    pub path: String,
+    /// The URL to clone.
+    pub clone_url: String,
+    /// Its default branch.
+    pub default_branch: Option<String>,
+}
+
+/// What performing an action returned.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Receipt {
+    /// What the write created (a comment, a review), when the source says.
+    pub link: Option<String>,
+    /// Actions to perform next, each logged on its own.
+    pub follow_ups: Vec<Action>,
+    /// What is left of the quota.
+    pub quota: Option<Quota>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Minimal;
+
+    impl Connector for Minimal {
+        fn account(&self) -> BoxFuture<'_, Result<Account>> {
+            Box::pin(async {
+                Ok(Account {
+                    login: "me".into(),
+                    scopes: Vec::new(),
+                    can_write: false,
+                })
+            })
+        }
+
+        fn poll<'a>(&'a self, _feed: &'a FeedConfig, state: &'a FeedState) -> BoxFuture<'a, Result<Poll>> {
+            Box::pin(async move {
+                Ok(Poll {
+                    entries: Vec::new(),
+                    unchanged: true,
+                    complete: true,
+                    state: state.clone(),
+                    next_poll_after: None,
+                    quota: None,
+                })
+            })
+        }
+    }
+
+    #[test]
+    fn a_connector_implementing_only_reads_reports_the_rest_unsupported() {
+        let connector = Minimal;
+        let key = ItemKey::issue("github", "github.com", "acme/widget", 1);
+        futures::executor::block_on(async {
+            assert!(matches!(connector.details(&key, None).await, Err(Error::Unsupported)));
+            assert!(matches!(
+                connector.perform(&key, &Action::MarkDone).await,
+                Err(Error::Unsupported)
+            ));
+            assert!(matches!(connector.repositories().await, Err(Error::Unsupported)));
+        });
+        assert!(connector.live(&key, &[]).is_none());
+    }
+}

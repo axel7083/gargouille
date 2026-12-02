@@ -96,7 +96,11 @@ fn check_docs() -> Result<()> {
 
 /// Fails when a gpui crate is in the dependency graph in more than one version.
 fn check_deps() -> Result<()> {
-    let metadata = MetadataCommand::new().exec().context("cargo metadata")?;
+    // Every feature: a gpui dependency behind an optional feature of a backend crate counts.
+    let metadata = MetadataCommand::new()
+        .features(cargo_metadata::CargoOpt::AllFeatures)
+        .exec()
+        .context("cargo metadata")?;
     let duplicates = duplicated_gpui_crates(
         metadata
             .packages

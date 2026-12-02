@@ -46,6 +46,8 @@ pub fn flatpak() -> Result<()> {
         &platform,
         BUILDER,
     ])?;
+    // Installed ones may come from CI's cache: bring them to their latest build.
+    flatpak_cmd(["update", "--user", "--noninteractive", "-y", &sdk, &platform, BUILDER])?;
 
     build_binary(root, &work, &sdk)?;
 
@@ -105,6 +107,8 @@ pub fn flatpak() -> Result<()> {
             "`update --info` printed {info:?}, expected {line:?}"
         );
     }
+    // Not left installed: CI caches the user installation, which must hold only the SDK.
+    flatpak_cmd(["uninstall", "--user", "--noninteractive", "-y", APP_ID])?;
     println!("ok {expected}, install Flatpak, updater off");
     println!("bundle {}", bundle.display());
     Ok(())

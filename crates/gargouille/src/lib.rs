@@ -4,27 +4,30 @@
 //! tests drive the same code.
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use anyhow::Context as _;
-use gargouille_engine::{Engine, EngineOptions, SourcesConfig};
-use gargouille_platform::{AppIdentity, Keychain, Paths};
+use gargouille_engine::Engine;
+use gargouille_platform::AppIdentity;
 use gargouille_ui::EmptyState;
 use gargouille_ui::fonts;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{IconName, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Context, ElementId, Entity, KeyBinding, Menu, MenuItem, SharedString, Subscription,
-    TitlebarOptions, Window, WindowOptions, div,
+    AnyWindowHandle, App, Context, ElementId, Entity, FocusHandle, KeyBinding, Menu, MenuItem, SharedString,
+    Subscription, TitlebarOptions, Window, WindowOptions, div,
 };
 
 pub mod inbox;
 pub mod item;
+pub mod settings;
+mod setup;
 pub mod state;
 pub mod status;
 pub mod update;
+
+pub use setup::{Setup, Vault};
 
 use crate::inbox::InboxView;
 use crate::state::{Bridge, Interrupt};
@@ -36,7 +39,9 @@ gpui_kit::actions!(
     gargouille,
     [
         /// Quits the app.
-        Quit
+        Quit,
+        /// Opens the settings.
+        OpenSettings
     ]
 );
 
@@ -45,6 +50,10 @@ gpui_kit::actions!(
 const QUIT_KEYS: &str = "cmd-q";
 #[cfg(not(target_os = "macos"))]
 const QUIT_KEYS: &str = "ctrl-q";
+#[cfg(target_os = "macos")]
+const SETTINGS_KEYS: &str = "cmd-,";
+#[cfg(not(target_os = "macos"))]
+const SETTINGS_KEYS: &str = "ctrl-,";
 
 /// A UI string from `locales/ui.yml`.
 fn text(key: &str) -> SharedString {
@@ -65,10 +74,17 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
     fonts::set_theme_mode(cx.window_appearance().into(), cx);
 
     cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.bind_keys([KeyBinding::new(QUIT_KEYS, Quit, None)]);
+    cx.bind_keys([
+        KeyBinding::new(QUIT_KEYS, Quit, None),
+        KeyBinding::new(SETTINGS_KEYS, OpenSettings, None),
+    ]);
     cx.set_menus([Menu {
         name: text("app.name"),
-        items: vec![MenuItem::action(text("menu.quit"), Quit)],
+        items: vec![
+            MenuItem::action(text("menu.settings"), OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action(text("menu.quit"), Quit),
+        ],
         disabled: false,
     }]);
     // Closing the last window quits, on every platform.
@@ -81,42 +97,13 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Starts the engine on the user's files: `sources.toml` in the config directory, the database
-/// in the data directory, tokens in the system keychain.
-///
-/// # Errors
-///
-/// When the directories cannot be found or created, `sources.toml` is invalid, or the database
-/// cannot be opened.
-pub fn start_engine() -> anyhow::Result<Arc<Engine>> {
-    let app = AppIdentity::GARGOUILLE;
-    let paths = Paths::detect(&app).context("cannot find the home directory")?;
-    std::fs::create_dir_all(paths.data()).with_context(|| format!("cannot create {}", paths.data().display()))?;
-    let engine = Engine::start(EngineOptions {
-        database: paths.data().join("gargouille.db"),
-        sources: SourcesConfig::load(&paths.config().join("sources.toml"))?,
-        kinds: vec![
-            Arc::new(gargouille_github::GitHub),
-            Arc::new(gargouille_gitlab::GitLab),
-            Arc::new(gargouille_jira::Jira),
-        ],
-        tokens: Arc::new(Keychain::new(&app)),
-        poll_interval: Duration::from_secs(60),
-        // Started by the window once it listens (`Bridge::new`): nothing is told before.
-        background_sync: false,
-    })?;
-    Ok(Arc::new(engine))
-}
-
-/// Opens the main window on `engine`, or on why it could not start.
+/// Opens the main window on `setup`: its engine starts here; when it cannot, the window says
+/// why and offers the settings.
 ///
 /// # Errors
 ///
 /// When the platform cannot open a window.
-pub fn open_main_window(
-    engine: Result<Arc<Engine>, String>,
-    cx: &mut App,
-) -> anyhow::Result<(AnyWindowHandle, Entity<Workspace>)> {
+pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> anyhow::Result<(AnyWindowHandle, Entity<Workspace>)> {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some(text("app.name")),
@@ -125,32 +112,36 @@ pub fn open_main_window(
         ..WindowOptions::default()
     };
     gpui_kit::open_window(options, cx, |window, cx| {
-        let engine = match engine {
-            Ok(engine) => engine,
-            Err(error) => {
-                return cx.new(|_| Workspace {
-                    content: Content::Failed(error.into()),
-                    _interrupts: None,
-                });
-            }
-        };
-        let bridge = Bridge::new(engine, cx);
         cx.new(|cx| {
-            let inbox = cx.new(|cx| InboxView::new(bridge.clone(), cx));
-            let status = cx.new(|cx| StatusBarView::new(bridge.clone(), cx));
-            let interrupts = cx.subscribe_in(&bridge, window, Workspace::tell);
-            Workspace {
-                content: Content::Inbox { inbox, status },
-                _interrupts: Some(interrupts),
-            }
+            let mut workspace = Workspace {
+                setup,
+                content: Content::Failed(SharedString::default()),
+                engine: None,
+                settings: None,
+                window: window.window_handle(),
+                focus: cx.focus_handle(),
+                interrupts: None,
+            };
+            // Something has the focus, so the window's shortcuts reach the workspace.
+            window.focus(&workspace.focus, cx);
+            workspace.start(window, cx);
+            workspace
         })
     })
 }
 
 /// The content of the main window.
 pub struct Workspace {
+    setup: Arc<Setup>,
     content: Content,
-    _interrupts: Option<Subscription>,
+    engine: Option<Arc<Engine>>,
+    /// The settings window, while it is open.
+    settings: Option<AnyWindowHandle>,
+    /// The main window, which `restart` starts again in.
+    window: AnyWindowHandle,
+    focus: FocusHandle,
+    /// Following the engine's interrupts; dropped with the engine.
+    interrupts: Option<Subscription>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -174,6 +165,73 @@ enum Content {
 struct ItemNotification;
 
 impl Workspace {
+    /// Starts the engine on the setup's files and shows the inbox, or why it could not start.
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.interrupts = None;
+        self.engine = None;
+        match self.setup.start_engine() {
+            Ok(engine) => {
+                let bridge = Bridge::new(Arc::clone(&engine), cx);
+                let inbox = cx.new(|cx| InboxView::new(bridge.clone(), cx));
+                let status = cx.new(|cx| StatusBarView::new(bridge.clone(), cx));
+                self.interrupts = Some(cx.subscribe_in(&bridge, window, Workspace::tell));
+                self.content = Content::Inbox { inbox, status };
+                self.engine = Some(engine);
+            }
+            Err(error) => {
+                tracing::error!("cannot start the engine: {error:#}");
+                self.content = Content::Failed(format!("{error:#}").into());
+            }
+        }
+        cx.notify();
+    }
+
+    /// Starts again on what the files say now, after the settings changed them: once the
+    /// current update is over, in the main window.
+    pub fn restart(&mut self, cx: &mut Context<Self>) {
+        let (handle, workspace) = (self.window, cx.entity());
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    // The old engine stops when its last holder (this, the bridge, the views) lets go.
+                    workspace.content = Content::Failed(SharedString::default());
+                    workspace.start(window, cx);
+                });
+            });
+        });
+    }
+
+    /// The running engine, if it started.
+    #[must_use]
+    pub fn engine(&self) -> Option<&Arc<Engine>> {
+        self.engine.as_ref()
+    }
+
+    /// The app's files, tokens and source kinds.
+    #[must_use]
+    pub fn setup(&self) -> &Arc<Setup> {
+        &self.setup
+    }
+
+    /// Opens the settings window, or brings it forward when it is open.
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings
+            && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+        {
+            return;
+        }
+        match settings::open(Arc::clone(&self.setup), cx.entity().downgrade(), cx) {
+            Ok(handle) => self.settings = Some(handle),
+            Err(error) => tracing::error!("cannot open the settings: {error:#}"),
+        }
+    }
+
+    /// The settings window, while it is open.
+    #[must_use]
+    pub fn settings_window(&self) -> Option<AnyWindowHandle> {
+        self.settings
+    }
+
     /// The inbox, when the engine started.
     #[must_use]
     pub fn inbox(&self) -> Option<&Entity<InboxView>> {
@@ -219,12 +277,22 @@ impl Render for Workspace {
                         EmptyState::new("engine-failed", IconName::CircleAlert, text("engine.failed"))
                             .description(error.clone()),
                     )
+                    .child(
+                        div().flex().justify_center().pb_8().child(
+                            Button::new("engine-failed-settings")
+                                .label(text("menu.settings"))
+                                .primary()
+                                .on_click(cx.listener(|workspace, _, _, cx| workspace.open_settings(cx))),
+                        ),
+                    )
                     .into_any_element(),
                 None,
             ),
         };
         v_flex()
             .id("workspace")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|workspace, _: &OpenSettings, _, cx| workspace.open_settings(cx)))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)

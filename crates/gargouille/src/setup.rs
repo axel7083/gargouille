@@ -1,0 +1,186 @@
+//! Where the app's files and tokens are, and which sources it knows: what starts the engine, and
+//! what the settings change. Tests give their own, on a temporary directory.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context as _;
+use futures::future::BoxFuture;
+use gargouille_engine::{Engine, EngineOptions, SourcesConfig, TokenStore};
+use gargouille_platform::{AppIdentity, Keychain, Paths};
+use gargouille_source::SourceKind;
+
+/// Where tokens are kept: read by the engine, written and removed by the settings.
+pub trait Vault: TokenStore {
+    /// Stores `secret` under `account`.
+    fn set(&self, account: String, secret: String) -> BoxFuture<'static, Result<(), String>>;
+    /// Removes what is stored under `account` (nothing stored is fine).
+    fn delete(&self, account: String) -> BoxFuture<'static, Result<(), String>>;
+    /// Whether something is stored under `account`.
+    fn has(&self, account: String) -> BoxFuture<'static, Result<bool, String>>;
+}
+
+impl Vault for Keychain {
+    fn set(&self, account: String, secret: String) -> BoxFuture<'static, Result<(), String>> {
+        let keychain = *self;
+        Box::pin(async move { keychain.set(&account, &secret).await.map_err(|error| error.to_string()) })
+    }
+
+    fn delete(&self, account: String) -> BoxFuture<'static, Result<(), String>> {
+        let keychain = *self;
+        Box::pin(async move { keychain.delete(&account).await.map_err(|error| error.to_string()) })
+    }
+
+    fn has(&self, account: String) -> BoxFuture<'static, Result<bool, String>> {
+        let keychain = *self;
+        Box::pin(async move {
+            keychain
+                .get(&account)
+                .await
+                .map(|token| token.is_some())
+                .map_err(|error| error.to_string())
+        })
+    }
+}
+
+/// Every source kind of this build.
+fn kinds() -> Vec<Arc<dyn SourceKind>> {
+    vec![
+        Arc::new(gargouille_github::GitHub),
+        Arc::new(gargouille_gitlab::GitLab),
+        Arc::new(gargouille_jira::Jira),
+    ]
+}
+
+/// The app's files, tokens and source kinds.
+pub struct Setup {
+    /// `sources.toml`.
+    pub sources: PathBuf,
+    /// The database.
+    pub database: PathBuf,
+    /// The source kinds this build knows.
+    pub kinds: Vec<Arc<dyn SourceKind>>,
+    /// Where tokens are kept.
+    pub vault: Arc<dyn Vault>,
+    /// How often feeds are read, at least.
+    pub poll_interval: Duration,
+}
+
+impl std::fmt::Debug for Setup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Setup")
+            .field("sources", &self.sources)
+            .field("database", &self.database)
+            .field("kinds", &self.kinds.iter().map(|kind| kind.id()).collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Setup {
+    /// The user's: `sources.toml` in the config directory, the database in the data directory,
+    /// tokens in the system keychain, every source kind of this build.
+    ///
+    /// # Errors
+    ///
+    /// When the home directory cannot be found.
+    pub fn detect() -> anyhow::Result<Self> {
+        let app = AppIdentity::GARGOUILLE;
+        let paths = Paths::detect(&app).context("cannot find the home directory")?;
+        Ok(Self {
+            sources: paths.config().join("sources.toml"),
+            database: paths.data().join("gargouille.db"),
+            kinds: kinds(),
+            vault: Arc::new(Keychain::new(&app)),
+            poll_interval: Duration::from_secs(60),
+        })
+    }
+
+    /// Starts an engine on these files. It reads nothing until a window listens
+    /// (`Bridge::new`): nothing is told before.
+    ///
+    /// # Errors
+    ///
+    /// When the data directory cannot be created, `sources.toml` is invalid, or the database
+    /// cannot be opened.
+    pub fn start_engine(&self) -> anyhow::Result<Arc<Engine>> {
+        if let Some(data) = self.database.parent() {
+            std::fs::create_dir_all(data).with_context(|| format!("cannot create {}", data.display()))?;
+        }
+        let tokens: Arc<dyn TokenStore> = Arc::clone(&self.vault) as Arc<dyn TokenStore>;
+        let engine = Engine::start(EngineOptions {
+            database: self.database.clone(),
+            sources: SourcesConfig::load(&self.sources)?,
+            kinds: self.kinds.clone(),
+            tokens,
+            poll_interval: self.poll_interval,
+            background_sync: false,
+        })?;
+        Ok(Arc::new(engine))
+    }
+
+    /// The kind `id`.
+    #[must_use]
+    pub fn kind(&self, id: &str) -> Option<&Arc<dyn SourceKind>> {
+        self.kinds.iter().find(|kind| kind.id() == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_option_a_kind_reads_is_declared() {
+        let config = SourcesConfig::parse(
+            r#"
+version = 1
+
+[[connection]]
+id = "github"
+kind = "github"
+url = "https://github.com"
+
+[[connection]]
+id = "jira"
+kind = "jira"
+url = "https://example.atlassian.net"
+email = "me@example.com"
+
+[[feed]]
+id = "notifications"
+connection = "github"
+kind = "notifications"
+days = 14
+
+[[feed]]
+id = "roadmap"
+connection = "github"
+kind = "project"
+owner = "acme"
+number = 7
+status_field = "Stage"
+
+[[feed]]
+id = "bugs"
+connection = "jira"
+kind = "jql"
+query = "project = ACME"
+
+[[feed]]
+id = "mine"
+connection = "jira"
+kind = "filter"
+filter = 10001
+
+[[feed]]
+id = "sprint"
+connection = "jira"
+kind = "board"
+board = 42
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.unknown_options(&kinds()), Vec::<String>::new());
+    }
+}

@@ -13,7 +13,7 @@ desktop crates (`gargouille`, `gargouille-ui`, `gargouille-update`) may.
 <!-- crates:start -->
 | Crate | Role |
 |---|---|
-| `gargouille` | The app: setup (identity, fonts, theme), commands and key bindings, the main window, `gargouille update`; strings in `locales/ui.yml` ([decision](decisions/0003-i18n.md)). Modules: `state` (the bridge to the engine), `inbox`, `item`, `status` (the status bar) |
+| `gargouille` | The app: setup (identity, fonts, theme), commands and key bindings, the main window, `gargouille update`; strings in `locales/ui.yml` ([decision](decisions/0003-i18n.md)). Modules: `setup` (files, keychain, source kinds), `state` (the bridge to the engine), `inbox`, `item`, `status` (the status bar), `settings` (connections and their tokens) |
 | `gargouille-ui` | Components on top of gpui-kit ([design](design.md)); feature `stories` and the `gallery` binary to review them; feature `test-support` renders stories offscreen for the [visual tests](testing.md) |
 | `gargouille-update` | The app updating itself: `UpdateState` (what the UI shows), the `Updater` trait and cargo-packager's implementation, the update channels and keys ([updates](updates.md)) |
 | `gargouille-cli` | `gargouille-cli`: the engine from a terminal: `connections add/list/token/test`, `sync`, `inbox`, `done`, `watch`. Tokens are only read from a pipe, never typed in clear. Not in the Flatpak |

@@ -1,6 +1,7 @@
 //! The main window, driven like a user would: through roles, labels and clicks, on a real
 //! engine reading a fake source.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,8 +9,8 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use gargouille::state::{LiveQuery, Row};
-use gargouille::{Quit, Workspace};
-use gargouille_engine::{Engine, EngineOptions, SourcesConfig, TokenStore};
+use gargouille::{OpenSettings, Quit, Setup, Vault, Workspace};
+use gargouille_engine::TokenStore;
 use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Section, Timestamp};
 use gargouille_source::{
     Account, ConnectionConfig, Connector, FeedConfig, FeedKind, FeedState, Fetched, Poll, Receipt, Secrets, SourceKind,
@@ -92,11 +93,31 @@ impl Connector for FakeConnector {
     }
 }
 
-struct NoTokens;
+/// The keychain, in memory.
+#[derive(Default)]
+struct FakeVault(Mutex<HashMap<String, String>>);
 
-impl TokenStore for NoTokens {
-    fn get<'a>(&'a self, _: &'a str) -> BoxFuture<'a, gargouille_engine::Result<Option<String>>> {
-        Box::pin(async { Ok(None) })
+impl TokenStore for FakeVault {
+    fn get<'a>(&'a self, account: &'a str) -> BoxFuture<'a, gargouille_engine::Result<Option<String>>> {
+        let token = self.0.lock().unwrap().get(account).cloned();
+        Box::pin(async move { Ok(token) })
+    }
+}
+
+impl Vault for FakeVault {
+    fn set(&self, account: String, secret: String) -> BoxFuture<'static, Result<(), String>> {
+        self.0.lock().unwrap().insert(account, secret);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn delete(&self, account: String) -> BoxFuture<'static, Result<(), String>> {
+        self.0.lock().unwrap().remove(&account);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn has(&self, account: String) -> BoxFuture<'static, Result<bool, String>> {
+        let has = self.0.lock().unwrap().contains_key(&account);
+        Box::pin(async move { Ok(has) })
     }
 }
 
@@ -167,30 +188,26 @@ connection = "fake"
 kind = "notifications"
 "#;
 
-fn engine(dir: &TempDir, fake: &Arc<Fake>) -> Arc<Engine> {
-    Arc::new(
-        Engine::start(EngineOptions {
-            database: dir.0.join("gargouille.db"),
-            sources: SourcesConfig::parse(SOURCES).unwrap(),
-            kinds: vec![Arc::new(FakeKind(Arc::clone(fake)))],
-            tokens: Arc::new(NoTokens),
-            poll_interval: Duration::from_secs(3600),
-            background_sync: false,
-        })
-        .unwrap(),
-    )
+/// The app's files in `dir`, with `sources` as `sources.toml`; the fake source, an in-memory vault.
+fn setup(dir: &TempDir, fake: &Arc<Fake>, sources: &str) -> Arc<Setup> {
+    let path = dir.0.join("sources.toml");
+    std::fs::write(&path, sources).unwrap();
+    Arc::new(Setup {
+        sources: path,
+        database: dir.0.join("gargouille.db"),
+        kinds: vec![Arc::new(FakeKind(Arc::clone(fake)))],
+        vault: Arc::new(FakeVault::default()),
+        poll_interval: Duration::from_secs(3600),
+    })
 }
 
 // ----- driving the window -----
 
-fn open(cx: &mut TestAppContext, engine: Result<Arc<Engine>, String>) -> AnyWindowHandle {
-    open_workspace(cx, engine).0
+fn open(cx: &mut TestAppContext, setup: Arc<Setup>) -> AnyWindowHandle {
+    open_workspace(cx, setup).0
 }
 
-fn open_workspace(
-    cx: &mut TestAppContext,
-    engine: Result<Arc<Engine>, String>,
-) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>) {
+fn open_workspace(cx: &mut TestAppContext, setup: Arc<Setup>) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>) {
     // The engine answers from its own threads, in real time: the test is not deterministic in
     // that, and says so.
     cx.executor().allow_parking();
@@ -198,7 +215,7 @@ fn open_workspace(
         gargouille::init(cx).expect("the app sets up");
         // No motion: toasts appear at once instead of sliding in on the test clock.
         cx.set_reduce_motion(true);
-        let (window, workspace) = gargouille::open_main_window(engine, cx).expect("the main window opens");
+        let (window, workspace) = gargouille::open_main_window(setup, cx).expect("the main window opens");
         assert!(window.downcast::<Root>().is_some(), "a gpui-kit Root");
         (window, workspace)
     })
@@ -232,7 +249,7 @@ fn row_id(number: u64) -> gpui_kit::ElementId {
 fn the_inbox_shows_what_needs_me(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Subscribed)];
-    let window = open(cx, Ok(engine(&dir, &fake)));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
 
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     cx.update_window(window, |_, window, _| {
@@ -252,7 +269,7 @@ fn the_inbox_shows_what_needs_me(cx: &mut TestAppContext) {
 fn done_in_the_item_panel_leaves_the_inbox_in_the_same_frame(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(3, Reason::Mention)];
-    let window = open(cx, Ok(engine(&dir, &fake)));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
 
     cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
@@ -279,7 +296,8 @@ fn done_in_the_item_panel_leaves_the_inbox_in_the_same_frame(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn an_engine_that_cannot_start_is_shown(cx: &mut TestAppContext) {
-    let window = open(cx, Err("sources.toml: connection \"x\" is declared twice".into()));
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, "[[connection]]\nid = \"x\"\n"));
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         let failed = window.find("engine-failed");
@@ -291,7 +309,7 @@ fn an_engine_that_cannot_start_is_shown(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn ten_thousand_rows_render_only_what_is_visible(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let (window, workspace) = open_workspace(cx, Ok(engine(&dir, &fake)));
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
 
     let rows: Vec<Row> = (0..10_000)
@@ -328,7 +346,7 @@ fn ten_thousand_rows_render_only_what_is_visible(cx: &mut TestAppContext) {
 fn every_label_comes_from_the_translations(cx: &mut TestAppContext) {
     // A missing key is shown as the key itself (`inbox.bucket.all`): no label may look like one.
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let window = open(cx, Ok(engine(&dir, &fake)));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     cx.update_window(window, |_, window, _| {
         for element in window.elements() {
@@ -345,7 +363,8 @@ fn every_label_comes_from_the_translations(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn quit_is_bound_to_the_platform_shortcut(cx: &mut TestAppContext) {
-    let _ = open(cx, Err("not needed".into()));
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let _ = open(cx, setup(&dir, &fake, SOURCES));
     let bound = cx.update(|cx| {
         cx.key_bindings()
             .borrow()
@@ -362,7 +381,7 @@ fn a_new_item_that_needs_me_is_told_and_a_click_opens_it(cx: &mut TestAppContext
     // Updated after the engine started: new, so it is told.
     fresh.item.updated_at = Timestamp(Timestamp::now().0 + 60_000);
     *fake.entries.lock().unwrap() = vec![fresh];
-    let window = open(cx, Ok(engine(&dir, &fake)));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
 
     // In the window (and the system's notification center), once it has slid in.
     wait_until(cx, window, |window, _| {
@@ -388,7 +407,7 @@ fn a_new_item_that_needs_me_is_told_and_a_click_opens_it(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn the_status_bar_says_when_the_sources_were_read(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let window = open(cx, Ok(engine(&dir, &fake)));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
 
     wait_until(cx, window, |window, _| {
         window
@@ -402,4 +421,160 @@ fn the_status_bar_says_when_the_sources_were_read(cx: &mut TestAppContext) {
         assert!(window.try_find("status-read-now").is_some());
     })
     .unwrap();
+}
+
+// ----- the settings window -----
+
+/// Opens the main window on `sources`, then the settings; both windows.
+fn open_settings(
+    cx: &mut TestAppContext,
+    setup: Arc<Setup>,
+) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>, AnyWindowHandle) {
+    let (main, workspace) = open_workspace(cx, setup);
+    let settings = cx.update(|cx| {
+        workspace.update(cx, |workspace, cx| workspace.open_settings(cx));
+        workspace.read(cx).settings_window().expect("the settings window opens")
+    });
+    (main, workspace, settings)
+}
+
+fn engine_of(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>) -> Option<usize> {
+    cx.update(|cx| workspace.read(cx).engine().map(|engine| Arc::as_ptr(engine) as usize))
+}
+
+#[gpui_kit::test]
+fn a_connection_added_in_the_settings_is_saved_its_token_kept_and_the_engine_restarted(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, "# Mine.\nversion = 1\n");
+    let (sources, vault) = (setup.sources.clone(), Arc::clone(&setup.vault));
+    let (_, workspace, window) = open_settings(cx, setup);
+    let before = engine_of(cx, &workspace);
+    wait_until(cx, window, |window, _| window.try_find("settings-none").is_some());
+
+    cx.update_window(window, |_, window, cx| {
+        // The kind proposes its id, `fake`; the address is completed.
+        window.click("add-url", cx);
+        window.input("example.org", cx);
+        window.click("add-token", cx);
+        window.input("s3cret", cx);
+        window.click("add-connection-button", cx);
+    })
+    .unwrap();
+
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("token-fake")
+            .is_some_and(|token| token.value() == Some("Token in the keychain"))
+    });
+    let written = std::fs::read_to_string(&sources).unwrap();
+    assert!(
+        written.starts_with("# Mine.\nversion = 1\n"),
+        "what was there stays: {written}"
+    );
+    assert!(written.contains("url = \"https://example.org\""), "{written}");
+    assert!(!written.contains("s3cret"), "the token is not in the file");
+    let stored = cx.update(|_| futures::executor::block_on(vault.get("fake"))).unwrap();
+    assert_eq!(stored.as_deref(), Some("s3cret"));
+    cx.run_until_parked();
+    assert_ne!(
+        engine_of(cx, &workspace),
+        before,
+        "the main window runs on the new sources"
+    );
+}
+
+#[gpui_kit::test]
+fn a_connection_without_a_token_is_refused(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, "version = 1\n");
+    let sources = setup.sources.clone();
+    let (_, _, window) = open_settings(cx, setup);
+    cx.update_window(window, |_, window, cx| {
+        window.click("add-url", cx);
+        window.input("example.org", cx);
+        window.click("add-connection-button", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("add-error").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("add-error").value(),
+            Some("A token is needed, or choose public data only.")
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&sources).unwrap(),
+        "version = 1\n",
+        "nothing written"
+    );
+}
+
+#[gpui_kit::test]
+fn removing_a_connection_removes_its_feeds_and_tokens_once_confirmed(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let (sources, vault) = (setup.sources.clone(), Arc::clone(&setup.vault));
+    cx.update(|_| futures::executor::block_on(vault.set("fake:write".into(), "w".into())))
+        .unwrap();
+    let (_, _, window) = open_settings(cx, setup);
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("token-fake")
+            .is_some_and(|token| token.value() == Some("Public data, no token"))
+    });
+
+    cx.update_window(window, |_, window, cx| window.click("remove-fake", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    assert!(
+        std::fs::read_to_string(&sources).unwrap().contains("[[connection]]"),
+        "not before confirming"
+    );
+    cx.update_window(window, |_, window, cx| window.click("ok", cx))
+        .unwrap();
+
+    wait_until(cx, window, |window, _| window.try_find("settings-none").is_some());
+    let written = std::fs::read_to_string(&sources).unwrap();
+    assert!(
+        !written.contains("[[connection]]") && !written.contains("[[feed]]"),
+        "{written}"
+    );
+    wait_until(cx, window, |_, _| {
+        !futures::executor::block_on(vault.has("fake:write".into())).unwrap()
+    });
+}
+
+#[gpui_kit::test]
+fn settings_open_from_a_failed_start(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (main, workspace) = open_workspace(cx, setup(&dir, &fake, "[[connection]]\nid = \"x\"\n"));
+    cx.update_window(main, |_, window, cx| window.click("engine-failed-settings", cx))
+        .unwrap();
+    let settings = cx.update(|cx| workspace.read(cx).settings_window());
+    let settings = settings.expect("the settings window opens");
+    wait_until(cx, settings, |window, _| {
+        window.try_find("settings-unreadable").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn the_settings_shortcut_opens_one_settings_window(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (main, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    let windows = cx.update(|cx| cx.windows().len());
+    for _ in 0..2 {
+        cx.update_window(main, |_, window, cx| {
+            window.render_frame(cx);
+            window.dispatch_action(Box::new(OpenSettings), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    assert!(cx.update(|cx| workspace.read(cx).settings_window()).is_some());
+    assert_eq!(
+        cx.update(|cx| cx.windows().len()),
+        windows + 1,
+        "the second time brings it forward"
+    );
 }

@@ -38,6 +38,7 @@ outside it, such as a new major version or a new gpui-kit.
 | `thiserror` | Error types of library crates | The standard derive for `std::error::Error` |
 | `tokio` | `gargouille-engine`: its runtime (network, timers, the blocking pool for SQLite) | tokio-rs organisation |
 | `toml` | `gargouille-engine`: `sources.toml`; `gargouille-cli`: quoting the values it adds | toml-rs organisation |
+| `toml_edit` | `gargouille-engine`: changing `sources.toml` from the settings while keeping the user's comments, order and spacing | toml-rs organisation, like `toml`; shares its parser and writer crates |
 | `tracing`, `tracing-subscriber` | `gargouille` and `gargouille-cli`: the log, on stderr | tokio-rs; the logging the Rust async ecosystem uses |
 
 ## Other inputs

@@ -7,7 +7,7 @@ use crate::tokens::{Radius, Space};
 /// A bordered surface that groups related content.
 ///
 /// ```ignore
-/// Card::new("brief").label("Brief").child(MetaLabel::new("Written by the agent"))
+/// Card::new("brief").label("Brief").child(Label::secondary("Written by the agent"))
 /// ```
 #[derive(IntoElement)]
 pub struct Card {

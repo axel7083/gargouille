@@ -266,7 +266,7 @@ mod tests {
     fn every_component_has_a_story() {
         let components = components();
         assert!(
-            components.contains("ListRow"),
+            components.contains("ItemRow"),
             "the scan finds the components: {components:?}"
         );
         let shown: BTreeSet<String> = stories().iter().map(|story| story.component.to_owned()).collect();

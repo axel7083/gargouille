@@ -1,11 +1,14 @@
 //! The settings window: the connections in `sources.toml`, adding one with its token, checking a
-//! token, removing a connection. A change is saved at once, and the main window starts again on it.
+//! token, removing a connection; the feeds of each. A change is saved at once, and the main window
+//! starts again on it.
+
+mod feeds;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use gargouille_engine::{NewConnection, SourcesConfig, SourcesFile, account};
-use gargouille_source::{Auth, TokenUse};
+use gargouille_source::{Auth, ConnectionConfig, FeedConfig, TokenUse};
 use gargouille_ui::{Card, EmptyState, MetaLabel};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::form::{field, v_form};
@@ -20,6 +23,7 @@ use gpui_kit::{
     TitlebarOptions, WeakEntity, Window, WindowOptions, div,
 };
 
+use crate::settings::feeds::{FeedForm, FeedFormEvent};
 use crate::{Setup, Workspace, text};
 
 /// Opens the settings window on `setup`; changes restart `workspace`'s engine.
@@ -65,6 +69,8 @@ pub struct SettingsView {
     saving: Option<Task<()>>,
     /// The token checks in flight, by connection.
     checking: HashMap<String, Task<()>>,
+    /// The "add a feed" form, under its connection, while it is open.
+    feed_form: Option<(Entity<FeedForm>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -145,6 +151,7 @@ impl SettingsView {
             lookup: None,
             saving: None,
             checking: HashMap::new(),
+            feed_form: None,
             _subscriptions: subscriptions,
         };
         view.reload(cx);
@@ -313,6 +320,44 @@ impl SettingsView {
         }));
     }
 
+    /// Opens the "add a feed" form under connection `id`, in place of any other.
+    fn open_feed_form(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(connection) = self
+            .sources
+            .as_ref()
+            .ok()
+            .and_then(|sources| sources.connections.iter().find(|connection| connection.id == id))
+            .cloned()
+        else {
+            return;
+        };
+        let setup = Arc::clone(&self.setup);
+        let form = cx.new(|cx| FeedForm::new(setup, connection, window, cx));
+        let subscription = cx.subscribe(&form, |view, _, event: &FeedFormEvent, cx| {
+            view.feed_form = None;
+            if *event == FeedFormEvent::Added {
+                view.changed(cx);
+            }
+            cx.notify();
+        });
+        self.feed_form = Some((form, subscription));
+        cx.notify();
+    }
+
+    fn remove_feed(&mut self, id: &str, cx: &mut Context<Self>) {
+        let removed = SourcesFile::open(&self.setup.sources).and_then(|mut file| {
+            file.remove_feed(id)?;
+            file.save()
+        });
+        match removed {
+            Ok(()) => self.changed(cx),
+            Err(error) => {
+                self.form.error = Some(error.to_string().into());
+                cx.notify();
+            }
+        }
+    }
+
     /// Asks the source who `id`'s token belongs to.
     fn check(&mut self, id: String, cx: &mut Context<Self>) {
         let engine = self
@@ -382,12 +427,6 @@ impl SettingsView {
             .gap_3()
             .children(sources.connections.iter().map(|connection| {
                 let id = connection.id.clone();
-                let feeds: Vec<&str> = sources
-                    .feeds
-                    .iter()
-                    .filter(|feed| feed.connection == connection.id)
-                    .map(|feed| feed.name.as_deref().unwrap_or(&feed.id))
-                    .collect();
                 let token = match self.tokens.get(&connection.id) {
                     Some(Token::Stored) => text("settings.token.stored"),
                     Some(Token::Missing) => text("settings.token.missing"),
@@ -426,11 +465,6 @@ impl SettingsView {
                             ),
                     )
                     .child(MetaLabel::new(token).id(ElementId::Name(format!("token-{id}").into())))
-                    .child(MetaLabel::new(if feeds.is_empty() {
-                        text("settings.feeds.none")
-                    } else {
-                        feeds.join(", ").into()
-                    }))
                     .children(check.map(|check| {
                         let (line, color) = match check {
                             Ok(line) => (line, cx.theme().muted_foreground),
@@ -441,8 +475,74 @@ impl SettingsView {
                             .text_xs()
                             .text_color(color)
                     }))
+                    .child(self.render_feeds(connection, &sources.feeds, cx))
             }))
             .into_any_element()
+    }
+
+    /// The feeds of `connection`, among `feeds`; adding one.
+    fn render_feeds(
+        &self,
+        connection: &ConnectionConfig,
+        feeds: &[FeedConfig],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let id = connection.id.clone();
+        let feeds: Vec<&FeedConfig> = feeds.iter().filter(|feed| feed.connection == id).collect();
+        let feed_kinds = self
+            .setup
+            .kind(&connection.kind)
+            .map_or(&[][..], |kind| kind.feed_kinds());
+        let form = self
+            .feed_form
+            .as_ref()
+            .map(|(form, _)| form.clone())
+            .filter(|form| form.read(cx).connection_id() == id);
+        v_flex()
+            .gap_1()
+            .when(feeds.is_empty(), |list| {
+                list.child(MetaLabel::new(text("settings.feeds.none")))
+            })
+            .children(feeds.into_iter().map(|feed| {
+                let feed_id = feed.id.clone();
+                let kind = feed_kinds
+                    .iter()
+                    .find(|kind| kind.id == feed.kind)
+                    .map_or(feed.kind.as_str(), |kind| kind.label);
+                let name = feed.name.clone().unwrap_or_else(|| feed.id.clone());
+                div()
+                    .id(ElementId::Name(format!("feed-{}", feed.id).into()))
+                    .test_support()
+                    .role(Role::ListItem)
+                    .aria_label(name.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Label::new(name).text_sm())
+                    .child(MetaLabel::new(kind))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new(ElementId::Name(format!("remove-feed-{}", feed.id).into()))
+                            .label(text("settings.remove"))
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(move |view, _, _, cx| view.remove_feed(&feed_id, cx))),
+                    )
+            }))
+            .child(match form {
+                Some(form) => form.into_any_element(),
+                None => div()
+                    .child(
+                        Button::new(ElementId::Name(format!("add-feed-{id}").into()))
+                            .label(text("settings.feed.add"))
+                            .small()
+                            .outline()
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.open_feed_form(&id, window, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            })
     }
 
     fn render_form(&self, cx: &mut Context<Self>) -> impl IntoElement {

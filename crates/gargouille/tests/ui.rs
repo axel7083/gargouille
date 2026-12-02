@@ -42,6 +42,10 @@ impl SourceKind for FakeKind {
         }]
     }
 
+    fn feed_options(&self, _: &str) -> &'static [&'static str] {
+        &["days"]
+    }
+
     fn connect(&self, _: &ConnectionConfig, _: &dyn Secrets) -> gargouille_source::Result<Arc<dyn Connector>> {
         Ok(Arc::new(FakeConnector(Arc::clone(&self.0))))
     }
@@ -222,6 +226,7 @@ fn open_workspace(cx: &mut TestAppContext, setup: Arc<Setup>) -> (AnyWindowHandl
 }
 
 /// Renders until `check` holds; the engine answers from its own threads, in real time.
+#[track_caller]
 fn wait_until(cx: &mut TestAppContext, window: AnyWindowHandle, mut check: impl FnMut(&mut Window, &mut App) -> bool) {
     for _ in 0..500 {
         cx.run_until_parked();
@@ -576,5 +581,77 @@ fn the_settings_shortcut_opens_one_settings_window(cx: &mut TestAppContext) {
         cx.update(|cx| cx.windows().len()),
         windows + 1,
         "the second time brings it forward"
+    );
+}
+
+#[gpui_kit::test]
+fn a_feed_added_in_the_settings_is_saved_with_its_settings(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let sources = setup.sources.clone();
+    let (_, workspace, window) = open_settings(cx, setup);
+    let before = engine_of(cx, &workspace);
+    wait_until(cx, window, |window, _| window.try_find("add-feed-fake").is_some());
+
+    cx.update_window(window, |_, window, cx| window.click("add-feed-fake", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("feed-name").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.click("feed-add", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("feed-error")
+            .and_then(|error| error.value().map(str::to_owned))
+            .as_deref()
+            == Some("The feed needs a name.")
+    });
+
+    cx.update_window(window, |_, window, cx| {
+        window.click("feed-name", cx);
+        window.input("Team inbox", cx);
+        window.click("feed-option-days", cx);
+        window.input("7", cx);
+        window.click("feed-add", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("feed-team-inbox").is_some());
+    assert!(
+        cx.update_window(window, |_, window, _| window.try_find("feed-name").is_none())
+            .unwrap(),
+        "the form closes"
+    );
+    let written = std::fs::read_to_string(&sources).unwrap();
+    assert!(written.contains("id = \"team-inbox\""), "{written}");
+    assert!(written.contains("name = \"Team inbox\""), "{written}");
+    assert!(written.contains("days = 7"), "a number: {written}");
+    cx.run_until_parked();
+    assert_ne!(engine_of(cx, &workspace), before, "the main window reads the new feed");
+}
+
+#[gpui_kit::test]
+fn a_feed_removed_in_the_settings_leaves_its_connection(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let sources = setup.sources.clone();
+    let (_, _, window) = open_settings(cx, setup);
+    wait_until(cx, window, |window, _| window.try_find("remove-feed-inbox").is_some());
+
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("feed-inbox").label(),
+            Some("inbox"),
+            "named by its id when it has no name"
+        );
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| window.click("remove-feed-inbox", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("feed-inbox").is_none());
+    let written = std::fs::read_to_string(&sources).unwrap();
+    assert!(
+        !written.contains("[[feed]]") && written.contains("[[connection]]"),
+        "{written}"
     );
 }

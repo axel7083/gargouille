@@ -6,9 +6,10 @@
 //! with an element id, an accessibility role and, where it has one, a label, and has stories
 //! with reviewed images (docs/design.md).
 
+mod actions;
 mod assets;
 mod card;
-mod empty_state;
+mod display;
 mod island;
 mod item;
 mod list_row;
@@ -20,9 +21,15 @@ pub mod test_support;
 pub mod theme;
 pub mod tokens;
 
+pub use actions::{Button, ButtonGroup, ButtonVariant, Kbd, Link, Toggle, ToggleGroup};
 pub use assets::Assets;
 pub use card::Card;
-pub use empty_state::EmptyState;
+pub use display::{
+    Alert, AlertVariant, Avatar, AvatarGroup, Badge, DescriptionList, Empty, Label, Progress, Separator, Skeleton,
+    Spinner, Tag, TagVariant,
+};
+/// The icons components take: Lucide's, those registered in [`Assets`].
+pub use gpui_kit::component::IconName;
 pub use island::{ISLAND_GROUP, Island};
 pub use item::{ItemIcon, StateBadge};
 pub use list_row::ListRow;

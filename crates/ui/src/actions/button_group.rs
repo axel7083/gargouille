@@ -1,0 +1,109 @@
+use gpui_kit::component::button::ButtonGroup as KitButtonGroup;
+use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Axis, ElementId, StyleRefinement, Window};
+
+use crate::Button;
+use crate::tokens::{ActiveDensity as _, ControlSize};
+
+type GroupClickHandler = Box<dyn Fn(&Vec<usize>, &mut Window, &mut App)>;
+
+/// [`Button`]s joined into one control: a choice among a few, or related actions.
+///
+/// Follows [shadcn-svelte's button group](https://www.shadcn-svelte.com/docs/components/button-group).
+/// Each button keeps its label and variant; the group sets their size.
+#[derive(IntoElement)]
+pub struct ButtonGroup {
+    id: ElementId,
+    buttons: Vec<Button>,
+    vertical: bool,
+    size: Option<ControlSize>,
+    disabled: bool,
+    on_click: Option<GroupClickHandler>,
+    style: StyleRefinement,
+}
+
+impl ButtonGroup {
+    /// An empty group.
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            buttons: Vec::new(),
+            vertical: false,
+            size: None,
+            disabled: false,
+            on_click: None,
+            style: StyleRefinement::default(),
+        }
+    }
+
+    /// Adds a button; repeat for several.
+    #[must_use]
+    pub fn child(mut self, button: Button) -> Self {
+        self.buttons.push(button);
+        self
+    }
+
+    /// Stacks the buttons instead of putting them side by side.
+    #[must_use]
+    pub fn vertical(mut self, vertical: bool) -> Self {
+        self.vertical = vertical;
+        self
+    }
+
+    /// The buttons' size, instead of the density's.
+    #[must_use]
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    /// Whether the whole group can be clicked.
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// What a click does, given the index of the clicked button.
+    #[must_use]
+    pub fn on_click(mut self, handler: impl Fn(&Vec<usize>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+impl Styled for ButtonGroup {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for ButtonGroup {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let size = self.size.unwrap_or_else(|| cx.density().size());
+        let mut group = KitButtonGroup::new(self.id)
+            .layout(if self.vertical {
+                Axis::Vertical
+            } else {
+                Axis::Horizontal
+            })
+            .with_size(size)
+            .disabled(self.disabled)
+            .children(self.buttons.into_iter().map(|button| button.into_kit(size)));
+        if let Some(handler) = self.on_click {
+            group = group.on_click(handler);
+        }
+        *group.style() = self.style;
+        group
+    }
+}
+
+impl std::fmt::Debug for ButtonGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ButtonGroup")
+            .field("id", &self.id)
+            .field("buttons", &self.buttons.len())
+            .finish_non_exhaustive()
+    }
+}

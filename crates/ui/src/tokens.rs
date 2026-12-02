@@ -227,8 +227,42 @@ impl From<Width> for Length {
     }
 }
 
-/// How tightly the interface is packed. It picks the components' default [`Size`] and the height
-/// of rows, in one place.
+/// The size of a control. Its text, icon, padding and hit target change together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlSize {
+    /// Toolbars, dense tables, controls inside other controls.
+    Sm,
+    /// Everywhere else, in the compact density.
+    Md,
+    /// Everywhere else, in the comfortable density.
+    Lg,
+}
+
+impl From<ControlSize> for Size {
+    fn from(size: ControlSize) -> Self {
+        match size {
+            ControlSize::Sm => Size::Small,
+            ControlSize::Md => Size::Medium,
+            ControlSize::Lg => Size::Large,
+        }
+    }
+}
+
+impl ControlSize {
+    /// The size of an avatar: gpui-kit's one step down (16, 24 or 48 px), since its avatars are
+    /// drawn for a roomier interface. Only its named sizes draw initials well.
+    #[must_use]
+    pub fn avatar(self) -> Size {
+        match self {
+            Self::Sm => Size::XSmall,
+            Self::Md => Size::Small,
+            Self::Lg => Size::Medium,
+        }
+    }
+}
+
+/// How tightly the interface is packed. It picks the controls' default [`ControlSize`] and the
+/// height of rows, in one place.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Density {
     /// The default: as much on screen as stays readable, like an IDE.
@@ -250,12 +284,12 @@ pub enum Row {
 }
 
 impl Density {
-    /// The size components are drawn at unless told otherwise.
+    /// The size controls are drawn at unless told otherwise.
     #[must_use]
-    pub fn size(self) -> Size {
+    pub fn size(self) -> ControlSize {
         match self {
-            Self::Compact => Size::Medium,
-            Self::Comfortable => Size::Large,
+            Self::Compact => ControlSize::Md,
+            Self::Comfortable => ControlSize::Lg,
         }
     }
 

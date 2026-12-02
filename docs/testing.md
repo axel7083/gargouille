@@ -86,5 +86,10 @@ A new story has no golden: its first run fails the same way, and is blessed the 
 It needs a Linux host providing `libLLVM.so.22.1`, like the CI runner (Ubuntu 26.04). Goldens
 come from CI only: images rendered by another Mesa or a GPU are not blessed.
 
+To look at images while changing a component, without the pinned Mesa:
+`cargo test -p gargouille-ui --features test-support --test visual` renders every story with the
+host's Vulkan driver into `target/tmp/visual/actual/`. The images are close to CI's, not equal:
+review them, never bless them.
+
 Windows has no offscreen renderer in gpui-kit, and macOS draws through Metal: neither renders
 goldens.

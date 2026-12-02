@@ -223,6 +223,9 @@ pub enum Width {
     Sidebar,
     /// A rail of places at the edge of the window, an icon over its name: 64 px.
     Rail,
+    /// A rail of icons at the edge of the window: 48 px.
+    /// A dock of facts beside what it describes: 300 px.
+    Dock,
 }
 
 impl Width {
@@ -235,6 +238,8 @@ impl Width {
             Self::Sheet => 560.,
             Self::Sidebar => 240.,
             Self::Rail => 64.,
+            Self::Rail => 48.,
+            Self::Dock => 300.,
         })
     }
 }

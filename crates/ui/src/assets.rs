@@ -23,6 +23,8 @@ icon_assets!(
         GitPullRequestClosed,
         GitPullRequestDraft,
         Sparkles,
+        ListFilter,
+        SquarePlus,
         Ticket,
         TicketCheck,
     ]

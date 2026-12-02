@@ -17,7 +17,9 @@ use crate::tokens::{Radius, Space, Typography, TypographyExt as _};
 
 mod actions;
 mod display;
+mod fake;
 mod forms;
+mod frame;
 mod items;
 mod navigation;
 mod overlays;
@@ -45,6 +47,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(overlays::stories());
     stories.extend(navigation::stories());
     stories.extend(items::stories());
+    stories.extend(frame::stories());
     stories
 }
 
@@ -216,7 +219,7 @@ mod tests {
 
     /// What has stories besides the elements: the tokens, the menu every menu is built from, and
     /// what opens over the window.
-    const TOKENS: [&str; 8] = [
+    const TOKENS: [&str; 9] = [
         "Space",
         "Typography",
         "Radius",
@@ -225,6 +228,7 @@ mod tests {
         "AlertDialog",
         "Sheet",
         "Notification",
+        "Mockup",
     ];
 
     /// The type names of the components: the structs deriving `IntoElement` under `src/`.

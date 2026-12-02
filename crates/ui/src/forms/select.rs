@@ -3,7 +3,7 @@ use gpui_kit::component::combobox::{Combobox as KitCombobox, ComboboxState};
 use gpui_kit::component::searchable_list::SearchableListDelegate;
 use gpui_kit::component::select::{Select as KitSelect, SelectState};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Entity, SharedString, Window};
+use gpui_kit::{App, ElementId, Entity, Role, SharedString, TestSupportExt as _, Window, div};
 
 use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 
@@ -81,17 +81,20 @@ impl<D: SearchableListDelegate + 'static> RenderOnce for Select<D> {
 #[derive(IntoElement)]
 pub struct Combobox<D: SearchableListDelegate + 'static> {
     state: Entity<ComboboxState<D>>,
+    id: ElementId,
+    label: SharedString,
     placeholder: Option<SharedString>,
     disabled: bool,
     size: Option<ControlSize>,
 }
 
 impl<D: SearchableListDelegate + 'static> Combobox<D> {
-    /// A combobox showing `state`.
-    #[must_use]
-    pub fn new(state: &Entity<ComboboxState<D>>) -> Self {
+    /// A combobox showing `state`; `label` is its accessible name.
+    pub fn new(id: impl Into<ElementId>, state: &Entity<ComboboxState<D>>, label: impl Into<SharedString>) -> Self {
         Self {
             state: state.clone(),
+            id: id.into(),
+            label: label.into(),
             placeholder: None,
             disabled: false,
             size: None,
@@ -131,7 +134,14 @@ impl<D: SearchableListDelegate + 'static> RenderOnce for Combobox<D> {
         if let Some(placeholder) = self.placeholder {
             combobox = combobox.placeholder(placeholder);
         }
-        combobox
+        // gpui-kit's combobox takes neither an id nor a name.
+        div()
+            .id(self.id)
+            .test_support()
+            .role(Role::ComboBox)
+            .aria_label(self.label)
+            .w_full()
+            .child(combobox)
     }
 }
 
@@ -147,7 +157,8 @@ impl<D: SearchableListDelegate + 'static> std::fmt::Debug for Select<D> {
 impl<D: SearchableListDelegate + 'static> std::fmt::Debug for Combobox<D> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Combobox")
-            .field("placeholder", &self.placeholder)
+            .field("id", &self.id)
+            .field("label", &self.label)
             .finish_non_exhaustive()
     }
 }

@@ -201,7 +201,7 @@ fn combobox(window: &mut Window, cx: &mut App) -> AnyElement {
     });
     div()
         .w(Width::ListPane)
-        .child(Combobox::new(&labels).placeholder("Labels"))
+        .child(Combobox::new("labels", &labels, "Labels").placeholder("Labels"))
         .into_any_element()
 }
 

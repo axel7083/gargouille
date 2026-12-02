@@ -247,8 +247,9 @@ impl RenderOnce for RadioGroup {
         } else {
             KitRadioGroup::vertical(self.id.clone())
         };
-        let options = self.options.into_iter().map(|label| {
-            Radio::new(label.clone())
+        let group_id = self.id.clone();
+        let options = self.options.into_iter().enumerate().map(|(index, label)| {
+            Radio::new(ElementId::Name(format!("{group_id}-{index}").into()))
                 .label(label)
                 .with_size(size.content())
                 .typography(size.typography())

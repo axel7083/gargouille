@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use crate::Label;
 use crate::theme::ActiveSurfaces as _;
-use crate::tokens::{ActiveDensity as _, ControlSize, Row, Space, Typography, TypographyExt as _, Width};
+use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _, Width};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
@@ -160,6 +160,7 @@ impl RenderOnce for Collapsible {
             .items_center()
             .gap(Space::Xs)
             .px(Space::Xs)
+            .rounded(Radius::Md.get(cx))
             .hover(move |row| row.bg(hover))
             .when_some(on_toggle, |row, handler| {
                 row.on_click(move |_, window, cx| handler(&!open, window, cx))

@@ -11,8 +11,8 @@ use gpui_kit::{AnyElement, App, Window, div, rems, size};
 use super::Story;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
-    Breadcrumb, Button, ButtonVariant, Collapsible, IconName, Label, Resizable, Sidebar, SidebarGroup, SidebarItem,
-    StatusBar, Tab, TabBar, TabVariant, Toolbar,
+    Breadcrumb, Button, ButtonVariant, Collapsible, IconName, Label, Rail, RailItem, Resizable, Sidebar, SidebarGroup,
+    SidebarItem, StatusBar, Tab, TabBar, TabVariant, Toolbar,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -28,6 +28,18 @@ pub(super) fn stories() -> Vec<Story> {
             name: "sidebar",
             size: size(rems(19.), rems(30.)),
             render: sidebar,
+        },
+        Story {
+            component: "Rail",
+            name: "rail",
+            size: size(rems(6.), rems(26.)),
+            render: rail,
+        },
+        Story {
+            component: "RailItem",
+            name: "rail-items",
+            size: size(rems(16.), rems(5.5)),
+            render: rail_items,
         },
         Story {
             component: "SidebarItem",
@@ -269,6 +281,31 @@ fn resizable(_: &mut Window, _: &mut App) -> AnyElement {
                 .size_full()
                 .p(Space::Sm)
                 .child(Label::new("What it opens").muted(true)),
+        )
+        .into_any_element()
+}
+
+fn rail(_: &mut Window, _: &mut App) -> AnyElement {
+    Rail::new("rail", "Places")
+        .item(RailItem::new("inbox", IconName::Inbox, "Inbox").active(true).dot(true))
+        .item(RailItem::new("agents", IconName::Bot, "Agents").dot(true))
+        .item(RailItem::new("tasks", IconName::ListChecks, "Tasks"))
+        .item(RailItem::new("views", IconName::LayoutDashboard, "Views"))
+        .bottom(RailItem::new("settings", IconName::Settings, "Settings"))
+        .into_any_element()
+}
+
+fn rail_items(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .gap(Space::Sm)
+        .children(
+            [
+                RailItem::new("active", IconName::Inbox, "Inbox").active(true),
+                RailItem::new("waiting", IconName::Bot, "Agents").dot(true),
+                RailItem::new("idle", IconName::ListChecks, "Tasks"),
+            ]
+            .map(|item| div().w(crate::tokens::Width::Rail).child(item)),
         )
         .into_any_element()
 }

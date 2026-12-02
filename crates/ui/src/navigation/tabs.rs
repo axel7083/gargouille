@@ -2,11 +2,13 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tab::{Tab as KitTab, TabBar as KitTabBar, TabVariant as KitVariant};
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ClickEvent, ElementId, SharedString, Window, div};
+use gpui_kit::{AnyElement, App, ClickEvent, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
-use crate::tokens::{ActiveDensity as _, ControlSize, Space, TypographyExt as _};
+use crate::Label;
+use crate::theme::ActiveSurfaces as _;
+use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, TypographyExt as _};
 use crate::{Button, ButtonVariant};
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
@@ -155,6 +157,9 @@ impl TabBar {
 
 impl RenderOnce for TabBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.variant == TabVariant::Editor {
+            return editor_tabs(self, cx).into_any_element();
+        }
         let size: ControlSize = cx.density().size();
         let variant = match self.variant {
             TabVariant::Editor => KitVariant::Tab,
@@ -209,8 +214,84 @@ impl RenderOnce for TabBar {
         if let Some(handler) = self.on_select {
             bar = bar.on_click(move |index, window, cx| handler(index, window, cx));
         }
-        bar
+        bar.into_any_element()
     }
+}
+
+/// Editor tabs, as the Islands look draws them: rounded, the chosen one outlined on a quiet
+/// fill, the others plain until hovered. Drawn here: gpui-kit's tabs are square.
+fn editor_tabs(bar: TabBar, cx: &App) -> impl IntoElement {
+    let size: ControlSize = cx.density().size();
+    let theme = cx.theme();
+    let (fg, muted, border, hover) = (theme.foreground, theme.muted_foreground, theme.input, theme.list_hover);
+    let fill = cx.surfaces().inline;
+    let radius = Radius::Lg.get(cx);
+    let on_select = bar.on_select;
+    let tabs = bar.tabs.into_iter().enumerate().map(|(index, tab)| {
+        let selected = index == bar.selected;
+        let close = tab.on_close.map(|(label, handler)| {
+            Button::icon(("tab-close", index), IconName::Close, label)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(move |event, window, cx| {
+                    // Closing a tab does not also choose it.
+                    cx.stop_propagation();
+                    handler(event, window, cx);
+                })
+        });
+        let on_select = on_select.clone();
+        div()
+            .id(("tab", index))
+            .test_support()
+            .role(Role::Tab)
+            .aria_label(tab.label.clone())
+            .aria_selected(selected)
+            .h(size.height())
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
+            .pl(Space::Sm)
+            .pr(if close.is_some() { Space::Xxs } else { Space::Sm })
+            .rounded(radius)
+            .border_1()
+            .border_color(if selected {
+                border
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .when(selected, |tab| tab.bg(fill))
+            .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover)))
+            .when_some(on_select, |tab, handler| {
+                tab.on_click(move |_, window, cx| handler(&index, window, cx))
+            })
+            .children(
+                tab.icon
+                    .map(|icon| Icon::new(icon).text_color(if selected { fg } else { muted })),
+            )
+            .children(tab.leading.map(SuffixSlot))
+            .child(
+                Label::new(tab.label)
+                    .id(("tab-label", index))
+                    .typography(size.typography())
+                    .text_color(if selected { fg } else { muted }),
+            )
+            .children(tab.suffix.map(SuffixSlot))
+            .children(close)
+    });
+    div()
+        .id(bar.id)
+        .test_support()
+        .role(Role::TabList)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(Space::Xs)
+        .px(Space::Sm)
+        .py(Space::Xs)
+        .children(tabs)
+        .child(div().flex_1())
+        .children(bar.trailing)
 }
 
 /// A tab's suffix, built when drawn.

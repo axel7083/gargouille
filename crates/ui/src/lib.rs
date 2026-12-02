@@ -45,7 +45,8 @@ pub use item::{ItemIcon, StateBadge};
 pub use list_row::ListRow;
 pub use meta_label::MetaLabel;
 pub use navigation::{
-    Breadcrumb, Collapsible, Resizable, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, Toolbar,
+    Breadcrumb, Collapsible, Rail, RailItem, Resizable, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar,
+    TabVariant, Toolbar,
 };
 pub use overlays::{
     AlertDialog, ContextMenu, Dialog, DropdownMenu, Menu, MenuItem, Notification, Popover, Sheet, close_dialog,

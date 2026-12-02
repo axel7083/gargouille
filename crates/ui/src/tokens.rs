@@ -221,6 +221,8 @@ pub enum Width {
     Sheet,
     /// The navigation of a window: 240 px.
     Sidebar,
+    /// A rail of places at the edge of the window, an icon over its name: 64 px.
+    Rail,
 }
 
 impl Width {
@@ -232,6 +234,7 @@ impl Width {
             Self::Dialog => 480.,
             Self::Sheet => 560.,
             Self::Sidebar => 240.,
+            Self::Rail => 64.,
         })
     }
 }

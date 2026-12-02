@@ -84,6 +84,16 @@ pub struct Brief {
     why: Option<SharedString>,
     meta: Option<SharedString>,
     actions: Vec<(SharedString, bool, Option<ClickHandler>)>,
+    provenance: Option<SharedString>,
+    rating: Option<Rating>,
+}
+
+/// How the user rates what an agent wrote: the names of the two buttons, and what each does.
+struct Rating {
+    up: SharedString,
+    down: SharedString,
+    on_up: ClickHandler,
+    on_down: ClickHandler,
 }
 
 impl Brief {
@@ -97,7 +107,36 @@ impl Brief {
             why: None,
             meta: None,
             actions: Vec::new(),
+            provenance: None,
+            rating: None,
         }
+    }
+
+    /// Who may see it and who wrote it, at its foot ("Only visible to you · written by
+    /// claude/haiku").
+    #[must_use]
+    pub fn provenance(mut self, provenance: impl Into<SharedString>) -> Self {
+        self.provenance = Some(provenance.into());
+        self
+    }
+
+    /// 👍 and 👎 at its foot, named `up` and `down` (translated): the user's verdict on it, kept as
+    /// feedback (👎 asks what was wrong).
+    #[must_use]
+    pub fn rating(
+        mut self,
+        up: impl Into<SharedString>,
+        down: impl Into<SharedString>,
+        on_up: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        on_down: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.rating = Some(Rating {
+            up: up.into(),
+            down: down.into(),
+            on_up: Rc::new(on_up),
+            on_down: Rc::new(on_down),
+        });
+        self
     }
 
     /// What happened, in a sentence or two.
@@ -196,7 +235,49 @@ impl RenderOnce for Brief {
             )
             .children(self.why.map(|why| Label::secondary(why).id((self.id.clone(), "why"))))
             .child(div().flex().flex_wrap().gap(Space::Sm).children(actions))
+            .when(self.provenance.is_some() || self.rating.is_some(), |brief| {
+                brief.child(footer(self.id.clone(), self.provenance, self.rating))
+            })
     }
+}
+
+/// The foot of a brief: who wrote it for whom, and the rating.
+fn footer(id: ElementId, provenance: Option<SharedString>, rating: Option<Rating>) -> gpui_kit::Div {
+    let rate = |id: ElementId, icon: IconName, label: SharedString, handler: ClickHandler| {
+        Button::icon(id, icon, label)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .on_click(move |event, window, cx| handler(event, window, cx))
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(Space::Xs)
+        .children(provenance.map(|provenance| {
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Xs)
+                .child(Icon::new(IconName::Eye))
+                .child(Label::secondary(provenance).id((id.clone(), "provenance")))
+        }))
+        .child(div().flex_1())
+        .children(rating.map(|rating| {
+            div()
+                .flex()
+                .child(rate(
+                    (id.clone(), "up").into(),
+                    IconName::ThumbsUp,
+                    rating.up,
+                    rating.on_up,
+                ))
+                .child(rate(
+                    (id, "down").into(),
+                    IconName::ThumbsDown,
+                    rating.down,
+                    rating.on_down,
+                ))
+        }))
 }
 
 impl std::fmt::Debug for Brief {

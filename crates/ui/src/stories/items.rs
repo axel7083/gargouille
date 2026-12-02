@@ -13,11 +13,19 @@ use super::Story;
 use crate::tokens::{ControlSize, Space, Width};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Card, CheckRow, CheckState, Comment, Composer, ContextChip, IconName,
-    InputState, ItemIcon, ItemRow, Label, LabelTag, Menu, MenuItem, Message, RelativeTime, Source, SourceMark,
-    StateTag, TimelineEvent, WorkspaceSwitcher,
+    InputState, ItemIcon, ItemMark, ItemRow, Label, LabelTag, LinkedItem, Marker, Menu, MenuItem, Message,
+    Questionnaire, RelativeTime, Segment, Source, SourceMark, StateTag, StepState, TimelineEvent, Trace, TraceStep,
+    WorkspaceSwitcher,
 };
 
 pub(super) fn stories() -> Vec<Story> {
+    let mut stories = item_stories();
+    stories.extend(agent_stories());
+    stories
+}
+
+/// The items and their facts.
+fn item_stories() -> Vec<Story> {
     vec![
         Story {
             component: "ItemIcon",
@@ -52,7 +60,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             component: "CheckRow",
             name: "check-rows",
-            size: size(rems(30.), rems(9.)),
+            size: size(rems(30.), rems(12.)),
             render: check_rows,
         },
         Story {
@@ -73,6 +81,12 @@ pub(super) fn stories() -> Vec<Story> {
             size: size(rems(18.), rems(4.)),
             render: workspace_switcher,
         },
+    ]
+}
+
+/// Sources, the agent and the conversation.
+fn agent_stories() -> Vec<Story> {
+    vec![
         Story {
             component: "SourceMark",
             name: "source-marks",
@@ -88,7 +102,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             component: "Brief",
             name: "brief",
-            size: size(rems(36.), rems(13.)),
+            size: size(rems(36.), rems(15.5)),
             render: brief,
         },
         Story {
@@ -108,6 +122,36 @@ pub(super) fn stories() -> Vec<Story> {
             name: "context-chips",
             size: size(rems(30.), rems(2.5)),
             render: context_chips,
+        },
+        Story {
+            component: "ItemMark",
+            name: "item-marks",
+            size: size(rems(16.), rems(2.5)),
+            render: item_marks,
+        },
+        Story {
+            component: "LinkedItem",
+            name: "linked-items",
+            size: size(rems(32.), rems(8.)),
+            render: linked_items,
+        },
+        Story {
+            component: "Trace",
+            name: "trace",
+            size: size(rems(36.), rems(14.)),
+            render: trace,
+        },
+        Story {
+            component: "Marker",
+            name: "markers",
+            size: size(rems(36.), rems(8.)),
+            render: markers,
+        },
+        Story {
+            component: "Questionnaire",
+            name: "questionnaire",
+            size: size(rems(36.), rems(27.)),
+            render: questionnaire,
         },
         Story {
             component: "Card",
@@ -245,9 +289,35 @@ fn check_rows(_: &mut Window, _: &mut App) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .child(CheckRow::new("lint", CheckState::Success, "lint").detail("1m 52s"))
-        .child(CheckRow::new("test", CheckState::Failure, "test (windows-2025)").detail("6m 03s"))
-        .child(CheckRow::new("visual", CheckState::Pending, "visual").detail("running"))
+        .child(
+            CheckRow::new("lint", CheckState::Success, "lint")
+                .detail("1m 52s")
+                .steps([Segment::Passed; 6]),
+        )
+        .child(
+            CheckRow::new("test", CheckState::Failure, "test (windows-2025)")
+                .detail("failed at Run tests · 6m 03s")
+                .steps([
+                    Segment::Passed,
+                    Segment::Passed,
+                    Segment::Skipped,
+                    Segment::Failed,
+                    Segment::Waiting,
+                ]),
+        )
+        .child(
+            CheckRow::new("visual", CheckState::Pending, "visual")
+                .detail("step 4 of 7 · 2m 10s of ~3m 50s")
+                .steps([
+                    Segment::Passed,
+                    Segment::Passed,
+                    Segment::Passed,
+                    Segment::Running(0.55),
+                    Segment::Waiting,
+                    Segment::Waiting,
+                    Segment::Waiting,
+                ]),
+        )
         .child(CheckRow::new("smoke", CheckState::Skipped, "smoke (macos-26)").detail("skipped"))
         .into_any_element()
 }
@@ -343,6 +413,8 @@ fn brief(_: &mut Window, _: &mut App) -> AnyElement {
         .action("Compare with my approval", false, |_, _, _| {})
         .action("Ask Claude", false, |_, _, _| {})
         .action("Approve again", true, |_, _, _| {})
+        .provenance("Only visible to you · written by claude/haiku")
+        .rating("Good brief", "Bad brief", |_, _, _| {}, |_, _, _| {})
         .into_any_element()
 }
 
@@ -380,5 +452,107 @@ fn context_chips(_: &mut Window, _: &mut App) -> AnyElement {
         .child(ContextChip::new("pr", "acme/widget#42").leading(SourceMark::new("pr-mark", Source::GitHub)))
         .child(ContextChip::new("ticket", "KEY-1288").leading(SourceMark::new("ticket-mark", Source::Jira)))
         .child(ContextChip::new("file", "release.yaml"))
+        .into_any_element()
+}
+
+fn item_marks(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .gap(Space::Lg)
+        .child(ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub))
+        .child(ItemMark::new(ItemType::MergeRequest, ItemState::Merged, Source::GitLab))
+        .child(ItemMark::new(ItemType::Issue, ItemState::Open, Source::GitHub))
+        .child(ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira))
+        .into_any_element()
+}
+
+fn linked_items(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .w(Width::ListPane)
+        .flex()
+        .flex_col()
+        .child(
+            LinkedItem::new(
+                "linked-42",
+                ItemMark::new(ItemType::PullRequest, ItemState::Merged, Source::GitHub),
+                "acme/widget#42",
+                "Add a cache in front of the notifications reader",
+            )
+            .relation("fixes"),
+        )
+        .child(
+            LinkedItem::new(
+                "linked-45",
+                ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub),
+                "acme/widget#45",
+                "Backport the cache to 1.3",
+            )
+            .relation("backport"),
+        )
+        .child(LinkedItem::new(
+            "linked-88",
+            ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab),
+            "acme/infra!88",
+            "Add the 1.3 release files",
+        ))
+        .into_any_element()
+}
+
+fn trace(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Lg)
+        .child(
+            Trace::new("open", "Worked for 41s · 5 steps")
+                .open(true)
+                .step(TraceStep::new("Thought for 5s", StepState::Done))
+                .step(TraceStep::new("Ran pnpm --version", StepState::Done))
+                .step(
+                    TraceStep::new("Ran git diff --stat HEAD~1", StepState::Done)
+                        .detail(Label::new("package.json | 2 +-")),
+                )
+                .step(TraceStep::new(
+                    "Failed to run pnpm install --frozen-lockfile",
+                    StepState::Failed,
+                ))
+                .step(TraceStep::new("Used 2 sources", StepState::Done).icon(IconName::Globe)),
+        )
+        .child(Trace::new("folded", "Worked for 1m 12s · 9 steps"))
+        .into_any_element()
+}
+
+fn markers(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Md)
+        .child(Marker::new("branch", IconName::GitBranch, "Switched to cache-1.3"))
+        .child(Marker::new(
+            "pushed",
+            IconName::GitCommitHorizontal,
+            "Ada pushed 1 commit · 20m",
+        ))
+        .child(Marker::divider("compacted", "Conversation compacted"))
+        .child(Marker::new("explored", IconName::Search, "Explored 4 files"))
+        .into_any_element()
+}
+
+fn questionnaire(window: &mut Window, cx: &mut App) -> AnyElement {
+    let other = window.use_keyed_state("question-other", cx, |window, cx| {
+        InputState::new(window, cx).placeholder("Something else…")
+    });
+    Questionnaire::new("question", "Where should the fix go?")
+        .progress("Question 1 of 2")
+        .description("The crash is on main and in 1.3.")
+        .choice("Main only", Some("The next release ships it."))
+        .choice(
+            "Main and 1.3",
+            Some("A backport to the 1.3 branch, as its own pull request."),
+        )
+        .choice("1.3 only", Some("A hotfix; main gets it through the next merge."))
+        .selected(Some(1))
+        .other(&other, "Something else…")
+        .next("Next", |_, _, _| {})
         .into_any_element()
 }

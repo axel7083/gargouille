@@ -156,16 +156,21 @@ Gargouille's own components, built from the catalogue only.
 | `ItemRow` | One item in a list: its icon, title, source, reference and why it is there (or the agent's headline); when it changed and its labels at the end | The density's `TwoLines` height, so virtual lists can draw only what is visible; unread (a dot, a medium title), selected, done (dimmed); a context menu; its kind and state in words (`state_label`) join its accessible name. Rows do not take the focus yet: keyboard navigation of lists comes with the lists (#113) |
 | `LabelTag` | A label of an item: a dot of the forge's colour and its name | The colour is a value of the data |
 | `RelativeTime` | When: short, with the full date as tooltip | Role `Time` |
-| `CheckRow` | One check of a change: its state, name, a detail, an action | Success, failure, pending, skipped |
+| `CheckRow` | One check of a change: its state, name, a detail, an action; its job's steps as a bar | Success, failure, pending (with the usual duration), skipped |
 | `Comment` | What someone wrote: avatar, name, role, when, the text | |
 | `TimelineEvent` | Something that happened, on one line: icon, who, what, when | |
 | `WorkspaceSwitcher` | Which workspace the window shows, and the menu to change it | |
 | `Source`, `SourceMark` | Where an item comes from, at a glance: GitHub, GitLab or Jira's mark in its colour | Marks from Simple Icons (CC0) |
 | `AgentStatus` | What an agent is doing: a dot and a word | Needs you, working, done, failed |
-| `Brief` | What the agent made of an item, written onto it: headline, summary, why, suggested actions | In the agent's colours; nothing it suggests runs before a click |
+| `Brief` | What the agent made of an item, written onto it: headline, summary, why, suggested actions, who wrote it, 👍/👎 | In the agent's colours; nothing it suggests runs before a click |
 | `Message` | A turn of a conversation with an agent | The user's in a quiet box, the agent's as plain text under its name |
 | `Composer` | Where the user writes to the agent: context chips, the message, the agent, send | |
 | `ContextChip` | What the agent is given: an item, a task, a file | |
+| `ItemMark` | What an item is and where it comes from: its icon, its source's mark at the corner | On tabs, linked items |
+| `LinkedItem` | An item linked to the one on screen: mark, reference, relation, title | One line each; grouped, not behind a "+N" |
+| `Trace` | What an agent did in a turn, step by step; folded once over | [Trace](https://www.shadcn-svelte.com/docs/components/trace) |
+| `Marker` | Something that happened in a conversation, on a line; or a divider | [Marker](https://www.shadcn-svelte.com/docs/components/marker) |
+| `Questionnaire` | A question an agent asks: choices with keys, an answer of one's own | [Questionnaire](https://www.shadcn-svelte.com/docs/components/questionnaire) |
 | `Card` | A bordered group of related content | Role `Group`, labelled |
 
 ## Icons

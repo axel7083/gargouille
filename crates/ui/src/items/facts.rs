@@ -115,6 +115,22 @@ pub struct CheckRow {
     state_label: Option<SharedString>,
     detail: Option<SharedString>,
     trailing: Option<AnyElement>,
+    steps: Vec<Segment>,
+}
+
+/// One step of a check's job, as a segment of its bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Segment {
+    /// Done.
+    Passed,
+    /// Failed here.
+    Failed,
+    /// Skipped.
+    Skipped,
+    /// Running, this far against how long it usually takes (0 to 1).
+    Running(f32),
+    /// Not started.
+    Waiting,
 }
 
 impl CheckRow {
@@ -127,6 +143,7 @@ impl CheckRow {
             state_label: None,
             detail: None,
             trailing: None,
+            steps: Vec::new(),
         }
     }
 
@@ -141,6 +158,14 @@ impl CheckRow {
     #[must_use]
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// Its job's steps, as a bar under it: one segment per step. The detail then says where it is
+    /// ("step 4 of 9 · 2m 10s of ~3m 50s") or where it failed.
+    #[must_use]
+    pub fn steps(mut self, steps: impl IntoIterator<Item = Segment>) -> Self {
+        self.steps = steps.into_iter().collect();
         self
     }
 
@@ -162,14 +187,34 @@ impl RenderOnce for CheckRow {
             CheckState::Pending => (IconName::LoaderCircle, theme.warning),
             CheckState::Skipped => (IconName::CircleSlash, theme.muted_foreground),
         };
-        div()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::ListItem)
-            .aria_label(match &self.state_label {
-                Some(state) => SharedString::from(format!("{}, {state}", self.name)),
-                None => self.name.clone(),
-            })
+        let (passed, failed, skipped, running) = (theme.success, theme.danger, theme.border, theme.primary);
+        let bar = (!self.steps.is_empty()).then(|| {
+            div()
+                .flex()
+                .gap(Space::Xxs)
+                .pb(Space::Xs)
+                .children(self.steps.iter().map(move |segment| {
+                    let segment_bar = div().flex_1().h(Space::Xs).rounded(Radius::Sm.get(cx));
+                    match *segment {
+                        Segment::Passed => segment_bar.bg(passed),
+                        Segment::Failed => segment_bar.bg(failed),
+                        Segment::Skipped | Segment::Waiting => segment_bar.bg(skipped),
+                        Segment::Running(done) => segment_bar.bg(skipped).child(
+                            div()
+                                .h_full()
+                                .w(gpui_kit::relative(done.clamp(0., 1.)))
+                                .rounded(Radius::Sm.get(cx))
+                                .bg(running),
+                        ),
+                    }
+                }))
+        });
+        let name = match &self.state_label {
+            Some(state) => SharedString::from(format!("{}, {state}", self.name)),
+            None => self.name.clone(),
+        };
+        let id = self.id.clone();
+        let row = div()
             .h(height)
             .flex()
             .items_center()
@@ -178,12 +223,21 @@ impl RenderOnce for CheckRow {
             .child(Label::new(self.name).id((self.id.clone(), "name")).truncate())
             .children(self.detail.map(|detail| {
                 Label::new(detail)
-                    .id((self.id, "detail"))
+                    .id((id.clone(), "detail"))
                     .typography(Typography::Sm)
                     .muted(true)
             }))
             .child(div().flex_1())
-            .children(self.trailing)
+            .children(self.trailing);
+        div()
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::ListItem)
+            .aria_label(name)
+            .flex()
+            .flex_col()
+            .child(row)
+            .children(bar)
     }
 }
 

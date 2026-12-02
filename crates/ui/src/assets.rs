@@ -13,6 +13,7 @@ icon_assets!(
         Clock,
         ListChecks,
         GitCommitHorizontal,
+        GitBranch,
         GitMerge,
         GitPullRequest,
         GitPullRequestClosed,

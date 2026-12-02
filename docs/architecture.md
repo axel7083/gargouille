@@ -6,7 +6,7 @@ Dependencies point down: no crate depends on the one that uses it, or on a sibli
 modules.
 
 **The backend never depends on gpui.** The backend crates (`gargouille-model`, `-source`,
-`-store`, `-engine`, `-platform`) are shared by the desktop app and, later, a command-line client;
+`-store`, `-engine`, `-platform`) are shared by the desktop app and the command-line client (`gargouille-cli`);
 `cargo xtask check-deps` fails if one of them reaches a gpui crate, even indirectly. Only the
 desktop crates (`gargouille`, `gargouille-ui`, `gargouille-update`) may.
 

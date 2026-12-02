@@ -85,7 +85,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-15, windows-2025]
+        os: [ubuntu-26.04, macos-26, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -155,7 +155,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-15, windows-2025]
+        os: [ubuntu-26.04, macos-26, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -179,8 +179,8 @@ jobs:
         run: cargo xtask smoke --packaged --profile ci
 
   update:
-    name: update (macos-15)
-    runs-on: macos-15
+    name: update (macos-26)
+    runs-on: macos-26
     timeout-minutes: 60
     permissions:
       contents: read

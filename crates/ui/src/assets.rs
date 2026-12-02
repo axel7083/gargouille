@@ -26,9 +26,10 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
-        match gpui_kit::assets::Assets.load(path)? {
+        // Ours first: gpui-kit's source fails, rather than finding nothing, on a path it lacks.
+        match Icons.load(path)? {
             Some(found) => Ok(Some(found)),
-            None => Icons.load(path),
+            None => gpui_kit::assets::Assets.load(path),
         }
     }
 
@@ -36,5 +37,23 @@ impl AssetSource for Assets {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(Icons.list(path)?);
         Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::IconNamed as _;
+
+    use super::*;
+
+    #[test]
+    fn our_icons_and_the_kits_both_load() {
+        for path in [
+            gpui_kit::assets::IconName::GitPullRequest.path(),
+            gpui_kit::assets::IconName::Ticket.path(),
+            gpui_kit::component::IconName::Inbox.path(),
+        ] {
+            assert!(Assets.load(&path).unwrap().is_some_and(|svg| !svg.is_empty()), "{path}");
+        }
     }
 }

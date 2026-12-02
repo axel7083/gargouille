@@ -12,6 +12,7 @@ mod attention;
 mod config;
 mod handle;
 mod inbox;
+mod sources_file;
 mod sync;
 mod tokens;
 mod writes;
@@ -31,6 +32,7 @@ pub use config::{SOURCES_VERSION, SourcesConfig};
 pub use gargouille_store::{Change, Commit, Entity as Changed, Origin};
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
+pub use sources_file::{NewConnection, NewFeed, SourcesFile};
 pub use tokens::{TokenStore, account};
 /// Why receiving a notification or a change failed: missed some (`Lagged`), or the engine stopped.
 pub use tokio::sync::broadcast::error::{RecvError, TryRecvError};

@@ -1,0 +1,540 @@
+//! The settings window: the connections in `sources.toml`, adding one with its token, checking a
+//! token, removing a connection. A change is saved at once, and the main window starts again on it.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gargouille_engine::{NewConnection, SourcesConfig, SourcesFile, account};
+use gargouille_source::{Auth, TokenUse};
+use gargouille_ui::{Card, EmptyState, MetaLabel};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::form::{field, v_form};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme as _, IconName, IndexPath, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyWindowHandle, App, Context, ElementId, Entity, Role, SharedString, Subscription, Task, TestSupportExt as _,
+    TitlebarOptions, WeakEntity, Window, WindowOptions, div,
+};
+
+use crate::{Setup, Workspace, text};
+
+/// Opens the settings window on `setup`; changes restart `workspace`'s engine.
+///
+/// # Errors
+///
+/// When the platform cannot open a window.
+pub fn open(setup: Arc<Setup>, workspace: WeakEntity<Workspace>, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some(text("settings.title")),
+            ..TitlebarOptions::default()
+        }),
+        ..WindowOptions::default()
+    };
+    let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
+        cx.new(|cx| SettingsView::new(setup, workspace, window, cx))
+    })?;
+    Ok(handle)
+}
+
+/// Whether a connection has a token in the vault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Token {
+    Stored,
+    Missing,
+    NotNeeded,
+}
+
+/// The settings view.
+pub struct SettingsView {
+    setup: Arc<Setup>,
+    workspace: WeakEntity<Workspace>,
+    /// What `sources.toml` says, or why it cannot be read.
+    sources: Result<SourcesConfig, SharedString>,
+    tokens: HashMap<String, Token>,
+    /// The result of each connection's last token check.
+    checks: HashMap<String, Result<SharedString, SharedString>>,
+    form: Form,
+    /// Looking up which tokens are stored.
+    lookup: Option<Task<()>>,
+    /// Storing or removing tokens after a change; the form waits for it.
+    saving: Option<Task<()>>,
+    /// The token checks in flight, by connection.
+    checking: HashMap<String, Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// The "add a connection" form.
+struct Form {
+    kind: Entity<SelectState<SearchableVec<SharedString>>>,
+    id: Entity<InputState>,
+    url: Entity<InputState>,
+    email: Entity<InputState>,
+    token: Entity<InputState>,
+    public: bool,
+    error: Option<SharedString>,
+}
+
+impl std::fmt::Debug for SettingsView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SettingsView").finish_non_exhaustive()
+    }
+}
+
+/// The site most connections of a kind use, to start from.
+fn default_url(kind: &str) -> &'static str {
+    match kind {
+        "github" => "https://github.com",
+        "gitlab" => "https://gitlab.com",
+        _ => "https://",
+    }
+}
+
+impl SettingsView {
+    fn new(setup: Arc<Setup>, workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let kinds: Vec<SharedString> = setup.kinds.iter().map(|kind| SharedString::from(kind.id())).collect();
+        let first = kinds.first().cloned().unwrap_or_default();
+        let kind = cx.new(|cx| SelectState::new(SearchableVec::new(kinds), Some(IndexPath::new(0)), window, cx));
+        let id = cx.new(|cx| InputState::new(window, cx).default_value(first.clone()));
+        let url = cx.new(|cx| InputState::new(window, cx).default_value(default_url(&first)));
+        let email = cx.new(|cx| InputState::new(window, cx).placeholder("me@example.com"));
+        let token = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let subscriptions = vec![
+            // A new kind proposes its own id and site.
+            cx.subscribe_in(
+                &kind,
+                window,
+                |view, _, event: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+                    let SelectEvent::Confirm(Some(kind)) = event else {
+                        return;
+                    };
+                    let kind = kind.clone();
+                    view.form.id.update(cx, |id, cx| id.set_value(kind.clone(), window, cx));
+                    view.form
+                        .url
+                        .update(cx, |url, cx| url.set_value(default_url(&kind), window, cx));
+                    cx.notify();
+                },
+            ),
+            cx.subscribe_in(&token, window, |view, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.form.error = None;
+                    cx.notify();
+                }
+            }),
+        ];
+        let mut view = Self {
+            setup,
+            workspace,
+            sources: Err(SharedString::default()),
+            tokens: HashMap::new(),
+            checks: HashMap::new(),
+            form: Form {
+                kind,
+                id,
+                url,
+                email,
+                token,
+                public: false,
+                error: None,
+            },
+            lookup: None,
+            saving: None,
+            checking: HashMap::new(),
+            _subscriptions: subscriptions,
+        };
+        view.reload(cx);
+        view
+    }
+
+    /// Reads `sources.toml` again, and which tokens are stored.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.sources = SourcesConfig::load(&self.setup.sources).map_err(|error| error.to_string().into());
+        let Ok(sources) = &self.sources else {
+            cx.notify();
+            return;
+        };
+        let asks: Vec<(String, bool)> = sources
+            .connections
+            .iter()
+            .map(|connection| (connection.id.clone(), connection.auth == Auth::Token))
+            .collect();
+        let vault = Arc::clone(&self.setup.vault);
+        self.lookup = Some(cx.spawn(async move |view, cx| {
+            let mut tokens = HashMap::new();
+            for (id, needs) in asks {
+                let token = if needs {
+                    match vault.has(account(&id, TokenUse::Read)).await {
+                        Ok(true) => Token::Stored,
+                        _ => Token::Missing,
+                    }
+                } else {
+                    Token::NotNeeded
+                };
+                tokens.insert(id, token);
+            }
+            let _ = view.update(cx, |view, cx| {
+                view.tokens = tokens;
+                view.lookup = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Adds the connection the form describes, stores its token, and restarts the engine.
+    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let read = |input: &Entity<InputState>, cx: &App| input.read(cx).value().trim().to_owned();
+        let kind = self
+            .form
+            .kind
+            .read(cx)
+            .selected_value()
+            .map_or_else(String::new, ToString::to_string);
+        let (id, url, email, token) = (
+            read(&self.form.id, cx),
+            read(&self.form.url, cx),
+            read(&self.form.email, cx),
+            read(&self.form.token, cx),
+        );
+        let public = self.form.public;
+        let fail = |view: &mut Self, message: SharedString, cx: &mut Context<Self>| {
+            view.form.error = Some(message);
+            cx.notify();
+        };
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return fail(self, text("settings.error.id"), cx);
+        }
+        if !url.starts_with("https://") || url.len() <= "https://".len() {
+            return fail(self, text("settings.error.url"), cx);
+        }
+        if !public && token.is_empty() {
+            return fail(self, text("settings.error.token"), cx);
+        }
+        let mut options = Vec::new();
+        let kind_options = self.setup.kind(&kind).map_or(&[][..], |kind| kind.connection_options());
+        if kind_options.contains(&"email") && !email.is_empty() {
+            options.push(("email".to_owned(), email));
+        }
+        let connection = NewConnection {
+            id: id.clone(),
+            kind,
+            url,
+            auth: if public { Auth::None } else { Auth::Token },
+            options,
+        };
+        // Checked now; written once the token is kept, so no connection is ever without its token.
+        let file = SourcesFile::open(&self.setup.sources).and_then(|mut file| {
+            file.add_connection(&connection)?;
+            Ok(file)
+        });
+        let file = match file {
+            Ok(file) => file,
+            Err(error) => return fail(self, error.to_string().into(), cx),
+        };
+        self.form.error = None;
+        self.form.token.update(cx, |input, cx| input.set_value("", window, cx));
+        let vault = Arc::clone(&self.setup.vault);
+        self.saving = Some(cx.spawn(async move |view, cx| {
+            let stored = if public {
+                Ok(())
+            } else {
+                vault
+                    .set(account(&id, TokenUse::Read), token)
+                    .await
+                    .map_err(|error| format!("{}: {error}", text("settings.error.keychain")))
+            };
+            let saved = stored.and_then(|()| file.save().map_err(|error| error.to_string()));
+            let _ = view.update(cx, |view, cx| {
+                view.saving = None;
+                match saved {
+                    Ok(()) => view.changed(cx),
+                    Err(error) => {
+                        view.form.error = Some(error.into());
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Removes connection `id`, its feeds and its tokens, after the user confirms.
+    fn confirm_remove(id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        let title: SharedString = rust_i18n::t!("settings.remove.title", connection = id)
+            .into_owned()
+            .into();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (view, id) = (view.clone(), id.clone());
+            alert
+                .title(title.clone())
+                .description(text("settings.remove.description"))
+                .show_cancel(true)
+                .ok_text(text("settings.remove.ok"))
+                .on_ok(move |_, _, cx| {
+                    let id = id.clone();
+                    let _ = view.update(cx, |view, cx| view.remove(&id, cx));
+                    true
+                })
+        });
+    }
+
+    fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
+        let removed = SourcesFile::open(&self.setup.sources).and_then(|mut file| {
+            file.remove_connection(id)?;
+            file.save()
+        });
+        if let Err(error) = removed {
+            self.form.error = Some(error.to_string().into());
+            cx.notify();
+            return;
+        }
+        let vault = Arc::clone(&self.setup.vault);
+        let id = id.to_owned();
+        self.checks.remove(&id);
+        self.checking.remove(&id);
+        self.changed(cx);
+        self.saving = Some(cx.spawn(async move |view, cx| {
+            // Both tokens go: nothing is left in the keychain for a connection that is gone.
+            for usage in [TokenUse::Read, TokenUse::Write] {
+                if let Err(error) = vault.delete(account(&id, usage)).await {
+                    tracing::warn!("cannot remove a token of {id}: {error}");
+                }
+            }
+            let _ = view.update(cx, |view, cx| {
+                view.saving = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Asks the source who `id`'s token belongs to.
+    fn check(&mut self, id: String, cx: &mut Context<Self>) {
+        let engine = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).engine().cloned());
+        let Some(engine) = engine else {
+            self.checks.insert(id, Err(text("settings.check.no_engine")));
+            cx.notify();
+            return;
+        };
+        self.checks.insert(id.clone(), Ok(text("settings.check.checking")));
+        let task = cx.spawn({
+            let id = id.clone();
+            async move |view, cx| {
+                let outcome = engine.account(id.clone()).await;
+                let _ = view.update(cx, |view, cx| {
+                    let result = match outcome {
+                        Ok(account) => Ok(rust_i18n::t!(
+                            if account.can_write {
+                                "settings.check.writes"
+                            } else {
+                                "settings.check.reads"
+                            },
+                            login = account.login
+                        )
+                        .into_owned()
+                        .into()),
+                        Err(error) => Err(error.to_string().into()),
+                    };
+                    view.checking.remove(&id);
+                    view.checks.insert(id, result);
+                    cx.notify();
+                });
+            }
+        });
+        // A second click starts again: the first check is dropped.
+        self.checking.insert(id, task);
+        cx.notify();
+    }
+
+    /// `sources.toml` or a token changed: read them again, and restart the main window's engine.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.reload(cx);
+        let _ = self.workspace.update(cx, |workspace, cx| workspace.restart(cx));
+    }
+
+    fn render_connections(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sources = match &self.sources {
+            Ok(sources) => sources,
+            Err(error) => {
+                return EmptyState::new(
+                    "settings-unreadable",
+                    IconName::CircleAlert,
+                    text("settings.unreadable"),
+                )
+                .description(error.clone())
+                .into_any_element();
+            }
+        };
+        if sources.connections.is_empty() {
+            return EmptyState::new("settings-none", IconName::Inbox, text("settings.none"))
+                .description(text("settings.none.description"))
+                .into_any_element();
+        }
+        v_flex()
+            .gap_3()
+            .children(sources.connections.iter().map(|connection| {
+                let id = connection.id.clone();
+                let feeds: Vec<&str> = sources
+                    .feeds
+                    .iter()
+                    .filter(|feed| feed.connection == connection.id)
+                    .map(|feed| feed.name.as_deref().unwrap_or(&feed.id))
+                    .collect();
+                let token = match self.tokens.get(&connection.id) {
+                    Some(Token::Stored) => text("settings.token.stored"),
+                    Some(Token::Missing) => text("settings.token.missing"),
+                    Some(Token::NotNeeded) => text("settings.token.none"),
+                    None => text("settings.token.unknown"),
+                };
+                let check = self.checks.get(&connection.id).cloned();
+                let danger = cx.theme().danger;
+                let check_id = id.clone();
+                let remove_id = id.clone();
+                Card::new(ElementId::Name(format!("connection-{id}").into()))
+                    .label(id.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Label::new(id.clone()).font_weight(gpui_kit::FontWeight::SEMIBOLD))
+                            .child(MetaLabel::new(format!("{} · {}", connection.kind, connection.url)))
+                            .child(div().flex_1())
+                            .child(
+                                Button::new(ElementId::Name(format!("check-{id}").into()))
+                                    .label(text("settings.check"))
+                                    .small()
+                                    .ghost()
+                                    .on_click(cx.listener(move |view, _, _, cx| view.check(check_id.clone(), cx))),
+                            )
+                            .child(
+                                Button::new(ElementId::Name(format!("remove-{id}").into()))
+                                    .label(text("settings.remove"))
+                                    .small()
+                                    .danger()
+                                    .on_click(cx.listener(move |_, _, window, cx| {
+                                        Self::confirm_remove(remove_id.clone(), window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(MetaLabel::new(token).id(ElementId::Name(format!("token-{id}").into())))
+                    .child(MetaLabel::new(if feeds.is_empty() {
+                        text("settings.feeds.none")
+                    } else {
+                        feeds.join(", ").into()
+                    }))
+                    .children(check.map(|check| {
+                        let (line, color) = match check {
+                            Ok(line) => (line, cx.theme().muted_foreground),
+                            Err(error) => (error, danger),
+                        };
+                        Label::new(line)
+                            .id(ElementId::Name(format!("check-result-{id}").into()))
+                            .text_xs()
+                            .text_color(color)
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    fn render_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let kind = self
+            .form
+            .kind
+            .read(cx)
+            .selected_value()
+            .map_or_else(String::new, ToString::to_string);
+        let wants_email = self
+            .setup
+            .kind(&kind)
+            .is_some_and(|kind| kind.connection_options().contains(&"email"));
+        let public = self.form.public;
+        Card::new("add-connection")
+            .label(text("settings.add"))
+            .child(Label::new(text("settings.add")).font_weight(gpui_kit::FontWeight::SEMIBOLD))
+            .child(
+                v_form()
+                    .child(
+                        field()
+                            .label(text("settings.kind"))
+                            .child(Select::new(&self.form.kind).id("add-kind")),
+                    )
+                    .child(
+                        field()
+                            .label(text("settings.id"))
+                            .description(text("settings.id.description"))
+                            .child(Input::new(&self.form.id).id("add-id")),
+                    )
+                    .child(
+                        field()
+                            .label(text("settings.url"))
+                            .child(Input::new(&self.form.url).id("add-url")),
+                    )
+                    .child(field().label(text("settings.public")).child(
+                        Switch::new("add-public").checked(public).on_change(cx.listener(
+                            |view, checked: &bool, _, cx| {
+                                view.form.public = *checked;
+                                cx.notify();
+                            },
+                        )),
+                    ))
+                    .child(
+                        field()
+                            .label(text("settings.email"))
+                            .description(text("settings.email.description"))
+                            .visible(wants_email && !public)
+                            .child(Input::new(&self.form.email).id("add-email")),
+                    )
+                    .child(
+                        field()
+                            .label(text("settings.token"))
+                            .description(text("settings.token.description"))
+                            .visible(!public)
+                            .child(Input::new(&self.form.token).id("add-token").mask_toggle()),
+                    ),
+            )
+            .children(self.form.error.clone().map(|error| {
+                Label::new(error)
+                    .id("add-error")
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+            }))
+            .child(
+                div().flex().justify_end().child(
+                    Button::new("add-connection-button")
+                        .label(text("settings.add.button"))
+                        .primary()
+                        .loading(self.saving.is_some())
+                        .on_click(cx.listener(|view, _, window, cx| view.add(window, cx))),
+                ),
+            )
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .id("settings")
+            .test_support()
+            .role(Role::Main)
+            .aria_label(text("settings.title"))
+            .size_full()
+            .overflow_y_scroll()
+            .p_4()
+            .gap_4()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(Label::new(text("settings.connections")).text_lg())
+            .child(self.render_connections(cx))
+            .child(self.render_form(cx))
+    }
+}

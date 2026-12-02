@@ -4,6 +4,8 @@ app.name:
   en: Gargouille
 menu.quit:
   en: Quit Gargouille
+menu.settings:
+  en: Settings…
 engine.failed:
   en: Gargouille could not start
 inbox.bucket.needs-me:
@@ -129,7 +131,7 @@ notification.needs_you:
 status.connecting:
   en: Connecting…
 status.no_sources:
-  en: "No sources yet: add one with gargouille-cli connections add"
+  en: "No sources yet: add one in Settings"
 status.reading:
   en: Reading…
 status.read.now:
@@ -150,3 +152,71 @@ status.quota:
   en: "%{connection}: %{remaining} of %{limit} requests left"
 status.read_now:
   en: Read now
+settings.title:
+  en: Gargouille settings
+settings.connections:
+  en: Connections
+settings.unreadable:
+  en: sources.toml cannot be read
+settings.none:
+  en: No connections yet
+settings.none.description:
+  en: Add GitHub, GitLab or Jira below.
+settings.token.stored:
+  en: Token in the keychain
+settings.token.missing:
+  en: "No token in the keychain: add the connection again with one"
+settings.token.none:
+  en: Public data, no token
+settings.token.unknown:
+  en: Looking in the keychain…
+settings.feeds.none:
+  en: No feeds yet
+settings.check:
+  en: Check token
+settings.check.checking:
+  en: Checking…
+settings.check.no_engine:
+  en: Gargouille is not running, so the token cannot be checked
+settings.check.reads:
+  en: "Signed in as %{login}, read only"
+settings.check.writes:
+  en: "Signed in as %{login}, can act"
+settings.remove:
+  en: Remove
+settings.remove.title:
+  en: "Remove %{connection}?"
+settings.remove.description:
+  en: Its feeds and its tokens are removed too.
+settings.remove.ok:
+  en: Remove
+settings.add:
+  en: Add a connection
+settings.add.button:
+  en: Add
+settings.kind:
+  en: Kind
+settings.id:
+  en: Name
+settings.id.description:
+  en: Letters, digits, - and _. It names the connection in sources.toml and the keychain.
+settings.url:
+  en: Address
+settings.public:
+  en: Public data only, without an account
+settings.email:
+  en: Email
+settings.email.description:
+  en: Your Atlassian account, for Jira Cloud.
+settings.token:
+  en: Token
+settings.token.description:
+  en: Kept in the system keychain, never in a file.
+settings.error.id:
+  en: "The name takes letters, digits, - and _."
+settings.error.url:
+  en: The address starts with https://
+settings.error.token:
+  en: A token is needed, or choose public data only.
+settings.error.keychain:
+  en: The token could not be stored

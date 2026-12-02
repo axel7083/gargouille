@@ -1,0 +1,256 @@
+//! Jira, Cloud or Server and Data Center, as a source kind: JQL and saved-filter feeds, ticket
+//! details as sections. Public projects work without an account (`auth = "none"`).
+//!
+//! Cloud (`*.atlassian.net`) speaks REST v3 and authenticates with an email and an API token
+//! (`email` on the connection); Server and Data Center speak v2 and take a personal access token.
+
+mod api;
+mod details;
+mod feeds;
+#[cfg(test)]
+mod tests;
+mod text;
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use futures::future::BoxFuture;
+use gargouille_model::{ItemKey, ItemRef, Section, Timestamp};
+use gargouille_source::http::{Authorization, Http, Request, Transport};
+use gargouille_source::{
+    Account, Auth, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched, Poll, Result, Secrets,
+    SourceKind, TokenUse, Validator,
+};
+
+/// The kind's id, in `sources.toml` and in item keys.
+pub const KIND: &str = "jira";
+
+/// The Jira source kind.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Jira;
+
+/// Which REST API a site speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Api {
+    /// Jira Cloud: REST v3, token-paged search, descriptions as Atlassian Documents.
+    Cloud,
+    /// Jira Server and Data Center: REST v2, offset-paged search, descriptions as text.
+    Server,
+}
+
+impl Api {
+    fn version(self) -> &'static str {
+        match self {
+            Self::Cloud => "3",
+            Self::Server => "2",
+        }
+    }
+}
+
+impl SourceKind for Jira {
+    fn id(&self) -> &'static str {
+        KIND
+    }
+
+    fn feed_kinds(&self) -> &'static [FeedKind] {
+        &[
+            FeedKind {
+                id: feeds::JQL,
+                label: "A JQL query",
+            },
+            FeedKind {
+                id: feeds::FILTER,
+                label: "A saved filter",
+            },
+        ]
+    }
+
+    fn connect(&self, connection: &ConnectionConfig, secrets: &dyn Secrets) -> Result<Arc<dyn Connector>> {
+        let site = site(&connection.url).ok_or_else(|| {
+            Error::Other(format!(
+                "not an https:// Jira URL: {:?} (tokens are only sent over HTTPS)",
+                connection.url
+            ))
+        })?;
+        let api = if site
+            .split('/')
+            .next()
+            .is_some_and(|host| host.ends_with(".atlassian.net"))
+        {
+            Api::Cloud
+        } else {
+            Api::Server
+        };
+        let email = connection.options.get("email").and_then(serde_json::Value::as_str);
+        let token = |usage| -> Result<Option<Authorization>> {
+            if connection.auth == Auth::None {
+                return Ok(None);
+            }
+            let token = secrets
+                .token(&connection.id, usage)
+                .ok_or_else(|| Error::Unauthorized(format!("no token stored for {:?}", connection.id)))?;
+            Ok(Some(match (api, email) {
+                (Api::Cloud, Some(email)) => Authorization::Basic {
+                    user: email.to_owned(),
+                    password: token,
+                },
+                (Api::Cloud, None) => {
+                    return Err(Error::Other(format!(
+                        "Jira Cloud needs the account's email: add `email = \"…\"` to connection {:?}",
+                        connection.id
+                    )));
+                }
+                (Api::Server, _) => Authorization::Bearer(token),
+            }))
+        };
+        let base = format!("https://{site}/rest/api/{}", api.version());
+        let read = Http::new(&base, token(TokenUse::Read)?)?;
+        Ok(Arc::new(JiraConnector::new(
+            &connection.id,
+            &site,
+            api,
+            connection.auth == Auth::Token,
+            Arc::new(read),
+        )))
+    }
+
+    fn parse_link(&self, text: &str) -> Option<ItemKey> {
+        // https://<host>/browse/<KEY-123>, with anything after the key.
+        let rest = text.trim().strip_prefix("https://")?;
+        let (host, path) = rest.split_once('/')?;
+        let (_, key) = path.split_once("browse/")?;
+        let key = key.split(['/', '?', '#']).next()?;
+        is_key(key).then(|| ItemKey::ticket(KIND, &host.to_ascii_lowercase(), key))
+    }
+}
+
+/// One Jira connection.
+pub struct JiraConnector {
+    connection: String,
+    /// The host and the path Jira is served under: tickets are at `https://<site>/browse/<key>`.
+    site: String,
+    host: String,
+    api: Api,
+    /// With an account: it tells which tickets are assigned to you.
+    signed_in: bool,
+    read: Arc<dyn Transport>,
+    /// The account's id (Cloud) or name (Server), asked once.
+    me: Mutex<Option<String>>,
+}
+
+impl std::fmt::Debug for JiraConnector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JiraConnector")
+            .field("connection", &self.connection)
+            .field("host", &self.host)
+            .field("api", &self.api)
+            .finish_non_exhaustive()
+    }
+}
+
+impl JiraConnector {
+    /// A connector for `connection` on `site` (`issues.example.com`, or with the path Jira is
+    /// served under), speaking `api`, reading through `read`; `signed_in` when it has an account.
+    #[must_use]
+    pub fn new(connection: &str, site: &str, api: Api, signed_in: bool, read: Arc<dyn Transport>) -> Self {
+        Self {
+            connection: connection.to_owned(),
+            site: site.to_owned(),
+            host: site.split('/').next().unwrap_or(site).to_owned(),
+            api,
+            signed_in,
+            read,
+            me: Mutex::default(),
+        }
+    }
+
+    /// Who the token belongs to; `None` without an account.
+    async fn me(&self) -> Result<Option<String>> {
+        if !self.signed_in {
+            return Ok(None);
+        }
+        if let Some(me) = self.me.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            return Ok(Some(me));
+        }
+        let user: api::User = self.read.send(Request::get("/myself")).await?.json()?;
+        let id = user.id().map(str::to_owned);
+        self.me.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&id);
+        Ok(id)
+    }
+}
+
+impl Connector for JiraConnector {
+    fn account(&self) -> BoxFuture<'_, Result<Account>> {
+        Box::pin(async move {
+            if !self.signed_in {
+                return Err(Error::Unauthorized(
+                    "no account: public projects only (auth = \"none\")".to_owned(),
+                ));
+            }
+            let user: api::User = self.read.send(Request::get("/myself")).await?.json()?;
+            Ok(Account {
+                login: user.display_name,
+                // Jira tokens carry the account's permissions, not scopes.
+                scopes: Vec::new(),
+                can_write: true,
+            })
+        })
+    }
+
+    fn poll<'a>(&'a self, feed: &'a FeedConfig, state: &'a FeedState) -> BoxFuture<'a, Result<Poll>> {
+        Box::pin(async move { feeds::poll(self, feed, state).await })
+    }
+
+    fn details<'a>(
+        &'a self,
+        key: &'a ItemKey,
+        _cached: Option<&'a Validator>,
+    ) -> BoxFuture<'a, Result<Fetched<Vec<Section>>>> {
+        Box::pin(async move {
+            let ItemRef::Ticket(ticket) = key.item() else {
+                return Err(Error::Unsupported);
+            };
+            Ok(Fetched::Fresh {
+                value: details::ticket(self, ticket).await?,
+                validator: None,
+            })
+        })
+    }
+}
+
+/// Whether `text` is a ticket key: `OCPBUGS-123`.
+fn is_key(text: &str) -> bool {
+    let Some((project, number)) = text.rsplit_once('-') else {
+        return false;
+    };
+    project.starts_with(|c: char| c.is_ascii_uppercase())
+        && project
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The host, and the path Jira is served under, of an `https://` connection URL, the host in
+/// lower case.
+fn site(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("https://")?.trim_end_matches('/');
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if host.is_empty() {
+        return None;
+    }
+    let host = host.to_ascii_lowercase();
+    Some(if path.is_empty() {
+        host
+    } else {
+        format!("{host}/{path}")
+    })
+}
+
+/// Jira's times: `2026-11-30T10:00:00.000+0000` (no colon in the offset, unlike RFC 3339).
+fn time(text: &str) -> Option<Timestamp> {
+    Timestamp::parse(text).or_else(|| {
+        let (head, offset) = text.split_at(text.len().checked_sub(5)?);
+        let colon = offset.starts_with(['+', '-']) && offset[1..].chars().all(|c| c.is_ascii_digit());
+        colon.then(|| Timestamp::parse(&format!("{head}{}:{}", &offset[..3], &offset[3..])))?
+    })
+}

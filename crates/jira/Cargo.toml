@@ -1,0 +1,23 @@
+[package]
+name = "gargouille-jira"
+description = "Jira, Cloud or Server/Data Center, public projects too, as a Gargouille source: JQL and filter feeds, ticket details."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+futures.workspace = true
+gargouille-model.workspace = true
+gargouille-source.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+gargouille-source = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

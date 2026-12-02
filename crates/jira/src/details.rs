@@ -1,0 +1,98 @@
+//! A ticket's details, as sections.
+
+use gargouille_model::{Comment, Fact, ItemKey, Link, Relation, Section, Timestamp};
+use gargouille_source::Result;
+use gargouille_source::http::Request;
+
+use crate::{JiraConnector, KIND, api, text, time};
+
+/// The latest comments shown.
+const COMMENTS: usize = 50;
+/// The fields the panel reads.
+const FIELDS: &str =
+    "summary,status,issuetype,priority,assignee,reporter,fixVersions,parent,issuelinks,description,comment";
+
+/// Description, facts, links and the latest comments of ticket `key`.
+pub(crate) async fn ticket(connector: &JiraConnector, key: &str) -> Result<Vec<Section>> {
+    let issue: api::Issue = connector
+        .read
+        .send(Request::get(format!("/issue/{key}")).query("fields", FIELDS))
+        .await?
+        .json()?;
+    let fields = issue.fields;
+
+    let mut facts = Vec::new();
+    let mut fact = |label: &str, value: Option<String>| {
+        if let Some(value) = value.filter(|value| !value.is_empty()) {
+            facts.push(Fact {
+                label: label.to_owned(),
+                value,
+            });
+        }
+    };
+    fact("status", fields.status.as_ref().map(|status| status.name.clone()));
+    fact("type", fields.issuetype.as_ref().map(|kind| kind.name.clone()));
+    fact(
+        "priority",
+        fields.priority.as_ref().map(|priority| priority.name.clone()),
+    );
+    fact(
+        "assignee",
+        fields.assignee.as_ref().map(|user| user.display_name.clone()),
+    );
+    fact(
+        "reporter",
+        fields.reporter.as_ref().map(|user| user.display_name.clone()),
+    );
+    let versions: Vec<&str> = fields
+        .fix_versions
+        .iter()
+        .map(|version| version.name.as_str())
+        .collect();
+    fact("fix versions", Some(versions.join(", ")));
+
+    let ticket = |key: &str| ItemKey::ticket(KIND, &connector.host, key);
+    let mut links: Vec<Link> = fields
+        .parent
+        .iter()
+        .map(|parent| Link {
+            relation: Relation::Parent,
+            key: ticket(&parent.key),
+        })
+        .collect();
+    links.extend(fields.issuelinks.iter().filter_map(|link| {
+        let blocks = link.kind.name.eq_ignore_ascii_case("blocks");
+        match (&link.outward_issue, &link.inward_issue) {
+            (Some(other), _) => Some(Link {
+                relation: if blocks { Relation::Blocks } else { Relation::Related },
+                key: ticket(&other.key),
+            }),
+            (None, Some(other)) => Some(Link {
+                relation: if blocks { Relation::BlockedBy } else { Relation::Related },
+                key: ticket(&other.key),
+            }),
+            (None, None) => None,
+        }
+    }));
+
+    let mut comments: Vec<Comment> = fields
+        .comment
+        .map_or_default(|comments| comments.comments)
+        .into_iter()
+        .map(|comment| Comment {
+            author: comment.author.map_or_default(|author| author.display_name),
+            author_is_bot: false,
+            body: text::plain(&comment.body),
+            at: time(&comment.created).unwrap_or(Timestamp(0)),
+        })
+        .collect();
+    let skip = comments.len().saturating_sub(COMMENTS);
+    comments.drain(..skip);
+
+    Ok(vec![
+        Section::Description(text::plain(&fields.description)),
+        Section::Facts(facts),
+        Section::Links(links),
+        Section::Discussion(comments),
+    ])
+}

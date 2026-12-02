@@ -25,6 +25,7 @@ gpui-kit = "=0.12.0"
 gargouille-engine = { path = "crates/engine" }
 gargouille-github = { path = "crates/github" }
 gargouille-gitlab = { path = "crates/gitlab" }
+gargouille-jira = { path = "crates/jira" }
 gargouille-model = { path = "crates/model" }
 gargouille-platform = { path = "crates/platform" }
 gargouille-source = { path = "crates/source" }

@@ -95,7 +95,11 @@ pub fn start_engine() -> anyhow::Result<Arc<Engine>> {
     let engine = Engine::start(EngineOptions {
         database: paths.data().join("gargouille.db"),
         sources: SourcesConfig::load(&paths.config().join("sources.toml"))?,
-        kinds: vec![Arc::new(gargouille_github::GitHub), Arc::new(gargouille_gitlab::GitLab)],
+        kinds: vec![
+            Arc::new(gargouille_github::GitHub),
+            Arc::new(gargouille_gitlab::GitLab),
+            Arc::new(gargouille_jira::Jira),
+        ],
         tokens: Arc::new(Keychain::new(&app)),
         poll_interval: Duration::from_secs(60),
         // Started by the window once it listens (`Bridge::new`): nothing is told before.

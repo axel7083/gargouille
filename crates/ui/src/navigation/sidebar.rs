@@ -161,7 +161,8 @@ impl SidebarGroup {
 /// The navigation of a window: a header, groups of entries, a footer.
 ///
 /// Follows [shadcn-svelte's sidebar](https://www.shadcn-svelte.com/docs/components/sidebar), drawn
-/// here: gpui-kit's is generic over its entries and draws them in its own sizes.
+/// here: gpui-kit's is generic over its entries and draws them in its own sizes. Without a border:
+/// in the window, it is an [`Island`](crate::Island) of its own.
 #[derive(IntoElement)]
 pub struct Sidebar {
     id: ElementId,
@@ -217,7 +218,7 @@ impl Sidebar {
 impl RenderOnce for Sidebar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (background, border) = (theme.sidebar, theme.sidebar_border);
+        let background = theme.sidebar;
         let groups = self.groups.into_iter().enumerate().map(|(index, group)| {
             let title = group.label.map(|label| {
                 div()
@@ -253,8 +254,6 @@ impl RenderOnce for Sidebar {
             .flex()
             .flex_col()
             .bg(background)
-            .border_r_1()
-            .border_color(border)
             .children(self.header.map(|header| div().p(Space::Sm).child(header)))
             .child(
                 div()
@@ -268,10 +267,7 @@ impl RenderOnce for Sidebar {
                     .p(Space::Sm)
                     .children(groups),
             )
-            .children(
-                self.footer
-                    .map(|footer| div().p(Space::Sm).border_t_1().border_color(border).child(footer)),
-            )
+            .children(self.footer.map(|footer| div().p(Space::Sm).child(footer)))
     }
 }
 

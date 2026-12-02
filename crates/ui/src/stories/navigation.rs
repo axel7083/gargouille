@@ -91,7 +91,11 @@ fn tab_bars(_: &mut Window, _: &mut App) -> AnyElement {
                         .icon(IconName::GitPullRequest)
                         .on_close("Close this tab", |_, _, _| {}),
                 )
-                .tab(Tab::new("KEY-7").icon(IconName::Ticket).on_close("Close this tab", |_, _, _| {}))
+                .tab(
+                    Tab::new("KEY-7")
+                        .icon(IconName::Ticket)
+                        .on_close("Close this tab", |_, _, _| {}),
+                )
                 .trailing(
                     Button::icon("new-tab", IconName::Plus, "New tab")
                         .variant(ButtonVariant::Ghost)

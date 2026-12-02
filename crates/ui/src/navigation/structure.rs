@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use crate::Label;
+use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ActiveDensity as _, ControlSize, Row, Space, Typography, TypographyExt as _, Width};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -239,7 +240,6 @@ impl Toolbar {
 impl RenderOnce for Toolbar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size: ControlSize = cx.density().size();
-        let border = cx.theme().border;
         div()
             .id(self.id)
             .test_support()
@@ -252,8 +252,6 @@ impl RenderOnce for Toolbar {
             .items_center()
             .gap(Space::Xs)
             .px(Space::Sm)
-            .border_b_1()
-            .border_color(border)
             .children(self.start)
             .child(div().flex_1())
             .children(self.end)
@@ -262,7 +260,8 @@ impl RenderOnce for Toolbar {
 
 /// The line at the bottom of the window: sync state, counts, background work.
 ///
-/// Follows gpui-kit's status bar; drawn here, in the type scale.
+/// Follows gpui-kit's status bar; drawn here, in the type scale, on the window's canvas without a
+/// border, as in the Islands look.
 #[derive(IntoElement)]
 pub struct StatusBar {
     id: ElementId,
@@ -300,7 +299,7 @@ impl StatusBar {
 impl RenderOnce for StatusBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (background, border, muted) = (theme.background, theme.border, theme.muted_foreground);
+        let (background, muted) = (cx.surfaces().canvas, theme.muted_foreground);
         div()
             .id(self.id)
             .test_support()
@@ -314,8 +313,6 @@ impl RenderOnce for StatusBar {
             .gap(Space::Md)
             .px(Space::Sm)
             .bg(background)
-            .border_t_1()
-            .border_color(border)
             .text_color(muted)
             .typography(Typography::Sm)
             .children(self.start)

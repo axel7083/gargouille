@@ -58,12 +58,20 @@ pub fn update_e2e() -> Result<()> {
 
     // A valid signature, but of another file (and version): verification fails.
     manifest(&site, NEW, &url, &old.signature, new.format)?;
-    expect_refused(&app, "a package whose signature is not its own")?;
+    expect_refused(
+        &app,
+        "a package whose signature is not its own",
+        "signature verification failed",
+    )?;
 
     // The right package and signature, but the manifest advertises another version than the
     // one signed: the downgrade the version binding stops.
     manifest(&site, "0.0.3", &url, &new.signature, new.format)?;
-    expect_refused(&app, "a package signed as another version than advertised")?;
+    expect_refused(
+        &app,
+        "a package signed as another version than advertised",
+        "does not match the advertised version",
+    )?;
 
     manifest(&site, NEW, &url, &new.signature, new.format)?;
     let output = Command::new(&app).args(["update", "--yes"]).output()?;
@@ -151,11 +159,17 @@ fn manifest(site: &Path, version: &str, url: &str, signature: &str, format: &str
     Ok(())
 }
 
-fn expect_refused(app: &Path, what: &str) -> Result<()> {
+/// The app refuses `what`, for `because` (any other failure, a crash or a 404, does not count).
+fn expect_refused(app: &Path, what: &str, because: &str) -> Result<()> {
     let output = Command::new(app).args(["update", "--yes"]).output()?;
     ensure!(!output.status.success(), "the app installed {what}");
     expect_version(app, OLD)?;
     let reason = String::from_utf8_lossy(&output.stderr);
+    ensure!(
+        reason.contains(because),
+        "the app refused {what}, but not because of it: {}",
+        reason.trim()
+    );
     println!("ok refused {what}: {}", reason.trim());
     Ok(())
 }

@@ -68,11 +68,15 @@ impl UpdateState {
         &self.status
     }
 
-    /// Asks the update server for a newer release.
+    /// Asks the update server for a newer release. Does nothing while a release is being
+    /// installed: the installation cannot be stopped, and its outcome must be shown.
     pub fn check(&mut self, cx: &mut Context<Self>) {
         let Some(updater) = self.updater.clone() else {
             return;
         };
+        if matches!(self.status, UpdateStatus::Installing(_)) {
+            return;
+        }
         self.run(UpdateStatus::Checking, cx, move || {
             Ok(match updater.check()? {
                 Some(release) => UpdateStatus::Available(release),
@@ -179,6 +183,22 @@ mod tests {
 
         state.update(cx, UpdateState::install);
         assert!(status(&state, cx).starts_with("Installing("));
+        answer.send(Ok(None)).unwrap();
+        cx.run_until_parked();
+        assert!(status(&state, cx).starts_with("ReadyToRestart("));
+    }
+
+    #[gpui_kit::test]
+    fn checking_during_an_installation_does_not_hide_it(cx: &mut TestAppContext) {
+        let (state, answer) = state(cx);
+        state.update(cx, UpdateState::check);
+        answer.send(Ok(Some("0.0.2"))).unwrap();
+        cx.run_until_parked();
+        state.update(cx, UpdateState::install);
+
+        state.update(cx, UpdateState::check);
+
+        assert!(status(&state, cx).starts_with("Installing("), "{}", status(&state, cx));
         answer.send(Ok(None)).unwrap();
         cx.run_until_parked();
         assert!(status(&state, cx).starts_with("ReadyToRestart("));

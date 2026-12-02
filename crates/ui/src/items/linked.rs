@@ -41,6 +41,8 @@ impl RenderOnce for ItemMark {
             .relative()
             .flex_shrink_0()
             .size(Space::Lg)
+            // Room for the mark, which sits over the corner.
+            .mr(Space::Xxs)
             .flex()
             .items_center()
             .justify_center()

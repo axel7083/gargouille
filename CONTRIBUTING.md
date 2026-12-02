@@ -67,7 +67,8 @@ A change to a component's look updates its golden images: see [docs/testing.md](
   request; something not built yet is an issue, not a page.
 - **A decision gets a record** in [docs/decisions](docs/decisions/) when it takes effect.
 - **A new dependency** follows [docs/dependencies.md](docs/dependencies.md).
-- **Commits** follow [Conventional Commits](https://www.conventionalcommits.org).
+- **Commits** follow [Conventional Commits](https://www.conventionalcommits.org). The squash-merge
+  title is the changelog entry and decides the next version ([releasing](docs/releasing.md)).
 - **Nothing private** enters the repository: fixtures use `acme/…`, `example.com`, `KEY-1`.
 
 ## Toolchain bumps

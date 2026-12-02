@@ -18,6 +18,7 @@ pub struct SidebarItem {
     id: ElementId,
     label: SharedString,
     icon: Option<IconName>,
+    leading: Option<AnyElement>,
     count: Option<usize>,
     active: bool,
     on_click: Option<ClickHandler>,
@@ -30,6 +31,7 @@ impl SidebarItem {
             id: id.into(),
             label: label.into(),
             icon: None,
+            leading: None,
             count: None,
             active: false,
             on_click: None,
@@ -40,6 +42,13 @@ impl SidebarItem {
     #[must_use]
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Something before the label instead of an icon: a source's mark, an avatar.
+    #[must_use]
+    pub fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading = Some(element.into_any_element());
         self
     }
 
@@ -100,6 +109,7 @@ impl RenderOnce for SidebarItem {
                 row.on_click(move |event, window, cx| handler(event, window, cx))
             })
             .children(item.icon.map(Icon::new))
+            .children(item.leading)
             .child(
                 Label::new(item.label)
                     .id((item.id.clone(), "label"))
@@ -119,6 +129,7 @@ impl RenderOnce for SidebarItem {
 /// Entries under a title.
 pub struct SidebarGroup {
     label: Option<SharedString>,
+    mark: Option<AnyElement>,
     items: Vec<SidebarItem>,
     trailing: Option<AnyElement>,
 }
@@ -128,6 +139,7 @@ impl SidebarGroup {
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
             label: Some(label.into()),
+            mark: None,
             items: Vec::new(),
             trailing: None,
         }
@@ -138,9 +150,17 @@ impl SidebarGroup {
     pub fn untitled() -> Self {
         Self {
             label: None,
+            mark: None,
             items: Vec::new(),
             trailing: None,
         }
+    }
+
+    /// Something before the title: a source's mark.
+    #[must_use]
+    pub fn mark(mut self, element: impl IntoElement) -> Self {
+        self.mark = Some(element.into_any_element());
+        self
     }
 
     /// Adds an entry; repeat for several.
@@ -220,16 +240,19 @@ impl RenderOnce for Sidebar {
         let theme = cx.theme();
         let background = theme.sidebar;
         let groups = self.groups.into_iter().enumerate().map(|(index, group)| {
+            let mark = group.mark;
             let title = group.label.map(|label| {
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap(Space::Xs)
                     .px(Space::Sm)
                     .pb(Space::Xs)
+                    .children(mark)
                     .child(
                         Label::new(label)
                             .id(("sidebar-group", index))
+                            .flex_1()
                             .typography(Typography::Sm)
                             .font_weight(FontWeight::MEDIUM)
                             .muted(true),

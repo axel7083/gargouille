@@ -134,6 +134,13 @@ impl Env {
         Ok(SourcesConfig::load(&self.sources_path())?)
     }
 
+    /// What looks wrong in `sources.toml` without stopping it from loading.
+    fn config_warnings(&self, sources: &SourcesConfig) -> Vec<String> {
+        let mut warnings = sources.warnings.clone();
+        warnings.extend(sources.unknown_options(&self.kinds));
+        warnings
+    }
+
     fn engine(&self, background_sync: bool, poll_interval: Duration) -> anyhow::Result<Engine> {
         let data = self.paths.data();
         std::fs::create_dir_all(data).with_context(|| format!("cannot create {}", data.display()))?;
@@ -155,6 +162,12 @@ impl Env {
 
 /// Runs `command`, writing its results to `out` and the problems it met to `err`.
 pub fn run(command: Command, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> anyhow::Result<ExitCode> {
+    // Said once, whatever the command; a file that does not load is the command's error.
+    if let Ok(sources) = env.sources() {
+        for warning in env.config_warnings(&sources) {
+            writeln!(err, "warning: {}", output::clean(&warning))?;
+        }
+    }
     match command {
         Command::Connections(Connections::List) => list(env, out, err),
         Command::Connections(Connections::Add {
@@ -325,7 +338,9 @@ fn add(
         );
     }
     let path = env.sources_path();
-    let current = std::fs::read_to_string(&path).unwrap_or_default();
+    // A new file starts with its version; an existing one has it (or did not load above).
+    let current = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| format!("version = {}\n", gargouille_engine::SOURCES_VERSION));
     // What we write must load: check before touching the file.
     SourcesConfig::parse(&format!("{current}{text}"))?;
     std::fs::create_dir_all(env.paths.config())?;

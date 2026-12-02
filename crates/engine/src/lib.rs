@@ -27,7 +27,7 @@ use gargouille_store::Store;
 use tokio::sync::{broadcast, watch};
 
 pub use attention::{Facts, care};
-pub use config::SourcesConfig;
+pub use config::{SOURCES_VERSION, SourcesConfig};
 pub use gargouille_store::{Change, Commit, Entity as Changed, Origin};
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
@@ -171,6 +171,8 @@ pub(crate) struct Shared {
     /// read is not lost.
     wake: watch::Sender<u64>,
     poll_interval: Duration,
+    /// What looks wrong in `sources.toml` without stopping it from loading.
+    config_warnings: Vec<String>,
     /// The feeds are read in the background.
     background: std::sync::atomic::AtomicBool,
     /// Items updated before this were known before the engine started: no notification for them.
@@ -223,6 +225,11 @@ impl Engine {
             .build()
             .map_err(|error| Error::Config(format!("cannot start the runtime: {error}")))?;
         let store = Arc::new(Store::open(&options.database)?);
+        let mut config_warnings = options.sources.warnings.clone();
+        config_warnings.extend(options.sources.unknown_options(&options.kinds));
+        for warning in &config_warnings {
+            tracing::warn!("{warning}");
+        }
         let shared = Arc::new(Shared {
             store,
             sources: options.sources,
@@ -234,6 +241,7 @@ impl Engine {
             poll_interval: options.poll_interval,
             background: std::sync::atomic::AtomicBool::new(false),
             started_at: Timestamp(Timestamp::now().0 - NOTIFY_GRACE_MS),
+            config_warnings,
         });
         runtime.spawn(sync::start(
             Arc::clone(&shared),
@@ -311,6 +319,13 @@ impl Engine {
                 Ok(shared.connector(&connection)?.account().await?)
             })
         })
+    }
+
+    /// What looks wrong in `sources.toml` without stopping it from loading: keys this build or a
+    /// source kind does not know.
+    #[must_use]
+    pub fn config_warnings(&self) -> &[String] {
+        &self.shared.config_warnings
     }
 
     /// Starts reading every feed in the background, once connected; does nothing when it already

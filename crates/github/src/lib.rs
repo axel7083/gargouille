@@ -68,6 +68,13 @@ impl SourceKind for GitHub {
         )))
     }
 
+    fn feed_options(&self, feed: &str) -> &'static [&'static str] {
+        match feed {
+            notifications::FEED => &["days"],
+            _ => &[],
+        }
+    }
+
     fn parse_link(&self, text: &str) -> Option<ItemKey> {
         // https://<host>/<owner>/<repo>/pull/<n>, …/issues/<n>, with anything after the number.
         // Only hosts that are GitHub whatever the configuration: github.com and GitHub Enterprise

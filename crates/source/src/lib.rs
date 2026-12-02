@@ -40,6 +40,17 @@ pub trait SourceKind: Send + Sync {
     /// When the configuration is invalid for this kind (a bad URL, a missing token).
     fn connect(&self, connection: &ConnectionConfig, secrets: &dyn Secrets) -> Result<Arc<dyn Connector>>;
 
+    /// The settings a connection of this kind may have besides `id`, `kind`, `url` and `auth`:
+    /// anything else is reported as unknown (a typo, or a newer version's).
+    fn connection_options(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The settings a feed of kind `feed` may have besides `id`, `connection`, `kind` and `name`.
+    fn feed_options(&self, _feed: &str) -> &'static [&'static str] {
+        &[]
+    }
+
     /// The item a pasted link or reference names, if it belongs to this kind.
     fn parse_link(&self, _text: &str) -> Option<ItemKey> {
         None

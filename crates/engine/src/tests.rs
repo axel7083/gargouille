@@ -204,6 +204,8 @@ impl Drop for TempDir {
 }
 
 const SOURCES: &str = r#"
+version = 1
+
 [[connection]]
 id = "fake"
 kind = "fake"

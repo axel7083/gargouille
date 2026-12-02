@@ -17,7 +17,7 @@ outside it, such as a new major version or a new gpui-kit.
 |---|---|---|
 | `anyhow` | Errors in the app, `xtask` and test support | The standard for application errors |
 | `clap` | `gargouille`: the command line (`--version` for now) | The standard; derive API |
-| `base64` | `gargouille-update`: reading the minisign key id | The standard |
+| `base64` | `gargouille-update`: reading the minisign key id | The standard; the version the updater and reqwest already use |
 | `cargo-packager-updater` (git revision) | `gargouille-update`: checking, verifying and installing updates | Signed packages and signed versions ([decision](decisions/0004-updater.md)); pinned to a revision of its main branch for the version check |
 | `cargo_metadata` | `xtask`: the workspace's packages | Typed `cargo metadata`, maintained by the Rust tooling community |
 | `futures` | `gargouille-source`: boxed futures in the source traits | rust-lang organisation |

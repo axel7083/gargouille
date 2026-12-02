@@ -182,6 +182,25 @@ impl<'a> Reader<'a> {
         Ok(state.transpose()?.unwrap_or_default())
     }
 
+    /// The thread a feed of `connection` lists `key` in (to mark it done at the source).
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub fn thread(&self, key: &ItemKey, connection: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT feed_items.thread FROM feed_items
+                 JOIN feed_state ON feed_state.feed = feed_items.feed
+                 WHERE feed_items.key = ?1 AND feed_state.connection = ?2 AND feed_items.thread IS NOT NULL
+                 LIMIT 1",
+                (key.to_string(), connection),
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// The entries of `feed`, most recently updated first.
     ///
     /// # Errors

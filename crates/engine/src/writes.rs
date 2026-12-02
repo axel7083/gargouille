@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use gargouille_model::{Action, ItemKey, Timestamp};
-use gargouille_source::Receipt;
+use gargouille_source::{Receipt, Target};
 use gargouille_store::Origin;
 
 use crate::{Error, Result, Shared};
@@ -24,7 +24,16 @@ pub(crate) fn perform(
             .store(move |store| store.read(|r| r.item(&lookup)))
             .await?
             .ok_or_else(|| Error::UnknownItem(key.clone()))?;
+        crate::ready(&shared).await?;
         let connector = shared.connector(&item.connection)?;
+        let (lookup, connection) = (key.clone(), item.connection.clone());
+        let thread = shared
+            .store(move |store| store.read(|r| r.thread(&lookup, &connection)))
+            .await?;
+        let target = Target {
+            key: key.clone(),
+            thread,
+        };
 
         let (log_key, connection, name, payload) = (
             key.clone(),
@@ -49,7 +58,7 @@ pub(crate) fn perform(
             .await?;
         shared.publish(commit);
 
-        let outcome = connector.perform(&key, &action).await;
+        let outcome = connector.perform(&target, &action).await;
         let error = outcome.as_ref().err().map(ToString::to_string);
         let link = outcome.as_ref().ok().and_then(|receipt| receipt.link.clone());
         let ((), commit) = shared
@@ -70,24 +79,32 @@ pub(crate) fn perform(
 
 /// Marks `key` done here at once (the inbox updates), then at its source when it can.
 pub(crate) async fn mark_done(shared: Arc<Shared>, key: ItemKey, origin: Origin) -> Result<()> {
+    let lookup = key.clone();
+    let item = shared
+        .store(move |store| store.read(|r| r.item(&lookup)))
+        .await?
+        .ok_or_else(|| Error::UnknownItem(key.clone()))?;
     let local = key.clone();
     let ((), commit) = shared
         .store(move |store| store.write(|w| w.mark_done(&local, Timestamp::now())))
         .await?;
     shared.publish(commit);
 
-    let lookup = key.clone();
-    let Some(item) = shared.store(move |store| store.read(|r| r.item(&lookup))).await? else {
-        return Ok(());
-    };
+    crate::ready(&shared).await?;
     // Done here already; the source must hear of it too, or the caller is told why not.
     let connector = shared.connector(&item.connection)?;
+    // Done at a source is a feed entry's (a notification, a todo): without one, there is
+    // nothing to tell it.
+    let (lookup, connection) = (key.clone(), item.connection.clone());
+    let listed = shared
+        .store(move |store| store.read(|r| r.thread(&lookup, &connection)))
+        .await?
+        .is_some();
+    if !listed {
+        return Ok(());
+    }
     if connector.actions(&item, &[]).contains(&Action::MarkDone) {
-        tokio::spawn(async move {
-            if let Err(error) = perform(Arc::clone(&shared), key.clone(), Action::MarkDone, origin, None).await {
-                tracing::warn!(item = %key, "cannot mark done at the source: {error}");
-            }
-        });
+        perform(shared, key, Action::MarkDone, origin, None).await?;
     }
     Ok(())
 }

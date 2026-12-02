@@ -12,8 +12,13 @@ use crate::{Notification, Shared, inbox};
 /// The longest wait after repeated failures.
 const MAX_BACKOFF: Duration = Duration::from_mins(30);
 
-/// Connects every configured connection, then syncs each feed in its own task.
-pub(crate) async fn start(shared: Arc<Shared>, kinds: Vec<Arc<dyn SourceKind>>, tokens: Arc<dyn TokenStore>) {
+/// Connects every configured connection, then, with `background`, syncs each feed in its own task.
+pub(crate) async fn start(
+    shared: Arc<Shared>,
+    kinds: Vec<Arc<dyn SourceKind>>,
+    tokens: Arc<dyn TokenStore>,
+    background: bool,
+) {
     let kinds: HashMap<&str, Arc<dyn SourceKind>> = kinds.iter().map(|kind| (kind.id(), Arc::clone(kind))).collect();
     for connection in &shared.sources.connections {
         let outcome = async {
@@ -49,18 +54,39 @@ pub(crate) async fn start(shared: Arc<Shared>, kinds: Vec<Arc<dyn SourceKind>>, 
             entry.error = error;
         });
     }
-    for feed in shared.sources.feeds.clone() {
-        tokio::spawn(run_feed(Arc::clone(&shared), feed));
+    shared.status.send_modify(|status| status.ready = true);
+    if background {
+        for feed in shared.sources.feeds.clone() {
+            tokio::spawn(run_feed(Arc::clone(&shared), feed));
+        }
     }
 }
 
-/// Polls `feed` forever: store what it returns, tell the frontends, wait, again.
-async fn run_feed(shared: Arc<Shared>, feed: FeedConfig) {
-    let Ok(connector) = shared.connector(&feed.connection) else {
+/// Reads every feed once, all at the same time.
+pub(crate) async fn once(shared: &Arc<Shared>) {
+    let feeds = shared.sources.feeds.clone();
+    futures::future::join_all(feeds.iter().map(|feed| async {
+        if let Some(connector) = connector(shared, feed) {
+            poll_once(shared, connector.as_ref(), feed, &mut 0).await;
+        }
+    }))
+    .await;
+}
+
+fn connector(shared: &Shared, feed: &FeedConfig) -> Option<Arc<dyn gargouille_source::Connector>> {
+    let connector = shared.connector(&feed.connection).ok();
+    if connector.is_none() {
         shared.status.send_modify(|status| {
             status.feeds.entry(feed.id.clone()).or_default().error =
                 Some(format!("connection {:?} is not connected", feed.connection));
         });
+    }
+    connector
+}
+
+/// Polls `feed` forever: store what it returns, tell the frontends, wait, again.
+async fn run_feed(shared: Arc<Shared>, feed: FeedConfig) {
+    let Some(connector) = connector(&shared, &feed) else {
         return;
     };
     let mut failures = 0u32;
@@ -68,57 +94,68 @@ async fn run_feed(shared: Arc<Shared>, feed: FeedConfig) {
     loop {
         // What arrives from now on wakes the next wait; an earlier request is served by this poll.
         wake.mark_unchanged();
-        shared
-            .status
-            .send_modify(|status| status.feeds.entry(feed.id.clone()).or_default().syncing = true);
-        let id = feed.id.clone();
-        let (previous, known) = shared
-            .store(move |store| {
-                Ok((
-                    store.read(|r| r.feed_cursor(&id))?,
-                    store.read(|r| r.feed_versions(&id))?,
-                ))
-            })
-            .await
-            .map_or_else(
-                |_| Default::default(),
-                |(cursor, known)| (cursor.unwrap_or_default(), known),
-            );
-        let state = FeedState {
-            cursor: previous.cursor.clone(),
-            etag: previous.etag.clone(),
-            last_poll_at: previous.last_poll_at,
-            known,
-        };
-        let now = Timestamp::now();
-        let wait = match connector.poll(&feed, &state).await {
-            Ok(poll) => {
-                failures = 0;
-                let wait = pace(shared.poll_interval, poll.next_poll_after, poll.quota);
-                if let Err(error) = store_poll(&shared, &feed, &previous, poll, now, wait).await {
-                    tracing::error!(feed = feed.id, "cannot store a poll: {error}");
-                }
-                notify_new(&shared).await;
-                wait
-            }
-            Err(error) => {
-                failures = failures.saturating_add(1);
-                let wait = backoff(shared.poll_interval, failures, &error);
-                record_failure(&shared, &feed, previous, &error, now, wait).await;
-                wait
-            }
-        };
-        shared.status.send_modify(|status| {
-            let entry = status.feeds.entry(feed.id.clone()).or_default();
-            entry.syncing = false;
-            entry.polls += 1;
-            entry.next_poll_at = Some(later(now, wait));
-        });
+        let wait = poll_once(&shared, connector.as_ref(), &feed, &mut failures).await;
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
             _ = wake.changed() => {}
         }
     }
+}
+
+/// Reads `feed` once and stores the outcome; returns how long to wait before the next read.
+async fn poll_once(
+    shared: &Shared,
+    connector: &dyn gargouille_source::Connector,
+    feed: &FeedConfig,
+    failures: &mut u32,
+) -> Duration {
+    shared
+        .status
+        .send_modify(|status| status.feeds.entry(feed.id.clone()).or_default().syncing = true);
+    let id = feed.id.clone();
+    let (previous, known) = shared
+        .store(move |store| {
+            Ok((
+                store.read(|r| r.feed_cursor(&id))?,
+                store.read(|r| r.feed_versions(&id))?,
+            ))
+        })
+        .await
+        .map_or_else(
+            |_| Default::default(),
+            |(cursor, known)| (cursor.unwrap_or_default(), known),
+        );
+    let state = FeedState {
+        cursor: previous.cursor.clone(),
+        etag: previous.etag.clone(),
+        last_poll_at: previous.last_poll_at,
+        known,
+    };
+    let now = Timestamp::now();
+    let wait = match connector.poll(feed, &state).await {
+        Ok(poll) => {
+            *failures = 0;
+            let wait = pace(shared.poll_interval, poll.next_poll_after, poll.quota);
+            if let Err(error) = store_poll(shared, feed, &previous, poll, now, wait).await {
+                tracing::error!(feed = feed.id, "cannot store a poll: {error}");
+            }
+            notify_new(shared).await;
+            wait
+        }
+        Err(error) => {
+            *failures = failures.saturating_add(1);
+            let wait = backoff(shared.poll_interval, *failures, &error);
+            record_failure(shared, feed, previous, &error, now, wait).await;
+            wait
+        }
+    };
+    shared.status.send_modify(|status| {
+        let entry = status.feeds.entry(feed.id.clone()).or_default();
+        entry.syncing = false;
+        entry.polls += 1;
+        entry.next_poll_at = Some(later(now, wait));
+    });
+    wait
 }
 
 async fn store_poll(

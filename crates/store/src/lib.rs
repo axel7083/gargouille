@@ -20,7 +20,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use gargouille_model::Revision;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior};
 
 pub use read::{ConnectionRow, EntryRow, FeedRow, Reader, Tier, UserState, WriteRow};
 pub use write::{FeedCursor, Origin, Writer};
@@ -249,11 +249,14 @@ fn migrate(connection: &mut Connection) -> Result<()> {
         [],
     )?;
 
+    // `meta.value` is TEXT: read it as such (an i64 read fails, and would wipe the cache on
+    // every open).
     let cache_version: Option<i64> = transaction
         .query_row("SELECT value FROM meta WHERE name = 'cache_version'", [], |row| {
-            row.get(0)
+            row.get::<_, String>(0)
         })
-        .ok();
+        .optional()?
+        .and_then(|value| value.parse().ok());
     if cache_version != Some(CACHE_VERSION) {
         for table in CACHE_TABLES {
             transaction.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))?;

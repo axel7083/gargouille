@@ -2,7 +2,6 @@
 //! changed thread's pull request or issue.
 
 use std::collections::HashMap;
-use std::sync::PoisonError;
 
 use futures::{StreamExt as _, TryStreamExt as _};
 use gargouille_model::{FeedEntry, Item, ItemKey, ItemState, ItemType, Label, Reason, Timestamp};
@@ -134,11 +133,6 @@ async fn entry(
         },
         _ => (item(connector, key.clone(), item_type, &notification, None), true),
     };
-    connector
-        .threads
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(key, notification.id.clone());
     let entry = FeedEntry {
         item,
         thread: Some(notification.id),

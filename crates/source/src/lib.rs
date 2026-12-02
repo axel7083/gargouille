@@ -94,9 +94,10 @@ pub trait Connector: Send + Sync {
         Vec::new()
     }
 
-    /// Performs `action` with the write token. It may take several requests; follow-ups (mark the
-    /// notification done after a comment) are returned for the engine to perform and log.
-    fn perform<'a>(&'a self, _key: &'a ItemKey, _action: &'a Action) -> BoxFuture<'a, Result<Receipt>> {
+    /// Performs `action` on `target` with the write token. It may take several requests;
+    /// follow-ups (mark the notification done after a comment) are returned for the engine to
+    /// perform and log.
+    fn perform<'a>(&'a self, _target: &'a Target, _action: &'a Action) -> BoxFuture<'a, Result<Receipt>> {
         unsupported()
     }
 }
@@ -218,6 +219,16 @@ pub struct Repository {
     pub default_branch: Option<String>,
 }
 
+/// What an action applies to: the item, and the thread a feed listed it in (a GitHub
+/// notification, a GitLab todo), which is what marking it done acts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// The item.
+    pub key: ItemKey,
+    /// The source's id for the feed entry, when a feed of this connection listed one.
+    pub thread: Option<String>,
+}
+
 /// What performing an action returned.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Receipt {
@@ -267,7 +278,15 @@ mod tests {
         futures::executor::block_on(async {
             assert!(matches!(connector.details(&key, None).await, Err(Error::Unsupported)));
             assert!(matches!(
-                connector.perform(&key, &Action::MarkDone).await,
+                connector
+                    .perform(
+                        &Target {
+                            key: key.clone(),
+                            thread: None
+                        },
+                        &Action::MarkDone
+                    )
+                    .await,
                 Err(Error::Unsupported)
             ));
             assert!(matches!(connector.repositories().await, Err(Error::Unsupported)));

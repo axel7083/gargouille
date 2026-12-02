@@ -88,6 +88,22 @@ fn a_new_store_starts_at_revision_zero_and_reopens() {
 }
 
 #[test]
+fn the_cache_survives_a_reopen() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 100), Reason::Mention)], true))
+        .unwrap();
+    drop(store);
+    let store = open(&dir.db());
+    assert!(store.read(|r| r.item(&key(1))).unwrap().is_some());
+    assert_eq!(
+        store.read(|r| r.thread(&key(1), "github")).unwrap().as_deref(),
+        Some("thread-1")
+    );
+}
+
+#[test]
 fn a_poll_is_stored_and_read_back_with_its_labels_and_reason() {
     let dir = TempDir::new();
     let store = open(&dir.db());

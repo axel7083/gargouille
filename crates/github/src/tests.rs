@@ -10,7 +10,8 @@ use gargouille_model::{
 };
 use gargouille_source::http::{Method, Request, Response, Transport, check};
 use gargouille_source::{
-    Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Secrets, SourceKind as _, TokenUse,
+    Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Secrets, SourceKind as _, Target,
+    TokenUse,
 };
 
 use crate::{GitHub, GitHubConnector, api_base};
@@ -422,14 +423,19 @@ fn done_deletes_the_notification_thread_with_the_write_token() {
     let (connector, read, write) = connector();
     first_round(&read);
     let poll = block_on(connector.poll(&feed(), &FeedState::default())).unwrap();
+    assert_eq!(poll.entries[0].thread.as_deref(), Some("101"));
     assert_eq!(connector.actions(&poll.entries[0].item, &[]), [Action::MarkDone]);
     write.on(Method::Delete, "/notifications/threads/101", status(205));
 
-    block_on(connector.perform(&pull(12), &Action::MarkDone)).unwrap();
+    let target = |thread: Option<&str>| Target {
+        key: pull(12),
+        thread: thread.map(str::to_owned),
+    };
+    block_on(connector.perform(&target(Some("101")), &Action::MarkDone)).unwrap();
 
     assert_eq!(write.sent().len(), 1);
     assert!(matches!(
-        block_on(connector.perform(&pull(99), &Action::MarkDone)),
+        block_on(connector.perform(&target(None), &Action::MarkDone)),
         Err(Error::NotFound)
     ));
 }

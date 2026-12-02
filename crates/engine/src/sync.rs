@@ -56,9 +56,17 @@ pub(crate) async fn start(
     }
     shared.status.send_modify(|status| status.ready = true);
     if background {
-        for feed in shared.sources.feeds.clone() {
-            tokio::spawn(run_feed(Arc::clone(&shared), feed));
-        }
+        in_background(&shared);
+    }
+}
+
+/// Starts reading every feed in its own task, once: later calls do nothing.
+pub(crate) fn in_background(shared: &Arc<Shared>) {
+    if shared.background.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    for feed in shared.sources.feeds.clone() {
+        tokio::spawn(run_feed(Arc::clone(shared), feed));
     }
 }
 

@@ -568,3 +568,25 @@ fn an_item_view_has_its_row_details_and_actions() {
     ));
     assert!(futures::executor::block_on(engine.item(key(9))).unwrap().is_none());
 }
+
+#[test]
+fn a_frontend_that_listens_before_syncing_misses_nothing() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let fresh = Timestamp(Timestamp::now().0 + 60_000);
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, fresh)], "e1")));
+    let engine = start_with(&dir, &script, false);
+    let mut notifications = engine.notifications();
+
+    engine.sync_in_background();
+    engine.sync_in_background();
+
+    let told = futures::executor::block_on(notifications.recv()).unwrap();
+    assert_eq!(told.key, key(1));
+    polled_after(&engine, 0);
+    assert_eq!(last_poll(&engine), 1, "one loop per feed, however often it is asked");
+}

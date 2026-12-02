@@ -173,7 +173,7 @@ fn engine(dir: &TempDir, fake: &Arc<Fake>) -> Arc<Engine> {
             kinds: vec![Arc::new(FakeKind(Arc::clone(fake)))],
             tokens: Arc::new(NoTokens),
             poll_interval: Duration::from_secs(3600),
-            background_sync: true,
+            background_sync: false,
         })
         .unwrap(),
     )

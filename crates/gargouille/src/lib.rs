@@ -98,7 +98,8 @@ pub fn start_engine() -> anyhow::Result<Arc<Engine>> {
         kinds: vec![Arc::new(gargouille_github::GitHub)],
         tokens: Arc::new(Keychain::new(&app)),
         poll_interval: Duration::from_secs(60),
-        background_sync: true,
+        // Started by the window once it listens (`Bridge::new`): nothing is told before.
+        background_sync: false,
     })?;
     Ok(Arc::new(engine))
 }

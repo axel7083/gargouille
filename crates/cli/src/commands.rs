@@ -400,9 +400,11 @@ fn watch(
 ) -> anyhow::Result<ExitCode> {
     use futures::future::{Either, select};
 
-    let engine = env.engine(true, every)?;
+    let engine = env.engine(false, every)?;
     let mut notifications = engine.notifications();
     let mut status = engine.status();
+    // Listening first: a notification sent before anyone listens is lost.
+    engine.sync_in_background();
     // Problems already said, so each is said once, when it appears.
     let mut said = std::collections::BTreeSet::new();
     let mut told = 0;

@@ -189,6 +189,8 @@ impl Bridge {
             let changes = follow_changes(Arc::clone(&engine), cx);
             let status_task = follow_status(&engine, cx);
             let interrupts = follow_interrupts(&engine, cx);
+            // Listening to changes and notifications now: what the feeds bring reaches us.
+            engine.sync_in_background();
             Self {
                 engine,
                 inbox,

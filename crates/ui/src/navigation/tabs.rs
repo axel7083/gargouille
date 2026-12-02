@@ -59,7 +59,8 @@ impl Tab {
         self
     }
 
-    /// A close button named `label` (a translated "Close"), and what it does.
+    /// A close button named `label` (a translated "Close acme/widget#42": each tab's close button
+    /// has a name of its own), and what it does.
     #[must_use]
     pub fn on_close(
         mut self,
@@ -164,7 +165,11 @@ impl RenderOnce for TabBar {
                 Button::icon(("tab-close", index), IconName::Close, label)
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Sm)
-                    .on_click(move |event, window, cx| handler(event, window, cx))
+                    .on_click(move |event, window, cx| {
+                        // Closing a tab does not also choose it.
+                        cx.stop_propagation();
+                        handler(event, window, cx);
+                    })
             });
             let suffix = tab.suffix;
             if close.is_some() || suffix.is_some() {

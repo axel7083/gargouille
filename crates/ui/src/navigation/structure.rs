@@ -146,13 +146,15 @@ impl RenderOnce for Collapsible {
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
         let open = self.open;
         let on_toggle = self.on_toggle;
-        let header = div()
+        // Only the chevron, the title and the count toggle: the trailing actions do not.
+        let toggle = div()
             .id((self.id.clone(), "header"))
             .test_support()
             .role(Role::Button)
             .aria_label(self.title.clone())
             .aria_expanded(open)
-            .h(height)
+            .h_full()
+            .flex_1()
             .flex()
             .items_center()
             .gap(Space::Xs)
@@ -180,8 +182,13 @@ impl RenderOnce for Collapsible {
                     .id((self.id.clone(), "count"))
                     .typography(Typography::Sm)
                     .muted(true)
-            }))
-            .child(div().flex_1())
+            }));
+        let header = div()
+            .h(height)
+            .flex()
+            .items_center()
+            .gap(Space::Sm)
+            .child(toggle)
             .children(self.trailing);
         div()
             .id(self.id)

@@ -25,6 +25,7 @@ pub struct ItemRow {
     item_type: ItemType,
     state: ItemState,
     title: SharedString,
+    state_label: Option<SharedString>,
     reference: Option<SharedString>,
     meta: Option<SharedString>,
     time: Option<AnyElement>,
@@ -49,6 +50,7 @@ impl ItemRow {
             item_type,
             state,
             title: title.into(),
+            state_label: None,
             reference: None,
             meta: None,
             time: None,
@@ -59,6 +61,13 @@ impl ItemRow {
             on_click: None,
             menu: None,
         }
+    }
+
+    /// Its kind and state in words ("Open pull request"), added to its accessible name.
+    #[must_use]
+    pub fn state_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.state_label = Some(label.into());
+        self
     }
 
     /// Where it is: `acme/widget#42`, `KEY-7`.
@@ -149,7 +158,10 @@ impl RenderOnce for ItemRow {
             .id(id.clone())
             .test_support()
             .role(Role::ListItem)
-            .aria_label(self.title.clone())
+            .aria_label(match &self.state_label {
+                Some(state) => SharedString::from(format!("{}, {state}", self.title)),
+                None => self.title.clone(),
+            })
             .aria_selected(self.selected)
             .h(height)
             .w_full()

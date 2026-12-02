@@ -112,6 +112,7 @@ pub struct CheckRow {
     id: ElementId,
     state: CheckState,
     name: SharedString,
+    state_label: Option<SharedString>,
     detail: Option<SharedString>,
     trailing: Option<AnyElement>,
 }
@@ -123,9 +124,17 @@ impl CheckRow {
             id: id.into(),
             state,
             name: name.into(),
+            state_label: None,
             detail: None,
             trailing: None,
         }
+    }
+
+    /// Its state in words ("failed"), added to its accessible name.
+    #[must_use]
+    pub fn state_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.state_label = Some(label.into());
+        self
     }
 
     /// A detail after the name: how long it ran, why it was skipped.
@@ -157,7 +166,10 @@ impl RenderOnce for CheckRow {
             .id(self.id.clone())
             .test_support()
             .role(Role::ListItem)
-            .aria_label(self.name.clone())
+            .aria_label(match &self.state_label {
+                Some(state) => SharedString::from(format!("{}, {state}", self.name)),
+                None => self.name.clone(),
+            })
             .h(height)
             .flex()
             .items_center()

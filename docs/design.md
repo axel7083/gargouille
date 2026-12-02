@@ -125,7 +125,7 @@ and behave the same. Every link and card has a `ContextMenu`.
 |---|---|---|---|
 | `Menu`, `MenuItem` | The entries of a menu: an icon, a label, its key binding | [Dropdown Menu](https://www.shadcn-svelte.com/docs/components/dropdown-menu) | header, separator, checked, disabled, destructive, link, submenu |
 | `DropdownMenu` | A `Button` opening a `Menu` (a caret unless it is an icon alone) | [Dropdown Menu](https://www.shadcn-svelte.com/docs/components/dropdown-menu) | |
-| `ContextMenu` | A `Menu` on right click and Shift+F10 | [Context Menu](https://www.shadcn-svelte.com/docs/components/context-menu) | |
+| `ContextMenu` | A `Menu` on right click, and on Shift+F10 when what it wraps has the focus | [Context Menu](https://www.shadcn-svelte.com/docs/components/context-menu) | |
 | `Popover` | Content floating by a `Button`: a small form, display options | [Popover](https://www.shadcn-svelte.com/docs/components/popover) | |
 | `Dialog` (`open_dialog`) | A task that needs the window alone | [Dialog](https://www.shadcn-svelte.com/docs/components/dialog) | a description, a body, actions (the primary one last) |
 | `AlertDialog` (`open_alert_dialog`) | A question to answer before going on: a title, the consequence, Cancel and a verb | [Alert Dialog](https://www.shadcn-svelte.com/docs/components/alert-dialog) | destructive |
@@ -151,9 +151,9 @@ Gargouille's own components, built from the catalogue only.
 
 | Component | For | Notes |
 |---|---|---|
-| `ItemIcon` | What an item is, in the colour of its state: the one place an item's kind and state become a picture | Pull request or merge request (open, draft, merged, closed), issue (open, done, closed), ticket |
+| `ItemIcon` | What an item is, in the colour of its state: the one place an item's kind and state become a picture | Pull request or merge request (open, draft, merged, closed), issue (open, done, closed), ticket; with a `label`, an image of that name |
 | `StateTag` | An item's state as a word: the one place a state becomes a word | Outlined, in the forges' colours; role `Status` |
-| `ItemRow` | One item in a list: its icon, title, reference and why it is there; when it changed and its labels at the end | The density's `TwoLines` height, so virtual lists can draw only what is visible; unread (a dot, a medium title), selected, done (dimmed); a context menu |
+| `ItemRow` | One item in a list: its icon, title, reference and why it is there; when it changed and its labels at the end | The density's `TwoLines` height, so virtual lists can draw only what is visible; unread (a dot, a medium title), selected, done (dimmed); a context menu; its kind and state in words (`state_label`) join its accessible name. Rows do not take the focus yet: keyboard navigation of lists comes with the lists (#113) |
 | `LabelTag` | A label of an item: a dot of the forge's colour and its name | The colour is a value of the data |
 | `RelativeTime` | When: short, with the full date as tooltip | Role `Time` |
 | `CheckRow` | One check of a change: its state, name, a detail, an action | Success, failure, pending, skipped |

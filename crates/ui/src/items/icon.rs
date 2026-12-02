@@ -9,20 +9,35 @@ use gpui_kit::component::{ColorName, Sizable as _};
 
 /// What an item is, in the colour of its state: the one place an item's kind and state become a
 /// picture.
-#[derive(Debug, Clone, Copy, IntoElement)]
+///
+/// Given a label (its kind and state, translated), it is an image with that name; without one it
+/// is decoration, beside text that says the same.
+#[derive(Debug, Clone, IntoElement)]
 pub struct ItemIcon {
     item_type: ItemType,
     state: ItemState,
+    label: Option<(ElementId, SharedString)>,
 }
 
 impl ItemIcon {
     /// The icon of an item of `item_type` in `state`.
     #[must_use]
     pub fn new(item_type: ItemType, state: ItemState) -> Self {
-        Self { item_type, state }
+        Self {
+            item_type,
+            state,
+            label: None,
+        }
     }
 
-    fn name(self) -> IconName {
+    /// Names it `label` ("Open pull request"), with the element id `id`.
+    #[must_use]
+    pub fn label(mut self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        self.label = Some((id.into(), label.into()));
+        self
+    }
+
+    fn name(&self) -> IconName {
         let change = matches!(self.item_type, ItemType::PullRequest | ItemType::MergeRequest);
         match (change, self.item_type, self.state) {
             (true, _, ItemState::Merged) => IconName::GitMerge,
@@ -41,7 +56,18 @@ impl ItemIcon {
 
 impl RenderOnce for ItemIcon {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        Icon::new(self.name()).text_color(state_color(self.state, cx))
+        let icon = Icon::new(self.name()).text_color(state_color(self.state, cx));
+        match self.label {
+            Some((id, label)) => div()
+                .id(id)
+                .test_support()
+                .role(Role::Image)
+                .aria_label(label)
+                .flex()
+                .child(icon)
+                .into_any_element(),
+            None => icon.into_any_element(),
+        }
     }
 }
 

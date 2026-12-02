@@ -85,6 +85,7 @@ impl RenderOnce for StateBadge {
             .test_support()
             .role(Role::Status)
             .aria_label(self.label.clone())
-            .child(tag.xsmall().child(self.label))
+            // Outlined: filled tags put coloured text on the same colour in the dark theme.
+            .child(tag.outline().xsmall().child(self.label))
     }
 }

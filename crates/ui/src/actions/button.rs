@@ -5,7 +5,7 @@ use gpui_kit::component::{Disableable as _, IconName, Selectable as _, Sizable a
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, ElementId, SharedString, StyleRefinement, Window};
 
-use crate::tokens::{ActiveDensity as _, ControlSize};
+use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 
 pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -158,7 +158,7 @@ impl Button {
         let tooltip = self.tooltip.or_else(|| icon_only.then(|| self.label.clone()));
         let mut button = KitButton::new(self.id)
             .with_variant(variant)
-            .with_size(size)
+            .with_size(size.content())
             .accessibility_label(self.label.clone())
             .disabled(self.disabled)
             .loading(self.loading)
@@ -177,7 +177,14 @@ impl Button {
         if let Some(handler) = self.on_click {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));
         }
-        *button.style() = self.style;
+        // The control grows with its size, its icon does not (gpui-kit grows both).
+        button = button.h(size.height()).typography(size.typography());
+        button = if icon_only {
+            button.w(size.height()).px_0()
+        } else {
+            button.px(size.padding_x())
+        };
+        button.style().refine(&self.style);
         button
     }
 }

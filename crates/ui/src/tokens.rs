@@ -54,6 +54,12 @@ pub enum Space {
 }
 
 impl Space {
+    /// The space, negative: to pull something over its parent's edge.
+    #[must_use]
+    pub fn negative(self) -> Rems {
+        rems(-self.rems().0)
+    }
+
     /// The space in rems.
     #[must_use]
     pub fn rems(self) -> Rems {
@@ -249,6 +255,45 @@ impl From<ControlSize> for Size {
 }
 
 impl ControlSize {
+    /// The height of a control: 24, 28 or 32 px at the base.
+    #[must_use]
+    pub fn height(self) -> Rems {
+        at_base(match self {
+            Self::Sm => 24.,
+            Self::Md => 28.,
+            Self::Lg => 32.,
+        })
+    }
+
+    /// The space on each side of a control's content.
+    #[must_use]
+    pub fn padding_x(self) -> Space {
+        match self {
+            Self::Sm => Space::Sm,
+            Self::Md => Space::Md,
+            Self::Lg => Space::Lg,
+        }
+    }
+
+    /// The text of a control: smaller in a small one, body text otherwise.
+    #[must_use]
+    pub fn typography(self) -> Typography {
+        match self {
+            Self::Sm => Typography::Sm,
+            Self::Md | Self::Lg => Typography::Md,
+        }
+    }
+
+    /// gpui-kit's size for what a control draws inside it: its icon stays the same size from
+    /// `Md` up, only the control grows.
+    #[must_use]
+    pub fn content(self) -> Size {
+        match self {
+            Self::Sm => Size::Small,
+            Self::Md | Self::Lg => Size::Medium,
+        }
+    }
+
     /// The size of an avatar: gpui-kit's one step down (16, 24 or 48 px), since its avatars are
     /// drawn for a roomier interface. Only its named sizes draw initials well.
     #[must_use]

@@ -1,10 +1,16 @@
-use gpui_kit::component::badge::Badge as KitBadge;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, Window, div, relative};
+
+use crate::tokens::{Space, Typography, TypographyExt as _};
+
+/// Counts above this show as `99+`.
+const MAX: usize = 99;
 
 /// A count or a dot on top of something: unread notifications on an icon.
 ///
-/// gpui-kit's badge; shadcn-svelte's badge is a [`Tag`](crate::Tag) here.
+/// gpui-kit's name; shadcn-svelte's badge is a [`Tag`](crate::Tag) here. Drawn here rather than
+/// by gpui-kit, whose count is in fixed pixels and off centre.
 #[derive(IntoElement)]
 pub struct Badge {
     id: ElementId,
@@ -43,18 +49,56 @@ impl Badge {
 }
 
 impl RenderOnce for Badge {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let badge = match self.count {
-            Some(count) => KitBadge::new().count(count).max(99),
-            None => KitBadge::new().dot(),
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        // A ring in the background colour keeps the badge apart from what it sits on.
+        let mark = div()
+            .absolute()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_2()
+            .border_color(theme.background)
+            .bg(theme.danger)
+            // The background colour reads on red in both themes; `danger_foreground` does not in
+            // the dark one.
+            .text_color(theme.background);
+        let mark = match self.count {
+            Some(0) => None,
+            Some(count) => {
+                let text = if count > MAX {
+                    format!("{MAX}+")
+                } else {
+                    count.to_string()
+                };
+                Some(
+                    // Anchored near the child's right edge, a long count grows outwards.
+                    mark.top(Space::Xs.negative())
+                        .left(relative(1.))
+                        .ml(Space::Md.negative())
+                        .min_w(Space::Lg)
+                        .h(Space::Lg)
+                        .px(Space::Xxs)
+                        .typography(Typography::Xs)
+                        .child(text),
+                )
+            }
+            None => Some(
+                mark.top(Space::Xs.negative())
+                    .right(Space::Xs.negative())
+                    .size(Space::Md),
+            ),
         };
         div()
             .id(self.id)
             .test_support()
             .role(Role::Status)
             .aria_label(self.label)
+            .relative()
             .flex()
-            .child(badge.children(self.child))
+            .children(self.child)
+            .children(mark)
     }
 }
 

@@ -4,7 +4,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, SharedString, StyleRefinement, Window};
 
 use super::button::Icon;
-use crate::tokens::{ActiveDensity as _, ControlSize};
+use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 
 type ToggleHandler = Box<dyn Fn(&bool, &mut Window, &mut App)>;
 type GroupHandler = Box<dyn Fn(&Vec<bool>, &mut Window, &mut App)>;
@@ -93,8 +93,9 @@ impl Toggle {
 
     fn into_kit(self, size: ControlSize) -> KitToggle {
         // gpui-kit takes a toggle's accessible name from its tooltip.
+        let icon_only = matches!(self.icon, Icon::Alone(_));
         let mut toggle = KitToggle::new(self.id)
-            .with_size(size)
+            .with_size(size.content())
             .checked(self.checked)
             .disabled(self.disabled)
             .tooltip(self.label.clone());
@@ -109,7 +110,13 @@ impl Toggle {
         if let Some(handler) = self.on_click {
             toggle = toggle.on_click(handler);
         }
-        *toggle.style() = self.style;
+        toggle = toggle.h(size.height()).typography(size.typography());
+        toggle = if icon_only {
+            toggle.w(size.height()).px_0()
+        } else {
+            toggle.px(size.padding_x())
+        };
+        toggle.style().refine(&self.style);
         toggle
     }
 }

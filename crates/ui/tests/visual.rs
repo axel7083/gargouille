@@ -65,6 +65,9 @@ mod linux {
         for entry in entries {
             let name = entry.expect("the goldens are readable").file_name();
             let name = name.to_string_lossy();
+            if !name.ends_with(".png") {
+                continue;
+            }
             if !expected.iter().any(|expected| *expected == name) {
                 failures += 1;
                 println!("ORPHAN   {name}: no story draws it, delete it");

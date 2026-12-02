@@ -52,7 +52,7 @@ notifications, dialogs, sheets.
 |---|---|
 | Colours come from theme roles (`cx.theme().border`); no `px`, `rems` or raw colour outside the tokens | clippy `disallowed-methods` |
 | Sizes come from the tokens, never from numbered helpers (`p_4`, `gap_2`, `w_64`, `text_sm`, `rounded_md`) | `cargo xtask check-ui` |
-| The app uses gpui-kit's components only through `gargouille-ui` | `cargo xtask check-ui`; files not moved yet are listed in `xtask/src/ui_check.rs` |
+| The app uses gpui-kit's components only through `gargouille-ui` | `cargo xtask check-ui`; the app's files not moved yet are listed in `xtask/src/ui_check.rs`, exempt from this rule and the one above until they move |
 | Every component renders with an element id, an accessibility role and, when it has a name, a label: the interaction tests find elements by them | review, interaction tests |
 | Every component has stories for its variants, sizes and states; the visual tests compare each with a reviewed image, light and dark | test `every_component_has_a_story`, `cargo xtask visual` (a missing or orphan image fails) |
 | Every string a user sees comes from `locales/ui.yml` | interaction test `every_label_comes_from_the_translations` |

@@ -20,7 +20,7 @@ const TOKENS: &str = "crates/ui/src/tokens.rs";
 const APP: &str = "crates/gargouille/src";
 
 /// Files of the app still drawn with gpui-kit directly, until they move onto `gargouille-ui`
-/// (#110). An entry that no longer breaks a rule is an error: remove it.
+/// (#110): exempt from both rules. An entry that no longer breaks a rule is an error: remove it.
 const NOT_YET_MOVED: &[&str] = &[
     "crates/gargouille/src/inbox/mod.rs",
     "crates/gargouille/src/item/mod.rs",
@@ -41,6 +41,7 @@ struct Finding {
 struct Rules {
     size_helper: Regex,
     kit_component: Regex,
+    kit_component_in_braces: Regex,
 }
 
 impl Rules {
@@ -48,19 +49,23 @@ impl Rules {
         Self {
             // gpui's numbered helpers (`_0` is no size, `_full` and fractions are relative).
             size_helper: Regex::new(
-                r"\.(p|px|py|pt|pb|pl|pr|m|mx|my|mt|mb|ml|gap|gap_x|gap_y|w|h|size|min_w|min_h|max_w|max_h|min_size|max_size|inset|top|bottom|left|right)_(neg_)?(0p5|1p5|2p5|3p5|[1-9][0-9]*|px)\(|\.text_(xs|sm|base|lg|xl|[2-9]xl)\(|\.rounded_(xs|sm|md|lg|xl|[2-9]xl)\(",
+                r"\.(p|px|py|pt|pb|pl|pr|m|mx|my|mt|mb|ml|gap|gap_x|gap_y|w|h|size|min_w|min_h|max_w|max_h|min_size|max_size|inset|top|bottom|left|right)_(neg_)?(0p5|1p5|2p5|3p5|[1-9][0-9]*|px)\(|\.text_(xs|sm|base|lg|xl|[2-9]xl)\(|\.rounded_((t|b|l|r|tl|tr|bl|br)_)?(xs|sm|md|lg|xl|[2-9]xl)\(",
             )
             .expect("the pattern is valid"),
             kit_component: Regex::new(r"\bgpui_kit::component\b|\bgpui_component\b").expect("the pattern is valid"),
+            // `use gpui_kit::{component::…, …}`, on one line or as rustfmt splits it.
+            kit_component_in_braces: Regex::new(r"\bgpui_kit::\s*\{[^}]*\bcomponent\b").expect("the pattern is valid"),
         }
     }
 
     /// The rules `text` breaks, `in_app` when it is a source of the app.
     fn check(&self, text: &str, in_app: bool) -> Vec<Finding> {
         let mut findings = Vec::new();
+        let mut in_block_comment = false;
         for (index, line) in text.lines().enumerate() {
-            let code = line.trim_start();
-            if code.starts_with("//") {
+            let code = code_of(line, &mut in_block_comment);
+            let code = code.trim();
+            if code.is_empty() {
                 continue;
             }
             let mut found = |rule| {
@@ -77,8 +82,67 @@ impl Rules {
                 found("a gpui-kit component in the app: use gargouille-ui");
             }
         }
+        if in_app {
+            let code: String = {
+                let mut in_block_comment = false;
+                text.lines()
+                    .map(|line| code_of(line, &mut in_block_comment) + "\n")
+                    .collect()
+            };
+            for found in self.kit_component_in_braces.find_iter(&code) {
+                let line = code[..found.start()].matches('\n').count() + 1;
+                if !findings.iter().any(|finding: &Finding| finding.line == line) {
+                    findings.push(Finding {
+                        line,
+                        rule: "a gpui-kit component in the app: use gargouille-ui",
+                        text: found.as_str().split_whitespace().collect::<Vec<_>>().join(" "),
+                    });
+                }
+            }
+        }
         findings
     }
+}
+
+/// The code of `line`: without comments, and with string literals emptied, so neither counts.
+/// `in_block_comment` carries a `/* … */` comment over lines.
+fn code_of(line: &str, in_block_comment: &mut bool) -> String {
+    let mut code = String::new();
+    let mut chars = line.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if *in_block_comment {
+            if c == '*' && chars.peek() == Some(&'/') {
+                chars.next();
+                *in_block_comment = false;
+            }
+        } else if in_string {
+            match c {
+                '\\' => {
+                    chars.next();
+                }
+                '"' => {
+                    in_string = false;
+                    code.push('"');
+                }
+                _ => {}
+            }
+        } else {
+            match (c, chars.peek()) {
+                ('/', Some('/')) => break,
+                ('/', Some('*')) => {
+                    chars.next();
+                    *in_block_comment = true;
+                }
+                ('"', _) => {
+                    in_string = true;
+                    code.push('"');
+                }
+                _ => code.push(c),
+            }
+        }
+    }
+    code
 }
 
 /// Fails on every line that breaks a rule, and on every [`NOT_YET_MOVED`] entry that breaks none.
@@ -170,6 +234,7 @@ mod tests {
             ".text_sm()",
             ".text_2xl()",
             ".rounded_md()",
+            ".rounded_tl_lg()",
         ] {
             assert_eq!(rules_broken(code, false).len(), 1, "{code}");
         }
@@ -187,6 +252,9 @@ mod tests {
             ".text_color(theme.foreground)",
             ".typography(Typography::Md)",
             "// .p_2() in a comment",
+            "div().w_full() // .p_2() after the code",
+            "/* .p_2() */ div()",
+            r#"Label::new(".p_2() in a string")"#,
         ] {
             assert_eq!(rules_broken(code, false), Vec::<&str>::new(), "{code}");
         }
@@ -198,6 +266,14 @@ mod tests {
         assert_eq!(rules_broken(code, true).len(), 1);
         assert_eq!(rules_broken(code, false), Vec::<&str>::new());
         assert_eq!(rules_broken("use gpui_kit::prelude::*;", true), Vec::<&str>::new());
+        assert_eq!(
+            rules_broken("use gpui_kit::{component::button::Button, div};", true).len(),
+            1
+        );
+        assert_eq!(
+            rules_broken("use gpui_kit::{\n    div,\n    component::label::Label,\n};", true).len(),
+            1
+        );
     }
 
     #[test]

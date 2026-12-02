@@ -63,7 +63,7 @@ impl Popover {
 
 impl RenderOnce for Popover {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let size = cx.density().size();
+        let size = self.trigger.size_or(cx.density().size());
         let content = self.content;
         KitPopover::new(self.id)
             .trigger(self.trigger.into_kit(size))
@@ -117,7 +117,8 @@ impl Dialog {
         self
     }
 
-    /// Adds an action at the end; `primary` for the one it is for, added last.
+    /// Adds an action at the end; `primary` for the one it is for, added last. It closes the
+    /// dialog after `on_click`.
     #[must_use]
     pub fn action(
         mut self,
@@ -149,7 +150,11 @@ impl Dialog {
                     crate::ButtonVariant::Outline
                 });
                 match handler {
-                    Some(handler) => button.on_click(move |event, window, cx| handler(event, window, cx)),
+                    // An action ends the dialog's task, as shadcn-svelte's dialog close does.
+                    Some(handler) => button.on_click(move |event, window, cx| {
+                        handler(event, window, cx);
+                        window.close_dialog(cx);
+                    }),
                     None => button,
                 }
             });
@@ -190,6 +195,16 @@ pub fn open_dialog(window: &mut Window, cx: &mut App, build: impl Fn(&mut Window
     window.open_dialog(cx, move |dialog, window, cx| {
         build(window, cx).into_kit(dialog, window, cx)
     });
+}
+
+/// Closes the dialog on top.
+pub fn close_dialog(window: &mut Window, cx: &mut App) {
+    window.close_dialog(cx);
+}
+
+/// Closes the open sheet.
+pub fn close_sheet(window: &mut Window, cx: &mut App) {
+    window.close_sheet(cx);
 }
 
 /// A question that must be answered before going on: "Delete this connection?".

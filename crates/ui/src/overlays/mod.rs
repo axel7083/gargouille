@@ -4,6 +4,7 @@ mod layer;
 mod menu;
 
 pub use layer::{
-    AlertDialog, Dialog, Notification, Popover, Sheet, open_alert_dialog, open_dialog, open_sheet, push_notification,
+    AlertDialog, Dialog, Notification, Popover, Sheet, close_dialog, close_sheet, open_alert_dialog, open_dialog,
+    open_sheet, push_notification,
 };
 pub use menu::{ContextMenu, DropdownMenu, Menu, MenuItem};

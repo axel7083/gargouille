@@ -144,6 +144,11 @@ impl Button {
         self
     }
 
+    /// Its size, or `default` when it was given none.
+    pub(crate) fn size_or(&self, default: ControlSize) -> ControlSize {
+        self.size.unwrap_or(default)
+    }
+
     /// Whether it shows an icon alone.
     pub(crate) fn is_icon_only(&self) -> bool {
         matches!(self.icon, Icon::Alone(_))

@@ -236,7 +236,7 @@ impl DropdownMenu {
 
 impl RenderOnce for DropdownMenu {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let size = cx.density().size();
+        let size = self.trigger.size_or(cx.density().size());
         let menu = self.menu;
         let caret = !self.trigger.is_icon_only();
         self.trigger

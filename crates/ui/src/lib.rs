@@ -44,6 +44,6 @@ pub use item::{ItemIcon, StateBadge};
 pub use list_row::ListRow;
 pub use meta_label::MetaLabel;
 pub use overlays::{
-    AlertDialog, ContextMenu, Dialog, DropdownMenu, Menu, MenuItem, Notification, Popover, Sheet, open_alert_dialog,
-    open_dialog, open_sheet, push_notification,
+    AlertDialog, ContextMenu, Dialog, DropdownMenu, Menu, MenuItem, Notification, Popover, Sheet, close_dialog,
+    close_sheet, open_alert_dialog, open_dialog, open_sheet, push_notification,
 };

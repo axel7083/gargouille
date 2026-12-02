@@ -232,7 +232,7 @@ fn sources_first(window: &mut Window, cx: &mut App) -> AnyElement {
                         .current("acme/infra"),
                 ),
         )
-        .child(column().px(Space::Xs).children(fake::rows(None, true)));
+        .child(column().px(Space::Xs).children(fake::rows_from("acme/infra")));
     let center = island("conversation", "Conversation", None)
         .child(fake::tabs())
         .child(fake::conversation(window, cx));

@@ -159,10 +159,19 @@ pub(super) fn item_menu(_: &mut Window, _: &mut App) -> Menu {
 
 /// The rows of the items the agent put in `group`, the first one selected when `select`.
 pub(super) fn rows(group: Option<Group>, select: bool) -> Vec<AnyElement> {
+    rows_where(|item| group.is_none_or(|group| item.group == group), select)
+}
+
+/// The rows of the items from `reference_prefix` ("acme/infra"), the first one selected.
+pub(super) fn rows_from(reference_prefix: &'static str) -> Vec<AnyElement> {
+    rows_where(|item| item.reference.starts_with(reference_prefix), true)
+}
+
+fn rows_where(keep: impl Fn(&Fake) -> bool, select: bool) -> Vec<AnyElement> {
     ITEMS
         .iter()
         .enumerate()
-        .filter(|(_, item)| group.is_none_or(|group| item.group == group))
+        .filter(|(_, item)| keep(item))
         .map(|(index, item)| {
             ItemRow::new(("row", index), item.item_type, item.state, item.title)
                 .source(item.source)

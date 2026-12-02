@@ -581,3 +581,10 @@ fn an_enterprise_server_has_graphql_under_api() {
     block_on(connector.poll(&project_feed(), &FeedState::default())).unwrap();
     assert_eq!(read.sent()[0].path, "https://ghe.acme.com/api/graphql");
 }
+
+#[test]
+fn the_options_it_reads_are_declared() {
+    // Undeclared options are left out of the config, with a warning.
+    assert_eq!(GitHub.feed_options("notifications"), ["days"]);
+    assert_eq!(GitHub.feed_options("project"), ["owner", "number", "status_field"]);
+}

@@ -68,6 +68,20 @@ impl SourceKind for Jira {
         ]
     }
 
+    fn connection_options(&self) -> &'static [&'static str] {
+        // The Atlassian account a Jira Cloud token belongs to.
+        &["email"]
+    }
+
+    fn feed_options(&self, feed: &str) -> &'static [&'static str] {
+        match feed {
+            feeds::JQL => &["query"],
+            feeds::FILTER => &["filter"],
+            feeds::BOARD => &["board"],
+            _ => &[],
+        }
+    }
+
     fn connect(&self, connection: &ConnectionConfig, secrets: &dyn Secrets) -> Result<Arc<dyn Connector>> {
         let site = site(&connection.url).ok_or_else(|| {
             Error::Other(format!(

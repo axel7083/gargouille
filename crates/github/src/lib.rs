@@ -78,6 +78,7 @@ impl SourceKind for GitHub {
     fn feed_options(&self, feed: &str) -> &'static [&'static str] {
         match feed {
             notifications::FEED => &["days"],
+            projects::FEED => &["owner", "number", "status_field"],
             _ => &[],
         }
     }

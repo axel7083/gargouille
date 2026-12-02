@@ -1,0 +1,18 @@
+[
+  {
+    "id": "103",
+    "unread": true,
+    "reason": "subscribed",
+    "updated_at": "2026-11-28T08:00:00Z",
+    "subject": { "title": "v1.2.0", "url": "https://api.github.com/repos/acme/widget/releases/5", "type": "Release" },
+    "repository": { "full_name": "acme/widget", "html_url": "https://github.com/acme/widget" }
+  },
+  {
+    "id": "104",
+    "unread": true,
+    "reason": "mention",
+    "updated_at": "2026-11-27T08:00:00Z",
+    "subject": { "title": "Old discussion", "url": "https://api.github.com/repos/acme/widget/issues/3", "type": "Issue" },
+    "repository": { "full_name": "acme/widget", "html_url": "https://github.com/acme/widget" }
+  }
+]

@@ -65,6 +65,7 @@ fn entry(item: Item, reason: Reason) -> FeedEntry {
         position: None,
         board_status: None,
         board_color: None,
+        keep_stored_item: false,
     }
 }
 
@@ -440,4 +441,25 @@ fn a_feed_cursor_round_trips_and_entries_span_feeds() {
         .map(|entry| entry.feed)
         .collect();
     assert_eq!(feeds, ["board", "notifications"], "newest item first");
+}
+
+#[test]
+fn an_entry_that_keeps_the_stored_item_does_not_replace_it() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 100), Reason::Mention)], true))
+        .unwrap();
+    let mut stand_in = entry(item(1, 50), Reason::Mention);
+    stand_in.item.title = "stand-in".into();
+    stand_in.keep_stored_item = true;
+    store
+        .write(|w| w.put_feed("notifications", "github", &[stand_in], true))
+        .unwrap();
+    let stored = store.read(|r| r.item(&key(1))).unwrap().unwrap();
+    assert_eq!((stored.title.as_str(), stored.updated_at), ("Change 1", Timestamp(100)));
+    assert_eq!(
+        store.read(|r| r.feed_versions("notifications")).unwrap()[&key(1)],
+        Timestamp(100)
+    );
 }

@@ -288,6 +288,25 @@ impl<'a> Reader<'a> {
         Ok(entries)
     }
 
+    /// The stored update time of each item `feed` lists.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or a stored key is corrupt.
+    pub fn feed_versions(&self, feed: &str) -> Result<HashMap<ItemKey, Timestamp>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT items.key, items.updated_at FROM feed_items JOIN items ON items.key = feed_items.key
+             WHERE feed_items.feed = ?1",
+        )?;
+        let rows = statement.query_map([feed], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
+        let mut versions = HashMap::new();
+        for row in rows {
+            let (key, updated_at) = row?;
+            versions.insert(parse(&key, "items.key")?, Timestamp(updated_at));
+        }
+        Ok(versions)
+    }
+
     /// How `feed` was last polled, if it ever was.
     ///
     /// # Errors

@@ -20,13 +20,16 @@ outside it, such as a new major version or a new gpui-kit.
 | `base64` | `gargouille-update`: reading the minisign key id | The standard; the version the updater and reqwest already use |
 | `cargo-packager-updater` (git revision) | `gargouille-update`: checking, verifying and installing updates | Signed packages and signed versions ([decision](decisions/0004-updater.md)); pinned to a revision of its main branch for the version check |
 | `cargo_metadata` | `xtask`: the workspace's packages | Typed `cargo metadata`, maintained by the Rust tooling community |
-| `futures` | `gargouille-source`: boxed futures in the source traits | rust-lang organisation |
+| `futures` | `gargouille-source`: boxed futures in the source traits; `gargouille-github`: concurrent reads | rust-lang organisation |
+| `jiff` (`std` only) | `gargouille-model`: the forges' RFC 3339 times | Already in the graph through gpui-component, same version. One publisher (BurntSushi, who also maintains `regex`) |
 | `keyring` | `gargouille-platform` on macOS and Windows: the Keychain and the Credential Manager | Two publishers; the standard cross-platform keyring |
 | `gpui-kit` (`=0.12.0`) | `gargouille-ui`: GPUI, its components, icons | The kit the app is built on. Pinned exactly: it pins `gpui-pre`, and a bump is reviewed by hand |
 | `image` (PNG only) | `gargouille-ui` feature `test-support`: reading and writing golden images | Already in the graph through gpui, same version |
 | `etcetera` | `gargouille-platform`: the platform's data, config, state and cache directories | Follows XDG (so the Flatpak sandbox), Apple and Windows conventions; two publishers, released within the year. `directories` and `dirs` have one publisher, and `directories` no release since January 2025 |
 | `oo7` (0.6, `async-std`) | `gargouille-platform` on Linux: the Secret Service, or the Secret portal inside the Flatpak | Two publishers (linux-credentials); the one crate that does both. The version and features gpui already uses, so there is one copy and no tokio runtime is needed |
 | `regex` | `gargouille-model`: fencing untrusted text | rust-lang organisation |
+| `reqwest` (rustls, no default provider) | `gargouille-source`: the HTTP client of every source kind | Already in the graph through the updater, same version; the de facto Rust HTTP client. One publisher (seanmonstar, hyper's author) |
+| `rustls` (ring) | `gargouille-source`: TLS for `reqwest`, verified against the system's trust store (internal certificate authorities) | rustls organisation; ring, as the updater already uses, so no aws-lc-rs and no OpenSSL |
 | `rusqlite` (bundled SQLite) | `gargouille-store`: the local database | Two publishers; bundles SQLite so every platform has the same version |
 | `rust-i18n` | `gargouille`: UI strings ([decision](decisions/0003-i18n.md)) | gpui-kit's own choice, maintained by Longbridge (gpui-component) |
 | `serde`, `serde_json` | Plain types, configuration, JSON columns | The standard |

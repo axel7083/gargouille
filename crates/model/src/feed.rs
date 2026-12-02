@@ -19,6 +19,10 @@ pub struct FeedEntry {
     pub board_status: Option<String>,
     /// That column's colour.
     pub board_color: Option<String>,
+    /// The source did not read the item again because the stored one is current: the store keeps
+    /// its copy, and `item` only stands in when nothing is stored.
+    #[serde(default)]
+    pub keep_stored_item: bool,
 }
 
 /// Why an item reached the user.

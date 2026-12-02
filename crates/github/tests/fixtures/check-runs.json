@@ -1,0 +1,7 @@
+{
+  "total_count": 2,
+  "check_runs": [
+    { "name": "lint", "status": "completed", "conclusion": "success", "html_url": "https://github.com/acme/widget/actions/runs/900/job/901", "started_at": "2026-11-30T10:00:00Z", "completed_at": "2026-11-30T10:02:00Z" },
+    { "name": "test", "status": "in_progress", "conclusion": null, "html_url": "https://github.com/acme/widget/actions/runs/900/job/902", "started_at": "2026-11-30T10:00:00Z", "completed_at": null }
+  ]
+}

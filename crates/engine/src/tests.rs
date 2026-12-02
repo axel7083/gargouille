@@ -145,6 +145,7 @@ fn entry(number: u64, reason: Reason, updated_at: Timestamp) -> FeedEntry {
         position: None,
         board_status: None,
         board_color: None,
+        keep_stored_item: false,
     }
 }
 

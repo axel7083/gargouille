@@ -1,0 +1,546 @@
+//! The GitHub source against recorded responses: no network.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+
+use futures::executor::block_on;
+use futures::future::BoxFuture;
+use gargouille_model::{
+    Action, CheckStatus, ItemKey, ItemState, MergeMethod, MergeStatus, Reason, ReviewState, Section,
+};
+use gargouille_source::http::{Method, Request, Response, Transport, check};
+use gargouille_source::{
+    Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Secrets, SourceKind as _, TokenUse,
+};
+
+use crate::{GitHub, GitHubConnector, api_base};
+
+/// Answers each request with the next response queued for its method and path, and keeps the
+/// requests.
+#[derive(Default)]
+struct Replay {
+    routes: Mutex<HashMap<(Method, String), VecDeque<Response>>>,
+    sent: Mutex<Vec<Request>>,
+}
+
+impl Replay {
+    fn on(&self, method: Method, path: &str, response: Response) -> &Self {
+        self.routes
+            .lock()
+            .unwrap()
+            .entry((method, path.to_owned()))
+            .or_default()
+            .push_back(response);
+        self
+    }
+
+    fn sent(&self) -> Vec<Request> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
+impl Transport for Replay {
+    fn send(&self, request: Request) -> BoxFuture<'_, gargouille_source::Result<Response>> {
+        let path = request.path.trim_start_matches("https://api.github.com").to_owned();
+        let response = self
+            .routes
+            .lock()
+            .unwrap()
+            .get_mut(&(request.method, path.clone()))
+            .and_then(VecDeque::pop_front)
+            .unwrap_or_else(|| panic!("no recorded response for {:?} {path}", request.method));
+        self.sent.lock().unwrap().push(request);
+        Box::pin(async move { check(response) })
+    }
+}
+
+fn ok(body: &str, headers: &[(&str, &str)]) -> Response {
+    Response {
+        status: 200,
+        headers: headers
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        body: body.as_bytes().to_vec(),
+    }
+}
+
+fn status(status: u16) -> Response {
+    Response {
+        status,
+        ..Response::default()
+    }
+}
+
+macro_rules! fixture {
+    ($name:literal) => {
+        include_str!(concat!("../tests/fixtures/", $name))
+    };
+}
+
+const NEXT: &str = r#"<https://api.github.com/notifications?page=2>; rel="next""#;
+const QUOTA: [(&str, &str); 3] = [
+    ("x-ratelimit-remaining", "4000"),
+    ("x-ratelimit-limit", "5000"),
+    ("x-ratelimit-reset", "1800000000"),
+];
+
+/// Two pages of notifications, and the subjects behind them.
+fn first_round(read: &Replay) {
+    read.on(
+        Method::Get,
+        "/notifications",
+        ok(
+            fixture!("notifications-1.json"),
+            &[
+                ("etag", "\"e1\""),
+                ("x-poll-interval", "60"),
+                ("link", NEXT),
+                QUOTA[0],
+                QUOTA[1],
+                QUOTA[2],
+            ],
+        ),
+    )
+    .on(
+        Method::Get,
+        "/notifications?page=2",
+        ok(fixture!("notifications-2.json"), &[]),
+    )
+    .on(
+        Method::Get,
+        "/repos/acme/widget/pulls/12",
+        ok(fixture!("pull-12.json"), &[]),
+    )
+    .on(
+        Method::Get,
+        "/repos/acme/widget/issues/7",
+        ok(fixture!("issue-7.json"), &[]),
+    )
+    .on(Method::Get, "/repos/acme/widget/issues/3", status(404));
+}
+
+fn connector() -> (GitHubConnector, Arc<Replay>, Arc<Replay>) {
+    let (read, write) = (Arc::new(Replay::default()), Arc::new(Replay::default()));
+    let connector = GitHubConnector::new(
+        "github",
+        "github.com",
+        Arc::clone(&read) as Arc<dyn Transport>,
+        Arc::clone(&write) as Arc<dyn Transport>,
+    );
+    (connector, read, write)
+}
+
+fn feed() -> FeedConfig {
+    serde_json::from_value(serde_json::json!({"id": "inbox", "connection": "github", "kind": "notifications"})).unwrap()
+}
+
+fn pull(number: u64) -> ItemKey {
+    ItemKey::change("github", "github.com", "acme/widget", number)
+}
+
+#[test]
+fn a_first_poll_reads_every_page_and_each_subject() {
+    let (connector, read, _) = connector();
+    first_round(&read);
+
+    let poll = block_on(connector.poll(&feed(), &FeedState::default())).unwrap();
+
+    assert!(poll.complete && !poll.unchanged);
+    assert_eq!(poll.state.etag.as_deref(), Some("\"e1\""));
+    assert_eq!(poll.next_poll_after, Some(std::time::Duration::from_secs(60)));
+    assert_eq!(poll.quota.map(|quota| quota.remaining), Some(4000));
+    // The release is left out until releases are items.
+    let summary: Vec<_> = poll
+        .entries
+        .iter()
+        .map(|entry| (entry.item.key.to_string(), entry.item.state, entry.reason, entry.unread))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "github:github.com/acme/widget!12".to_owned(),
+                ItemState::Open,
+                Some(Reason::ReviewRequested),
+                true
+            ),
+            (
+                "github:github.com/acme/widget#7".to_owned(),
+                ItemState::Closed,
+                Some(Reason::TeamMention),
+                false
+            ),
+            (
+                "github:github.com/acme/widget#3".to_owned(),
+                ItemState::Unknown,
+                Some(Reason::Mention),
+                true
+            ),
+        ]
+    );
+    let change = &poll.entries[0].item;
+    assert_eq!(change.author.as_deref(), Some("octocat"));
+    assert_eq!(change.labels[0].name, "perf");
+    assert_eq!(
+        change.updated_at,
+        gargouille_model::Timestamp::parse("2026-11-30T11:00:00Z").unwrap()
+    );
+    assert!(poll.entries[1].item.author_is_bot);
+    // Gone or hidden: still listed, with what the notification says, without replacing what is
+    // stored.
+    assert_eq!(poll.entries[2].item.url, "https://github.com/acme/widget/issues/3");
+    assert!(poll.entries[2].keep_stored_item && !poll.entries[0].keep_stored_item);
+
+    let first = &read.sent()[0];
+    assert_eq!(first.etag, None);
+    let since = first.query.iter().find(|(name, _)| name == "since").unwrap();
+    assert!(since.1.ends_with("T00:00:00Z"), "a stable URL all day: {}", since.1);
+}
+
+#[test]
+fn an_unchanged_inbox_costs_one_conditional_request() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/notifications", status(304));
+    let state = FeedState {
+        etag: Some("\"e1\"".into()),
+        ..FeedState::default()
+    };
+
+    let poll = block_on(connector.poll(&feed(), &state)).unwrap();
+
+    assert!(poll.unchanged && poll.entries.is_empty());
+    assert_eq!(poll.state.etag.as_deref(), Some("\"e1\""));
+    assert_eq!(read.sent().len(), 1);
+    assert_eq!(read.sent()[0].etag.as_deref(), Some("\"e1\""));
+}
+
+#[test]
+fn a_thread_the_store_has_as_recent_is_not_read_again() {
+    let (connector, read, _) = connector();
+    first_round(&read);
+    let first = block_on(connector.poll(&feed(), &FeedState::default())).unwrap();
+    let before = read.sent().len();
+
+    // A new process: the store says what it has, at which update time.
+    let known = first
+        .entries
+        .iter()
+        .map(|entry| (entry.item.key.clone(), entry.item.updated_at))
+        .collect();
+    read.on(
+        Method::Get,
+        "/notifications",
+        ok(fixture!("notifications-1.json"), &[("etag", "\"e2\"")]),
+    );
+    // A new process: nothing in memory.
+    let connector = GitHubConnector::new(
+        "github",
+        "github.com",
+        Arc::clone(&read) as Arc<dyn Transport>,
+        Arc::new(Replay::default()),
+    );
+    let poll = block_on(connector.poll(
+        &feed(),
+        &FeedState {
+            known,
+            ..FeedState::default()
+        },
+    ))
+    .unwrap();
+
+    assert_eq!(read.sent().len(), before + 1, "only the list");
+    assert!(
+        poll.entries.iter().all(|entry| entry.keep_stored_item),
+        "the stored items stay"
+    );
+}
+
+#[test]
+fn a_failed_subject_read_fails_the_poll() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/notifications",
+        ok(fixture!("notifications-1.json"), &[("etag", "\"e1\"")]),
+    )
+    .on(Method::Get, "/repos/acme/widget/pulls/12", status(502))
+    .on(
+        Method::Get,
+        "/repos/acme/widget/issues/7",
+        ok(fixture!("issue-7.json"), &[]),
+    );
+
+    let outcome = block_on(connector.poll(&feed(), &FeedState::default()));
+
+    // The engine then backs off and stores nothing: no item is replaced by a half-read one.
+    assert!(matches!(outcome, Err(Error::Other(message)) if message.contains("502")));
+}
+
+#[test]
+fn a_spent_quota_stops_the_poll() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/notifications",
+        Response {
+            status: 403,
+            headers: vec![
+                ("x-ratelimit-remaining".into(), "0".into()),
+                ("x-ratelimit-limit".into(), "5000".into()),
+                ("x-ratelimit-reset".into(), "1800000000".into()),
+            ],
+            body: Vec::new(),
+        },
+    );
+    let outcome = block_on(connector.poll(&feed(), &FeedState::default()));
+    assert!(matches!(outcome, Err(Error::RateLimited { reset_at: Some(_) })));
+}
+
+/// Pull request 12 as GitHub serves it: 101 comments, check runs and a commit status.
+fn pull_request_routes(read: &Replay) {
+    let last = r#"<https://api.github.com/repositories/1/issues/12/comments?page=3>; rel="last""#;
+    let prev = r#"<https://api.github.com/repositories/1/issues/12/comments?page=2>; rel="prev""#;
+    // 101 comments: the last page holds one, so the page before it is read too.
+    let comments = |count: usize, from: usize| {
+        let comments: Vec<_> = (from..from + count)
+            .map(|n| {
+                serde_json::json!({
+                    "user": {"login": format!("user{n}"), "type": "User"},
+                    "body": if n == 100 { serde_json::Value::Null } else { format!("comment {n}").into() },
+                    "created_at": "2026-11-30T10:05:00Z"
+                })
+            })
+            .collect();
+        serde_json::to_string(&comments).unwrap()
+    };
+    let page_2 = comments(50, 50);
+    let page_3 = comments(1, 100);
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/pulls/12",
+        ok(fixture!("pull-12.json"), &[]),
+    )
+    .on(
+        Method::Get,
+        "/repos/acme/widget/pulls/12/reviews",
+        ok(fixture!("reviews-12.json"), &[]),
+    )
+    .on(Method::Get, "/repos/acme/widget", ok(fixture!("repo.json"), &[]))
+    .on(
+        Method::Get,
+        "/repos/acme/widget/issues/12/comments",
+        ok("[]", &[("link", last)]),
+    )
+    .on(
+        Method::Get,
+        "/repositories/1/issues/12/comments?page=3",
+        ok(&page_3, &[("link", prev)]),
+    )
+    .on(
+        Method::Get,
+        "/repositories/1/issues/12/comments?page=2",
+        ok(&page_2, &[]),
+    )
+    .on(
+        Method::Get,
+        "/repos/acme/widget/commits/abc123/check-runs",
+        ok(fixture!("check-runs.json"), &[]),
+    )
+    .on(
+        Method::Get,
+        "/repos/acme/widget/commits/abc123/status",
+        ok(
+            r#"{"statuses": [{"context": "ci/legacy", "state": "pending", "target_url": null,
+                "created_at": "2026-11-30T10:00:00Z", "updated_at": "2026-11-30T10:00:00Z"}]}"#,
+            &[],
+        ),
+    );
+}
+
+#[test]
+fn a_pull_request_has_facts_merge_box_reviews_checks_and_comments() {
+    let (connector, read, _) = connector();
+    pull_request_routes(&read);
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let [
+        Section::Description(description),
+        Section::Facts(facts),
+        Section::Merge(merge),
+        Section::Reviews(reviews),
+        Section::Checks(checks),
+        Section::Discussion(comments),
+    ] = sections.as_slice()
+    else {
+        panic!("unexpected sections: {sections:#?}");
+    };
+    assert_eq!(description, "", "a null body is an empty description");
+    assert_eq!((facts[0].value.as_str(), facts[2].value.as_str()), ("main", "+120 −4"));
+    assert!(matches!(merge.status, MergeStatus::Blocked(_)));
+    assert!(!merge.can_merge);
+    assert_eq!(merge.methods, [MergeMethod::Squash, MergeMethod::Rebase]);
+    assert_eq!(merge.head_sha, "abc123");
+    let reviews: Vec<_> = reviews
+        .iter()
+        .map(|review| (review.reviewer.as_str(), review.state))
+        .collect();
+    assert_eq!(
+        reviews,
+        [
+            ("alice", ReviewState::Approved),
+            ("bob", ReviewState::ChangesRequested),
+            ("me", ReviewState::Requested),
+            ("@core", ReviewState::Requested),
+        ]
+    );
+    assert_eq!(checks[1].status, CheckStatus::InProgress);
+    assert_eq!(
+        (checks[1].run_id.as_deref(), checks[1].job_id.as_deref()),
+        (Some("900"), Some("902"))
+    );
+    assert_eq!(comments.len(), 50, "the latest 50, across the last two pages");
+    assert_eq!(
+        (comments[0].author.as_str(), comments[49].author.as_str()),
+        ("user51", "user100")
+    );
+    assert_eq!(comments[49].body, "", "a null comment body");
+    assert_eq!(
+        (checks.len(), checks[2].name.as_str(), checks[2].status),
+        (3, "ci/legacy", CheckStatus::InProgress),
+        "commit statuses are checks too"
+    );
+
+    assert!(connector.live(&pull(12), &sections).is_some(), "a check is running");
+}
+
+#[test]
+fn done_deletes_the_notification_thread_with_the_write_token() {
+    let (connector, read, write) = connector();
+    first_round(&read);
+    let poll = block_on(connector.poll(&feed(), &FeedState::default())).unwrap();
+    assert_eq!(connector.actions(&poll.entries[0].item, &[]), [Action::MarkDone]);
+    write.on(Method::Delete, "/notifications/threads/101", status(205));
+
+    block_on(connector.perform(&pull(12), &Action::MarkDone)).unwrap();
+
+    assert_eq!(write.sent().len(), 1);
+    assert!(matches!(
+        block_on(connector.perform(&pull(99), &Action::MarkDone)),
+        Err(Error::NotFound)
+    ));
+}
+
+#[test]
+fn the_account_reports_the_scopes_and_whether_the_write_token_can_write() {
+    let user = |scopes: Option<&str>| {
+        let headers: Vec<(&str, &str)> = scopes.map(|scopes| ("x-oauth-scopes", scopes)).into_iter().collect();
+        ok(r#"{"login": "me", "type": "User"}"#, &headers)
+    };
+    let (github, read, write) = connector();
+    read.on(Method::Get, "/user", user(Some("notifications, read:org")));
+    write.on(Method::Get, "/user", user(Some("repo")));
+    let account = block_on(github.account()).unwrap();
+    assert_eq!(account.login, "me");
+    assert_eq!(account.scopes, ["notifications", "read:org"]);
+    assert!(account.can_write, "the write token has repo");
+
+    // A classic token with no scope at all cannot write.
+    let (github, read, write) = connector();
+    read.on(Method::Get, "/user", user(Some("")));
+    write.on(Method::Get, "/user", user(Some("")));
+    assert!(!block_on(github.account()).unwrap().can_write);
+
+    // A fine-grained token says nothing: it can do what it was given.
+    let (github, read, write) = connector();
+    read.on(Method::Get, "/user", user(None));
+    write.on(Method::Get, "/user", user(None));
+    assert!(block_on(github.account()).unwrap().can_write);
+}
+
+#[test]
+fn only_github_links_are_ours() {
+    assert_eq!(
+        GitHub.parse_link("https://github.com/acme/widget/pull/12/files#diff"),
+        Some(pull(12))
+    );
+    assert_eq!(
+        GitHub.parse_link("https://GitHub.com/acme/widget/pull/12"),
+        Some(pull(12))
+    );
+    assert_eq!(
+        GitHub.parse_link("https://acme.ghe.com/acme/widget/issues/7"),
+        Some(ItemKey::issue("github", "acme.ghe.com", "acme/widget", 7))
+    );
+    for other in [
+        "https://github.com/acme/widget/tree/main",
+        "https://gitlab.com/acme/widget/issues/7",
+        "https://github.com//widget/issues/7",
+        "http://github.com/acme/widget/issues/7",
+    ] {
+        assert_eq!(GitHub.parse_link(other), None, "{other}");
+    }
+}
+
+#[test]
+fn each_kind_of_github_has_its_api_base() {
+    assert_eq!(api_base("github.com"), "https://api.github.com");
+    assert_eq!(api_base("acme.ghe.com"), "https://api.acme.ghe.com");
+    assert_eq!(api_base("ghe.acme.com"), "https://ghe.acme.com/api/v3");
+}
+
+struct NoTokens;
+
+impl Secrets for NoTokens {
+    fn token(&self, _connection: &str, _usage: TokenUse) -> Option<String> {
+        None
+    }
+}
+
+#[test]
+fn a_token_connection_without_a_token_does_not_connect() {
+    let mut connection: ConnectionConfig =
+        serde_json::from_value(serde_json::json!({"id": "github", "kind": "github", "url": "https://github.com"}))
+            .unwrap();
+    assert!(matches!(
+        GitHub.connect(&connection, &NoTokens),
+        Err(Error::Unauthorized(_))
+    ));
+    connection.auth = Auth::None;
+    assert!(GitHub.connect(&connection, &NoTokens).is_ok());
+    connection.url = "http://github.com".into();
+    assert!(GitHub.connect(&connection, &NoTokens).is_err(), "no plain HTTP");
+    connection.url = "https://GitHub.com".into();
+    assert!(GitHub.connect(&connection, &NoTokens).is_ok());
+}
+
+#[test]
+fn an_issue_has_its_description_and_comments() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/issues/7",
+        ok(
+            r#"{"title": "Crash", "state": "open", "html_url": "https://github.com/acme/widget/issues/7",
+              "user": null, "updated_at": "2026-11-02T08:00:00Z", "labels": null, "body": "It crashes."}"#,
+            &[],
+        ),
+    )
+    .on(Method::Get, "/repos/acme/widget/issues/7/comments", ok("[]", &[]));
+    let key = ItemKey::issue("github", "github.com", "acme/widget", 7);
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&key, None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    assert_eq!(
+        sections,
+        [
+            Section::Description("It crashes.".into()),
+            Section::Discussion(Vec::new())
+        ]
+    );
+}

@@ -10,7 +10,9 @@
 
 mod config;
 mod error;
+pub mod http;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -121,6 +123,9 @@ pub struct FeedState {
     pub etag: Option<String>,
     /// When the feed was last read.
     pub last_poll_at: Option<Timestamp>,
+    /// The stored update time of each item the feed listed: a source need not read an item again
+    /// when the feed says it has not changed since (see [`FeedEntry::keep_stored_item`]).
+    pub known: HashMap<ItemKey, Timestamp>,
 }
 
 /// What a poll returned.

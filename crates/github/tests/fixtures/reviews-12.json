@@ -1,0 +1,6 @@
+[
+  { "user": { "login": "alice", "type": "User" }, "state": "APPROVED", "body": "", "submitted_at": "2026-11-21T08:00:00Z" },
+  { "user": { "login": "alice", "type": "User" }, "state": "COMMENTED", "body": "one nit", "submitted_at": "2026-11-22T08:00:00Z" },
+  { "user": { "login": "bob", "type": "User" }, "state": "CHANGES_REQUESTED", "body": "needs tests", "submitted_at": "2026-11-23T08:00:00Z" },
+  { "user": { "login": "me", "type": "User" }, "state": "COMMENTED", "body": "looking", "submitted_at": "2026-11-24T08:00:00Z" }
+]

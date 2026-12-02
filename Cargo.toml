@@ -30,12 +30,18 @@ gargouille-ui = { path = "crates/ui" }
 gargouille-update = { path = "crates/update", default-features = false }
 futures = "0.3"
 keyring = "4"
+# Parsing and printing the forges' RFC 3339 times; the version gpui-component already uses.
+jiff = { version = "1", default-features = false, features = ["std"] }
 # PNG only: the version gpui already uses.
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The version and features gpui already uses on Linux: one oo7, and no tokio runtime needed.
 oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
 regex = "1"
+# rustls with the platform verifier (the OS trust store: internal certificate authorities) and
+# ring as its provider, which the updater already uses: no aws-lc-rs, no OpenSSL.
+reqwest = { version = "0.13", default-features = false, features = ["charset", "http2", "query", "rustls-no-provider", "system-proxy"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rust-i18n = "4.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

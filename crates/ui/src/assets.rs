@@ -12,6 +12,7 @@ icon_assets!(
         CircleQuestionMark,
         Clock,
         ListChecks,
+        GitCommitHorizontal,
         GitMerge,
         GitPullRequest,
         GitPullRequestClosed,

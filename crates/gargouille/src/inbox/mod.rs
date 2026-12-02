@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use gargouille_model::{Care, ItemKey};
 use gargouille_ui::tokens::Width;
-use gargouille_ui::{Empty, ItemIcon, ListRow, StateBadge};
+use gargouille_ui::{Empty, ItemRow};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -149,17 +149,10 @@ impl InboxView {
             .map(|row| {
                 let key = row.key.clone();
                 let id: SharedString = format!("row-{}", row.key).into();
-                ListRow::new(ElementId::Name(id.clone()))
-                    .leading(ItemIcon::new(row.item_type, row.state))
-                    .title(row.title.clone())
+                ItemRow::new(ElementId::Name(id), row.item_type, row.state, row.title.clone())
                     .meta(row.meta.clone())
                     .selected(self.selected.as_ref() == Some(&row.key))
                     .muted(row.done)
-                    .trailing(StateBadge::new(
-                        ElementId::Name(format!("{id}-state").into()),
-                        row.state,
-                        text(&format!("state.{}", row.state.as_str())),
-                    ))
                     .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
                     .into_any_element()
             })

@@ -20,6 +20,7 @@ use crate::tokens::{Typography, TypographyExt as _};
 pub struct Label {
     id: ElementId,
     text: SharedString,
+    step: Typography,
     muted: bool,
     style: StyleRefinement,
 }
@@ -32,9 +33,19 @@ impl Label {
         Self {
             id: ElementId::CodeLocation(*Location::caller()),
             text: text.into(),
+            step: Typography::Md,
             muted: false,
             style: StyleRefinement::default(),
         }
+    }
+
+    /// Secondary text: who, when, where from. [`Typography::Sm`], muted.
+    #[track_caller]
+    pub fn secondary(text: impl Into<SharedString>) -> Self {
+        let mut label = Self::new(text);
+        label.step = Typography::Sm;
+        label.muted = true;
+        label
     }
 
     /// Replaces the element id.
@@ -63,7 +74,7 @@ impl RenderOnce for Label {
         let muted = cx.theme().muted_foreground;
         KitLabel::new(self.text)
             .id(self.id)
-            .typography(Typography::Md)
+            .typography(self.step)
             .when(self.muted, |label| label.text_color(muted))
             .refine_style(&self.style)
     }

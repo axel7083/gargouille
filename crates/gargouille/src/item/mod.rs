@@ -2,7 +2,7 @@
 
 use gargouille_engine::{ItemView, Origin};
 use gargouille_model::{CheckConclusion, CheckStatus, MergeStatus, ReviewState, Section};
-use gargouille_ui::{Card, ItemIcon, MetaLabel, StateBadge};
+use gargouille_ui::{Card, ItemIcon, StateTag};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
@@ -92,13 +92,13 @@ impl ItemPanel {
                     .gap_2()
                     .child(ItemIcon::new(item.item_type, item.state))
                     .child(Label::new(item.title.clone()).id("item-title").text_lg())
-                    .child(StateBadge::new(
+                    .child(StateTag::new(
                         "item-state",
                         item.state,
                         text(&format!("state.{}", item.state.as_str())),
                     )),
             )
-            .child(MetaLabel::new(item.key.to_string()).id("item-key"))
+            .child(gargouille_ui::Label::secondary(item.key.to_string()).id("item-key"))
             .child(
                 div()
                     .flex()
@@ -134,7 +134,7 @@ impl Render for ItemPanel {
         let view = model.view().cloned();
         let load_error = model.error().cloned();
         let body: AnyElement = match &view {
-            None => MetaLabel::new(load_error.unwrap_or_else(|| text("item.loading")))
+            None => gargouille_ui::Label::secondary(load_error.unwrap_or_else(|| text("item.loading")))
                 .id("item-loading")
                 .into_any_element(),
             Some(view) => div()
@@ -149,7 +149,7 @@ impl Render for ItemPanel {
                         .enumerate()
                         .map(|(ix, section)| section_card(ix, section)),
                 )
-                .children(load_error.map(|error| MetaLabel::new(error).id("item-details-error")))
+                .children(load_error.map(|error| gargouille_ui::Label::secondary(error).id("item-details-error")))
                 .into_any_element(),
         };
         div()
@@ -229,7 +229,9 @@ fn section_card(ix: usize, section: &Section) -> Card {
         .label(title.clone())
         .child(Label::new(title).text_sm().font_semibold())
         .children(lines.into_iter().map(|line| Label::new(line).text_sm()))
-        .when(empty, |card| card.child(MetaLabel::new(text("section.empty"))))
+        .when(empty, |card| {
+            card.child(gargouille_ui::Label::secondary(text("section.empty")))
+        })
 }
 
 fn merge_line(status: &MergeStatus) -> SharedString {

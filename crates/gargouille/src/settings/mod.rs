@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gargouille_engine::{NewConnection, SourcesConfig, SourcesFile, account};
 use gargouille_source::{Auth, ConnectionConfig, FeedConfig, TokenUse};
-use gargouille_ui::{Card, Empty, MetaLabel};
+use gargouille_ui::{Card, Empty};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::form::{field, v_form};
@@ -446,7 +446,10 @@ impl SettingsView {
                             .items_center()
                             .gap_2()
                             .child(Label::new(id.clone()).font_weight(gpui_kit::FontWeight::SEMIBOLD))
-                            .child(MetaLabel::new(format!("{} · {}", connection.kind, connection.url)))
+                            .child(gargouille_ui::Label::secondary(format!(
+                                "{} · {}",
+                                connection.kind, connection.url
+                            )))
                             .child(div().flex_1())
                             .child(
                                 Button::new(ElementId::Name(format!("check-{id}").into()))
@@ -465,7 +468,7 @@ impl SettingsView {
                                     })),
                             ),
                     )
-                    .child(MetaLabel::new(token).id(ElementId::Name(format!("token-{id}").into())))
+                    .child(gargouille_ui::Label::secondary(token).id(ElementId::Name(format!("token-{id}").into())))
                     .children(check.map(|check| {
                         let (line, color) = match check {
                             Ok(line) => (line, cx.theme().muted_foreground),
@@ -502,7 +505,7 @@ impl SettingsView {
         v_flex()
             .gap_1()
             .when(feeds.is_empty(), |list| {
-                list.child(MetaLabel::new(text("settings.feeds.none")))
+                list.child(gargouille_ui::Label::secondary(text("settings.feeds.none")))
             })
             .children(feeds.into_iter().map(|feed| {
                 let feed_id = feed.id.clone();
@@ -520,7 +523,7 @@ impl SettingsView {
                     .items_center()
                     .gap_2()
                     .child(Label::new(name).text_sm())
-                    .child(MetaLabel::new(kind))
+                    .child(gargouille_ui::Label::secondary(kind))
                     .child(div().flex_1())
                     .child(
                         Button::new(ElementId::Name(format!("remove-feed-{}", feed.id).into()))

@@ -12,9 +12,7 @@ mod card;
 mod display;
 mod forms;
 mod island;
-mod item;
-mod list_row;
-mod meta_label;
+mod items;
 mod navigation;
 mod overlays;
 #[cfg(feature = "stories")]
@@ -41,9 +39,10 @@ pub use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 pub use gpui_kit::component::searchable_list::{SearchableListDelegate, SearchableListItem, SearchableVec};
 pub use gpui_kit::component::select::{SelectEvent, SelectState};
 pub use island::{ISLAND_GROUP, Island};
-pub use item::{ItemIcon, StateBadge};
-pub use list_row::ListRow;
-pub use meta_label::MetaLabel;
+pub use items::{
+    CheckRow, CheckState, Comment, ItemIcon, ItemRow, LabelTag, RelativeTime, StateTag, TimelineEvent,
+    WorkspaceSwitcher,
+};
 pub use navigation::{
     Breadcrumb, Collapsible, PanelHeader, Rail, RailItem, Resizable, Sidebar, SidebarGroup, SidebarItem, StatusBar,
     Tab, TabBar, TabVariant, Toolbar,

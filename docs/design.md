@@ -32,7 +32,7 @@ Text, by use:
 | Use | Step | Weight |
 |---|---|---|
 | Body text | `Md` | normal |
-| Secondary text: who, when, where from | `Sm` | normal, muted foreground |
+| Secondary text: who, when, where from (`Label::secondary`) | `Sm` | normal, muted foreground |
 | A label above a field, a column header | `Sm` | medium |
 | A section title | `Md` | semibold |
 | A panel or dialog title | `Lg` | semibold |
@@ -65,7 +65,7 @@ notifications, dialogs, sheets.
 | Every component renders with an element id, an accessibility role and, when it has a name, a label: the interaction tests find elements by them | review, interaction tests |
 | Every component has stories for its variants, sizes and states; the visual tests compare each with a reviewed image, light and dark | test `every_component_has_a_story`, `cargo xtask visual` (a missing or orphan image fails) |
 | Every string a user sees comes from `locales/ui.yml` | interaction test `every_label_comes_from_the_translations` |
-| An item's kind and state become a picture in one place: `ItemIcon`; its state becomes a word in one place: `StateBadge` | review |
+| An item's kind and state become a picture in one place: `ItemIcon`; its state becomes a word in one place: `StateTag` | review |
 
 ## Components
 
@@ -147,15 +147,20 @@ and behave the same. Every link and card has a `ContextMenu`.
 
 ### Items
 
-Shown before the catalogue, rebuilt on it later ([#110](https://github.com/axel7083/gargouille/issues/110)).
+Gargouille's own components, built from the catalogue only.
 
 | Component | For | Notes |
 |---|---|---|
-| `Card` | A bordered group of related content: an item's sections | Role `Group`, labelled |
-| `MetaLabel` | Secondary text: who, when, where from | `Typography::Sm`, muted |
-| `ListRow` | One row of a list: icon, title, a meta line, trailing badges | The density's `TwoLines` height, so virtual lists can draw only what is visible; role `ListItem`, selected state for assistive technology |
-| `ItemIcon` | What an item is, in the colour of its state | Pull request (open, draft, merged, closed), issue, ticket |
-| `StateBadge` | An item's state as a word | Role `Status` |
+| `ItemIcon` | What an item is, in the colour of its state: the one place an item's kind and state become a picture | Pull request or merge request (open, draft, merged, closed), issue (open, done, closed), ticket |
+| `StateTag` | An item's state as a word: the one place a state becomes a word | Outlined, in the forges' colours; role `Status` |
+| `ItemRow` | One item in a list: its icon, title, reference and why it is there; when it changed and its labels at the end | The density's `TwoLines` height, so virtual lists can draw only what is visible; unread (a dot, a medium title), selected, done (dimmed); a context menu |
+| `LabelTag` | A label of an item: a dot of the forge's colour and its name | The colour is a value of the data |
+| `RelativeTime` | When: short, with the full date as tooltip | Role `Time` |
+| `CheckRow` | One check of a change: its state, name, a detail, an action | Success, failure, pending, skipped |
+| `Comment` | What someone wrote: avatar, name, role, when, the text | |
+| `TimelineEvent` | Something that happened, on one line: icon, who, what, when | |
+| `WorkspaceSwitcher` | Which workspace the window shows, and the menu to change it | |
+| `Card` | A bordered group of related content | Role `Group`, labelled |
 
 ## Icons
 

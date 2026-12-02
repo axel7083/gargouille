@@ -15,9 +15,13 @@ commits since the last tag call for a release, it opens or updates the pull requ
   `Cargo.lock` and a `<release>` in the Flatpak's metainfo;
 - regenerates `CHANGELOG.md`; its body is the new section.
 
-It gets CI like any pull request. **Merging it releases:** the next run tags the commit that set
-the version, `v<version>`, and creates a **draft** GitHub release with that section as its notes.
-No workflow builds or attaches the packages yet; the draft is published by hand.
+Its CI is lint, Linux and the Flatpak: it changes no code, and `main` already ran the rest. The
+macOS and Windows jobs, `update` and `visual` skip their work but still report (`RELEASE_PR` in
+[`ci.yml`](../.github/workflows/ci.yml)).
+
+**Merging it releases:** the next run tags the commit that set the version, `v<version>`, and
+creates a **draft** GitHub release with that section as its notes. No workflow builds or attaches
+the packages yet; the draft is published by hand.
 
 ## What a commit does
 

@@ -14,6 +14,11 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # The release pull request (docs/releasing.md) changes the version, Cargo.lock, the Flatpak's
+  # metainfo and CHANGELOG.md, not the code, which main already tested: it gets lint, Linux and the
+  # Flatpak. The other jobs skip their work but still report, as the ruleset requires them. By its
+  # author and this repository, not a branch name a fork could reuse.
+  RELEASE_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'gargouille-release[bot]' && github.event.pull_request.head.repo.full_name == github.repository }}
 
 jobs:
   lint:
@@ -92,6 +97,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RELEASE_PR != 'true' || runner.os == 'Linux'
         with:
           persist-credentials: false
       - name: Linux libraries for gpui
@@ -101,12 +107,16 @@ jobs:
           packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1
           version: "1"
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        if: env.RELEASE_PR != 'true' || runner.os == 'Linux'
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        if: env.RELEASE_PR != 'true' || runner.os == 'Linux'
         with:
           tool: cargo-nextest
       - name: Clippy
+        if: env.RELEASE_PR != 'true' || runner.os == 'Linux'
         run: cargo clippy --profile ci --workspace --all-targets --all-features --locked -- -D warnings
       - name: Tests
+        if: env.RELEASE_PR != 'true' || runner.os == 'Linux'
         run: cargo nextest run --cargo-profile ci --workspace --all-features --locked
       # `--all-features` turns on `e2e-key`: the release channel's own tests run without it.
       - name: Tests, default features (the release channel)
@@ -125,6 +135,8 @@ jobs:
 
   visual:
     name: visual
+    # Skipped on the release pull request (see RELEASE_PR); a skipped job reports success.
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'gargouille-release[bot]' && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     permissions:
@@ -162,6 +174,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RELEASE_PR != 'true' || runner.os == 'Linux'
         with:
           persist-credentials: false
       - name: Linux libraries for gpui, a virtual display, software Vulkan
@@ -171,15 +184,18 @@ jobs:
           packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1 xvfb mesa-vulkan-drivers
           version: "1"
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        if: env.RELEASE_PR != 'true' || runner.os == 'Linux'
       - name: The app starts and opens its window (Linux, on Xvfb)
         if: runner.os == 'Linux'
         run: xvfb-run --auto-servernum cargo xtask smoke --profile ci
       - name: The packaged app installs, starts and opens its window
-        if: runner.os != 'Linux'
+        if: runner.os != 'Linux' && env.RELEASE_PR != 'true'
         run: cargo xtask smoke --packaged --profile ci
 
   update:
     name: update (macos-15)
+    # Skipped on the release pull request (see RELEASE_PR); a skipped job reports success.
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'gargouille-release[bot]' && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: macos-15
     timeout-minutes: 60
     permissions:

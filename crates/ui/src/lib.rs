@@ -33,7 +33,6 @@ pub use display::{
 };
 pub use forms::{Checkbox, Combobox, Field, Form, Input, RadioGroup, Select, Switch, Textarea};
 /// The icons components take: Lucide's, those registered in [`Assets`].
-pub use gpui_kit::component::IconName;
 pub use gpui_kit::assets::IconName;
 pub use gpui_kit::component::IndexPath;
 /// The state of the form controls, created by the view that owns them.

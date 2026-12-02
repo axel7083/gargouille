@@ -153,6 +153,8 @@ fn entry(number: u64, reason: Reason) -> FeedEntry {
 }
 
 const SOURCES: &str = r#"
+version = 1
+
 [[connection]]
 id = "fake"
 kind = "fake"

@@ -520,3 +520,36 @@ fn watch_tells_each_new_item_that_needs_me_and_the_problems_once() {
     );
     assert_eq!(err, "");
 }
+
+#[test]
+fn sources_toml_starts_with_its_version_and_typos_are_said() {
+    let bench = Bench::new();
+    bench.add_connection();
+    let path = bench.dir.0.join("config/sources.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("version = 1\n"), "{text}");
+
+    std::fs::write(
+        &path,
+        text.replace(
+            "kind = \"notifications\"",
+            "kind = \"notifications\"\njql_query = \"x\"",
+        ),
+    )
+    .unwrap();
+    let (_, out, err) = bench.run_split("connections list", None);
+    assert!(out.contains("work"));
+    assert_eq!(
+        err,
+        "warning: feed \"work-notifications\": `jql_query` is unknown to a fake notifications feed, left out\n"
+    );
+
+    std::fs::write(
+        &path,
+        "[[connection]]\nid = \"x\"\nkind = \"fake\"\nurl = \"https://example.com\"\n",
+    )
+    .unwrap();
+    let (code, out) = bench.run("connections list", None);
+    assert_eq!(code, ExitCode::FAILURE);
+    assert!(out.contains("add `version = 1`"), "{out}");
+}

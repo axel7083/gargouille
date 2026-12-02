@@ -1,14 +1,21 @@
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
-use gargouille_source::{ConnectionConfig, FeedConfig};
+use gargouille_source::{ConnectionConfig, FeedConfig, SourceKind};
 use serde::Deserialize;
 
 use crate::{Error, Result};
 
+/// The version of `sources.toml` this build reads and writes. Additive changes keep it; a
+/// breaking change bumps it.
+pub const SOURCES_VERSION: u32 = 1;
+
 /// `sources.toml`: the connections and the feeds read through them.
 ///
 /// ```toml
+/// version = 1
+///
 /// [[connection]]
 /// id = "github"
 /// kind = "github"
@@ -19,15 +26,27 @@ use crate::{Error, Result};
 /// connection = "github"
 /// kind = "notifications"
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SourcesConfig {
     /// The connections.
-    #[serde(default, rename = "connection")]
     pub connections: Vec<ConnectionConfig>,
     /// The feeds.
-    #[serde(default, rename = "feed")]
     pub feeds: Vec<FeedConfig>,
+    /// What looks wrong but does not stop it from loading: keys this build does not know.
+    pub warnings: Vec<String>,
+}
+
+/// The file as written.
+#[derive(Deserialize)]
+struct File {
+    version: Option<u32>,
+    #[serde(default, rename = "connection")]
+    connections: Vec<ConnectionConfig>,
+    #[serde(default, rename = "feed")]
+    feeds: Vec<FeedConfig>,
+    /// Anything else: a newer version's additions, or a typo.
+    #[serde(flatten)]
+    other: toml::Table,
 }
 
 impl SourcesConfig {
@@ -35,12 +54,85 @@ impl SourcesConfig {
     ///
     /// # Errors
     ///
-    /// When the text is not valid TOML of this shape, or an id is repeated, or a feed names a
-    /// connection that does not exist.
+    /// When the text is not valid TOML of this shape, has no `version` or a newer one than this
+    /// build reads, repeats an id, or has a feed on a connection that does not exist.
     pub fn parse(text: &str) -> Result<Self> {
-        let config: Self = toml::from_str(text).map_err(|error| Error::Config(error.to_string()))?;
+        let file: File = toml::from_str(text).map_err(|error| Error::Config(error.to_string()))?;
+        match file.version {
+            None => {
+                return Err(Error::Config(format!(
+                    "sources.toml has no `version`: add `version = {SOURCES_VERSION}` at the top"
+                )));
+            }
+            Some(version) if version > SOURCES_VERSION => {
+                return Err(Error::Config(format!(
+                    "sources.toml is version {version}, written by a newer Gargouille; this one reads \
+                     version {SOURCES_VERSION}: update it"
+                )));
+            }
+            Some(0) => {
+                return Err(Error::Config(
+                    "sources.toml has `version = 0`: there is none".to_owned(),
+                ));
+            }
+            Some(_) => {}
+        }
+        let config = Self {
+            warnings: file
+                .other
+                .keys()
+                .map(|key| format!("sources.toml: `{key}` is unknown to this version, left out"))
+                .collect(),
+            connections: file.connections,
+            feeds: file.feeds,
+        };
         config.check()?;
         Ok(config)
+    }
+
+    /// What `kinds` say looks wrong: options a connection or a feed has that its kind does not
+    /// know (typos, or a newer version's). A kind this build does not know is left to connecting,
+    /// which fails with its own error.
+    #[must_use]
+    pub fn unknown_options(&self, kinds: &[Arc<dyn SourceKind>]) -> Vec<String> {
+        let kind_of = |id: &str| kinds.iter().find(|kind| kind.id() == id);
+        let mut warnings = Vec::new();
+        for connection in &self.connections {
+            let Some(kind) = kind_of(&connection.kind) else {
+                continue;
+            };
+            let known = kind.connection_options();
+            for option in connection
+                .options
+                .keys()
+                .filter(|option| !known.contains(&option.as_str()))
+            {
+                warnings.push(format!(
+                    "connection {:?}: `{option}` is unknown to {}, left out",
+                    connection.id, connection.kind
+                ));
+            }
+        }
+        for feed in &self.feeds {
+            let Some(connection) = self
+                .connections
+                .iter()
+                .find(|connection| connection.id == feed.connection)
+            else {
+                continue;
+            };
+            let Some(kind) = kind_of(&connection.kind) else {
+                continue;
+            };
+            let known = kind.feed_options(&feed.kind);
+            for option in feed.options.keys().filter(|option| !known.contains(&option.as_str())) {
+                warnings.push(format!(
+                    "feed {:?}: `{option}` is unknown to a {} {} feed, left out",
+                    feed.id, connection.kind, feed.kind
+                ));
+            }
+        }
+        warnings
     }
 
     /// Reads `sources.toml` at `path`; a missing file is an empty configuration.
@@ -90,6 +182,8 @@ mod tests {
     fn connections_and_feeds_are_read() {
         let config = SourcesConfig::parse(
             r#"
+            version = 1
+
             [[connection]]
             id = "github"
             kind = "github"
@@ -118,6 +212,8 @@ mod tests {
     fn a_feed_on_an_unknown_connection_is_refused() {
         let error = SourcesConfig::parse(
             r#"
+            version = 1
+
             [[feed]]
             id = "notifications"
             connection = "nowhere"
@@ -131,7 +227,96 @@ mod tests {
     #[test]
     fn a_repeated_id_is_refused() {
         let connection = "[[connection]]\nid = \"github\"\nkind = \"github\"\nurl = \"https://github.com\"\n";
-        assert!(SourcesConfig::parse(&format!("{connection}{connection}")).is_err());
+        assert!(SourcesConfig::parse(&format!("version = 1\n{connection}{connection}")).is_err());
+    }
+
+    #[test]
+    fn the_version_is_required_and_a_newer_one_refused() {
+        let missing =
+            SourcesConfig::parse("[[connection]]\nid = \"a\"\nkind = \"github\"\nurl = \"https://github.com\"\n")
+                .unwrap_err();
+        assert!(missing.to_string().contains("add `version = 1`"), "{missing}");
+        let newer = SourcesConfig::parse("version = 2\n").unwrap_err();
+        assert!(newer.to_string().contains("written by a newer Gargouille"), "{newer}");
+        assert!(SourcesConfig::parse("version = 0\n").is_err());
+        assert_eq!(SourcesConfig::parse("version = 1\n").unwrap().connections, []);
+    }
+
+    #[test]
+    fn unknown_top_level_keys_are_warnings() {
+        let config = SourcesConfig::parse("version = 1\nworkspaces = []\n").unwrap();
+        assert_eq!(
+            config.warnings,
+            ["sources.toml: `workspaces` is unknown to this version, left out"]
+        );
+    }
+
+    struct Kind;
+
+    impl SourceKind for Kind {
+        fn id(&self) -> &'static str {
+            "fake"
+        }
+
+        fn feed_kinds(&self) -> &'static [gargouille_source::FeedKind] {
+            &[]
+        }
+
+        fn connect(
+            &self,
+            _: &ConnectionConfig,
+            _: &dyn gargouille_source::Secrets,
+        ) -> gargouille_source::Result<Arc<dyn gargouille_source::Connector>> {
+            Err(gargouille_source::Error::Unsupported)
+        }
+
+        fn connection_options(&self) -> &'static [&'static str] {
+            &["email"]
+        }
+
+        fn feed_options(&self, feed: &str) -> &'static [&'static str] {
+            match feed {
+                "jql" => &["query"],
+                _ => &[],
+            }
+        }
+    }
+
+    #[test]
+    fn options_a_kind_does_not_know_are_warnings() {
+        let config = SourcesConfig::parse(
+            r#"
+            version = 1
+
+            [[connection]]
+            id = "work"
+            kind = "fake"
+            url = "https://example.com"
+            email = "me@example.com"
+            mail = "typo"
+
+            [[connection]]
+            id = "other"
+            kind = "unknown-kind"
+            url = "https://example.com"
+            anything = 1
+
+            [[feed]]
+            id = "bugs"
+            connection = "work"
+            kind = "jql"
+            jql_query = "project = X"
+            "#,
+        )
+        .unwrap();
+        let kinds: Vec<Arc<dyn SourceKind>> = vec![Arc::new(Kind)];
+        assert_eq!(
+            config.unknown_options(&kinds),
+            [
+                "connection \"work\": `mail` is unknown to fake, left out",
+                "feed \"bugs\": `jql_query` is unknown to a fake jql feed, left out",
+            ]
+        );
     }
 
     #[test]

@@ -22,16 +22,22 @@ clap = { version = "4", features = ["derive"] }
 etcetera = "0.11"
 # Exact: gpui-kit pins gpui-pre, and every gpui crate must come from its pins.
 gpui-kit = "=0.12.0"
+gargouille-api = { path = "crates/api" }
 gargouille-engine = { path = "crates/engine" }
 gargouille-github = { path = "crates/github" }
 gargouille-gitlab = { path = "crates/gitlab" }
 gargouille-model = { path = "crates/model" }
 gargouille-platform = { path = "crates/platform" }
+gargouille-service = { path = "crates/service" }
 gargouille-source = { path = "crates/source" }
 gargouille-store = { path = "crates/store" }
 gargouille-ui = { path = "crates/ui" }
 gargouille-update = { path = "crates/update", default-features = false }
 futures = "0.3"
+# The service's HTTP over a local socket: the versions reqwest already brings.
+http-body-util = "0.1"
+hyper = "1"
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 keyring = "4"
 # Parsing and printing the forges' RFC 3339 times; the version gpui-component already uses.
 jiff = { version = "1", default-features = false, features = ["std"] }

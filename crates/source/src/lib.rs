@@ -243,7 +243,7 @@ pub struct Target {
 }
 
 /// What performing an action returned.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Receipt {
     /// What the write created (a comment, a review), when the source says.
     pub link: Option<String>,

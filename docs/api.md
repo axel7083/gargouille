@@ -32,7 +32,7 @@ JSON bodies. Paths with `{key}` take an item key's text form, percent-encoded
 | `POST /items/{key}/done` | `{"origin": "cli"}` | nothing |
 | `POST /items/{key}/reopen` | | nothing |
 | `POST /items/{key}/care` | `{"care": "later"}` | nothing |
-| `POST /items/{key}/actions` | an action | a receipt |
+| `POST /items/{key}/actions` | `{"origin": "click", "action": {"action": "mark_done"}}` | a receipt |
 | `POST /sync` | | nothing |
 | `GET /connections/{id}/account` | | the token's account |
 | `GET /events` | | a stream of events |

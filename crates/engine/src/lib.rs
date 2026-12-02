@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
-use gargouille_model::{Action, Care, ItemKey, Timestamp};
+use gargouille_model::{Action, Care, ItemKey, Revision, Timestamp};
 use gargouille_source::{Account, Connector, Fetched, Quota, Receipt, SourceKind};
 use gargouille_store::Store;
 use tokio::sync::{broadcast, watch};
@@ -94,6 +94,18 @@ pub enum Error {
 
 /// An engine result.
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// What happened after a revision.
+#[derive(Debug, Clone, PartialEq)]
+pub enum History {
+    /// The commits after it, in order.
+    Replay(Vec<Commit>),
+    /// Some were pruned: read everything again, then follow from `now`.
+    Forgotten {
+        /// The revision to follow from.
+        now: Revision,
+    },
+}
 
 /// Something that needs the user now: a new "needs me" item. Told once per item version.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -317,6 +329,58 @@ impl Engine {
             Box::pin(async move {
                 ready(&shared).await?;
                 Ok(shared.connector(&connection)?.account().await?)
+            })
+        })
+    }
+
+    /// The store's revision now: what a reader is up to date with.
+    pub fn revision(&self) -> Handle<Revision> {
+        self.spawn(|shared| Box::pin(async move { shared.store(|store| store.read(|r| r.revision())).await }))
+    }
+
+    /// The commits after `since`, in order, as they were published; [`History::Forgotten`] when
+    /// some were already pruned: the reader must read everything again.
+    pub fn history(&self, since: Revision) -> Handle<History> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                shared
+                    .store(move |store| {
+                        store.read(|r| {
+                            let now = r.revision()?;
+                            let kept = r.oldest_change()?.unwrap_or(Revision(now.0 + 1));
+                            // Everything after `since` must still be there: from `since + 1` on.
+                            if since.0 + 1 < kept.0 && since < now {
+                                return Ok(History::Forgotten { now });
+                            }
+                            let mut commits: Vec<Commit> = Vec::new();
+                            for (revision, change) in r.changes_since(since)? {
+                                match commits.last_mut() {
+                                    Some(commit) if commit.revision == revision => commit.changes.push(change),
+                                    _ => commits.push(Commit {
+                                        revision,
+                                        changes: vec![change],
+                                    }),
+                                }
+                            }
+                            Ok(History::Replay(commits))
+                        })
+                    })
+                    .await
+            })
+        })
+    }
+
+    /// Forgets the changes of all but the last `keep` revisions; a reader behind them is told
+    /// to read everything again.
+    pub fn prune_history(&self, keep: i64) -> Handle<()> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                shared
+                    .store(move |store| {
+                        let now = store.read(|r| r.revision())?;
+                        store.prune_changes(Revision(now.0 - keep))
+                    })
+                    .await
             })
         })
     }

@@ -8,7 +8,7 @@
 pub mod sse;
 
 use gargouille_engine::{InboxRow, Notification, Status};
-use gargouille_model::{Care, Revision};
+use gargouille_model::{Action, Care, Revision};
 use gargouille_store::Change;
 use serde::{Deserialize, Serialize};
 
@@ -76,7 +76,7 @@ pub enum Endpoint {
     Reopen,
     /// `POST /items/{key}/care` with a [`CareRequest`] → nothing.
     Care,
-    /// `POST /items/{key}/actions` with an `Action` (`gargouille_model::Action`) → [`Receipt`].
+    /// `POST /items/{key}/actions` with a [`PerformRequest`] → [`Receipt`].
     Perform,
     /// `POST /sync` (read every feed now) → nothing.
     Sync,
@@ -138,6 +138,15 @@ pub enum Origin {
     Click,
     /// A CLI command.
     Cli,
+}
+
+/// `POST /items/{key}/actions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PerformRequest {
+    /// Where the request came from, for the write log.
+    pub origin: Origin,
+    /// What to do.
+    pub action: Action,
 }
 
 /// `POST /items/{key}/care`.

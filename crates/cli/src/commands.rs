@@ -67,6 +67,17 @@ pub enum Command {
         #[arg(long)]
         count: Option<usize>,
     },
+    /// Run as the local service the desktop and the other commands talk to: read the feeds in
+    /// the background, answer on a socket only you can reach. Ctrl-C stops it.
+    Serve {
+        /// Also show a desktop notification for each new item that needs you (when no desktop app
+        /// is there to do it).
+        #[arg(long)]
+        notify: bool,
+        /// Seconds between reads, at least (sources may ask for longer).
+        #[arg(long, default_value_t = 60)]
+        every: u64,
+    },
 }
 
 /// What to do with connections.
@@ -229,6 +240,7 @@ pub fn run(command: Command, env: &Env, out: &mut dyn Write, err: &mut dyn Write
         Command::Watch { notify, every, count } => {
             watch(env, out, err, notify, Duration::from_secs(every.max(10)), count)
         }
+        Command::Serve { notify, every } => serve(env, out, notify, Duration::from_secs(every.max(10))),
     }
 }
 
@@ -460,6 +472,60 @@ fn watch(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn serve(env: &Env, out: &mut dyn Write, notify: bool, every: Duration) -> anyhow::Result<ExitCode> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    // The socket and the service belong to this runtime.
+    let _runtime = runtime.enter();
+    let engine = std::sync::Arc::new(env.engine(false, every)?);
+    let path = gargouille_service::socket_path(&env.paths);
+    let socket = gargouille_service::Socket::bind(&path)?;
+    // The service and the notifier listen before the feeds are read: nothing is missed.
+    let service = gargouille_service::Service::new(std::sync::Arc::clone(&engine), env!("CARGO_PKG_VERSION"));
+    let mut notifications = engine.notifications();
+    engine.sync_in_background();
+    writeln!(out, "Serving on {}; Ctrl-C to stop.", socket.path().display())?;
+    out.flush()?;
+    runtime.block_on(async {
+        let notifier = async {
+            if notify {
+                loop {
+                    match notifications.recv().await {
+                        Ok(notification) => show(&notification),
+                        Err(gargouille_engine::RecvError::Lagged(_)) => {}
+                        Err(gargouille_engine::RecvError::Closed) => break,
+                    }
+                }
+            }
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            () = service.run(socket, stopped()) => {}
+            () = notifier => {}
+        }
+    });
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Resolves on Ctrl-C, or when the system asks the process to stop (SIGTERM: a logout, `kill`,
+/// systemd), so the socket is removed either way.
+async fn stopped() {
+    #[cfg(unix)]
+    {
+        let Ok(mut terminate) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) else {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 /// A desktop notification: plain text only (some daemons read markup in the body), and a link

@@ -55,6 +55,7 @@ pub struct Paths {
     config: PathBuf,
     state: PathBuf,
     cache: PathBuf,
+    runtime: PathBuf,
 }
 
 /// The paths could not be found.
@@ -80,6 +81,11 @@ impl Paths {
             data: strategy.data_dir(),
             config: strategy.config_dir(),
             cache: strategy.cache_dir(),
+            // `$XDG_RUNTIME_DIR` (a tmpfs only the user can enter); elsewhere the state directory,
+            // as private.
+            runtime: strategy
+                .runtime_dir()
+                .unwrap_or_else(|| strategy.state_dir().unwrap_or_else(|| strategy.in_data_dir("state"))),
         })
     }
 
@@ -91,7 +97,14 @@ impl Paths {
             config: root.join("config"),
             state: root.join("state"),
             cache: root.join("cache"),
+            runtime: root.join("runtime"),
         }
+    }
+
+    /// Files that live only while the user's session does: the service's socket.
+    #[must_use]
+    pub fn runtime(&self) -> &Path {
+        &self.runtime
     }
 
     /// Files the app owns and keeps: its database, the clones it manages.

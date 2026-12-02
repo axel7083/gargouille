@@ -277,6 +277,18 @@ impl<'a> Reader<'a> {
         Ok(feed_rows)
     }
 
+    /// The oldest revision whose changes are still recorded; `None` when none are.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub fn oldest_change(&self) -> Result<Option<Revision>> {
+        let oldest: Option<i64> = self
+            .connection
+            .query_row("SELECT MIN(rev) FROM changes", [], |row| row.get(0))?;
+        Ok(oldest.map(Revision))
+    }
+
     /// What changed after `revision`, in order: how a second process (or a late reader) catches up.
     ///
     /// # Errors

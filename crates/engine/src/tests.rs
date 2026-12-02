@@ -592,3 +592,32 @@ fn a_frontend_that_listens_before_syncing_misses_nothing() {
     polled_after(&engine, 0);
     assert_eq!(last_poll(&engine), 1, "one loop per feed, however often it is asked");
 }
+
+#[test]
+fn history_replays_commits_after_a_revision_until_they_are_pruned() {
+    let dir = TempDir::new();
+    let engine = start_with(&dir, &Arc::new(Script::default()), false);
+    let before = futures::executor::block_on(engine.revision()).unwrap();
+    for care in [Care::Later, Care::NeedsMe, Care::Dismissed] {
+        futures::executor::block_on(engine.set_care(key(1), Some(care))).unwrap();
+    }
+
+    let crate::History::Replay(commits) = futures::executor::block_on(engine.history(before)).unwrap() else {
+        panic!("nothing was pruned yet");
+    };
+    let revisions: Vec<i64> = commits.iter().map(|commit| commit.revision.0).collect();
+    assert_eq!(revisions, [before.0 + 1, before.0 + 2, before.0 + 3]);
+    assert_eq!(commits[0].changes[0].key, key(1).to_string());
+
+    futures::executor::block_on(engine.prune_history(1)).unwrap();
+    assert!(matches!(
+        futures::executor::block_on(engine.history(before)).unwrap(),
+        crate::History::Forgotten { now } if now.0 == before.0 + 3
+    ));
+    let crate::History::Replay(recent) =
+        futures::executor::block_on(engine.history(gargouille_model::Revision(before.0 + 2))).unwrap()
+    else {
+        panic!("the last commit is kept");
+    };
+    assert_eq!(recent.len(), 1);
+}

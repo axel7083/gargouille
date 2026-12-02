@@ -105,6 +105,10 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
         c.primary_hover = pick(0x4A_80_EB, 0x4A_80_EB);
         c.primary_active = pick(0x2E_63_CC, 0x2E_63_CC);
         c.primary_foreground = pick(0xFF_FF_FF, 0xFF_FF_FF);
+        c.button_primary = accent;
+        c.button_primary_hover = c.primary_hover;
+        c.button_primary_active = c.primary_active;
+        c.button_primary_foreground = c.primary_foreground;
         c.link = pick(0x71_A1_FE, 0x2F_5E_B9);
         c.link_hover = c.link;
         c.selection = pick(0x2A_43_71, 0xD0_DF_FE);

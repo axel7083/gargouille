@@ -60,7 +60,7 @@ pub struct Commit {
 }
 
 /// One thing a commit touched.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Change {
     /// What kind of thing.
     pub entity: Entity,
@@ -69,7 +69,8 @@ pub struct Change {
 }
 
 /// The kinds of things a change can touch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Entity {
     /// An item from a source.
     Item,

@@ -96,7 +96,7 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Something that needs the user now: a new "needs me" item. Told once per item version.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Notification {
     /// The item.
     pub key: ItemKey,
@@ -107,7 +107,7 @@ pub struct Notification {
 }
 
 /// Where syncing stands: what the status bar and diagnostics show.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Status {
     /// Every connection was tried (connected or failed).
     pub ready: bool,
@@ -118,7 +118,7 @@ pub struct Status {
 }
 
 /// A connection's state.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConnectionStatus {
     /// Connected (tokens read, connector built).
     pub connected: bool,
@@ -131,7 +131,7 @@ pub struct ConnectionStatus {
 }
 
 /// A feed's state.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FeedStatus {
     /// Being read right now.
     pub syncing: bool,

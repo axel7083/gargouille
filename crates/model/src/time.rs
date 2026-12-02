@@ -46,7 +46,7 @@ impl Timestamp {
 }
 
 /// A rate limit, as the source reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quota {
     /// Requests left.
     pub remaining: u64,

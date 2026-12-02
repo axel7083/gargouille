@@ -5,7 +5,7 @@
 Dependencies point down: no crate depends on the one that uses it, or on a sibling's private
 modules.
 
-**The backend never depends on gpui.** The backend crates (`gargouille-model`, `-source`, the source kinds (`-github`, `-gitlab`),
+**The backend never depends on gpui.** The backend crates (`gargouille-model`, `-source`, `-api`, the source kinds (`-github`, `-gitlab`),
 `-store`, `-engine`, `-platform`) are shared by the desktop app and the command-line client (`gargouille-cli`);
 `cargo xtask check-deps` fails if one of them reaches a gpui crate, even indirectly. Only the
 desktop crates (`gargouille`, `gargouille-ui`, `gargouille-update`) may.
@@ -17,6 +17,7 @@ desktop crates (`gargouille`, `gargouille-ui`, `gargouille-update`) may.
 | `gargouille-ui` | Components on top of gpui-kit ([design](design.md)); feature `stories` and the `gallery` binary to review them; feature `test-support` renders stories offscreen for the [visual tests](testing.md) |
 | `gargouille-update` | The app updating itself: `UpdateState` (what the UI shows), the `Updater` trait and cargo-packager's implementation, the update channels and keys ([updates](updates.md)) |
 | `gargouille-cli` | `gargouille-cli`: the engine from a terminal: `connections add/list/token/test`, `sync`, `inbox`, `done`, `watch`. Tokens are only read from a pipe, never typed in clear. Not in the Flatpak |
+| `gargouille-api` | The contract between `gargouille-cli serve` and its clients: endpoints, events, the SSE framing, the API version ([api](api.md)) |
 | `gargouille-engine` | The backend facade: owns a tokio runtime, the store and a connector per connection (`sources.toml`); syncs feeds, answers queries, performs logged writes, decides what needs the user, publishes changes. Calls return a `Handle` awaitable on any executor |
 | `gargouille-model` | Plain types: item keys (`github:github.com/acme/widget!12`), items, details sections, actions, feed entries; fencing of untrusted text |
 | `gargouille-source` | The traits a source kind implements (`SourceKind`, `Connector`) and their types; unsupported capabilities have defaults that say so. `http`: the shared HTTP client (conditional requests, rate limits, poll intervals, pagination, error mapping) behind a `Transport`, replaced by recorded responses in tests |

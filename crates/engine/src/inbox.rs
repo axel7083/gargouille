@@ -7,7 +7,7 @@ use crate::attention::{self, Facts};
 use crate::{Result, Shared};
 
 /// Which part of the inbox.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InboxQuery {
     /// Include items marked done.
     pub include_done: bool,
@@ -16,7 +16,7 @@ pub struct InboxQuery {
 }
 
 /// An item of the inbox, merged across the feeds that returned it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InboxRow {
     /// The item.
     pub item: Item,
@@ -42,7 +42,7 @@ pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<Vec<Inbo
 }
 
 /// One item, as the item panel shows it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ItemView {
     /// The item, with what the inbox knows of it.
     pub row: InboxRow,

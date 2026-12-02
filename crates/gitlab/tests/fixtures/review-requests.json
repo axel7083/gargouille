@@ -1,0 +1,9 @@
+[
+  {
+    "iid": 3, "title": "Draft: new parser", "state": "opened", "draft": true,
+    "web_url": "https://gitlab.example.com/acme/lib/-/merge_requests/3",
+    "author": { "username": "alice" },
+    "updated_at": "2026-11-28T10:00:00Z", "labels": [],
+    "references": { "full": "acme/lib!3" }
+  }
+]

@@ -1,0 +1,134 @@
+//! The parts of GitLab's REST responses (API v4) we read.
+
+use serde::{Deserialize, Deserializer};
+
+/// A field GitLab may send as `null` as well as leave out: both mean its default.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct User {
+    pub username: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub bot: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Todo {
+    pub id: u64,
+    pub action_name: String,
+    pub target_type: String,
+    pub project: Option<Project>,
+    pub target: Option<Target>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Project {
+    pub path_with_namespace: String,
+}
+
+/// A merge request or an issue, as lists and their own endpoints return them.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Target {
+    pub iid: u64,
+    pub title: String,
+    pub state: String,
+    pub web_url: String,
+    pub author: Option<User>,
+    pub created_at: Option<String>,
+    pub updated_at: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub draft: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub labels: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub description: String,
+    /// `group/project!12`: where a merge request lives, in lists across projects.
+    pub references: Option<References>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct References {
+    pub full: String,
+}
+
+/// A merge request's own page: what the merge box needs.
+#[derive(Debug, Deserialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the merge request's flags, as GitLab has them"
+)]
+pub(crate) struct MergeRequest {
+    pub state: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub draft: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub description: String,
+    pub source_branch: String,
+    pub target_branch: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub detailed_merge_status: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub sha: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub squash: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub merge_when_pipeline_succeeds: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub auto_merge_enabled: bool,
+    pub head_pipeline: Option<Pipeline>,
+    pub user: Option<Permissions>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub changes_count: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Permissions {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub can_merge: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Pipeline {
+    pub id: u64,
+    pub status: String,
+    pub web_url: Option<String>,
+    pub created_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ProjectSettings {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub squash_option: String,
+}
+
+/// A reviewer and where their review stands.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Reviewer {
+    pub user: User,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub state: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Note {
+    pub author: User,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub body: String,
+    pub created_at: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub system: bool,
+}
+
+/// What `GET /personal_access_tokens/self` says of the token.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Token {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub scopes: Vec<String>,
+}

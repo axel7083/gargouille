@@ -20,6 +20,7 @@ anyhow.workspace = true
 clap.workspace = true
 gargouille-engine.workspace = true
 gargouille-github.workspace = true
+gargouille-gitlab.workspace = true
 gargouille-model.workspace = true
 gargouille-platform.workspace = true
 gargouille-ui.workspace = true

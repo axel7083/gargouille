@@ -1,0 +1,251 @@
+//! GitLab, gitlab.com or self-hosted, as a source kind: pending todos and the merge requests
+//! that ask for your review as feeds, merge request and issue details as sections, and marking a
+//! todo done.
+//!
+//! Everything goes through the REST API (v4) with the shared HTTP client of `gargouille-source`.
+//! A list returns whole merge requests and issues, so a feed costs one request per page.
+
+mod api;
+mod details;
+mod feeds;
+#[cfg(test)]
+mod tests;
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use futures::future::BoxFuture;
+use gargouille_model::{Action, CheckStatus, Item, ItemKey, ItemRef, Section};
+use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
+use gargouille_source::{
+    Account, Auth, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched, LiveSpec, Poll,
+    Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
+};
+
+/// The kind's id, in `sources.toml` and in item keys.
+pub const KIND: &str = "gitlab";
+
+/// How often a running pipeline is re-read while a panel shows it.
+const LIVE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The GitLab source kind.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GitLab;
+
+impl SourceKind for GitLab {
+    fn id(&self) -> &'static str {
+        KIND
+    }
+
+    fn feed_kinds(&self) -> &'static [FeedKind] {
+        &[
+            FeedKind {
+                id: feeds::TODOS,
+                label: "To-do items",
+            },
+            FeedKind {
+                id: feeds::REVIEW_REQUESTS,
+                label: "Merge requests to review",
+            },
+        ]
+    }
+
+    fn connect(&self, connection: &ConnectionConfig, secrets: &dyn Secrets) -> Result<Arc<dyn Connector>> {
+        let site = site(&connection.url).ok_or_else(|| {
+            Error::Other(format!(
+                "not an https:// GitLab URL: {:?} (tokens are only sent over HTTPS)",
+                connection.url
+            ))
+        })?;
+        let base = format!("https://{site}/api/v4");
+        let token = |usage| match connection.auth {
+            Auth::None => Ok(None),
+            Auth::Token => secrets
+                .token(&connection.id, usage)
+                .map(|token| {
+                    Some(Authorization::Header {
+                        name: "PRIVATE-TOKEN".to_owned(),
+                        value: token,
+                    })
+                })
+                .ok_or_else(|| Error::Unauthorized(format!("no token stored for {:?}", connection.id))),
+        };
+        let read = Http::new(&base, token(TokenUse::Read)?)?;
+        let write = Http::new(&base, token(TokenUse::Write)?)?;
+        let host = site.split('/').next().unwrap_or(&site).to_owned();
+        Ok(Arc::new(GitLabConnector::new(
+            &connection.id,
+            &host,
+            Arc::new(read),
+            Arc::new(write),
+        )))
+    }
+
+    fn parse_link(&self, text: &str) -> Option<ItemKey> {
+        // https://<host>/<group>/<project>/-/merge_requests/<iid>, …/-/issues/<iid>. The `/-/`
+        // is GitLab's own, so a self-hosted instance's links are recognised too.
+        let rest = text.trim().strip_prefix("https://")?;
+        let (host, path) = rest.split_once('/')?;
+        let (project, item) = path.split_once("/-/")?;
+        let mut parts = item.split(['/', '#', '?']);
+        let (kind, iid) = (parts.next()?, parts.next()?.parse().ok()?);
+        let host = host.to_ascii_lowercase();
+        if project.is_empty() || project.split('/').any(str::is_empty) {
+            return None;
+        }
+        match kind {
+            "merge_requests" => Some(ItemKey::change(KIND, &host, project, iid)),
+            "issues" => Some(ItemKey::issue(KIND, &host, project, iid)),
+            _ => None,
+        }
+    }
+}
+
+/// One GitLab connection.
+pub struct GitLabConnector {
+    connection: String,
+    host: String,
+    read: Arc<dyn Transport>,
+    write: Arc<dyn Transport>,
+    /// The token's user, asked once (the review requests feed needs it).
+    username: Mutex<Option<String>>,
+}
+
+impl std::fmt::Debug for GitLabConnector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitLabConnector")
+            .field("connection", &self.connection)
+            .field("host", &self.host)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GitLabConnector {
+    /// A connector for `connection` on `host` (`gitlab.com`), reading through `read` and writing
+    /// through `write`.
+    #[must_use]
+    pub fn new(connection: &str, host: &str, read: Arc<dyn Transport>, write: Arc<dyn Transport>) -> Self {
+        Self {
+            connection: connection.to_owned(),
+            host: host.to_owned(),
+            read,
+            write,
+            username: Mutex::default(),
+        }
+    }
+
+    async fn username(&self) -> Result<String> {
+        if let Some(username) = self.username.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            return Ok(username);
+        }
+        let user: api::User = self.read.send(Request::get("/user")).await?.json()?;
+        *self.username.lock().unwrap_or_else(PoisonError::into_inner) = Some(user.username.clone());
+        Ok(user.username)
+    }
+}
+
+impl Connector for GitLabConnector {
+    fn account(&self) -> BoxFuture<'_, Result<Account>> {
+        Box::pin(async move {
+            let user: api::User = self.read.send(Request::get("/user")).await?.json()?;
+            let scopes = |token: api::Token| token.scopes;
+            let read = scopes(
+                self.read
+                    .send(Request::get("/personal_access_tokens/self"))
+                    .await?
+                    .json()?,
+            );
+            // Writes use the write token (the read one when there is no other): check that one.
+            let written = scopes(
+                self.write
+                    .send(Request::get("/personal_access_tokens/self"))
+                    .await?
+                    .json()?,
+            );
+            Ok(Account {
+                login: user.username,
+                scopes: read,
+                can_write: written.iter().any(|scope| scope == "api"),
+            })
+        })
+    }
+
+    fn poll<'a>(&'a self, feed: &'a FeedConfig, state: &'a FeedState) -> BoxFuture<'a, Result<Poll>> {
+        Box::pin(async move {
+            match feed.kind.as_str() {
+                feeds::TODOS => feeds::todos(self, state).await,
+                feeds::REVIEW_REQUESTS => feeds::review_requests(self, state).await,
+                other => Err(Error::Other(format!("GitLab has no {other:?} feed"))),
+            }
+        })
+    }
+
+    fn details<'a>(
+        &'a self,
+        key: &'a ItemKey,
+        _cached: Option<&'a Validator>,
+    ) -> BoxFuture<'a, Result<Fetched<Vec<Section>>>> {
+        Box::pin(async move {
+            let sections = match key.item() {
+                ItemRef::Change(iid) => details::merge_request(self.read.as_ref(), key.path(), *iid).await?,
+                ItemRef::Issue(iid) => details::issue(self.read.as_ref(), key.path(), *iid).await?,
+                ItemRef::Ticket(_) => return Err(Error::Unsupported),
+            };
+            Ok(Fetched::Fresh {
+                value: sections,
+                validator: None,
+            })
+        })
+    }
+
+    fn live(&self, _key: &ItemKey, sections: &[Section]) -> Option<LiveSpec> {
+        let running = sections.iter().any(|section| {
+            matches!(section, Section::Checks(checks) if checks.iter().any(|check| check.status != CheckStatus::Completed))
+        });
+        running.then_some(LiveSpec { every: LIVE_EVERY })
+    }
+
+    fn actions(&self, _item: &Item, _sections: &[Section]) -> Vec<Action> {
+        vec![Action::MarkDone]
+    }
+
+    fn perform<'a>(&'a self, target: &'a Target, action: &'a Action) -> BoxFuture<'a, Result<Receipt>> {
+        Box::pin(async move {
+            match action {
+                Action::MarkDone => {
+                    // Done on GitLab is a todo's: without one, there is none.
+                    let todo = target.thread.as_deref().ok_or(Error::NotFound)?;
+                    let response = self
+                        .write
+                        .send(Request::new(Method::Post, format!("/todos/{todo}/mark_as_done")))
+                        .await?;
+                    Ok(Receipt {
+                        quota: response.quota(),
+                        ..Receipt::default()
+                    })
+                }
+                _ => Err(Error::Unsupported),
+            }
+        })
+    }
+}
+
+/// The host, and the path GitLab is served under, of an `https://` connection URL, in lower
+/// case: `https://GitLab.example.com/gitlab/` gives `gitlab.example.com/gitlab`.
+fn site(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("https://")?.trim_end_matches('/');
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if host.is_empty() {
+        return None;
+    }
+    let host = host.to_ascii_lowercase();
+    Some(if path.is_empty() {
+        host
+    } else {
+        format!("{host}/{path}")
+    })
+}
+
+/// The API's path of a project: `group/sub/app` gives `group%2Fsub%2Fapp`.
+fn project_id(path: &str) -> String {
+    path.replace('/', "%2F")
+}

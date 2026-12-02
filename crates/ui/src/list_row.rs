@@ -4,18 +4,17 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div, rems,
+    AnyElement, App, ClickEvent, ElementId, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div,
 };
 
 use crate::MetaLabel;
-
-/// The height of every [`ListRow`]: virtual lists need rows of one height.
-pub const LIST_ROW_HEIGHT: f32 = 3.25;
+use crate::tokens::{ActiveDensity as _, Row, Space, Typography, TypographyExt as _};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// One row of a list: a leading icon, a title on one line, a meta line under it, trailing
-/// elements (badges). Always [`LIST_ROW_HEIGHT`] rems high.
+/// elements (badges). Always the density's [`Row::TwoLines`] height, so virtual lists can draw
+/// only what is visible.
 ///
 /// ```ignore
 /// ListRow::new(("inbox-row", ix)).leading(ItemIcon::new(kind, state)).title("Add a cache")
@@ -108,6 +107,7 @@ impl Styled for ListRow {
 
 impl RenderOnce for ListRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let height = cx.density().row_height(Row::TwoLines);
         let theme = cx.theme();
         let title_color = if self.muted {
             theme.muted_foreground
@@ -121,12 +121,12 @@ impl RenderOnce for ListRow {
             .role(Role::ListItem)
             .aria_label(self.title.clone())
             .aria_selected(self.selected)
-            .h(rems(LIST_ROW_HEIGHT))
+            .h(height)
             .w_full()
             .flex()
             .items_center()
-            .gap_3()
-            .px_3()
+            .gap(Space::Md)
+            .px(Space::Md)
             .border_b_1()
             .border_color(theme.border)
             .when(self.selected, |row| row.bg(theme.list_active))
@@ -142,7 +142,12 @@ impl RenderOnce for ListRow {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(Label::new(self.title).text_sm().text_color(title_color).truncate())
+                    .child(
+                        Label::new(self.title)
+                            .typography(Typography::Md)
+                            .text_color(title_color)
+                            .truncate(),
+                    )
                     .children(self.meta.map(|meta| MetaLabel::new(meta).id((self.id, "meta")))),
             )
             .children(self.trailing)

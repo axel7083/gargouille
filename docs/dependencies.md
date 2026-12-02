@@ -48,7 +48,8 @@ outside it, such as a new major version or a new gpui-kit.
 
 | What | For | Pinned by |
 |---|---|---|
-| [Inter](https://github.com/rsms/inter) 4.1, Regular (SIL Open Font License, `crates/ui/assets/fonts`) | The app's font, so it looks the same everywhere, and the golden images' | The file in the repository |
+| [Inter](https://github.com/rsms/inter) 4.1, Regular, Medium and SemiBold (SIL Open Font License, `crates/ui/assets/fonts`) | The app's font, so it looks the same everywhere, and the golden images' | The files in the repository |
+| [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 2.304, Regular (SIL Open Font License, `crates/ui/assets/fonts`) | The monospace font: identifiers, shortcuts, code | The file in the repository |
 | [git-cliff](https://git-cliff.org) 2.14.2 | The next version and `CHANGELOG.md` ([releasing](releasing.md)) | `release-bot.yml`, installed by `taiki-e/install-action` (checksum) |
 | Mesa 26.2.6 from [`gfx-rs/ci-build`](https://github.com/gfx-rs/ci-build) build31 | The renderer of the golden images | URL and SHA-256 in `xtask/src/visual.rs` |
 

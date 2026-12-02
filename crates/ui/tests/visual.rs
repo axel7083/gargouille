@@ -57,6 +57,19 @@ mod linux {
                 }
             }
         }
+        let expected: Vec<String> = stories()
+            .iter()
+            .flat_map(|story| ["light", "dark"].map(|suffix| format!("{}-{suffix}.png", story.name)))
+            .collect();
+        let entries = std::fs::read_dir(manifest.join("tests/goldens")).expect("the goldens are readable");
+        for entry in entries {
+            let name = entry.expect("the goldens are readable").file_name();
+            let name = name.to_string_lossy();
+            if !expected.iter().any(|expected| *expected == name) {
+                failures += 1;
+                println!("ORPHAN   {name}: no story draws it, delete it");
+            }
+        }
         if failures == 0 {
             return ExitCode::SUCCESS;
         }

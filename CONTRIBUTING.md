@@ -40,6 +40,7 @@ cargo test --workspace --all-features --locked
 cargo deny check
 cargo xtask check-docs
 cargo xtask check-deps
+cargo xtask check-ui
 ```
 
 CI ([`ci.yml`](.github/workflows/ci.yml)) runs them on every pull request: clippy and the tests on

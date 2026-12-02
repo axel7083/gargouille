@@ -9806,6 +9806,7 @@ dependencies = [
  "anyhow",
  "cargo_metadata",
  "gargouille-agent",
+ "regex",
  "sha2 0.11.3",
 ]
 

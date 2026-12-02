@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gargouille_engine::Engine;
 use gargouille_platform::AppIdentity;
 use gargouille_ui::EmptyState;
-use gargouille_ui::fonts;
+use gargouille_ui::theme;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
@@ -69,9 +69,9 @@ fn text(key: &str) -> SharedString {
 pub fn init(cx: &mut App) -> anyhow::Result<()> {
     let app = AppIdentity::GARGOUILLE;
     cx.set_app_identity(app.id, app.name);
-    fonts::register(cx)?;
+    theme::register_fonts(cx)?;
     gpui_kit::init(cx);
-    fonts::set_theme_mode(cx.window_appearance().into(), cx);
+    theme::set_mode(cx.window_appearance().into(), cx);
 
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.bind_keys([

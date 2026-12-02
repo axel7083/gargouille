@@ -61,6 +61,10 @@ impl SourceKind for Jira {
                 id: feeds::FILTER,
                 label: "A saved filter",
             },
+            FeedKind {
+                id: feeds::BOARD,
+                label: "A board",
+            },
         ]
     }
 

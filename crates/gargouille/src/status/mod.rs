@@ -1,0 +1,216 @@
+//! The status bar: whether the sources are being read, when they last were, what went wrong, and
+//! what is left of each quota.
+
+use std::time::Duration;
+
+use gargouille_engine::Status;
+use gargouille_model::Timestamp;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::prelude::*;
+use gpui_kit::{Context, ElementId, Entity, Hsla, SharedString, Subscription, Task, Window, div};
+
+use crate::state::{Bridge, SyncStatus};
+use crate::text;
+
+/// How often "read 3 min ago" is brought up to date.
+const TICK: Duration = Duration::from_secs(30);
+/// A quota below this share is shown as a warning.
+const LOW_QUOTA: f64 = 0.25;
+
+/// The status bar at the bottom of the main window.
+pub struct StatusBarView {
+    bridge: Entity<Bridge>,
+    status: Entity<SyncStatus>,
+    _status: Subscription,
+    _tick: Task<()>,
+}
+
+impl std::fmt::Debug for StatusBarView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StatusBarView").finish_non_exhaustive()
+    }
+}
+
+impl StatusBarView {
+    /// The status bar of `bridge`'s engine.
+    pub fn new(bridge: Entity<Bridge>, cx: &mut Context<Self>) -> Self {
+        let status = bridge.read(cx).status().clone();
+        let observe = cx.observe(&status, |_, _, cx| cx.notify());
+        let tick = cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                if view.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            bridge,
+            status,
+            _status: observe,
+            _tick: tick,
+        }
+    }
+}
+
+impl Render for StatusBarView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = self.status.read(cx).get().clone();
+        let theme = cx.theme();
+        let (muted, warning, danger) = (theme.muted_foreground, theme.warning, theme.danger);
+        let now = Timestamp::now();
+
+        let mut bar = StatusBar::new()
+            .left(label("status-sync", sync_line(&status, now), muted))
+            .children(problem(&status, now).map(|line| label("status-problem", line, danger)));
+        for (id, connection) in &status.connections {
+            let Some(quota) = connection.quota else { continue };
+            #[allow(clippy::cast_precision_loss, reason = "a share, for a colour")]
+            let low = quota.limit > 0 && (quota.remaining as f64) < LOW_QUOTA * quota.limit as f64;
+            let line = rust_i18n::t!(
+                "status.quota",
+                connection = id,
+                remaining = quota.remaining,
+                limit = quota.limit
+            );
+            bar = bar.right(label(
+                ElementId::Name(format!("status-quota-{id}").into()),
+                line.into_owned().into(),
+                if low { warning } else { muted },
+            ));
+        }
+        let engine = std::sync::Arc::clone(self.bridge.read(cx).engine());
+        div().id("status-bar").child(
+            bar.right(
+                Button::new("status-read-now")
+                    .label(text("status.read_now"))
+                    .xsmall()
+                    .ghost()
+                    .on_click(move |_, _, _| engine.sync_now()),
+            ),
+        )
+    }
+}
+
+fn label(id: impl Into<ElementId>, line: SharedString, color: Hsla) -> impl IntoElement {
+    div().child(Label::new(line).id(id).text_xs().text_color(color))
+}
+
+/// Whether the sources are being read, or when they last were.
+fn sync_line(status: &Status, now: Timestamp) -> SharedString {
+    if !status.ready {
+        return text("status.connecting");
+    }
+    if status.feeds.is_empty() {
+        return text("status.no_sources");
+    }
+    if status.feeds.values().any(|feed| feed.syncing) {
+        return text("status.reading");
+    }
+    match status.feeds.values().filter_map(|feed| feed.last_poll_at).max() {
+        Some(at) => ago("status.read", at, now),
+        None => text("status.reading"),
+    }
+}
+
+/// The first thing that went wrong, and how many others did.
+fn problem(status: &Status, now: Timestamp) -> Option<SharedString> {
+    let offline = status.connections.iter().filter_map(|(id, connection)| {
+        let since = connection.offline_since?;
+        Some(SharedString::from(format!(
+            "{id}: {}",
+            ago("status.offline", since, now)
+        )))
+    });
+    let errors = status
+        .connections
+        .iter()
+        .filter(|(_, connection)| connection.offline_since.is_none())
+        .filter_map(|(id, connection)| Some(format!("{id}: {}", connection.error.as_deref()?).into()))
+        .chain(
+            status
+                .feeds
+                .iter()
+                .filter_map(|(id, feed)| Some(format!("{id}: {}", feed.error.as_deref()?).into())),
+        );
+    let problems: Vec<SharedString> = offline.chain(errors).collect();
+    let first = problems.first()?.clone();
+    Some(match problems.len() {
+        1 => first,
+        count => rust_i18n::t!("status.problems", first = first, more = count - 1)
+            .into_owned()
+            .into(),
+    })
+}
+
+/// `key` with how long ago `at` was: just now, minutes, hours.
+fn ago(key: &str, at: Timestamp, now: Timestamp) -> SharedString {
+    let minutes = (now.0 - at.0).max(0) / 60_000;
+    let (now_key, minutes_key, hours_key) = (format!("{key}.now"), format!("{key}.minutes"), format!("{key}.hours"));
+    let line = match minutes {
+        0 => rust_i18n::t!(&now_key).into_owned(),
+        1..=59 => rust_i18n::t!(&minutes_key, minutes = minutes).into_owned(),
+        _ => rust_i18n::t!(&hours_key, hours = minutes / 60).into_owned(),
+    };
+    line.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use gargouille_engine::{ConnectionStatus, FeedStatus};
+
+    use super::*;
+
+    fn status(feed: FeedStatus, connection: ConnectionStatus) -> Status {
+        Status {
+            ready: true,
+            connections: [("github".to_owned(), connection)].into(),
+            feeds: [("inbox".to_owned(), feed)].into(),
+        }
+    }
+
+    #[test]
+    fn the_sync_line_says_what_is_happening() {
+        let now = Timestamp(10 * 60_000);
+        let read = |minutes_ago: i64| FeedStatus {
+            last_poll_at: Some(Timestamp(now.0 - minutes_ago * 60_000)),
+            ..FeedStatus::default()
+        };
+        let line = |feed| sync_line(&status(feed, ConnectionStatus::default()), now).to_string();
+        assert_eq!(line(read(0)), "Read just now");
+        assert_eq!(line(read(3)), "Read 3 min ago");
+        assert_eq!(
+            line(FeedStatus {
+                syncing: true,
+                ..read(3)
+            }),
+            "Reading…"
+        );
+        assert_eq!(sync_line(&Status::default(), now), "Connecting…");
+    }
+
+    #[test]
+    fn problems_name_the_first_and_count_the_others() {
+        let now = Timestamp(10 * 60_000);
+        let offline = ConnectionStatus {
+            offline_since: Some(Timestamp(0)),
+            error: Some("unreachable: VPN down".into()),
+            ..ConnectionStatus::default()
+        };
+        let failing = FeedStatus {
+            error: Some("unreachable: VPN down".into()),
+            ..FeedStatus::default()
+        };
+        assert_eq!(
+            problem(&status(failing, offline), now).unwrap(),
+            "github: offline for 10 min (and 1 more)"
+        );
+        assert_eq!(
+            problem(&status(FeedStatus::default(), ConnectionStatus::default()), now),
+            None
+        );
+    }
+}

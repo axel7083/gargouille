@@ -20,6 +20,7 @@ use crate::{Card, ItemIcon, ListRow, MetaLabel, StateBadge};
 mod actions;
 mod display;
 mod forms;
+mod overlays;
 
 /// One state of one component.
 #[derive(Debug, Clone, Copy)]
@@ -41,6 +42,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(actions::stories());
     stories.extend(display::stories());
     stories.extend(forms::stories());
+    stories.extend(overlays::stories());
     stories.extend(items());
     stories
 }
@@ -327,8 +329,18 @@ mod tests {
 
     use super::*;
 
-    /// The tokens that have stories, besides the components.
-    const TOKENS: [&str; 3] = ["Space", "Typography", "Radius"];
+    /// What has stories besides the elements: the tokens, the menu every menu is built from, and
+    /// what opens over the window.
+    const TOKENS: [&str; 8] = [
+        "Space",
+        "Typography",
+        "Radius",
+        "Menu",
+        "Dialog",
+        "AlertDialog",
+        "Sheet",
+        "Notification",
+    ];
 
     /// The type names of the components: the structs deriving `IntoElement` under `src/`.
     fn components() -> BTreeSet<String> {

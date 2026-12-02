@@ -215,6 +215,10 @@ impl Radius {
 pub enum Width {
     /// A list beside the thing it opens: 420 px.
     ListPane,
+    /// A dialog: 480 px.
+    Dialog,
+    /// A sheet over the side of the window: 560 px.
+    Sheet,
 }
 
 impl Width {
@@ -223,7 +227,15 @@ impl Width {
     pub fn rems(self) -> Rems {
         at_base(match self {
             Self::ListPane => 420.,
+            Self::Dialog => 480.,
+            Self::Sheet => 560.,
         })
+    }
+}
+
+impl From<Width> for DefiniteLength {
+    fn from(width: Width) -> Self {
+        width.rems().into()
     }
 }
 

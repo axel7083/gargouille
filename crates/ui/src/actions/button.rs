@@ -144,6 +144,11 @@ impl Button {
         self
     }
 
+    /// Whether it shows an icon alone.
+    pub(crate) fn is_icon_only(&self) -> bool {
+        matches!(self.icon, Icon::Alone(_))
+    }
+
     /// gpui-kit's button at `size`, for this one and for [`ButtonGroup`](crate::ButtonGroup).
     pub(crate) fn into_kit(self, size: ControlSize) -> KitButton {
         let variant = match self.variant {

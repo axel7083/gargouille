@@ -120,9 +120,9 @@ enum Entry {
 /// ```ignore
 /// Menu::new()
 ///     .header(text("item.menu.open"))
-///     .item(MenuItem::new(text("item.open_in_browser")).icon(IconName::ExternalLink).on_click(…))
+///     .item(MenuItem::new(text("item.open_in_browser")).icon(IconName::ExternalLink).on_click(|_, _, _| {}))
 ///     .separator()
-///     .item(MenuItem::new(text("item.dismiss")).destructive().on_click(…))
+///     .item(MenuItem::new(text("item.dismiss")).destructive().on_click(|_, _, _| {}))
 /// ```
 #[derive(Clone, Default)]
 pub struct Menu {

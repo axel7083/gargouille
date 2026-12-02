@@ -14,11 +14,14 @@
 //!   Windows).
 //! - `bless [--from-run <id>]`: rendered images become the goldens, from a CI run or the last
 //!   local `visual`.
+//! - `set-version <version> <date>`: the next release's version in the workspace, `Cargo.lock`
+//!   and the Flatpak's metainfo `<releases>` (docs/releasing.md).
 
 mod flatpak;
 mod package;
 mod smoke;
 mod update_e2e;
+mod version;
 mod visual;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,7 +45,8 @@ commands:
   package [--profile P] [--features F]
   smoke [cargo build arguments | --packaged [--profile P] [--features F]]
   update-e2e
-  bless [--from-run <CI run id>]";
+  bless [--from-run <CI run id>]
+  set-version <version> <date>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -59,6 +63,7 @@ fn main() -> ExitCode {
         ["update-e2e"] => update_e2e::update_e2e(),
         ["bless"] => visual::bless(None),
         ["bless", "--from-run", run] => visual::bless(Some(run)),
+        ["set-version", version, date] => version::set_version(version, date),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::FAILURE;

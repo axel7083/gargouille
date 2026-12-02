@@ -23,7 +23,7 @@ desktop crates (`gargouille`, `gargouille-ui`, `gargouille-update`) may.
 | `gargouille-github` | GitHub and GitHub Enterprise: the notifications feed, pull request and issue details as sections, marking a notification done |
 | `gargouille-store` | The local database (SQLite, WAL): a rebuildable cache and authoritative user data; revisions and recorded changes |
 | `gargouille-platform` | The app's identity, where its files go, how it was installed, secrets in the system store; the only crate that reads the environment |
-| `xtask` | Repository tasks: `check-docs`, `check-deps`, `visual`, `bless`, `flatpak`, `package`, `smoke`, `update-e2e` |
+| `xtask` | Repository tasks: `check-docs`, `check-deps`, `visual`, `bless`, `flatpak`, `package`, `smoke`, `update-e2e`, `set-version` |
 <!-- crates:end -->
 
 `cargo xtask check-docs` fails when this table and the workspace disagree.

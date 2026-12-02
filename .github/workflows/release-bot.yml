@@ -1,0 +1,112 @@
+# Releases (docs/releasing.md), on every push to main:
+# 1. a merged release pull request (a workspace version with no tag yet) gets its tag `v<version>`
+#    and a draft GitHub release;
+# 2. when the commits since the last tag call for a release, the release pull request is opened or
+#    updated: version, Cargo.lock, Flatpak metainfo and CHANGELOG.md, from git-cliff (cliff.toml).
+#
+# It acts as the release GitHub App, not GITHUB_TOKEN: what GITHUB_TOKEN creates triggers no
+# workflow (CI would never run on the release pull request), and only the app may bypass the
+# `release tags` ruleset. Its key is in the GitHub Environment `release-bot`, deployable from main
+# only.
+name: Release bot
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+# One run at a time, never cancelled: the steps read the tags the previous run created.
+concurrency:
+  group: release-bot
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: release
+    if: github.repository == 'axel7083/gargouille'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    environment: release-bot
+    permissions: {}
+    steps:
+      - name: Token of the release app
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      # The whole history and its tags: git-cliff reads the commits since the last release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # No cache: a job holding the app's token does not restore what other jobs saved.
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: false
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: git-cliff@2.14.2
+
+      - name: Tag a merged release
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "gargouille") | .version')
+          tag="v$version"
+          if [ "$version" = "0.0.0" ] || git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "no release to tag ($tag)"
+            exit 0
+          fi
+          # The commit that set the version, not the newest one: a later push may have come first.
+          sha=$(git log -1 --format=%H -G '^version = ' -- Cargo.toml)
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$sha" >/dev/null
+          # The same lightweight tag locally, for git-cliff.
+          git update-ref "refs/tags/$tag" "$sha"
+          git cliff --offline --latest --strip all > "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" --draft --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          echo "tagged $tag at $sha, draft release created"
+
+      - name: Prepare the next release
+        id: next
+        run: |
+          next=$(git cliff --offline --bumped-version)
+          last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
+          if [ "$next" = "$last" ]; then
+            echo "nothing to release since $last"
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cargo xtask set-version "${next#v}" "$(date -u +%F)"
+          git cliff --offline --tag "$next" --output CHANGELOG.md
+          git cliff --offline --unreleased --tag "$next" --strip all > "$RUNNER_TEMP/notes.md"
+          printf '\n---\nMerging this pull request tags `%s` and creates its draft release ([releasing](https://github.com/%s/blob/main/docs/releasing.md)).\n' \
+            "$next" "$GITHUB_REPOSITORY" >> "$RUNNER_TEMP/notes.md"
+          echo "pending=true" >> "$GITHUB_OUTPUT"
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the release pull request
+        if: steps.next.outputs.pending == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ steps.token.outputs.token }}
+          branch: release-bot/next
+          base: main
+          title: "chore(release): ${{ steps.next.outputs.version }}"
+          commit-message: "chore(release): ${{ steps.next.outputs.version }}"
+          body-path: ${{ runner.temp }}/notes.md
+          add-paths: |
+            Cargo.toml
+            Cargo.lock
+            CHANGELOG.md
+            flatpak/dev.gargouille.Gargouille.metainfo.xml
+          # Commits through the API, signed as the app.
+          sign-commits: true
+          delete-branch: true

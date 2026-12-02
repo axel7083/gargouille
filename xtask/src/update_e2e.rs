@@ -13,6 +13,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use cargo_metadata::MetadataCommand;
 
 use crate::package::{self, Build, Package};
+use crate::version::set_workspace_version;
 
 /// The end-to-end channel's endpoint port (`Channel::E2E` in `gargouille-update`).
 const PORT: u16 = 38917;
@@ -262,23 +263,6 @@ fn copy_tracked_files(root: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Sets `version` in `[workspace.package]`.
-fn set_workspace_version(manifest: &Path, version: &str) -> Result<()> {
-    let text = fs::read_to_string(manifest)?;
-    let (head, rest) = text
-        .split_once("[workspace.package]")
-        .context("no [workspace.package]")?;
-    let (line, _) = rest.split_once("version = ").context("no workspace version")?;
-    let after = &rest[line.len()..];
-    let end = after.find('\n').context("no end of line")?;
-    let updated = format!(
-        "{head}[workspace.package]{line}version = \"{version}\"{}",
-        &after[end..]
-    );
-    fs::write(manifest, updated)?;
-    Ok(())
-}
-
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
@@ -318,26 +302,6 @@ fn append(path: &Path, suffix: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_the_workspace_version_changes() {
-        let dir = std::env::temp_dir().join(format!("xtask-version-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let manifest = dir.join("Cargo.toml");
-        fs::write(
-            &manifest,
-            "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[dependencies]\nfoo = { version = \"1\" }\n",
-        )
-        .unwrap();
-        set_workspace_version(&manifest, "0.0.2").unwrap();
-        let text = fs::read_to_string(&manifest).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
-        assert!(
-            text.contains("[workspace.package]\nversion = \"0.0.2\"\nedition"),
-            "{text}"
-        );
-        assert!(text.contains("foo = { version = \"1\" }"), "{text}");
-    }
 
     #[test]
     fn the_server_refuses_paths_outside_its_directory() {

@@ -1,0 +1,53 @@
+# git-cliff: the next version and CHANGELOG.md, from the Conventional Commits on main
+# (docs/releasing.md). https://git-cliff.org/docs/configuration
+
+[changelog]
+header = """
+# Changelog
+
+What changed in each release of Gargouille, from the titles of its pull requests
+([releasing](docs/releasing.md)).\n
+"""
+body = """
+{% if version -%}
+## [{{ version | trim_start_matches(pat="v") }}](https://github.com/axel7083/gargouille/releases/tag/{{ version }}) - {{ timestamp | date(format="%Y-%m-%d") }}
+{% else -%}
+## Unreleased
+{% endif -%}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}
+- {% if commit.scope and commit.scope != "deps" %}**{{ commit.scope }}:** {% endif %}{{ commit.message }}
+{%- endfor %}
+{% endfor %}
+"""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+# A breaking change is listed, and bumps the version, whatever its type.
+protect_breaking_commits = true
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+sort_commits = "oldest"
+commit_preprocessors = [
+  # `(#45)` becomes a link to the pull request.
+  { pattern = '\(#([0-9]+)\)', replace = "([#${1}](https://github.com/axel7083/gargouille/pull/${1}))" },
+]
+# What users of the app see. The first matching parser wins; a skipped commit does not release.
+commit_parsers = [
+  { message = "^chore\\(release\\)", skip = true },
+  { field = "breaking", pattern = "true", group = "<!-- 0 -->Breaking changes" },
+  { message = "^feat", group = "<!-- 1 -->Added" },
+  { message = "^fix\\(deps\\)", group = "<!-- 4 -->Dependencies" },
+  { message = "^fix", group = "<!-- 2 -->Fixed" },
+  { message = "^perf", group = "<!-- 3 -->Performance" },
+  { message = "^revert", group = "<!-- 5 -->Reverted" },
+  { message = ".*", skip = true },
+]
+
+[bump]
+# Before 1.0, a feature or a breaking change bumps the minor version, a fix the patch.
+features_always_bump_minor = true
+breaking_always_bump_major = false
+initial_tag = "v0.1.0"

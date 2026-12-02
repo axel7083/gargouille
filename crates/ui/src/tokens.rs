@@ -10,7 +10,7 @@
     reason = "the tokens are the one place raw sizes are written"
 )]
 
-use gpui_kit::component::{ActiveTheme as _, Size};
+use gpui_kit::component::Size;
 use gpui_kit::{AbsoluteLength, App, DefiniteLength, Global, Length, Pixels, Rems, Styled, px, rems};
 
 use crate::theme;
@@ -161,36 +161,46 @@ pub trait TypographyExt: Styled + Sized {
 
 impl<T: Styled> TypographyExt for T {}
 
-/// The rounding of corners: gpui-kit's radius tiers, from the theme.
-///
-/// A rounded thing inside another keeps its corners concentric: inner radius ≈ outer radius minus
-/// the space between them, rounded to the closest tier.
+/// The rounding of corners, in pixels at the base: the Islands theme's radii. A rounded thing
+/// inside another keeps its corners concentric: inner radius ≈ outer radius minus the space
+/// between them, rounded to the closest tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Radius {
-    /// Small controls inside others: a tag, a key.
+    /// 3 px: small things inside others: a tag, a key.
     Sm,
-    /// Controls: buttons, inputs.
+    /// 4 px: controls: buttons, inputs, menu entries.
     Md,
-    /// Surfaces: cards, popovers.
+    /// 8 px: cards, popovers, menus.
     Lg,
-    /// Large surfaces: dialogs, sheets.
+    /// 10 px: islands, dialogs, sheets.
     Xl,
     /// Pills and circles only: avatars, counts.
     Full,
 }
 
 impl Radius {
-    /// The radius in the current theme.
+    /// The radius in rems.
     #[must_use]
-    pub fn get(self, cx: &App) -> Pixels {
-        let tokens = cx.theme().radius_tokens();
-        match self {
-            Self::Sm => tokens.sm,
-            Self::Md => tokens.md,
-            Self::Lg => tokens.lg,
-            Self::Xl => tokens.xl,
-            Self::Full => tokens.full,
-        }
+    pub fn rems(self) -> Rems {
+        at_base(match self {
+            Self::Sm => 3.,
+            Self::Md => 4.,
+            Self::Lg => 8.,
+            Self::Xl => 10.,
+            Self::Full => 9999.,
+        })
+    }
+
+    /// The radius in pixels at the base font size, for gpui-kit's theme.
+    #[must_use]
+    pub fn pixels(self) -> Pixels {
+        self.rems().to_pixels(base_font_size())
+    }
+
+    /// The radius in pixels: what `rounded` takes.
+    #[must_use]
+    pub fn get(self, _cx: &App) -> Pixels {
+        self.pixels()
     }
 }
 

@@ -9,6 +9,7 @@
 mod assets;
 mod card;
 mod empty_state;
+mod island;
 mod item;
 mod list_row;
 mod meta_label;
@@ -22,6 +23,7 @@ pub mod tokens;
 pub use assets::Assets;
 pub use card::Card;
 pub use empty_state::EmptyState;
+pub use island::Island;
 pub use item::{ItemIcon, StateBadge};
 pub use list_row::ListRow;
 pub use meta_label::MetaLabel;

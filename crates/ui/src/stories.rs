@@ -47,6 +47,12 @@ pub fn stories() -> Vec<Story> {
             render: typography_scale,
         },
         Story {
+            component: "Island",
+            name: "islands",
+            size: size(rems(30.), rems(12.)),
+            render: islands,
+        },
+        Story {
             component: "Radius",
             name: "radius-scale",
             size: size(rems(26.), rems(5.)),
@@ -179,6 +185,30 @@ fn typography_scale(_: &mut Window, cx: &mut App) -> AnyElement {
                     label.text_color(muted)
                 })
         }))
+        .into_any_element()
+}
+
+fn islands(_: &mut Window, cx: &mut App) -> AnyElement {
+    // The canvas behind the islands, as the window draws it.
+    let canvas = crate::theme::ActiveSurfaces::surfaces(cx).canvas;
+    div()
+        .size_full()
+        .flex()
+        .gap(Space::Xs)
+        .p(Space::Xs)
+        .bg(canvas)
+        .child(
+            crate::Island::new("list", "List")
+                .w(rems(10.))
+                .p(Space::Md)
+                .child("A list"),
+        )
+        .child(
+            crate::Island::new("item", "Item")
+                .flex_1()
+                .p(Space::Md)
+                .child("What it opens"),
+        )
         .into_any_element()
 }
 

@@ -22,7 +22,7 @@ and stored in rems, so the whole interface scales with the base.
 | Base font size | 14 | The rem: the theme's font size, every window's rem |
 | `Space` | `Xxs` 2, `Xs` 4, `Sm` 8, `Md` 12, `Lg` 16, `Xl` 24, `Xxl` 32 | Padding, gaps, margins: `.p(Space::Lg).gap(Space::Sm)` |
 | `Typography` | `Xs` 11/16, `Sm` 12/16, `Md` 14/20, `Lg` 16/24, `Xl` 20/28, `Mono` 13/20 (size/line height) | `.typography(Typography::Md)`; the weight is set where the text is used (below) |
-| `Radius` | The theme's tiers: `Sm`, `Md`, `Lg`, `Xl`, `Full` | `Sm` inside controls, `Md` controls, `Lg` surfaces, `Xl` dialogs, `Full` pills and circles only |
+| `Radius` | `Sm` 3, `Md` 4, `Lg` 8, `Xl` 10, `Full` | `Sm` inside controls, `Md` controls, `Lg` cards, popovers and menus, `Xl` islands and dialogs, `Full` pills and circles only |
 | `Width` | `ListPane` 420 | Regions of the window |
 | `Density` | `Compact` (default), `Comfortable` | The components' default `Size` (`Medium`, `Large`) and row heights: `OneLine` 28 or 32, `TwoLines` 44 or 52 |
 
@@ -40,6 +40,14 @@ Text, by use:
 
 The fonts are bundled, so no system font changes how it looks: Inter Regular, Medium and SemiBold,
 and JetBrains Mono (`crates/ui/assets/fonts`, SIL Open Font License).
+
+The look is JetBrains' Islands: the window is a canvas, and each region of it (the list, an
+item, a dock) is an `Island` on it, rounded (`Radius::Xl`), without a border, `Space::Xs` from
+the next. The status bar and the window's own toolbars sit on the canvas, without borders. The
+colours are the Islands Dark and Light themes' (intellij-community, Apache-2.0): a canvas lighter
+than the islands in dark, darker in light; selection and the chosen tab in a tinted blue; one
+accent blue. `gargouille_ui::theme` sets them on gpui-kit's theme roles, and keeps the canvas and
+island colours gpui-kit has no role for (`ActiveSurfaces`).
 
 Colours are the theme's roles, in background and foreground pairs (`primary`,
 `primary_foreground`; `muted`, `muted_foreground`; …). A colour Gargouille adds is a theme role

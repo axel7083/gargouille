@@ -1,0 +1,156 @@
+use gpui_kit::component::input::{Input as KitInput, InputState, Textarea as KitTextarea, TextareaState};
+use gpui_kit::component::{Icon, IconName, Sizable as _};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window};
+
+use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
+
+/// One line of text the user types: a name, a URL, a search.
+///
+/// Follows [shadcn-svelte's input](https://www.shadcn-svelte.com/docs/components/input) and
+/// [input group](https://www.shadcn-svelte.com/docs/components/input-group) (an icon before, an
+/// element after). Its text, placeholder and events live in an [`InputState`].
+#[derive(IntoElement)]
+pub struct Input {
+    state: Entity<InputState>,
+    id: ElementId,
+    label: SharedString,
+    leading_icon: Option<IconName>,
+    trailing: Option<AnyElement>,
+    cleanable: bool,
+    disabled: bool,
+    size: Option<ControlSize>,
+}
+
+impl Input {
+    /// An input showing `state`; `label` is its accessible name (a [`Field`](crate::Field) shows
+    /// it).
+    pub fn new(id: impl Into<ElementId>, state: &Entity<InputState>, label: impl Into<SharedString>) -> Self {
+        Self {
+            state: state.clone(),
+            id: id.into(),
+            label: label.into(),
+            leading_icon: None,
+            trailing: None,
+            cleanable: false,
+            disabled: false,
+            size: None,
+        }
+    }
+
+    /// An icon before the text: a search glass.
+    #[must_use]
+    pub fn leading_icon(mut self, icon: IconName) -> Self {
+        self.leading_icon = Some(icon);
+        self
+    }
+
+    /// Something after the text: a unit, a button.
+    #[must_use]
+    pub fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing = Some(element.into_any_element());
+        self
+    }
+
+    /// A button that clears the text.
+    #[must_use]
+    pub fn cleanable(mut self, cleanable: bool) -> Self {
+        self.cleanable = cleanable;
+        self
+    }
+
+    /// Whether it can be typed into.
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Its size, instead of the density's.
+    #[must_use]
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = Some(size);
+        self
+    }
+}
+
+impl RenderOnce for Input {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let size = self.size.unwrap_or_else(|| cx.density().size());
+        let mut input = KitInput::new(&self.state)
+            .id(self.id)
+            .aria_label(self.label)
+            .with_size(size.content())
+            .cleanable(self.cleanable)
+            .disabled(self.disabled)
+            .h(size.height())
+            .typography(size.typography());
+        if let Some(icon) = self.leading_icon {
+            input = input.prefix(Icon::new(icon));
+        }
+        if let Some(trailing) = self.trailing {
+            input = input.suffix(trailing);
+        }
+        input
+    }
+}
+
+/// Several lines of text the user types: a comment, a description.
+///
+/// Follows [shadcn-svelte's textarea](https://www.shadcn-svelte.com/docs/components/textarea).
+#[derive(IntoElement)]
+pub struct Textarea {
+    state: Entity<TextareaState>,
+    id: SharedString,
+    label: SharedString,
+    disabled: bool,
+}
+
+impl Textarea {
+    /// A text area showing `state`; `label` is its accessible name.
+    pub fn new(id: impl Into<SharedString>, state: &Entity<TextareaState>, label: impl Into<SharedString>) -> Self {
+        Self {
+            state: state.clone(),
+            id: id.into(),
+            label: label.into(),
+            disabled: false,
+        }
+    }
+
+    /// Whether it can be typed into.
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl RenderOnce for Textarea {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let size = cx.density().size();
+        KitTextarea::new(&self.state)
+            .accessibility_id(self.id)
+            .aria_label(self.label)
+            .disabled(self.disabled)
+            .with_size(size.content())
+            .typography(size.typography())
+    }
+}
+
+impl std::fmt::Debug for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Input")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Textarea {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Textarea")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}

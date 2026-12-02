@@ -1,0 +1,183 @@
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
+
+use crate::Label;
+use crate::tokens::{Space, Typography, TypographyExt as _};
+
+/// A control with what goes around it: a label above, a description or an error under it.
+///
+/// Follows [shadcn-svelte's field](https://www.shadcn-svelte.com/docs/components/field). Drawn
+/// here, so every form in the app labels and explains its controls the same way.
+#[derive(IntoElement)]
+pub struct Field {
+    id: ElementId,
+    label: SharedString,
+    description: Option<SharedString>,
+    error: Option<SharedString>,
+    required: Option<SharedString>,
+    control: Option<AnyElement>,
+}
+
+impl Field {
+    /// A field labelled `label`.
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            description: None,
+            error: None,
+            required: None,
+            control: None,
+        }
+    }
+
+    /// The control: an [`Input`](crate::Input), a [`Select`](crate::Select)…
+    #[must_use]
+    pub fn control(mut self, control: impl IntoElement) -> Self {
+        self.control = Some(control.into_any_element());
+        self
+    }
+
+    /// A sentence under the control, saying what it is for.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// What is wrong with the value; shown instead of the description, in the danger colour.
+    #[must_use]
+    pub fn error(mut self, error: Option<SharedString>) -> Self {
+        self.error = error;
+        self
+    }
+
+    /// Marks it as required, with `mark` after the label (a translated "required").
+    #[must_use]
+    pub fn required(mut self, mark: impl Into<SharedString>) -> Self {
+        self.required = Some(mark.into());
+        self
+    }
+}
+
+impl RenderOnce for Field {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let under = match (self.error, self.description) {
+            (Some(error), _) => Some(
+                Label::new(error)
+                    .id((self.id.clone(), "error"))
+                    .typography(Typography::Sm)
+                    .text_color(danger),
+            ),
+            (None, Some(description)) => Some(
+                Label::new(description)
+                    .id((self.id.clone(), "description"))
+                    .typography(Typography::Sm)
+                    .muted(true),
+            ),
+            (None, None) => None,
+        };
+        div()
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::Group)
+            .aria_label(self.label.clone())
+            .flex()
+            .flex_col()
+            .gap(Space::Xs)
+            .child(
+                div()
+                    .flex()
+                    .gap(Space::Xs)
+                    .child(
+                        Label::new(self.label)
+                            .id((self.id.clone(), "label"))
+                            .typography(Typography::Sm)
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .children(self.required.map(|mark| {
+                        Label::new(mark)
+                            .id((self.id.clone(), "required"))
+                            .typography(Typography::Sm)
+                            .text_color(muted)
+                    })),
+            )
+            .children(self.control)
+            .children(under)
+    }
+}
+
+/// Fields one under the other, and the actions that submit them.
+///
+/// Follows [shadcn-svelte's field set](https://www.shadcn-svelte.com/docs/components/field).
+#[derive(IntoElement)]
+pub struct Form {
+    id: ElementId,
+    label: SharedString,
+    fields: Vec<Field>,
+    actions: Vec<AnyElement>,
+}
+
+impl Form {
+    /// An empty form; `label` says what it edits.
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            fields: Vec::new(),
+            actions: Vec::new(),
+        }
+    }
+
+    /// Adds a field; repeat for several.
+    #[must_use]
+    pub fn field(mut self, field: Field) -> Self {
+        self.fields.push(field);
+        self
+    }
+
+    /// Adds an action at the end, a [`Button`](crate::Button); the primary one last.
+    #[must_use]
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for Form {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let actions =
+            (!self.actions.is_empty()).then(|| div().flex().justify_end().gap(Space::Sm).children(self.actions));
+        div()
+            .id(self.id)
+            .test_support()
+            .role(Role::Form)
+            .aria_label(self.label)
+            .flex()
+            .flex_col()
+            .gap(Space::Lg)
+            .children(self.fields)
+            .children(actions)
+    }
+}
+
+impl std::fmt::Debug for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Field")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Form {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Form")
+            .field("id", &self.id)
+            .field("fields", &self.fields.len())
+            .finish_non_exhaustive()
+    }
+}

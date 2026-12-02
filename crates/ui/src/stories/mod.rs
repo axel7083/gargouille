@@ -19,6 +19,7 @@ use crate::{Card, ItemIcon, ListRow, MetaLabel, StateBadge};
 
 mod actions;
 mod display;
+mod forms;
 
 /// One state of one component.
 #[derive(Debug, Clone, Copy)]
@@ -39,6 +40,7 @@ pub fn stories() -> Vec<Story> {
     let mut stories = foundations();
     stories.extend(actions::stories());
     stories.extend(display::stories());
+    stories.extend(forms::stories());
     stories.extend(items());
     stories
 }

@@ -1,0 +1,153 @@
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::combobox::{Combobox as KitCombobox, ComboboxState};
+use gpui_kit::component::searchable_list::SearchableListDelegate;
+use gpui_kit::component::select::{Select as KitSelect, SelectState};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, ElementId, Entity, SharedString, Window};
+
+use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
+
+/// One choice among many, in a menu: a connection kind, a repository.
+///
+/// Follows [shadcn-svelte's select](https://www.shadcn-svelte.com/docs/components/select). Its
+/// items and choice live in a [`SelectState`]; every choice in a menu of the app is this one, so
+/// they all look and behave the same.
+#[derive(IntoElement)]
+pub struct Select<D: SearchableListDelegate + 'static> {
+    state: Entity<SelectState<D>>,
+    id: ElementId,
+    label: SharedString,
+    placeholder: Option<SharedString>,
+    disabled: bool,
+    size: Option<ControlSize>,
+}
+
+impl<D: SearchableListDelegate + 'static> Select<D> {
+    /// A select showing `state`; `label` is its accessible name.
+    pub fn new(id: impl Into<ElementId>, state: &Entity<SelectState<D>>, label: impl Into<SharedString>) -> Self {
+        Self {
+            state: state.clone(),
+            id: id.into(),
+            label: label.into(),
+            placeholder: None,
+            disabled: false,
+            size: None,
+        }
+    }
+
+    /// What it shows with nothing chosen.
+    #[must_use]
+    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// Whether it can be changed.
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Its size, instead of the density's.
+    #[must_use]
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = Some(size);
+        self
+    }
+}
+
+impl<D: SearchableListDelegate + 'static> RenderOnce for Select<D> {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let size = self.size.unwrap_or_else(|| cx.density().size());
+        let mut select = KitSelect::new(&self.state)
+            .id(self.id)
+            .accessibility_label(self.label)
+            .disabled(self.disabled)
+            .with_size(size.content())
+            .h(size.height())
+            .typography(size.typography());
+        if let Some(placeholder) = self.placeholder {
+            select = select.placeholder(placeholder);
+        }
+        select
+    }
+}
+
+/// One or several choices among many, found by typing: labels, reviewers.
+///
+/// Follows [shadcn-svelte's combobox](https://www.shadcn-svelte.com/docs/components/combobox).
+/// Its items and choices live in a [`ComboboxState`].
+#[derive(IntoElement)]
+pub struct Combobox<D: SearchableListDelegate + 'static> {
+    state: Entity<ComboboxState<D>>,
+    placeholder: Option<SharedString>,
+    disabled: bool,
+    size: Option<ControlSize>,
+}
+
+impl<D: SearchableListDelegate + 'static> Combobox<D> {
+    /// A combobox showing `state`.
+    #[must_use]
+    pub fn new(state: &Entity<ComboboxState<D>>) -> Self {
+        Self {
+            state: state.clone(),
+            placeholder: None,
+            disabled: false,
+            size: None,
+        }
+    }
+
+    /// What it shows with nothing chosen.
+    #[must_use]
+    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// Whether it can be changed.
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Its size, instead of the density's.
+    #[must_use]
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = Some(size);
+        self
+    }
+}
+
+impl<D: SearchableListDelegate + 'static> RenderOnce for Combobox<D> {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let size = self.size.unwrap_or_else(|| cx.density().size());
+        let mut combobox = KitCombobox::new(&self.state)
+            .disabled(self.disabled)
+            .with_size(size.content())
+            .min_h(size.height())
+            .typography(size.typography());
+        if let Some(placeholder) = self.placeholder {
+            combobox = combobox.placeholder(placeholder);
+        }
+        combobox
+    }
+}
+
+impl<D: SearchableListDelegate + 'static> std::fmt::Debug for Select<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Select")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<D: SearchableListDelegate + 'static> std::fmt::Debug for Combobox<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Combobox")
+            .field("placeholder", &self.placeholder)
+            .finish_non_exhaustive()
+    }
+}

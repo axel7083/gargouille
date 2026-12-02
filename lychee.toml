@@ -1,7 +1,11 @@
 # Link check of the Markdown files (CI `lint` job).
 
-# Pages that need a signed-in GitHub user answer 404 to the checker.
-exclude = ['^https://github\.com/axel7083/gargouille/security/advisories/new$']
+# Pages that need a signed-in GitHub user answer 404 to the checker; a release's page, which the
+# release pull request's CHANGELOG.md links before the release exists (docs/releasing.md).
+exclude = [
+  '^https://github\.com/axel7083/gargouille/security/advisories/new$',
+  '^https://github\.com/axel7083/gargouille/releases/tag/v[0-9]+\.[0-9]+\.[0-9]+$',
+]
 
 max_retries = 3
 accept = [200, 429]

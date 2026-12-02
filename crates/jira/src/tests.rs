@@ -309,3 +309,12 @@ fn a_board_lists_its_cards_in_order_with_their_column() {
     ));
     assert!(matches!(outcome, Err(Error::Other(message)) if message.contains("`board` id")));
 }
+
+#[test]
+fn the_options_it_reads_are_declared() {
+    // Undeclared options are left out of the config, with a warning.
+    assert_eq!(Jira.connection_options(), ["email"]);
+    assert_eq!(Jira.feed_options("jql"), ["query"]);
+    assert_eq!(Jira.feed_options("filter"), ["filter"]);
+    assert_eq!(Jira.feed_options("board"), ["board"]);
+}

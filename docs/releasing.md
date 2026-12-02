@@ -15,9 +15,20 @@ commits since the last tag call for a release, it opens or updates the pull requ
   `Cargo.lock` and a `<release>` in the Flatpak's metainfo;
 - regenerates `CHANGELOG.md`; its body is the new section.
 
-It gets CI like any pull request. **Merging it releases:** the next run tags the commit that set
-the version, `v<version>`, and creates a **draft** GitHub release with that section as its notes.
-No workflow builds or attaches the packages yet; the draft is published by hand.
+It gets CI like any pull request (the link check skips `releases/tag/v…` pages: the release does
+not exist yet).
+
+## From the merge to a published release
+
+1. **Merging the release pull request** tags the commit that set the version, `v<version>`, and
+   creates a **draft** GitHub release with the new changelog section as its notes (the next
+   `release-bot.yml` run).
+2. **The packages are attached to the draft**: the macOS app, the Windows installer, their
+   signatures and `latest.json` ([updates](updates.md)). No workflow does it yet.
+3. **The release is published**, by hand. It becomes the latest release, where installed copies
+   look for `latest.json`: published before step 2, it would offer them nothing to update to.
+
+`v0.1.0` was the first release.
 
 ## What a commit does
 

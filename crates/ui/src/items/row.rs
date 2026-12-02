@@ -177,6 +177,7 @@ impl RenderOnce for ItemRow {
             .flatten()
             .collect::<Vec<_>>()
             .join(" · ");
+        let has_brief = self.brief.is_some();
         let on_click = self.on_click;
         let row = div()
             .id(id.clone())
@@ -248,7 +249,8 @@ impl RenderOnce for ItemRow {
                                     .muted(true),
                             )
                             .children(self.brief.map(|brief| brief_line((id.clone(), "brief"), brief, agent)))
-                            .child(div().flex_1())
+                            // The brief takes what is left; without one, a spacer pushes the trailing ones.
+                            .when(!has_brief, |line| line.child(div().flex_1()))
                             .children(self.trailing),
                     ),
             );

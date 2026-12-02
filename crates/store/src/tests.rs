@@ -68,10 +68,6 @@ fn entry(item: Item, reason: Reason) -> FeedEntry {
     }
 }
 
-#[allow(
-    clippy::redundant_closure_for_method_calls,
-    reason = "Reader::revision as a path is not general enough over the reader's lifetime"
-)]
 fn revision(store: &Store) -> Revision {
     store.read(|reader| reader.revision()).unwrap()
 }
@@ -101,7 +97,6 @@ fn a_poll_is_stored_and_read_back_with_its_labels_and_reason() {
                 "github",
                 &[entry(item(1, 100), Reason::ReviewRequested)],
                 true,
-                Timestamp(1),
             )
         })
         .unwrap();
@@ -129,10 +124,10 @@ fn polling_the_same_data_again_changes_nothing() {
     let store = open(&dir.db());
     let entries = [entry(item(1, 100), Reason::Mention)];
     store
-        .write(|w| w.put_feed("notifications", "github", &entries, true, Timestamp(1)))
+        .write(|w| w.put_feed("notifications", "github", &entries, true))
         .unwrap();
     let ((), commit) = store
-        .write(|w| w.put_feed("notifications", "github", &entries, true, Timestamp(2)))
+        .write(|w| w.put_feed("notifications", "github", &entries, true))
         .unwrap();
     assert!(commit.changes.is_empty(), "{:?}", commit.changes);
     assert_eq!(commit.revision, Revision(1), "no change, no new revision");
@@ -152,20 +147,11 @@ fn a_complete_poll_drops_entries_that_left_the_feed() {
                     entry(item(2, 100), Reason::Mention),
                 ],
                 true,
-                Timestamp(1),
             )
         })
         .unwrap();
     store
-        .write(|w| {
-            w.put_feed(
-                "notifications",
-                "github",
-                &[entry(item(2, 100), Reason::Mention)],
-                true,
-                Timestamp(2),
-            )
-        })
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(2, 100), Reason::Mention)], true))
         .unwrap();
     let keys: Vec<_> = store
         .read(|r| r.feed("notifications"))
@@ -185,15 +171,7 @@ fn an_incomplete_poll_keeps_entries_it_did_not_reach() {
     let dir = TempDir::new();
     let store = open(&dir.db());
     store
-        .write(|w| {
-            w.put_feed(
-                "notifications",
-                "github",
-                &[entry(item(1, 100), Reason::Mention)],
-                true,
-                Timestamp(1),
-            )
-        })
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 100), Reason::Mention)], true))
         .unwrap();
     store
         .write(|w| {
@@ -202,7 +180,6 @@ fn an_incomplete_poll_keeps_entries_it_did_not_reach() {
                 "github",
                 &[entry(item(2, 100), Reason::Mention)],
                 false,
-                Timestamp(2),
             )
         })
         .unwrap();
@@ -214,15 +191,7 @@ fn a_done_item_comes_back_when_its_source_changes_it() {
     let dir = TempDir::new();
     let store = open(&dir.db());
     store
-        .write(|w| {
-            w.put_feed(
-                "notifications",
-                "github",
-                &[entry(item(1, 100), Reason::Mention)],
-                true,
-                Timestamp(1),
-            )
-        })
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 100), Reason::Mention)], true))
         .unwrap();
     let ((), commit) = store.write(|w| w.mark_done(&key(1), Timestamp(150))).unwrap();
     assert_eq!(
@@ -260,15 +229,7 @@ fn a_cache_version_change_wipes_the_cache_but_keeps_user_data() {
     let dir = TempDir::new();
     let store = open(&dir.db());
     store
-        .write(|w| {
-            w.put_feed(
-                "notifications",
-                "github",
-                &[entry(item(1, 100), Reason::Mention)],
-                true,
-                Timestamp(1),
-            )
-        })
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 100), Reason::Mention)], true))
         .unwrap();
     store.write(|w| w.mark_done(&key(1), Timestamp(2))).unwrap();
     drop(store);
@@ -334,4 +295,149 @@ fn a_database_from_a_newer_version_is_refused() {
     connection.pragma_update(None, "user_version", 99).unwrap();
     drop(connection);
     assert!(matches!(Store::open(&dir.db()), Err(Error::TooNew { found: 99, .. })));
+}
+
+#[test]
+fn a_write_is_logged_and_finished() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let (id, _) = store
+        .write(|w| {
+            w.start_write(
+                &key(1),
+                "github",
+                "comment",
+                Some(&serde_json::json!({"body": "hi"})),
+                crate::Origin::Click,
+                None,
+                Timestamp(1),
+            )
+        })
+        .unwrap();
+    store
+        .write(|w| w.finish_write(id, None, Some("https://example.com/c/1")))
+        .unwrap();
+    let writes = store.read(|r| r.writes(10)).unwrap();
+    assert_eq!(writes.len(), 1);
+    assert_eq!((writes[0].status.as_str(), writes[0].origin.as_str()), ("ok", "click"));
+    assert_eq!(writes[0].link.as_deref(), Some("https://example.com/c/1"));
+}
+
+#[test]
+fn notifications_are_remembered_per_version() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.record_notified(&key(1), Timestamp(100), crate::Tier::Interrupt, Timestamp(1)))
+        .unwrap();
+    assert!(store.read(|r| r.was_notified(&key(1), Timestamp(100))).unwrap());
+    assert!(
+        !store.read(|r| r.was_notified(&key(1), Timestamp(200))).unwrap(),
+        "a newer version is news again"
+    );
+}
+
+#[test]
+fn connection_status_merges_instead_of_wiping() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let quota = gargouille_model::Quota {
+        remaining: 4000,
+        limit: 5000,
+        reset_at: None,
+    };
+    let quota_of = |store: &Store| {
+        let row = store.read(|r| r.connection_status("github")).unwrap().unwrap();
+        (
+            row.quota.map(|quota| quota.remaining),
+            row.offline_since.map(|at| at.0),
+            row.last_error,
+        )
+    };
+    let ((), first) = store.write(|w| w.connection_reached("github", Some(quota))).unwrap();
+    let ((), again) = store.write(|w| w.connection_reached("github", Some(quota))).unwrap();
+    assert_eq!((first.changes.len(), again.changes.len()), (1, 0));
+
+    // A 304 has no quota: the stored one stays.
+    store.write(|w| w.connection_reached("github", None)).unwrap();
+    assert_eq!(quota_of(&store), (Some(4000), None, None));
+
+    // Offline twice: the first failure is when it went offline; the quota stays.
+    store
+        .write(|w| w.connection_failed("github", "VPN down", true, Timestamp(10)))
+        .unwrap();
+    store
+        .write(|w| w.connection_failed("github", "VPN down", true, Timestamp(20)))
+        .unwrap();
+    assert_eq!(quota_of(&store), (Some(4000), Some(10), Some("VPN down".into())));
+
+    store.write(|w| w.connection_reached("github", None)).unwrap();
+    assert_eq!(quota_of(&store), (Some(4000), None, None));
+}
+
+#[test]
+fn a_notification_is_recorded_once() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let record = |store: &Store| {
+        store
+            .write(|w| w.record_notified(&key(1), Timestamp(100), crate::Tier::Interrupt, Timestamp(1)))
+            .unwrap()
+            .0
+    };
+    assert!(record(&store));
+    assert!(!record(&store), "the second caller is told it is not new");
+}
+
+#[test]
+fn an_entry_missing_from_a_complete_poll_leaves_whatever_the_clock_says() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let both = [
+        entry(item(1, 100), Reason::Mention),
+        entry(item(2, 100), Reason::Mention),
+    ];
+    store
+        .write(|w| w.put_feed("notifications", "github", &both, true))
+        .unwrap();
+    store
+        .write(|w| w.put_feed("notifications", "github", &both[..1], true))
+        .unwrap();
+    assert_eq!(store.read(|r| r.feed("notifications")).unwrap().len(), 1);
+}
+
+#[test]
+fn done_on_an_item_not_cached_yet_still_comes_back() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store.write(|w| w.mark_done(&key(1), Timestamp(50))).unwrap();
+    let state = store.read(|r| r.user_state(&key(1))).unwrap();
+    assert!(state.is_done(Timestamp(40)));
+    assert!(!state.is_done(Timestamp(60)), "a later update brings it back");
+}
+
+#[test]
+fn a_feed_cursor_round_trips_and_entries_span_feeds() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let cursor = crate::FeedCursor {
+        etag: Some("W/\"1\"".into()),
+        next_poll_at: Some(Timestamp(60)),
+        ..crate::FeedCursor::default()
+    };
+    store
+        .write(|w| {
+            w.put_feed("notifications", "github", &[entry(item(1, 100), Reason::Mention)], true)?;
+            w.put_feed("board", "github", &[entry(item(2, 200), Reason::Assigned)], true)?;
+            w.put_feed_cursor("notifications", "github", &cursor)
+        })
+        .unwrap();
+    assert_eq!(store.read(|r| r.feed_cursor("notifications")).unwrap(), Some(cursor));
+    let feeds: Vec<_> = store
+        .read(|r| r.entries())
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.feed)
+        .collect();
+    assert_eq!(feeds, ["board", "notifications"], "newest item first");
 }

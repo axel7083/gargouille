@@ -20,6 +20,17 @@ impl Timestamp {
     }
 }
 
+/// A rate limit, as the source reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quota {
+    /// Requests left.
+    pub remaining: u64,
+    /// Requests per window.
+    pub limit: u64,
+    /// When the window resets.
+    pub reset_at: Option<Timestamp>,
+}
+
 /// The store's revision: bumped by every write transaction. Results and changes carry it, so a
 /// reader can tell which of two snapshots is newer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

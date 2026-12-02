@@ -1,4 +1,6 @@
-use gargouille_model::{Care, Item, ItemKey, ItemState, ItemType, Label, Reason, Revision, Timestamp};
+use std::collections::HashMap;
+
+use gargouille_model::{Care, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Revision, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
 use crate::{Change, Entity, Error, Result};
@@ -7,6 +9,19 @@ use crate::{Change, Entity, Error, Result};
 #[derive(Debug)]
 pub struct Reader<'a> {
     connection: &'a Connection,
+}
+
+/// A connection's stored state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectionRow {
+    /// Who the token belongs to.
+    pub login: Option<String>,
+    /// The last quota a response reported.
+    pub quota: Option<Quota>,
+    /// Since when it cannot be reached.
+    pub offline_since: Option<Timestamp>,
+    /// What went wrong last.
+    pub last_error: Option<String>,
 }
 
 /// What the user decided about an item.
@@ -47,6 +62,61 @@ pub struct FeedRow {
     pub thread: Option<String>,
     /// What the user decided.
     pub state: UserState,
+}
+
+/// How loudly the user is told about something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    /// A desktop notification.
+    Interrupt,
+    /// A count.
+    Badge,
+    /// A summary, later.
+    Digest,
+}
+
+impl Tier {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Interrupt => "interrupt",
+            Self::Badge => "badge",
+            Self::Digest => "digest",
+        }
+    }
+}
+
+/// One logged write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteRow {
+    /// Its id.
+    pub id: i64,
+    /// When it was sent.
+    pub at: Timestamp,
+    /// Through which connection.
+    pub connection: String,
+    /// About which item.
+    pub key: String,
+    /// Which action.
+    pub action: String,
+    /// Where it came from: `click`, `cli`, `follow_up`, `agent`.
+    pub origin: String,
+    /// The write it follows up.
+    pub parent: Option<i64>,
+    /// pending, ok or error.
+    pub status: String,
+    /// What went wrong.
+    pub error: Option<String>,
+    /// What it created.
+    pub link: Option<String>,
+}
+
+/// An entry of any feed, with its feed: the inbox merges them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntryRow {
+    /// The feed it is in.
+    pub feed: String,
+    /// The entry and the user's state.
+    pub row: FeedRow,
 }
 
 pub(crate) fn revision(connection: &Connection) -> Result<Revision> {
@@ -135,11 +205,12 @@ impl<'a> Reader<'a> {
                 state_from(row, 14),
             ))
         })?;
+        let mut labels = self.labels()?;
         let mut feed_rows = Vec::new();
         for row in rows {
             let (item, reason, unread, thread, state) = row?;
             feed_rows.push(FeedRow {
-                item: self.with_labels(item?)?,
+                item: with_labels(item?, &mut labels),
                 reason: reason.map(|reason| parse(&reason, "feed_items.reason")).transpose()?,
                 unread,
                 thread,
@@ -176,6 +247,170 @@ impl<'a> Reader<'a> {
         .collect()
     }
 
+    /// Every entry of every feed, most recently updated first.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or a stored value is corrupt.
+    pub fn entries(&self) -> Result<Vec<EntryRow>> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {ITEM_COLUMNS}, feed_items.reason, feed_items.unread, feed_items.thread, {STATE_COLUMNS}, feed_items.feed
+             FROM feed_items JOIN items ON items.key = feed_items.key
+             LEFT JOIN item_state ON item_state.key = items.key
+             ORDER BY items.updated_at DESC"
+        ))?;
+        let rows = statement.query_map([], |row| {
+            let reason: Option<String> = row.get(11)?;
+            Ok((
+                item_from(row, 0),
+                reason,
+                row.get::<_, bool>(12)?,
+                row.get::<_, Option<String>>(13)?,
+                state_from(row, 14),
+                row.get::<_, String>(18)?,
+            ))
+        })?;
+        let mut labels = self.labels()?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (item, reason, unread, thread, state, feed) = row?;
+            entries.push(EntryRow {
+                feed,
+                row: FeedRow {
+                    item: with_labels(item?, &mut labels),
+                    reason: reason.map(|reason| parse(&reason, "feed_items.reason")).transpose()?,
+                    unread,
+                    thread,
+                    state: state?,
+                },
+            });
+        }
+        Ok(entries)
+    }
+
+    /// How `feed` was last polled, if it ever was.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub fn feed_cursor(&self, feed: &str) -> Result<Option<crate::FeedCursor>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT cursor, etag, next_poll_at, last_poll_at, last_error FROM feed_state WHERE feed = ?1",
+                [feed],
+                |row| {
+                    Ok(crate::FeedCursor {
+                        cursor: row.get(0)?,
+                        etag: row.get(1)?,
+                        next_poll_at: row.get::<_, Option<i64>>(2)?.map(Timestamp),
+                        last_poll_at: row.get::<_, Option<i64>>(3)?.map(Timestamp),
+                        last_error: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// What is stored about `connection`'s state, if anything.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub fn connection_status(&self, connection: &str) -> Result<Option<ConnectionRow>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT login, quota_remaining, quota_limit, quota_reset_at, offline_since, last_error
+                 FROM connection_state WHERE connection = ?1",
+                [connection],
+                |row| {
+                    let remaining: Option<i64> = row.get(1)?;
+                    let limit: Option<i64> = row.get(2)?;
+                    let quota = remaining.zip(limit).map(|(remaining, limit)| Quota {
+                        remaining: u64::try_from(remaining).unwrap_or(0),
+                        limit: u64::try_from(limit).unwrap_or(0),
+                        reset_at: None,
+                    });
+                    let reset_at = row.get::<_, Option<i64>>(3)?.map(Timestamp);
+                    Ok(ConnectionRow {
+                        login: row.get(0)?,
+                        quota: quota.map(|quota| Quota { reset_at, ..quota }),
+                        offline_since: row.get::<_, Option<i64>>(4)?.map(Timestamp),
+                        last_error: row.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Whether the user was already told about `key` at this `version`.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub fn was_notified(&self, key: &ItemKey, version: Timestamp) -> Result<bool> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT 1 FROM notified WHERE key = ?1 AND version = ?2",
+                rusqlite::params![key.to_string(), version.0],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// The write log, newest first.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub fn writes(&self, limit: u32) -> Result<Vec<WriteRow>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, at, connection, key, action, origin, parent, status, error, link FROM write_log ORDER BY id DESC LIMIT ?1",
+        )?;
+        statement
+            .query_map([limit], |row| {
+                Ok(WriteRow {
+                    id: row.get(0)?,
+                    at: Timestamp(row.get(1)?),
+                    connection: row.get(2)?,
+                    key: row.get(3)?,
+                    action: row.get(4)?,
+                    origin: row.get(5)?,
+                    parent: row.get(6)?,
+                    status: row.get(7)?,
+                    error: row.get(8)?,
+                    link: row.get(9)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(Into::into)
+    }
+
+    /// Every item's labels, in one query (lists read them all at once, not one query per row).
+    fn labels(&self) -> Result<HashMap<String, Vec<Label>>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT key, name, color FROM item_labels ORDER BY key, name")?;
+        let mut labels: HashMap<String, Vec<Label>> = HashMap::new();
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                Label {
+                    name: row.get(1)?,
+                    color: row.get(2)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (key, label) = row?;
+            labels.entry(key).or_default().push(label);
+        }
+        Ok(labels)
+    }
+
     fn with_labels(&self, mut item: Item) -> Result<Item> {
         let mut statement = self
             .connection
@@ -190,6 +425,12 @@ impl<'a> Reader<'a> {
             .collect::<rusqlite::Result<_>>()?;
         Ok(item)
     }
+}
+
+/// `item` with its labels, taken from `labels`.
+fn with_labels(mut item: Item, labels: &mut HashMap<String, Vec<Label>>) -> Item {
+    item.labels = labels.get(&item.key.to_string()).cloned().unwrap_or_default();
+    item
 }
 
 /// Reads the item columns starting at `at` (see [`ITEM_COLUMNS`]); labels come separately.

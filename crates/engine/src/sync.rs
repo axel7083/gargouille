@@ -1,0 +1,303 @@
+use std::collections::HashMap;
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
+
+use gargouille_model::{Care, Timestamp};
+use gargouille_source::{Auth, Error as SourceError, FeedConfig, FeedState, Poll, Quota, SourceKind};
+use gargouille_store::{FeedCursor, Tier};
+
+use crate::tokens::{TokenStore, Tokens};
+use crate::{Notification, Shared, inbox};
+
+/// The longest wait after repeated failures.
+const MAX_BACKOFF: Duration = Duration::from_mins(30);
+
+/// Connects every configured connection, then syncs each feed in its own task.
+pub(crate) async fn start(shared: Arc<Shared>, kinds: Vec<Arc<dyn SourceKind>>, tokens: Arc<dyn TokenStore>) {
+    let kinds: HashMap<&str, Arc<dyn SourceKind>> = kinds.iter().map(|kind| (kind.id(), Arc::clone(kind))).collect();
+    for connection in &shared.sources.connections {
+        let outcome = async {
+            let kind = kinds
+                .get(connection.kind.as_str())
+                .ok_or_else(|| format!("unknown source kind {:?}", connection.kind))?;
+            let loaded = match connection.auth {
+                Auth::Token => Tokens::load(tokens.as_ref(), &connection.id)
+                    .await
+                    .map_err(|error| error.to_string())?,
+                Auth::None => Tokens::default(),
+            };
+            kind.connect(connection, &loaded).map_err(|error| error.to_string())
+        }
+        .await;
+        let error = match outcome {
+            Ok(connector) => {
+                shared
+                    .connectors
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(connection.id.clone(), connector);
+                None
+            }
+            Err(error) => {
+                tracing::warn!(connection = connection.id, "cannot connect: {error}");
+                Some(error)
+            }
+        };
+        shared.status.send_modify(|status| {
+            let entry = status.connections.entry(connection.id.clone()).or_default();
+            entry.connected = error.is_none();
+            entry.error = error;
+        });
+    }
+    for feed in shared.sources.feeds.clone() {
+        tokio::spawn(run_feed(Arc::clone(&shared), feed));
+    }
+}
+
+/// Polls `feed` forever: store what it returns, tell the frontends, wait, again.
+async fn run_feed(shared: Arc<Shared>, feed: FeedConfig) {
+    let Ok(connector) = shared.connector(&feed.connection) else {
+        shared.status.send_modify(|status| {
+            status.feeds.entry(feed.id.clone()).or_default().error =
+                Some(format!("connection {:?} is not connected", feed.connection));
+        });
+        return;
+    };
+    let mut failures = 0u32;
+    let mut wake = shared.wake.subscribe();
+    loop {
+        // What arrives from now on wakes the next wait; an earlier request is served by this poll.
+        wake.mark_unchanged();
+        shared
+            .status
+            .send_modify(|status| status.feeds.entry(feed.id.clone()).or_default().syncing = true);
+        let id = feed.id.clone();
+        let previous = shared
+            .store(move |store| store.read(|r| r.feed_cursor(&id)))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let state = FeedState {
+            cursor: previous.cursor.clone(),
+            etag: previous.etag.clone(),
+            last_poll_at: previous.last_poll_at,
+        };
+        let now = Timestamp::now();
+        let wait = match connector.poll(&feed, &state).await {
+            Ok(poll) => {
+                failures = 0;
+                let wait = pace(shared.poll_interval, poll.next_poll_after, poll.quota);
+                if let Err(error) = store_poll(&shared, &feed, &previous, poll, now, wait).await {
+                    tracing::error!(feed = feed.id, "cannot store a poll: {error}");
+                }
+                notify_new(&shared).await;
+                wait
+            }
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                let wait = backoff(shared.poll_interval, failures, &error);
+                record_failure(&shared, &feed, previous, &error, now, wait).await;
+                wait
+            }
+        };
+        shared.status.send_modify(|status| {
+            let entry = status.feeds.entry(feed.id.clone()).or_default();
+            entry.syncing = false;
+            entry.polls += 1;
+            entry.next_poll_at = Some(later(now, wait));
+        });
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            _ = wake.changed() => {}
+        }
+    }
+}
+
+async fn store_poll(
+    shared: &Shared,
+    feed: &FeedConfig,
+    previous: &FeedCursor,
+    poll: Poll,
+    now: Timestamp,
+    wait: Duration,
+) -> crate::Result<()> {
+    let cursor = FeedCursor {
+        cursor: poll.state.cursor.clone(),
+        // An incomplete read keeps the previous ETag: the next poll then reads everything again.
+        etag: if poll.complete {
+            poll.state.etag.clone()
+        } else {
+            previous.etag.clone()
+        },
+        next_poll_at: Some(later(now, wait)),
+        last_poll_at: Some(now),
+        last_error: None,
+    };
+    let (feed_id, connection) = (feed.id.clone(), feed.connection.clone());
+    let quota = poll.quota;
+    let ((), commit) = shared
+        .store(move |store| {
+            store.write(|w| {
+                if !poll.unchanged {
+                    w.put_feed(&feed_id, &connection, &poll.entries, poll.complete)?;
+                }
+                w.put_feed_cursor(&feed_id, &connection, &cursor)?;
+                w.connection_reached(&connection, quota)
+            })
+        })
+        .await?;
+    shared.publish(commit);
+    shared.status.send_modify(|status| {
+        let feed_status = status.feeds.entry(feed.id.clone()).or_default();
+        feed_status.last_poll_at = Some(now);
+        feed_status.error = None;
+        let connection_status = status.connections.entry(feed.connection.clone()).or_default();
+        connection_status.offline_since = None;
+        connection_status.error = None;
+        if quota.is_some() {
+            connection_status.quota = quota;
+        }
+    });
+    Ok(())
+}
+
+async fn record_failure(
+    shared: &Shared,
+    feed: &FeedConfig,
+    previous: FeedCursor,
+    error: &SourceError,
+    now: Timestamp,
+    wait: Duration,
+) {
+    tracing::warn!(feed = feed.id, "poll failed: {error}");
+    let message = error.to_string();
+    let offline = matches!(error, SourceError::Unreachable(_));
+    let cursor = FeedCursor {
+        last_error: Some(message.clone()),
+        next_poll_at: Some(later(now, wait)),
+        ..previous
+    };
+    let (feed_id, connection, stored_error) = (feed.id.clone(), feed.connection.clone(), message.clone());
+    let stored = shared
+        .store(move |store| {
+            store.write(|w| {
+                w.put_feed_cursor(&feed_id, &connection, &cursor)?;
+                w.connection_failed(&connection, &stored_error, offline, now)
+            })
+        })
+        .await;
+    if let Ok(((), commit)) = stored {
+        shared.publish(commit);
+    }
+    shared.status.send_modify(|status| {
+        status.feeds.entry(feed.id.clone()).or_default().error = Some(message.clone());
+        let connection_status = status.connections.entry(feed.connection.clone()).or_default();
+        connection_status.error = Some(message);
+        if offline {
+            connection_status.offline_since.get_or_insert(now);
+        }
+    });
+}
+
+/// Tells the user once about each new "needs me" item (updated after the engine started).
+async fn notify_new(shared: &Shared) {
+    let started_at = shared.started_at;
+    let fresh = shared
+        .store(move |store| {
+            let rows = inbox::merge(store.read(|r| r.entries())?);
+            let mut fresh = Vec::new();
+            for row in rows {
+                let version = row.item.updated_at;
+                if row.care != Care::NeedsMe || row.done || version < started_at {
+                    continue;
+                }
+                // Checked and recorded in one transaction: two feeds finishing together tell once.
+                let (new, _) =
+                    store.write(|w| w.record_notified(&row.item.key, version, Tier::Interrupt, Timestamp::now()))?;
+                if new {
+                    fresh.push(row.item);
+                }
+            }
+            Ok(fresh)
+        })
+        .await;
+    match fresh {
+        Ok(items) => {
+            for item in items {
+                let _ = shared.notifications.send(Notification {
+                    key: item.key,
+                    title: item.title,
+                    url: item.url,
+                });
+            }
+        }
+        Err(error) => tracing::error!("cannot compute notifications: {error}"),
+    }
+}
+
+/// How long to wait before the next poll: the configured interval, or longer when the source asks
+/// for it; four times longer when the quota runs low.
+pub(crate) fn pace(interval: Duration, server: Option<Duration>, quota: Option<Quota>) -> Duration {
+    let base = server.map_or(interval, |server| server.max(interval));
+    let low = quota.is_some_and(|quota| quota.limit > 0 && quota.remaining.saturating_mul(4) < quota.limit);
+    if low { base.saturating_mul(4) } else { base }
+}
+
+/// How long to wait after `failures` failures in a row: until the quota resets when it is spent,
+/// otherwise doubling up to [`MAX_BACKOFF`].
+pub(crate) fn backoff(interval: Duration, failures: u32, error: &SourceError) -> Duration {
+    if let SourceError::RateLimited {
+        reset_at: Some(reset_at),
+    } = error
+    {
+        let until_reset = u64::try_from(reset_at.0.saturating_sub(Timestamp::now().0)).unwrap_or(0);
+        return Duration::from_millis(until_reset).max(interval);
+    }
+    let factor = 2u32.saturating_pow(failures.saturating_sub(1).min(16));
+    interval.saturating_mul(factor).min(MAX_BACKOFF)
+}
+
+fn later(now: Timestamp, wait: Duration) -> Timestamp {
+    Timestamp(
+        now.0
+            .saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn the_server_may_ask_for_longer_never_shorter() {
+        assert_eq!(
+            pace(MINUTE, Some(Duration::from_secs(120)), None),
+            Duration::from_secs(120)
+        );
+        assert_eq!(pace(MINUTE, Some(Duration::from_secs(10)), None), MINUTE);
+    }
+
+    #[test]
+    fn a_low_quota_slows_polling_down() {
+        let quota = |remaining| {
+            Some(Quota {
+                remaining,
+                limit: 5000,
+                reset_at: None,
+            })
+        };
+        assert_eq!(pace(MINUTE, None, quota(4000)), MINUTE);
+        assert_eq!(pace(MINUTE, None, quota(1000)), MINUTE * 4);
+    }
+
+    #[test]
+    fn failures_back_off_up_to_a_ceiling() {
+        let offline = SourceError::Unreachable("vpn".into());
+        assert_eq!(backoff(MINUTE, 1, &offline), MINUTE);
+        assert_eq!(backoff(MINUTE, 3, &offline), MINUTE * 4);
+        assert_eq!(backoff(MINUTE, 30, &offline), MAX_BACKOFF);
+    }
+}

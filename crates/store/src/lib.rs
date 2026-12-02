@@ -22,8 +22,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use gargouille_model::Revision;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
-pub use read::{FeedRow, Reader, UserState};
-pub use write::{FeedCursor, Writer};
+pub use read::{ConnectionRow, EntryRow, FeedRow, Reader, Tier, UserState, WriteRow};
+pub use write::{FeedCursor, Origin, Writer};
 
 /// The cache's schema version: bump it with any change to `sql/cache.sql`.
 pub const CACHE_VERSION: i64 = 1;
@@ -155,7 +155,7 @@ impl Store {
         let connection = lock(&self.readers).pop();
         let connection = match connection {
             Some(connection) => connection,
-            None => connect(&self.path)?,
+            None => connect_reader(&self.path)?,
         };
         let result = read(&Reader::new(&connection));
         let mut readers = lock(&self.readers);
@@ -222,6 +222,14 @@ fn connect(path: &Path) -> Result<Connection> {
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "synchronous", "NORMAL")?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(connection)
+}
+
+/// A read-only connection: the writer created the file and set WAL, which persists in it.
+fn connect_reader(path: &Path) -> Result<Connection> {
+    let connection =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
     Ok(connection)
 }
 

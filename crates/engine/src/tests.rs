@@ -1,0 +1,458 @@
+//! The engine against a fake source kind: scripted polls, recorded writes.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Timestamp};
+use gargouille_source::{
+    Account, ConnectionConfig, Connector, Error as SourceError, FeedConfig, FeedKind, FeedState, Poll, Receipt,
+    Secrets, SourceKind, TokenUse,
+};
+
+use crate::{Engine, EngineOptions, Error, InboxQuery, Origin, SourcesConfig, TokenStore};
+
+// ----- a fake source kind -----
+
+#[derive(Default)]
+struct Script {
+    polls: Mutex<VecDeque<Result<Poll, SourceError>>>,
+    performed: Mutex<Vec<(ItemKey, Action)>>,
+    tokens_seen: Mutex<Option<String>>,
+    follow_up: Mutex<Option<Action>>,
+}
+
+struct FakeKind(Arc<Script>);
+struct FakeConnector(Arc<Script>);
+
+impl SourceKind for FakeKind {
+    fn id(&self) -> &'static str {
+        "fake"
+    }
+
+    fn feed_kinds(&self) -> &'static [FeedKind] {
+        &[FeedKind {
+            id: "notifications",
+            label: "Notifications",
+        }]
+    }
+
+    fn connect(
+        &self,
+        connection: &ConnectionConfig,
+        secrets: &dyn Secrets,
+    ) -> gargouille_source::Result<Arc<dyn Connector>> {
+        *self.0.tokens_seen.lock().unwrap() = secrets.token(&connection.id, TokenUse::Read);
+        Ok(Arc::new(FakeConnector(Arc::clone(&self.0))))
+    }
+}
+
+impl Connector for FakeConnector {
+    fn account(&self) -> BoxFuture<'_, gargouille_source::Result<Account>> {
+        Box::pin(async {
+            Ok(Account {
+                login: "me".into(),
+                scopes: Vec::new(),
+                can_write: true,
+            })
+        })
+    }
+
+    fn poll<'a>(
+        &'a self,
+        _feed: &'a FeedConfig,
+        state: &'a FeedState,
+    ) -> BoxFuture<'a, gargouille_source::Result<Poll>> {
+        let next = self.0.polls.lock().unwrap().pop_front();
+        let state = state.clone();
+        Box::pin(async move { next.unwrap_or_else(|| Ok(unchanged(state))) })
+    }
+
+    fn actions(&self, _item: &Item, _sections: &[gargouille_model::Section]) -> Vec<Action> {
+        vec![Action::MarkDone]
+    }
+
+    fn perform<'a>(
+        &'a self,
+        key: &'a ItemKey,
+        action: &'a Action,
+    ) -> BoxFuture<'a, gargouille_source::Result<Receipt>> {
+        self.0.performed.lock().unwrap().push((key.clone(), action.clone()));
+        let follow_ups = match action {
+            Action::Comment { .. } => self.0.follow_up.lock().unwrap().take().into_iter().collect(),
+            _ => Vec::new(),
+        };
+        Box::pin(async move {
+            Ok(Receipt {
+                follow_ups,
+                ..Receipt::default()
+            })
+        })
+    }
+}
+
+fn unchanged(state: FeedState) -> Poll {
+    Poll {
+        entries: Vec::new(),
+        unchanged: true,
+        complete: true,
+        state,
+        next_poll_after: None,
+        quota: None,
+    }
+}
+
+fn poll(entries: Vec<FeedEntry>, etag: &str) -> Poll {
+    Poll {
+        entries,
+        unchanged: false,
+        complete: true,
+        state: FeedState {
+            etag: Some(etag.into()),
+            ..FeedState::default()
+        },
+        next_poll_after: None,
+        quota: None,
+    }
+}
+
+fn key(number: u64) -> ItemKey {
+    ItemKey::change("fake", "example.com", "acme/widget", number)
+}
+
+fn entry(number: u64, reason: Reason, updated_at: Timestamp) -> FeedEntry {
+    FeedEntry {
+        item: Item {
+            key: key(number),
+            connection: "fake".into(),
+            item_type: ItemType::PullRequest,
+            title: format!("Change {number}"),
+            state: ItemState::Open,
+            url: format!("https://example.com/acme/widget/pull/{number}"),
+            author: Some("someone".into()),
+            author_is_bot: false,
+            created_at: None,
+            updated_at,
+            labels: Vec::new(),
+            ext: None,
+        },
+        thread: Some(format!("thread-{number}")),
+        reason: Some(reason),
+        unread: true,
+        position: None,
+        board_status: None,
+        board_color: None,
+    }
+}
+
+// ----- a token store and a temp folder -----
+
+struct FakeTokens;
+
+impl TokenStore for FakeTokens {
+    fn get<'a>(&'a self, account: &'a str) -> BoxFuture<'a, crate::Result<Option<String>>> {
+        Box::pin(async move { Ok((account == "fake").then(|| "read-token".to_owned())) })
+    }
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "gargouille-engine-{}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            Timestamp::now().0
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const SOURCES: &str = r#"
+[[connection]]
+id = "fake"
+kind = "fake"
+url = "https://example.com"
+
+[[feed]]
+id = "inbox"
+connection = "fake"
+kind = "notifications"
+"#;
+
+fn start(dir: &TempDir, script: &Arc<Script>) -> Engine {
+    Engine::start(EngineOptions {
+        database: dir.0.join("gargouille.db"),
+        sources: SourcesConfig::parse(SOURCES).unwrap(),
+        kinds: vec![Arc::new(FakeKind(Arc::clone(script)))],
+        tokens: Arc::new(FakeTokens),
+        poll_interval: Duration::from_secs(3600),
+    })
+    .unwrap()
+}
+
+/// Waits (up to 5 s) until `check` holds.
+fn eventually(mut check: impl FnMut() -> bool) {
+    for _ in 0..500 {
+        if check() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the condition never held");
+}
+
+fn inbox(engine: &Engine, query: InboxQuery) -> Vec<crate::InboxRow> {
+    futures::executor::block_on(engine.inbox(query)).unwrap()
+}
+
+// ----- tests -----
+
+#[test]
+fn a_poll_reaches_the_inbox_and_its_changes_are_published() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, Timestamp(100)),
+            entry(2, Reason::Subscribed, Timestamp(90)),
+        ],
+        "e1",
+    )));
+    let engine = start(&dir, &script);
+    let mut changes = engine.changes();
+
+    eventually(|| inbox(&engine, InboxQuery::default()).len() == 2);
+    let needs_me = inbox(
+        &engine,
+        InboxQuery {
+            care: Some(Care::NeedsMe),
+            ..InboxQuery::default()
+        },
+    );
+    assert_eq!(needs_me.len(), 1);
+    assert_eq!(needs_me[0].item.key, key(1));
+    assert_eq!(script.tokens_seen.lock().unwrap().as_deref(), Some("read-token"));
+    // The poll was stored before we subscribed or after: either way the store is the truth, and
+    // a later change is published.
+    futures::executor::block_on(engine.set_care(key(2), Some(Care::Later))).unwrap();
+    let commit = futures::executor::block_on(async {
+        loop {
+            let commit = changes.recv().await.unwrap();
+            if commit
+                .changes
+                .iter()
+                .any(|change| change.entity == gargouille_store::Entity::ItemState)
+            {
+                return commit;
+            }
+        }
+    });
+    assert_eq!(commit.changes[0].key, key(2).to_string());
+}
+
+#[test]
+fn done_hides_an_item_here_and_marks_it_done_at_its_source() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::Mention, Timestamp(100))], "e1")));
+    let engine = start(&dir, &script);
+    eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
+
+    futures::executor::block_on(engine.mark_done(key(1), Origin::Cli)).unwrap();
+    assert!(
+        inbox(&engine, InboxQuery::default()).is_empty(),
+        "hidden at once, before the source answers"
+    );
+    eventually(|| script.performed.lock().unwrap().contains(&(key(1), Action::MarkDone)));
+
+    let writes = engine.shared.store.read(|r| r.writes(10)).unwrap();
+    eventually(|| {
+        engine
+            .shared
+            .store
+            .read(|r| r.writes(10))
+            .unwrap()
+            .first()
+            .is_some_and(|w| w.status == "ok")
+    });
+    assert_eq!(
+        (writes[0].action.as_str(), writes[0].origin.as_str()),
+        ("mark_done", "cli")
+    );
+}
+
+#[test]
+fn a_follow_up_is_performed_and_logged_with_its_parent() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::Mention, Timestamp(100))], "e1")));
+    *script.follow_up.lock().unwrap() = Some(Action::MarkDone);
+    let engine = start(&dir, &script);
+    eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
+
+    futures::executor::block_on(engine.perform(key(1), Action::Comment { body: "LGTM".into() }, Origin::Click))
+        .unwrap();
+
+    let writes = engine.shared.store.read(|r| r.writes(10)).unwrap();
+    assert_eq!(writes.len(), 2);
+    let (follow_up, comment) = (&writes[0], &writes[1]);
+    assert_eq!((comment.action.as_str(), comment.status.as_str()), ("comment", "ok"));
+    assert_eq!(
+        (follow_up.action.as_str(), follow_up.origin.as_str()),
+        ("mark_done", "follow_up")
+    );
+    assert_eq!(follow_up.parent, Some(comment.id));
+}
+
+/// Waits until the feed was read more than `before` times, and the reader is idle again.
+fn polled_after(engine: &Engine, before: u64) {
+    let status = engine.status();
+    eventually(|| {
+        status
+            .borrow()
+            .feeds
+            .get("inbox")
+            .is_some_and(|feed| !feed.syncing && feed.polls > before)
+    });
+}
+
+fn last_poll(engine: &Engine) -> u64 {
+    engine.status().borrow().feeds.get("inbox").map_or(0, |feed| feed.polls)
+}
+
+#[test]
+fn a_new_needs_me_item_is_notified_once() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let fresh = Timestamp(Timestamp::now().0 + 60_000);
+    let engine = start(&dir, &script);
+    // The first poll (nothing scripted: unchanged) is done before we listen.
+    polled_after(&engine, 0);
+    let mut notifications = engine.notifications();
+
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, fresh),
+            entry(2, Reason::Mention, Timestamp(1)),
+        ],
+        "e1",
+    )));
+    let before = last_poll(&engine);
+    engine.sync_now();
+    polled_after(&engine, before);
+    let first = notifications.try_recv().unwrap();
+    assert_eq!(first.key, key(1), "item 2 was known long before the engine started");
+    assert!(notifications.try_recv().is_err());
+
+    // The same version again: not told twice.
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, fresh)], "e2")));
+    let before = last_poll(&engine);
+    engine.sync_now();
+    polled_after(&engine, before);
+    assert!(script.polls.lock().unwrap().is_empty(), "the second poll ran");
+    assert!(notifications.try_recv().is_err(), "the same version is not told twice");
+}
+
+#[test]
+fn a_sync_requested_while_a_feed_is_read_is_not_lost() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start(&dir, &script);
+    polled_after(&engine, 0);
+    // Ask twice in a row: the second request lands while the first poll may be running.
+    let before = last_poll(&engine);
+    engine.sync_now();
+    engine.sync_now();
+    polled_after(&engine, before);
+    let between = last_poll(&engine);
+    // Whatever the timing, one more poll follows a request made during a poll.
+    engine.sync_now();
+    polled_after(&engine, between);
+}
+
+#[test]
+fn done_on_an_item_whose_source_is_not_connected_says_so() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::Mention, Timestamp(100))], "e1")));
+    let engine = start(&dir, &script);
+    eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
+    engine.shared.connectors.write().unwrap().clear();
+
+    let outcome = futures::executor::block_on(engine.mark_done(key(1), Origin::Cli));
+
+    assert!(matches!(outcome, Err(Error::NotConnected(_))), "{outcome:?}");
+    assert!(inbox(&engine, InboxQuery::default()).is_empty(), "still done here");
+}
+
+#[test]
+fn dropping_the_engine_inside_async_code_neither_blocks_nor_panics() {
+    let dir = TempDir::new();
+    let engine = start(&dir, &Arc::new(Script::default()));
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    runtime.block_on(async move { drop(engine) });
+}
+
+#[test]
+fn a_failing_source_is_reported_in_the_status() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Err(SourceError::Unreachable("VPN down".into())));
+    let engine = start(&dir, &script);
+    let status = engine.status();
+    eventually(|| {
+        status
+            .borrow()
+            .connections
+            .get("fake")
+            .is_some_and(|c| c.offline_since.is_some())
+    });
+    let status = status.borrow();
+    assert!(
+        status.feeds["inbox"]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("VPN down"))
+    );
+}
+
+#[test]
+fn writing_to_an_unknown_item_is_an_error() {
+    let dir = TempDir::new();
+    let engine = start(&dir, &Arc::new(Script::default()));
+    let outcome = futures::executor::block_on(engine.perform(key(9), Action::MarkRead, Origin::Cli));
+    assert!(matches!(outcome, Err(Error::UnknownItem(_))));
+}

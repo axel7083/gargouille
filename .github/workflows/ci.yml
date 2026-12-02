@@ -30,7 +30,7 @@ jobs:
         if: runner.os == 'Linux'
         uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
         with:
-          packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1
+          packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1
           version: "1"
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       - name: Format
@@ -98,7 +98,7 @@ jobs:
         if: runner.os == 'Linux'
         uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
         with:
-          packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1
+          packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1
           version: "1"
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -108,6 +108,20 @@ jobs:
         run: cargo clippy --profile ci --workspace --all-targets --all-features --locked -- -D warnings
       - name: Tests
         run: cargo nextest run --cargo-profile ci --workspace --all-features --locked
+      # `--all-features` turns on `e2e-key`: the release channel's own tests run without it.
+      - name: Tests, default features (the release channel)
+        if: runner.os == 'Linux'
+        run: cargo nextest run --cargo-profile ci --workspace --locked
+      - name: The end-to-end key cannot reach a release build
+        if: runner.os == 'Linux'
+        shell: bash
+        # It must fail, and for that reason, not another.
+        run: |
+          if cargo check --release --locked -p gargouille-update --features e2e-key > guard.log 2>&1; then
+            echo "::error::a release build with the e2e-key feature compiled"
+            exit 1
+          fi
+          grep -q "must never reach a release build" guard.log || { cat guard.log; exit 1; }
 
   visual:
     name: visual
@@ -122,7 +136,7 @@ jobs:
       - name: Linux libraries for gpui, LLVM for the pinned Mesa
         uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
         with:
-          packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1 libllvm22
+          packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1 libllvm22
           version: "1"
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       - name: Golden images
@@ -154,7 +168,7 @@ jobs:
         if: runner.os == 'Linux'
         uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
         with:
-          packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1 xvfb mesa-vulkan-drivers
+          packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1 xvfb mesa-vulkan-drivers
           version: "1"
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       - name: The app starts and opens its window (Linux, on Xvfb)

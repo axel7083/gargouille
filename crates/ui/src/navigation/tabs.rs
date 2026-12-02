@@ -30,6 +30,7 @@ pub enum TabVariant {
 pub struct Tab {
     label: SharedString,
     icon: Option<IconName>,
+    leading: Option<SuffixBuilder>,
     suffix: Option<SuffixBuilder>,
     on_close: Option<(SharedString, CloseHandler)>,
 }
@@ -40,6 +41,7 @@ impl Tab {
         Self {
             label: label.into(),
             icon: None,
+            leading: None,
             suffix: None,
             on_close: None,
         }
@@ -49,6 +51,14 @@ impl Tab {
     #[must_use]
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Something before the label instead of an icon: what an item is and where it comes from
+    /// (an [`ItemIcon`](crate::ItemIcon) with its [`SourceMark`](crate::SourceMark)).
+    #[must_use]
+    pub fn leading(mut self, leading: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        self.leading = Some(Rc::new(leading));
         self
     }
 
@@ -160,6 +170,9 @@ impl RenderOnce for TabBar {
             // As a prefix: gpui-kit draws a tab given an icon as that icon alone.
             if let Some(icon) = tab.icon {
                 kit = kit.prefix(div().pl(Space::Sm).flex().items_center().child(Icon::new(icon)));
+            }
+            if let Some(leading) = tab.leading {
+                kit = kit.prefix(div().pl(Space::Sm).flex().items_center().child(SuffixSlot(leading)));
             }
             let close = tab.on_close.map(|(label, handler)| {
                 Button::icon(("tab-close", index), IconName::Close, label)

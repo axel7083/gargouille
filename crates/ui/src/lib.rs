@@ -32,6 +32,7 @@ pub use display::{
     Spinner, Tag, TagVariant,
 };
 pub use forms::{Checkbox, Combobox, Field, Form, Input, RadioGroup, Select, Switch, Textarea};
+/// The icons components take: Lucide's, those registered in [`Assets`].
 pub use gpui_kit::assets::IconName;
 pub use gpui_kit::component::IndexPath;
 /// The state of the form controls, created by the view that owns them.
@@ -39,7 +40,6 @@ pub use gpui_kit::component::combobox::{ComboboxEvent, ComboboxState};
 pub use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 pub use gpui_kit::component::searchable_list::{SearchableListDelegate, SearchableListItem, SearchableVec};
 pub use gpui_kit::component::select::{SelectEvent, SelectState};
-/// The icons components take: Lucide's, those registered in [`Assets`].
 pub use island::{ISLAND_GROUP, Island};
 pub use item::{ItemIcon, StateBadge};
 pub use list_row::ListRow;

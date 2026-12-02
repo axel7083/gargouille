@@ -15,13 +15,12 @@ pub struct Writer<'a> {
     touched: BTreeSet<Change>,
 }
 
-/// Where a write came from.
+/// Where a write came from. (The first migration also allows `cli`, from a command-line client
+/// that no longer exists; applied migrations are never edited.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     /// A click in the desktop app.
     Click,
-    /// An explicit CLI command.
-    Cli,
     /// A follow-up of another write.
     FollowUp,
     /// An agent session.
@@ -32,7 +31,6 @@ impl Origin {
     fn as_str(self) -> &'static str {
         match self {
             Self::Click => "click",
-            Self::Cli => "cli",
             Self::FollowUp => "follow_up",
             Self::Agent => "agent",
         }

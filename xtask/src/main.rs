@@ -3,7 +3,7 @@
 //! Commands:
 //! - `check-docs`: the crate table of `docs/architecture.md` lists exactly the workspace's packages.
 //! - `check-deps`: no gpui crate twice in the graph (gpui-kit pins them together), and no gpui in
-//!   the backend crates (the CLI builds without it).
+//!   the backend crates (they stay testable without a GPU).
 //! - `visual [cargo test arguments]`: the golden-image test of the component stories, with the
 //!   pinned Mesa (Linux).
 //! - `flatpak`: the Flatpak, built, linted, installed for the user and run (Linux).
@@ -117,7 +117,7 @@ fn check_deps() -> Result<()> {
     }
     let leaks = backend_crates_reaching_gpui(&metadata)?;
     if !leaks.is_empty() {
-        bail!("backend crates depend on gpui (only {UI_CRATES:?} may; the CLI must build without it): {leaks:?}");
+        bail!("backend crates depend on gpui (only {UI_CRATES:?} may; the backend stays testable without a GPU): {leaks:?}");
     }
     let async_runtimes = desktop_runtime_dependencies(&metadata);
     if !async_runtimes.is_empty() {
@@ -147,7 +147,7 @@ fn desktop_runtime_dependencies(metadata: &cargo_metadata::Metadata) -> Vec<Stri
 }
 
 /// The crates allowed to depend on gpui: the desktop app and what only it uses. Every other
-/// workspace crate is backend, shared with the CLI.
+/// workspace crate is backend, testable without a GPU.
 const UI_CRATES: &[&str] = &["gargouille", "gargouille-ui", "gargouille-update", "xtask"];
 
 /// The backend crates whose dependencies (normal ones, transitively) include a `gpui*` crate.

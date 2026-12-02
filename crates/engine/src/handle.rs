@@ -56,7 +56,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             Ok(42)
         });
-        // A plain executor, as gpui's foreground or the CLI would use: no tokio context here.
+        // A plain executor, as gpui's foreground or a test would use: no tokio context here.
         assert_eq!(futures::executor::block_on(handle).unwrap(), 42);
     }
 

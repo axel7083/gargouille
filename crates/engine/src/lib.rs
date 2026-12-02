@@ -1,11 +1,11 @@
-//! Gargouille's backend facade, used by the CLI and the desktop app.
+//! Gargouille's backend facade, used by the desktop app.
 //!
 //! The engine owns a tokio runtime, the store and a connector per configured connection. It
 //! syncs every feed in the background, answers queries, performs writes, decides what needs the
 //! user and tells the frontends what changed. It never depends on gpui.
 //!
 //! Every call returns a [`Handle`]: the work runs on the engine's runtime, and the handle can be
-//! awaited on any executor (gpui's, the CLI's), so a UI thread never waits on the network or the
+//! awaited on any executor (gpui's, a test's), so a UI thread never waits on the network or the
 //! database.
 
 mod attention;
@@ -47,13 +47,10 @@ pub struct EngineOptions {
     pub kinds: Vec<Arc<dyn SourceKind>>,
     /// Where tokens come from (the system keychain; a fake in tests).
     pub tokens: Arc<dyn TokenStore>,
-    /// How often feeds are polled, at least (sources may ask for longer).
+    /// How often feeds are polled, at least (sources may ask for longer). Feeds are read once
+    /// [`Engine::sync_in_background`] is called, after subscribing: a notification sent before
+    /// anyone listens is lost.
     pub poll_interval: Duration,
-    /// Read the feeds in the background from the start. Off for one-shot commands, which read
-    /// them with [`Engine::sync_once`], and for frontends that must listen first (a notification
-    /// sent before anyone listens is lost): they call [`Engine::sync_in_background`] once they
-    /// subscribed.
-    pub background_sync: bool,
 }
 
 impl std::fmt::Debug for EngineOptions {
@@ -63,7 +60,6 @@ impl std::fmt::Debug for EngineOptions {
             .field("sources", &self.sources)
             .field("kinds", &self.kinds.iter().map(|kind| kind.id()).collect::<Vec<_>>())
             .field("poll_interval", &self.poll_interval)
-            .field("background_sync", &self.background_sync)
             .finish_non_exhaustive()
     }
 }
@@ -249,7 +245,6 @@ impl Engine {
             Arc::clone(&shared),
             options.kinds,
             options.tokens,
-            options.background_sync,
         ));
         Ok(Self {
             shared,

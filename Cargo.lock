@@ -2384,27 +2384,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gargouille-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "futures",
- "gargouille-engine",
- "gargouille-github",
- "gargouille-gitlab",
- "gargouille-jira",
- "gargouille-model",
- "gargouille-platform",
- "gargouille-source",
- "notify-rust",
- "serde_json",
- "toml 1.2.3+spec-1.1.0",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "gargouille-engine"
 version = "0.1.0"
 dependencies = [

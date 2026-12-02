@@ -38,8 +38,6 @@ keyring = "4"
 jiff = { version = "1", default-features = false, features = ["std"] }
 # PNG only: the version gpui already uses.
 image = { version = "0.25", default-features = false, features = ["png"] }
-# Desktop notifications from the CLI; the version gpui already uses on Linux.
-notify-rust = "4"
 # The version and features gpui already uses on Linux: one oo7, and no tokio runtime needed.
 oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
 regex = "1"

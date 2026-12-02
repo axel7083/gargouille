@@ -16,7 +16,7 @@ outside it, such as a new major version or a new gpui-kit.
 | Crate | For | Why this one |
 |---|---|---|
 | `anyhow` | Errors in the app, `xtask` and test support | The standard for application errors |
-| `clap` | `gargouille` and `gargouille-cli`: the command line | The standard; derive API |
+| `clap` | `gargouille`: the command line (`gargouille update`) | The standard; derive API |
 | `base64` | `gargouille-update`: reading the minisign key id | The standard; the version the updater and reqwest already use |
 | `cargo-packager-updater` (git revision) | `gargouille-update`: checking, verifying and installing updates | Signed packages and signed versions ([decision](decisions/0004-updater.md)); pinned to a revision of its main branch for the version check |
 | `cargo_metadata` | `xtask`: the workspace's packages | Typed `cargo metadata`, maintained by the Rust tooling community |
@@ -26,7 +26,6 @@ outside it, such as a new major version or a new gpui-kit.
 | `gpui-kit` (`=0.12.0`) | `gargouille-ui`: GPUI, its components, icons | The kit the app is built on. Pinned exactly: it pins `gpui-pre`, and a bump is reviewed by hand |
 | `image` (PNG only) | `gargouille-ui` feature `test-support`: reading and writing golden images | Already in the graph through gpui, same version |
 | `etcetera` | `gargouille-platform`: the platform's data, config, state and cache directories | Follows XDG (so the Flatpak sandbox), Apple and Windows conventions; two publishers, released within the year. `directories` and `dirs` have one publisher, and `directories` no release since January 2025 |
-| `notify-rust` | `gargouille-cli`: `watch --notify` | Already in the graph through gpui on Linux, same version; the standard cross-platform desktop notification crate. One publisher |
 | `oo7` (0.6, `async-std`) | `gargouille-platform` on Linux: the Secret Service, or the Secret portal inside the Flatpak | Two publishers (linux-credentials); the one crate that does both. The version and features gpui already uses, so there is one copy and no tokio runtime is needed |
 | `regex` | `gargouille-model`: fencing untrusted text | rust-lang organisation |
 | `reqwest` (rustls, no default provider) | `gargouille-source`: the HTTP client of every source kind | Already in the graph through the updater, same version; the de facto Rust HTTP client. One publisher (seanmonstar, hyper's author) |
@@ -37,9 +36,9 @@ outside it, such as a new major version or a new gpui-kit.
 | `sha2` | `xtask`: checking the pinned Mesa build | RustCrypto |
 | `thiserror` | Error types of library crates | The standard derive for `std::error::Error` |
 | `tokio` | `gargouille-engine`: its runtime (network, timers, the blocking pool for SQLite) | tokio-rs organisation |
-| `toml` | `gargouille-engine`: `sources.toml`; `gargouille-cli`: quoting the values it adds | toml-rs organisation |
+| `toml` | `gargouille-engine`: `sources.toml` | toml-rs organisation |
 | `toml_edit` | `gargouille-engine`: changing `sources.toml` from the settings while keeping the user's comments, order and spacing | toml-rs organisation, like `toml`; shares its parser and writer crates |
-| `tracing`, `tracing-subscriber` | `gargouille` and `gargouille-cli`: the log, on stderr | tokio-rs; the logging the Rust async ecosystem uses |
+| `tracing`, `tracing-subscriber` | `gargouille`: the log, on stderr | tokio-rs; the logging the Rust async ecosystem uses |
 
 ## Other inputs
 

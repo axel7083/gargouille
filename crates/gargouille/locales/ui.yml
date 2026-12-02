@@ -171,7 +171,33 @@ settings.token.none:
 settings.token.unknown:
   en: Looking in the keychain…
 settings.feeds.none:
-  en: No feeds yet
+  en: "No feeds yet: nothing is read from this connection"
+settings.feed.add:
+  en: Add a feed
+settings.feed.add.title:
+  en: "A new feed from %{connection}"
+settings.feed.kind:
+  en: What to read
+settings.feed.name:
+  en: Name
+settings.feed.cancel:
+  en: Cancel
+settings.error.feed_name:
+  en: The feed needs a name.
+settings.option.days:
+  en: Days of notifications to read
+settings.option.owner:
+  en: Project owner (user or organisation)
+settings.option.number:
+  en: Project number
+settings.option.status_field:
+  en: Status field
+settings.option.query:
+  en: JQL query
+settings.option.filter:
+  en: Filter id
+settings.option.board:
+  en: Board id
 settings.check:
   en: Check token
 settings.check.checking:

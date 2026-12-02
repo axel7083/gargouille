@@ -20,6 +20,7 @@ use crate::{Card, ItemIcon, ListRow, MetaLabel, StateBadge};
 mod actions;
 mod display;
 mod forms;
+mod navigation;
 mod overlays;
 
 /// One state of one component.
@@ -43,6 +44,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(display::stories());
     stories.extend(forms::stories());
     stories.extend(overlays::stories());
+    stories.extend(navigation::stories());
     stories.extend(items());
     stories
 }

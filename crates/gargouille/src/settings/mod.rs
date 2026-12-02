@@ -10,13 +10,14 @@ use std::sync::Arc;
 use gargouille_engine::{NewConnection, SourcesConfig, SourcesFile, account};
 use gargouille_source::{Auth, ConnectionConfig, FeedConfig, TokenUse};
 use gargouille_ui::{Card, Empty, MetaLabel};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::form::{field, v_form};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, IconName, IndexPath, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Context, ElementId, Entity, Role, SharedString, Subscription, Task, TestSupportExt as _,

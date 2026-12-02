@@ -1,9 +1,10 @@
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{
     InlineTokenContext, Input as KitInput, InputState, Textarea as KitTextarea, TextareaState,
 };
-use gpui_kit::component::{Icon, IconName, Sizable as _};
+use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window};
 

@@ -10,6 +10,7 @@ icon_assets!(
         CircleDot,
         CircleSlash,
         CircleQuestionMark,
+        Clock,
         GitMerge,
         GitPullRequest,
         GitPullRequestClosed,

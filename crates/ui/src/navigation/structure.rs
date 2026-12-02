@@ -1,0 +1,413 @@
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::breadcrumb::{Breadcrumb as KitBreadcrumb, BreadcrumbItem};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
+};
+
+use crate::Label;
+use crate::tokens::{ActiveDensity as _, ControlSize, Row, Space, Typography, TypographyExt as _, Width};
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type ToggleHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
+/// Where the user is, as a path of places, each clickable but the last.
+///
+/// Follows [shadcn-svelte's breadcrumb](https://www.shadcn-svelte.com/docs/components/breadcrumb).
+#[derive(IntoElement)]
+pub struct Breadcrumb {
+    id: ElementId,
+    label: SharedString,
+    items: Vec<(SharedString, Option<ClickHandler>)>,
+}
+
+impl Breadcrumb {
+    /// An empty path; `label` names it ("Location").
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            items: Vec::new(),
+        }
+    }
+
+    /// Adds a place that leads back there; repeat for several.
+    #[must_use]
+    pub fn link(
+        mut self,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.items.push((label.into(), Some(Rc::new(on_click))));
+        self
+    }
+
+    /// Adds the current place, last.
+    #[must_use]
+    pub fn current(mut self, label: impl Into<SharedString>) -> Self {
+        self.items.push((label.into(), None));
+        self
+    }
+}
+
+impl RenderOnce for Breadcrumb {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let size = cx.density().size();
+        let items = self.items.into_iter().map(|(label, handler)| {
+            let item = BreadcrumbItem::new(label);
+            match handler {
+                Some(handler) => item.on_click(move |event, window, cx| handler(event, window, cx)),
+                None => item,
+            }
+        });
+        div()
+            .id(self.id)
+            .test_support()
+            .role(Role::Navigation)
+            .aria_label(self.label)
+            .typography(size.typography())
+            .child(KitBreadcrumb::new().children(items))
+    }
+}
+
+/// A titled part that opens and closes: a section of an item, a group of a list.
+///
+/// Follows [shadcn-svelte's collapsible](https://www.shadcn-svelte.com/docs/components/collapsible).
+/// The chevron is before the title, where the eye starts.
+#[derive(IntoElement)]
+pub struct Collapsible {
+    id: ElementId,
+    title: SharedString,
+    count: Option<usize>,
+    open: bool,
+    trailing: Option<AnyElement>,
+    content: Option<AnyElement>,
+    on_toggle: Option<ToggleHandler>,
+}
+
+impl Collapsible {
+    /// A closed part titled `title`.
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            count: None,
+            open: false,
+            trailing: None,
+            content: None,
+            on_toggle: None,
+        }
+    }
+
+    /// How many things it holds, after the title.
+    #[must_use]
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
+    }
+
+    /// Whether it is open.
+    #[must_use]
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    /// Something at the end of the title: actions on the part.
+    #[must_use]
+    pub fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing = Some(element.into_any_element());
+        self
+    }
+
+    /// What it holds when open.
+    #[must_use]
+    pub fn content(mut self, content: impl IntoElement) -> Self {
+        self.content = Some(content.into_any_element());
+        self
+    }
+
+    /// What opening or closing does, given the new state.
+    #[must_use]
+    pub fn on_toggle(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Collapsible {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let height = cx.density().row_height(Row::OneLine);
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let open = self.open;
+        let on_toggle = self.on_toggle;
+        let header = div()
+            .id((self.id.clone(), "header"))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(self.title.clone())
+            .aria_expanded(open)
+            .h(height)
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
+            .px(Space::Xs)
+            .hover(move |row| row.bg(hover))
+            .when_some(on_toggle, |row, handler| {
+                row.on_click(move |_, window, cx| handler(&!open, window, cx))
+            })
+            .child(
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .text_color(muted),
+            )
+            .child(
+                Label::new(self.title)
+                    .id((self.id.clone(), "title"))
+                    .typography(Typography::Sm)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .children(self.count.map(|count| {
+                Label::new(count.to_string())
+                    .id((self.id.clone(), "count"))
+                    .typography(Typography::Sm)
+                    .muted(true)
+            }))
+            .child(div().flex_1())
+            .children(self.trailing);
+        div()
+            .id(self.id)
+            .flex()
+            .flex_col()
+            .child(header)
+            .when(open, |part| part.children(self.content))
+    }
+}
+
+/// Controls side by side, at the top of a panel: filters, sort, actions.
+///
+/// Follows gpui-kit's toolbar; drawn here, so any element fits in it.
+#[derive(IntoElement)]
+pub struct Toolbar {
+    id: ElementId,
+    label: SharedString,
+    start: Vec<AnyElement>,
+    end: Vec<AnyElement>,
+}
+
+impl Toolbar {
+    /// An empty toolbar; `label` names it.
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            start: Vec::new(),
+            end: Vec::new(),
+        }
+    }
+
+    /// Adds a control at the start; repeat for several.
+    #[must_use]
+    pub fn start(mut self, element: impl IntoElement) -> Self {
+        self.start.push(element.into_any_element());
+        self
+    }
+
+    /// Adds a control at the end; repeat for several.
+    #[must_use]
+    pub fn end(mut self, element: impl IntoElement) -> Self {
+        self.end.push(element.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for Toolbar {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let size: ControlSize = cx.density().size();
+        let border = cx.theme().border;
+        div()
+            .id(self.id)
+            .test_support()
+            .role(Role::Toolbar)
+            .aria_label(self.label)
+            .flex_shrink_0()
+            .h(Row::OneLine.toolbar(size))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
+            .px(Space::Sm)
+            .border_b_1()
+            .border_color(border)
+            .children(self.start)
+            .child(div().flex_1())
+            .children(self.end)
+    }
+}
+
+/// The line at the bottom of the window: sync state, counts, background work.
+///
+/// Follows gpui-kit's status bar; drawn here, in the type scale.
+#[derive(IntoElement)]
+pub struct StatusBar {
+    id: ElementId,
+    label: SharedString,
+    start: Vec<AnyElement>,
+    end: Vec<AnyElement>,
+}
+
+impl StatusBar {
+    /// An empty status bar; `label` names it.
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            start: Vec::new(),
+            end: Vec::new(),
+        }
+    }
+
+    /// Adds something at the start; repeat for several.
+    #[must_use]
+    pub fn start(mut self, element: impl IntoElement) -> Self {
+        self.start.push(element.into_any_element());
+        self
+    }
+
+    /// Adds something at the end; repeat for several.
+    #[must_use]
+    pub fn end(mut self, element: impl IntoElement) -> Self {
+        self.end.push(element.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for StatusBar {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (background, border, muted) = (theme.background, theme.border, theme.muted_foreground);
+        div()
+            .id(self.id)
+            .test_support()
+            .role(Role::Status)
+            .aria_label(self.label)
+            .flex_shrink_0()
+            .h(ControlSize::Sm.height())
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(Space::Md)
+            .px(Space::Sm)
+            .bg(background)
+            .border_t_1()
+            .border_color(border)
+            .text_color(muted)
+            .typography(Typography::Sm)
+            .children(self.start)
+            .child(div().flex_1())
+            .children(self.end)
+    }
+}
+
+/// Panels side by side (or one over the other) with handles between them to resize them.
+///
+/// Follows [shadcn-svelte's resizable](https://www.shadcn-svelte.com/docs/components/resizable)
+/// on gpui-kit's resizable panels.
+#[derive(IntoElement)]
+pub struct Resizable {
+    id: ElementId,
+    vertical: bool,
+    panels: Vec<(Option<Width>, AnyElement)>,
+}
+
+impl Resizable {
+    /// Panels side by side.
+    pub fn horizontal(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            vertical: false,
+            panels: Vec::new(),
+        }
+    }
+
+    /// Panels one over the other.
+    pub fn vertical(id: impl Into<ElementId>) -> Self {
+        Self {
+            vertical: true,
+            ..Self::horizontal(id)
+        }
+    }
+
+    /// Adds a panel `size` wide (or high), or sharing what is left when `None`.
+    #[must_use]
+    pub fn panel(mut self, size: Option<Width>, content: impl IntoElement) -> Self {
+        self.panels.push((size, content.into_any_element()));
+        self
+    }
+}
+
+impl RenderOnce for Resizable {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let rem = window.rem_size();
+        let group = if self.vertical {
+            v_resizable(self.id)
+        } else {
+            h_resizable(self.id)
+        };
+        self.panels.into_iter().fold(group, |group, (size, content)| {
+            let panel = resizable_panel().child(content);
+            group.child(match size {
+                Some(size) => panel.size(size.rems().to_pixels(rem)),
+                None => panel,
+            })
+        })
+    }
+}
+
+impl std::fmt::Debug for Breadcrumb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Breadcrumb")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Collapsible {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Collapsible")
+            .field("id", &self.id)
+            .field("open", &self.open)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Toolbar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Toolbar").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for StatusBar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StatusBar")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Resizable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Resizable")
+            .field("id", &self.id)
+            .field("panels", &self.panels.len())
+            .finish_non_exhaustive()
+    }
+}

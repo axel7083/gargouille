@@ -23,7 +23,7 @@ and stored in rems, so the whole interface scales with the base.
 | `Space` | `Xxs` 2, `Xs` 4, `Sm` 8, `Md` 12, `Lg` 16, `Xl` 24, `Xxl` 32 | Padding, gaps, margins: `.p(Space::Lg).gap(Space::Sm)` |
 | `Typography` | `Xs` 11/16, `Sm` 12/16, `Md` 14/20, `Lg` 16/24, `Xl` 20/28, `Mono` 13/20 (size/line height) | `.typography(Typography::Md)`; the weight is set where the text is used (below) |
 | `Radius` | `Sm` 3, `Md` 4, `Lg` 8, `Xl` 10, `Full` | `Sm` inside controls, `Md` controls, `Lg` cards, popovers and menus, `Xl` islands and dialogs, `Full` pills and circles only |
-| `Width` | `ListPane` 420, `Dialog` 480, `Sheet` 560 | Regions of the window, dialogs and sheets |
+| `Width` | `Sidebar` 240, `ListPane` 420, `Dialog` 480, `Sheet` 560 | Regions of the window, dialogs and sheets |
 | `ControlSize` | `Sm`, `Md`, `Lg` | A control's text, icon, padding and hit target together |
 | `Density` | `Compact` (default), `Comfortable` | The controls' default `ControlSize` (`Md`, `Lg`) and row heights: `OneLine` 28 or 32, `TwoLines` 44 or 52 |
 
@@ -131,6 +131,18 @@ and behave the same. Every link and card has a `ContextMenu`.
 | `AlertDialog` (`open_alert_dialog`) | A question to answer before going on: a title, the consequence, Cancel and a verb | [Alert Dialog](https://www.shadcn-svelte.com/docs/components/alert-dialog) | destructive |
 | `Sheet` (`open_sheet`) | A panel over the side of the window | [Sheet](https://www.shadcn-svelte.com/docs/components/sheet) | |
 | `Notification` (`push_notification`) | A message that comes and goes; one that must stay is an `Alert` | [Sonner](https://www.shadcn-svelte.com/docs/components/sonner) | `Info`, `Success`, `Warning`, `Destructive`; a title |
+
+### Navigation and layout
+
+| Component | For | Follows | Variants and states |
+|---|---|---|---|
+| `TabBar`, `Tab` | The open things of a window, or the views of a panel; a tab has an icon, a suffix (a count) and a close button | [Tabs](https://www.shadcn-svelte.com/docs/components/tabs) | `Editor`, `Underline`, `Segmented` |
+| `Sidebar`, `SidebarGroup`, `SidebarItem` | The navigation of a window: a header, groups of entries with counts, a footer | [Sidebar](https://www.shadcn-svelte.com/docs/components/sidebar) | active, a count, a group's trailing action |
+| `Breadcrumb` | Where the user is, as a path | [Breadcrumb](https://www.shadcn-svelte.com/docs/components/breadcrumb) | |
+| `Collapsible` | A titled part that opens and closes, the chevron before the title | [Collapsible](https://www.shadcn-svelte.com/docs/components/collapsible) | open, a count, trailing actions |
+| `Toolbar` | Controls at the top of a panel, at its start and end | gpui-kit's toolbar | |
+| `StatusBar` | The line at the bottom of the window | gpui-kit's status bar | |
+| `Resizable` | Panels with handles between them | [Resizable](https://www.shadcn-svelte.com/docs/components/resizable) | horizontal, vertical |
 
 ### Items
 

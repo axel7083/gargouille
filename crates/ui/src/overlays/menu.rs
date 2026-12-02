@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, Role, SharedString, TestSupportExt as _, Window,

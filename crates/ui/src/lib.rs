@@ -15,6 +15,7 @@ mod island;
 mod item;
 mod list_row;
 mod meta_label;
+mod navigation;
 mod overlays;
 #[cfg(feature = "stories")]
 pub mod stories;
@@ -33,6 +34,7 @@ pub use display::{
 pub use forms::{Checkbox, Combobox, Field, Form, Input, RadioGroup, Select, Switch, Textarea};
 /// The icons components take: Lucide's, those registered in [`Assets`].
 pub use gpui_kit::component::IconName;
+pub use gpui_kit::assets::IconName;
 pub use gpui_kit::component::IndexPath;
 /// The state of the form controls, created by the view that owns them.
 pub use gpui_kit::component::combobox::{ComboboxEvent, ComboboxState};
@@ -43,6 +45,9 @@ pub use island::{ISLAND_GROUP, Island};
 pub use item::{ItemIcon, StateBadge};
 pub use list_row::ListRow;
 pub use meta_label::MetaLabel;
+pub use navigation::{
+    Breadcrumb, Collapsible, Resizable, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, Toolbar,
+};
 pub use overlays::{
     AlertDialog, ContextMenu, Dialog, DropdownMenu, Menu, MenuItem, Notification, Popover, Sheet, close_dialog,
     close_sheet, open_alert_dialog, open_dialog, open_sheet, push_notification,

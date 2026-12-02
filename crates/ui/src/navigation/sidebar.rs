@@ -1,0 +1,302 @@
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
+};
+
+use crate::Label;
+use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _, Width};
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// One entry of a [`SidebarGroup`]: where it leads, and how many things are there.
+#[derive(IntoElement)]
+pub struct SidebarItem {
+    id: ElementId,
+    label: SharedString,
+    icon: Option<IconName>,
+    count: Option<usize>,
+    active: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl SidebarItem {
+    /// An entry showing `label`.
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            count: None,
+            active: false,
+            on_click: None,
+        }
+    }
+
+    /// An icon before the label.
+    #[must_use]
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// How many things are there, at the end; none at zero.
+    #[must_use]
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = (count > 0).then_some(count);
+        self
+    }
+
+    /// Whether it is where the user is.
+    #[must_use]
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    /// What a click does.
+    #[must_use]
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for SidebarItem {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let item = self;
+        let height = cx.density().row_height(Row::OneLine);
+        let radius = Radius::Md.get(cx);
+        let theme = cx.theme();
+        let (fg, muted, active_bg, hover_bg) = (
+            theme.foreground,
+            theme.muted_foreground,
+            theme.list_active,
+            theme.list_hover,
+        );
+        let on_click = item.on_click;
+        div()
+            .id(item.id.clone())
+            .test_support()
+            .role(Role::Link)
+            .aria_label(item.label.clone())
+            .aria_selected(item.active)
+            .h(height)
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(Space::Sm)
+            .px(Space::Sm)
+            .rounded(radius)
+            .text_color(if item.active { fg } else { muted })
+            .when(item.active, |row| row.bg(active_bg))
+            .when(!item.active, |row| {
+                row.hover(move |row| row.bg(hover_bg).text_color(fg))
+            })
+            .when_some(on_click, |row, handler| {
+                row.on_click(move |event, window, cx| handler(event, window, cx))
+            })
+            .children(item.icon.map(Icon::new))
+            .child(
+                Label::new(item.label)
+                    .id((item.id.clone(), "label"))
+                    .flex_1()
+                    .text_color(if item.active { fg } else { muted })
+                    .when(item.active, |label| label.font_weight(FontWeight::MEDIUM)),
+            )
+            .children(item.count.map(|count| {
+                Label::new(count.to_string())
+                    .id((item.id, "count"))
+                    .typography(Typography::Sm)
+                    .muted(true)
+            }))
+    }
+}
+
+/// Entries under a title.
+pub struct SidebarGroup {
+    label: Option<SharedString>,
+    items: Vec<SidebarItem>,
+    trailing: Option<AnyElement>,
+}
+
+impl SidebarGroup {
+    /// A group titled `label`.
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: Some(label.into()),
+            items: Vec::new(),
+            trailing: None,
+        }
+    }
+
+    /// A group without a title: the first one, under the header.
+    #[must_use]
+    pub fn untitled() -> Self {
+        Self {
+            label: None,
+            items: Vec::new(),
+            trailing: None,
+        }
+    }
+
+    /// Adds an entry; repeat for several.
+    #[must_use]
+    pub fn item(mut self, item: SidebarItem) -> Self {
+        self.items.push(item);
+        self
+    }
+
+    /// Something at the end of the title: a button that adds an entry.
+    #[must_use]
+    pub fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing = Some(element.into_any_element());
+        self
+    }
+}
+
+/// The navigation of a window: a header, groups of entries, a footer.
+///
+/// Follows [shadcn-svelte's sidebar](https://www.shadcn-svelte.com/docs/components/sidebar), drawn
+/// here: gpui-kit's is generic over its entries and draws them in its own sizes.
+#[derive(IntoElement)]
+pub struct Sidebar {
+    id: ElementId,
+    label: SharedString,
+    header: Option<AnyElement>,
+    groups: Vec<SidebarGroup>,
+    footer: Option<AnyElement>,
+    width: Width,
+}
+
+impl Sidebar {
+    /// An empty sidebar; `label` names it ("Navigation").
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            header: None,
+            groups: Vec::new(),
+            footer: None,
+            width: Width::Sidebar,
+        }
+    }
+
+    /// What comes first: the workspace switcher.
+    #[must_use]
+    pub fn header(mut self, header: impl IntoElement) -> Self {
+        self.header = Some(header.into_any_element());
+        self
+    }
+
+    /// Adds a group; repeat for several.
+    #[must_use]
+    pub fn group(mut self, group: SidebarGroup) -> Self {
+        self.groups.push(group);
+        self
+    }
+
+    /// What comes last: settings, the account.
+    #[must_use]
+    pub fn footer(mut self, footer: impl IntoElement) -> Self {
+        self.footer = Some(footer.into_any_element());
+        self
+    }
+
+    /// Its width, instead of [`Width::Sidebar`].
+    #[must_use]
+    pub fn width(mut self, width: Width) -> Self {
+        self.width = width;
+        self
+    }
+}
+
+impl RenderOnce for Sidebar {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (background, border) = (theme.sidebar, theme.sidebar_border);
+        let groups = self.groups.into_iter().enumerate().map(|(index, group)| {
+            let title = group.label.map(|label| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(Space::Sm)
+                    .pb(Space::Xs)
+                    .child(
+                        Label::new(label)
+                            .id(("sidebar-group", index))
+                            .typography(Typography::Sm)
+                            .font_weight(FontWeight::MEDIUM)
+                            .muted(true),
+                    )
+                    .children(group.trailing)
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap(Space::Xxs)
+                .children(title)
+                .children(group.items)
+        });
+        div()
+            .id(self.id)
+            .test_support()
+            .role(Role::Navigation)
+            .aria_label(self.label)
+            .w(self.width)
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .bg(background)
+            .border_r_1()
+            .border_color(border)
+            .children(self.header.map(|header| div().p(Space::Sm).child(header)))
+            .child(
+                div()
+                    .id("sidebar-groups")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(Space::Lg)
+                    .p(Space::Sm)
+                    .children(groups),
+            )
+            .children(
+                self.footer
+                    .map(|footer| div().p(Space::Sm).border_t_1().border_color(border).child(footer)),
+            )
+    }
+}
+
+impl std::fmt::Debug for Sidebar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sidebar")
+            .field("id", &self.id)
+            .field("groups", &self.groups.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for SidebarGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SidebarGroup")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for SidebarItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SidebarItem")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}

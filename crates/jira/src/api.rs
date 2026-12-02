@@ -62,9 +62,12 @@ pub(crate) struct Status {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Category {
     /// `new`, `indeterminate`, `done`.
     pub key: String,
+    /// `blue-gray`, `yellow`, `green`.
+    pub color_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

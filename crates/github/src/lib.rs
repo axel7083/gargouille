@@ -7,6 +7,7 @@
 mod api;
 mod details;
 mod notifications;
+mod projects;
 #[cfg(test)]
 mod tests;
 
@@ -37,10 +38,16 @@ impl SourceKind for GitHub {
     }
 
     fn feed_kinds(&self) -> &'static [FeedKind] {
-        &[FeedKind {
-            id: notifications::FEED,
-            label: "Notifications",
-        }]
+        &[
+            FeedKind {
+                id: notifications::FEED,
+                label: "Notifications",
+            },
+            FeedKind {
+                id: projects::FEED,
+                label: "A project's board",
+            },
+        ]
     }
 
     fn connect(&self, connection: &ConnectionConfig, secrets: &dyn Secrets) -> Result<Arc<dyn Connector>> {
@@ -132,6 +139,16 @@ impl GitHubConnector {
             write,
         }
     }
+
+    /// Where GraphQL is: next to REST on github.com and Enterprise Cloud, at `/api/graphql` on
+    /// an Enterprise Server (same origin as REST, so credentials go nowhere else).
+    fn graphql(&self) -> String {
+        if is_github_host(&self.host) {
+            "/graphql".to_owned()
+        } else {
+            format!("https://{}/api/graphql", self.host)
+        }
+    }
 }
 
 impl Connector for GitHubConnector {
@@ -162,6 +179,7 @@ impl Connector for GitHubConnector {
         Box::pin(async move {
             match feed.kind.as_str() {
                 notifications::FEED => notifications::poll(self, feed, state).await,
+                projects::FEED => projects::poll(self, feed, state).await,
                 other => Err(Error::Other(format!("GitHub has no {other:?} feed"))),
             }
         })

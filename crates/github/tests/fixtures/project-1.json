@@ -1,0 +1,12 @@
+{ "data": {
+  "viewer": { "login": "me" },
+  "repositoryOwner": { "projectV2": { "items": {
+    "pageInfo": { "hasNextPage": true, "endCursor": "c1" },
+    "nodes": [
+      { "fieldValueByName": { "name": "In progress", "color": "YELLOW" },
+        "content": { "__typename": "PullRequest", "number": 12, "title": "Add a cache", "state": "OPEN", "isDraft": false,
+          "url": "https://github.com/acme/widget/pull/12", "createdAt": "2026-11-20T08:00:00Z", "updatedAt": "2026-11-30T10:00:00Z",
+          "author": { "login": "octocat", "__typename": "User" }, "repository": { "nameWithOwner": "acme/widget" },
+          "labels": { "nodes": [ { "name": "perf", "color": "0e8a16" } ] }, "assignees": { "nodes": [ { "login": "me" } ] } } },
+      { "fieldValueByName": null, "content": { "__typename": "DraftIssue", "title": "An idea" } }
+    ] } } } } }

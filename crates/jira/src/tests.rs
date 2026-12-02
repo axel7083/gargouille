@@ -250,3 +250,62 @@ fn cloud_needs_the_accounts_email_and_public_projects_need_nothing() {
     public.auth = Auth::None;
     assert!(Jira.connect(&public, &Tokens(None)).is_ok());
 }
+
+#[test]
+fn a_board_lists_its_cards_in_order_with_their_column() {
+    let (connector, read) = connector(Api::Server, false);
+    let page = |start: u64, key: &str, status: &str, color: &str| {
+        format!(
+            r#"{{"startAt": {start}, "maxResults": 1, "total": 2, "issues": [{{"key": "{key}", "fields": {{
+                "summary": "{key}", "status": {{"name": "{status}", "statusCategory": {{"key": "indeterminate", "colorName": "{color}"}}}},
+                "updated": "2026-11-28T10:00:00.000+0000"}}}}]}}"#
+        )
+    };
+    let path = "/rest/agile/1.0/board/42/issue";
+    read.on(Method::Get, path, ok(&page(0, "RHEL-1", "In Review", "yellow"), &[]))
+        .on(Method::Get, path, ok(&page(1, "RHEL-2", "To Do", "blue-gray"), &[]));
+
+    let poll = block_on(connector.poll(
+        &feed(&serde_json::json!({"kind": "board", "board": "42"})),
+        &FeedState::default(),
+    ))
+    .unwrap();
+
+    let cards: Vec<_> = poll
+        .entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.item.key.to_string(),
+                entry.position,
+                entry.board_status.as_deref(),
+                entry.board_color.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        cards,
+        [
+            (
+                "jira:issues.example.com/RHEL-1".to_owned(),
+                Some(0),
+                Some("In Review"),
+                Some("yellow")
+            ),
+            (
+                "jira:issues.example.com/RHEL-2".to_owned(),
+                Some(1),
+                Some("To Do"),
+                Some("blue-gray")
+            ),
+        ]
+    );
+    let sent = read.sent();
+    assert_eq!(sent[0].path, "https://issues.example.com/rest/agile/1.0/board/42/issue");
+    assert!(sent[1].query.contains(&("startAt".to_owned(), "1".to_owned())));
+    let outcome = block_on(connector.poll(
+        &feed(&serde_json::json!({"kind": "board", "board": "x"})),
+        &FeedState::default(),
+    ));
+    assert!(matches!(outcome, Err(Error::Other(message)) if message.contains("`board` id")));
+}

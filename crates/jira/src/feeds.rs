@@ -10,6 +10,8 @@ use crate::{Api, JiraConnector, KIND, api, time};
 pub(crate) const JQL: &str = "jql";
 /// A saved filter: `filter = 12345`.
 pub(crate) const FILTER: &str = "filter";
+/// A board: `board = 42`, its cards in the board's order, with their column.
+pub(crate) const BOARD: &str = "board";
 
 /// The fields a feed reads of each ticket.
 const FIELDS: &str = "summary,status,issuetype,assignee,reporter,created,updated,labels";
@@ -18,14 +20,35 @@ const PER_PAGE: u64 = 100;
 const MAX_PAGES: usize = 10;
 
 pub(crate) async fn poll(connector: &JiraConnector, feed: &FeedConfig, state: &FeedState) -> Result<Poll> {
-    let jql = query(feed)?;
     let me = connector.me().await?;
-    let (issues, quota) = search(connector, &jql).await?;
+    let board = feed.kind == BOARD;
+    let (issues, quota) = if board {
+        board_cards(
+            connector,
+            &option(feed, "board")
+                .filter(|id| is_id(id))
+                .ok_or_else(|| Error::Other(format!("feed {:?} needs a `board` id", feed.id)))?,
+        )
+        .await?
+    } else {
+        search(connector, &query(feed)?).await?
+    };
     let entries = issues
         .into_iter()
         .enumerate()
         .map(|(position, issue)| {
             let mine = me.is_some() && issue.fields.assignee.as_ref().and_then(api::User::id) == me.as_deref();
+            let status = issue.fields.status.as_ref();
+            let (column, color) = if board {
+                (
+                    status.map(|status| status.name.clone()),
+                    status
+                        .and_then(|status| status.status_category.as_ref())
+                        .and_then(|category| category.color_name.clone()),
+                )
+            } else {
+                (None, None)
+            };
             FeedEntry {
                 item: item(connector, issue),
                 thread: None,
@@ -33,8 +56,8 @@ pub(crate) async fn poll(connector: &JiraConnector, feed: &FeedConfig, state: &F
                 reason: Some(if mine { Reason::Assigned } else { Reason::Watching }),
                 unread: false,
                 position: u32::try_from(position).ok(),
-                board_status: None,
-                board_color: None,
+                board_status: column,
+                board_color: color,
                 keep_stored_item: false,
             }
         })
@@ -49,19 +72,25 @@ pub(crate) async fn poll(connector: &JiraConnector, feed: &FeedConfig, state: &F
     })
 }
 
+/// A feed option, a string or a number, as text.
+fn option(feed: &FeedConfig, name: &str) -> Option<String> {
+    feed.options.get(name).and_then(|value| match value {
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    })
+}
+
+fn is_id(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
+}
+
 /// The feed's JQL.
 fn query(feed: &FeedConfig) -> Result<String> {
-    let option = |name: &str| {
-        feed.options.get(name).and_then(|value| match value {
-            serde_json::Value::String(text) => Some(text.clone()),
-            serde_json::Value::Number(number) => Some(number.to_string()),
-            _ => None,
-        })
-    };
     match feed.kind.as_str() {
-        JQL => option("query").ok_or_else(|| Error::Other(format!("feed {:?} needs a `query`", feed.id))),
-        FILTER => option("filter")
-            .filter(|id| id.chars().all(|c| c.is_ascii_digit()))
+        JQL => option(feed, "query").ok_or_else(|| Error::Other(format!("feed {:?} needs a `query`", feed.id))),
+        FILTER => option(feed, "filter")
+            .filter(|id| is_id(id))
             .map(|id| format!("filter = {id}"))
             .ok_or_else(|| Error::Other(format!("feed {:?} needs a `filter` id", feed.id))),
         other => Err(Error::Other(format!("Jira has no {other:?} feed"))),
@@ -110,6 +139,33 @@ async fn search(connector: &JiraConnector, jql: &str) -> Result<(Vec<api::Issue>
     tracing::warn!(
         connection = connector.connection,
         "more than {MAX_PAGES} pages of tickets; the rest are left out"
+    );
+    Ok((issues, quota))
+}
+
+/// Every card of board `id`, in the board's order, at most [`MAX_PAGES`] pages. The agile API
+/// lives next to the REST one, on the same site.
+async fn board_cards(connector: &JiraConnector, id: &str) -> Result<(Vec<api::Issue>, Option<Quota>)> {
+    let url = format!("https://{}/rest/agile/1.0/board/{id}/issue", connector.site);
+    let mut issues = Vec::new();
+    let mut quota = None;
+    for _ in 0..MAX_PAGES {
+        let request = Request::get(url.clone())
+            .query("fields", FIELDS)
+            .query("maxResults", PER_PAGE.to_string())
+            .query("startAt", issues.len().to_string());
+        let response = connector.read.send(request).await?;
+        quota = response.quota().or(quota);
+        let page: api::Search = response.json()?;
+        let read = page.issues.len();
+        issues.extend(page.issues);
+        if read == 0 || page.total.is_none_or(|total| page.start_at + (read as u64) >= total) {
+            return Ok((issues, quota));
+        }
+    }
+    tracing::warn!(
+        connection = connector.connection,
+        "more than {MAX_PAGES} pages of cards; the rest are left out"
     );
     Ok((issues, quota))
 }

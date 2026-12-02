@@ -492,3 +492,92 @@ fn an_issue_has_its_description_and_comments() {
         ]
     );
 }
+
+fn project_feed() -> FeedConfig {
+    serde_json::from_value(serde_json::json!({
+        "id": "board", "connection": "github", "kind": "project", "owner": "acme", "number": 7
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_project_board_lists_its_cards_in_order_with_their_column() {
+    let (connector, read, _) = connector();
+    read.on(Method::Post, "/graphql", ok(fixture!("project-1.json"), &[]))
+        .on(Method::Post, "/graphql", ok(fixture!("project-2.json"), &[]));
+
+    let poll = block_on(connector.poll(&project_feed(), &FeedState::default())).unwrap();
+
+    let summary: Vec<_> = poll
+        .entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.item.key.to_string(),
+                entry.item.state,
+                entry.reason,
+                entry.position,
+                entry.board_status.as_deref(),
+                entry.board_color.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "github:github.com/acme/widget!12".to_owned(),
+                ItemState::Open,
+                Some(Reason::Assigned),
+                Some(0),
+                Some("In progress"),
+                Some("yellow")
+            ),
+            (
+                "github:github.com/acme/widget#7".to_owned(),
+                ItemState::Closed,
+                Some(Reason::Watching),
+                Some(1),
+                Some("Done"),
+                Some("purple")
+            ),
+        ],
+        "a draft card is left out"
+    );
+    assert!(poll.entries[1].item.author_is_bot);
+    let second = read.sent()[1].body.clone().unwrap();
+    assert_eq!(second["variables"]["after"], "c1");
+    assert_eq!(second["variables"]["status"], "Status");
+}
+
+#[test]
+fn a_project_that_is_not_there_is_not_found() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Post,
+        "/graphql",
+        ok(
+            r#"{"data": {"viewer": {"login": "me"}, "repositoryOwner": null},
+                "errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a ProjectV2"}]}"#,
+            &[],
+        ),
+    );
+    assert!(matches!(
+        block_on(connector.poll(&project_feed(), &FeedState::default())),
+        Err(Error::NotFound)
+    ));
+}
+
+#[test]
+fn an_enterprise_server_has_graphql_under_api() {
+    let read = Arc::new(Replay::default());
+    let connector = GitHubConnector::new(
+        "ghe",
+        "ghe.acme.com",
+        Arc::clone(&read) as Arc<dyn Transport>,
+        Arc::new(Replay::default()),
+    );
+    read.on(Method::Post, "/api/graphql", ok(fixture!("project-2.json"), &[]));
+    block_on(connector.poll(&project_feed(), &FeedState::default())).unwrap();
+    assert_eq!(read.sent()[0].path, "https://ghe.acme.com/api/graphql");
+}

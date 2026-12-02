@@ -40,8 +40,8 @@ pub use gpui_kit::component::searchable_list::{SearchableListDelegate, Searchabl
 pub use gpui_kit::component::select::{SelectEvent, SelectState};
 pub use island::{ISLAND_GROUP, Island};
 pub use items::{
-    CheckRow, CheckState, Comment, ItemIcon, ItemRow, LabelTag, RelativeTime, StateTag, TimelineEvent,
-    WorkspaceSwitcher,
+    AgentState, AgentStatus, Author, Brief, CheckRow, CheckState, Comment, Composer, ContextChip, ItemIcon, ItemRow,
+    LabelTag, Message, RelativeTime, Source, SourceMark, StateTag, TimelineEvent, WorkspaceSwitcher,
 };
 pub use navigation::{
     Breadcrumb, Collapsible, PanelHeader, Rail, RailItem, Resizable, Sidebar, SidebarGroup, SidebarItem, StatusBar,

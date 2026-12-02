@@ -54,6 +54,16 @@ pub struct Surfaces {
     pub island: Hsla,
     /// Something set into an island: a code block, a quiet field.
     pub inline: Hsla,
+    /// What an agent wrote: a brief, a draft.
+    pub agent: Hsla,
+    /// The border of what an agent wrote.
+    pub agent_border: Hsla,
+    /// GitHub's mark: its black, or white in the dark.
+    pub github: Hsla,
+    /// GitLab's orange.
+    pub gitlab: Hsla,
+    /// Jira's blue, lighter in the dark.
+    pub jira: Hsla,
 }
 
 impl Global for Surfaces {}
@@ -81,6 +91,11 @@ impl Surfaces {
             canvas: pick(0x26_28_2C, 0xE9_EA_EE),
             island: pick(0x19_1A_1C, 0xFF_FF_FF),
             inline: pick(0x21_23_26, 0xF7_F8_F9),
+            agent: pick(0x26_1E_3C, 0xED_E8_FD),
+            agent_border: pick(0x4A_38_7B, 0xA8_94_F6),
+            github: pick(0xF0_F6_FC, 0x18_17_17),
+            gitlab: pick(0xFC_6D_26, 0xE2_43_29),
+            jira: pick(0x4C_9A_FF, 0x00_52_CC),
         }
     }
 }

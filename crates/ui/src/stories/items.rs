@@ -10,9 +10,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Hsla, Window, div, rems, size};
 
 use super::Story;
-use crate::tokens::{Space, Width};
+use crate::tokens::{ControlSize, Space, Width};
 use crate::{
-    Card, CheckRow, CheckState, Comment, IconName, ItemIcon, ItemRow, Label, LabelTag, Menu, MenuItem, RelativeTime,
+    AgentState, AgentStatus, Author, Brief, Card, CheckRow, CheckState, Comment, Composer, ContextChip, IconName,
+    InputState, ItemIcon, ItemRow, Label, LabelTag, Menu, MenuItem, Message, RelativeTime, Source, SourceMark,
     StateTag, TimelineEvent, WorkspaceSwitcher,
 };
 
@@ -71,6 +72,42 @@ pub(super) fn stories() -> Vec<Story> {
             name: "workspace-switcher",
             size: size(rems(18.), rems(4.)),
             render: workspace_switcher,
+        },
+        Story {
+            component: "SourceMark",
+            name: "source-marks",
+            size: size(rems(20.), rems(3.5)),
+            render: source_marks,
+        },
+        Story {
+            component: "AgentStatus",
+            name: "agent-statuses",
+            size: size(rems(30.), rems(2.5)),
+            render: agent_statuses,
+        },
+        Story {
+            component: "Brief",
+            name: "brief",
+            size: size(rems(36.), rems(13.)),
+            render: brief,
+        },
+        Story {
+            component: "Message",
+            name: "messages",
+            size: size(rems(36.), rems(11.)),
+            render: messages,
+        },
+        Story {
+            component: "Composer",
+            name: "composer",
+            size: size(rems(36.), rems(9.)),
+            render: composer,
+        },
+        Story {
+            component: "ContextChip",
+            name: "context-chips",
+            size: size(rems(30.), rems(2.5)),
+            render: context_chips,
         },
         Story {
             component: "Card",
@@ -158,6 +195,8 @@ fn item_rows(_: &mut Window, _: &mut App) -> AnyElement {
                 ItemState::Open,
                 "Add a cache in front of the notifications reader",
             )
+            .source(Source::GitHub)
+            .brief("Your approval was reset by a new commit")
             .reference("acme/widget#42")
             .meta("review requested")
             .time(RelativeTime::new("row-1-time", "2h", "2 December 2026, 14:03"))
@@ -172,6 +211,7 @@ fn item_rows(_: &mut Window, _: &mut App) -> AnyElement {
                 ItemState::Open,
                 "Crash on start when the keychain is locked",
             )
+            .source(Source::GitHub)
             .reference("acme/widget#7")
             .meta("mentioned")
             .time(RelativeTime::new("row-2-time", "5h", "2 December 2026, 11:20"))
@@ -184,12 +224,15 @@ fn item_rows(_: &mut Window, _: &mut App) -> AnyElement {
                 ItemState::Open,
                 "Release new version of the extension",
             )
+            .source(Source::Jira)
+            .brief("Waiting on the 1.3 pipeline; nothing for you yet")
             .reference("KEY-1288")
             .meta("assigned · In progress")
             .time(RelativeTime::new("row-3-time", "1d", "1 December 2026, 09:45")),
         )
         .child(
             ItemRow::new("row-4", ItemType::MergeRequest, ItemState::Merged, "Bump the toolchain")
+                .source(Source::GitLab)
                 .reference("acme/infra!9")
                 .meta("authored")
                 .time(RelativeTime::new("row-4-time", "3d", "29 November 2026, 16:02"))
@@ -261,5 +304,81 @@ fn card(_: &mut Window, _: &mut App) -> AnyElement {
         .label("Brief")
         .child(Label::new("The fix is merged upstream; the backport is not started."))
         .child(Label::secondary("Written by the agent · 2 minutes ago"))
+        .into_any_element()
+}
+
+fn source_marks(_: &mut Window, _: &mut App) -> AnyElement {
+    let sizes = [ControlSize::Sm, ControlSize::Md, ControlSize::Lg];
+    div()
+        .flex()
+        .gap(Space::Lg)
+        .children([Source::GitHub, Source::GitLab, Source::Jira].map(|source| {
+            div().flex().items_center().gap(Space::Sm).children(sizes.map(|size| {
+                SourceMark::new(
+                    gpui_kit::ElementId::Name(format!("{}-{size:?}", source.name()).into()),
+                    source,
+                )
+                .size(size)
+            }))
+        }))
+        .into_any_element()
+}
+
+fn agent_statuses(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .gap(Space::Lg)
+        .child(AgentStatus::new("needs-you", AgentState::NeedsYou, "Needs you"))
+        .child(AgentStatus::new("working", AgentState::Working, "Working"))
+        .child(AgentStatus::new("done", AgentState::Done, "Ready"))
+        .child(AgentStatus::new("failed", AgentState::Failed, "Failed"))
+        .into_any_element()
+}
+
+fn brief(_: &mut Window, _: &mut App) -> AnyElement {
+    Brief::new("brief", "Claude", "Your approval was reset by a new commit")
+        .meta("brief · 2 minutes ago")
+        .summary("Ada pushed 1 commit after your approval: it pins the release tag and renames two pipeline tasks.")
+        .why("Why it is here: you approved it, and GitLab reset approvals on push.")
+        .action("Compare with my approval", false, |_, _, _| {})
+        .action("Ask Claude", false, |_, _, _| {})
+        .action("Approve again", true, |_, _, _| {})
+        .into_any_element()
+}
+
+fn messages(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Md)
+        .child(Message::new("you", Author::You, "You").body(Label::new("What changed since I approved it?")))
+        .child(Message::new("agent", Author::Agent, "Claude").body(Label::new(
+            "One commit: the tag moves to 0.14.2, and the build and sign tasks are renamed. Nothing else.",
+        )))
+        .into_any_element()
+}
+
+fn composer(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = window.use_keyed_state("composer-state", cx, |window, cx| {
+        InputState::new(window, cx).placeholder("Ask Claude about this merge request")
+    });
+    Composer::new("composer", &state, "Message to Claude", "Send")
+        .context(ContextChip::new("chip-mr", "acme/infra!88").leading(SourceMark::new("chip-mr-mark", Source::GitLab)))
+        .context(ContextChip::new("chip-ticket", "KEY-1288").leading(SourceMark::new("chip-ticket-mark", Source::Jira)))
+        .agent(
+            crate::Button::new("agent", "Claude · Opus")
+                .variant(crate::ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+        )
+        .into_any_element()
+}
+
+fn context_chips(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .gap(Space::Xs)
+        .child(ContextChip::new("pr", "acme/widget#42").leading(SourceMark::new("pr-mark", Source::GitHub)))
+        .child(ContextChip::new("ticket", "KEY-1288").leading(SourceMark::new("ticket-mark", Source::Jira)))
+        .child(ContextChip::new("file", "release.yaml"))
         .into_any_element()
 }

@@ -1,0 +1,447 @@
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
+};
+
+use crate::theme::ActiveSurfaces as _;
+use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _};
+use crate::{Button, ButtonVariant, Input, InputState, Label};
+
+/// What an agent is doing about something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentState {
+    /// Blocked on the user: a question, a permission, a draft to post.
+    NeedsYou,
+    /// Running.
+    Working,
+    /// Finished; its result is ready.
+    Done,
+    /// Stopped on an error.
+    Failed,
+}
+
+/// An agent's state as a dot and a word: on a row, a tab, a session.
+#[derive(Debug, IntoElement)]
+pub struct AgentStatus {
+    id: ElementId,
+    state: AgentState,
+    label: SharedString,
+}
+
+impl AgentStatus {
+    /// `state`, saying `label` (its translation: "Needs you", "Working"…).
+    pub fn new(id: impl Into<ElementId>, state: AgentState, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            state,
+            label: label.into(),
+        }
+    }
+}
+
+impl RenderOnce for AgentStatus {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let color = match self.state {
+            AgentState::NeedsYou => theme.warning,
+            AgentState::Working => theme.primary,
+            AgentState::Done => theme.success,
+            AgentState::Failed => theme.danger,
+        };
+        div()
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::Status)
+            .aria_label(self.label.clone())
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
+            .child(div().size(Space::Sm).rounded_full().bg(color))
+            .child(
+                Label::new(self.label)
+                    .id((self.id, "label"))
+                    .typography(Typography::Sm)
+                    .text_color(color),
+            )
+    }
+}
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// What the agent made of something, written onto it: a headline, why it matters, and the actions
+/// it suggests. Nothing it suggests runs until the user clicks.
+#[derive(IntoElement)]
+pub struct Brief {
+    id: ElementId,
+    agent: SharedString,
+    headline: SharedString,
+    summary: Option<SharedString>,
+    why: Option<SharedString>,
+    meta: Option<SharedString>,
+    actions: Vec<(SharedString, bool, Option<ClickHandler>)>,
+}
+
+impl Brief {
+    /// A brief by `agent` ("Claude"), saying `headline`.
+    pub fn new(id: impl Into<ElementId>, agent: impl Into<SharedString>, headline: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            agent: agent.into(),
+            headline: headline.into(),
+            summary: None,
+            why: None,
+            meta: None,
+            actions: Vec::new(),
+        }
+    }
+
+    /// What happened, in a sentence or two.
+    #[must_use]
+    pub fn summary(mut self, summary: impl Into<SharedString>) -> Self {
+        self.summary = Some(summary.into());
+        self
+    }
+
+    /// Why it is the user's business ("Your approval was reset").
+    #[must_use]
+    pub fn why(mut self, why: impl Into<SharedString>) -> Self {
+        self.why = Some(why.into());
+        self
+    }
+
+    /// When and how it was written, after the agent's name ("brief · 2 min ago").
+    #[must_use]
+    pub fn meta(mut self, meta: impl Into<SharedString>) -> Self {
+        self.meta = Some(meta.into());
+        self
+    }
+
+    /// Adds a suggested action; `primary` for the one it recommends.
+    #[must_use]
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        primary: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.actions.push((label.into(), primary, Some(Rc::new(on_click))));
+        self
+    }
+}
+
+impl RenderOnce for Brief {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let surfaces = cx.surfaces();
+        let accent = surfaces.agent_border;
+        let actions = self
+            .actions
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, primary, handler))| {
+                let button = Button::new(("brief-action", index), label)
+                    .size(ControlSize::Sm)
+                    .variant(if primary {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Outline
+                    });
+                match handler {
+                    Some(handler) => button.on_click(move |event, window, cx| handler(event, window, cx)),
+                    None => button,
+                }
+            });
+        div()
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::Article)
+            .aria_label(self.headline.clone())
+            .flex()
+            .flex_col()
+            .gap(Space::Sm)
+            .p(Space::Md)
+            .rounded(Radius::Lg.get(cx))
+            .bg(surfaces.agent)
+            .border_1()
+            .border_color(accent)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xs)
+                    .child(Icon::new(IconName::Sparkles).text_color(accent))
+                    .child(
+                        Label::new(self.agent)
+                            .id((self.id.clone(), "agent"))
+                            .typography(Typography::Sm)
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .children(
+                        self.meta
+                            .map(|meta| Label::secondary(meta).id((self.id.clone(), "meta"))),
+                    ),
+            )
+            .child(
+                Label::new(self.headline)
+                    .id((self.id.clone(), "headline"))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .children(
+                self.summary
+                    .map(|summary| Label::new(summary).id((self.id.clone(), "summary"))),
+            )
+            .children(self.why.map(|why| Label::secondary(why).id((self.id.clone(), "why"))))
+            .child(div().flex().flex_wrap().gap(Space::Sm).children(actions))
+    }
+}
+
+impl std::fmt::Debug for Brief {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Brief")
+            .field("id", &self.id)
+            .field("headline", &self.headline)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Who wrote a [`Message`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Author {
+    /// The user.
+    You,
+    /// An agent.
+    Agent,
+}
+
+/// A turn of a conversation with an agent: the user's in a quiet box, the agent's as plain text
+/// under its name.
+///
+/// Follows shadcn-svelte's [message](https://www.shadcn-svelte.com/docs/components/message).
+#[derive(IntoElement)]
+pub struct Message {
+    id: ElementId,
+    author: Author,
+    name: SharedString,
+    body: Option<AnyElement>,
+}
+
+impl Message {
+    /// A turn by `author`, named `name` ("You", "Claude").
+    pub fn new(id: impl Into<ElementId>, author: Author, name: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            author,
+            name: name.into(),
+            body: None,
+        }
+    }
+
+    /// What was said: text, a card, a tool call.
+    #[must_use]
+    pub fn body(mut self, body: impl IntoElement) -> Self {
+        self.body = Some(body.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for Message {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let surfaces = cx.surfaces();
+        let muted = cx.theme().muted_foreground;
+        let mine = self.author == Author::You;
+        div()
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::Article)
+            .aria_label(self.name.clone())
+            .flex()
+            .flex_col()
+            .gap(Space::Xs)
+            .when(mine, |turn| turn.items_end())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xs)
+                    .when(!mine, |row| row.child(Icon::new(IconName::Bot).text_color(muted)))
+                    .child(Label::secondary(self.name).id((self.id.clone(), "name"))),
+            )
+            .child(
+                div()
+                    .when(mine, |body| {
+                        body.max_w(crate::tokens::Width::ListPane)
+                            .px(Space::Md)
+                            .py(Space::Sm)
+                            .rounded(Radius::Lg.get(cx))
+                            .bg(surfaces.inline)
+                    })
+                    .children(self.body),
+            )
+    }
+}
+
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Message")
+            .field("id", &self.id)
+            .field("author", &self.author)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where the user writes to the agent: the context it is given (chips), the message, the agent
+/// and send.
+#[derive(IntoElement)]
+pub struct Composer {
+    id: ElementId,
+    state: Entity<InputState>,
+    label: SharedString,
+    context: Vec<AnyElement>,
+    agent: Option<AnyElement>,
+    send: SharedString,
+}
+
+impl Composer {
+    /// A composer over `state`; `label` names it ("Message to Claude"), `send` names the send
+    /// button.
+    pub fn new(
+        id: impl Into<ElementId>,
+        state: &Entity<InputState>,
+        label: impl Into<SharedString>,
+        send: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            state: state.clone(),
+            label: label.into(),
+            context: Vec::new(),
+            agent: None,
+            send: send.into(),
+        }
+    }
+
+    /// Adds what the agent is given: a [`ContextChip`]; repeat for several.
+    #[must_use]
+    pub fn context(mut self, chip: impl IntoElement) -> Self {
+        self.context.push(chip.into_any_element());
+        self
+    }
+
+    /// The agent and its settings: a [`DropdownMenu`](crate::DropdownMenu).
+    #[must_use]
+    pub fn agent(mut self, agent: impl IntoElement) -> Self {
+        self.agent = Some(agent.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for Composer {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let border = theme.input;
+        let surfaces = cx.surfaces();
+        div()
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::Form)
+            .aria_label(self.label.clone())
+            .flex()
+            .flex_col()
+            .gap(Space::Xs)
+            .p(Space::Sm)
+            .rounded(Radius::Lg.get(cx))
+            .bg(surfaces.inline)
+            .border_1()
+            .border_color(border)
+            .when(!self.context.is_empty(), |composer| {
+                composer.child(div().flex().flex_wrap().gap(Space::Xs).children(self.context))
+            })
+            .child(
+                Input::new((self.id.clone(), "input"), &self.state, self.label)
+                    .bare(true)
+                    .size(ControlSize::Md),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xs)
+                    .children(self.agent)
+                    .child(div().flex_1())
+                    .child(
+                        Button::icon((self.id, "send"), IconName::ArrowUp, self.send)
+                            .variant(ButtonVariant::Primary)
+                            .size(ControlSize::Sm),
+                    ),
+            )
+    }
+}
+
+impl std::fmt::Debug for Composer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Composer").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+/// Something given to the agent as context: an item, a task, a file. A small pill with its mark
+/// and name.
+#[derive(IntoElement)]
+pub struct ContextChip {
+    id: ElementId,
+    label: SharedString,
+    leading: Option<AnyElement>,
+}
+
+impl ContextChip {
+    /// A chip naming `label`.
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            leading: None,
+        }
+    }
+
+    /// Its mark: a [`SourceMark`](crate::SourceMark), an [`ItemIcon`](crate::ItemIcon).
+    #[must_use]
+    pub fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading = Some(element.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for ContextChip {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (background, border) = (theme.background, theme.border);
+        div()
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::Label)
+            .aria_label(self.label.clone())
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
+            .px(Space::Sm)
+            .h(ControlSize::Sm.height())
+            .rounded(Radius::Md.get(cx))
+            .bg(background)
+            .border_1()
+            .border_color(border)
+            .children(self.leading)
+            .child(Label::new(self.label).id((self.id, "label")).typography(Typography::Sm))
+    }
+}
+
+impl std::fmt::Debug for ContextChip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContextChip")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}

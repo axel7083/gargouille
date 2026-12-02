@@ -24,6 +24,7 @@ pub struct Input {
     trailing: Option<AnyElement>,
     cleanable: bool,
     disabled: bool,
+    bare: bool,
     size: Option<ControlSize>,
 }
 
@@ -39,6 +40,7 @@ impl Input {
             trailing: None,
             cleanable: false,
             disabled: false,
+            bare: false,
             size: None,
         }
     }
@@ -71,6 +73,13 @@ impl Input {
         self
     }
 
+    /// Without its own border and background: inside something that draws them, a composer.
+    #[must_use]
+    pub fn bare(mut self, bare: bool) -> Self {
+        self.bare = bare;
+        self
+    }
+
     /// Its size, instead of the density's.
     #[must_use]
     pub fn size(mut self, size: ControlSize) -> Self {
@@ -88,6 +97,7 @@ impl RenderOnce for Input {
             .with_size(size.content())
             .cleanable(self.cleanable)
             .disabled(self.disabled)
+            .appearance(!self.bare)
             .h(size.height())
             .typography(size.typography());
         if let Some(icon) = self.leading_icon {

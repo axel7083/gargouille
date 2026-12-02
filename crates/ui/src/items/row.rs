@@ -7,9 +7,12 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
 };
 
-use super::ItemIcon;
-use crate::tokens::{ActiveDensity as _, Row, Space, Typography, TypographyExt as _};
+use super::{ItemIcon, Source, SourceMark};
+use crate::theme::ActiveSurfaces as _;
+use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _};
 use crate::{ContextMenu, Label, Menu};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
@@ -26,8 +29,10 @@ pub struct ItemRow {
     state: ItemState,
     title: SharedString,
     state_label: Option<SharedString>,
+    source: Option<Source>,
     reference: Option<SharedString>,
     meta: Option<SharedString>,
+    brief: Option<SharedString>,
     time: Option<AnyElement>,
     trailing: Vec<AnyElement>,
     unread: bool,
@@ -51,8 +56,10 @@ impl ItemRow {
             state,
             title: title.into(),
             state_label: None,
+            source: None,
             reference: None,
             meta: None,
+            brief: None,
             time: None,
             trailing: Vec::new(),
             unread: false,
@@ -67,6 +74,21 @@ impl ItemRow {
     #[must_use]
     pub fn state_label(mut self, label: impl Into<SharedString>) -> Self {
         self.state_label = Some(label.into());
+        self
+    }
+
+    /// Where it comes from: its source's mark leads the second line.
+    #[must_use]
+    pub fn source(mut self, source: Source) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    /// What the agent made of it, in a line: replaces the reason on the second line, after a
+    /// sparkle.
+    #[must_use]
+    pub fn brief(mut self, headline: impl Into<SharedString>) -> Self {
+        self.brief = Some(headline.into());
         self
     }
 
@@ -138,17 +160,19 @@ impl RenderOnce for ItemRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let height = cx.density().row_height(Row::TwoLines);
         let theme = cx.theme();
-        let (fg, muted, accent, border, active, hover) = (
+        let (fg, muted, accent, active, hover) = (
             theme.foreground,
             theme.muted_foreground,
             theme.blue,
-            theme.border,
             theme.list_active,
             theme.list_hover,
         );
+        let agent = cx.surfaces().agent_border;
+        let radius = Radius::Md.get(cx);
         let id = self.id.clone();
         let name = self.title.clone();
-        let second = [self.reference, self.meta]
+        let reason = if self.brief.is_some() { None } else { self.meta };
+        let second = [self.reference, reason]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -168,10 +192,10 @@ impl RenderOnce for ItemRow {
             .flex()
             .items_center()
             .gap(Space::Sm)
+            // An Islands list: no lines between rows; the chosen one is a rounded pill, inset.
             .pl(Space::Xs)
-            .pr(Space::Md)
-            .border_b_1()
-            .border_color(border)
+            .pr(Space::Sm)
+            .rounded(radius)
             .when(self.selected, |row| row.bg(active))
             .when(!self.selected, |row| row.hover(move |row| row.bg(hover)))
             .when_some(on_click, |row, handler| {
@@ -212,14 +236,19 @@ impl RenderOnce for ItemRow {
                             .flex()
                             .items_center()
                             .gap(Space::Xs)
+                            .children(
+                                self.source
+                                    .map(|source| SourceMark::new((id.clone(), "source"), source)),
+                            )
                             .child(
                                 Label::new(second)
                                     .id((id.clone(), "meta"))
-                                    .flex_1()
-                                    .truncate()
+                                    .flex_shrink_0()
                                     .typography(Typography::Sm)
                                     .muted(true),
                             )
+                            .children(self.brief.map(|brief| brief_line((id.clone(), "brief"), brief, agent)))
+                            .child(div().flex_1())
                             .children(self.trailing),
                     ),
             );
@@ -230,6 +259,18 @@ impl RenderOnce for ItemRow {
             None => row.into_any_element(),
         }
     }
+}
+
+/// The agent's headline on a row: a sparkle, then the line.
+fn brief_line(id: impl Into<ElementId>, brief: SharedString, agent: gpui_kit::Hsla) -> gpui_kit::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(Space::Xs)
+        .child(Icon::new(IconName::Sparkles).text_color(agent))
+        .child(Label::new(brief).id(id).flex_1().truncate().typography(Typography::Sm))
 }
 
 impl std::fmt::Debug for ItemRow {

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use gargouille_model::{Care, Item, Reason};
+use gargouille_model::{Action, Care, Item, ItemKey, Reason, Section, Timestamp};
 use gargouille_store::EntryRow;
 
 use crate::attention::{self, Facts};
@@ -39,6 +39,45 @@ pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<Vec<Inbo
         .filter(|row| query.include_done || !row.done)
         .filter(|row| query.care.is_none_or(|care| care == row.care))
         .collect())
+}
+
+/// One item, as the item panel shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemView {
+    /// The item, with what the inbox knows of it.
+    pub row: InboxRow,
+    /// Its details, if they were read; [`crate::Engine::refresh_details`] reads them.
+    pub sections: Option<Vec<Section>>,
+    /// When the details were read.
+    pub fetched_at: Option<Timestamp>,
+    /// What a click may do on it at its source.
+    pub actions: Vec<Action>,
+}
+
+pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<ItemView>> {
+    let lookup = key.clone();
+    let (entries, details) = shared
+        .store(move |store| {
+            let entries = store.read(|r| r.entries())?;
+            let details = store.read(|r| r.details(&lookup))?;
+            Ok((entries, details))
+        })
+        .await?;
+    let entries = entries.into_iter().filter(|entry| entry.row.item.key == key).collect();
+    let Some(row) = merge(entries).into_iter().next() else {
+        return Ok(None);
+    };
+    let sections = details.as_ref().map(|details| details.sections.clone());
+    let actions = shared.connector(&row.item.connection).map_or_else(
+        |_| Vec::new(),
+        |connector| connector.actions(&row.item, sections.as_deref().unwrap_or_default()),
+    );
+    Ok(Some(ItemView {
+        row,
+        sections,
+        fetched_at: details.map(|details| details.fetched_at),
+        actions,
+    }))
 }
 
 /// Merges entries per item, keeping the order of the first (newest) entry of each.

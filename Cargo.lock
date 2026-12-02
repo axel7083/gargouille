@@ -2367,7 +2367,12 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "futures",
+ "gargouille-engine",
+ "gargouille-github",
+ "gargouille-model",
  "gargouille-platform",
+ "gargouille-source",
  "gargouille-ui",
  "gargouille-update",
  "gpui-kit",
@@ -2474,6 +2479,7 @@ name = "gargouille-ui"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "gargouille-model",
  "gpui-kit",
  "image",
 ]

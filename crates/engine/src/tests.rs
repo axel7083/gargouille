@@ -76,6 +76,22 @@ impl Connector for FakeConnector {
         vec![Action::MarkDone]
     }
 
+    fn details<'a>(
+        &'a self,
+        _key: &'a ItemKey,
+        _cached: Option<&'a gargouille_source::Validator>,
+    ) -> BoxFuture<'a, gargouille_source::Result<gargouille_source::Fetched<Vec<gargouille_model::Section>>>> {
+        Box::pin(async {
+            Ok(gargouille_source::Fetched::Fresh {
+                value: vec![gargouille_model::Section::Facts(vec![gargouille_model::Fact {
+                    label: "base".into(),
+                    value: "main".into(),
+                }])],
+                validator: None,
+            })
+        })
+    }
+
     fn perform<'a>(
         &'a self,
         target: &'a Target,
@@ -523,4 +539,32 @@ fn done_on_an_item_no_feed_lists_with_a_thread_tells_the_source_nothing() {
         engine.shared.store.read(|r| r.writes(10)).unwrap().is_empty(),
         "nothing to log"
     );
+}
+
+#[test]
+fn an_item_view_has_its_row_details_and_actions() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
+    let engine = start_with(&dir, &script, false);
+    futures::executor::block_on(engine.sync_once()).unwrap();
+
+    let view = futures::executor::block_on(engine.item(key(1))).unwrap().unwrap();
+    assert_eq!((view.row.care, view.sections.is_none()), (Care::NeedsMe, true));
+    assert_eq!(view.actions, [Action::MarkDone]);
+
+    let mut changes = engine.changes();
+    futures::executor::block_on(engine.refresh_details(key(1))).unwrap();
+    let commit = futures::executor::block_on(changes.recv()).unwrap();
+    assert_eq!(commit.changes[0].entity, gargouille_store::Entity::Details);
+    let view = futures::executor::block_on(engine.item(key(1))).unwrap().unwrap();
+    assert!(matches!(
+        view.sections.as_deref(),
+        Some([gargouille_model::Section::Facts(_)])
+    ));
+    assert!(futures::executor::block_on(engine.item(key(9))).unwrap().is_none());
 }

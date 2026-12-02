@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use gargouille_model::{Care, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Revision, Timestamp};
+use gargouille_model::{Care, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Revision, Section, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
 use crate::{Change, Entity, Error, Result};
@@ -22,6 +22,17 @@ pub struct ConnectionRow {
     pub offline_since: Option<Timestamp>,
     /// What went wrong last.
     pub last_error: Option<String>,
+}
+
+/// An item's details, as last read from its source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Details {
+    /// The sections.
+    pub sections: Vec<Section>,
+    /// What identifies this version at the source, for a conditional read.
+    pub validator: Option<String>,
+    /// When they were last read.
+    pub fetched_at: Timestamp,
 }
 
 /// What the user decided about an item.
@@ -163,6 +174,33 @@ impl<'a> Reader<'a> {
             )
             .optional()?;
         item.map(|item| self.with_labels(item?)).transpose()
+    }
+
+    /// `key`'s details, if they were read.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or the stored sections are corrupt.
+    pub fn details(&self, key: &ItemKey) -> Result<Option<Details>> {
+        let row: Option<(String, Option<String>, i64)> = self
+            .connection
+            .query_row(
+                "SELECT sections, validator, fetched_at FROM details WHERE key = ?1",
+                [key.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        row.map(|(sections, validator, fetched_at)| {
+            Ok(Details {
+                sections: serde_json::from_str(&sections).map_err(|error| Error::Corrupt {
+                    column: "details.sections",
+                    reason: error.to_string(),
+                })?,
+                validator,
+                fetched_at: Timestamp(fetched_at),
+            })
+        })
+        .transpose()
     }
 
     /// What the user decided about `key` (default when nothing).

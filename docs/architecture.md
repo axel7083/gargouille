@@ -13,8 +13,8 @@ desktop crates (`gargouille`, `gargouille-ui`, `gargouille-update`) may.
 <!-- crates:start -->
 | Crate | Role |
 |---|---|
-| `gargouille` | The app: setup (identity, fonts, theme), commands and key bindings, the main window, `gargouille update`; strings in `locales/ui.yml` ([decision](decisions/0003-i18n.md)) |
-| `gargouille-ui` | Components on top of gpui-kit; feature `stories` and the `gallery` binary to review them; feature `test-support` renders stories offscreen for the [visual tests](testing.md) |
+| `gargouille` | The app: setup (identity, fonts, theme), commands and key bindings, the main window, `gargouille update`; strings in `locales/ui.yml` ([decision](decisions/0003-i18n.md)). Modules: `state` (the bridge to the engine), `inbox`, `item` |
+| `gargouille-ui` | Components on top of gpui-kit ([design](design.md)); feature `stories` and the `gallery` binary to review them; feature `test-support` renders stories offscreen for the [visual tests](testing.md) |
 | `gargouille-update` | The app updating itself: `UpdateState` (what the UI shows), the `Updater` trait and cargo-packager's implementation, the update channels and keys ([updates](updates.md)) |
 | `gargouille-cli` | `gargouille-cli`: the engine from a terminal: `connections add/list/token/test`, `sync`, `inbox`, `done`, `watch`. Tokens are only read from a pipe, never typed in clear. Not in the Flatpak |
 | `gargouille-engine` | The backend facade: owns a tokio runtime, the store and a connector per connection (`sources.toml`); syncs feeds, answers queries, performs logged writes, decides what needs the user, publishes changes. Calls return a `Handle` awaitable on any executor |
@@ -27,3 +27,25 @@ desktop crates (`gargouille`, `gargouille-ui`, `gargouille-update`) may.
 <!-- crates:end -->
 
 `cargo xtask check-docs` fails when this table and the workspace disagree.
+
+## The desktop and the engine
+
+The engine runs on its own threads; the desktop never waits on it on the UI thread, and owns
+no async runtime (`cargo xtask check-deps`).
+
+```
+engine.changes() ──▶ one task (state::Bridge): collect what arrived, ask the engine for the
+                     touched lists and open items, then apply them all in ONE update:
+                       ├ LiveQuery (a list: the inbox)        ── rows replaced ─▶ notify
+                       └ ItemModel (an open item, one each)   ── view replaced ─▶ notify
+```
+
+- **Lists hold plain rows** (`state::Row`, strings converted once). A list view observes its
+  `LiveQuery` and draws only the visible rows (`uniform_list`).
+- **An open item is one `Entity<ItemModel>`**, shared by every panel showing it; it is dropped
+  with the last panel. Opening it reads it, then asks the source for its details, which come
+  back as a change.
+- **Views never write data:** they call the engine (`mark_done`, `reopen`, `perform`), and see
+  the result through the bridge. "Done" in the item panel and the inbox row leaving it happen in
+  the same update.
+- No entity is created while rendering: panels are created by the click that opens them.

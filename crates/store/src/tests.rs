@@ -479,3 +479,32 @@ fn an_entry_that_keeps_the_stored_item_does_not_replace_it() {
         Timestamp(100)
     );
 }
+
+#[test]
+fn details_are_stored_and_touch_only_when_they_change() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 100), Reason::Mention)], true))
+        .unwrap();
+    let sections = vec![gargouille_model::Section::Facts(vec![gargouille_model::Fact {
+        label: "base".into(),
+        value: "main".into(),
+    }])];
+    let ((), first) = store
+        .write(|w| w.put_details(&key(1), &sections, Some("e1"), Timestamp(5)))
+        .unwrap();
+    assert!(first.changes.contains(&Change {
+        entity: Entity::Details,
+        key: key(1).to_string()
+    }));
+    let ((), again) = store
+        .write(|w| w.put_details(&key(1), &sections, Some("e2"), Timestamp(6)))
+        .unwrap();
+    assert!(again.changes.is_empty(), "the same sections change nothing visible");
+    let details = store.read(|r| r.details(&key(1))).unwrap().unwrap();
+    assert_eq!(
+        (details.sections, details.validator.as_deref(), details.fetched_at),
+        (sections, Some("e2"), Timestamp(6))
+    );
+}

@@ -114,7 +114,31 @@ fn check_deps() -> Result<()> {
     if !leaks.is_empty() {
         bail!("backend crates depend on gpui (only {UI_CRATES:?} may; the CLI must build without it): {leaks:?}");
     }
+    let async_runtimes = desktop_runtime_dependencies(&metadata);
+    if !async_runtimes.is_empty() {
+        bail!(
+            "the desktop crates depend on {async_runtimes:?} directly: they await the engine's handles on \
+             gpui's executor, and only the engine runs a runtime (docs/architecture.md)"
+        );
+    }
     Ok(())
+}
+
+/// Async runtimes the desktop crates name as direct dependencies.
+fn desktop_runtime_dependencies(metadata: &cargo_metadata::Metadata) -> Vec<String> {
+    const RUNTIMES: &[&str] = &["tokio", "async-std", "smol"];
+    metadata
+        .workspace_packages()
+        .into_iter()
+        .filter(|package| ["gargouille", "gargouille-ui"].contains(&package.name.as_str()))
+        .flat_map(|package| {
+            package
+                .dependencies
+                .iter()
+                .filter(|dependency| RUNTIMES.contains(&dependency.name.as_str()))
+                .map(move |dependency| format!("{} → {}", package.name, dependency.name))
+        })
+        .collect()
 }
 
 /// The crates allowed to depend on gpui: the desktop app and what only it uses. Every other

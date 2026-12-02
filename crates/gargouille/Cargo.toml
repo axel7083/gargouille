@@ -18,6 +18,9 @@ e2e-key = ["gargouille-update/e2e-key"]
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+gargouille-engine.workspace = true
+gargouille-github.workspace = true
+gargouille-model.workspace = true
 gargouille-platform.workspace = true
 gargouille-ui.workspace = true
 gargouille-update.workspace = true
@@ -27,6 +30,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
+gargouille-source.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 
 [lints]

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use gargouille_model::{Care, FeedEntry, Item, ItemKey, Quota, Revision, Timestamp};
+use gargouille_model::{Care, FeedEntry, Item, ItemKey, Quota, Revision, Section, Timestamp};
 
 use crate::read::Tier;
 use rusqlite::{OptionalExtension as _, Transaction, params};
@@ -209,6 +209,42 @@ impl<'a> Writer<'a> {
             .query_row("SELECT 1 FROM items WHERE key = ?1", [key.to_string()], |_| Ok(()))
             .optional()?
             .is_some())
+    }
+
+    /// Stores an item's details as read from its source, with what identifies that version.
+    /// Unchanged sections touch nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the item is not cached, or a statement fails.
+    pub fn put_details(
+        &mut self,
+        key: &ItemKey,
+        sections: &[Section],
+        validator: Option<&str>,
+        now: Timestamp,
+    ) -> Result<()> {
+        let key = key.to_string();
+        let sections = serde_json::to_string(sections).map_err(|error| crate::Error::Corrupt {
+            column: "details.sections",
+            reason: error.to_string(),
+        })?;
+        let changed = self.transaction.execute(
+            "INSERT INTO details (key, sections, validator, fetched_at, rev) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (key) DO UPDATE SET sections = ?2, validator = ?3, fetched_at = ?4, rev = ?5
+             WHERE details.sections IS NOT ?2",
+            params![key, sections, validator, now.0, self.revision.0],
+        )?;
+        if changed > 0 {
+            self.touch(Entity::Details, key);
+        } else {
+            // Same sections: only remember when they were last confirmed.
+            self.transaction.execute(
+                "UPDATE details SET validator = ?2, fetched_at = ?3 WHERE key = ?1",
+                params![key, validator, now.0],
+            )?;
+        }
+        Ok(())
     }
 
     fn put_labels(&self, key: &str, item: &Item) -> Result<bool> {

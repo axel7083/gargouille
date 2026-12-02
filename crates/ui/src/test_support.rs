@@ -25,7 +25,7 @@ use crate::stories::Story;
 pub fn headless_app() -> HeadlessAppContext {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
-        Arc::new(gpui_kit::assets::Assets),
+        Arc::new(crate::Assets),
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(|cx| {

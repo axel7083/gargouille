@@ -4,7 +4,11 @@
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Rems, Size, Window, rems, size};
 
-use crate::{Card, MetaLabel};
+use gargouille_model::{ItemState, ItemType};
+use gpui_kit::component::IconName;
+use gpui_kit::div;
+
+use crate::{Card, EmptyState, ItemIcon, LIST_ROW_HEIGHT, ListRow, MetaLabel, StateBadge};
 
 /// One state of one component.
 #[derive(Debug, Clone, Copy)]
@@ -47,7 +51,96 @@ pub fn stories() -> Vec<Story> {
                     .into_any_element()
             },
         },
+        Story {
+            name: "item-icons",
+            size: size(rems(16.), rems(2.5)),
+            render: item_icons,
+        },
+        Story {
+            name: "state-badges",
+            size: size(rems(24.), rems(2.5)),
+            render: state_badges,
+        },
+        Story {
+            name: "list-rows",
+            size: size(rems(30.), rems(3. * LIST_ROW_HEIGHT + 1.)),
+            render: list_rows,
+        },
+        Story {
+            name: "empty-state",
+            size: size(rems(24.), rems(12.)),
+            render: empty_state,
+        },
     ]
+}
+
+fn item_icons(_: &mut Window, _: &mut App) -> AnyElement {
+    let icons = [
+        (ItemType::PullRequest, ItemState::Open),
+        (ItemType::PullRequest, ItemState::Draft),
+        (ItemType::PullRequest, ItemState::Merged),
+        (ItemType::PullRequest, ItemState::Closed),
+        (ItemType::Issue, ItemState::Open),
+        (ItemType::Issue, ItemState::Closed),
+        (ItemType::Issue, ItemState::Unknown),
+        (ItemType::Ticket, ItemState::Open),
+        (ItemType::Ticket, ItemState::Done),
+    ];
+    div()
+        .flex()
+        .gap_3()
+        .children(icons.map(|(item_type, state)| ItemIcon::new(item_type, state)))
+        .into_any_element()
+}
+
+fn state_badges(_: &mut Window, _: &mut App) -> AnyElement {
+    let states = [
+        (ItemState::Open, "Open"),
+        (ItemState::Draft, "Draft"),
+        (ItemState::Merged, "Merged"),
+        (ItemState::Closed, "Closed"),
+        (ItemState::Unknown, "Unknown"),
+    ];
+    div()
+        .flex()
+        .gap_2()
+        .children(states.map(|(state, label)| StateBadge::new(label, state, label)))
+        .into_any_element()
+}
+
+fn list_rows(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            ListRow::new("row-1")
+                .leading(ItemIcon::new(ItemType::PullRequest, ItemState::Open))
+                .title("Add a cache in front of the notifications reader")
+                .meta("acme/widget!12 · review requested")
+                .trailing(StateBadge::new("row-1-state", ItemState::Open, "Open")),
+        )
+        .child(
+            ListRow::new("row-2")
+                .leading(ItemIcon::new(ItemType::Issue, ItemState::Open))
+                .title("Crash on start when the keychain is locked")
+                .meta("acme/widget#7 · mentioned")
+                .selected(true),
+        )
+        .child(
+            ListRow::new("row-3")
+                .leading(ItemIcon::new(ItemType::PullRequest, ItemState::Merged))
+                .title("Bump the toolchain")
+                .meta("acme/widget!9 · subscribed")
+                .muted(true)
+                .trailing(StateBadge::new("row-3-state", ItemState::Merged, "Merged")),
+        )
+        .into_any_element()
+}
+
+fn empty_state(_: &mut Window, _: &mut App) -> AnyElement {
+    EmptyState::new("empty", IconName::Inbox, "Nothing needs you")
+        .description("New notifications show up here as they arrive.")
+        .into_any_element()
 }
 
 #[cfg(test)]

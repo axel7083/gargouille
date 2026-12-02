@@ -45,7 +45,7 @@ fn main() {
         ThemeMode::Light
     };
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gargouille_ui::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             gargouille_ui::fonts::register(cx).expect("the bundled fonts load");

@@ -271,7 +271,6 @@ pub(super) fn item_heading() -> Div {
                 .child(ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab))
                 .child(Label::secondary("acme/infra!88"))
                 .child(StateTag::new("heading-state", ItemState::Open, "Open"))
-                .child(AgentStatus::new("heading-agent", AgentState::NeedsYou, "Needs you"))
                 .child(div().flex_1())
                 .child(
                     Button::new("done", "Done")

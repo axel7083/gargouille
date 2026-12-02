@@ -1,9 +1,8 @@
 //! Mockups, round 1: the frame of the window (#111).
 //!
-//! Every variant keeps what was chosen: the workspace's navigation (switcher and places), the
-//! inbox sorted by the agent in groups that fold, the sources as filters of the list, the chat
-//! at the centre, neutral tabs showing what each item is. They differ in where the item's details
-//! go: a dock beside the chat, tabs of the item, or a strip over the chat.
+//! Both variants: the inbox in the agent's groups, the chat at the centre under rounded tabs and
+//! a header saying where the item lives, the item's details on the right. They differ in the
+//! places: a rail (an icon over its name) or the workspace's sidebar.
 
 #![expect(
     clippy::disallowed_methods,
@@ -16,11 +15,12 @@ use gpui_kit::{AnyElement, App, Div, Window, div, rems, size};
 use super::Story;
 use super::fake::{self, column, heading, tool};
 use crate::theme::ActiveSurfaces as _;
-use crate::tokens::{ControlSize, Radius, Space, Width};
+use crate::tokens::{ControlSize, Space, Width};
 use crate::{
-    CheckRow, CheckState, IconName, Island, Label, Menu, MenuItem, Segment, Sidebar, SidebarGroup, SidebarItem, Source,
-    SourceMark, Tab, TabBar, TabVariant, Toggle, ToggleGroup, WorkspaceSwitcher,
+    AgentState, AgentStatus, Button, ButtonVariant, DropdownMenu, IconName, Island, Label, Menu, MenuItem, Rail,
+    RailItem, Sidebar, SidebarGroup, SidebarItem, Source, SourceMark, WorkspaceSwitcher,
 };
+use gpui_kit::component::Icon;
 
 /// A whole window, 1596 × 952 px at the base: a desktop screen.
 fn window_size() -> gpui_kit::Size<gpui_kit::Rems> {
@@ -31,21 +31,15 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             component: "Mockup",
-            name: "frame-e-dock",
+            name: "frame-h-rail",
             size: window_size(),
-            render: dock,
+            render: with_rail,
         },
         Story {
             component: "Mockup",
-            name: "frame-f-item-tabs",
+            name: "frame-i-sidebar",
             size: window_size(),
-            render: item_tabs,
-        },
-        Story {
-            component: "Mockup",
-            name: "frame-g-focus",
-            size: window_size(),
-            render: focus,
+            render: with_sidebar,
         },
     ]
 }
@@ -87,9 +81,30 @@ fn workspaces(_: &mut Window, _: &mut App) -> Menu {
         .item(MenuItem::new("Add a workspace").icon(IconName::Plus))
 }
 
-/// The workspace's navigation: its switcher, its places, its saved views. No tree of sources:
-/// they filter the list.
-fn navigation() -> Island {
+/// The places as a rail, on the canvas: an icon over its name.
+fn rail() -> Rail {
+    Rail::new("rail", "Places")
+        .top(
+            div().pb(Space::Sm).child(DropdownMenu::new(
+                Button::new("rail-workspace", "Work")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm),
+                workspaces,
+            )),
+        )
+        .item(
+            RailItem::new("rail-inbox", IconName::Inbox, "Inbox")
+                .active(true)
+                .dot(true),
+        )
+        .item(RailItem::new("rail-agents", IconName::Bot, "Agents").dot(true))
+        .item(RailItem::new("rail-tasks", IconName::ListChecks, "Tasks"))
+        .item(RailItem::new("rail-views", IconName::LayoutDashboard, "Views"))
+        .bottom(RailItem::new("rail-settings", IconName::Settings, "Settings"))
+}
+
+/// The places as a sidebar: the workspace's switcher, its places and saved views.
+fn sidebar() -> Island {
     island("navigation", "Navigation", Some(Width::Sidebar)).child(
         Sidebar::new("nav", "Navigation")
             .header(WorkspaceSwitcher::new("workspace", "Work", workspaces).detail("GitHub, GitLab, Jira"))
@@ -123,147 +138,101 @@ fn navigation() -> Island {
     )
 }
 
-/// The sources, as toggles filtering the list.
-fn source_filters() -> Div {
-    div().px(Space::Sm).pb(Space::Xs).flex().child(
-        ToggleGroup::new("sources", "Sources")
-            .outline(true)
-            .child(
-                Toggle::new("f-github", Source::GitHub.name())
-                    .checked(true)
-                    .size(ControlSize::Sm),
-            )
-            .child(
-                Toggle::new("f-gitlab", Source::GitLab.name())
-                    .checked(true)
-                    .size(ControlSize::Sm),
-            )
-            .child(
-                Toggle::new("f-jira", Source::Jira.name())
-                    .checked(true)
-                    .size(ControlSize::Sm),
-            ),
-    )
-}
-
-/// The inbox: its heading, the sources filtering it, the agent's groups.
-fn inbox(width: Width) -> Island {
-    island("inbox", "Inbox", Some(width))
+/// The inbox, in the agent's groups.
+fn inbox() -> Island {
+    island("inbox", "Inbox", Some(Width::Dock))
         .child(heading("inbox-heading", "Inbox", Some(5)).end(tool("inbox-filter", IconName::ListFilter, "Filter")))
-        .child(source_filters())
         .child(fake::triage(true))
 }
 
-/// E: a dock beside the chat. The item's details stay in sight while the conversation goes on.
-fn dock(window: &mut Window, cx: &mut App) -> AnyElement {
-    let chat = island("chat", "Conversation", None)
-        .child(fake::tabs())
-        .child(fake::item_heading())
-        .child(fake::conversation(window, cx));
-    let details = island("details", "Details", Some(Width::Dock)).child(
-        column()
-            .gap(Space::Lg)
-            .p(Space::Md)
-            .child(fake::merge())
-            .child(fake::checks())
-            .child(fake::linked())
-            .child(fake::facts()),
-    );
-    frame(
-        div()
-            .size_full()
-            .flex()
-            .gap(Space::Xs)
-            .child(navigation())
-            .child(inbox(Width::Dock))
-            .child(chat)
-            .child(details),
-        cx,
-    )
-}
-
-/// F: the item's details as its own tabs. The chat takes the whole width; Checks, Linked and
-/// Files are a click away, each with a count.
-fn item_tabs(window: &mut Window, cx: &mut App) -> AnyElement {
-    let count = |n: &'static str| move |_: &mut Window, _: &mut App| Label::secondary(n).into_any_element();
-    let views = TabBar::new("item-views")
-        .variant(TabVariant::Underline)
-        .tab(Tab::new("Conversation"))
-        .tab(Tab::new("Checks").suffix(count("12")))
-        .tab(Tab::new("Linked").suffix(count("6")))
-        .tab(Tab::new("Files").suffix(count("5")));
-    let chat = island("chat", "Conversation", None)
-        .child(fake::tabs())
-        .child(fake::item_heading())
-        .child(div().px(Space::Lg).child(views))
-        .child(fake::conversation(window, cx));
-    frame(
-        div()
-            .size_full()
-            .flex()
-            .gap(Space::Xs)
-            .child(navigation())
-            .child(inbox(Width::ListPane))
-            .child(chat),
-        cx,
-    )
-}
-
-/// G: focus. A short list of what needs you; the item's state is a strip over the chat (merge,
-/// checks, linked work), each opening its details in place.
-fn focus(window: &mut Window, cx: &mut App) -> AnyElement {
-    let border = gpui_kit::component::ActiveTheme::theme(cx).border;
-    let linked = |id: &'static str, source: Source, text: &'static str| {
+/// Under the tabs: where the open item lives, as an editor shows a file's project and branch.
+fn context_header() -> Div {
+    let part = |id: &'static str, icon: AnyElement, text: &'static str| {
         div()
             .flex()
             .items_center()
             .gap(Space::Xs)
-            .child(SourceMark::new(id, source))
-            .child(Label::secondary(text))
+            .child(icon)
+            .child(Label::secondary(text).id(id))
     };
-    let strip = div()
+    div()
         .flex_shrink_0()
-        .mx(Space::Lg)
-        .px(Space::Md)
-        .py(Space::Sm)
         .flex()
         .items_center()
         .gap(Space::Lg)
-        .border_1()
-        .border_color(border)
-        .rounded(Radius::Lg.get(cx))
-        .child(Label::secondary("Merge blocked: your approval"))
-        .child(div().w(rems(12.)).child(
-            CheckRow::new("strip-checks", CheckState::Pending, "11 of 12 checks").steps([
-                Segment::Passed,
-                Segment::Passed,
-                Segment::Passed,
-                Segment::Running(0.6),
-            ]),
+        .px(Space::Lg)
+        .py(Space::Sm)
+        .child(part(
+            "ctx-repo",
+            SourceMark::new("ctx-mark", Source::GitLab).into_any_element(),
+            "acme/infra",
         ))
-        .child(linked("strip-jira", Source::Jira, "KEY-1288"))
-        .child(linked("strip-gitlab", Source::GitLab, "needs !103"))
-        .child(Label::secondary("+4 linked"));
-    let chat = island("chat", "Conversation", None)
+        .child(part(
+            "ctx-branch",
+            Icon::new(IconName::GitBranch).into_any_element(),
+            "update-1.3.x-files → 1.3.x",
+        ))
+        .child(part(
+            "ctx-task",
+            SourceMark::new("ctx-task-mark", Source::Jira).into_any_element(),
+            "KEY-1288",
+        ))
+        .child(div().flex_1())
+        .child(AgentStatus::new("ctx-agent", AgentState::NeedsYou, "Needs you"))
+}
+
+/// The chat: the open items as tabs, where it lives, the conversation.
+fn chat(window: &mut Window, cx: &mut App) -> Island {
+    island("chat", "Conversation", None)
         .child(fake::tabs())
-        .child(fake::item_heading())
-        .child(strip)
-        .child(fake::conversation(window, cx));
-    let compact = island("inbox", "Inbox", Some(Width::Dock))
-        .child(heading("inbox-heading", "Needs you", Some(5)))
-        .child(
+        .child(context_header())
+        .child(fake::conversation(window, cx))
+}
+
+/// The open item's details, on the right: what it is, then its merge box, checks, linked work and
+/// facts, each a part that folds.
+fn details() -> Island {
+    island("details", "Details", Some(Width::ListPane)).child(
+        column().gap(Space::Md).pb(Space::Md).child(fake::item_heading()).child(
             column()
-                .px(Space::Xs)
-                .children(fake::rows(Some(fake::Group::NeedsYou), true)),
-        );
+                .gap(Space::Md)
+                .px(Space::Md)
+                .child(fake::merge())
+                .child(fake::checks())
+                .child(fake::linked())
+                .child(fake::facts()),
+        ),
+    )
+}
+
+/// H: a rail of places, the inbox, the chat, the details.
+fn with_rail(window: &mut Window, cx: &mut App) -> AnyElement {
+    let chat = chat(window, cx);
     frame(
         div()
             .size_full()
             .flex()
             .gap(Space::Xs)
-            .child(navigation())
-            .child(compact)
-            .child(chat),
+            .child(rail())
+            .child(inbox())
+            .child(chat)
+            .child(details()),
+        cx,
+    )
+}
+
+/// I: the workspace's sidebar, the inbox, the chat, the details.
+fn with_sidebar(window: &mut Window, cx: &mut App) -> AnyElement {
+    let chat = chat(window, cx);
+    frame(
+        div()
+            .size_full()
+            .flex()
+            .gap(Space::Xs)
+            .child(sidebar())
+            .child(inbox())
+            .child(chat)
+            .child(details()),
         cx,
     )
 }

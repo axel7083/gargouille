@@ -153,7 +153,20 @@ pub struct Bridge {
     items: HashMap<ItemKey, WeakEntity<ItemModel>>,
     _changes: Task<()>,
     _status: Task<()>,
+    _interrupts: Task<()>,
 }
+
+/// Something that needs the user now: a new item that needs them, told once per version (the
+/// engine dedupes, across restarts).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Interrupt {
+    /// The item.
+    pub key: ItemKey,
+    /// Its title (untrusted text).
+    pub title: SharedString,
+}
+
+impl gpui_kit::EventEmitter<Interrupt> for Bridge {}
 
 impl std::fmt::Debug for Bridge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -175,6 +188,9 @@ impl Bridge {
             let status = cx.new(|_| SyncStatus::default());
             let changes = follow_changes(Arc::clone(&engine), cx);
             let status_task = follow_status(&engine, cx);
+            let interrupts = follow_interrupts(&engine, cx);
+            // Listening to changes and notifications now: what the feeds bring reaches us.
+            engine.sync_in_background();
             Self {
                 engine,
                 inbox,
@@ -182,6 +198,7 @@ impl Bridge {
                 items: HashMap::new(),
                 _changes: changes,
                 _status: status_task,
+                _interrupts: interrupts,
             }
         })
     }
@@ -306,6 +323,28 @@ fn follow_changes(engine: Arc<Engine>, cx: &mut Context<Bridge>) -> Task<()> {
                 }
             });
             if applied.is_err() {
+                return;
+            }
+        }
+    })
+}
+
+/// Emits each new item that needs the user, for the window to tell them.
+fn follow_interrupts(engine: &Engine, cx: &mut Context<Bridge>) -> Task<()> {
+    let mut notifications = engine.notifications();
+    cx.spawn(async move |bridge, cx| {
+        loop {
+            let notification = match notifications.recv().await {
+                Ok(notification) => notification,
+                // Missed ones are still in the inbox; telling them late is worse than not.
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return,
+            };
+            let interrupt = Interrupt {
+                key: notification.key,
+                title: notification.title.into(),
+            };
+            if bridge.update(cx, |_, cx| cx.emit(interrupt)).is_err() {
                 return;
             }
         }

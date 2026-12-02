@@ -47,8 +47,10 @@ pub struct EngineOptions {
     pub tokens: Arc<dyn TokenStore>,
     /// How often feeds are polled, at least (sources may ask for longer).
     pub poll_interval: Duration,
-    /// Read the feeds in the background (the desktop, `watch`). Off for one-shot commands, which
-    /// read them with [`Engine::sync_once`] when they need to.
+    /// Read the feeds in the background from the start. Off for one-shot commands, which read
+    /// them with [`Engine::sync_once`], and for frontends that must listen first (a notification
+    /// sent before anyone listens is lost): they call [`Engine::sync_in_background`] once they
+    /// subscribed.
     pub background_sync: bool,
 }
 
@@ -169,6 +171,8 @@ pub(crate) struct Shared {
     /// read is not lost.
     wake: watch::Sender<u64>,
     poll_interval: Duration,
+    /// The feeds are read in the background.
+    background: std::sync::atomic::AtomicBool,
     /// Items updated before this were known before the engine started: no notification for them.
     /// A few minutes before the start: forges stamp to the second, and their clock and ours differ.
     started_at: Timestamp,
@@ -228,6 +232,7 @@ impl Engine {
             status: watch::channel(Status::default()).0,
             wake: watch::channel(0).0,
             poll_interval: options.poll_interval,
+            background: std::sync::atomic::AtomicBool::new(false),
             started_at: Timestamp(Timestamp::now().0 - NOTIFY_GRACE_MS),
         });
         runtime.spawn(sync::start(
@@ -306,6 +311,22 @@ impl Engine {
                 Ok(shared.connector(&connection)?.account().await?)
             })
         })
+    }
+
+    /// Starts reading every feed in the background, once connected; does nothing when it already
+    /// does. Call it after subscribing to [`Engine::notifications`] and [`Engine::changes`].
+    ///
+    /// # Panics
+    ///
+    /// Never: the runtime lives as long as the engine.
+    pub fn sync_in_background(&self) {
+        let runtime = self.runtime.as_ref().expect("the runtime lives until drop");
+        let shared = Arc::clone(&self.shared);
+        runtime.spawn(async move {
+            if ready(&shared).await.is_ok() {
+                sync::in_background(&shared);
+            }
+        });
     }
 
     /// Reads every feed once, now; resolves when all are stored.

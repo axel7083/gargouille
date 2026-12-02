@@ -12,20 +12,23 @@ use gargouille_platform::{AppIdentity, Keychain, Paths};
 use gargouille_ui::EmptyState;
 use gargouille_ui::fonts;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::{IconName, v_flex};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{IconName, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Context, Entity, KeyBinding, Menu, MenuItem, SharedString, TitlebarOptions, Window,
-    WindowOptions,
+    AnyWindowHandle, App, Context, ElementId, Entity, KeyBinding, Menu, MenuItem, SharedString, Subscription,
+    TitlebarOptions, Window, WindowOptions, div,
 };
 
 pub mod inbox;
 pub mod item;
 pub mod state;
+pub mod status;
 pub mod update;
 
 use crate::inbox::InboxView;
-use crate::state::Bridge;
+use crate::state::{Bridge, Interrupt};
+use crate::status::StatusBarView;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -95,7 +98,8 @@ pub fn start_engine() -> anyhow::Result<Arc<Engine>> {
         kinds: vec![Arc::new(gargouille_github::GitHub), Arc::new(gargouille_gitlab::GitLab)],
         tokens: Arc::new(Keychain::new(&app)),
         poll_interval: Duration::from_secs(60),
-        background_sync: true,
+        // Started by the window once it listens (`Bridge::new`): nothing is told before.
+        background_sync: false,
     })?;
     Ok(Arc::new(engine))
 }
@@ -116,58 +120,111 @@ pub fn open_main_window(
         }),
         ..WindowOptions::default()
     };
-    gpui_kit::open_window(options, cx, |_, cx| {
-        let content = match engine {
-            Ok(engine) => {
-                let bridge = Bridge::new(engine, cx);
-                Content::Inbox(cx.new(|cx| InboxView::new(bridge, cx)))
+    gpui_kit::open_window(options, cx, |window, cx| {
+        let engine = match engine {
+            Ok(engine) => engine,
+            Err(error) => {
+                return cx.new(|_| Workspace {
+                    content: Content::Failed(error.into()),
+                    _interrupts: None,
+                });
             }
-            Err(error) => Content::Failed(error.into()),
         };
-        cx.new(|_| Workspace { content })
+        let bridge = Bridge::new(engine, cx);
+        cx.new(|cx| {
+            let inbox = cx.new(|cx| InboxView::new(bridge.clone(), cx));
+            let status = cx.new(|cx| StatusBarView::new(bridge.clone(), cx));
+            let interrupts = cx.subscribe_in(&bridge, window, Workspace::tell);
+            Workspace {
+                content: Content::Inbox { inbox, status },
+                _interrupts: Some(interrupts),
+            }
+        })
     })
 }
 
 /// The content of the main window.
-#[derive(Debug)]
 pub struct Workspace {
     content: Content,
+    _interrupts: Option<Subscription>,
+}
+
+impl std::fmt::Debug for Workspace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Workspace")
+            .field("content", &self.content)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
 enum Content {
-    Inbox(Entity<InboxView>),
+    Inbox {
+        inbox: Entity<InboxView>,
+        status: Entity<StatusBarView>,
+    },
     Failed(SharedString),
 }
+
+/// Groups the notifications of one item, so a newer one replaces the older.
+struct ItemNotification;
 
 impl Workspace {
     /// The inbox, when the engine started.
     #[must_use]
     pub fn inbox(&self) -> Option<&Entity<InboxView>> {
         match &self.content {
-            Content::Inbox(inbox) => Some(inbox),
+            Content::Inbox { inbox, .. } => Some(inbox),
             Content::Failed(_) => None,
         }
     }
+
+    /// Tells the user about an item that needs them, in the window and the system's
+    /// notification center; a click opens it.
+    fn tell(&mut self, _: &Entity<Bridge>, interrupt: &Interrupt, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inbox) = self.inbox().cloned() else { return };
+        let key = interrupt.key.clone();
+        let id = ElementId::Name(key.to_string().into());
+        let note = Notification::new()
+            .id1::<ItemNotification>(id)
+            .title(text("notification.needs_you"))
+            // Plain text: some notification daemons read markup in the body.
+            .message(escape_markup(&interrupt.title))
+            .in_app_and_system()
+            .on_click(move |_, window, cx| {
+                window.activate_window();
+                inbox.update(cx, |inbox, cx| inbox.select(key.clone(), cx));
+            });
+        window.push_notification(note, cx);
+    }
+}
+
+/// `text` safe in a notification body, which some daemons read as markup.
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match &self.content {
-            Content::Inbox(inbox) => inbox.clone().into_any_element(),
-            Content::Failed(error) => v_flex()
-                .size_full()
-                .child(
-                    EmptyState::new("engine-failed", IconName::CircleAlert, text("engine.failed"))
-                        .description(error.clone()),
-                )
-                .into_any_element(),
+        let (body, status) = match &self.content {
+            Content::Inbox { inbox, status } => (inbox.clone().into_any_element(), Some(status.clone())),
+            Content::Failed(error) => (
+                v_flex()
+                    .size_full()
+                    .child(
+                        EmptyState::new("engine-failed", IconName::CircleAlert, text("engine.failed"))
+                            .description(error.clone()),
+                    )
+                    .into_any_element(),
+                None,
+            ),
         };
         v_flex()
             .id("workspace")
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(body)
+            .child(div().flex_1().min_h_0().child(body))
+            .children(status)
     }
 }

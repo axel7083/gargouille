@@ -124,3 +124,29 @@ check.cancelled:
   en: cancelled
 check.failure:
   en: failed
+notification.needs_you:
+  en: Needs you
+status.connecting:
+  en: Connecting…
+status.no_sources:
+  en: "No sources yet: add one with gargouille-cli connections add"
+status.reading:
+  en: Reading…
+status.read.now:
+  en: Read just now
+status.read.minutes:
+  en: "Read %{minutes} min ago"
+status.read.hours:
+  en: "Read %{hours} h ago"
+status.offline.now:
+  en: offline
+status.offline.minutes:
+  en: "offline for %{minutes} min"
+status.offline.hours:
+  en: "offline for %{hours} h"
+status.problems:
+  en: "%{first} (and %{more} more)"
+status.quota:
+  en: "%{connection}: %{remaining} of %{limit} requests left"
+status.read_now:
+  en: Read now

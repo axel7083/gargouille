@@ -173,7 +173,7 @@ fn engine(dir: &TempDir, fake: &Arc<Fake>) -> Arc<Engine> {
             kinds: vec![Arc::new(FakeKind(Arc::clone(fake)))],
             tokens: Arc::new(NoTokens),
             poll_interval: Duration::from_secs(3600),
-            background_sync: true,
+            background_sync: false,
         })
         .unwrap(),
     )
@@ -194,6 +194,8 @@ fn open_workspace(
     cx.executor().allow_parking();
     cx.update(|cx| {
         gargouille::init(cx).expect("the app sets up");
+        // No motion: toasts appear at once instead of sliding in on the test clock.
+        cx.set_reduce_motion(true);
         let (window, workspace) = gargouille::open_main_window(engine, cx).expect("the main window opens");
         assert!(window.downcast::<Root>().is_some(), "a gpui-kit Root");
         (window, workspace)
@@ -349,4 +351,53 @@ fn quit_is_bound_to_the_platform_shortcut(cx: &mut TestAppContext) {
             .any(|binding| format!("{:?}", binding.keystrokes()).contains('q'))
     });
     assert!(bound, "Quit has no key binding");
+}
+
+#[gpui_kit::test]
+fn a_new_item_that_needs_me_is_told_and_a_click_opens_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut fresh = entry(4, Reason::ReviewRequested);
+    // Updated after the engine started: new, so it is told.
+    fresh.item.updated_at = Timestamp(Timestamp::now().0 + 60_000);
+    *fake.entries.lock().unwrap() = vec![fresh];
+    let window = open(cx, Ok(engine(&dir, &fake)));
+
+    // In the window (and the system's notification center), once it has slid in.
+    wait_until(cx, window, |window, _| {
+        window.try_find("notification").is_some_and(|note| note.visible())
+    });
+    cx.update_window(window, |_, window, cx| {
+        assert!(window.try_find(row_id(4)).is_some(), "and in the inbox");
+        window.click("notification", cx);
+    })
+    .unwrap();
+
+    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find(row_id(4)).selected(),
+            Some(true),
+            "the item it told about is open"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_status_bar_says_when_the_sources_were_read(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, Ok(engine(&dir, &fake)));
+
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("status-sync")
+            .and_then(|line| line.value().map(str::to_owned))
+            .as_deref()
+            == Some("Read just now")
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("status-problem").is_none(), "nothing went wrong");
+        assert!(window.try_find("status-read-now").is_some());
+    })
+    .unwrap();
 }

@@ -1,0 +1,4 @@
+{ "startAt": 0, "maxResults": 100, "total": 1, "issues": [
+  { "key": "RHEL-7", "fields": {
+      "summary": "Kernel panic", "status": { "name": "New", "statusCategory": { "key": "new" } },
+      "assignee": { "name": "jdoe", "displayName": "J Doe" }, "updated": "2026-11-28T10:00:00.000+0000" } } ] }

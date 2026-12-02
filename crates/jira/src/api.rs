@@ -1,0 +1,119 @@
+//! The parts of Jira's REST responses we read: v3 on Cloud, v2 on Server and Data Center.
+
+use serde::{Deserialize, Deserializer};
+
+/// A field Jira may send as `null` as well as leave out: both mean its default.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// A page of search results. Cloud pages with a token; Server with an offset and a total.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Search {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub issues: Vec<Issue>,
+    pub next_page_token: Option<String>,
+    #[serde(default)]
+    pub start_at: u64,
+    pub total: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Issue {
+    pub key: String,
+    pub fields: Fields,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Fields {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub summary: String,
+    pub status: Option<Status>,
+    pub issuetype: Option<Named>,
+    pub priority: Option<Named>,
+    pub assignee: Option<User>,
+    pub reporter: Option<User>,
+    pub created: Option<String>,
+    pub updated: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub labels: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub fix_versions: Vec<Named>,
+    pub parent: Option<Linked>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub issuelinks: Vec<IssueLink>,
+    /// Plain text (v2), or an Atlassian Document (v3).
+    #[serde(default)]
+    pub description: serde_json::Value,
+    pub comment: Option<Comments>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Status {
+    pub name: String,
+    pub status_category: Option<Category>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Category {
+    /// `new`, `indeterminate`, `done`.
+    pub key: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Named {
+    pub name: String,
+}
+
+/// Someone: identified by `accountId` on Cloud, `name` on Server.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct User {
+    pub account_id: Option<String>,
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub display_name: String,
+}
+
+impl User {
+    /// What identifies the user: their account id (Cloud), or their name (Server).
+    pub fn id(&self) -> Option<&str> {
+        self.account_id.as_deref().or(self.name.as_deref())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Linked {
+    pub key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct IssueLink {
+    #[serde(rename = "type")]
+    pub kind: Named,
+    pub inward_issue: Option<Linked>,
+    pub outward_issue: Option<Linked>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Comments {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub comments: Vec<Comment>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Comment {
+    pub author: Option<User>,
+    /// Plain text (v2), or an Atlassian Document (v3).
+    #[serde(default)]
+    pub body: serde_json::Value,
+    pub created: String,
+}

@@ -48,8 +48,11 @@ pub fn care(facts: Facts) -> Care {
             | Reason::CiFailed
             | Reason::SecurityAlert,
         ) => Care::NeedsMe,
-        Some(Reason::Author | Reason::Comment | Reason::StateChange | Reason::Unmergeable) => Care::Later,
-        Some(Reason::Subscribed | Reason::Watching | Reason::Other) | None => Care::Dismissed,
+        // Watching: a feed you set up to follow (a JQL query, a board) lists it.
+        Some(Reason::Author | Reason::Comment | Reason::StateChange | Reason::Unmergeable | Reason::Watching) => {
+            Care::Later
+        }
+        Some(Reason::Subscribed | Reason::Other) | None => Care::Dismissed,
     }
 }
 
@@ -84,6 +87,11 @@ mod tests {
     fn my_own_items_can_wait_and_subscriptions_are_noise() {
         assert_eq!(care(facts(Reason::Author)), Care::Later);
         assert_eq!(care(facts(Reason::Subscribed)), Care::Dismissed);
+        assert_eq!(
+            care(facts(Reason::Watching)),
+            Care::Later,
+            "a feed you set up to follow"
+        );
     }
 
     #[test]

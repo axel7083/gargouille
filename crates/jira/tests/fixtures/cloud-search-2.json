@@ -1,0 +1,8 @@
+{
+  "issues": [
+    { "key": "OCPBUGS-9", "fields": {
+        "summary": "Typo in the footer", "status": { "name": "Done", "statusCategory": { "key": "done" } },
+        "assignee": null, "reporter": null, "updated": "2026-11-29T10:00:00.000+0000", "labels": null } }
+  ],
+  "isLast": true
+}

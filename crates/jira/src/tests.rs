@@ -1,0 +1,252 @@
+//! The Jira source against recorded responses: no network.
+
+use std::sync::Arc;
+
+use futures::executor::block_on;
+use gargouille_model::{ItemKey, ItemState, ItemType, Reason, Relation, Section, Timestamp};
+use gargouille_source::http::{Method, Transport};
+use gargouille_source::replay::{Replay, ok, status};
+use gargouille_source::{
+    Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Secrets, SourceKind as _, TokenUse,
+};
+
+use crate::{Api, Jira, JiraConnector, time};
+
+macro_rules! fixture {
+    ($name:literal) => {
+        include_str!(concat!("../tests/fixtures/", $name))
+    };
+}
+
+fn connector(api: Api, signed_in: bool) -> (JiraConnector, Arc<Replay>) {
+    let read = Arc::new(Replay::default());
+    let site = match api {
+        Api::Cloud => "acme.atlassian.net",
+        Api::Server => "issues.example.com",
+    };
+    let connector = JiraConnector::new("jira", site, api, signed_in, Arc::clone(&read) as Arc<dyn Transport>);
+    (connector, read)
+}
+
+fn feed(options: &serde_json::Value) -> FeedConfig {
+    let mut feed = serde_json::json!({"id": "bugs", "connection": "jira"});
+    feed.as_object_mut()
+        .unwrap()
+        .extend(options.as_object().unwrap().clone());
+    serde_json::from_value(feed).unwrap()
+}
+
+#[test]
+fn a_jql_feed_reads_every_cloud_page_and_knows_what_is_mine() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(
+        Method::Get,
+        "/myself",
+        ok(r#"{"accountId": "me-1", "displayName": "Me"}"#, &[]),
+    )
+    .on(Method::Get, "/search/jql", ok(fixture!("cloud-search-1.json"), &[]))
+    .on(Method::Get, "/search/jql", ok(fixture!("cloud-search-2.json"), &[]));
+
+    let poll = block_on(connector.poll(
+        &feed(&serde_json::json!({"kind": "jql", "query": "project = OCPBUGS ORDER BY rank"})),
+        &FeedState::default(),
+    ))
+    .unwrap();
+
+    let summary: Vec<_> = poll
+        .entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.item.key.to_string(),
+                entry.item.state,
+                entry.reason,
+                entry.position,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "jira:acme.atlassian.net/OCPBUGS-12".to_owned(),
+                ItemState::Open,
+                Some(Reason::Assigned),
+                Some(0)
+            ),
+            (
+                "jira:acme.atlassian.net/OCPBUGS-9".to_owned(),
+                ItemState::Done,
+                Some(Reason::Watching),
+                Some(1)
+            ),
+        ]
+    );
+    let first = &poll.entries[0].item;
+    assert_eq!(first.item_type, ItemType::Ticket);
+    assert_eq!(first.url, "https://acme.atlassian.net/browse/OCPBUGS-12");
+    assert_eq!(
+        first.updated_at,
+        Timestamp::parse("2026-11-30T09:00:00Z").unwrap(),
+        "+0100 read as an offset"
+    );
+    let sent = read.sent();
+    assert!(
+        sent[1]
+            .query
+            .contains(&("jql".to_owned(), "project = OCPBUGS ORDER BY rank".to_owned()))
+    );
+    assert!(
+        sent[2]
+            .query
+            .contains(&("nextPageToken".to_owned(), "page-2".to_owned()))
+    );
+}
+
+#[test]
+fn a_public_server_project_reads_without_an_account() {
+    let (connector, read) = connector(Api::Server, false);
+    read.on(Method::Get, "/search", ok(fixture!("server-search.json"), &[]));
+
+    let poll = block_on(connector.poll(
+        &feed(&serde_json::json!({"kind": "filter", "filter": 12345})),
+        &FeedState::default(),
+    ))
+    .unwrap();
+
+    assert_eq!(poll.entries.len(), 1);
+    assert_eq!(
+        poll.entries[0].reason,
+        Some(Reason::Watching),
+        "without an account nothing is mine"
+    );
+    let sent = read.sent();
+    assert_eq!(sent.len(), 1, "no /myself without an account");
+    assert!(sent[0].query.contains(&("jql".to_owned(), "filter = 12345".to_owned())));
+    assert!(sent[0].query.contains(&("startAt".to_owned(), "0".to_owned())));
+    assert!(matches!(block_on(connector.account()), Err(Error::Unauthorized(_))));
+}
+
+#[test]
+fn a_feed_without_its_query_says_so() {
+    let (connector, _) = connector(Api::Server, false);
+    let outcome = block_on(connector.poll(&feed(&serde_json::json!({"kind": "jql"})), &FeedState::default()));
+    assert!(matches!(outcome, Err(Error::Other(message)) if message.contains("needs a `query`")));
+    let outcome = block_on(connector.poll(
+        &feed(&serde_json::json!({"kind": "filter", "filter": "1 OR 1=1"})),
+        &FeedState::default(),
+    ));
+    assert!(matches!(outcome, Err(Error::Other(message)) if message.contains("`filter` id")));
+}
+
+#[test]
+fn a_ticket_has_its_description_facts_links_and_comments() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(Method::Get, "/issue/OCPBUGS-12", ok(fixture!("cloud-issue.json"), &[]));
+    let key = ItemKey::ticket("jira", "acme.atlassian.net", "OCPBUGS-12");
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&key, None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let [
+        Section::Description(description),
+        Section::Facts(facts),
+        Section::Links(links),
+        Section::Discussion(comments),
+    ] = sections.as_slice()
+    else {
+        panic!("unexpected sections: {sections:#?}");
+    };
+    assert_eq!(description, "Steps: log in.");
+    let facts: Vec<_> = facts
+        .iter()
+        .map(|fact| (fact.label.as_str(), fact.value.as_str()))
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            ("status", "In Progress"),
+            ("type", "Bug"),
+            ("priority", "Major"),
+            ("assignee", "Me"),
+            ("reporter", "Rae"),
+            ("fix versions", "4.18, 4.17.z")
+        ]
+    );
+    let links: Vec<_> = links.iter().map(|link| (link.relation, link.key.to_string())).collect();
+    assert_eq!(
+        links,
+        [
+            (Relation::Parent, "jira:acme.atlassian.net/OCPBUGS-1".to_owned()),
+            (Relation::Blocks, "jira:acme.atlassian.net/OCPBUGS-20".to_owned()),
+            (Relation::BlockedBy, "jira:acme.atlassian.net/OCPBUGS-3".to_owned()),
+            (Relation::Related, "jira:acme.atlassian.net/CONSOLE-5".to_owned()),
+        ]
+    );
+    assert_eq!(
+        (comments[0].author.as_str(), comments[0].body.as_str()),
+        ("Rae", "Seen on 4.18.")
+    );
+}
+
+#[test]
+fn a_failed_search_fails_the_poll() {
+    let (connector, read) = connector(Api::Server, false);
+    read.on(Method::Get, "/search", status(503));
+    let outcome = block_on(connector.poll(
+        &feed(&serde_json::json!({"kind": "jql", "query": "x"})),
+        &FeedState::default(),
+    ));
+    assert!(matches!(outcome, Err(Error::Other(message)) if message.contains("503")));
+}
+
+#[test]
+fn ticket_links_are_ours_on_any_host() {
+    assert_eq!(
+        Jira.parse_link("https://Issues.Example.com/browse/OCPBUGS-123?focusedCommentId=1"),
+        Some(ItemKey::ticket("jira", "issues.example.com", "OCPBUGS-123"))
+    );
+    for other in [
+        "https://issues.example.com/browse/ocpbugs-1",
+        "https://issues.example.com/browse/OCPBUGS-",
+        "https://github.com/acme/app/issues/7",
+        "http://issues.example.com/browse/OCPBUGS-1",
+    ] {
+        assert_eq!(Jira.parse_link(other), None, "{other}");
+    }
+}
+
+#[test]
+fn jira_times_have_offsets_without_a_colon() {
+    assert_eq!(
+        time("2026-11-30T10:00:00.000+0100"),
+        Timestamp::parse("2026-11-30T09:00:00Z")
+    );
+    assert_eq!(time("2026-11-30T10:00:00Z"), Timestamp::parse("2026-11-30T10:00:00Z"));
+    assert_eq!(time("yesterday"), None);
+}
+
+struct Tokens(Option<&'static str>);
+
+impl Secrets for Tokens {
+    fn token(&self, _connection: &str, _usage: TokenUse) -> Option<String> {
+        self.0.map(str::to_owned)
+    }
+}
+
+#[test]
+fn cloud_needs_the_accounts_email_and_public_projects_need_nothing() {
+    let connection = |value: serde_json::Value| -> ConnectionConfig { serde_json::from_value(value).unwrap() };
+    let cloud = connection(serde_json::json!({"id": "jira", "kind": "jira", "url": "https://acme.atlassian.net"}));
+    assert!(
+        matches!(Jira.connect(&cloud, &Tokens(Some("t"))), Err(Error::Other(message)) if message.contains("email"))
+    );
+    let cloud = connection(serde_json::json!({
+        "id": "jira", "kind": "jira", "url": "https://acme.atlassian.net", "email": "me@example.com"
+    }));
+    assert!(Jira.connect(&cloud, &Tokens(Some("t"))).is_ok());
+    let mut public = connection(serde_json::json!({"id": "rh", "kind": "jira", "url": "https://issues.example.com"}));
+    public.auth = Auth::None;
+    assert!(Jira.connect(&public, &Tokens(None)).is_ok());
+}

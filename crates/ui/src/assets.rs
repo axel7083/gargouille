@@ -18,6 +18,8 @@ icon_assets!(
         ListChecks,
         GitCommitHorizontal,
         GitBranch,
+        FolderGit2,
+        ListChecks,
         GitMerge,
         GitPullRequest,
         GitPullRequestClosed,

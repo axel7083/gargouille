@@ -1,132 +1,144 @@
-//! Fake data and the parts every mockup shares: a list of items, an item, its facts.
+//! Fake data and the regions every mockup shares: items from GitHub, GitLab and Jira, each with
+//! what the agent made of it; an item's conversation; its facts; a plan.
 
 use gargouille_model::{ItemState, ItemType};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Div, FontWeight, Hsla, Window, div};
+use gpui_kit::{AnyElement, App, Div, FontWeight, Window, div};
 
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
-    Button, ButtonVariant, CheckRow, CheckState, Collapsible, Comment, DescriptionList, DropdownMenu, IconName,
-    ItemIcon, ItemRow, Label, LabelTag, Menu, MenuItem, RelativeTime, StateTag, Tab, TabBar, TabVariant, TimelineEvent,
-    Toolbar,
+    AgentState, AgentStatus, Author, Avatar, AvatarGroup, Brief, Button, ButtonVariant, CheckRow, CheckState,
+    Collapsible, Composer, ContextChip, DescriptionList, DropdownMenu, IconName, InputState, ItemRow, Label, Menu,
+    MenuItem, Message, RelativeTime, Source, SourceMark, StateTag, StatusBar, Tab, TabBar, TabVariant, Toolbar,
 };
 
-/// A label colour, as a forge sends it (a value of the data, not of the theme).
-pub(super) fn forge_color(hue: f32) -> Hsla {
-    Hsla {
-        h: hue,
-        s: 0.65,
-        l: 0.5,
-        a: 1.,
-    }
+/// How the agent sorted an item.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Group {
+    /// It needs the user.
+    NeedsYou,
+    /// The agent handled it (dismissed by a rule, nothing left to do).
+    Handled,
+    /// Worth knowing, nothing to do.
+    Fyi,
 }
 
 /// One item of the fake inbox.
 struct Fake {
+    source: Source,
     item_type: ItemType,
     state: ItemState,
     title: &'static str,
     reference: &'static str,
-    reason: &'static str,
+    brief: &'static str,
     time: &'static str,
     unread: bool,
-    label: Option<(&'static str, f32)>,
+    group: Group,
 }
 
 const ITEMS: [Fake; 9] = [
     Fake {
+        source: Source::GitHub,
         item_type: ItemType::PullRequest,
         state: ItemState::Open,
         title: "Add a cache in front of the notifications reader",
         reference: "acme/widget#42",
-        reason: "review requested",
+        brief: "Ready for your review: checks green, one open question",
         time: "2h",
         unread: true,
-        label: Some(("performance", 0.08)),
+        group: Group::NeedsYou,
     },
     Fake {
+        source: Source::GitLab,
+        item_type: ItemType::MergeRequest,
+        state: ItemState::Open,
+        title: "Add the 1.3 release files",
+        reference: "acme/infra!88",
+        brief: "Your approval was reset by a new commit",
+        time: "20m",
+        unread: true,
+        group: Group::NeedsYou,
+    },
+    Fake {
+        source: Source::GitHub,
         item_type: ItemType::Issue,
         state: ItemState::Open,
         title: "Crash on start when the keychain is locked",
         reference: "acme/widget#7",
-        reason: "mentioned",
+        brief: "You are asked whether the fix goes to 1.3",
         time: "5h",
-        unread: true,
-        label: Some(("bug", 0.0)),
+        unread: false,
+        group: Group::NeedsYou,
     },
     Fake {
+        source: Source::Jira,
         item_type: ItemType::Ticket,
         state: ItemState::Open,
         title: "Release the extension for the 1.3 stream",
         reference: "KEY-1288",
-        reason: "assigned · In progress",
+        brief: "Waits on acme/infra!88; the release notes are drafted",
         time: "1d",
         unread: false,
-        label: None,
+        group: Group::NeedsYou,
     },
     Fake {
+        source: Source::GitLab,
         item_type: ItemType::MergeRequest,
         state: ItemState::Open,
         title: "Update the pipeline references",
         reference: "acme/infra!103",
-        reason: "review requested · checks failing",
+        brief: "Checks failed on a renamed task; a fix is ready to push",
         time: "1d",
         unread: false,
-        label: None,
+        group: Group::NeedsYou,
     },
     Fake {
+        source: Source::GitHub,
         item_type: ItemType::PullRequest,
-        state: ItemState::Draft,
-        title: "Show the token's expiry in the settings",
-        reference: "acme/widget#40",
-        reason: "authored",
-        time: "2d",
-        unread: false,
-        label: Some(("settings", 0.55)),
-    },
-    Fake {
-        item_type: ItemType::Ticket,
         state: ItemState::Open,
-        title: "Investigate the e2e tests of the mirror",
-        reference: "KEY-600",
-        reason: "watching",
-        time: "3d",
+        title: "Bump serde to 1.0.230",
+        reference: "acme/widget#44",
+        brief: "A dependency bump with green checks: dismissed by your rule",
+        time: "3h",
         unread: false,
-        label: None,
+        group: Group::Handled,
     },
     Fake {
-        item_type: ItemType::Issue,
-        state: ItemState::Open,
-        title: "Support boards from GitHub Projects",
-        reference: "acme/widget#31",
-        reason: "subscribed",
-        time: "4d",
-        unread: false,
-        label: Some(("enhancement", 0.33)),
-    },
-    Fake {
+        source: Source::GitHub,
         item_type: ItemType::PullRequest,
         state: ItemState::Merged,
         title: "Bump the toolchain",
         reference: "acme/widget#38",
-        reason: "authored",
+        brief: "Merged by Grace; nothing left for you",
         time: "5d",
         unread: false,
-        label: None,
+        group: Group::Handled,
     },
     Fake {
-        item_type: ItemType::MergeRequest,
-        state: ItemState::Merged,
-        title: "Add the 1.3 release files",
-        reference: "acme/infra!88",
-        reason: "approved by you",
-        time: "6d",
+        source: Source::Jira,
+        item_type: ItemType::Ticket,
+        state: ItemState::Open,
+        title: "Investigate the e2e tests of the mirror",
+        reference: "KEY-600",
+        brief: "Moved to In progress by Grace; you are a watcher",
+        time: "3d",
         unread: false,
-        label: None,
+        group: Group::Fyi,
+    },
+    Fake {
+        source: Source::GitHub,
+        item_type: ItemType::Issue,
+        state: ItemState::Open,
+        title: "Support boards from GitHub Projects",
+        reference: "acme/widget#31",
+        brief: "Two new comments, no question for you",
+        time: "4d",
+        unread: false,
+        group: Group::Fyi,
     },
 ];
 
-/// The menu of an item, on its row and its card.
+/// The menu of an item, on its row and its tab.
 pub(super) fn item_menu(_: &mut Window, _: &mut App) -> Menu {
     Menu::new()
         .item(MenuItem::new("Open").icon(IconName::ArrowRight))
@@ -134,6 +146,7 @@ pub(super) fn item_menu(_: &mut Window, _: &mut App) -> Menu {
         .link("Open in browser", "https://github.com/acme/widget/pull/42")
         .item(MenuItem::new("Copy link").icon(IconName::Copy))
         .separator()
+        .item(MenuItem::new("Ask the agent").icon(IconName::Sparkles))
         .submenu(
             "Later",
             Some(IconName::Clock),
@@ -144,26 +157,23 @@ pub(super) fn item_menu(_: &mut Window, _: &mut App) -> Menu {
         .item(MenuItem::new("Mark as done").icon(IconName::CircleCheck))
 }
 
-/// The fake inbox, `count` rows, the second one selected.
-pub(super) fn item_rows(count: usize) -> Vec<AnyElement> {
+/// The rows of the items the agent put in `group`, the first one selected when `select`.
+pub(super) fn rows(group: Option<Group>, select: bool) -> Vec<AnyElement> {
     ITEMS
         .iter()
-        .take(count)
         .enumerate()
+        .filter(|(_, item)| group.is_none_or(|group| item.group == group))
         .map(|(index, item)| {
-            let row = ItemRow::new(("row", index), item.item_type, item.state, item.title)
+            ItemRow::new(("row", index), item.item_type, item.state, item.title)
+                .source(item.source)
                 .reference(item.reference)
-                .meta(item.reason)
+                .brief(item.brief)
                 .time(RelativeTime::new(("row-time", index), item.time, "2 December 2026"))
                 .unread(item.unread)
-                .selected(index == 0)
-                .muted(item.state == ItemState::Merged)
-                .context_menu(item_menu);
-            match item.label {
-                Some((name, hue)) => row.trailing(LabelTag::new(("row-label", index), name, forge_color(hue))),
-                None => row,
-            }
-            .into_any_element()
+                .selected(select && index == 1)
+                .muted(item.group == Group::Handled)
+                .context_menu(item_menu)
+                .into_any_element()
         })
         .collect()
 }
@@ -175,168 +185,266 @@ pub(super) fn tool(id: &'static str, icon: IconName, label: &'static str) -> But
         .size(ControlSize::Sm)
 }
 
-/// The list's toolbar: its title and count (unless something above names the list already), sort
-/// and filters at the end.
-pub(super) fn list_toolbar(title: &'static str, count: usize, titled: bool) -> Toolbar {
-    let toolbar = Toolbar::new("list-toolbar", title);
-    let toolbar = if titled {
-        toolbar
-            .start(Label::new(title).font_weight(FontWeight::SEMIBOLD))
-            .start(Label::secondary(count.to_string()))
-    } else {
-        toolbar.start(Label::secondary(format!("{count} items")))
-    };
-    toolbar
-        .end(DropdownMenu::new(
-            Button::new("sort", "Updated")
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm),
-            |_, _| {
-                Menu::new()
-                    .item(MenuItem::new("Updated").checked(true))
-                    .item(MenuItem::new("Created"))
-            },
-        ))
-        .end(tool("filter", IconName::ListFilter, "Filter"))
-}
-
 /// A column, filling its parent.
 pub(super) fn column() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
 
-/// The list: its toolbar and rows.
-pub(super) fn list(title: &'static str, rows: usize, titled: bool) -> Div {
-    column()
-        .size_full()
-        .child(list_toolbar(title, 12, titled))
-        .child(column().flex_1().children(item_rows(rows)))
+/// The heading of an island: a title, a count, actions at the end.
+pub(super) fn heading(id: &'static str, title: &'static str, count: Option<usize>) -> Toolbar {
+    let toolbar = Toolbar::new(id, title).start(Label::new(title).font_weight(FontWeight::SEMIBOLD));
+    match count {
+        Some(count) => toolbar.start(Label::secondary(count.to_string())),
+        None => toolbar,
+    }
 }
 
-/// The header of the selected item: what it is, its title, where from, its state, its actions.
-fn item_header() -> Div {
+/// The list, grouped by what the agent decided: what needs you open, the rest folded.
+pub(super) fn triage(select: bool) -> Div {
     column()
         .gap(Space::Xs)
-        .p(Space::Lg)
+        .px(Space::Xs)
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(Space::Sm)
-                .child(ItemIcon::new(ItemType::PullRequest, ItemState::Open))
-                .child(Label::secondary("acme/widget#42"))
-                .child(StateTag::new("item-state", ItemState::Open, "Open"))
-                .child(div().flex_1())
-                .child(
-                    Button::new("done", "Done")
-                        .leading_icon(IconName::Check)
-                        .size(ControlSize::Sm),
-                )
-                .child(DropdownMenu::new(
-                    tool("item-more", IconName::Ellipsis, "More"),
-                    item_menu,
-                )),
-        )
-        .child(
-            Label::new("Add a cache in front of the notifications reader")
-                .typography(Typography::Lg)
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .child(Label::secondary(
-            "Ada Lovelace wants to merge 3 commits into main · review requested 2h ago",
-        ))
-}
-
-/// The selected item's sections: checks, reviews, the conversation.
-fn item_sections() -> Div {
-    column()
-        .px(Space::Lg)
-        .gap(Space::Sm)
-        .child(
-            Collapsible::new("checks", "Checks")
-                .count(34)
+            Collapsible::new("needs-you", "Needs you")
+                .count(5)
                 .open(true)
-                .trailing(Label::secondary("1 failed"))
-                .content(
-                    column()
-                        .pl(Space::Xl)
-                        .child(CheckRow::new("check-test", CheckState::Failure, "test (windows-2025)").detail("6m 03s"))
-                        .child(CheckRow::new("check-visual", CheckState::Pending, "visual").detail("running"))
-                        .child(CheckRow::new("check-rest", CheckState::Success, "32 passed")),
-                ),
+                .content(column().children(rows(Some(Group::NeedsYou), select))),
         )
-        .child(Collapsible::new("reviews", "Reviews").count(2))
         .child(
-            Collapsible::new("conversation", "Conversation")
-                .count(3)
-                .open(true)
-                .content(
-                    column()
-                        .pl(Space::Xl)
-                        .pt(Space::Sm)
-                        .gap(Space::Md)
-                        .child(
-                            Comment::new("comment", "Grace Hopper")
-                                .role("Maintainer")
-                                .time(RelativeTime::new("comment-time", "5h", "2 December 2026, 11:02"))
-                                .body(Label::new(
-                                    "The cache is dropped on every sync round, so nothing stale shows.",
-                                )),
-                        )
-                        .child(
-                            TimelineEvent::new(
-                                "pushed",
-                                IconName::GitCommitHorizontal,
-                                "Ada Lovelace",
-                                "pushed 1 commit",
-                            )
-                            .time(RelativeTime::new(
-                                "pushed-time",
-                                "2h",
-                                "2 December 2026, 14:03",
-                            )),
-                        ),
-                ),
+            Collapsible::new("handled", "Handled by the agent")
+                .count(2)
+                .trailing(Label::secondary("rules: 1"))
+                .content(column().children(rows(Some(Group::Handled), false))),
         )
-}
-
-/// The selected item, as a reading pane.
-pub(super) fn item() -> Div {
-    column().size_full().child(item_header()).child(item_sections())
-}
-
-/// The selected item's facts, as a dock.
-pub(super) fn facts() -> Div {
-    column()
-        .size_full()
-        .p(Space::Md)
-        .gap(Space::Lg)
-        .child(Label::new("Details").font_weight(FontWeight::SEMIBOLD))
         .child(
-            DescriptionList::new("facts", "Details")
-                .vertical(true)
-                .item("Author", "Ada Lovelace")
-                .item("Reviewers", "You, Grace Hopper")
-                .item("Branch", "cache → main")
-                .item("Changes", "+161 −6 in 7 files")
-                .item("Labels", "performance"),
+            Collapsible::new("fyi", "For your information")
+                .count(2)
+                .content(column().children(rows(Some(Group::Fyi), false))),
         )
 }
 
-/// The open things of the window, as editor tabs.
+/// The open items and tasks, as tabs: each with its source.
 pub(super) fn tabs() -> TabBar {
     TabBar::new("tabs")
         .variant(TabVariant::Editor)
         .selected(0)
         .tab(
-            Tab::new("acme/widget#42")
+            Tab::new("acme/infra!88")
                 .icon(IconName::GitPullRequest)
-                .on_close("Close", |_, _, _| {}),
+                .on_close("Close acme/infra!88", |_, _, _| {}),
         )
         .tab(
-            Tab::new("KEY-1288")
-                .icon(IconName::Ticket)
-                .on_close("Close", |_, _, _| {}),
+            Tab::new("KEY-1288 · release 1.3")
+                .icon(IconName::ListChecks)
+                .on_close("Close KEY-1288", |_, _, _| {}),
         )
         .trailing(tool("new-tab", IconName::Plus, "New tab"))
+}
+
+/// The selected item's conversation: the agent's brief first, then the turns, then the composer.
+pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
+    let input = window.use_keyed_state("composer", cx, |window, cx| {
+        InputState::new(window, cx).placeholder("Ask Claude about this merge request")
+    });
+    column()
+        .size_full()
+        .child(
+            column()
+                .flex_1()
+                .gap(Space::Lg)
+                .p(Space::Lg)
+                .child(
+                    Brief::new("brief", "Claude", "Your approval was reset by a new commit")
+                        .meta("brief · 20 minutes ago")
+                        .summary("Ada pushed one commit after you approved: it moves the release tag to 0.14.2 and renames the build and sign tasks.")
+                        .why("Why it is here: you approved it, and GitLab resets approvals on push.")
+                        .action("Compare with my approval", false, |_, _, _| {})
+                        .action("Approve again", true, |_, _, _| {}),
+                )
+                .child(Message::new("you", Author::You, "You").body(Label::new("Are the renamed tasks used anywhere else?")))
+                .child(
+                    Message::new("agent", Author::Agent, "Claude").body(
+                        column()
+                            .gap(Space::Sm)
+                            .child(Label::new("Yes: acme/infra!103 still calls the old names, which is why its checks fail."))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(Space::Sm)
+                                    .child(Button::new("open-103", "Open acme/infra!103").size(ControlSize::Sm))
+                                    .child(Button::new("fix-103", "Prepare a fix").size(ControlSize::Sm)),
+                            ),
+                    ),
+                ),
+        )
+        .child(
+            div().p(Space::Md).child(
+                Composer::new("composer-box", &input, "Message to Claude", "Send")
+                    .context(ContextChip::new("chip-88", "acme/infra!88").leading(SourceMark::new("chip-88-mark", Source::GitLab)))
+                    .context(ContextChip::new("chip-1288", "KEY-1288").leading(SourceMark::new("chip-1288-mark", Source::Jira)))
+                    .agent(DropdownMenu::new(
+                        Button::new("agent", "Claude · Opus").variant(ButtonVariant::Ghost).size(ControlSize::Sm),
+                        |_, _| Menu::new().item(MenuItem::new("Claude").checked(true)).item(MenuItem::new("Codex")),
+                    )),
+            ),
+        )
+}
+
+/// The selected item itself: where it is, its state, checks, reviewers, facts.
+pub(super) fn item_facts() -> Div {
+    column()
+        .size_full()
+        .gap(Space::Md)
+        .p(Space::Md)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Sm)
+                .child(SourceMark::new("facts-source", Source::GitLab))
+                .child(Label::secondary("acme/infra!88"))
+                .child(StateTag::new("facts-state", ItemState::Open, "Open"))
+                .child(div().flex_1())
+                .child(DropdownMenu::new(
+                    tool("facts-more", IconName::Ellipsis, "More"),
+                    item_menu,
+                )),
+        )
+        .child(
+            Label::new("Add the 1.3 release files")
+                .typography(Typography::Lg)
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(Label::secondary("Ada Lovelace wants to merge 2 commits into 1.3.x"))
+        .child(
+            Collapsible::new("facts-checks", "Checks")
+                .count(12)
+                .open(true)
+                .trailing(Label::secondary("all passed"))
+                .content(
+                    column()
+                        .pl(Space::Xl)
+                        .child(CheckRow::new("check-build", CheckState::Success, "build").detail("4m 10s"))
+                        .child(CheckRow::new("check-sign", CheckState::Success, "sign").detail("1m 02s")),
+                ),
+        )
+        .child(
+            Collapsible::new("facts-reviews", "Reviewers")
+                .count(3)
+                .open(true)
+                .content(
+                    div().pl(Space::Xl).py(Space::Xs).child(
+                        AvatarGroup::new("reviewers", "Reviewers")
+                            .child(Avatar::new("r-ada", "Ada Lovelace"))
+                            .child(Avatar::new("r-grace", "Grace Hopper"))
+                            .child(Avatar::new("r-alan", "Alan Turing")),
+                    ),
+                ),
+        )
+        .child(
+            DescriptionList::new("facts-list", "Details")
+                .vertical(true)
+                .item("Branch", "update-1.3.x-files → 1.3.x")
+                .item("Changes", "+17 −17 in 5 files")
+                .item("Linked", "KEY-1288"),
+        )
+}
+
+/// One step of a plan: where it happens, what it is, who does it.
+fn step(
+    index: usize,
+    source: Source,
+    title: &'static str,
+    detail: &'static str,
+    state: Option<(AgentState, &'static str)>,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(Space::Sm)
+        .p(Space::Sm)
+        .child(Label::secondary(format!("{}", index + 1)).w(Space::Lg))
+        .child(SourceMark::new(("step-mark", index), source))
+        .child(
+            column()
+                .flex_1()
+                .child(Label::new(title).font_weight(FontWeight::MEDIUM))
+                .child(Label::secondary(detail)),
+        )
+        .children(state.map(|(state, label)| AgentStatus::new(("step-state", index), state, label)))
+}
+
+/// A task's plan: steps across the sources, each delegated or the user's.
+pub(super) fn plan() -> Div {
+    column()
+        .gap(Space::Xs)
+        .p(Space::Md)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Sm)
+                .child(SourceMark::new("plan-mark", Source::Jira).size(ControlSize::Md))
+                .child(
+                    Label::new("KEY-1288 · Release the extension for 1.3")
+                        .typography(Typography::Lg)
+                        .font_weight(FontWeight::SEMIBOLD),
+                ),
+        )
+        .child(Label::secondary(
+            "A plan of 5 steps · revised by Claude 20 minutes ago · undo",
+        ))
+        .child(step(
+            0,
+            Source::GitHub,
+            "Merge the fix upstream",
+            "acme/widget#42 · merged",
+            Some((AgentState::Done, "Done")),
+        ))
+        .child(step(
+            1,
+            Source::GitHub,
+            "Backport it to 1.3",
+            "acme/widget#45 · opened by Claude",
+            Some((AgentState::Working, "Working")),
+        ))
+        .child(step(
+            2,
+            Source::GitLab,
+            "Update the downstream references",
+            "acme/infra!103 · checks failed",
+            Some((AgentState::NeedsYou, "Needs you")),
+        ))
+        .child(step(
+            3,
+            Source::GitLab,
+            "Approve the release files",
+            "acme/infra!88 · approval reset",
+            Some((AgentState::NeedsYou, "Needs you")),
+        ))
+        .child(step(
+            4,
+            Source::Jira,
+            "Close the ticket with the release notes",
+            "KEY-1288 · notes drafted",
+            None,
+        ))
+}
+
+/// The status bar: each source's sync, then what the agents are doing.
+pub(super) fn status_bar() -> StatusBar {
+    let source = |id: &'static str, source: Source, text: &'static str| {
+        div()
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
+            .child(SourceMark::new(id, source))
+            .child(Label::secondary(text))
+    };
+    StatusBar::new("status", "Status")
+        .start(source("sync-github", Source::GitHub, "synced 1 min ago"))
+        .start(source("sync-gitlab", Source::GitLab, "synced"))
+        .start(source("sync-jira", Source::Jira, "synced"))
+        .end(AgentStatus::new("status-needs", AgentState::NeedsYou, "2 need you"))
+        .end(AgentStatus::new("status-working", AgentState::Working, "1 working"))
 }

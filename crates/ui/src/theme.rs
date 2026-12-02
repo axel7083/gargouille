@@ -125,7 +125,8 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
         c.title_bar_border = surfaces.canvas;
         c.tab_bar = surfaces.island;
         c.tab = surfaces.island;
-        c.tab_active = pick(0x23_35_58, 0xE3_EB_FE);
+        // Neutral: a tinted tab read as a second selection, competing with the list's.
+        c.tab_active = surfaces.inline;
         c.tab_foreground = c.muted_foreground;
         c.tab_active_foreground = c.foreground;
         c.sidebar = surfaces.island;

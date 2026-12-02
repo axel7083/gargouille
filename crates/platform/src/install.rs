@@ -51,7 +51,7 @@ struct Observed<'a> {
 fn classify(observed: &Observed<'_>) -> Install {
     if observed.flatpak_info {
         Install::Flatpak
-    } else if observed.exe.is_some_and(in_app_bundle) {
+    } else if cfg!(target_os = "macos") && observed.exe.is_some_and(in_app_bundle) {
         Install::MacApp
     } else if cfg!(windows) && observed.uninstaller {
         Install::WindowsInstaller
@@ -94,7 +94,12 @@ mod tests {
     #[test]
     fn a_binary_inside_a_bundle_is_a_mac_app() {
         let seen = observed("/Applications/Gargouille.app/Contents/MacOS/gargouille");
-        assert_eq!(classify(&seen), Install::MacApp);
+        let expected = if cfg!(target_os = "macos") {
+            Install::MacApp
+        } else {
+            Install::Other
+        };
+        assert_eq!(classify(&seen), expected, "a bundle only means something on macOS");
         assert_eq!(
             classify(&observed("/Users/me/Gargouille.app/gargouille")),
             Install::Other

@@ -47,7 +47,9 @@ fn main() -> ExitCode {
             Ok(_) => tracing::info!("window opened"),
             Err(error) => {
                 tracing::error!("cannot start: {error:#}");
-                cx.quit();
+                // The event loop may never hand control back (macOS ends the process itself):
+                // exit here, with a failure.
+                std::process::exit(1);
             }
         }
     });

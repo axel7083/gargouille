@@ -1,9 +1,9 @@
 use std::panic::Location;
 
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, SharedString, Window};
+use gpui_kit::{App, ElementId, SharedString, StyleRefinement, Window};
 
 /// Secondary text about something: who wrote it, when, where it comes from.
 ///
@@ -12,6 +12,7 @@ use gpui_kit::{App, ElementId, SharedString, Window};
 pub struct MetaLabel {
     id: ElementId,
     text: SharedString,
+    style: StyleRefinement,
 }
 
 impl MetaLabel {
@@ -22,6 +23,7 @@ impl MetaLabel {
         Self {
             id: ElementId::CodeLocation(*Location::caller()),
             text: text.into(),
+            style: StyleRefinement::default(),
         }
     }
 
@@ -33,11 +35,18 @@ impl MetaLabel {
     }
 }
 
+impl Styled for MetaLabel {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
 impl RenderOnce for MetaLabel {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         Label::new(self.text)
             .id(self.id)
             .text_xs()
             .text_color(cx.theme().muted_foreground)
+            .refine_style(&self.style)
     }
 }

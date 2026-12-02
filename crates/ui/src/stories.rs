@@ -40,7 +40,7 @@ pub fn stories() -> Vec<Story> {
             name: "card-with-meta-label",
             size: size(rems(21.), rems(9.)),
             render: |_, _| {
-                Card::new("card")
+                Card::new("card-with-meta-label")
                     .label("Brief")
                     .child("The fix is merged upstream; the backport is not started.")
                     .child(MetaLabel::new("Written by the agent · 2 minutes ago"))

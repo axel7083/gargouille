@@ -30,9 +30,9 @@ gargouille-ui = { path = "crates/ui" }
 gargouille-update = { path = "crates/update", default-features = false }
 futures = "0.3"
 keyring = "4"
-# PNG only: the version gpui already uses.
 # Parsing and printing the forges' RFC 3339 times; the version gpui-component already uses.
 jiff = { version = "1", default-features = false, features = ["std"] }
+# PNG only: the version gpui already uses.
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The version and features gpui already uses on Linux: one oo7, and no tokio runtime needed.
 oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }

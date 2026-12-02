@@ -11,6 +11,8 @@
 mod config;
 mod error;
 pub mod http;
+#[cfg(feature = "test-support")]
+pub mod replay;
 
 use std::collections::HashMap;
 use std::sync::Arc;

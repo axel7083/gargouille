@@ -54,7 +54,7 @@ fn env() -> anyhow::Result<Env> {
     Ok(Env {
         paths,
         secrets: Arc::new(SystemSecrets(Keychain::new(&app))),
-        kinds: vec![Arc::new(gargouille_github::GitHub)],
+        kinds: vec![Arc::new(gargouille_github::GitHub), Arc::new(gargouille_gitlab::GitLab)],
         stdin: Box::new(|| {
             let stdin = std::io::stdin();
             if stdin.is_terminal() {

@@ -2370,6 +2370,7 @@ dependencies = [
  "futures",
  "gargouille-engine",
  "gargouille-github",
+ "gargouille-gitlab",
  "gargouille-model",
  "gargouille-platform",
  "gargouille-source",
@@ -2390,6 +2391,7 @@ dependencies = [
  "futures",
  "gargouille-engine",
  "gargouille-github",
+ "gargouille-gitlab",
  "gargouille-model",
  "gargouille-platform",
  "gargouille-source",
@@ -2419,6 +2421,18 @@ dependencies = [
 
 [[package]]
 name = "gargouille-github"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gargouille-model",
+ "gargouille-source",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "gargouille-gitlab"
 version = "0.1.0"
 dependencies = [
  "futures",

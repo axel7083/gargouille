@@ -1,77 +1,19 @@
 //! The GitHub source against recorded responses: no network.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use futures::executor::block_on;
-use futures::future::BoxFuture;
 use gargouille_model::{
     Action, CheckStatus, ItemKey, ItemState, MergeMethod, MergeStatus, Reason, ReviewState, Section,
 };
-use gargouille_source::http::{Method, Request, Response, Transport, check};
+use gargouille_source::http::{Method, Response, Transport};
+use gargouille_source::replay::{Replay, ok, status};
 use gargouille_source::{
     Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Secrets, SourceKind as _, Target,
     TokenUse,
 };
 
 use crate::{GitHub, GitHubConnector, api_base};
-
-/// Answers each request with the next response queued for its method and path, and keeps the
-/// requests.
-#[derive(Default)]
-struct Replay {
-    routes: Mutex<HashMap<(Method, String), VecDeque<Response>>>,
-    sent: Mutex<Vec<Request>>,
-}
-
-impl Replay {
-    fn on(&self, method: Method, path: &str, response: Response) -> &Self {
-        self.routes
-            .lock()
-            .unwrap()
-            .entry((method, path.to_owned()))
-            .or_default()
-            .push_back(response);
-        self
-    }
-
-    fn sent(&self) -> Vec<Request> {
-        self.sent.lock().unwrap().clone()
-    }
-}
-
-impl Transport for Replay {
-    fn send(&self, request: Request) -> BoxFuture<'_, gargouille_source::Result<Response>> {
-        let path = request.path.trim_start_matches("https://api.github.com").to_owned();
-        let response = self
-            .routes
-            .lock()
-            .unwrap()
-            .get_mut(&(request.method, path.clone()))
-            .and_then(VecDeque::pop_front)
-            .unwrap_or_else(|| panic!("no recorded response for {:?} {path}", request.method));
-        self.sent.lock().unwrap().push(request);
-        Box::pin(async move { check(response) })
-    }
-}
-
-fn ok(body: &str, headers: &[(&str, &str)]) -> Response {
-    Response {
-        status: 200,
-        headers: headers
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect(),
-        body: body.as_bytes().to_vec(),
-    }
-}
-
-fn status(status: u16) -> Response {
-    Response {
-        status,
-        ..Response::default()
-    }
-}
 
 macro_rules! fixture {
     ($name:literal) => {

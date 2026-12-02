@@ -92,7 +92,7 @@ pub fn start_engine() -> anyhow::Result<Arc<Engine>> {
     let engine = Engine::start(EngineOptions {
         database: paths.data().join("gargouille.db"),
         sources: SourcesConfig::load(&paths.config().join("sources.toml"))?,
-        kinds: vec![Arc::new(gargouille_github::GitHub)],
+        kinds: vec![Arc::new(gargouille_github::GitHub), Arc::new(gargouille_gitlab::GitLab)],
         tokens: Arc::new(Keychain::new(&app)),
         poll_interval: Duration::from_secs(60),
         background_sync: true,

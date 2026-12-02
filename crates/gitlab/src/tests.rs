@@ -1,0 +1,319 @@
+//! The GitLab source against recorded responses: no network.
+
+use std::sync::Arc;
+
+use futures::executor::block_on;
+use gargouille_model::{
+    Action, CheckStatus, ItemKey, ItemState, ItemType, MergeMethod, MergeStatus, Reason, ReviewState, Section,
+};
+use gargouille_source::http::{Method, Transport};
+use gargouille_source::replay::{Replay, ok, status};
+use gargouille_source::{
+    Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Secrets, SourceKind as _, Target,
+    TokenUse,
+};
+
+use crate::{GitLab, GitLabConnector, site};
+
+macro_rules! fixture {
+    ($name:literal) => {
+        include_str!(concat!("../tests/fixtures/", $name))
+    };
+}
+
+const QUOTA: [(&str, &str); 3] = [
+    ("ratelimit-remaining", "1990"),
+    ("ratelimit-limit", "2000"),
+    ("ratelimit-reset", "1800000000"),
+];
+
+fn connector() -> (GitLabConnector, Arc<Replay>, Arc<Replay>) {
+    let (read, write) = (Arc::new(Replay::default()), Arc::new(Replay::default()));
+    let connector = GitLabConnector::new(
+        "work",
+        "gitlab.example.com",
+        Arc::clone(&read) as Arc<dyn Transport>,
+        Arc::clone(&write) as Arc<dyn Transport>,
+    );
+    (connector, read, write)
+}
+
+fn feed(kind: &str) -> FeedConfig {
+    serde_json::from_value(serde_json::json!({"id": "inbox", "connection": "work", "kind": kind})).unwrap()
+}
+
+fn request(iid: u64) -> ItemKey {
+    ItemKey::change("gitlab", "gitlab.example.com", "acme/tools/cli", iid)
+}
+
+#[test]
+fn todos_list_merge_requests_and_issues_with_their_reason() {
+    let (connector, read, _) = connector();
+    let next = r#"<https://gitlab.example.com/api/v4/todos?page=2>; rel="next""#;
+    read.on(
+        Method::Get,
+        "/todos",
+        ok(fixture!("todos.json"), &[("link", next), QUOTA[0], QUOTA[1], QUOTA[2]]),
+    )
+    .on(Method::Get, "/api/v4/todos?page=2", ok("[]", &[]));
+
+    let poll = block_on(connector.poll(&feed("todos"), &FeedState::default())).unwrap();
+
+    assert!(poll.complete && !poll.unchanged);
+    assert_eq!(poll.quota.map(|quota| quota.remaining), Some(1990));
+    let summary: Vec<_> = poll
+        .entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.item.key.to_string(),
+                entry.item.item_type,
+                entry.item.state,
+                entry.reason,
+                entry.thread.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "gitlab:gitlab.example.com/acme/tools/cli!12".to_owned(),
+                ItemType::MergeRequest,
+                ItemState::Open,
+                Some(Reason::ReviewRequested),
+                Some("501")
+            ),
+            (
+                "gitlab:gitlab.example.com/acme/tools/cli#7".to_owned(),
+                ItemType::Issue,
+                ItemState::Closed,
+                Some(Reason::Mention),
+                Some("502")
+            ),
+        ],
+        "a todo on a commit is left out"
+    );
+    let first = &poll.entries[0].item;
+    assert_eq!(
+        (first.author.as_deref(), first.labels[0].name.as_str()),
+        (Some("octo"), "bug")
+    );
+    assert!(poll.entries[1].item.author_is_bot);
+    assert_eq!(
+        read.sent()[0].query.iter().find(|(name, _)| name == "state").unwrap().1,
+        "pending"
+    );
+}
+
+#[test]
+fn review_requests_are_my_open_merge_requests_to_review() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/user", ok(r#"{"username": "me"}"#, &[])).on(
+        Method::Get,
+        "/merge_requests",
+        ok(fixture!("review-requests.json"), &[]),
+    );
+
+    let poll = block_on(connector.poll(&feed("review_requests"), &FeedState::default())).unwrap();
+
+    assert_eq!(poll.entries.len(), 1);
+    let entry = &poll.entries[0];
+    assert_eq!(
+        (
+            entry.item.key.to_string(),
+            entry.item.state,
+            entry.reason,
+            entry.thread.as_deref()
+        ),
+        (
+            "gitlab:gitlab.example.com/acme/lib!3".to_owned(),
+            ItemState::Draft,
+            Some(Reason::ReviewRequested),
+            None
+        )
+    );
+    let asked = &read.sent()[1];
+    assert!(asked.query.contains(&("reviewer_username".to_owned(), "me".to_owned())));
+
+    // The user is asked once.
+    read.on(Method::Get, "/merge_requests", ok("[]", &[]));
+    block_on(connector.poll(&feed("review_requests"), &FeedState::default())).unwrap();
+    assert_eq!(read.sent().len(), 3);
+}
+
+#[test]
+fn a_merge_request_has_its_merge_box_reviewers_pipeline_and_comments() {
+    let (connector, read, _) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli";
+    read.on(
+        Method::Get,
+        &format!("{base}/merge_requests/12"),
+        ok(fixture!("merge-request-12.json"), &[]),
+    )
+    .on(
+        Method::Get,
+        &format!("{base}/merge_requests/12/reviewers"),
+        ok(fixture!("reviewers-12.json"), &[]),
+    )
+    .on(Method::Get, base, ok(r#"{"squash_option": "default_off"}"#, &[]))
+    .on(
+        Method::Get,
+        &format!("{base}/merge_requests/12/notes"),
+        ok(fixture!("notes-12.json"), &[]),
+    );
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let [
+        Section::Description(description),
+        Section::Facts(facts),
+        Section::Merge(merge),
+        Section::Reviews(reviews),
+        Section::Checks(checks),
+        Section::Discussion(comments),
+    ] = sections.as_slice()
+    else {
+        panic!("unexpected sections: {sections:#?}");
+    };
+    assert_eq!(description, "Retries twice.");
+    assert_eq!((facts[0].value.as_str(), facts[2].value.as_str()), ("main", "3"));
+    assert_eq!(merge.status, MergeStatus::Blocked("it needs approval".into()));
+    assert!(!merge.can_merge, "not while it is blocked");
+    assert_eq!(
+        merge.methods,
+        [MergeMethod::Squash, MergeMethod::Merge],
+        "squash is ticked"
+    );
+    assert_eq!(merge.head_sha, "c0ffee");
+    let reviews: Vec<_> = reviews
+        .iter()
+        .map(|review| (review.reviewer.as_str(), review.state))
+        .collect();
+    assert_eq!(
+        reviews,
+        [
+            ("bob", ReviewState::Approved),
+            ("me", ReviewState::Requested),
+            ("carol", ReviewState::ChangesRequested)
+        ]
+    );
+    assert_eq!(
+        (checks[0].status, checks[0].run_id.as_deref()),
+        (CheckStatus::InProgress, Some("900"))
+    );
+    let comments: Vec<_> = comments
+        .iter()
+        .map(|comment| (comment.author.as_str(), comment.body.as_str()))
+        .collect();
+    assert_eq!(
+        comments,
+        [("carol", ""), ("bob", "Looks good.")],
+        "oldest first, GitLab's own events left out, a null body empty"
+    );
+    assert!(connector.live(&request(12), &sections).is_some(), "the pipeline runs");
+}
+
+#[test]
+fn done_marks_the_todo_done_with_the_write_token() {
+    let (connector, _, write) = connector();
+    write.on(Method::Post, "/todos/501/mark_as_done", ok("{}", &[]));
+    let target = |thread: Option<&str>| Target {
+        key: request(12),
+        thread: thread.map(str::to_owned),
+    };
+
+    block_on(connector.perform(&target(Some("501")), &Action::MarkDone)).unwrap();
+
+    assert_eq!(write.sent().len(), 1);
+    assert!(matches!(
+        block_on(connector.perform(&target(None), &Action::MarkDone)),
+        Err(Error::NotFound)
+    ));
+}
+
+#[test]
+fn the_account_reports_the_scopes_and_whether_the_write_token_can_write() {
+    let (connector, read, write) = connector();
+    read.on(Method::Get, "/user", ok(r#"{"username": "me"}"#, &[])).on(
+        Method::Get,
+        "/personal_access_tokens/self",
+        ok(r#"{"scopes": ["read_api"]}"#, &[]),
+    );
+    write.on(
+        Method::Get,
+        "/personal_access_tokens/self",
+        ok(r#"{"scopes": ["api"]}"#, &[]),
+    );
+
+    let account = block_on(connector.account()).unwrap();
+
+    assert_eq!(
+        (account.login.as_str(), account.scopes.as_slice()),
+        ("me", &["read_api".to_owned()][..])
+    );
+    assert!(account.can_write);
+}
+
+#[test]
+fn a_failed_list_fails_the_poll() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/todos", status(401));
+    assert!(matches!(
+        block_on(connector.poll(&feed("todos"), &FeedState::default())),
+        Err(Error::Unauthorized(_))
+    ));
+}
+
+#[test]
+fn links_with_gitlabs_dash_are_ours() {
+    assert_eq!(
+        GitLab.parse_link("https://gitlab.example.com/acme/tools/cli/-/merge_requests/12/diffs"),
+        Some(request(12))
+    );
+    assert_eq!(
+        GitLab.parse_link("https://GitLab.com/acme/app/-/issues/7#note_1"),
+        Some(ItemKey::issue("gitlab", "gitlab.com", "acme/app", 7))
+    );
+    for other in [
+        "https://github.com/acme/app/issues/7",
+        "https://gitlab.com/acme/app/-/pipelines/7",
+        "https://gitlab.com//app/-/issues/7",
+        "http://gitlab.com/acme/app/-/issues/7",
+    ] {
+        assert_eq!(GitLab.parse_link(other), None, "{other}");
+    }
+}
+
+#[test]
+fn a_site_may_be_served_under_a_path() {
+    assert_eq!(
+        site("https://GitLab.example.com/gitlab/").as_deref(),
+        Some("gitlab.example.com/gitlab")
+    );
+    assert_eq!(site("https://gitlab.com").as_deref(), Some("gitlab.com"));
+    assert_eq!(site("http://gitlab.com"), None, "no plain HTTP");
+}
+
+struct NoTokens;
+
+impl Secrets for NoTokens {
+    fn token(&self, _connection: &str, _usage: TokenUse) -> Option<String> {
+        None
+    }
+}
+
+#[test]
+fn a_token_connection_without_a_token_does_not_connect() {
+    let mut connection: ConnectionConfig =
+        serde_json::from_value(serde_json::json!({"id": "work", "kind": "gitlab", "url": "https://gitlab.com"}))
+            .unwrap();
+    assert!(matches!(
+        GitLab.connect(&connection, &NoTokens),
+        Err(Error::Unauthorized(_))
+    ));
+    connection.auth = Auth::None;
+    assert!(GitLab.connect(&connection, &NoTokens).is_ok());
+}

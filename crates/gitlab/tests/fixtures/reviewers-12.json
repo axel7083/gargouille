@@ -1,0 +1,5 @@
+[
+  { "user": { "username": "bob" }, "state": "approved" },
+  { "user": { "username": "me" }, "state": "unreviewed" },
+  { "user": { "username": "carol" }, "state": "requested_changes" }
+]

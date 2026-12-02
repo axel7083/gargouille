@@ -1,7 +1,7 @@
 use gpui_kit::component::button::{Toggle as KitToggle, ToggleGroup as KitToggleGroup, ToggleVariants as _};
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, SharedString, StyleRefinement, Window};
+use gpui_kit::{App, ElementId, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div};
 
 use super::button::Icon;
 use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
@@ -150,6 +150,7 @@ impl std::fmt::Debug for Toggle {
 #[derive(IntoElement)]
 pub struct ToggleGroup {
     id: ElementId,
+    label: SharedString,
     toggles: Vec<Toggle>,
     single: bool,
     segmented: bool,
@@ -160,10 +161,11 @@ pub struct ToggleGroup {
 }
 
 impl ToggleGroup {
-    /// An empty group.
-    pub fn new(id: impl Into<ElementId>) -> Self {
+    /// An empty group; `label` says what its toggles choose ("View", "Show").
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
+            label: label.into(),
             toggles: Vec::new(),
             single: false,
             segmented: false,
@@ -226,7 +228,7 @@ impl Styled for ToggleGroup {
 impl RenderOnce for ToggleGroup {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = self.size.unwrap_or_else(|| cx.density().size());
-        let mut group = KitToggleGroup::new(self.id)
+        let mut group = KitToggleGroup::new((self.id.clone(), "toggles"))
             .with_size(size)
             .children(self.toggles.into_iter().map(|toggle| toggle.into_kit(size)));
         if self.single {
@@ -242,7 +244,13 @@ impl RenderOnce for ToggleGroup {
             group = group.on_click(handler);
         }
         *group.style() = self.style;
-        group
+        div()
+            .id(self.id)
+            .test_support()
+            .role(Role::Group)
+            .aria_label(self.label)
+            .flex()
+            .child(group)
     }
 }
 

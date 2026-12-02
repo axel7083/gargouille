@@ -155,7 +155,7 @@ fn toggles(_: &mut Window, _: &mut App) -> AnyElement {
 fn toggle_groups(_: &mut Window, _: &mut App) -> AnyElement {
     row()
         .child(
-            ToggleGroup::new("segmented")
+            ToggleGroup::new("segmented", "View")
                 .single(true)
                 .segmented(true)
                 .outline(true)
@@ -164,7 +164,7 @@ fn toggle_groups(_: &mut Window, _: &mut App) -> AnyElement {
                 .child(Toggle::new("table", "Table")),
         )
         .child(
-            ToggleGroup::new("filters")
+            ToggleGroup::new("filters", "Show")
                 .child(Toggle::new("prs", "Pull requests").checked(true))
                 .child(Toggle::new("issues", "Issues").checked(true))
                 .child(Toggle::new("tickets", "Tickets")),

@@ -7,9 +7,10 @@ use gpui_kit::{AnyElement, App, Div, FontWeight, Window, div};
 
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
-    AgentState, AgentStatus, Author, Avatar, AvatarGroup, Brief, Button, ButtonVariant, CheckRow, CheckState,
-    Collapsible, Composer, ContextChip, DescriptionList, DropdownMenu, IconName, InputState, ItemRow, Label, Menu,
-    MenuItem, Message, RelativeTime, Source, SourceMark, StateTag, StatusBar, Tab, TabBar, TabVariant, Toolbar,
+    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Collapsible, Composer,
+    DescriptionList, DropdownMenu, IconName, InputState, ItemMark, ItemRow, Label, LinkedItem, Marker, Menu, MenuItem,
+    Message, Questionnaire, RelativeTime, Segment, Source, SourceMark, StateTag, StatusBar, StepState, Tab, TabBar,
+    TabVariant, Toolbar, Trace, TraceStep,
 };
 
 /// How the agent sorted an item.
@@ -162,11 +163,6 @@ pub(super) fn rows(group: Option<Group>, select: bool) -> Vec<AnyElement> {
     rows_where(|item| group.is_none_or(|group| item.group == group), select)
 }
 
-/// The rows of the items from `reference_prefix` ("acme/infra"), the first one selected.
-pub(super) fn rows_from(reference_prefix: &'static str) -> Vec<AnyElement> {
-    rows_where(|item| item.reference.starts_with(reference_prefix), true)
-}
-
 fn rows_where(keep: impl Fn(&Fake) -> bool, select: bool) -> Vec<AnyElement> {
     ITEMS
         .iter()
@@ -232,90 +228,63 @@ pub(super) fn triage(select: bool) -> Div {
         )
 }
 
-/// The open items and tasks, as tabs: each with its source.
+/// The open items, as tabs: each with its kind and its source's mark.
 pub(super) fn tabs() -> TabBar {
     TabBar::new("tabs")
         .variant(TabVariant::Editor)
         .selected(0)
         .tab(
             Tab::new("acme/infra!88")
-                .icon(IconName::GitPullRequest)
+                .leading(|_, _| {
+                    ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab).into_any_element()
+                })
                 .on_close("Close acme/infra!88", |_, _, _| {}),
         )
         .tab(
-            Tab::new("KEY-1288 · release 1.3")
-                .icon(IconName::ListChecks)
+            Tab::new("KEY-1288")
+                .leading(|_, _| ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira).into_any_element())
                 .on_close("Close KEY-1288", |_, _, _| {}),
+        )
+        .tab(
+            Tab::new("acme/widget#42")
+                .leading(|_, _| {
+                    ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub).into_any_element()
+                })
+                .on_close("Close acme/widget#42", |_, _, _| {}),
         )
         .trailing(tool("new-tab", IconName::Plus, "New tab"))
 }
 
-/// The selected item's conversation: the agent's brief first, then the turns, then the composer.
-pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
-    let input = window.use_keyed_state("composer", cx, |window, cx| {
-        InputState::new(window, cx).placeholder("Ask Claude about this merge request")
-    });
+/// The heading of the open item: its mark, reference, title, state and what to do with it.
+pub(super) fn item_heading() -> Div {
     column()
-        .size_full()
-        .child(
-            column()
-                .flex_1()
-                .gap(Space::Lg)
-                .p(Space::Lg)
-                .child(
-                    Brief::new("brief", "Claude", "Your approval was reset by a new commit")
-                        .meta("brief · 20 minutes ago")
-                        .summary("Ada pushed one commit after you approved: it moves the release tag to 0.14.2 and renames the build and sign tasks.")
-                        .why("Why it is here: you approved it, and GitLab resets approvals on push.")
-                        .action("Compare with my approval", false, |_, _, _| {})
-                        .action("Approve again", true, |_, _, _| {}),
-                )
-                .child(Message::new("you", Author::You, "You").body(Label::new("Are the renamed tasks used anywhere else?")))
-                .child(
-                    Message::new("agent", Author::Agent, "Claude").body(
-                        column()
-                            .gap(Space::Sm)
-                            .child(Label::new("Yes: acme/infra!103 still calls the old names, which is why its checks fail."))
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(Space::Sm)
-                                    .child(Button::new("open-103", "Open acme/infra!103").size(ControlSize::Sm))
-                                    .child(Button::new("fix-103", "Prepare a fix").size(ControlSize::Sm)),
-                            ),
-                    ),
-                ),
-        )
-        .child(
-            div().p(Space::Md).child(
-                Composer::new("composer-box", &input, "Message to Claude", "Send")
-                    .context(ContextChip::new("chip-88", "acme/infra!88").leading(SourceMark::new("chip-88-mark", Source::GitLab)))
-                    .context(ContextChip::new("chip-1288", "KEY-1288").leading(SourceMark::new("chip-1288-mark", Source::Jira)))
-                    .agent(DropdownMenu::new(
-                        Button::new("agent", "Claude · Opus").variant(ButtonVariant::Ghost).size(ControlSize::Sm),
-                        |_, _| Menu::new().item(MenuItem::new("Claude").checked(true)).item(MenuItem::new("Codex")),
-                    )),
-            ),
-        )
-}
-
-/// The selected item itself: where it is, its state, checks, reviewers, facts.
-pub(super) fn item_facts() -> Div {
-    column()
-        .size_full()
-        .gap(Space::Md)
-        .p(Space::Md)
+        .flex_shrink_0()
+        .gap(Space::Xs)
+        .px(Space::Lg)
+        .pt(Space::Md)
+        .pb(Space::Sm)
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(Space::Sm)
-                .child(SourceMark::new("facts-source", Source::GitLab))
+                .child(ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab))
                 .child(Label::secondary("acme/infra!88"))
-                .child(StateTag::new("facts-state", ItemState::Open, "Open"))
+                .child(StateTag::new("heading-state", ItemState::Open, "Open"))
+                .child(AgentStatus::new("heading-agent", AgentState::NeedsYou, "Needs you"))
                 .child(div().flex_1())
+                .child(
+                    Button::new("done", "Done")
+                        .leading_icon(IconName::Check)
+                        .size(ControlSize::Sm),
+                )
+                .child(
+                    Button::new("review", "Review code")
+                        .leading_icon(IconName::FileDiff)
+                        .size(ControlSize::Sm),
+                )
                 .child(DropdownMenu::new(
-                    tool("facts-more", IconName::Ellipsis, "More"),
+                    tool("heading-more", IconName::Ellipsis, "More"),
                     item_menu,
                 )),
         )
@@ -324,120 +293,183 @@ pub(super) fn item_facts() -> Div {
                 .typography(Typography::Lg)
                 .font_weight(FontWeight::SEMIBOLD),
         )
-        .child(Label::secondary("Ada Lovelace wants to merge 2 commits into 1.3.x"))
+        .child(Label::secondary(
+            "Ada Lovelace wants to merge 2 commits into 1.3.x · review requested 20 minutes ago",
+        ))
+}
+
+/// The open item's conversation: what happened, the agent's brief and turns, its question, the
+/// composer. The chat is the centre: the item's updates are markers in it.
+pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
+    let input = window.use_keyed_state("composer", cx, |window, cx| {
+        InputState::new(window, cx).placeholder("Ask Claude about acme/infra!88")
+    });
+    column()
+        .size_full()
         .child(
-            Collapsible::new("facts-checks", "Checks")
-                .count(12)
-                .open(true)
-                .trailing(Label::secondary("all passed"))
-                .content(
-                    column()
-                        .pl(Space::Xl)
-                        .child(CheckRow::new("check-build", CheckState::Success, "build").detail("4m 10s"))
-                        .child(CheckRow::new("check-sign", CheckState::Success, "sign").detail("1m 02s")),
-                ),
-        )
-        .child(
-            Collapsible::new("facts-reviews", "Reviewers")
-                .count(3)
-                .open(true)
-                .content(
-                    div().pl(Space::Xl).py(Space::Xs).child(
-                        AvatarGroup::new("reviewers", "Reviewers")
-                            .child(Avatar::new("r-ada", "Ada Lovelace"))
-                            .child(Avatar::new("r-grace", "Grace Hopper"))
-                            .child(Avatar::new("r-alan", "Alan Turing")),
+            column()
+                .flex_1()
+                .overflow_hidden()
+                .gap(Space::Lg)
+                .px(Space::Xl)
+                .py(Space::Lg)
+                .child(Marker::new("m-review", IconName::Eye, "Ada requested your review · 25 Nov"))
+                .child(Marker::new("m-approved", IconName::Check, "You approved · 26 Nov"))
+                .child(Marker::new("m-pushed", IconName::GitCommitHorizontal, "Ada pushed 1 commit; your approval was reset · 20m"))
+                .child(
+                    Brief::new("brief", "Claude", "Your approval was reset by a new commit")
+                        .meta("brief · 20 minutes ago")
+                        .summary("The commit moves the release tag to 0.14.2 and renames the build and sign tasks. Nothing else changed since you approved.")
+                        .why("Why it is here: you approved it, and GitLab resets approvals on push.")
+                        .action("Compare with my approval", false, |_, _, _| {})
+                        .action("Approve again", true, |_, _, _| {})
+                        .provenance("Only visible to you · written by claude/haiku")
+                        .rating("Good brief", "Bad brief", |_, _, _| {}, |_, _, _| {}),
+                )
+                .child(Message::new("you", Author::You, "You").body(Label::new("Are the renamed tasks used anywhere else?")))
+                .child(
+                    Message::new("agent", Author::Agent, "Claude").body(
+                        column()
+                            .gap(Space::Md)
+                            .child(
+                                Trace::new("trace", "Worked for 38s · 4 steps")
+                                    .open(true)
+                                    .step(TraceStep::new("Searched acme/infra for build-image", StepState::Done).icon(IconName::Search))
+                                    .step(TraceStep::new("Read acme/infra!103", StepState::Done))
+                                    .step(TraceStep::new("Ran its pipeline's lint locally", StepState::Failed)),
+                            )
+                            .child(Label::new("Yes: acme/infra!103 still calls the old names, which is why its checks fail."))
+                            .child(
+                                Questionnaire::new("question", "Shall I fix acme/infra!103?")
+                                    .choice("Push the fix to its branch", Some("It is your merge request."))
+                                    .choice("Comment with the fix", Some("For Grace, its author, to apply."))
+                                    .selected(Some(0))
+                                    .next("Go", |_, _, _| {}),
+                            ),
                     ),
                 ),
         )
         .child(
-            DescriptionList::new("facts-list", "Details")
-                .vertical(true)
-                .item("Branch", "update-1.3.x-files → 1.3.x")
-                .item("Changes", "+17 −17 in 5 files")
-                .item("Linked", "KEY-1288"),
+            div().px(Space::Lg).pb(Space::Md).child(
+                Composer::new("composer-box", &input, "Message to Claude", "Send").agent(DropdownMenu::new(
+                    Button::new("agent", "Claude · Opus").variant(ButtonVariant::Ghost).size(ControlSize::Sm),
+                    |_, _| Menu::new().item(MenuItem::new("Claude").checked(true)).item(MenuItem::new("Codex")),
+                )),
+            ),
         )
 }
 
-/// One step of a plan: where it happens, what it is, who does it.
-fn step(
-    index: usize,
-    source: Source,
-    title: &'static str,
-    detail: &'static str,
-    state: Option<(AgentState, &'static str)>,
-) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(Space::Sm)
-        .p(Space::Sm)
-        .child(Label::secondary(format!("{}", index + 1)).w(Space::Lg))
-        .child(SourceMark::new(("step-mark", index), source))
-        .child(
-            column()
-                .flex_1()
-                .child(Label::new(title).font_weight(FontWeight::MEDIUM))
-                .child(Label::secondary(detail)),
-        )
-        .children(state.map(|(state, label)| AgentStatus::new(("step-state", index), state, label)))
-}
-
-/// A task's plan: steps across the sources, each delegated or the user's.
-pub(super) fn plan() -> Div {
+/// Linked work, grouped: what is open first, what is done after.
+pub(super) fn linked() -> Div {
     column()
         .gap(Space::Xs)
-        .p(Space::Md)
+        .child(
+            Label::new("Linked")
+                .typography(Typography::Sm)
+                .font_weight(FontWeight::MEDIUM)
+                .muted(true),
+        )
+        .child(
+            LinkedItem::new(
+                "l-1288",
+                ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira),
+                "KEY-1288",
+                "Release the extension for 1.3",
+            )
+            .relation("part of"),
+        )
+        .child(
+            LinkedItem::new(
+                "l-103",
+                ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab),
+                "acme/infra!103",
+                "Update the pipeline references",
+            )
+            .relation("needs"),
+        )
+        .child(
+            LinkedItem::new(
+                "l-45",
+                ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub),
+                "acme/widget#45",
+                "Backport the cache to 1.3",
+            )
+            .relation("with"),
+        )
+        .child(Collapsible::new("l-done", "Merged or closed").count(3))
+}
+
+/// The checks, each job's steps as a bar.
+pub(super) fn checks() -> Div {
+    column()
+        .gap(Space::Xs)
         .child(
             div()
                 .flex()
-                .items_center()
-                .gap(Space::Sm)
-                .child(SourceMark::new("plan-mark", Source::Jira).size(ControlSize::Md))
                 .child(
-                    Label::new("KEY-1288 · Release the extension for 1.3")
-                        .typography(Typography::Lg)
-                        .font_weight(FontWeight::SEMIBOLD),
-                ),
+                    Label::new("Checks · 1 running, 11 passed")
+                        .typography(Typography::Sm)
+                        .font_weight(FontWeight::MEDIUM)
+                        .muted(true),
+                )
+                .child(div().flex_1())
+                .child(Label::secondary("hide passed")),
         )
-        .child(Label::secondary(
-            "A plan of 5 steps · revised by Claude 20 minutes ago · undo",
-        ))
-        .child(step(
-            0,
-            Source::GitHub,
-            "Merge the fix upstream",
-            "acme/widget#42 · merged",
-            Some((AgentState::Done, "Done")),
-        ))
-        .child(step(
-            1,
-            Source::GitHub,
-            "Backport it to 1.3",
-            "acme/widget#45 · opened by Claude",
-            Some((AgentState::Working, "Working")),
-        ))
-        .child(step(
-            2,
-            Source::GitLab,
-            "Update the downstream references",
-            "acme/infra!103 · checks failed",
-            Some((AgentState::NeedsYou, "Needs you")),
-        ))
-        .child(step(
-            3,
-            Source::GitLab,
-            "Approve the release files",
-            "acme/infra!88 · approval reset",
-            Some((AgentState::NeedsYou, "Needs you")),
-        ))
-        .child(step(
-            4,
-            Source::Jira,
-            "Close the ticket with the release notes",
-            "KEY-1288 · notes drafted",
-            None,
-        ))
+        .child(
+            CheckRow::new("c-sign", CheckState::Pending, "sign")
+                .detail("step 3 of 5 · 1m 10s of ~2m")
+                .steps([
+                    Segment::Passed,
+                    Segment::Passed,
+                    Segment::Running(0.6),
+                    Segment::Waiting,
+                    Segment::Waiting,
+                ]),
+        )
+        .child(
+            CheckRow::new("c-build", CheckState::Success, "build")
+                .detail("4m 10s")
+                .steps([Segment::Passed; 7]),
+        )
+        .child(
+            CheckRow::new("c-lint", CheckState::Success, "lint")
+                .detail("52s")
+                .steps([Segment::Passed, Segment::Passed, Segment::Skipped, Segment::Passed]),
+        )
+}
+
+/// The merge box: can it merge, and how.
+pub(super) fn merge() -> Div {
+    column()
+        .gap(Space::Sm)
+        .child(
+            Label::new("Merge")
+                .typography(Typography::Sm)
+                .font_weight(FontWeight::MEDIUM)
+                .muted(true),
+        )
+        .child(Label::new("Blocked: 1 approval needed (yours was reset)"))
+        .child(
+            div()
+                .flex()
+                .gap(Space::Sm)
+                .child(
+                    Button::new("merge", "Merge")
+                        .variant(ButtonVariant::Primary)
+                        .disabled(true)
+                        .size(ControlSize::Sm),
+                )
+                .child(Button::new("auto-merge", "Merge when ready").size(ControlSize::Sm)),
+        )
+}
+
+/// The facts of the item.
+pub(super) fn facts() -> DescriptionList {
+    DescriptionList::new("facts", "Details")
+        .vertical(true)
+        .item("Branch", "update-1.3.x-files → 1.3.x")
+        .item("Changes", "+17 −17 in 5 files")
+        .item("Reviewers", "You, Grace Hopper, Alan Turing")
 }
 
 /// The status bar: each source's sync, then what the agents are doing.

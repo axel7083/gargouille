@@ -20,6 +20,7 @@ icon_assets!(
         GitBranch,
         FolderGit2,
         ListChecks,
+        FileDiff,
         GitMerge,
         GitPullRequest,
         GitPullRequestClosed,

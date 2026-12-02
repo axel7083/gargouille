@@ -4,5 +4,123 @@ app.name:
   en: Gargouille
 menu.quit:
   en: Quit Gargouille
-workspace.empty:
-  en: Nothing here yet.
+engine.failed:
+  en: Gargouille could not start
+inbox.bucket.needs-me:
+  en: Needs me
+inbox.bucket.later:
+  en: Later
+inbox.bucket.all:
+  en: All
+inbox.loading:
+  en: Loading…
+inbox.empty.title:
+  en: Nothing here
+inbox.empty.description:
+  en: New notifications show up here as your sources are read.
+item.none:
+  en: Select an item to see it here.
+item.panel:
+  en: Item
+item.loading:
+  en: Loading…
+item.done:
+  en: Done
+item.reopen:
+  en: Not done
+item.open:
+  en: Open in the browser
+item.write_failed:
+  en: "Done here, but the source said: {}"
+state.open:
+  en: Open
+state.draft:
+  en: Draft
+state.merged:
+  en: Merged
+state.closed:
+  en: Closed
+state.done:
+  en: Done
+state.unknown:
+  en: Unknown
+reason.review_requested:
+  en: review requested
+reason.mention:
+  en: mentioned
+reason.team_mention:
+  en: team mentioned
+reason.assigned:
+  en: assigned
+reason.author:
+  en: author
+reason.comment:
+  en: commented
+reason.state_change:
+  en: state changed
+reason.ci_failed:
+  en: CI
+reason.security_alert:
+  en: security alert
+reason.approval_required:
+  en: approval required
+reason.unmergeable:
+  en: cannot merge
+reason.subscribed:
+  en: subscribed
+reason.watching:
+  en: watching
+reason.other:
+  en: other
+section.description:
+  en: Description
+section.facts:
+  en: Facts
+section.merge:
+  en: Merge
+section.reviews:
+  en: Reviews
+section.checks:
+  en: Checks
+section.discussion:
+  en: Discussion
+section.links:
+  en: Links
+section.empty:
+  en: None
+merge.clean:
+  en: Ready to merge
+merge.unstable:
+  en: Can merge; some checks failed
+merge.blocked:
+  en: Blocked
+merge.behind:
+  en: Behind its base branch
+merge.conflicts:
+  en: Has conflicts
+merge.draft:
+  en: Draft
+merge.checking:
+  en: Checking…
+review.requested:
+  en: requested
+review.commented:
+  en: commented
+review.approved:
+  en: approved
+review.changes_requested:
+  en: changes requested
+review.dismissed:
+  en: dismissed
+check.queued:
+  en: queued
+check.running:
+  en: running
+check.success:
+  en: passed
+check.skipped:
+  en: skipped
+check.cancelled:
+  en: cancelled
+check.failure:
+  en: failed

@@ -41,8 +41,12 @@ fn main() -> ExitCode {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
 
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
-        let opened = gargouille::init(cx).and_then(|()| gargouille::open_main_window(cx));
+    gpui_kit::application().with_assets(gargouille_ui::Assets).run(|cx| {
+        let engine = gargouille::start_engine().map_err(|error| {
+            tracing::error!("cannot start the engine: {error:#}");
+            format!("{error:#}")
+        });
+        let opened = gargouille::init(cx).and_then(|()| gargouille::open_main_window(engine, cx));
         match opened {
             Ok(_) => tracing::info!("window opened"),
             Err(error) => {

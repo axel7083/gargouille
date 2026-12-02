@@ -23,17 +23,17 @@ use std::time::Duration;
 
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
 use gargouille_source::{Account, Connector, Fetched, Quota, Receipt, SourceKind};
-use gargouille_store::{Commit, Store};
+use gargouille_store::Store;
 use tokio::sync::{broadcast, watch};
 
 pub use attention::{Facts, care};
 pub use config::SourcesConfig;
-pub use gargouille_store::Origin;
+pub use gargouille_store::{Change, Commit, Entity as Changed, Origin};
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
 pub use tokens::{TokenStore, account};
 /// Why receiving a notification or a change failed: missed some (`Lagged`), or the engine stopped.
-pub use tokio::sync::broadcast::error::RecvError;
+pub use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 /// What the engine needs to start.
 pub struct EngineOptions {
@@ -364,7 +364,7 @@ impl Engine {
 
     /// What every write transaction changed: the desktop's bridge listens to this.
     #[must_use]
-    pub fn changes(&self) -> broadcast::Receiver<gargouille_store::Commit> {
+    pub fn changes(&self) -> broadcast::Receiver<Commit> {
         self.shared.changes.subscribe()
     }
 

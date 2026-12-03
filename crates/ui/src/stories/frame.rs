@@ -44,7 +44,6 @@ pub(super) fn stories() -> Vec<Story> {
     };
     vec![
         story("frame-h-inbox", inbox_frame),
-        story("frame-h-linked-pills", linked_pills_frame),
         story("frame-h-new-session", new_session_frame),
         story("frame-h-agents", agents_frame),
         story("frame-h-tasks", tasks_frame),
@@ -72,6 +71,10 @@ fn frame(place: &'static str, body: impl IntoElement, cx: &App) -> AnyElement {
         .child(fake::status_bar())
         .into_any_element()
 }
+
+/// The width of the list beside the rail: the same in every place, so switching places moves
+/// nothing. One width for the whole app, resized by its handle and kept.
+const LIST: Width = Width::Dock;
 
 /// An island `width` wide, or taking what is left when `None`.
 fn island(id: &'static str, label: &'static str, width: Option<Width>) -> Island {
@@ -216,42 +219,6 @@ fn linked_list(links: Vec<Link>, selected: usize, cx: &App) -> Div {
         )
 }
 
-/// The linked items as pills at the top of the details, wrapping, the chosen one outlined.
-fn linked_pills(links: Vec<Link>, selected: usize, cx: &App) -> Div {
-    let theme = cx.theme();
-    let (border, hover) = (theme.input, theme.list_hover);
-    let fill = cx.surfaces().inline;
-    let radius = Radius::Lg.get(cx);
-    div()
-        .flex_shrink_0()
-        .flex()
-        .flex_wrap()
-        .gap(Space::Xs)
-        .p(Space::Sm)
-        .children(links.into_iter().enumerate().map(move |(index, link)| {
-            let chosen = index == selected;
-            div()
-                .id(("pill", index))
-                .h(ControlSize::Md.height())
-                .flex()
-                .items_center()
-                .gap(Space::Xs)
-                .px(Space::Sm)
-                .rounded(radius)
-                .border_1()
-                .border_color(if chosen { border } else { gpui_kit::transparent_black() })
-                .when(chosen, |pill| pill.bg(fill))
-                .when(!chosen, |pill| pill.hover(move |pill| pill.bg(hover)))
-                .child(link.mark)
-                .child(Label::new(link.reference).typography(Typography::Sm))
-        }))
-        .child(
-            Button::new("pills-more", "+3 merged")
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm),
-        )
-}
-
 /// The details of the chosen linked item: its heading, merge box, checks and facts.
 fn details_of_item() -> Div {
     column().gap(Space::Md).pb(Space::Md).child(fake::item_heading()).child(
@@ -266,14 +233,14 @@ fn details_of_item() -> Div {
 
 /// The inbox, in the agent's groups.
 fn inbox_list() -> Island {
-    island("inbox", "Inbox", Some(Width::Dock))
+    island("inbox", "Inbox", Some(LIST))
         .child(heading("inbox-heading", "Inbox", Some(5)).end(tool("inbox-filter", IconName::ListFilter, "Filter")))
         .child(fake::triage(true))
 }
 
 fn item_chat(window: &mut Window, cx: &mut App) -> Island {
     island("chat", "Conversation", None)
-        .child(chat_head(fake::tabs(), item_context(), cx))
+        .child(chat_head(open_tabs(0), item_context(), cx))
         .child(fake::conversation(window, cx))
 }
 
@@ -302,40 +269,12 @@ fn inbox_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     )
 }
 
-/// The same, the linked work as pills: denser, one click to switch.
-fn linked_pills_frame(window: &mut Window, cx: &mut App) -> AnyElement {
-    let chat = item_chat(window, cx);
-    let details = island("details", "Details", Some(Width::ListPane))
-        .child(linked_pills(links(), 0, cx))
-        .child(
-            div()
-                .border_t_1()
-                .border_color(cx.theme().border)
-                .child(details_of_item()),
-        );
-    frame(
-        "inbox",
-        div()
-            .size_full()
-            .flex()
-            .gap(Space::Xs)
-            .child(inbox_list())
-            .child(chat)
-            .child(details),
-        cx,
-    )
-}
-
-/// A session's tab: a bot, its name.
-fn session_tabs() -> TabBar {
+/// The open tabs: the same in every place, whatever the rail shows. An item, a task, a session,
+/// a view: anything opened is a tab.
+fn open_tabs(selected: usize) -> TabBar {
     TabBar::new("tabs")
         .variant(TabVariant::Editor)
-        .selected(0)
-        .tab(
-            Tab::new("Cache for the reader")
-                .icon(IconName::Bot)
-                .on_close("Close the session", |_, _, _| {}),
-        )
+        .selected(selected)
         .tab(
             Tab::new("acme/infra!88")
                 .leading(|_, _| {
@@ -343,7 +282,22 @@ fn session_tabs() -> TabBar {
                 })
                 .on_close("Close acme/infra!88", |_, _, _| {}),
         )
-        .trailing(tool("new-tab", IconName::Plus, "New session"))
+        .tab(
+            Tab::new("KEY-1288")
+                .leading(|_, _| ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira).into_any_element())
+                .on_close("Close KEY-1288", |_, _, _| {}),
+        )
+        .tab(
+            Tab::new("Cache for the reader")
+                .icon(IconName::Bot)
+                .on_close("Close the session", |_, _, _| {}),
+        )
+        .tab(
+            Tab::new("Sprint 12")
+                .icon(IconName::LayoutDashboard)
+                .on_close("Close Sprint 12", |_, _, _| {}),
+        )
+        .trailing(tool("new-tab", IconName::Plus, "New tab"))
 }
 
 /// A marker for an item the agent made, linked to the session.
@@ -409,7 +363,7 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         Some((AgentState::Working, "Working")),
     );
     let chat = island("chat", "Conversation", None)
-        .child(chat_head(session_tabs(), context, cx))
+        .child(chat_head(open_tabs(2), context, cx))
         .child(conversation);
     let made_links = vec![
         Link {
@@ -507,8 +461,11 @@ fn session_row(
 
 /// The Agents place: every session, by what it needs.
 fn sessions_list(selected: usize) -> Island {
-    let island = island("agents", "Agents", Some(Width::Dock))
-        .child(heading("agents-heading", "Agents", Some(6)).end(tool("new-session", IconName::Plus, "New session")));
+    let island = island("agents", "Agents", Some(LIST)).child(heading("agents-heading", "Agents", Some(6)).end(tool(
+        "new-session",
+        IconName::Plus,
+        "New session",
+    )));
     island.child(SessionList { selected })
 }
 
@@ -657,7 +614,7 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
             .brief(brief)
             .selected(selected)
     };
-    let list = island("tasks", "Tasks", Some(Width::Dock))
+    let list = island("tasks", "Tasks", Some(LIST))
         .child(heading("tasks-heading", "Tasks", Some(7)).end(tool("tasks-filter", IconName::ListFilter, "Filter")))
         .child(
             column()
@@ -772,15 +729,7 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
             None,
             cx,
         ));
-    let tabs = TabBar::new("tabs")
-        .variant(TabVariant::Editor)
-        .selected(0)
-        .tab(
-            Tab::new("KEY-1288")
-                .leading(|_, _| ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira).into_any_element())
-                .on_close("Close KEY-1288", |_, _, _| {}),
-        )
-        .trailing(tool("new-tab", IconName::Plus, "New tab"));
+    let tabs = open_tabs(1);
     let context = context(
         vec![
             (
@@ -809,9 +758,25 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
             )
             .child(div().px(Space::Lg).pb(Space::Md).child(Composer::new("task-box", &input, "Message to Claude", "Send"))),
     );
+    let details = ticket_details(cx);
+    frame(
+        "tasks",
+        div()
+            .size_full()
+            .flex()
+            .gap(Space::Xs)
+            .child(list)
+            .child(chat)
+            .child(details),
+        cx,
+    )
+}
+
+/// KEY-1288's details: its linked work at the top, the ticket under it.
+fn ticket_details(cx: &App) -> Island {
     let mut task_links = links();
     task_links.rotate_left(1);
-    let details = island("details", "Details", Some(Width::ListPane))
+    island("details", "Details", Some(Width::ListPane))
         .child(linked_list(task_links, 0, cx))
         .child(
             column()
@@ -839,18 +804,7 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
                         .item("Fix version", "1.3.0")
                         .item("Reporter", "Grace Hopper"),
                 ),
-        );
-    frame(
-        "tasks",
-        div()
-            .size_full()
-            .flex()
-            .gap(Space::Xs)
-            .child(list)
-            .child(chat)
-            .child(details),
-        cx,
-    )
+        )
 }
 
 /// A card of a board.
@@ -891,7 +845,7 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
             .count(count)
             .active(active)
     };
-    let list = island("views", "Views", Some(Width::Sidebar))
+    let list = island("views", "Views", Some(LIST))
         .child(heading("views-heading", "Views", None).end(tool("new-view", IconName::Plus, "New view")))
         .child(
             column()
@@ -927,7 +881,18 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
             )
             .children(cards)
     };
+    let board_context = context(
+        vec![
+            (
+                SourceMark::new("ctx-board", Source::Jira).into_any_element(),
+                "KEY · board",
+            ),
+            (Icon::new(IconName::Clock).into_any_element(), "Sprint 12 · 6 days left"),
+        ],
+        None,
+    );
     let board = island("board", "Sprint 12", None)
+        .child(chat_head(open_tabs(3), board_context, cx))
         .child(heading("board-heading", "Sprint 12", Some(15)).end(tool(
             "board-filter",
             IconName::ListFilter,
@@ -1003,7 +968,13 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
         );
     frame(
         "views",
-        div().size_full().flex().gap(Space::Xs).child(list).child(board),
+        div()
+            .size_full()
+            .flex()
+            .gap(Space::Xs)
+            .child(list)
+            .child(board)
+            .child(ticket_details(cx)),
         cx,
     )
 }

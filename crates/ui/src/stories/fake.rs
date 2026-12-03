@@ -9,8 +9,7 @@ use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Collapsible, Composer,
     DescriptionList, DropdownMenu, IconName, InputState, ItemMark, ItemRow, Label, Marker, Menu, MenuItem, Message,
-    Questionnaire, RelativeTime, Segment, Source, SourceMark, StatusBar, StepState, Tab, TabBar, TabVariant, Toolbar,
-    Trace, TraceStep,
+    Questionnaire, RelativeTime, Segment, Source, SourceMark, StatusBar, StepState, Toolbar, Trace, TraceStep,
 };
 
 /// How the agent sorted an item.
@@ -226,33 +225,6 @@ pub(super) fn triage(select: bool) -> Div {
                 .count(2)
                 .content(column().children(rows(Some(Group::Fyi), false))),
         )
-}
-
-/// The open items, as tabs: each with its kind and its source's mark.
-pub(super) fn tabs() -> TabBar {
-    TabBar::new("tabs")
-        .variant(TabVariant::Editor)
-        .selected(0)
-        .tab(
-            Tab::new("acme/infra!88")
-                .leading(|_, _| {
-                    ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab).into_any_element()
-                })
-                .on_close("Close acme/infra!88", |_, _, _| {}),
-        )
-        .tab(
-            Tab::new("KEY-1288")
-                .leading(|_, _| ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira).into_any_element())
-                .on_close("Close KEY-1288", |_, _, _| {}),
-        )
-        .tab(
-            Tab::new("acme/widget#42")
-                .leading(|_, _| {
-                    ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub).into_any_element()
-                })
-                .on_close("Close acme/widget#42", |_, _, _| {}),
-        )
-        .trailing(tool("new-tab", IconName::Plus, "New tab"))
 }
 
 /// The heading of the open item: its mark, reference, title, state and what to do with it.

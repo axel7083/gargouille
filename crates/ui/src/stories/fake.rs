@@ -8,9 +8,9 @@ use gpui_kit::{AnyElement, App, Div, FontWeight, Window, div};
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Collapsible, Composer,
-    DescriptionList, DropdownMenu, IconName, InputState, ItemMark, ItemRow, Label, LinkedItem, Marker, Menu, MenuItem,
-    Message, Questionnaire, RelativeTime, Segment, Source, SourceMark, StateTag, StatusBar, StepState, Tab, TabBar,
-    TabVariant, Toolbar, Trace, TraceStep,
+    DescriptionList, DropdownMenu, IconName, InputState, ItemMark, ItemRow, Label, Marker, Menu, MenuItem, Message,
+    Questionnaire, RelativeTime, Segment, Source, SourceMark, StatusBar, StepState, Tab, TabBar, TabVariant, Toolbar,
+    Trace, TraceStep,
 };
 
 /// How the agent sorted an item.
@@ -260,9 +260,8 @@ pub(super) fn item_heading() -> Div {
     column()
         .flex_shrink_0()
         .gap(Space::Xs)
-        .px(Space::Lg)
+        .px(Space::Md)
         .pt(Space::Md)
-        .pb(Space::Sm)
         .child(
             div()
                 .flex()
@@ -270,18 +269,7 @@ pub(super) fn item_heading() -> Div {
                 .gap(Space::Sm)
                 .child(ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab))
                 .child(Label::secondary("acme/infra!88"))
-                .child(StateTag::new("heading-state", ItemState::Open, "Open"))
                 .child(div().flex_1())
-                .child(
-                    Button::new("done", "Done")
-                        .leading_icon(IconName::Check)
-                        .size(ControlSize::Sm),
-                )
-                .child(
-                    Button::new("review", "Review code")
-                        .leading_icon(IconName::FileDiff)
-                        .size(ControlSize::Sm),
-                )
                 .child(DropdownMenu::new(
                     tool("heading-more", IconName::Ellipsis, "More"),
                     item_menu,
@@ -295,6 +283,22 @@ pub(super) fn item_heading() -> Div {
         .child(Label::secondary(
             "Ada Lovelace wants to merge 2 commits into 1.3.x · review requested 20 minutes ago",
         ))
+        .child(
+            div()
+                .flex()
+                .gap(Space::Sm)
+                .pt(Space::Xs)
+                .child(
+                    Button::new("done", "Done")
+                        .leading_icon(IconName::Check)
+                        .size(ControlSize::Sm),
+                )
+                .child(
+                    Button::new("review", "Review code")
+                        .leading_icon(IconName::FileDiff)
+                        .size(ControlSize::Sm),
+                ),
+        )
 }
 
 /// The open item's conversation: what happened, the agent's brief and turns, its question, the
@@ -356,46 +360,6 @@ pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
                 )),
             ),
         )
-}
-
-/// Linked work, grouped: what is open first, what is done after.
-pub(super) fn linked() -> Div {
-    column()
-        .gap(Space::Xs)
-        .child(
-            Label::new("Linked")
-                .typography(Typography::Sm)
-                .font_weight(FontWeight::MEDIUM)
-                .muted(true),
-        )
-        .child(
-            LinkedItem::new(
-                "l-1288",
-                ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira),
-                "KEY-1288",
-                "Release the extension for 1.3",
-            )
-            .relation("part of"),
-        )
-        .child(
-            LinkedItem::new(
-                "l-103",
-                ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab),
-                "acme/infra!103",
-                "Update the pipeline references",
-            )
-            .relation("needs"),
-        )
-        .child(
-            LinkedItem::new(
-                "l-45",
-                ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub),
-                "acme/widget#45",
-                "Backport the cache to 1.3",
-            )
-            .relation("with"),
-        )
-        .child(Collapsible::new("l-done", "Merged or closed").count(3))
 }
 
 /// The checks, each job's steps as a bar.

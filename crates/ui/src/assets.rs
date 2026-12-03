@@ -21,6 +21,7 @@ icon_assets!(
         FolderGit2,
         ListChecks,
         FileDiff,
+        Link,
         GitMerge,
         GitPullRequest,
         GitPullRequestClosed,

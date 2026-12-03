@@ -1,26 +1,34 @@
-//! Mockups, round 1: the frame of the window (#111).
+//! Mockups, round 1: the frame of the window (#111), on frame H: a rail of places, a list, the
+//! chat at the centre, the selected item's details on the right.
 //!
-//! Both variants: the inbox in the agent's groups, the chat at the centre under rounded tabs and
-//! a header saying where the item lives, the item's details on the right. They differ in the
-//! places: a rail (an icon over its name) or the workspace's sidebar.
+//! The variants explore the linked items (a list or pills at the top of the details, the details
+//! of the chosen one under them), the two ways a session starts (from a notification, or empty,
+//! its pull requests and issues linked as the agent makes them), and the other places: Agents,
+//! Tasks and Views (which replace workspaces: "Personal" is a group of views).
 
 #![expect(
     clippy::disallowed_methods,
     reason = "a story's canvas is a fixed size, not part of the interface"
 )]
+#![expect(
+    clippy::too_many_lines,
+    reason = "a mockup is a whole screen of fake data, read top to bottom"
+)]
 
+use gargouille_model::{ItemState, ItemType};
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Div, Window, div, rems, size};
+use gpui_kit::{AnyElement, App, Div, FontWeight, SharedString, Window, div, rems, size};
 
 use super::Story;
 use super::fake::{self, column, heading, tool};
 use crate::theme::ActiveSurfaces as _;
-use crate::tokens::{ControlSize, Space, Width};
+use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    AgentState, AgentStatus, Button, ButtonVariant, DropdownMenu, IconName, Island, Label, Menu, MenuItem, Rail,
-    RailItem, Sidebar, SidebarGroup, SidebarItem, Source, SourceMark, WorkspaceSwitcher,
+    AgentState, AgentStatus, Author, Avatar, Button, ButtonVariant, Card, Collapsible, Composer, DropdownMenu,
+    IconName, InputState, Island, ItemMark, ItemRow, Label, LinkedItem, Marker, Menu, MenuItem, Message, Rail,
+    RailItem, Source, SourceMark, StepState, Tab, TabBar, TabVariant, Trace, TraceStep,
 };
-use gpui_kit::component::Icon;
 
 /// A whole window, 1596 × 952 px at the base: a desktop screen.
 fn window_size() -> gpui_kit::Size<gpui_kit::Rems> {
@@ -28,24 +36,24 @@ fn window_size() -> gpui_kit::Size<gpui_kit::Rems> {
 }
 
 pub(super) fn stories() -> Vec<Story> {
+    let story = |name, render| Story {
+        component: "Mockup",
+        name,
+        size: window_size(),
+        render,
+    };
     vec![
-        Story {
-            component: "Mockup",
-            name: "frame-h-rail",
-            size: window_size(),
-            render: with_rail,
-        },
-        Story {
-            component: "Mockup",
-            name: "frame-i-sidebar",
-            size: window_size(),
-            render: with_sidebar,
-        },
+        story("frame-h-inbox", inbox_frame),
+        story("frame-h-linked-pills", linked_pills_frame),
+        story("frame-h-new-session", new_session_frame),
+        story("frame-h-agents", agents_frame),
+        story("frame-h-tasks", tasks_frame),
+        story("frame-h-views", views_frame),
     ]
 }
 
-/// The window: islands on the canvas, the status bar under them.
-fn frame(body: impl IntoElement, cx: &App) -> AnyElement {
+/// The window: the rail and islands on the canvas, the status bar under them.
+fn frame(place: &'static str, body: impl IntoElement, cx: &App) -> AnyElement {
     column()
         .size_full()
         .bg(cx.surfaces().canvas)
@@ -57,7 +65,9 @@ fn frame(body: impl IntoElement, cx: &App) -> AnyElement {
                 .gap(Space::Xs)
                 .p(Space::Xs)
                 .pb_0()
-                .child(body),
+                .child(rail(place))
+                // What the rail leaves: a body sized to the whole window would overflow it.
+                .child(div().flex_1().min_w_0().h_full().flex().child(body)),
         )
         .child(fake::status_bar())
         .into_any_element()
@@ -72,167 +82,928 @@ fn island(id: &'static str, label: &'static str, width: Option<Width>) -> Island
     }
 }
 
-fn workspaces(_: &mut Window, _: &mut App) -> Menu {
-    Menu::new()
-        .header("Workspaces")
-        .item(MenuItem::new("Work").checked(true))
-        .item(MenuItem::new("Personal").checked(false))
-        .separator()
-        .item(MenuItem::new("Add a workspace").icon(IconName::Plus))
-}
-
-/// The places as a rail, on the canvas: an icon over its name.
-fn rail() -> Rail {
+/// The places: an icon over its name, with a dot where something waits. No workspace: views
+/// group what belongs together.
+fn rail(place: &'static str) -> Rail {
+    let item = |id: &'static str, icon, label| RailItem::new(id, icon, label).active(id == place);
     Rail::new("rail", "Places")
-        .top(
-            div().pb(Space::Sm).child(DropdownMenu::new(
-                Button::new("rail-workspace", "Work")
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm),
-                workspaces,
-            )),
-        )
-        .item(
-            RailItem::new("rail-inbox", IconName::Inbox, "Inbox")
-                .active(true)
-                .dot(true),
-        )
-        .item(RailItem::new("rail-agents", IconName::Bot, "Agents").dot(true))
-        .item(RailItem::new("rail-tasks", IconName::ListChecks, "Tasks"))
-        .item(RailItem::new("rail-views", IconName::LayoutDashboard, "Views"))
-        .bottom(RailItem::new("rail-settings", IconName::Settings, "Settings"))
+        .item(item("inbox", IconName::Inbox, "Inbox").dot(true))
+        .item(item("agents", IconName::Bot, "Agents").dot(true))
+        .item(item("tasks", IconName::ListChecks, "Tasks"))
+        .item(item("views", IconName::LayoutDashboard, "Views"))
+        .bottom(RailItem::new("settings", IconName::Settings, "Settings"))
 }
 
-/// The places as a sidebar: the workspace's switcher, its places and saved views.
-fn sidebar() -> Island {
-    island("navigation", "Navigation", Some(Width::Sidebar)).child(
-        Sidebar::new("nav", "Navigation")
-            .header(WorkspaceSwitcher::new("workspace", "Work", workspaces).detail("GitHub, GitLab, Jira"))
-            .group(
-                SidebarGroup::untitled()
-                    .item(
-                        SidebarItem::new("inbox", "Inbox")
-                            .icon(IconName::Inbox)
-                            .count(5)
-                            .active(true),
-                    )
-                    .item(SidebarItem::new("agents", "Agents").icon(IconName::Bot).count(2))
-                    .item(SidebarItem::new("tasks", "Tasks").icon(IconName::ListChecks).count(3)),
-            )
-            .group(
-                SidebarGroup::new("Views")
-                    .trailing(tool("add-view", IconName::Plus, "Add a view"))
-                    .item(
-                        SidebarItem::new("mine", "My pull requests")
-                            .icon(IconName::GitPullRequest)
-                            .count(4),
-                    )
-                    .item(
-                        SidebarItem::new("sprint", "Sprint 12")
-                            .icon(IconName::LayoutDashboard)
-                            .count(15),
-                    )
-                    .item(SidebarItem::new("later", "Later").icon(IconName::Clock).count(6)),
-            )
-            .footer(SidebarItem::new("settings", "Settings").icon(IconName::Settings)),
-    )
-}
-
-/// The inbox, in the agent's groups.
-fn inbox() -> Island {
-    island("inbox", "Inbox", Some(Width::Dock))
-        .child(heading("inbox-heading", "Inbox", Some(5)).end(tool("inbox-filter", IconName::ListFilter, "Filter")))
-        .child(fake::triage(true))
-}
-
-/// Under the tabs: where the open item lives, as an editor shows a file's project and branch.
-fn context_header() -> Div {
-    let part = |id: &'static str, icon: AnyElement, text: &'static str| {
-        div()
-            .flex()
-            .items_center()
-            .gap(Space::Xs)
-            .child(icon)
-            .child(Label::secondary(text).id(id))
-    };
-    div()
+/// The row of tabs, then where the open thing lives, then a rule: the chat starts under it.
+fn chat_head(tabs: TabBar, context: Div, cx: &App) -> Div {
+    column()
         .flex_shrink_0()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(tabs)
+        .child(context)
+}
+
+/// Where an item lives, as an editor shows a file's project and branch.
+fn context(parts: Vec<(AnyElement, &'static str)>, state: Option<(AgentState, &'static str)>) -> Div {
+    div()
         .flex()
         .items_center()
         .gap(Space::Lg)
         .px(Space::Lg)
         .py(Space::Sm)
-        .child(part(
-            "ctx-repo",
-            SourceMark::new("ctx-mark", Source::GitLab).into_any_element(),
-            "acme/infra",
-        ))
-        .child(part(
-            "ctx-branch",
-            Icon::new(IconName::GitBranch).into_any_element(),
-            "update-1.3.x-files → 1.3.x",
-        ))
-        .child(part(
-            "ctx-task",
-            SourceMark::new("ctx-task-mark", Source::Jira).into_any_element(),
-            "KEY-1288",
-        ))
+        .children(parts.into_iter().enumerate().map(|(index, (mark, text))| {
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Xs)
+                .child(mark)
+                .child(Label::secondary(text).id(("context", index)))
+        }))
         .child(div().flex_1())
-        .child(AgentStatus::new("ctx-agent", AgentState::NeedsYou, "Needs you"))
+        .children(state.map(|(state, label)| AgentStatus::new("context-agent", state, label)))
 }
 
-/// The chat: the open items as tabs, where it lives, the conversation.
-fn chat(window: &mut Window, cx: &mut App) -> Island {
-    island("chat", "Conversation", None)
-        .child(fake::tabs())
-        .child(context_header())
-        .child(fake::conversation(window, cx))
-}
-
-/// The open item's details, on the right: what it is, then its merge box, checks, linked work and
-/// facts, each a part that folds.
-fn details() -> Island {
-    island("details", "Details", Some(Width::ListPane)).child(
-        column().gap(Space::Md).pb(Space::Md).child(fake::item_heading()).child(
-            column()
-                .gap(Space::Md)
-                .px(Space::Md)
-                .child(fake::merge())
-                .child(fake::checks())
-                .child(fake::linked())
-                .child(fake::facts()),
-        ),
+fn item_context() -> Div {
+    context(
+        vec![
+            (
+                SourceMark::new("ctx-mark", Source::GitLab).into_any_element(),
+                "acme/infra",
+            ),
+            (
+                Icon::new(IconName::GitBranch).into_any_element(),
+                "update-1.3.x-files → 1.3.x",
+            ),
+        ],
+        Some((AgentState::NeedsYou, "Needs you")),
     )
 }
 
-/// H: a rail of places, the inbox, the chat, the details.
-fn with_rail(window: &mut Window, cx: &mut App) -> AnyElement {
-    let chat = chat(window, cx);
+/// A linked item, and whether it is the one the details show.
+struct Link {
+    mark: ItemMark,
+    reference: &'static str,
+    title: &'static str,
+    relation: &'static str,
+}
+
+fn links() -> Vec<Link> {
+    vec![
+        Link {
+            mark: ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab),
+            reference: "acme/infra!88",
+            title: "Add the 1.3 release files",
+            relation: "",
+        },
+        Link {
+            mark: ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira),
+            reference: "KEY-1288",
+            title: "Release the extension for 1.3",
+            relation: "part of",
+        },
+        Link {
+            mark: ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab),
+            reference: "acme/infra!103",
+            title: "Update the pipeline references",
+            relation: "needs",
+        },
+        Link {
+            mark: ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub),
+            reference: "acme/widget#45",
+            title: "Backport the cache to 1.3",
+            relation: "with",
+        },
+    ]
+}
+
+/// The linked items as a list at the top of the details, the chosen one highlighted.
+fn linked_list(links: Vec<Link>, selected: usize, cx: &App) -> Div {
+    let active = cx.theme().list_active;
+    let radius = Radius::Md.get(cx);
+    column()
+        .flex_shrink_0()
+        .gap(Space::Xxs)
+        .p(Space::Sm)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .px(Space::Xs)
+                .pb(Space::Xs)
+                .child(
+                    Label::new("Linked")
+                        .typography(Typography::Sm)
+                        .font_weight(FontWeight::MEDIUM)
+                        .muted(true),
+                )
+                .child(Label::secondary(format!(" {}", links.len())))
+                .child(div().flex_1())
+                .child(tool("link-add", IconName::Plus, "Link an item")),
+        )
+        .children(links.into_iter().enumerate().map(move |(index, link)| {
+            div()
+                .rounded(radius)
+                .when(index == selected, |row| row.bg(active))
+                .child(
+                    LinkedItem::new(("linked", index), link.mark, link.reference, link.title).relation(link.relation),
+                )
+        }))
+        .child(
+            div()
+                .px(Space::Xs)
+                .child(Collapsible::new("linked-done", "Merged or closed").count(3)),
+        )
+}
+
+/// The linked items as pills at the top of the details, wrapping, the chosen one outlined.
+fn linked_pills(links: Vec<Link>, selected: usize, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (border, hover) = (theme.input, theme.list_hover);
+    let fill = cx.surfaces().inline;
+    let radius = Radius::Lg.get(cx);
+    div()
+        .flex_shrink_0()
+        .flex()
+        .flex_wrap()
+        .gap(Space::Xs)
+        .p(Space::Sm)
+        .children(links.into_iter().enumerate().map(move |(index, link)| {
+            let chosen = index == selected;
+            div()
+                .id(("pill", index))
+                .h(ControlSize::Md.height())
+                .flex()
+                .items_center()
+                .gap(Space::Xs)
+                .px(Space::Sm)
+                .rounded(radius)
+                .border_1()
+                .border_color(if chosen { border } else { gpui_kit::transparent_black() })
+                .when(chosen, |pill| pill.bg(fill))
+                .when(!chosen, |pill| pill.hover(move |pill| pill.bg(hover)))
+                .child(link.mark)
+                .child(Label::new(link.reference).typography(Typography::Sm))
+        }))
+        .child(
+            Button::new("pills-more", "+3 merged")
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+        )
+}
+
+/// The details of the chosen linked item: its heading, merge box, checks and facts.
+fn details_of_item() -> Div {
+    column().gap(Space::Md).pb(Space::Md).child(fake::item_heading()).child(
+        column()
+            .gap(Space::Md)
+            .px(Space::Md)
+            .child(fake::merge())
+            .child(fake::checks())
+            .child(fake::facts()),
+    )
+}
+
+/// The inbox, in the agent's groups.
+fn inbox_list() -> Island {
+    island("inbox", "Inbox", Some(Width::Dock))
+        .child(heading("inbox-heading", "Inbox", Some(5)).end(tool("inbox-filter", IconName::ListFilter, "Filter")))
+        .child(fake::triage(true))
+}
+
+fn item_chat(window: &mut Window, cx: &mut App) -> Island {
+    island("chat", "Conversation", None)
+        .child(chat_head(fake::tabs(), item_context(), cx))
+        .child(fake::conversation(window, cx))
+}
+
+/// From a notification: the session opens on the item, its linked work listed at the top of the
+/// details.
+fn inbox_frame(window: &mut Window, cx: &mut App) -> AnyElement {
+    let chat = item_chat(window, cx);
+    let details = island("details", "Details", Some(Width::ListPane))
+        .child(linked_list(links(), 0, cx))
+        .child(
+            div()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(details_of_item()),
+        );
     frame(
+        "inbox",
         div()
             .size_full()
             .flex()
             .gap(Space::Xs)
-            .child(rail())
-            .child(inbox())
+            .child(inbox_list())
             .child(chat)
-            .child(details()),
+            .child(details),
         cx,
     )
 }
 
-/// I: the workspace's sidebar, the inbox, the chat, the details.
-fn with_sidebar(window: &mut Window, cx: &mut App) -> AnyElement {
-    let chat = chat(window, cx);
+/// The same, the linked work as pills: denser, one click to switch.
+fn linked_pills_frame(window: &mut Window, cx: &mut App) -> AnyElement {
+    let chat = item_chat(window, cx);
+    let details = island("details", "Details", Some(Width::ListPane))
+        .child(linked_pills(links(), 0, cx))
+        .child(
+            div()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(details_of_item()),
+        );
     frame(
+        "inbox",
         div()
             .size_full()
             .flex()
             .gap(Space::Xs)
-            .child(sidebar())
-            .child(inbox())
+            .child(inbox_list())
             .child(chat)
-            .child(details()),
+            .child(details),
+        cx,
+    )
+}
+
+/// A session's tab: a bot, its name.
+fn session_tabs() -> TabBar {
+    TabBar::new("tabs")
+        .variant(TabVariant::Editor)
+        .selected(0)
+        .tab(
+            Tab::new("Cache for the reader")
+                .icon(IconName::Bot)
+                .on_close("Close the session", |_, _, _| {}),
+        )
+        .tab(
+            Tab::new("acme/infra!88")
+                .leading(|_, _| {
+                    ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab).into_any_element()
+                })
+                .on_close("Close acme/infra!88", |_, _, _| {}),
+        )
+        .trailing(tool("new-tab", IconName::Plus, "New session"))
+}
+
+/// A marker for an item the agent made, linked to the session.
+fn made(id: &'static str, mark: ItemMark, text: &'static str) -> Marker {
+    Marker::new(id, IconName::Link, text).leading(mark)
+}
+
+/// From nothing: a session of the user's own, its pull requests and issues linked as the agent
+/// opens them.
+fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
+    let input = window.use_keyed_state("session-composer", cx, |window, cx| {
+        InputState::new(window, cx).placeholder("Ask Claude")
+    });
+    let conversation = column()
+        .size_full()
+        .child(
+            column()
+                .flex_1()
+                .overflow_hidden()
+                .gap(Space::Lg)
+                .px(Space::Xl)
+                .py(Space::Lg)
+                .child(Message::new("you", Author::You, "You").body(Label::new(
+                    "The notifications reader is slow on large inboxes. Add a cache in front of it, and backport it to 1.3.",
+                )))
+                .child(
+                    Message::new("agent", Author::Agent, "Claude").body(
+                        column()
+                            .gap(Space::Md)
+                            .child(
+                                Trace::new("trace", "Worked for 6m 40s · 23 steps")
+                                    .step(TraceStep::new("Worked", StepState::Done)),
+                            )
+                            .child(Label::new(
+                                "The reader now keeps a cache for each feed, dropped on each sync round. Tests pass on main and on 1.3.",
+                            )),
+                    ),
+                )
+                .child(made("made-42", ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub), "Claude opened acme/widget#42 · linked"))
+                .child(made("made-45", ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub), "Claude opened acme/widget#45, its backport to 1.3 · linked"))
+                .child(made("made-46", ItemMark::new(ItemType::Issue, ItemState::Open, Source::GitHub), "Claude filed acme/widget#46: a flaky test it met · linked"))
+                .child(Marker::new("checks", IconName::LoaderCircle, "Checks running on acme/widget#42 · 11 of 12")),
+        )
+        .child(
+            div().px(Space::Lg).pb(Space::Md).child(
+                Composer::new("session-box", &input, "Message to Claude", "Send").agent(DropdownMenu::new(
+                    Button::new("agent", "Claude · Opus").variant(ButtonVariant::Ghost).size(ControlSize::Sm),
+                    |_, _| Menu::new().item(MenuItem::new("Claude").checked(true)),
+                )),
+            ),
+        );
+    let context = context(
+        vec![
+            (
+                SourceMark::new("ctx-mark", Source::GitHub).into_any_element(),
+                "acme/widget",
+            ),
+            (
+                Icon::new(IconName::GitBranch).into_any_element(),
+                "cache-reader · worktree",
+            ),
+        ],
+        Some((AgentState::Working, "Working")),
+    );
+    let chat = island("chat", "Conversation", None)
+        .child(chat_head(session_tabs(), context, cx))
+        .child(conversation);
+    let made_links = vec![
+        Link {
+            mark: ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub),
+            reference: "acme/widget#42",
+            title: "Add a cache in front of the notifications reader",
+            relation: "opened",
+        },
+        Link {
+            mark: ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub),
+            reference: "acme/widget#45",
+            title: "Backport the cache to 1.3",
+            relation: "opened",
+        },
+        Link {
+            mark: ItemMark::new(ItemType::Issue, ItemState::Open, Source::GitHub),
+            reference: "acme/widget#46",
+            title: "Flaky test in the reader's suite",
+            relation: "filed",
+        },
+    ];
+    let details = island("details", "Details", Some(Width::ListPane))
+        .child(linked_list(made_links, 0, cx))
+        .child(
+            column()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .gap(Space::Md)
+                .p(Space::Md)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Space::Sm)
+                        .child(ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub))
+                        .child(Label::secondary("acme/widget#42 · opened by Claude 4 minutes ago")),
+                )
+                .child(
+                    Label::new("Add a cache in front of the notifications reader")
+                        .typography(Typography::Lg)
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(fake::checks()),
+        );
+    frame(
+        "agents",
+        div()
+            .size_full()
+            .flex()
+            .gap(Space::Xs)
+            .child(sessions_list(1))
+            .child(chat)
+            .child(details),
+        cx,
+    )
+}
+
+/// One agent session in the Agents list: what it is about, its state, what it said last.
+fn session_row(
+    id: &'static str,
+    about: AnyElement,
+    title: &'static str,
+    state: (AgentState, &'static str),
+    last: &'static str,
+    selected: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let (active, hover) = (theme.list_active, theme.list_hover);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(Space::Sm)
+        .px(Space::Xs)
+        .h(rems(3.2))
+        .rounded(Radius::Md.get(cx))
+        .when(selected, |row| row.bg(active))
+        .when(!selected, |row| row.hover(move |row| row.bg(hover)))
+        .child(about)
+        .child(
+            column()
+                .flex_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Space::Sm)
+                        .child(Label::new(title).flex_1().truncate())
+                        .child(AgentStatus::new((id, 1usize), state.0, state.1)),
+                )
+                .child(Label::secondary(last).truncate()),
+        )
+}
+
+/// The Agents place: every session, by what it needs.
+fn sessions_list(selected: usize) -> Island {
+    let island = island("agents", "Agents", Some(Width::Dock))
+        .child(heading("agents-heading", "Agents", Some(6)).end(tool("new-session", IconName::Plus, "New session")));
+    island.child(SessionList { selected })
+}
+
+#[derive(IntoElement)]
+struct SessionList {
+    selected: usize,
+}
+
+impl RenderOnce for SessionList {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let bot = || Icon::new(IconName::Bot).into_any_element();
+        let mark = |item_type, source| ItemMark::new(item_type, ItemState::Open, source).into_any_element();
+        let pick = |n: usize| n == self.selected;
+        column()
+            .gap(Space::Xs)
+            .px(Space::Xs)
+            .child(
+                Collapsible::new("s-needs", "Needs you").count(2).open(true).content(
+                    column()
+                        .child(session_row(
+                            "s-103",
+                            mark(ItemType::MergeRequest, Source::GitLab),
+                            "acme/infra!103",
+                            (AgentState::NeedsYou, "Needs you"),
+                            "A fix is ready: push it to the branch?",
+                            false,
+                            cx,
+                        ))
+                        .child(session_row(
+                            "s-88",
+                            mark(ItemType::MergeRequest, Source::GitLab),
+                            "acme/infra!88",
+                            (AgentState::NeedsYou, "Needs you"),
+                            "Shall I fix acme/infra!103?",
+                            pick(0),
+                            cx,
+                        )),
+                ),
+            )
+            .child(
+                Collapsible::new("s-working", "Working").count(2).open(true).content(
+                    column()
+                        .child(session_row(
+                            "s-cache",
+                            bot(),
+                            "Cache for the reader",
+                            (AgentState::Working, "Working"),
+                            "Checks running on acme/widget#42",
+                            pick(1),
+                            cx,
+                        ))
+                        .child(session_row(
+                            "s-1288",
+                            mark(ItemType::Ticket, Source::Jira),
+                            "KEY-1288",
+                            (AgentState::Working, "Working"),
+                            "Drafting the release notes",
+                            false,
+                            cx,
+                        )),
+                ),
+            )
+            .child(Collapsible::new("s-done", "Done").count(2))
+    }
+}
+
+/// The Agents place: the sessions, one open, its linked work beside it.
+fn agents_frame(window: &mut Window, cx: &mut App) -> AnyElement {
+    let chat = item_chat(window, cx);
+    let details = island("details", "Details", Some(Width::ListPane))
+        .child(linked_list(links(), 2, cx))
+        .child(
+            column()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .gap(Space::Md)
+                .p(Space::Md)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Space::Sm)
+                        .child(ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab))
+                        .child(Label::secondary("acme/infra!103 · Grace Hopper")),
+                )
+                .child(
+                    Label::new("Update the pipeline references")
+                        .typography(Typography::Lg)
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(fake::checks()),
+        );
+    frame(
+        "agents",
+        div()
+            .size_full()
+            .flex()
+            .gap(Space::Xs)
+            .child(sessions_list(0))
+            .child(chat)
+            .child(details),
+        cx,
+    )
+}
+
+/// A step of a task's plan.
+fn step(
+    index: usize,
+    source: Source,
+    title: &'static str,
+    detail: &'static str,
+    state: Option<(AgentState, &'static str)>,
+    cx: &App,
+) -> Div {
+    let border = cx.theme().border;
+    div()
+        .flex()
+        .items_center()
+        .gap(Space::Sm)
+        .py(Space::Sm)
+        .when(index > 0, |step| step.border_t_1().border_color(border))
+        .child(Label::secondary(format!("{}", index + 1)).w(Space::Lg))
+        .child(SourceMark::new(("step", index), source))
+        .child(
+            column()
+                .flex_1()
+                .child(Label::new(title).font_weight(FontWeight::MEDIUM))
+                .child(Label::secondary(detail)),
+        )
+        .children(state.map(|(state, label)| AgentStatus::new(("step-state", index), state, label)))
+}
+
+/// The Tasks place: tasks from boards and queries, by status; a task's plan across GitHub,
+/// GitLab and Jira, each step delegated or the user's.
+fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
+    let task = |id: &'static str,
+                source: Source,
+                state: ItemState,
+                title: &'static str,
+                reference: &'static str,
+                brief: &'static str,
+                selected: bool| {
+        ItemRow::new(id, ItemType::Ticket, state, title)
+            .source(source)
+            .reference(reference)
+            .brief(brief)
+            .selected(selected)
+    };
+    let list = island("tasks", "Tasks", Some(Width::Dock))
+        .child(heading("tasks-heading", "Tasks", Some(7)).end(tool("tasks-filter", IconName::ListFilter, "Filter")))
+        .child(
+            column()
+                .gap(Space::Xs)
+                .px(Space::Xs)
+                .child(
+                    Collapsible::new("t-progress", "In progress")
+                        .count(2)
+                        .open(true)
+                        .content(
+                            column()
+                                .child(task(
+                                    "t-1288",
+                                    Source::Jira,
+                                    ItemState::Open,
+                                    "Release the extension for 1.3",
+                                    "KEY-1288",
+                                    "2 of 5 steps · 2 need you",
+                                    true,
+                                ))
+                                .child(task(
+                                    "t-600",
+                                    Source::Jira,
+                                    ItemState::Open,
+                                    "Repair the mirror's e2e tests",
+                                    "KEY-600",
+                                    "Claude is reading the logs",
+                                    false,
+                                )),
+                        ),
+                )
+                .child(
+                    Collapsible::new("t-todo", "To do").count(3).open(true).content(
+                        column()
+                            .child(task(
+                                "t-31",
+                                Source::GitHub,
+                                ItemState::Open,
+                                "Support boards from GitHub Projects",
+                                "acme/widget#31",
+                                "No plan yet",
+                                false,
+                            ))
+                            .child(task(
+                                "t-7",
+                                Source::GitHub,
+                                ItemState::Open,
+                                "Crash on start when the keychain is locked",
+                                "acme/widget#7",
+                                "No plan yet",
+                                false,
+                            )),
+                    ),
+                )
+                .child(Collapsible::new("t-done", "Done").count(2)),
+        );
+    let input = window.use_keyed_state("task-composer", cx, |window, cx| {
+        InputState::new(window, cx).placeholder("Ask Claude about KEY-1288")
+    });
+    let plan = Card::new("plan")
+        .label("Plan")
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .child(Label::new("Plan").font_weight(FontWeight::SEMIBOLD))
+                .child(Label::secondary("  2 of 5 · revised by Claude 20 minutes ago"))
+                .child(div().flex_1())
+                .child(
+                    Button::new("undo", "Undo")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm),
+                ),
+        )
+        .child(step(
+            0,
+            Source::GitHub,
+            "Merge the fix upstream",
+            "acme/widget#42 · merged",
+            Some((AgentState::Done, "Done")),
+            cx,
+        ))
+        .child(step(
+            1,
+            Source::GitHub,
+            "Backport it to 1.3",
+            "acme/widget#45 · opened by Claude",
+            Some((AgentState::Working, "Working")),
+            cx,
+        ))
+        .child(step(
+            2,
+            Source::GitLab,
+            "Update the downstream references",
+            "acme/infra!103 · checks failed",
+            Some((AgentState::NeedsYou, "Needs you")),
+            cx,
+        ))
+        .child(step(
+            3,
+            Source::GitLab,
+            "Approve the release files",
+            "acme/infra!88 · approval reset",
+            Some((AgentState::NeedsYou, "Needs you")),
+            cx,
+        ))
+        .child(step(
+            4,
+            Source::Jira,
+            "Close the ticket with the release notes",
+            "KEY-1288 · notes drafted",
+            None,
+            cx,
+        ));
+    let tabs = TabBar::new("tabs")
+        .variant(TabVariant::Editor)
+        .selected(0)
+        .tab(
+            Tab::new("KEY-1288")
+                .leading(|_, _| ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira).into_any_element())
+                .on_close("Close KEY-1288", |_, _, _| {}),
+        )
+        .trailing(tool("new-tab", IconName::Plus, "New tab"));
+    let context = context(
+        vec![
+            (
+                SourceMark::new("ctx-mark", Source::Jira).into_any_element(),
+                "KEY · Sprint 12",
+            ),
+            (Icon::new(IconName::CircleUser).into_any_element(), "Assigned to you"),
+        ],
+        Some((AgentState::NeedsYou, "2 steps need you")),
+    );
+    let chat = island("chat", "Task", None).child(chat_head(tabs, context, cx)).child(
+        column()
+            .size_full()
+            .child(
+                column()
+                    .flex_1()
+                    .overflow_hidden()
+                    .gap(Space::Lg)
+                    .px(Space::Xl)
+                    .py(Space::Lg)
+                    .child(plan)
+                    .child(Marker::new("m-plan", IconName::ListChecks, "Claude revised the plan: step 3 added · 20m"))
+                    .child(Message::new("agent", Author::Agent, "Claude").body(Label::new(
+                        "acme/infra!103 still calls the renamed tasks, so step 3 comes before the approval. I have a fix ready for it.",
+                    ))),
+            )
+            .child(div().px(Space::Lg).pb(Space::Md).child(Composer::new("task-box", &input, "Message to Claude", "Send"))),
+    );
+    let mut task_links = links();
+    task_links.rotate_left(1);
+    let details = island("details", "Details", Some(Width::ListPane))
+        .child(linked_list(task_links, 0, cx))
+        .child(
+            column()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .gap(Space::Md)
+                .p(Space::Md)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Space::Sm)
+                        .child(ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira))
+                        .child(Label::secondary("KEY-1288 · Story · In progress")),
+                )
+                .child(
+                    Label::new("Release the extension for 1.3")
+                        .typography(Typography::Lg)
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(
+                    crate::DescriptionList::new("ticket-facts", "Details")
+                        .vertical(true)
+                        .item("Sprint", "Sprint 12")
+                        .item("Fix version", "1.3.0")
+                        .item("Reporter", "Grace Hopper"),
+                ),
+        );
+    frame(
+        "tasks",
+        div()
+            .size_full()
+            .flex()
+            .gap(Space::Xs)
+            .child(list)
+            .child(chat)
+            .child(details),
+        cx,
+    )
+}
+
+/// A card of a board.
+fn board_card(
+    id: &'static str,
+    mark: ItemMark,
+    reference: &'static str,
+    title: &'static str,
+    who: &'static str,
+) -> Card {
+    Card::new(id).label(title).child(
+        column()
+            .gap(Space::Xs)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xs)
+                    .child(mark)
+                    .child(Label::secondary(reference)),
+            )
+            .child(Label::new(title))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .child(Avatar::new((id, 1usize), who).size(ControlSize::Sm)),
+            ),
+    )
+}
+
+/// The Views place: saved views in groups ("Work", "Personal") instead of workspaces; a view
+/// opens as a list or a board.
+fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
+    let view = |id: &'static str, icon, label: &'static str, count: usize, active: bool| {
+        crate::SidebarItem::new(id, label)
+            .icon(icon)
+            .count(count)
+            .active(active)
+    };
+    let list = island("views", "Views", Some(Width::Sidebar))
+        .child(heading("views-heading", "Views", None).end(tool("new-view", IconName::Plus, "New view")))
+        .child(
+            column()
+                .gap(Space::Md)
+                .px(Space::Xs)
+                .child(
+                    Collapsible::new("g-work", "Work").open(true).content(
+                        column()
+                            .child(view("v-mine", IconName::GitPullRequest, "My pull requests", 4, false))
+                            .child(view("v-reviews", IconName::Eye, "Review requests", 5, false))
+                            .child(view("v-sprint", IconName::LayoutDashboard, "Sprint 12", 15, true))
+                            .child(view("v-release", IconName::ListChecks, "Release 1.3", 6, false)),
+                    ),
+                )
+                .child(
+                    Collapsible::new("g-personal", "Personal").open(true).content(
+                        column()
+                            .child(view("v-gargouille", IconName::FolderGit2, "gargouille", 7, false))
+                            .child(view("v-dotfiles", IconName::FolderGit2, "dotfiles", 0, false)),
+                    ),
+                ),
+        );
+    let column_of = |id: &'static str, title: &'static str, cards: Vec<Card>| {
+        column()
+            .flex_1()
+            .gap(Space::Sm)
+            .child(
+                div()
+                    .flex()
+                    .gap(Space::Xs)
+                    .child(Label::new(title).font_weight(FontWeight::SEMIBOLD))
+                    .child(Label::secondary(SharedString::from(cards.len().to_string())).id(id)),
+            )
+            .children(cards)
+    };
+    let board = island("board", "Sprint 12", None)
+        .child(heading("board-heading", "Sprint 12", Some(15)).end(tool(
+            "board-filter",
+            IconName::ListFilter,
+            "Filter",
+        )))
+        .child(
+            div()
+                .flex()
+                .gap(Space::Md)
+                .p(Space::Md)
+                .child(column_of(
+                    "c-todo",
+                    "To do",
+                    vec![
+                        board_card(
+                            "b-31",
+                            ItemMark::new(ItemType::Issue, ItemState::Open, Source::GitHub),
+                            "acme/widget#31",
+                            "Support boards from GitHub Projects",
+                            "Ada Lovelace",
+                        ),
+                        board_card(
+                            "b-610",
+                            ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira),
+                            "KEY-610",
+                            "Sign the macOS build",
+                            "Alan Turing",
+                        ),
+                    ],
+                ))
+                .child(column_of(
+                    "c-progress",
+                    "In progress",
+                    vec![
+                        board_card(
+                            "b-1288",
+                            ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira),
+                            "KEY-1288",
+                            "Release the extension for 1.3",
+                            "You",
+                        ),
+                        board_card(
+                            "b-600",
+                            ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira),
+                            "KEY-600",
+                            "Repair the mirror's e2e tests",
+                            "Grace Hopper",
+                        ),
+                    ],
+                ))
+                .child(column_of(
+                    "c-review",
+                    "In review",
+                    vec![board_card(
+                        "b-88",
+                        ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab),
+                        "acme/infra!88",
+                        "Add the 1.3 release files",
+                        "Ada Lovelace",
+                    )],
+                ))
+                .child(column_of(
+                    "c-done",
+                    "Done",
+                    vec![board_card(
+                        "b-42",
+                        ItemMark::new(ItemType::PullRequest, ItemState::Merged, Source::GitHub),
+                        "acme/widget#42",
+                        "Add a cache in front of the notifications reader",
+                        "You",
+                    )],
+                )),
+        );
+    frame(
+        "views",
+        div().size_full().flex().gap(Space::Xs).child(list).child(board),
         cx,
     )
 }

@@ -1,15 +1,16 @@
 //! Fake data and the regions every mockup shares: items from GitHub, GitLab and Jira, each with
 //! what the agent made of it; an item's conversation; its facts; a plan.
 
-use gargouille_model::{ItemState, ItemType};
+use gargouille_model::{ItemState, ItemType, SourceIdentity};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, FontWeight, Window, div};
 
+use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Collapsible, Composer,
     DescriptionList, DropdownMenu, IconName, InputState, ItemMark, ItemRow, Label, Marker, Menu, MenuItem, Message,
-    Questionnaire, RelativeTime, Segment, Source, SourceMark, StatusBar, StepState, Trace, TraceStep,
+    Questionnaire, RelativeTime, Segment, SourceMark, StatusBar, StepState, Trace, TraceStep,
 };
 
 /// How the agent sorted an item.
@@ -25,7 +26,7 @@ pub(super) enum Group {
 
 /// One item of the fake inbox.
 struct Fake {
-    source: Source,
+    source: SourceIdentity,
     item_type: ItemType,
     state: ItemState,
     title: &'static str,
@@ -38,7 +39,7 @@ struct Fake {
 
 const ITEMS: [Fake; 9] = [
     Fake {
-        source: Source::GitHub,
+        source: samples::GITHUB,
         item_type: ItemType::PullRequest,
         state: ItemState::Open,
         title: "Add a cache in front of the notifications reader",
@@ -49,7 +50,7 @@ const ITEMS: [Fake; 9] = [
         group: Group::NeedsYou,
     },
     Fake {
-        source: Source::GitLab,
+        source: samples::GITLAB,
         item_type: ItemType::MergeRequest,
         state: ItemState::Open,
         title: "Add the 1.3 release files",
@@ -60,7 +61,7 @@ const ITEMS: [Fake; 9] = [
         group: Group::NeedsYou,
     },
     Fake {
-        source: Source::GitHub,
+        source: samples::GITHUB,
         item_type: ItemType::Issue,
         state: ItemState::Open,
         title: "Crash on start when the keychain is locked",
@@ -71,7 +72,7 @@ const ITEMS: [Fake; 9] = [
         group: Group::NeedsYou,
     },
     Fake {
-        source: Source::Jira,
+        source: samples::JIRA,
         item_type: ItemType::Ticket,
         state: ItemState::Open,
         title: "Release the extension for the 1.3 stream",
@@ -82,7 +83,7 @@ const ITEMS: [Fake; 9] = [
         group: Group::NeedsYou,
     },
     Fake {
-        source: Source::GitLab,
+        source: samples::GITLAB,
         item_type: ItemType::MergeRequest,
         state: ItemState::Open,
         title: "Update the pipeline references",
@@ -93,7 +94,7 @@ const ITEMS: [Fake; 9] = [
         group: Group::NeedsYou,
     },
     Fake {
-        source: Source::GitHub,
+        source: samples::GITHUB,
         item_type: ItemType::PullRequest,
         state: ItemState::Open,
         title: "Bump serde to 1.0.230",
@@ -104,7 +105,7 @@ const ITEMS: [Fake; 9] = [
         group: Group::Handled,
     },
     Fake {
-        source: Source::GitHub,
+        source: samples::GITHUB,
         item_type: ItemType::PullRequest,
         state: ItemState::Merged,
         title: "Bump the toolchain",
@@ -115,7 +116,7 @@ const ITEMS: [Fake; 9] = [
         group: Group::Handled,
     },
     Fake {
-        source: Source::Jira,
+        source: samples::JIRA,
         item_type: ItemType::Ticket,
         state: ItemState::Open,
         title: "Investigate the e2e tests of the mirror",
@@ -126,7 +127,7 @@ const ITEMS: [Fake; 9] = [
         group: Group::Fyi,
     },
     Fake {
-        source: Source::GitHub,
+        source: samples::GITHUB,
         item_type: ItemType::Issue,
         state: ItemState::Open,
         title: "Support boards from GitHub Projects",
@@ -230,7 +231,7 @@ pub(super) fn item_heading() -> Div {
                 .flex()
                 .items_center()
                 .gap(Space::Sm)
-                .child(ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab))
+                .child(ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB))
                 .child(Label::secondary("acme/infra!88"))
                 .child(div().flex_1())
                 .child(DropdownMenu::new(
@@ -403,7 +404,7 @@ pub(super) fn facts() -> DescriptionList {
 
 /// The status bar: each source's sync, then what the agents are doing.
 pub(super) fn status_bar() -> StatusBar {
-    let source = |id: &'static str, source: Source, text: &'static str| {
+    let source = |id: &'static str, source: SourceIdentity, text: &'static str| {
         div()
             .flex()
             .items_center()
@@ -412,9 +413,9 @@ pub(super) fn status_bar() -> StatusBar {
             .child(Label::secondary(text))
     };
     StatusBar::new("status", "Status")
-        .start(source("sync-github", Source::GitHub, "synced 1 min ago"))
-        .start(source("sync-gitlab", Source::GitLab, "synced"))
-        .start(source("sync-jira", Source::Jira, "synced"))
+        .start(source("sync-github", samples::GITHUB, "synced 1 min ago"))
+        .start(source("sync-gitlab", samples::GITLAB, "synced"))
+        .start(source("sync-jira", samples::JIRA, "synced"))
         .end(AgentStatus::new("status-needs", AgentState::NeedsYou, "2 need you"))
         .end(AgentStatus::new("status-working", AgentState::Working, "1 working"))
 }

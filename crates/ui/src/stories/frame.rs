@@ -15,19 +15,20 @@
     reason = "a mockup is a whole screen of fake data, read top to bottom"
 )]
 
-use gargouille_model::{ItemState, ItemType};
+use gargouille_model::{ItemState, ItemType, SourceIdentity};
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, FontWeight, SharedString, Window, div, rems, size};
 
 use super::Story;
 use super::fake::{self, column, tool};
+use crate::samples;
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{
     AgentState, AgentStatus, Author, Avatar, Button, ButtonVariant, Card, Collapsible, Composer, DropdownMenu,
     IconName, InputState, Island, ItemMark, ItemRow, Label, LinkedItem, Marker, Menu, MenuItem, Message, PanelHeader,
-    Rail, RailItem, Source, SourceMark, StepState, Tab, TabBar, TabVariant, Trace, TraceStep,
+    Rail, RailItem, SourceMark, StepState, Tab, TabBar, TabVariant, Trace, TraceStep,
 };
 
 /// A whole window, maximized on a 2560 × 1440 screen at 100 % scale under GNOME's top bar:
@@ -207,7 +208,7 @@ fn item_context() -> Div {
     context(
         vec![
             (
-                SourceMark::new("ctx-mark", Source::GitLab).into_any_element(),
+                SourceMark::new("ctx-mark", samples::GITLAB).into_any_element(),
                 "acme/infra",
             ),
             (
@@ -230,25 +231,25 @@ struct Link {
 fn links() -> Vec<Link> {
     vec![
         Link {
-            mark: ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab),
+            mark: ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB),
             reference: "acme/infra!88",
             title: "Add the 1.3 release files",
             relation: "",
         },
         Link {
-            mark: ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira),
+            mark: ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
             reference: "KEY-1288",
             title: "Release the extension for 1.3",
             relation: "part of",
         },
         Link {
-            mark: ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab),
+            mark: ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB),
             reference: "acme/infra!103",
             title: "Update the pipeline references",
             relation: "needs",
         },
         Link {
-            mark: ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub),
+            mark: ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
             reference: "acme/widget#45",
             title: "Backport the cache to 1.3",
             relation: "with",
@@ -361,13 +362,13 @@ fn open_tabs(selected: usize) -> TabBar {
         .tab(
             Tab::new("acme/infra!88")
                 .leading(|_, _| {
-                    ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab).into_any_element()
+                    ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB).into_any_element()
                 })
                 .on_close("Close acme/infra!88", |_, _, _| {}),
         )
         .tab(
             Tab::new("KEY-1288")
-                .leading(|_, _| ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira).into_any_element())
+                .leading(|_, _| ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA).into_any_element())
                 .on_close("Close KEY-1288", |_, _, _| {}),
         )
         .tab(
@@ -432,9 +433,9 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
                             )),
                     ),
                 )
-                .child(made("made-42", ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub), "Claude opened acme/widget#42 · linked"))
-                .child(made("made-45", ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub), "Claude opened acme/widget#45, its backport to 1.3 · linked"))
-                .child(made("made-46", ItemMark::new(ItemType::Issue, ItemState::Open, Source::GitHub), "Claude filed acme/widget#46: a flaky test it met · linked"))
+                .child(made("made-42", ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB), "Claude opened acme/widget#42 · linked"))
+                .child(made("made-45", ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB), "Claude opened acme/widget#45, its backport to 1.3 · linked"))
+                .child(made("made-46", ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITHUB), "Claude filed acme/widget#46: a flaky test it met · linked"))
                 .child(Marker::new("checks", IconName::LoaderCircle, "Checks running on acme/widget#42 · 11 of 12")),
         )
         .child(
@@ -448,7 +449,7 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     let context = context(
         vec![
             (
-                SourceMark::new("ctx-mark", Source::GitHub).into_any_element(),
+                SourceMark::new("ctx-mark", samples::GITHUB).into_any_element(),
                 "acme/widget",
             ),
             (
@@ -463,19 +464,19 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         .child(conversation);
     let made_links = vec![
         Link {
-            mark: ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub),
+            mark: ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
             reference: "acme/widget#42",
             title: "Add a cache in front of the notifications reader",
             relation: "opened",
         },
         Link {
-            mark: ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub),
+            mark: ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
             reference: "acme/widget#45",
             title: "Backport the cache to 1.3",
             relation: "opened",
         },
         Link {
-            mark: ItemMark::new(ItemType::Issue, ItemState::Open, Source::GitHub),
+            mark: ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITHUB),
             reference: "acme/widget#46",
             title: "Flaky test in the reader's suite",
             relation: "filed",
@@ -492,7 +493,7 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
                     .flex()
                     .items_center()
                     .gap(Space::Sm)
-                    .child(ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub))
+                    .child(ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB))
                     .child(Label::secondary("acme/widget#42 · opened by Claude 4 minutes ago")),
             )
             .child(
@@ -583,7 +584,7 @@ impl RenderOnce for SessionList {
                     column()
                         .child(session_row(
                             "s-103",
-                            mark(ItemType::MergeRequest, Source::GitLab),
+                            mark(ItemType::MergeRequest, samples::GITLAB),
                             "acme/infra!103",
                             (AgentState::NeedsYou, "Needs you"),
                             "A fix is ready: push it to the branch?",
@@ -592,7 +593,7 @@ impl RenderOnce for SessionList {
                         ))
                         .child(session_row(
                             "s-88",
-                            mark(ItemType::MergeRequest, Source::GitLab),
+                            mark(ItemType::MergeRequest, samples::GITLAB),
                             "acme/infra!88",
                             (AgentState::NeedsYou, "Needs you"),
                             "Shall I fix acme/infra!103?",
@@ -615,7 +616,7 @@ impl RenderOnce for SessionList {
                         ))
                         .child(session_row(
                             "s-1288",
-                            mark(ItemType::Ticket, Source::Jira),
+                            mark(ItemType::Ticket, samples::JIRA),
                             "KEY-1288",
                             (AgentState::Working, "Working"),
                             "Drafting the release notes",
@@ -642,7 +643,7 @@ fn agents_frame(window: &mut Window, cx: &mut App) -> AnyElement {
                     .flex()
                     .items_center()
                     .gap(Space::Sm)
-                    .child(ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab))
+                    .child(ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB))
                     .child(Label::secondary("acme/infra!103 · Grace Hopper")),
             )
             .child(
@@ -668,7 +669,7 @@ fn agents_frame(window: &mut Window, cx: &mut App) -> AnyElement {
 /// A step of a task's plan.
 fn step(
     index: usize,
-    source: Source,
+    source: SourceIdentity,
     title: &'static str,
     detail: &'static str,
     state: Option<(AgentState, &'static str)>,
@@ -716,7 +717,7 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         )
         .child(step(
             0,
-            Source::GitHub,
+            samples::GITHUB,
             "Merge the fix upstream",
             "acme/widget#42 · merged",
             Some((AgentState::Done, "Done")),
@@ -724,7 +725,7 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         ))
         .child(step(
             1,
-            Source::GitHub,
+            samples::GITHUB,
             "Backport it to 1.3",
             "acme/widget#45 · opened by Claude",
             Some((AgentState::Working, "Working")),
@@ -732,7 +733,7 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         ))
         .child(step(
             2,
-            Source::GitLab,
+            samples::GITLAB,
             "Update the downstream references",
             "acme/infra!103 · checks failed",
             Some((AgentState::NeedsYou, "Needs you")),
@@ -740,7 +741,7 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         ))
         .child(step(
             3,
-            Source::GitLab,
+            samples::GITLAB,
             "Approve the release files",
             "acme/infra!88 · approval reset",
             Some((AgentState::NeedsYou, "Needs you")),
@@ -748,7 +749,7 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         ))
         .child(step(
             4,
-            Source::Jira,
+            samples::JIRA,
             "Close the ticket with the release notes",
             "KEY-1288 · notes drafted",
             None,
@@ -758,7 +759,7 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     let context = context(
         vec![
             (
-                SourceMark::new("ctx-mark", Source::Jira).into_any_element(),
+                SourceMark::new("ctx-mark", samples::JIRA).into_any_element(),
                 "KEY · Sprint 12",
             ),
             (Icon::new(IconName::CircleUser).into_any_element(), "Assigned to you"),
@@ -815,7 +816,7 @@ fn ticket_details(cx: &App) -> Island {
                     .flex()
                     .items_center()
                     .gap(Space::Sm)
-                    .child(ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira))
+                    .child(ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA))
                     .child(Label::secondary("KEY-1288 · Story · In progress")),
             )
             .child(
@@ -836,12 +837,12 @@ fn ticket_details(cx: &App) -> Island {
 /// The tasks of "My tasks", by status: from boards and queries, GitHub and Jira alike.
 fn task_rows() -> Div {
     let task = |id: &'static str,
-                source: Source,
+                source: SourceIdentity,
                 title: &'static str,
                 reference: &'static str,
                 brief: &'static str,
                 selected: bool| {
-        let kind = if source == Source::Jira {
+        let kind = if source == samples::JIRA {
             ItemType::Ticket
         } else {
             ItemType::Issue
@@ -863,7 +864,7 @@ fn task_rows() -> Div {
                     column()
                         .child(task(
                             "t-1288",
-                            Source::Jira,
+                            samples::JIRA,
                             "Release the extension for 1.3",
                             "KEY-1288",
                             "2 of 5 steps · 2 need you",
@@ -871,7 +872,7 @@ fn task_rows() -> Div {
                         ))
                         .child(task(
                             "t-600",
-                            Source::Jira,
+                            samples::JIRA,
                             "Repair the mirror's e2e tests",
                             "KEY-600",
                             "Claude is reading the logs",
@@ -884,7 +885,7 @@ fn task_rows() -> Div {
                 column()
                     .child(task(
                         "t-31",
-                        Source::GitHub,
+                        samples::GITHUB,
                         "Support boards from GitHub Projects",
                         "acme/widget#31",
                         "No plan yet",
@@ -892,7 +893,7 @@ fn task_rows() -> Div {
                     ))
                     .child(task(
                         "t-7",
-                        Source::GitHub,
+                        samples::GITHUB,
                         "Crash on start when the keychain is locked",
                         "acme/widget#7",
                         "No plan yet",
@@ -900,7 +901,7 @@ fn task_rows() -> Div {
                     ))
                     .child(task(
                         "t-610",
-                        Source::Jira,
+                        samples::JIRA,
                         "Sign the macOS build",
                         "KEY-610",
                         "No plan yet",
@@ -962,7 +963,7 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
     let board_context = context(
         vec![
             (
-                SourceMark::new("ctx-board", Source::Jira).into_any_element(),
+                SourceMark::new("ctx-board", samples::JIRA).into_any_element(),
                 "KEY · board",
             ),
             (Icon::new(IconName::Clock).into_any_element(), "Sprint 12 · 6 days left"),
@@ -982,14 +983,14 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                     vec![
                         board_card(
                             "b-31",
-                            ItemMark::new(ItemType::Issue, ItemState::Open, Source::GitHub),
+                            ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITHUB),
                             "acme/widget#31",
                             "Support boards from GitHub Projects",
                             "Ada Lovelace",
                         ),
                         board_card(
                             "b-610",
-                            ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira),
+                            ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
                             "KEY-610",
                             "Sign the macOS build",
                             "Alan Turing",
@@ -1002,14 +1003,14 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                     vec![
                         board_card(
                             "b-1288",
-                            ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira),
+                            ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
                             "KEY-1288",
                             "Release the extension for 1.3",
                             "You",
                         ),
                         board_card(
                             "b-600",
-                            ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira),
+                            ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
                             "KEY-600",
                             "Repair the mirror's e2e tests",
                             "Grace Hopper",
@@ -1021,7 +1022,7 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                     "In review",
                     vec![board_card(
                         "b-88",
-                        ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab),
+                        ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB),
                         "acme/infra!88",
                         "Add the 1.3 release files",
                         "Ada Lovelace",
@@ -1032,7 +1033,7 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                     "Done",
                     vec![board_card(
                         "b-42",
-                        ItemMark::new(ItemType::PullRequest, ItemState::Merged, Source::GitHub),
+                        ItemMark::new(ItemType::PullRequest, ItemState::Merged, samples::GITHUB),
                         "acme/widget#42",
                         "Add a cache in front of the notifications reader",
                         "You",
@@ -1067,9 +1068,9 @@ fn view_tasks_frame(_: &mut Window, cx: &mut App) -> AnyElement {
     let context = context(
         vec![
             (Icon::new(IconName::ListChecks).into_any_element(), "Assigned to you"),
-            (SourceMark::new("ctx-jira", Source::Jira).into_any_element(), "KEY"),
+            (SourceMark::new("ctx-jira", samples::JIRA).into_any_element(), "KEY"),
             (
-                SourceMark::new("ctx-github", Source::GitHub).into_any_element(),
+                SourceMark::new("ctx-github", samples::GITHUB).into_any_element(),
                 "acme/widget",
             ),
         ],
@@ -1119,7 +1120,7 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                         .child(change(
                             "a-42",
                             ItemType::PullRequest,
-                            Source::GitHub,
+                            samples::GITHUB,
                             "Add a cache in front of the notifications reader",
                             "acme/widget#42",
                             "Grace asked to drop the cache on sync",
@@ -1128,7 +1129,7 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                         .child(change(
                             "a-12",
                             ItemType::MergeRequest,
-                            Source::GitLab,
+                            samples::GITLAB,
                             "Pin the release tag",
                             "acme/infra!112",
                             "Checks failed: lint",
@@ -1143,7 +1144,7 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                 .content(column().child(change(
                     "a-45",
                     ItemType::PullRequest,
-                    Source::GitHub,
+                    samples::GITHUB,
                     "Backport the cache to 1.3",
                     "acme/widget#45",
                     "Review requested from Ada 2 days ago",
@@ -1157,7 +1158,7 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                 .content(column().child(change(
                     "a-90",
                     ItemType::MergeRequest,
-                    Source::GitLab,
+                    samples::GITLAB,
                     "Bump the base image",
                     "acme/infra!90",
                     "Approved by Grace; checks green",
@@ -1167,11 +1168,11 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
     let context = context(
         vec![
             (
-                SourceMark::new("ctx-github", Source::GitHub).into_any_element(),
+                SourceMark::new("ctx-github", samples::GITHUB).into_any_element(),
                 "pull requests",
             ),
             (
-                SourceMark::new("ctx-gitlab", Source::GitLab).into_any_element(),
+                SourceMark::new("ctx-gitlab", samples::GITLAB).into_any_element(),
                 "merge requests",
             ),
             (Icon::new(IconName::CircleUser).into_any_element(), "Opened by you"),
@@ -1183,19 +1184,19 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
         .child(rows);
     let own = vec![
         Link {
-            mark: ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub),
+            mark: ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
             reference: "acme/widget#42",
             title: "Add a cache in front of the notifications reader",
             relation: "",
         },
         Link {
-            mark: ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub),
+            mark: ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
             reference: "acme/widget#45",
             title: "Backport the cache to 1.3",
             relation: "backport",
         },
         Link {
-            mark: ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira),
+            mark: ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
             reference: "KEY-1288",
             title: "Release the extension for 1.3",
             relation: "part of",
@@ -1212,7 +1213,7 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                     .flex()
                     .items_center()
                     .gap(Space::Sm)
-                    .child(ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub))
+                    .child(ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB))
                     .child(Label::secondary("acme/widget#42 · changes requested by Grace")),
             )
             .child(

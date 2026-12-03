@@ -37,5 +37,10 @@ required-features = ["test-support"]
 name = "live"
 required-features = ["test-support"]
 
+# The parts of an agent's turn, clicked in a window.
+[[test]]
+name = "turns"
+required-features = ["test-support"]
+
 [lints]
 workspace = true

@@ -70,6 +70,7 @@ notifications, dialogs, sheets.
 | A component showing an item takes its key and reads its entity from the `ItemDirectory` (`live::snapshot`) while it draws, so a change of the item redraws every view showing it and no other; items found in text come from the one `ReferenceResolver` | review, test `live` |
 | Every Markdown is a `Markdown`, so a reference reads the same in a conversation, a description and a comment | review |
 | Every hover is a `HoverCard`, and an item's is its `ItemCard` | review |
+| A part of a conversation that folds (`Trace`, `TraceLine`) keeps its own state from `default_open`, so a long conversation needs no state of its owner's | interaction test `turns` |
 
 ## Components
 
@@ -174,15 +175,20 @@ Gargouille's own components, built from the catalogue only.
 | `SourceMark` | Where an item comes from, at a glance: a source's mark in its colour | The source is data (`SourceIdentity`: name, mark, colours), given by its crate; no component knows a source by name |
 | `AgentStatus` | What an agent is doing: a dot and a word | Needs you, working, done, failed |
 | `Brief` | What the agent made of an item, written onto it: headline, summary, why, suggested actions, who wrote it, 👍/👎 | In the agent's colours; nothing it suggests runs before a click |
-| `Message` | A turn of a conversation with an agent | The user's in a quiet box, the agent's as plain text under its name |
+| `Message` | One message of a conversation with an agent | [Message](https://www.shadcn-svelte.com/docs/components/message), [Bubble](https://www.shadcn-svelte.com/docs/components/bubble), on gpui-kit's. The user's in a muted bubble at the end; the agent's under its name, the full width, its parts one under the other (`Markdown`, `Trace`, `Plan`, `Confirmation`). Its actions (copy, rate) show on hover, in a row kept for them so nothing moves |
+| `Conversation` | A conversation, scrolling: its rows centred at the reading width | [Message Scroller](https://www.shadcn-svelte.com/docs/components/message-scroller), on gpui-kit's: follows the end while the reader is there, a button jumps back to it, draws only what is visible |
 | `Composer` | Where the user writes to the agent: context chips, the message, the agent, send | |
 | `ContextChip` | What the agent is given: an item, a task, a file | |
 | `ItemMark` | What an item is and where it comes from: its icon, its source's mark at the corner | On tabs, linked items |
 | `LinkedItem` | An item linked to the one on screen: mark, reference, relation, title | One line each; grouped, not behind a "+N" |
 | `ItemRef` | An item named in a text, as it is now: its icon in its state's colour and its reference | Live: reads the item from the `ItemDirectory`. Click opens it, hover shows its `ItemCard`, right click its menu (the directory's, the same everywhere); an unknown item stays text |
 | `ItemCard` | What an item is, at a glance: mark, reference, state over its title | The content of an item's `HoverCard` |
-| `Trace` | What an agent did in a turn, step by step; folded once over | [Trace](https://www.shadcn-svelte.com/docs/components/trace) |
-| `Marker` | Something that happened in a conversation, on a line; or a divider | [Marker](https://www.shadcn-svelte.com/docs/components/marker) |
+| `Trace` | What an agent did in a turn, line by line | [Trace](https://www.shadcn-svelte.com/docs/components/trace). Running: its summary shimmers and its lines show; over: folded into its summary, a click opens it |
+| `TraceLine` | One line of a turn: a thought, a tool call, a step; what it gave folds under it | Pending, running (shimmering), paused, done, failed, cancelled. `TraceLine::tool_call` draws the agent's tool call: its kind's icon (`tool_icon`, the one place a tool kind becomes a picture), its files, its command and words as `Markdown`, its changes as `DiffStat`s |
+| `DiffStat` | A file a change touches: its name, lines added and removed | |
+| `Plan` | What the agent plans to do, step by step, and how far it is | The plan of shadcn-svelte's AI elements: pending, in progress, done |
+| `Confirmation` | The agent asks to run something and waits: the tool call, the agent's options | The confirmation of shadcn-svelte's AI elements. Allowing once is the primary option; answered, it says what was chosen |
+| `Marker` | Something that happened in a conversation, on a line; a divider; what the agent is doing | [Marker](https://www.shadcn-svelte.com/docs/components/marker), on gpui-kit's: an icon or an avatar, the text, when; `divider`; `working` (a spinner, a status) |
 | `Questionnaire` | A question an agent asks: choices with keys, an answer of one's own | [Questionnaire](https://www.shadcn-svelte.com/docs/components/questionnaire) |
 | `Card` | A bordered group of related content | Role `Group`, labelled |
 

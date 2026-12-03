@@ -1,71 +1,217 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::marker::{
+    Marker as KitMarker, MarkerAlignment, MarkerContent, MarkerIcon, MarkerLoadingStyle, MarkerVariant,
+};
+use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
 };
 
-use crate::theme::ActiveSurfaces as _;
-use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _};
+use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _};
 use crate::{Button, ButtonVariant, Input, InputState, Kbd, Label};
 
-/// How a step of an agent's turn went.
+/// Where a line of a [`Trace`] stands: a tool call, a thought, a step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepState {
+pub enum LineStatus {
+    /// Not started.
+    Pending,
+    /// Running now: its title shimmers.
+    Running,
+    /// Waiting for the user.
+    Paused,
     /// Done.
     Done,
-    /// Running now.
-    Running,
     /// Failed.
     Failed,
+    /// Cancelled.
+    Cancelled,
 }
 
-/// One step of an agent's turn: it thought, ran a command, read sources.
-pub struct TraceStep {
-    label: SharedString,
-    state: StepState,
+/// One line of an agent's turn: it thought, ran a command, read a file. What it gave (a command,
+/// its output, a change) folds under it.
+///
+/// Follows [shadcn-svelte's trace](https://www.shadcn-svelte.com/docs/components/trace) line.
+#[derive(IntoElement)]
+pub struct TraceLine {
+    id: ElementId,
+    title: SharedString,
+    status: LineStatus,
     icon: Option<IconName>,
+    description: Option<SharedString>,
     detail: Option<AnyElement>,
+    default_open: bool,
 }
 
-impl TraceStep {
-    /// A step saying `label` ("Ran git diff --stat"), in `state`.
-    pub fn new(label: impl Into<SharedString>, state: StepState) -> Self {
+impl TraceLine {
+    /// A line saying `title` ("Ran git diff --stat"), in `status`.
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, status: LineStatus) -> Self {
         Self {
-            label: label.into(),
-            state,
+            id: id.into(),
+            title: title.into(),
+            status,
             icon: None,
+            description: None,
             detail: None,
+            default_open: false,
         }
     }
 
-    /// Its icon, instead of its state's: a globe for sources read, a brain for a thought.
+    /// What kind of line it is, as an icon: a brain for a thought, a terminal for a command.
     #[must_use]
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
         self
     }
 
-    /// What it gave, shown under it: a command's output.
+    /// A few words after the title, quieter: the files it touched.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// What it gave, folded under it: the command, its output, the change.
     #[must_use]
     pub fn detail(mut self, detail: impl IntoElement) -> Self {
         self.detail = Some(detail.into_any_element());
         self
     }
+
+    /// Shows its detail when first drawn; a click folds it.
+    #[must_use]
+    pub fn default_open(mut self, open: bool) -> Self {
+        self.default_open = open;
+        self
+    }
 }
 
-/// What an agent did in a turn, step by step; once the turn is over, folded into one line
-/// ("Worked for 1m 12s · 9 steps").
+impl RenderOnce for TraceLine {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, danger, warning, border, hover) = (
+            theme.muted_foreground,
+            theme.danger,
+            theme.warning,
+            theme.border,
+            theme.list_hover,
+        );
+        let open = self.detail.as_ref().map(|_| {
+            let default = self.default_open;
+            window.use_keyed_state((self.id.clone(), "open"), cx, move |_, _| default)
+        });
+        let is_open = open.as_ref().is_some_and(|open| *open.read(cx));
+        let color = match self.status {
+            LineStatus::Failed => danger,
+            _ => muted,
+        };
+        let icon = self.icon.unwrap_or(match self.status {
+            LineStatus::Pending => IconName::CircleDashed,
+            LineStatus::Running => IconName::LoaderCircle,
+            LineStatus::Paused => IconName::CirclePause,
+            LineStatus::Done => IconName::CircleCheck,
+            LineStatus::Failed => IconName::CircleX,
+            LineStatus::Cancelled => IconName::CircleSlash,
+        });
+        // The status, at the end, when the icon says the kind and the status is not plain.
+        let badge = self.icon.and(match self.status {
+            LineStatus::Paused => Some((IconName::CirclePause, warning)),
+            LineStatus::Failed => Some((IconName::CircleX, danger)),
+            LineStatus::Cancelled => Some((IconName::CircleSlash, muted)),
+            LineStatus::Pending | LineStatus::Running | LineStatus::Done => None,
+        });
+        let title = if self.status == LineStatus::Running {
+            ShimmerText::new(self.title.clone())
+                .id((self.id.clone(), "title"))
+                .into_any_element()
+        } else {
+            Label::new(self.title.clone())
+                .id((self.id.clone(), "title"))
+                .text_color(color)
+                .truncate()
+                .into_any_element()
+        };
+        let row = div()
+            .id((self.id.clone(), "row"))
+            .test_support()
+            .role(if open.is_some() { Role::Button } else { Role::Status })
+            .aria_label(self.title)
+            .when(open.is_some(), |row| row.aria_expanded(is_open))
+            .h(cx.density().row_height(Row::OneLine))
+            .flex()
+            .items_center()
+            .gap(Space::Sm)
+            .px(Space::Xs)
+            .rounded(Radius::Md.get(cx))
+            .text_color(color)
+            .child(Icon::new(icon).text_color(color))
+            .child(div().min_w_0().flex_shrink(1.).child(title))
+            .children(self.description.map(|description| {
+                Label::secondary(description)
+                    .id((self.id.clone(), "description"))
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .truncate()
+            }))
+            .children(badge.map(|(icon, color)| Icon::new(icon).text_color(color)))
+            .when_some(open.clone(), |row, open| {
+                row.cursor_pointer()
+                    .hover(move |row| row.bg(hover))
+                    .child(
+                        Icon::new(if is_open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .text_color(muted),
+                    )
+                    .on_click(move |_, _, cx| {
+                        open.update(cx, |open, cx| {
+                            *open = !*open;
+                            cx.notify();
+                        });
+                    })
+            });
+        div().id(self.id).flex().flex_col().child(row).when(is_open, |line| {
+            line.children(self.detail.map(|detail| {
+                // Under the line's icon, a rule; the detail beside it.
+                div()
+                    .ml(Space::Md)
+                    .pl(Space::Md)
+                    .py(Space::Xs)
+                    .border_l_1()
+                    .border_color(border)
+                    .child(detail)
+            }))
+        })
+    }
+}
+
+impl std::fmt::Debug for TraceLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TraceLine")
+            .field("id", &self.id)
+            .field("title", &self.title)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What an agent did in a turn, line by line. While it runs, its lines show under a shimmering
+/// summary ("Working · 12s"); once over, it folds into its summary ("Worked for 1m 12s · 9
+/// steps"), and a click shows the lines again.
 ///
 /// Follows [shadcn-svelte's trace](https://www.shadcn-svelte.com/docs/components/trace).
 #[derive(IntoElement)]
 pub struct Trace {
     id: ElementId,
     summary: SharedString,
-    open: bool,
-    steps: Vec<TraceStep>,
+    running: bool,
+    default_open: bool,
+    lines: Vec<TraceLine>,
 }
 
 impl Trace {
@@ -74,97 +220,103 @@ impl Trace {
         Self {
             id: id.into(),
             summary: summary.into(),
-            open: false,
-            steps: Vec::new(),
+            running: false,
+            default_open: false,
+            lines: Vec::new(),
         }
     }
 
-    /// Adds a step; repeat for several.
+    /// Adds a line; repeat for several.
     #[must_use]
-    pub fn step(mut self, step: TraceStep) -> Self {
-        self.steps.push(step);
+    pub fn line(mut self, line: TraceLine) -> Self {
+        self.lines.push(line);
         self
     }
 
-    /// Whether its steps show, or only its summary.
+    /// Whether the turn still runs: its summary shimmers and its lines show.
     #[must_use]
-    pub fn open(mut self, open: bool) -> Self {
-        self.open = open;
+    pub fn running(mut self, running: bool) -> Self {
+        self.running = running;
+        self
+    }
+
+    /// Shows its lines when first drawn; a click folds them.
+    #[must_use]
+    pub fn default_open(mut self, open: bool) -> Self {
+        self.default_open = open;
         self
     }
 }
 
 impl RenderOnce for Trace {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
-        let inline = cx.surfaces().inline;
-        let radius = Radius::Lg.get(cx);
-        let id = self.id.clone();
-        let line = |icon: IconName, color, text: SharedString, chevron: IconName, key: usize| {
-            div()
-                .flex()
-                .items_center()
-                .gap(Space::Sm)
-                .child(Icon::new(icon).text_color(color))
-                .child(Label::new(text).id(child_id(&id, key)).text_color(color))
-                .child(Icon::new(chevron).text_color(muted))
+        let (muted, border, hover) = (theme.muted_foreground, theme.border, theme.list_hover);
+        let default = self.default_open || self.running;
+        let open = window.use_keyed_state((self.id.clone(), "open"), cx, move |_, _| default);
+        // A running turn shows what it does, whatever the user folded before.
+        let is_open = self.running || *open.read(cx);
+        let summary = if self.running {
+            ShimmerText::new(self.summary.clone())
+                .id((self.id.clone(), "summary"))
+                .into_any_element()
+        } else {
+            Label::new(self.summary.clone())
+                .id((self.id.clone(), "summary"))
+                .text_color(muted)
+                .into_any_element()
         };
-        let steps = self.steps.into_iter().enumerate().map(|(index, step)| {
-            let (icon, color) = match step.state {
-                StepState::Done => (IconName::CircleCheck, muted),
-                StepState::Running => (IconName::LoaderCircle, muted),
-                StepState::Failed => (IconName::CircleAlert, danger),
-            };
-            let open = step.detail.is_some();
-            div()
-                .flex()
-                .flex_col()
-                .gap(Space::Xs)
-                .child(line(
-                    step.icon.unwrap_or(icon),
-                    color,
-                    step.label,
-                    if open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    },
-                    index + 1,
-                ))
-                .children(step.detail.map(|detail| {
-                    div().pl(Space::Sm).child(
-                        div().pl(Space::Md).border_l_1().border_color(border).child(
-                            div()
-                                .p(Space::Md)
-                                .rounded(radius)
-                                .bg(inline)
-                                .typography(Typography::Mono)
-                                .child(detail),
-                        ),
-                    )
-                }))
-        });
+        let header = div()
+            .id((self.id.clone(), "header"))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(self.summary.clone())
+            .aria_expanded(is_open)
+            .h(cx.density().row_height(Row::OneLine))
+            .flex()
+            .items_center()
+            .gap(Space::Sm)
+            .px(Space::Xs)
+            .rounded(Radius::Md.get(cx))
+            .cursor_pointer()
+            .hover(move |row| row.bg(hover))
+            .child(summary)
+            .child(
+                Icon::new(if is_open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .text_color(muted),
+            )
+            .when(!self.running, |header| {
+                header.on_click(move |_, _, cx| {
+                    open.update(cx, |open, cx| {
+                        *open = !*open;
+                        cx.notify();
+                    });
+                })
+            });
         div()
-            .id(self.id.clone())
+            .id(self.id)
             .test_support()
             .role(Role::Group)
-            .aria_label(self.summary.clone())
+            .aria_label(self.summary)
             .flex()
             .flex_col()
-            .gap(Space::Sm)
-            .map(|trace| {
-                if self.open {
-                    trace.children(steps)
-                } else {
-                    trace.child(line(
-                        IconName::CircleCheck,
-                        muted,
-                        self.summary,
-                        IconName::ChevronRight,
-                        0,
-                    ))
-                }
+            .gap(Space::Xxs)
+            .child(header)
+            .when(is_open, |trace| {
+                trace.child(
+                    div()
+                        .ml(Space::Md)
+                        .pl(Space::Xs)
+                        .border_l_1()
+                        .border_color(border)
+                        .flex()
+                        .flex_col()
+                        .children(self.lines),
+                )
             })
     }
 }
@@ -173,22 +325,25 @@ impl std::fmt::Debug for Trace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Trace")
             .field("id", &self.id)
-            .field("steps", &self.steps.len())
+            .field("lines", &self.lines.len())
             .finish_non_exhaustive()
     }
 }
 
 /// Something that happened in a conversation, on a line of its own: the item moved, the
-/// conversation was compacted, the agent switched branch.
+/// conversation was compacted, the agent is working.
 ///
-/// Follows [shadcn-svelte's marker](https://www.shadcn-svelte.com/docs/components/marker).
+/// Follows [shadcn-svelte's marker](https://www.shadcn-svelte.com/docs/components/marker), on
+/// gpui-kit's.
 #[derive(IntoElement)]
 pub struct Marker {
     id: ElementId,
     text: SharedString,
     icon: Option<IconName>,
     leading: Option<AnyElement>,
+    time: Option<SharedString>,
     divider: bool,
+    working: bool,
 }
 
 impl Marker {
@@ -199,7 +354,9 @@ impl Marker {
             text: text.into(),
             icon: Some(icon),
             leading: None,
+            time: None,
             divider: false,
+            working: false,
         }
     }
 
@@ -210,7 +367,23 @@ impl Marker {
             text: text.into(),
             icon: None,
             leading: None,
+            time: None,
             divider: true,
+            working: false,
+        }
+    }
+
+    /// What the agent is doing now ("Working · 12s"): a spinner and shimmering text, announced
+    /// as a status.
+    pub fn working(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            icon: None,
+            leading: None,
+            time: None,
+            divider: false,
+            working: true,
         }
     }
 
@@ -220,32 +393,43 @@ impl Marker {
         self.leading = Some(element.into_any_element());
         self
     }
+
+    /// When it happened, after the text ("20m"): a [`RelativeTime`](crate::RelativeTime)'s words.
+    #[must_use]
+    pub fn time(mut self, time: impl Into<SharedString>) -> Self {
+        self.time = Some(time.into());
+        self
+    }
 }
 
 impl RenderOnce for Marker {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
-        let text = Label::secondary(self.text.clone()).id((self.id.clone(), "text"));
-        let marker = div()
+        let muted = cx.theme().muted_foreground;
+        let marker = KitMarker::new()
             .id(self.id.clone())
+            .role(if self.working { Role::Status } else { Role::Note })
+            .when(self.divider, |marker| {
+                marker
+                    .with_variant(MarkerVariant::Separator)
+                    .alignment(MarkerAlignment::Center)
+            })
+            .when(self.working, |marker| {
+                marker.loading(true).with_loading_style(MarkerLoadingStyle::Spinner)
+            })
+            .children(self.leading)
+            .when_some(self.icon, |marker, icon| {
+                marker.icon(MarkerIcon::new().child(Icon::new(icon).text_color(muted)))
+            })
+            .content(MarkerContent::new().text(self.text.clone()))
+            .when_some(self.time, |marker, time| {
+                marker.child(Label::secondary(time).id((self.id.clone(), "time")))
+            });
+        div()
+            .id((self.id, "marker"))
             .test_support()
-            .role(Role::Note)
+            .role(Role::Group)
             .aria_label(self.text)
-            .flex()
-            .items_center()
-            .gap(Space::Sm);
-        if self.divider {
-            marker
-                .child(div().flex_1().h(Space::Xxs).border_b_1().border_color(border))
-                .child(text)
-                .child(div().flex_1().h(Space::Xxs).border_b_1().border_color(border))
-        } else {
-            marker
-                .children(self.leading)
-                .children(self.icon.map(|icon| Icon::new(icon).text_color(muted)))
-                .child(text)
-        }
+            .child(marker)
     }
 }
 
@@ -459,15 +643,6 @@ impl std::fmt::Debug for Questionnaire {
         f.debug_struct("Questionnaire")
             .field("id", &self.id)
             .field("question", &self.question)
-            .finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Debug for TraceStep {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TraceStep")
-            .field("label", &self.label)
-            .field("state", &self.state)
             .finish_non_exhaustive()
     }
 }

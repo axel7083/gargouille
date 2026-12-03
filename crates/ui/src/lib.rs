@@ -39,13 +39,15 @@ pub use gpui_kit::component::IndexPath;
 /// The state of the form controls, created by the view that owns them.
 pub use gpui_kit::component::combobox::{ComboboxEvent, ComboboxState};
 pub use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+pub use gpui_kit::component::message_scroller::MessageScrollerState;
 pub use gpui_kit::component::searchable_list::{SearchableListDelegate, SearchableListItem, SearchableVec};
 pub use gpui_kit::component::select::{SelectEvent, SelectState};
 pub use island::{ISLAND_GROUP, Island};
 pub use items::{
-    AgentState, AgentStatus, Author, Brief, CheckRow, CheckState, Comment, Composer, ContextChip, ItemCard, ItemIcon,
-    ItemMark, ItemRef, ItemRow, LabelTag, LinkedItem, Marker, Message, Questionnaire, RelativeTime, Segment,
-    SessionRow, SourceMark, StateTag, StepState, TimelineEvent, Trace, TraceStep, WorkspaceSwitcher,
+    AgentState, AgentStatus, Author, Brief, CheckRow, CheckState, Comment, Composer, Confirmation, ContextChip,
+    Conversation, DiffStat, ItemCard, ItemIcon, ItemMark, ItemRef, ItemRow, LabelTag, LineStatus, LinkedItem, Marker,
+    Message, Plan, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark, StateTag, TimelineEvent, Trace,
+    TraceLine, WorkspaceSwitcher, tool_icon,
 };
 pub use navigation::{
     AppFrame, Breadcrumb, Collapsible, DocumentHead, GroupedList, ListGroup, PanelHeader, Rail, RailItem, Resizable,

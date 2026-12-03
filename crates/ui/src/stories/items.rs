@@ -5,6 +5,7 @@
     reason = "a story's canvas is a fixed size, not part of the interface"
 )]
 
+use gargouille_model::agent::{Location, PermissionKind, PlanStatus, ToolCall, ToolContent, ToolKind, ToolStatus};
 use gargouille_model::{ItemState, ItemType};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Hsla, Window, div, rems, size};
@@ -13,15 +14,17 @@ use super::Story;
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Width};
 use crate::{
-    AgentState, AgentStatus, Author, Brief, Card, CheckRow, CheckState, Comment, Composer, ContextChip, IconName,
-    InputState, ItemCard, ItemIcon, ItemMark, ItemRef, ItemRow, Label, LabelTag, LinkedItem, Marker, Menu, MenuItem,
-    Message, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark, StateTag, StepState, TimelineEvent, Trace,
-    TraceStep, WorkspaceSwitcher,
+    AgentState, AgentStatus, Author, Brief, Button, Card, CheckRow, CheckState, Comment, Composer, Confirmation,
+    ContextChip, Conversation, DiffStat, IconName, InputState, ItemCard, ItemIcon, ItemMark, ItemRef, ItemRow, Label,
+    LabelTag, LineStatus, LinkedItem, Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Plan,
+    Questionnaire, RelativeTime, Segment, SessionRow, SourceMark, StateTag, TimelineEvent, Trace, TraceLine,
+    WorkspaceSwitcher,
 };
 
 pub(super) fn stories() -> Vec<Story> {
     let mut stories = item_stories();
     stories.extend(agent_stories());
+    stories.extend(turn_stories());
     stories
 }
 
@@ -127,7 +130,7 @@ fn agent_stories() -> Vec<Story> {
         Story {
             component: "Message",
             name: "messages",
-            size: size(rems(36.), rems(11.)),
+            size: size(rems(40.), rems(16.)),
             render: messages,
         },
         Story {
@@ -157,13 +160,13 @@ fn agent_stories() -> Vec<Story> {
         Story {
             component: "Trace",
             name: "trace",
-            size: size(rems(36.), rems(14.)),
+            size: size(rems(40.), rems(24.)),
             render: trace,
         },
         Story {
             component: "Marker",
             name: "markers",
-            size: size(rems(36.), rems(8.)),
+            size: size(rems(36.), rems(11.)),
             render: markers,
         },
         Story {
@@ -437,15 +440,35 @@ fn brief(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-fn messages(_: &mut Window, _: &mut App) -> AnyElement {
+fn messages(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    let copy = |id: &'static str| Button::icon(id, IconName::Copy, "Copy");
     div()
         .flex()
         .flex_col()
-        .gap(Space::Md)
-        .child(Message::new("you", Author::You, "You").body(Label::new("What changed since I approved it?")))
-        .child(Message::new("agent", Author::Agent, "Claude").body(Label::new(
-            "One commit: the tag moves to 0.14.2, and the build and sign tasks are renamed. Nothing else.",
-        )))
+        .gap(Space::Lg)
+        .child(
+            Message::new("you", Author::You, "You")
+                .time("2m")
+                .body(Markdown::new(
+                    "you-text",
+                    "What changed in acme/infra!88 since I approved it?",
+                ))
+                .action(copy("you-copy")),
+        )
+        .child(
+            Message::new("agent", Author::Agent, "Claude")
+                .time("1m")
+                .body(Trace::new("agent-trace", "Worked for 38s · 4 steps"))
+                .body(Markdown::new(
+                    "agent-text",
+                    "One commit: the tag moves to **0.14.2**, and `build-image` and `sign-image` are renamed. \
+                     Nothing else changed; acme/infra!103 still calls the old names.",
+                ))
+                .action(copy("agent-copy"))
+                .action(Button::icon("agent-up", IconName::ThumbsUp, "Good answer"))
+                .action(Button::icon("agent-down", IconName::ThumbsDown, "Bad answer")),
+        )
         .into_any_element()
 }
 
@@ -523,27 +546,251 @@ fn linked_items(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// The parts of an agent's turn.
+fn turn_stories() -> Vec<Story> {
+    vec![
+        Story {
+            component: "Conversation",
+            name: "conversation",
+            size: size(rems(48.), rems(42.)),
+            render: conversation,
+        },
+        Story {
+            component: "TraceLine",
+            name: "tool-calls",
+            size: size(rems(40.), rems(26.)),
+            render: tool_calls,
+        },
+        Story {
+            component: "Plan",
+            name: "plan",
+            size: size(rems(32.), rems(12.)),
+            render: plan,
+        },
+        Story {
+            component: "Confirmation",
+            name: "confirmations",
+            size: size(rems(40.), rems(18.)),
+            render: confirmations,
+        },
+        Story {
+            component: "DiffStat",
+            name: "diff-stats",
+            size: size(rems(24.), rems(4.)),
+            render: diff_stats,
+        },
+    ]
+}
+
+/// A tool call as an agent reports it.
+fn call(id: &str, kind: ToolKind, status: ToolStatus, title: &str) -> ToolCall {
+    ToolCall {
+        id: id.into(),
+        title: Some(title.into()),
+        kind: Some(kind),
+        status: Some(status),
+        ..ToolCall::default()
+    }
+}
+
+fn located(mut call: ToolCall, files: &[(&str, Option<u32>)]) -> ToolCall {
+    call.locations = Some(
+        files
+            .iter()
+            .map(|(path, line)| Location {
+                path: path.into(),
+                line: *line,
+            })
+            .collect(),
+    );
+    call
+}
+
 fn trace(_: &mut Window, _: &mut App) -> AnyElement {
+    let mut diff = call(
+        "diff",
+        ToolKind::Execute,
+        ToolStatus::Completed,
+        "Ran git diff --stat HEAD~1",
+    );
+    diff.raw_input = Some(r#"{"command":"git diff --stat HEAD~1"}"#.into());
+    diff.content = Some(vec![ToolContent::Text(
+        "```\n package.json | 2 +-\n 1 file changed\n```".into(),
+    )]);
     div()
         .flex()
         .flex_col()
         .gap(Space::Lg)
         .child(
-            Trace::new("open", "Worked for 41s · 5 steps")
-                .open(true)
-                .step(TraceStep::new("Thought for 5s", StepState::Done))
-                .step(TraceStep::new("Ran pnpm --version", StepState::Done))
-                .step(
-                    TraceStep::new("Ran git diff --stat HEAD~1", StepState::Done)
-                        .detail(Label::new("package.json | 2 +-")),
-                )
-                .step(TraceStep::new(
-                    "Failed to run pnpm install --frozen-lockfile",
-                    StepState::Failed,
+            Trace::new("running", "Working · 12s")
+                .running(true)
+                .line(TraceLine::new("thought", "Thought for 5s", LineStatus::Done).icon(IconName::Brain))
+                .line(TraceLine::tool_call(
+                    "read",
+                    &located(
+                        call("read", ToolKind::Read, ToolStatus::Completed, "Read the reader"),
+                        &[("/src/reader.rs", None)],
+                    ),
                 ))
-                .step(TraceStep::new("Used 2 sources", StepState::Done).icon(IconName::Globe)),
+                .line(TraceLine::tool_call("diff", &diff).default_open(true))
+                .line(TraceLine::tool_call(
+                    "test",
+                    &call(
+                        "test",
+                        ToolKind::Execute,
+                        ToolStatus::InProgress,
+                        "Running cargo test -p reader",
+                    ),
+                )),
         )
         .child(Trace::new("folded", "Worked for 1m 12s · 9 steps"))
+        .into_any_element()
+}
+
+fn tool_calls(_: &mut Window, _: &mut App) -> AnyElement {
+    let mut edit = located(
+        call("edit", ToolKind::Edit, ToolStatus::Completed, "Edited the reader"),
+        &[("/src/reader.rs", Some(42)), ("/src/cache.rs", None)],
+    );
+    edit.content = Some(vec![
+        ToolContent::Diff {
+            path: "/src/reader.rs".into(),
+            old_text: Some("fn read() {\n    fetch()\n}\n".into()),
+            new_text: "fn read() {\n    cache.get_or(fetch)\n}\n".into(),
+        },
+        ToolContent::Diff {
+            path: "/src/cache.rs".into(),
+            old_text: None,
+            new_text: "pub struct Cache;\nimpl Cache {}\n".into(),
+        },
+    ]);
+    let mut install = call(
+        "install",
+        ToolKind::Execute,
+        ToolStatus::Failed,
+        "Ran pnpm install --frozen-lockfile",
+    );
+    install.raw_input = Some(r#"{"command":"pnpm install --frozen-lockfile"}"#.into());
+    install.content = Some(vec![ToolContent::Text(
+        "`ERR_PNPM_OUTDATED_LOCKFILE`: the lockfile is not up to date with `package.json`.".into(),
+    )]);
+    div()
+        .flex()
+        .flex_col()
+        .child(TraceLine::tool_call("edit", &edit).default_open(true))
+        .child(TraceLine::tool_call("install", &install).default_open(true))
+        .child(TraceLine::tool_call(
+            "search",
+            &call(
+                "search",
+                ToolKind::Search,
+                ToolStatus::Completed,
+                "Searched for build-image",
+            ),
+        ))
+        .child(TraceLine::tool_call(
+            "fetch",
+            &call("fetch", ToolKind::Fetch, ToolStatus::Pending, "Fetch the release notes"),
+        ))
+        .child(TraceLine::tool_call(
+            "delete",
+            &call("delete", ToolKind::Delete, ToolStatus::Paused, "Delete the old cache"),
+        ))
+        .child(TraceLine::tool_call(
+            "move",
+            &call(
+                "move",
+                ToolKind::Move,
+                ToolStatus::Cancelled,
+                "Move cache.rs into reader/",
+            ),
+        ))
+        .into_any_element()
+}
+
+/// A running turn: the user asked, the agent plans, asks to push, and works.
+fn conversation(window: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    let rows = window.use_keyed_state("conversation-state", cx, |_, cx| MessageScrollerState::new(4, cx));
+    Conversation::new("conversation", &rows, "Jump to latest", |index, _, _| match index {
+        0 => Marker::divider("today", "Today").into_any_element(),
+        1 => Message::new("you", Author::You, "You")
+            .time("3m")
+            .body(Markdown::new(
+                "ask",
+                "Add a cache in front of the notifications reader, and backport it to 1.3 (see acme/widget#7).",
+            ))
+            .into_any_element(),
+        2 => {
+            let mut push = call(
+                "push",
+                ToolKind::Execute,
+                ToolStatus::Paused,
+                "git push origin cache-1.3",
+            );
+            push.raw_input = Some(r#"{"command":"git push origin cache-1.3"}"#.into());
+            Message::new("agent", Author::Agent, "Claude")
+                .time("2m")
+                .body(plan_of_the_turn())
+                .body(
+                    Confirmation::new("push", "Claude wants to run a command")
+                        .tool(TraceLine::tool_call("push-call", &push))
+                        .option("Allow once", PermissionKind::AllowOnce, |_, _, _| {})
+                        .option("Reject", PermissionKind::RejectOnce, |_, _, _| {}),
+                )
+                .into_any_element()
+        }
+        _ => Marker::working("working", "Waiting for you · 1m 40s").into_any_element(),
+    })
+    .into_any_element()
+}
+
+fn plan_of_the_turn() -> Plan {
+    Plan::new("turn-plan", "Plan")
+        .entry("Add a cache, emptied on each sync round", PlanStatus::Completed)
+        .entry("Push the branch and open the pull request", PlanStatus::InProgress)
+        .entry("Backport it to 1.3", PlanStatus::Pending)
+}
+
+fn plan(_: &mut Window, _: &mut App) -> AnyElement {
+    Plan::new("plan", "Plan")
+        .entry("Read how the reader fetches notifications", PlanStatus::Completed)
+        .entry("Add a cache, emptied on each sync round", PlanStatus::Completed)
+        .entry("Run the reader's tests on main and 1.3", PlanStatus::InProgress)
+        .entry("Open the pull request and its backport", PlanStatus::Pending)
+        .into_any_element()
+}
+
+fn confirmations(_: &mut Window, _: &mut App) -> AnyElement {
+    let mut push = call(
+        "push",
+        ToolKind::Execute,
+        ToolStatus::Paused,
+        "git push origin cache-1.3",
+    );
+    push.raw_input = Some(r#"{"command":"git push origin cache-1.3"}"#.into());
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Md)
+        .child(
+            Confirmation::new("waiting", "Claude wants to run a command")
+                .tool(TraceLine::tool_call("push", &push))
+                .option("Allow once", PermissionKind::AllowOnce, |_, _, _| {})
+                .option("Always allow git push", PermissionKind::AllowAlways, |_, _, _| {})
+                .option("Reject", PermissionKind::RejectOnce, |_, _, _| {}),
+        )
+        .child(Confirmation::new("answered", "Claude wanted to edit 2 files").answer("Allowed once · 2m"))
+        .into_any_element()
+}
+
+fn diff_stats(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Xs)
+        .child(DiffStat::new("reader", "reader.rs", "a\nb\n", "a\nB\nc\n"))
+        .child(DiffStat::new("cache", "cache.rs", "", "one\ntwo\nthree\n"))
         .into_any_element()
 }
 
@@ -553,13 +800,10 @@ fn markers(_: &mut Window, _: &mut App) -> AnyElement {
         .flex_col()
         .gap(Space::Md)
         .child(Marker::new("branch", IconName::GitBranch, "Switched to cache-1.3"))
-        .child(Marker::new(
-            "pushed",
-            IconName::GitCommitHorizontal,
-            "Ada pushed 1 commit · 20m",
-        ))
+        .child(Marker::new("pushed", IconName::GitCommitHorizontal, "Ada pushed 1 commit").time("20m"))
         .child(Marker::divider("compacted", "Conversation compacted"))
         .child(Marker::new("explored", IconName::Search, "Explored 4 files"))
+        .child(Marker::working("working", "Working · 12s"))
         .into_any_element()
 }
 

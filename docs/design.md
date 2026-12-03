@@ -143,6 +143,7 @@ and behave the same. Every link and card has a `ContextMenu`.
 | `Collapsible` | A titled part that opens and closes, the chevron before the title | [Collapsible](https://www.shadcn-svelte.com/docs/components/collapsible) | open, a count, trailing actions |
 | `Toolbar` | Controls at the top of a panel, at its start and end | gpui-kit's toolbar | |
 | `PanelHeader` | A panel's title and count; its actions and collapse button show only while the pointer is over the panel | JetBrains' tool windows | forced visible with the focus |
+| `GroupedList`, `ListGroup` | A list in groups that fold, each with its count and a trailing note: the agent's groups, a task's status, what a change waits on, views by group | | open, closed, empty |
 | `AppFrame` | The window: the rail, a side panel on each side (one width for both, `SidePanelWidth`, resized by dragging either edge; collapsed when left out), the centre, the status bar | JetBrains' Islands frame | left or right collapsed |
 | `SidePanel` | A side panel: an `Island` under its `PanelHeader`, its content scrolling | | |
 | `DocumentHead` | The head of the centre: the open tabs, where the open thing lives, the agent's state, then a rule | an editor's tab bar and breadcrumb | |
@@ -158,6 +159,7 @@ Gargouille's own components, built from the catalogue only.
 | `ItemIcon` | What an item is, in the colour of its state: the one place an item's kind and state become a picture | Pull request or merge request (open, draft, merged, closed), issue (open, done, closed), ticket; with a `label`, an image of that name |
 | `StateTag` | An item's state as a word: the one place a state becomes a word | Outlined, in the forges' colours; role `Status` |
 | `ItemRow` | One item in a list: its `ItemMark` (kind and source), title, reference and why it is there (or the agent's headline); when it changed and its labels at the end | The density's `TwoLines` height, so virtual lists can draw only what is visible; unread (a bold title), selected, done (dimmed); a context menu; its kind and state in words (`state_label`) join its accessible name. Rows do not take the focus yet: keyboard navigation of lists comes with the lists (#113) |
+| `SessionRow` | One session with an agent: what it is about, its name, the agent's state, what it said last | Selected; a context menu |
 | `LabelTag` | A label of an item: a dot of the forge's colour and its name | The colour is a value of the data |
 | `RelativeTime` | When: short, with the full date as tooltip | Role `Time` |
 | `CheckRow` | One check of a change: its state, name, a detail, an action; its job's steps as a bar | Success, failure, pending (with the usual duration), skipped |

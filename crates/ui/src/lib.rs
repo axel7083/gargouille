@@ -43,12 +43,12 @@ pub use gpui_kit::component::select::{SelectEvent, SelectState};
 pub use island::{ISLAND_GROUP, Island};
 pub use items::{
     AgentState, AgentStatus, Author, Brief, CheckRow, CheckState, Comment, Composer, ContextChip, ItemIcon, ItemMark,
-    ItemRow, LabelTag, LinkedItem, Marker, Message, Questionnaire, RelativeTime, Segment, SourceMark, StateTag,
-    StepState, TimelineEvent, Trace, TraceStep, WorkspaceSwitcher,
+    ItemRow, LabelTag, LinkedItem, Marker, Message, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark,
+    StateTag, StepState, TimelineEvent, Trace, TraceStep, WorkspaceSwitcher,
 };
 pub use navigation::{
-    AppFrame, Breadcrumb, Collapsible, DocumentHead, PanelHeader, Rail, RailItem, Resizable, SidePanel, SidePanelWidth,
-    Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, Toolbar,
+    AppFrame, Breadcrumb, Collapsible, DocumentHead, GroupedList, ListGroup, PanelHeader, Rail, RailItem, Resizable,
+    SidePanel, SidePanelWidth, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, Toolbar,
 };
 pub use overlays::{
     AlertDialog, ContextMenu, Dialog, DropdownMenu, Menu, MenuItem, Notification, Popover, Sheet, close_dialog,

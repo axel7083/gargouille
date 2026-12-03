@@ -8,9 +8,9 @@ use gpui_kit::{AnyElement, App, Div, FontWeight, Window, div};
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Collapsible, Composer,
-    DescriptionList, DropdownMenu, IconName, InputState, ItemMark, ItemRow, Label, Marker, Menu, MenuItem, Message,
-    Questionnaire, RelativeTime, Segment, SourceMark, StatusBar, StepState, Trace, TraceStep,
+    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Composer, DescriptionList,
+    DropdownMenu, GroupedList, IconName, InputState, ItemMark, ItemRow, Label, ListGroup, Marker, Menu, MenuItem,
+    Message, Questionnaire, RelativeTime, Segment, SourceMark, StatusBar, StepState, Trace, TraceStep,
 };
 
 /// How the agent sorted an item.
@@ -196,26 +196,24 @@ pub(super) fn column() -> Div {
 }
 
 /// The list, grouped by what the agent decided: what needs you open, the rest folded.
-pub(super) fn triage(select: bool) -> Div {
-    column()
-        .gap(Space::Xs)
-        .px(Space::Xs)
-        .child(
-            Collapsible::new("needs-you", "Needs you")
+pub(super) fn triage(select: bool) -> GroupedList {
+    GroupedList::new("triage", "Inbox")
+        .group(
+            ListGroup::new("needs-you", "Needs you")
                 .count(5)
                 .open(true)
-                .content(column().children(rows(Some(Group::NeedsYou), select))),
+                .rows(rows(Some(Group::NeedsYou), select)),
         )
-        .child(
-            Collapsible::new("handled", "Handled by the agent")
+        .group(
+            ListGroup::new("handled", "Handled by the agent")
                 .count(2)
                 .trailing(Label::secondary("rules: 1"))
-                .content(column().children(rows(Some(Group::Handled), false))),
+                .rows(rows(Some(Group::Handled), false)),
         )
-        .child(
-            Collapsible::new("fyi", "For your information")
+        .group(
+            ListGroup::new("fyi", "For your information")
                 .count(2)
-                .content(column().children(rows(Some(Group::Fyi), false))),
+                .rows(rows(Some(Group::Fyi), false)),
         )
 }
 

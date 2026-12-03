@@ -15,6 +15,6 @@ pub use facts::{CheckRow, CheckState, Comment, LabelTag, RelativeTime, Segment, 
 pub use icon::{ItemIcon, StateTag};
 pub use linked::{ItemMark, LinkedItem};
 pub use row::ItemRow;
-pub use source::{Source, SourceMark};
+pub use source::SourceMark;
 pub use trace::{Marker, Questionnaire, StepState, Trace, TraceStep};
 pub use workspace::WorkspaceSwitcher;

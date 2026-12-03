@@ -16,6 +16,8 @@ mod items;
 mod navigation;
 mod overlays;
 #[cfg(feature = "stories")]
+pub mod samples;
+#[cfg(feature = "stories")]
 pub mod stories;
 #[cfg(feature = "test-support")]
 pub mod test_support;
@@ -41,7 +43,7 @@ pub use gpui_kit::component::select::{SelectEvent, SelectState};
 pub use island::{ISLAND_GROUP, Island};
 pub use items::{
     AgentState, AgentStatus, Author, Brief, CheckRow, CheckState, Comment, Composer, ContextChip, ItemIcon, ItemMark,
-    ItemRow, LabelTag, LinkedItem, Marker, Message, Questionnaire, RelativeTime, Segment, Source, SourceMark, StateTag,
+    ItemRow, LabelTag, LinkedItem, Marker, Message, Questionnaire, RelativeTime, Segment, SourceMark, StateTag,
     StepState, TimelineEvent, Trace, TraceStep, WorkspaceSwitcher,
 };
 pub use navigation::{

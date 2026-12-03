@@ -64,6 +64,7 @@ notifications, dialogs, sheets.
 | The app uses gpui-kit's components only through `gargouille-ui` | `cargo xtask check-ui`; the app's files not moved yet are listed in `xtask/src/ui_check.rs`, exempt from this rule and the one above until they move |
 | Every component renders with an element id, an accessibility role and, when it has a name, a label: the interaction tests find elements by them | review, interaction tests |
 | Every component has stories for its variants, sizes and states; the visual tests compare each with a reviewed image, light and dark | test `every_component_has_a_story`, `cargo xtask visual` (a missing or orphan image fails) |
+| Components know no source by name: a source is data (`SourceIdentity`) given by its crate, so a new source needs no change here | review |
 | Every string a user sees comes from `locales/ui.yml` | interaction test `every_label_comes_from_the_translations` |
 | An item's kind and state become a picture in one place: `ItemIcon`; its state becomes a word in one place: `StateTag` | review |
 
@@ -160,7 +161,7 @@ Gargouille's own components, built from the catalogue only.
 | `Comment` | What someone wrote: avatar, name, role, when, the text | |
 | `TimelineEvent` | Something that happened, on one line: icon, who, what, when | |
 | `WorkspaceSwitcher` | Which workspace the window shows, and the menu to change it | |
-| `Source`, `SourceMark` | Where an item comes from, at a glance: GitHub, GitLab or Jira's mark in its colour | Marks from Simple Icons (CC0) |
+| `SourceMark` | Where an item comes from, at a glance: a source's mark in its colour | The source is data (`SourceIdentity`: name, mark, colours), given by its crate; no component knows a source by name |
 | `AgentStatus` | What an agent is doing: a dot and a word | Needs you, working, done, failed |
 | `Brief` | What the agent made of an item, written onto it: headline, summary, why, suggested actions, who wrote it, 👍/👎 | In the agent's colours; nothing it suggests runs before a click |
 | `Message` | A turn of a conversation with an agent | The user's in a quiet box, the agent's as plain text under its name |

@@ -1,4 +1,8 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::sync::RwLock;
+
+use gargouille_model::SourceIdentity;
 
 use gpui_kit::assets::icon_assets;
 use gpui_kit::{AssetSource, SharedString};
@@ -24,22 +28,19 @@ icon_assets!(
     ]
 );
 
-/// The marks of the sources: [Simple Icons](https://simpleicons.org) 15.22.0, CC0
-/// (`assets/icons/sources`).
-const SOURCE_MARKS: [(&str, &[u8]); 3] = [
-    (
-        "icons/sources/github.svg",
-        include_bytes!("../assets/icons/sources/github.svg"),
-    ),
-    (
-        "icons/sources/gitlab.svg",
-        include_bytes!("../assets/icons/sources/gitlab.svg"),
-    ),
-    (
-        "icons/sources/jira.svg",
-        include_bytes!("../assets/icons/sources/jira.svg"),
-    ),
-];
+/// The marks of the sources, by path: each source crate gives its own (`SourceIdentity::mark`),
+/// registered the first time one is drawn.
+static MARKS: RwLock<BTreeMap<String, &'static [u8]>> = RwLock::new(BTreeMap::new());
+
+/// The asset path of `source`'s mark, registering it on first use.
+pub(crate) fn source_mark(source: &SourceIdentity) -> SharedString {
+    let path = format!("sources/{}.svg", source.id);
+    let known = MARKS.read().is_ok_and(|marks| marks.contains_key(&path));
+    if !known && let Ok(mut marks) = MARKS.write() {
+        marks.insert(path.clone(), source.mark);
+    }
+    path.into()
+}
 
 /// The app's assets: gpui-kit's own (its components' icons), then the icons our components add.
 /// Register it with `application().with_assets(Assets)`.
@@ -49,7 +50,7 @@ pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         // Ours first: gpui-kit's source fails, rather than finding nothing, on a path it lacks.
-        if let Some((_, svg)) = SOURCE_MARKS.iter().find(|(mark, _)| *mark == path) {
+        if let Some(svg) = MARKS.read().ok().and_then(|marks| marks.get(path).copied()) {
             return Ok(Some(Cow::Borrowed(svg)));
         }
         match Icons.load(path)? {

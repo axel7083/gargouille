@@ -24,6 +24,16 @@ use gargouille_source::{
 /// The kind's id, in `sources.toml` and in item keys.
 pub const KIND: &str = "jira";
 
+/// How Jira's items are shown: its mark ([Simple Icons](https://simpleicons.org) 15.22.0, CC0,
+/// `assets/mark.svg`) and its colours.
+pub const IDENTITY: gargouille_model::SourceIdentity = gargouille_model::SourceIdentity {
+    id: "jira",
+    name: "Jira",
+    mark: include_bytes!("../assets/mark.svg"),
+    color_light: 0x00_52_CC,
+    color_dark: 0x4C_9A_FF,
+};
+
 /// The Jira source kind.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Jira;

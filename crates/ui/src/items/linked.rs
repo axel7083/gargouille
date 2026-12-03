@@ -3,9 +3,13 @@ use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
-use super::{ItemIcon, Source};
+use gargouille_model::SourceIdentity;
+
+use super::ItemIcon;
 use crate::Label;
+use crate::assets::source_mark;
 use crate::theme::ActiveSurfaces as _;
+use crate::theme::source_color;
 use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _};
 
 /// What an item is and where it comes from at once: its icon, with its source's mark at the
@@ -14,13 +18,13 @@ use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, Typograp
 pub struct ItemMark {
     item_type: ItemType,
     state: ItemState,
-    source: Source,
+    source: SourceIdentity,
 }
 
 impl ItemMark {
     /// The mark of an item of `item_type` in `state`, from `source`.
     #[must_use]
-    pub fn new(item_type: ItemType, state: ItemState, source: Source) -> Self {
+    pub fn new(item_type: ItemType, state: ItemState, source: SourceIdentity) -> Self {
         Self {
             item_type,
             state,
@@ -32,11 +36,7 @@ impl ItemMark {
 impl RenderOnce for ItemMark {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let surfaces = cx.surfaces();
-        let color = match self.source {
-            Source::GitHub => surfaces.github,
-            Source::GitLab => surfaces.gitlab,
-            Source::Jira => surfaces.jira,
-        };
+        let color = source_color(&self.source, cx);
         div()
             .relative()
             .flex_shrink_0()
@@ -59,7 +59,11 @@ impl RenderOnce for ItemMark {
                     .justify_center()
                     .rounded(Radius::Full.get(cx))
                     .bg(surfaces.island)
-                    .child(Icon::new(self.source).size(Space::Sm).text_color(color)),
+                    .child(
+                        Icon::new(super::source::Mark(source_mark(&self.source)))
+                            .size(Space::Sm)
+                            .text_color(color),
+                    ),
             )
     }
 }

@@ -7,7 +7,9 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
 };
 
-use super::{ItemIcon, ItemMark, Source};
+use gargouille_model::SourceIdentity;
+
+use super::{ItemIcon, ItemMark};
 use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _};
 use crate::{ContextMenu, Label, Menu};
 
@@ -26,7 +28,7 @@ pub struct ItemRow {
     state: ItemState,
     title: SharedString,
     state_label: Option<SharedString>,
-    source: Option<Source>,
+    source: Option<SourceIdentity>,
     reference: Option<SharedString>,
     meta: Option<SharedString>,
     brief: Option<SharedString>,
@@ -76,7 +78,7 @@ impl ItemRow {
 
     /// Where it comes from: its source's mark sits at its icon's corner.
     #[must_use]
-    pub fn source(mut self, source: Source) -> Self {
+    pub fn source(mut self, source: SourceIdentity) -> Self {
         self.source = Some(source);
         self
     }

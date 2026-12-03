@@ -10,11 +10,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Hsla, Window, div, rems, size};
 
 use super::Story;
+use crate::samples;
 use crate::tokens::{ControlSize, Space, Width};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Card, CheckRow, CheckState, Comment, Composer, ContextChip, IconName,
     InputState, ItemIcon, ItemMark, ItemRow, Label, LabelTag, LinkedItem, Marker, Menu, MenuItem, Message,
-    Questionnaire, RelativeTime, Segment, Source, SourceMark, StateTag, StepState, TimelineEvent, Trace, TraceStep,
+    Questionnaire, RelativeTime, Segment, SourceMark, StateTag, StepState, TimelineEvent, Trace, TraceStep,
     WorkspaceSwitcher,
 };
 
@@ -239,7 +240,7 @@ fn item_rows(_: &mut Window, _: &mut App) -> AnyElement {
                 ItemState::Open,
                 "Add a cache in front of the notifications reader",
             )
-            .source(Source::GitHub)
+            .source(samples::GITHUB)
             .brief("Your approval was reset by a new commit")
             .reference("acme/widget#42")
             .meta("review requested")
@@ -255,7 +256,7 @@ fn item_rows(_: &mut Window, _: &mut App) -> AnyElement {
                 ItemState::Open,
                 "Crash on start when the keychain is locked",
             )
-            .source(Source::GitHub)
+            .source(samples::GITHUB)
             .reference("acme/widget#7")
             .meta("mentioned")
             .time(RelativeTime::new("row-2-time", "5h", "2 December 2026, 11:20"))
@@ -268,7 +269,7 @@ fn item_rows(_: &mut Window, _: &mut App) -> AnyElement {
                 ItemState::Open,
                 "Release new version of the extension",
             )
-            .source(Source::Jira)
+            .source(samples::JIRA)
             .brief("Waiting on the 1.3 pipeline; nothing for you yet")
             .reference("KEY-1288")
             .meta("assigned · In progress")
@@ -276,7 +277,7 @@ fn item_rows(_: &mut Window, _: &mut App) -> AnyElement {
         )
         .child(
             ItemRow::new("row-4", ItemType::MergeRequest, ItemState::Merged, "Bump the toolchain")
-                .source(Source::GitLab)
+                .source(samples::GITLAB)
                 .reference("acme/infra!9")
                 .meta("authored")
                 .time(RelativeTime::new("row-4-time", "3d", "29 November 2026, 16:02"))
@@ -382,10 +383,10 @@ fn source_marks(_: &mut Window, _: &mut App) -> AnyElement {
     div()
         .flex()
         .gap(Space::Lg)
-        .children([Source::GitHub, Source::GitLab, Source::Jira].map(|source| {
+        .children([samples::GITHUB, samples::GITLAB, samples::JIRA].map(|source| {
             div().flex().items_center().gap(Space::Sm).children(sizes.map(|size| {
                 SourceMark::new(
-                    gpui_kit::ElementId::Name(format!("{}-{size:?}", source.name()).into()),
+                    gpui_kit::ElementId::Name(format!("{}-{size:?}", source.name).into()),
                     source,
                 )
                 .size(size)
@@ -435,8 +436,10 @@ fn composer(window: &mut Window, cx: &mut App) -> AnyElement {
         InputState::new(window, cx).placeholder("Ask Claude about this merge request")
     });
     Composer::new("composer", &state, "Message to Claude", "Send")
-        .context(ContextChip::new("chip-mr", "acme/infra!88").leading(SourceMark::new("chip-mr-mark", Source::GitLab)))
-        .context(ContextChip::new("chip-ticket", "KEY-1288").leading(SourceMark::new("chip-ticket-mark", Source::Jira)))
+        .context(ContextChip::new("chip-mr", "acme/infra!88").leading(SourceMark::new("chip-mr-mark", samples::GITLAB)))
+        .context(
+            ContextChip::new("chip-ticket", "KEY-1288").leading(SourceMark::new("chip-ticket-mark", samples::JIRA)),
+        )
         .agent(
             crate::Button::new("agent", "Claude · Opus")
                 .variant(crate::ButtonVariant::Ghost)
@@ -449,8 +452,8 @@ fn context_chips(_: &mut Window, _: &mut App) -> AnyElement {
     div()
         .flex()
         .gap(Space::Xs)
-        .child(ContextChip::new("pr", "acme/widget#42").leading(SourceMark::new("pr-mark", Source::GitHub)))
-        .child(ContextChip::new("ticket", "KEY-1288").leading(SourceMark::new("ticket-mark", Source::Jira)))
+        .child(ContextChip::new("pr", "acme/widget#42").leading(SourceMark::new("pr-mark", samples::GITHUB)))
+        .child(ContextChip::new("ticket", "KEY-1288").leading(SourceMark::new("ticket-mark", samples::JIRA)))
         .child(ContextChip::new("file", "release.yaml"))
         .into_any_element()
 }
@@ -459,10 +462,14 @@ fn item_marks(_: &mut Window, _: &mut App) -> AnyElement {
     div()
         .flex()
         .gap(Space::Lg)
-        .child(ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub))
-        .child(ItemMark::new(ItemType::MergeRequest, ItemState::Merged, Source::GitLab))
-        .child(ItemMark::new(ItemType::Issue, ItemState::Open, Source::GitHub))
-        .child(ItemMark::new(ItemType::Ticket, ItemState::Open, Source::Jira))
+        .child(ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB))
+        .child(ItemMark::new(
+            ItemType::MergeRequest,
+            ItemState::Merged,
+            samples::GITLAB,
+        ))
+        .child(ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITHUB))
+        .child(ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA))
         .into_any_element()
 }
 
@@ -474,7 +481,7 @@ fn linked_items(_: &mut Window, _: &mut App) -> AnyElement {
         .child(
             LinkedItem::new(
                 "linked-42",
-                ItemMark::new(ItemType::PullRequest, ItemState::Merged, Source::GitHub),
+                ItemMark::new(ItemType::PullRequest, ItemState::Merged, samples::GITHUB),
                 "acme/widget#42",
                 "Add a cache in front of the notifications reader",
             )
@@ -483,7 +490,7 @@ fn linked_items(_: &mut Window, _: &mut App) -> AnyElement {
         .child(
             LinkedItem::new(
                 "linked-45",
-                ItemMark::new(ItemType::PullRequest, ItemState::Open, Source::GitHub),
+                ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
                 "acme/widget#45",
                 "Backport the cache to 1.3",
             )
@@ -491,7 +498,7 @@ fn linked_items(_: &mut Window, _: &mut App) -> AnyElement {
         )
         .child(LinkedItem::new(
             "linked-88",
-            ItemMark::new(ItemType::MergeRequest, ItemState::Open, Source::GitLab),
+            ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB),
             "acme/infra!88",
             "Add the 1.3 release files",
         ))

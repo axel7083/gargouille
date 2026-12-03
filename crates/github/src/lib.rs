@@ -28,6 +28,16 @@ pub const KIND: &str = "github";
 /// How often running checks are re-read while a panel shows them.
 const LIVE_EVERY: Duration = Duration::from_secs(10);
 
+/// How GitHub's items are shown: its mark ([Simple Icons](https://simpleicons.org) 15.22.0, CC0,
+/// `assets/mark.svg`) and its colours.
+pub const IDENTITY: gargouille_model::SourceIdentity = gargouille_model::SourceIdentity {
+    id: "github",
+    name: "GitHub",
+    mark: include_bytes!("../assets/mark.svg"),
+    color_light: 0x18_17_17,
+    color_dark: 0xF0_F6_FC,
+};
+
 /// The GitHub source kind.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GitHub;

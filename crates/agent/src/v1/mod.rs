@@ -9,30 +9,36 @@ use std::sync::Mutex;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock, Implementation, InitializeRequest,
-    NewSessionRequest, PlanCapabilities, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SessionNotification, TextContent,
+    AuthMethod, AuthenticateRequest, CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock,
+    Implementation, InitializeRequest, InitializeResponse, LogoutRequest, NewSessionRequest, PlanCapabilities,
+    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SessionNotification,
+    TextContent,
 };
-use agent_client_protocol::{ByteStreams, Client, JsonRpcMessage, JsonRpcNotification, UntypedMessage};
-use gargouille_model::agent::{Event, SessionId, StopReason, Update};
+use agent_client_protocol::{ByteStreams, Client, ErrorCode, JsonRpcMessage, JsonRpcNotification, UntypedMessage};
+use gargouille_model::agent::{
+    AgentFailure, AgentInfo, AgentReport, Event, PromptSupport, SessionId, SessionSupport, SignInKind, SignInMethod,
+    StopReason, Update,
+};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use crate::connection::OnEvent;
-use crate::{AgentCapabilities, Error, Result, lock};
+use crate::{Error, Result, lock};
 
 /// A v1 connection, initialised.
 pub(crate) struct Wire {
     acp: ConnectionTo<agent_client_protocol::Agent>,
     /// Ends the connection's driver, which drops the transport: the agent's input closes.
     shutdown: Mutex<Option<oneshot::Sender<()>>>,
+    /// How to sign in, told with a `-32000`.
+    sign_in: Vec<SignInMethod>,
 }
 
 impl Wire {
     /// Initialises ACP v1 with an agent writing to `reader` and reading from `writer`; what it
     /// streams goes to `on_event`.
-    pub(crate) async fn connect<R, W>(reader: R, writer: W, on_event: OnEvent) -> Result<(Self, AgentCapabilities)>
+    pub(crate) async fn connect<R, W>(reader: R, writer: W, on_event: OnEvent) -> Result<(Self, AgentReport)>
     where
         R: AsyncRead + Send + 'static,
         W: AsyncWrite + Send + 'static,
@@ -82,9 +88,10 @@ impl Wire {
             }
         });
         let acp = acp.await.map_err(|_| Error::Stopped)?;
-        let wire = Self {
+        let mut wire = Self {
             acp,
             shutdown: Mutex::new(Some(shutdown)),
+            sign_in: Vec::new(),
         };
         // Only what this crate handles: plans. No file system, terminal, elicitation, subagents,
         // notices or compaction.
@@ -98,27 +105,40 @@ impl Wire {
                 // The SDK refuses an answer in another version before it reaches us.
                 let detail = error.data.as_ref().and_then(|data| data.as_str()).unwrap_or_default();
                 return Err(if detail.contains("protocol version") {
-                    Error::Version(detail.to_owned())
+                    AgentFailure::UnsupportedVersion {
+                        version: answered_version(detail),
+                    }
+                    .into()
                 } else {
-                    wire.error(&error)
+                    wire.error(&error, None)
                 });
             }
         };
         if initialized.protocol_version != ProtocolVersion::V1 {
             wire.end();
-            return Err(Error::Version(format!(
-                "it answered version {}",
-                initialized.protocol_version
-            )));
+            return Err(AgentFailure::UnsupportedVersion {
+                version: Some(initialized.protocol_version.as_u16().into()),
+            }
+            .into());
         }
-        let capabilities = AgentCapabilities {
-            close_session: initialized.agent_capabilities.session_capabilities.close.is_some(),
-        };
-        Ok((wire, capabilities))
+        let report = report(initialized);
+        wire.sign_in.clone_from(&report.sign_in);
+        Ok((wire, report))
+    }
+
+    /// Signs in with `method`, which the agent runs itself.
+    pub(crate) async fn authenticate(&self, method: &str) -> Result<()> {
+        self.request(AuthenticateRequest::new(method.to_owned()), None).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn logout(&self) -> Result<()> {
+        self.request(LogoutRequest::new(), None).await?;
+        Ok(())
     }
 
     pub(crate) async fn new_session(&self, folder: &Path) -> Result<SessionId> {
-        let session = self.request(NewSessionRequest::new(folder)).await?;
+        let session = self.request(NewSessionRequest::new(folder), None).await?;
         Ok(SessionId(session.session_id.0.to_string()))
     }
 
@@ -128,17 +148,20 @@ impl Wire {
             wire_session(session),
             vec![ContentBlock::Text(TextContent::new(text.to_owned()))],
         );
-        Ok(update::stop_reason(self.request(request).await?.stop_reason))
+        Ok(update::stop_reason(
+            self.request(request, Some(session)).await?.stop_reason,
+        ))
     }
 
     pub(crate) fn cancel(&self, session: &SessionId) -> Result<()> {
         self.acp
             .send_notification(CancelNotification::new(wire_session(session)))
-            .map_err(|error| self.error(&error))
+            .map_err(|error| self.error(&error, Some(session)))
     }
 
     pub(crate) async fn close_session(&self, session: &SessionId) -> Result<()> {
-        self.request(CloseSessionRequest::new(wire_session(session))).await?;
+        self.request(CloseSessionRequest::new(wire_session(session)), Some(session))
+            .await?;
         Ok(())
     }
 
@@ -154,7 +177,8 @@ impl Wire {
         self.acp.terminated().await;
     }
 
-    async fn request<R>(&self, request: R) -> Result<R::Response>
+    /// Sends `request`, about `session` if any.
+    async fn request<R>(&self, request: R, session: Option<&SessionId>) -> Result<R::Response>
     where
         R: agent_client_protocol::JsonRpcRequest,
     {
@@ -162,17 +186,93 @@ impl Wire {
             .send_request(request)
             .block_task()
             .await
-            .map_err(|error| self.error(&error))
+            .map_err(|error| self.error(&error, session))
     }
 
-    /// An error from the SDK: the agent's, or the end of the connection.
-    fn error(&self, error: &agent_client_protocol::Error) -> Error {
+    /// An error from the SDK, for a request about `session` if any: the agent's, explained, or the
+    /// end of the connection.
+    fn error(&self, error: &agent_client_protocol::Error, session: Option<&SessionId>) -> Error {
         if self.acp.is_incoming_closed() || self.acp.termination().is_some() {
-            Error::Stopped
-        } else {
-            Error::Agent(error.to_string())
+            return Error::Stopped;
         }
+        Error::Failure(match (error.code, session) {
+            (ErrorCode::AUTH_REQUIRED, _) => AgentFailure::SignInRequired {
+                methods: self.sign_in.clone(),
+            },
+            (ErrorCode::RESOURCE_NOT_FOUND, Some(session)) => AgentFailure::UnknownSession {
+                session: session.clone(),
+            },
+            (code, _) => AgentFailure::Other {
+                code: Some(i32::from(code).into()),
+                message: error.to_string(),
+            },
+        })
     }
+}
+
+/// What the agent said about itself, as the model's.
+fn report(initialized: InitializeResponse) -> AgentReport {
+    let capabilities = initialized.agent_capabilities;
+    let sessions = &capabilities.session_capabilities;
+    AgentReport {
+        info: initialized.agent_info.map(
+            |Implementation {
+                 name, title, version, ..
+             }| AgentInfo { name, title, version },
+        ),
+        protocol_version: initialized.protocol_version.as_u16(),
+        prompt: PromptSupport {
+            image: capabilities.prompt_capabilities.image,
+            audio: capabilities.prompt_capabilities.audio,
+            embedded_context: capabilities.prompt_capabilities.embedded_context,
+        },
+        sessions: SessionSupport {
+            load: capabilities.load_session,
+            resume: sessions.resume.is_some(),
+            list: sessions.list.is_some(),
+            close: sessions.close.is_some(),
+            delete: sessions.delete.is_some(),
+            system_prompt: sessions.system_prompt.is_some(),
+        },
+        sign_in: initialized.auth_methods.into_iter().map(sign_in_method).collect(),
+        sign_out: capabilities.auth.logout.is_some(),
+    }
+}
+
+fn sign_in_method(method: AuthMethod) -> SignInMethod {
+    let (id, name, description) = (
+        method.id().0.to_string(),
+        method.name().to_owned(),
+        method.description().map(str::to_owned),
+    );
+    let kind = match method {
+        AuthMethod::Agent(_) => SignInKind::Agent,
+        AuthMethod::Terminal(terminal) => {
+            let mut env: Vec<(String, String)> = terminal.env.into_iter().collect();
+            env.sort();
+            SignInKind::Terminal {
+                args: terminal.args,
+                env,
+            }
+        }
+        _ => SignInKind::Other,
+    };
+    SignInMethod {
+        id,
+        name,
+        description,
+        kind,
+    }
+}
+
+/// The version an agent answered, from the SDK's refusal: the number after `negotiated`, or the
+/// first one.
+fn answered_version(detail: &str) -> Option<u64> {
+    let detail = detail.split_once("negotiated").map_or(detail, |(_, after)| after);
+    detail
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|number| !number.is_empty())
+        .and_then(|number| number.parse().ok())
 }
 
 fn wire_session(session: &SessionId) -> agent_client_protocol::v1::schema::SessionId {

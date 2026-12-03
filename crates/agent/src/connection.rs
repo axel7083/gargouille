@@ -1,14 +1,17 @@
-//! One agent: its ACP connection, what it can do, its sessions and turns, its process.
+//! One agent: its ACP connection, what it said about itself, its sessions and turns, its process.
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gargouille_model::agent::{Event, SessionId, SessionState, StopReason, Update};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
+use gargouille_model::agent::{
+    AgentFailure, AgentReport, Event, SessionId, SessionState, SignInKind, StopReason, Update,
+};
+use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::process::{self, Process};
+use crate::process::{self, Process, StderrTail};
 use crate::{AgentCommand, Error, Result, lock, v1};
 
 /// How long `stop` waits for the agent to close each session.
@@ -17,13 +20,6 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// Where what an agent streams goes.
 pub(crate) type OnEvent = Arc<dyn Fn(Event) + Send + Sync>;
 
-/// What an agent said it can do, as far as this crate uses it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AgentCapabilities {
-    /// It closes a session on request (`session/close`).
-    pub close_session: bool,
-}
-
 /// One agent, connected and initialised.
 ///
 /// [`Connection::stop`] closes its sessions and ends its process and every process it started.
@@ -31,33 +27,42 @@ pub struct AgentCapabilities {
 pub struct Connection {
     wire: v1::Wire,
     on_event: OnEvent,
-    capabilities: AgentCapabilities,
+    report: AgentReport,
     /// The sessions opened, closed by `stop`.
     sessions: Mutex<Vec<SessionId>>,
     /// The sessions whose turn was cancelled.
     cancelled: Mutex<HashSet<SessionId>>,
     /// The agent's process, when it runs as one.
-    process: Mutex<Option<Process>>,
+    process: tokio::sync::Mutex<Option<Running>>,
+    /// `stop` was called: the end of the connection is not a crash.
+    stopping: AtomicBool,
+}
+
+/// The agent's process and the end of its standard error.
+struct Running {
+    process: Process,
+    stderr: StderrTail,
 }
 
 impl std::fmt::Debug for Connection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Connection")
-            .field("capabilities", &self.capabilities)
+            .field("report", &self.report)
             .finish_non_exhaustive()
     }
 }
 
 impl Connection {
     /// Starts `command` in `folder` and initialises ACP with it. Its standard error goes to the
-    /// log.
+    /// log; its last lines are told if it crashes.
     ///
     /// Each update the agent streams is given to `on_event`, in order, before the turn it belongs
     /// to ends. `on_event` runs on the connection's dispatch loop: it must not block.
     ///
     /// # Errors
     ///
-    /// When the process cannot start, or does not initialise.
+    /// [`AgentFailure::NotInstalled`] when the program cannot be found; another failure when it
+    /// cannot start, or does not initialise.
     pub async fn spawn(
         command: &AgentCommand,
         folder: &Path,
@@ -69,20 +74,27 @@ impl Connection {
             .args(&command.args)
             .envs(command.env.iter().map(|(name, value)| (name, value)))
             .current_dir(folder);
-        let (process, (stdin, stdout, stderr)) = Process::spawn(process).map_err(|source| Error::Spawn {
-            program: program.clone(),
-            source,
-        })?;
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                tracing::debug!(agent = program, "{line}");
+        let (process, (stdin, stdout, stderr)) = Process::spawn(process).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Error::Failure(AgentFailure::NotInstalled {
+                    command: program.clone(),
+                })
+            } else {
+                Error::other(format!("cannot start {program}: {error}"))
             }
-        });
-        // Dropped on failure, which kills the process.
-        let connection = Self::connect(stdout, stdin, on_event).await?;
-        *lock(&connection.process) = Some(process);
-        Ok(connection)
+        })?;
+        let mut running = Running {
+            process,
+            stderr: StderrTail::read(stderr, program),
+        };
+        match Self::connect(stdout, stdin, on_event).await {
+            Ok(connection) => {
+                *connection.process.lock().await = Some(running);
+                Ok(connection)
+            }
+            // Dropped, which kills the process.
+            Err(error) => Err(crashed(&mut running, error).await),
+        }
     }
 
     /// Initialises ACP with an agent writing to `reader` and reading from `writer`: a process's
@@ -97,31 +109,67 @@ impl Connection {
         W: AsyncWrite + Send + 'static,
     {
         let on_event: OnEvent = Arc::new(on_event);
-        let (wire, capabilities) = v1::Wire::connect(reader, writer, Arc::clone(&on_event)).await?;
+        let (wire, report) = v1::Wire::connect(reader, writer, Arc::clone(&on_event)).await?;
         Ok(Self {
             wire,
             on_event,
-            capabilities,
+            report,
             sessions: Mutex::new(Vec::new()),
             cancelled: Mutex::new(HashSet::new()),
-            process: Mutex::new(None),
+            process: tokio::sync::Mutex::new(None),
+            stopping: AtomicBool::new(false),
         })
     }
 
-    /// What the agent said it can do.
+    /// What the agent said about itself when initialised: who it is, what it can do, how to sign
+    /// in.
     #[must_use]
-    pub fn capabilities(&self) -> AgentCapabilities {
-        self.capabilities
+    pub fn report(&self) -> &AgentReport {
+        &self.report
+    }
+
+    /// Signs in with `method`, one of the agent's own ([`SignInKind::Agent`]). A method run in a
+    /// terminal is never sent: the user runs it.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentFailure::Unsupported`] for a method the agent did not advertise, or one run in a
+    /// terminal; the agent's failure when it refuses.
+    pub async fn sign_in(&self, method: &str) -> Result<()> {
+        match self.report.sign_in.iter().find(|advertised| advertised.id == method) {
+            Some(advertised) if advertised.kind == SignInKind::Agent => {
+                let signed_in = self.wire.authenticate(method).await;
+                self.explain(signed_in).await
+            }
+            Some(_) => Err(unsupported(format!(
+                "signing in with {method:?} here: run it in a terminal"
+            ))),
+            None => Err(unsupported(format!("a sign-in method {method:?}"))),
+        }
+    }
+
+    /// Signs out, when the agent advertised it can.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentFailure::Unsupported`] when it did not; the agent's failure when it refuses.
+    pub async fn sign_out(&self) -> Result<()> {
+        if !self.report.sign_out {
+            return Err(unsupported("signing out"));
+        }
+        let signed_out = self.wire.logout().await;
+        self.explain(signed_out).await
     }
 
     /// Opens a session in `folder`.
     ///
     /// # Errors
     ///
-    /// When the agent refuses, or stopped.
+    /// When the agent refuses ([`AgentFailure::SignInRequired`] when signed out), or stopped.
     pub async fn new_session(&self, folder: &Path) -> Result<SessionId> {
-        let folder = std::path::absolute(folder).map_err(|error| Error::Agent(error.to_string()))?;
-        let session = self.wire.new_session(&folder).await?;
+        let folder = std::path::absolute(folder).map_err(Error::other)?;
+        let session = self.wire.new_session(&folder).await;
+        let session = self.explain(session).await?;
         lock(&self.sessions).push(session.clone());
         Ok(session)
     }
@@ -132,16 +180,18 @@ impl Connection {
     ///
     /// # Errors
     ///
-    /// When the agent fails the turn, or stopped.
+    /// When the agent fails the turn ([`AgentFailure::Crashed`] when its process ended), or
+    /// stopped. A cancelled turn is not an error.
     pub async fn prompt(&self, session: &SessionId, text: &str) -> Result<StopReason> {
         lock(&self.cancelled).remove(session);
         self.state(session, SessionState::Running);
         let result = self.wire.prompt(session, text).await;
+        let result = self.explain(result).await;
         let cancelled = lock(&self.cancelled).remove(session);
         let stop_reason = match &result {
             Ok(stop_reason) => *stop_reason,
             // An agent may fail a cancelled turn instead of ending it: it ended all the same.
-            Err(Error::Agent(_)) if cancelled => StopReason::Cancelled,
+            Err(Error::Failure(AgentFailure::Other { .. })) if cancelled => StopReason::Cancelled,
             Err(_) => StopReason::Error,
         };
         self.state(session, SessionState::Idle { stop_reason });
@@ -169,7 +219,8 @@ impl Connection {
     ///
     /// When the processes cannot be signalled.
     pub async fn stop(&self) -> Result<()> {
-        if self.capabilities.close_session {
+        self.stopping.store(true, Ordering::Relaxed);
+        if self.report.sessions.close {
             let sessions = std::mem::take(&mut *lock(&self.sessions));
             for session in sessions {
                 let closed = tokio::time::timeout(CLOSE_WAIT, self.wire.close_session(&session)).await;
@@ -180,11 +231,26 @@ impl Connection {
         }
         self.wire.end();
         let _ = tokio::time::timeout(process::GRACE, self.wire.terminated()).await;
-        let process = lock(&self.process).take();
-        if let Some(process) = process {
-            process.stop().await.map_err(Error::Kill)?;
+        let running = self.process.lock().await.take();
+        if let Some(running) = running {
+            running.process.stop().await.map_err(Error::Kill)?;
         }
         Ok(())
+    }
+
+    /// `result`, its end of the connection told as a crash when the agent's process ended by
+    /// itself.
+    async fn explain<T>(&self, result: Result<T>) -> Result<T> {
+        match result {
+            Err(Error::Stopped) if !self.stopping.load(Ordering::Relaxed) => {
+                let mut running = self.process.lock().await;
+                match running.as_mut() {
+                    Some(running) => Err(crashed(running, Error::Stopped).await),
+                    None => Err(Error::Stopped),
+                }
+            }
+            result => result,
+        }
     }
 
     fn state(&self, session: &SessionId, state: SessionState) {
@@ -193,4 +259,23 @@ impl Connection {
             update: Update::State(state),
         });
     }
+}
+
+/// `error`, as [`AgentFailure::Crashed`] when the connection ended because the process did.
+async fn crashed(running: &mut Running, error: Error) -> Error {
+    if !matches!(error, Error::Stopped) {
+        return error;
+    }
+    match running.process.exited(process::GRACE).await {
+        Some(status) => AgentFailure::Crashed {
+            status: status.to_string(),
+            stderr: running.stderr.last_lines(process::GRACE).await,
+        }
+        .into(),
+        None => error,
+    }
+}
+
+fn unsupported(what: impl Into<String>) -> Error {
+    AgentFailure::Unsupported { what: what.into() }.into()
 }

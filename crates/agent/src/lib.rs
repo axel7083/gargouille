@@ -22,7 +22,12 @@
 //!
 //! The app never answers a permission request for the user: until they can be asked, every
 //! request is answered "cancelled". The client advertises plans only: no file system, no
-//! terminal.
+//! terminal: a sign-in method run in a terminal is reported, never run (`auth.terminal` is not
+//! advertised).
+//!
+//! What goes wrong is an [`AgentFailure`]: the program not installed, a sign-in required
+//! (`-32000`), an unknown session (`-32002`), another protocol version, the process crashed (with
+//! the end of its standard error), or anything else with the agent's code and message.
 
 mod connection;
 mod process;
@@ -37,7 +42,8 @@ mod v1;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-pub use connection::{AgentCapabilities, Connection};
+pub use connection::Connection;
+use gargouille_model::agent::AgentFailure;
 
 /// How to start an agent: a program speaking ACP on its standard input and output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,26 +59,25 @@ pub struct AgentCommand {
 /// What can go wrong.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The agent's process could not start.
-    #[error("cannot start {program}: {source}")]
-    Spawn {
-        /// The program.
-        program: String,
-        /// Why.
-        source: std::io::Error,
-    },
+    /// The agent failed, as the user is told: not installed, signed out, crashed…
+    #[error(transparent)]
+    Failure(#[from] AgentFailure),
     /// The agent's processes could not be ended.
     #[error("cannot stop the agent: {0}")]
     Kill(#[source] std::io::Error),
-    /// The agent does not speak ACP version 1, the only one supported yet.
-    #[error("the agent does not speak ACP version 1: {0}")]
-    Version(String),
-    /// The agent answered with an error, or broke the protocol.
-    #[error("the agent: {0}")]
-    Agent(String),
-    /// The agent stopped, or was stopped.
+    /// The agent was stopped.
     #[error("the agent stopped")]
     Stopped,
+}
+
+impl Error {
+    /// `Other`, without a code: something went wrong on this side.
+    pub(crate) fn other(message: impl std::fmt::Display) -> Self {
+        Self::Failure(AgentFailure::Other {
+            code: None,
+            message: message.to_string(),
+        })
+    }
 }
 
 /// An agent result.

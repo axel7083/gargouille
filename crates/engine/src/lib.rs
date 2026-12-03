@@ -4,7 +4,9 @@
 //! syncs every feed in the background, answers queries, performs writes, decides what needs the
 //! user and tells the frontends what changed. It never depends on gpui.
 //!
-//! It also runs sessions with coding agents ([`Engine::start_session`]), in memory for now.
+//! It also runs sessions with coding agents ([`Engine::start_session`]), in memory for now: the
+//! agents are configured in `agents.toml` ([`AgentsConfig`]), over Gargouille's own; their failures
+//! are explained ([`AgentFailure`]).
 //!
 //! Every call returns a [`Handle`]: the work runs on the engine's runtime, and the handle can be
 //! awaited on any executor (gpui's, a test's), so a UI thread never waits on the network or the
@@ -25,15 +27,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
-use gargouille_model::agent::{Event as AgentEvent, SessionId, StopReason};
+use gargouille_model::agent::{AgentReport, ConfiguredAgent, Event as AgentEvent, SessionId, StopReason};
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
 use gargouille_source::{Account, Connector, Fetched, Quota, Receipt, SourceKind};
 use gargouille_store::Store;
 use tokio::sync::{broadcast, watch};
 
+pub use agents::{AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, NewAgent};
 pub use attention::{Facts, care};
 pub use config::{SOURCES_VERSION, SourcesConfig};
-pub use gargouille_agent::AgentCommand;
+pub use gargouille_model::agent::AgentFailure;
 pub use gargouille_store::{Change, Commit, Entity as Changed, Origin};
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
@@ -48,6 +51,8 @@ pub struct EngineOptions {
     pub database: PathBuf,
     /// The connections and feeds (`sources.toml`).
     pub sources: SourcesConfig,
+    /// The coding agents (`agents.toml`, over Gargouille's own).
+    pub agents: AgentsConfig,
     /// The source kinds this build knows (GitHub, GitLab, Jira…).
     pub kinds: Vec<Arc<dyn SourceKind>>,
     /// Where tokens come from (the system keychain; a fake in tests).
@@ -63,6 +68,7 @@ impl std::fmt::Debug for EngineOptions {
         f.debug_struct("EngineOptions")
             .field("database", &self.database)
             .field("sources", &self.sources)
+            .field("agents", &self.agents)
             .field("kinds", &self.kinds.iter().map(|kind| kind.id()).collect::<Vec<_>>())
             .field("poll_interval", &self.poll_interval)
             .finish_non_exhaustive()
@@ -93,12 +99,31 @@ pub enum Error {
     /// The secret store failed.
     #[error("secrets: {0}")]
     Secrets(String),
-    /// A coding agent failed.
+    /// A coding agent failed, as the user is told.
     #[error(transparent)]
-    Agent(#[from] gargouille_agent::Error),
+    Agent(AgentFailure),
+    /// No agent with this id in `agents.toml`.
+    #[error("unknown agent {0:?}")]
+    UnknownAgent(String),
     /// No such agent session (never started, or stopped).
     #[error("unknown agent session {0}")]
     UnknownSession(SessionId),
+    /// The session's agent was stopped while it was asked something.
+    #[error("the agent stopped")]
+    AgentStopped,
+}
+
+impl From<gargouille_agent::Error> for Error {
+    fn from(error: gargouille_agent::Error) -> Self {
+        match error {
+            gargouille_agent::Error::Failure(failure) => Self::Agent(failure),
+            gargouille_agent::Error::Stopped => Self::AgentStopped,
+            gargouille_agent::Error::Kill(error) => Self::Agent(AgentFailure::Other {
+                code: None,
+                message: format!("cannot stop the agent: {error}"),
+            }),
+        }
+    }
 }
 
 /// An engine result.
@@ -172,6 +197,7 @@ impl std::fmt::Debug for Engine {
 pub(crate) struct Shared {
     store: Arc<Store>,
     sources: SourcesConfig,
+    agents: AgentsConfig,
     connectors: RwLock<HashMap<String, Arc<dyn Connector>>>,
     changes: broadcast::Sender<Commit>,
     notifications: broadcast::Sender<Notification>,
@@ -238,12 +264,14 @@ impl Engine {
         let store = Arc::new(Store::open(&options.database)?);
         let mut config_warnings = options.sources.warnings.clone();
         config_warnings.extend(options.sources.unknown_options(&options.kinds));
+        config_warnings.extend(options.agents.warnings.iter().cloned());
         for warning in &config_warnings {
             tracing::warn!("{warning}");
         }
         let shared = Arc::new(Shared {
             store,
             sources: options.sources,
+            agents: options.agents,
             connectors: RwLock::new(HashMap::new()),
             changes: broadcast::channel(256).0,
             notifications: broadcast::channel(64).0,
@@ -329,8 +357,8 @@ impl Engine {
         })
     }
 
-    /// What looks wrong in `sources.toml` without stopping it from loading: keys this build or a
-    /// source kind does not know.
+    /// What looks wrong in `sources.toml` and `agents.toml` without stopping them from loading:
+    /// keys this build or a source kind does not know.
     #[must_use]
     pub fn config_warnings(&self) -> &[String] {
         &self.shared.config_warnings
@@ -424,10 +452,38 @@ impl Engine {
         self.shared.status.subscribe()
     }
 
-    /// Starts `command` in `folder` and opens a session with it there. What the agent streams
+    /// Every configured agent: Gargouille's own and the user's, whether each is installed (its
+    /// program found), which is the default.
+    pub fn agents(&self) -> Handle<Vec<ConfiguredAgent>> {
+        self.spawn(|shared| Box::pin(async move { Ok(agents::list(&shared)) }))
+    }
+
+    /// Starts agent `id` and tells what it says about itself (who it is, what it can do, how to
+    /// sign in), then stops it.
+    pub fn check_agent(&self, id: String) -> Handle<AgentReport> {
+        self.spawn(move |shared| Box::pin(async move { agents::check(&shared, &id).await }))
+    }
+
+    /// Signs in to agent `id` with `method`, one the agent runs itself
+    /// ([`SignInKind::Agent`](gargouille_model::agent::SignInKind::Agent)); its next sessions are
+    /// signed in. A method run in a terminal is never sent to the agent: it fails with
+    /// [`AgentFailure::Unsupported`], and the user runs it.
+    pub fn sign_in(&self, id: String, method: String) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(async move { agents::sign_in(&shared, &id, &method).await }))
+    }
+
+    /// Signs out of agent `id`, when it advertised it can; [`AgentFailure::Unsupported`]
+    /// otherwise.
+    pub fn sign_out(&self, id: String) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(async move { agents::sign_out(&shared, &id).await }))
+    }
+
+    /// Starts agent `id` in `folder` and opens a session with it there. What the agent streams
     /// arrives on [`Engine::agent_events`]; its permission requests are cancelled, never approved.
-    pub fn start_session(&self, command: AgentCommand, folder: PathBuf) -> Handle<SessionId> {
-        self.spawn(move |shared| Box::pin(agents::start(shared, command, folder)))
+    /// A failure is explained: [`Error::Agent`] with [`AgentFailure::NotInstalled`],
+    /// [`AgentFailure::SignInRequired`]…
+    pub fn start_session(&self, id: String, folder: PathBuf) -> Handle<SessionId> {
+        self.spawn(move |shared| Box::pin(agents::start(shared, id, folder)))
     }
 
     /// Sends `text` to `session`; resolves when the turn ends, after its updates were published:

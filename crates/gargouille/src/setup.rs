@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use futures::future::BoxFuture;
-use gargouille_engine::{Engine, EngineOptions, SourcesConfig, TokenStore};
+use gargouille_engine::{AgentsConfig, Engine, EngineOptions, SourcesConfig, TokenStore};
 use gargouille_platform::{AppIdentity, Keychain, Paths};
 use gargouille_source::SourceKind;
 
@@ -57,6 +57,8 @@ fn kinds() -> Vec<Arc<dyn SourceKind>> {
 pub struct Setup {
     /// `sources.toml`.
     pub sources: PathBuf,
+    /// `agents.toml`: the user's coding agents, over Gargouille's own.
+    pub agents: PathBuf,
     /// The database.
     pub database: PathBuf,
     /// The source kinds this build knows.
@@ -71,6 +73,7 @@ impl std::fmt::Debug for Setup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Setup")
             .field("sources", &self.sources)
+            .field("agents", &self.agents)
             .field("database", &self.database)
             .field("kinds", &self.kinds.iter().map(|kind| kind.id()).collect::<Vec<_>>())
             .finish_non_exhaustive()
@@ -78,7 +81,7 @@ impl std::fmt::Debug for Setup {
 }
 
 impl Setup {
-    /// The user's: `sources.toml` in the config directory, the database in the data directory,
+    /// The user's: `sources.toml` and `agents.toml` in the config directory, the database in the data directory,
     /// tokens in the system keychain, every source kind of this build.
     ///
     /// # Errors
@@ -89,6 +92,7 @@ impl Setup {
         let paths = Paths::detect(&app).context("cannot find the home directory")?;
         Ok(Self {
             sources: paths.config().join("sources.toml"),
+            agents: paths.config().join("agents.toml"),
             database: paths.data().join("gargouille.db"),
             kinds: kinds(),
             vault: Arc::new(Keychain::new(&app)),
@@ -101,8 +105,8 @@ impl Setup {
     ///
     /// # Errors
     ///
-    /// When the data directory cannot be created, `sources.toml` is invalid, or the database
-    /// cannot be opened.
+    /// When the data directory cannot be created, `sources.toml` or `agents.toml` is invalid, or
+    /// the database cannot be opened.
     pub fn start_engine(&self) -> anyhow::Result<Arc<Engine>> {
         if let Some(data) = self.database.parent() {
             std::fs::create_dir_all(data).with_context(|| format!("cannot create {}", data.display()))?;
@@ -111,6 +115,7 @@ impl Setup {
         let engine = Engine::start(EngineOptions {
             database: self.database.clone(),
             sources: SourcesConfig::load(&self.sources)?,
+            agents: AgentsConfig::load(&self.agents)?,
             kinds: self.kinds.clone(),
             tokens,
             poll_interval: self.poll_interval,

@@ -5,6 +5,10 @@ use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, StyleRefinement, 
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::Radius;
 
+/// The hover group of every island: what is shown only while the pointer is over its island
+/// (a panel's actions) uses `group_hover(ISLAND_GROUP, …)`.
+pub const ISLAND_GROUP: &str = "island";
+
 /// A region of the window: the list, an item, a dock. Rounded, without a border, on the window's
 /// canvas, a [`Space::Xs`](crate::tokens::Space::Xs) gap from the next one: the Islands look.
 #[derive(IntoElement)]
@@ -45,6 +49,7 @@ impl RenderOnce for Island {
             .id(self.id)
             .test_support()
             .role(Role::Region)
+            .group(ISLAND_GROUP)
             .aria_label(self.label)
             .flex()
             .flex_col()

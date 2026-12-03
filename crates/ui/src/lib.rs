@@ -23,7 +23,7 @@ pub mod tokens;
 pub use assets::Assets;
 pub use card::Card;
 pub use empty_state::EmptyState;
-pub use island::Island;
+pub use island::{ISLAND_GROUP, Island};
 pub use item::{ItemIcon, StateBadge};
 pub use list_row::ListRow;
 pub use meta_label::MetaLabel;

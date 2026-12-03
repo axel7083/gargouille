@@ -231,6 +231,8 @@ pub enum Width {
     /// A side panel of the window, the list beside the rail or the details on the right, until
     /// the user resizes them: 420 px.
     Side,
+    /// A card shown on hover: what an item or a person is, at a glance: 360 px.
+    HoverCard,
 }
 
 impl Width {
@@ -245,6 +247,7 @@ impl Width {
             Self::Rail => 64.,
             Self::Dock => 300.,
             Self::Reading => 1100.,
+            Self::HoverCard => 360.,
         })
     }
 }

@@ -2603,6 +2603,7 @@ dependencies = [
  "gargouille-model",
  "gpui-kit",
  "image",
+ "markdown",
 ]
 
 [[package]]

@@ -44,6 +44,7 @@ jiff = { version = "1", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The version and features gpui already uses on Linux: one oo7, and no tokio runtime needed.
 oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
+markdown = "1"
 regex = "1"
 # rustls with the platform verifier (the OS trust store: internal certificate authorities) and
 # ring as its provider, which the updater already uses: no aws-lc-rs, no OpenSSL.

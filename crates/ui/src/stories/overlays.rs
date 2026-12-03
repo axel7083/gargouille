@@ -11,12 +11,18 @@ use gpui_kit::{AnyElement, App, Window, div, rems, size};
 use super::Story;
 use crate::tokens::{Space, Typography, TypographyExt as _};
 use crate::{
-    AlertDialog, AlertVariant, Button, ButtonVariant, Card, ContextMenu, Dialog, DropdownMenu, IconName, Label, Menu,
-    MenuItem, Notification, Popover, Sheet, Switch,
+    AlertDialog, AlertVariant, Button, ButtonVariant, Card, ContextMenu, Dialog, DropdownMenu, HoverCard, IconName,
+    ItemCard, ItemRef, Label, Menu, MenuItem, Notification, Popover, Sheet, Switch,
 };
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        Story {
+            component: "HoverCard",
+            name: "hover-card",
+            size: size(rems(28.), rems(10.)),
+            render: hover_card,
+        },
         Story {
             component: "Menu",
             name: "menu",
@@ -213,4 +219,15 @@ fn notifications(_: &mut Window, cx: &mut App) -> AnyElement {
                 .preview(cx),
         )
         .into_any_element()
+}
+
+fn hover_card(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    let key = super::live::key("acme/infra!88");
+    let item = crate::live::snapshot(&key, cx).expect("a sample item");
+    HoverCard::new("hover", ItemRef::new("ref", key, "acme/infra!88"), move |_, _| {
+        ItemCard::new("card", item.clone()).into_any_element()
+    })
+    .open(true)
+    .into_any_element()
 }

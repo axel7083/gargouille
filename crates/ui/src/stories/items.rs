@@ -14,9 +14,9 @@ use crate::samples;
 use crate::tokens::{ControlSize, Space, Width};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Card, CheckRow, CheckState, Comment, Composer, ContextChip, IconName,
-    InputState, ItemIcon, ItemMark, ItemRow, Label, LabelTag, LinkedItem, Marker, Menu, MenuItem, Message,
-    Questionnaire, RelativeTime, Segment, SessionRow, SourceMark, StateTag, StepState, TimelineEvent, Trace, TraceStep,
-    WorkspaceSwitcher,
+    InputState, ItemCard, ItemIcon, ItemMark, ItemRef, ItemRow, Label, LabelTag, LinkedItem, Marker, Menu, MenuItem,
+    Message, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark, StateTag, StepState, TimelineEvent, Trace,
+    TraceStep, WorkspaceSwitcher,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -28,6 +28,18 @@ pub(super) fn stories() -> Vec<Story> {
 /// The items and their facts.
 fn item_stories() -> Vec<Story> {
     vec![
+        Story {
+            component: "ItemRef",
+            name: "item-refs",
+            size: size(rems(36.), rems(5.)),
+            render: item_refs,
+        },
+        Story {
+            component: "ItemCard",
+            name: "item-cards",
+            size: size(rems(26.), rems(17.)),
+            render: item_cards,
+        },
         Story {
             component: "ItemIcon",
             name: "item-icons",
@@ -596,5 +608,50 @@ fn session_rows(_: &mut Window, _: &mut App) -> AnyElement {
             SessionRow::new("failed", "Mirror's e2e tests", AgentState::Failed, "Failed")
                 .last("The worktree could not be created"),
         )
+        .into_any_element()
+}
+
+/// Every sample item, in its state; and an item nobody knows, which stays text.
+const REFERENCES: [&str; 6] = [
+    "acme/widget#42",
+    "acme/widget#40",
+    "acme/widget#7",
+    "acme/infra!88",
+    "acme/infra!103",
+    "KEY-1288",
+];
+
+fn item_refs(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(Space::Sm)
+        .children(REFERENCES.map(|reference| ItemRef::new(reference, super::live::key(reference), reference)))
+        .child(ItemRef::new(
+            "unknown",
+            gargouille_model::ItemKey::issue("github", "github.com", "acme/other", 1),
+            "acme/other#1",
+        ))
+        .into_any_element()
+}
+
+fn item_cards(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    let theme_border = gpui_kit::component::ActiveTheme::theme(cx).border;
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Md)
+        .children(["acme/widget#40", "acme/infra!103", "KEY-1288"].map(|reference| {
+            let item = crate::live::snapshot(&super::live::key(reference), cx).expect("a sample item");
+            div()
+                .w(Width::HoverCard)
+                .p(Space::Md)
+                .border_1()
+                .border_color(theme_border)
+                .child(ItemCard::new(reference, item))
+        }))
         .into_any_element()
 }

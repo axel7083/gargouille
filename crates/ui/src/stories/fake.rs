@@ -9,8 +9,8 @@ use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Composer, DescriptionList,
-    DropdownMenu, GroupedList, IconName, InputState, ItemMark, ItemRow, Label, ListGroup, Marker, Menu, MenuItem,
-    Message, Questionnaire, RelativeTime, Segment, SourceMark, StatusBar, StepState, Trace, TraceStep,
+    DropdownMenu, GroupedList, IconName, InputState, ItemMark, ItemRow, Label, ListGroup, Markdown, Marker, Menu,
+    MenuItem, Message, Questionnaire, RelativeTime, Segment, SourceMark, StatusBar, StepState, Trace, TraceStep,
 };
 
 /// How the agent sorted an item.
@@ -266,6 +266,8 @@ pub(super) fn item_heading() -> Div {
 /// The open item's conversation: what happened, the agent's brief and turns, its question, the
 /// composer. The chat is the centre: the item's updates are markers in it.
 pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
+    super::live::install(cx);
+    let home = super::live::key("acme/infra!88");
     let input = window.use_keyed_state("composer", cx, |window, cx| {
         InputState::new(window, cx).placeholder("Ask Claude about acme/infra!88")
     });
@@ -294,7 +296,7 @@ pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
                         .provenance("Only visible to you · written by claude/haiku")
                         .rating("Good brief", "Bad brief", |_, _, _| {}, |_, _, _| {}),
                 )
-                .child(Message::new("you", Author::You, "You").body(Label::new("Are the renamed tasks used anywhere else?")))
+                .child(Message::new("you", Author::You, "You").body(Markdown::new("q", "Are the renamed tasks used anywhere else?")))
                 .child(
                     Message::new("agent", Author::Agent, "Claude").body(
                         column()
@@ -306,7 +308,14 @@ pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
                                     .step(TraceStep::new("Read acme/infra!103", StepState::Done))
                                     .step(TraceStep::new("Ran its pipeline's lint locally", StepState::Failed)),
                             )
-                            .child(Label::new("Yes: acme/infra!103 still calls the old names, which is why its checks fail."))
+                            .child(
+                                Markdown::new(
+                                    "answer",
+                                    "Yes: !103 still calls `build-image` and `sign-image`, which is why its checks fail. \
+                                     The release it prepares is tracked in KEY-1288.",
+                                )
+                                .home(home),
+                            )
                             .child(
                                 Questionnaire::new("question", "Shall I fix acme/infra!103?")
                                     .choice("Push the fix to its branch", Some("It is your merge request."))

@@ -180,7 +180,7 @@ impl Connection {
     }
 
     /// Opens a session in `folder`. The config options the agent answered with are given to
-    /// `on_event` ([`Update::ConfigOptions`]) before this resolves.
+    /// `on_event` ([`Update::ConfigOptions`](gargouille_model::agent::Update::ConfigOptions)) before this resolves.
     ///
     /// # Errors
     ///
@@ -201,7 +201,7 @@ impl Connection {
 
     /// Sets config option `id` of `session` to `value`: a value id the select offers, a boolean
     /// for a boolean. The agent answers with every option, since one may change others: they are
-    /// given to `on_event` ([`Update::ConfigOptions`]) and returned.
+    /// given to `on_event` ([`Update::ConfigOptions`](gargouille_model::agent::Update::ConfigOptions)) and returned.
     ///
     /// # Errors
     ///

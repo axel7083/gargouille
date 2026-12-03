@@ -9,7 +9,7 @@ use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Collapsible, Composer,
     DescriptionList, DropdownMenu, IconName, InputState, ItemMark, ItemRow, Label, Marker, Menu, MenuItem, Message,
-    Questionnaire, RelativeTime, Segment, Source, SourceMark, StatusBar, StepState, Toolbar, Trace, TraceStep,
+    Questionnaire, RelativeTime, Segment, Source, SourceMark, StatusBar, StepState, Trace, TraceStep,
 };
 
 /// How the agent sorted an item.
@@ -192,15 +192,6 @@ pub(super) fn tool(id: &'static str, icon: IconName, label: &'static str) -> But
 /// A column, filling its parent.
 pub(super) fn column() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
-}
-
-/// The heading of an island: a title, a count, actions at the end.
-pub(super) fn heading(id: &'static str, title: &'static str, count: Option<usize>) -> Toolbar {
-    let toolbar = Toolbar::new(id, title).start(Label::new(title).font_weight(FontWeight::SEMIBOLD));
-    match count {
-        Some(count) => toolbar.start(Label::secondary(count.to_string())),
-        None => toolbar,
-    }
 }
 
 /// The list, grouped by what the agent decided: what needs you open, the rest folded.

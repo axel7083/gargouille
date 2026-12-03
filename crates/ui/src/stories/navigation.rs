@@ -11,8 +11,8 @@ use gpui_kit::{AnyElement, App, Window, div, rems, size};
 use super::Story;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
-    Breadcrumb, Button, ButtonVariant, Collapsible, IconName, Island, Label, PanelHeader, Rail, RailItem, Resizable,
-    Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, Toolbar,
+    AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, IconName, Island, Label, PanelHeader, Rail,
+    RailItem, Resizable, SidePanel, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, Toolbar,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -28,6 +28,24 @@ pub(super) fn stories() -> Vec<Story> {
             name: "sidebar",
             size: size(rems(19.), rems(30.)),
             render: sidebar,
+        },
+        Story {
+            component: "AppFrame",
+            name: "app-frame",
+            size: size(rems(110.), rems(24.)),
+            render: app_frame,
+        },
+        Story {
+            component: "SidePanel",
+            name: "side-panel",
+            size: size(rems(24.), rems(14.)),
+            render: side_panel,
+        },
+        Story {
+            component: "DocumentHead",
+            name: "document-head",
+            size: size(rems(52.), rems(6.)),
+            render: document_head,
         },
         Story {
             component: "PanelHeader",
@@ -340,5 +358,83 @@ fn panel_headers(_: &mut Window, _: &mut App) -> AnyElement {
         // At rest, then as the pointer over the panel shows it.
         .child(Island::new("at-rest", "At rest").child(header("rest", false)))
         .child(Island::new("hovered", "Hovered").child(header("hover", true)))
+        .into_any_element()
+}
+
+fn placeholder(text: &'static str) -> gpui_kit::Div {
+    div().p(Space::Md).child(Label::new(text).muted(true))
+}
+
+fn app_frame(_: &mut Window, _: &mut App) -> AnyElement {
+    AppFrame::new("frame")
+        .rail(
+            Rail::new("frame-rail", "Places")
+                .item(RailItem::new("frame-inbox", IconName::Inbox, "Inbox").active(true))
+                .item(RailItem::new("frame-agents", IconName::Bot, "Agents")),
+        )
+        .left(
+            SidePanel::new("frame-left", "Inbox")
+                .header(PanelHeader::new("frame-left-header", "Inbox").count(5))
+                .child(placeholder("The place's list")),
+        )
+        .center(
+            Island::new("frame-center", "Open")
+                .size_full()
+                .child(placeholder("What is open, in tabs")),
+        )
+        .right(
+            SidePanel::new("frame-right", "Details")
+                .header(PanelHeader::new("frame-right-header", "Details"))
+                .child(placeholder("The details of what is chosen")),
+        )
+        .status(StatusBar::new("frame-status", "Status").start(Label::new("Synced").muted(true)))
+        .into_any_element()
+}
+
+fn side_panel(_: &mut Window, _: &mut App) -> AnyElement {
+    SidePanel::new("panel", "Inbox")
+        .header(
+            PanelHeader::new("panel-header", "Inbox")
+                .count(5)
+                .action(
+                    Button::icon("panel-search", IconName::Search, "Search")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm),
+                )
+                .on_collapse("Hide the inbox", |_, _, _| {})
+                .show_actions(true),
+        )
+        .child(placeholder("Its content scrolls under the header."))
+        .into_any_element()
+}
+
+fn document_head(_: &mut Window, _: &mut App) -> AnyElement {
+    let tabs = TabBar::new("head-tabs")
+        .selected(0)
+        .tab(
+            Tab::new("acme/infra!88")
+                .icon(IconName::GitPullRequest)
+                .on_close("Close acme/infra!88", |_, _, _| {}),
+        )
+        .tab(
+            Tab::new("Sprint 12")
+                .icon(IconName::LayoutDashboard)
+                .on_close("Close Sprint 12", |_, _, _| {}),
+        );
+    Island::new("head-island", "Open")
+        .size_full()
+        .child(
+            DocumentHead::new("head", tabs)
+                .part(gpui_kit::component::Icon::new(IconName::FolderGit2), "acme/infra")
+                .part(
+                    gpui_kit::component::Icon::new(IconName::GitBranch),
+                    "update-1.3.x-files → 1.3.x",
+                )
+                .trailing(
+                    Button::icon("head-details", IconName::PanelRight, "Show the details")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm),
+                ),
+        )
         .into_any_element()
 }

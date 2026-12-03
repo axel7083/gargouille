@@ -117,7 +117,9 @@ fn check_deps() -> Result<()> {
     }
     let leaks = backend_crates_reaching_gpui(&metadata)?;
     if !leaks.is_empty() {
-        bail!("backend crates depend on gpui (only {UI_CRATES:?} may; the backend stays testable without a GPU): {leaks:?}");
+        bail!(
+            "backend crates depend on gpui (only {UI_CRATES:?} may; the backend stays testable without a GPU): {leaks:?}"
+        );
     }
     let async_runtimes = desktop_runtime_dependencies(&metadata);
     if !async_runtimes.is_empty() {

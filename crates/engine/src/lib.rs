@@ -241,11 +241,7 @@ impl Engine {
             started_at: Timestamp(Timestamp::now().0 - NOTIFY_GRACE_MS),
             config_warnings,
         });
-        runtime.spawn(sync::start(
-            Arc::clone(&shared),
-            options.kinds,
-            options.tokens,
-        ));
+        runtime.spawn(sync::start(Arc::clone(&shared), options.kinds, options.tokens));
         Ok(Self {
             shared,
             runtime: Some(runtime),

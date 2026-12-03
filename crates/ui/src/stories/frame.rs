@@ -410,6 +410,9 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
                 .flex_1()
                 .overflow_hidden()
                 .gap(Space::Lg)
+                .w_full()
+                .max_w(Width::Reading)
+                .mx_auto()
                 .px(Space::Xl)
                 .py(Space::Lg)
                 .child(Message::new("you", Author::You, "You").body(Label::new(
@@ -434,7 +437,7 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
                 .child(Marker::new("checks", IconName::LoaderCircle, "Checks running on acme/widget#42 · 11 of 12")),
         )
         .child(
-            div().px(Space::Lg).pb(Space::Md).child(
+            div().w_full().max_w(Width::Reading).mx_auto().px(Space::Lg).pb(Space::Md).child(
                 Composer::new("session-box", &input, "Message to Claude", "Send").agent(DropdownMenu::new(
                     Button::new("agent", "Claude · Opus").variant(ButtonVariant::Ghost).size(ControlSize::Sm),
                     |_, _| Menu::new().item(MenuItem::new("Claude").checked(true)),
@@ -769,7 +772,10 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
                     .flex_1()
                     .overflow_hidden()
                     .gap(Space::Lg)
-                    .px(Space::Xl)
+                    .w_full()
+                .max_w(Width::Reading)
+                .mx_auto()
+                .px(Space::Xl)
                     .py(Space::Lg)
                     .child(plan)
                     .child(Marker::new("m-plan", IconName::ListChecks, "Claude revised the plan: step 3 added · 20m"))
@@ -777,7 +783,7 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
                         "acme/infra!103 still calls the renamed tasks, so step 3 comes before the approval. I have a fix ready for it.",
                     ))),
             )
-            .child(div().px(Space::Lg).pb(Space::Md).child(Composer::new("task-box", &input, "Message to Claude", "Send"))),
+            .child(div().w_full().max_w(Width::Reading).mx_auto().px(Space::Lg).pb(Space::Md).child(Composer::new("task-box", &input, "Message to Claude", "Send"))),
     );
     let details = ticket_details(cx);
     frame(

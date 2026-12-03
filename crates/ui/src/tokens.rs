@@ -225,6 +225,9 @@ pub enum Width {
     Rail,
     /// A dock of facts beside what it describes: 300 px.
     Dock,
+    /// The most a conversation spreads, centred in what it is given: 1100 px, as in an IDE's
+    /// agent chat. Wider lines are hard to read.
+    Reading,
 }
 
 impl Width {
@@ -238,6 +241,7 @@ impl Width {
             Self::Sidebar => 240.,
             Self::Rail => 64.,
             Self::Dock => 300.,
+            Self::Reading => 1100.,
         })
     }
 }

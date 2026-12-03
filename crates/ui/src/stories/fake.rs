@@ -5,7 +5,7 @@ use gargouille_model::{ItemState, ItemType};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, FontWeight, Window, div};
 
-use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
+use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Collapsible, Composer,
     DescriptionList, DropdownMenu, IconName, InputState, ItemMark, ItemRow, Label, Marker, Menu, MenuItem, Message,
@@ -277,6 +277,9 @@ pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
                 .flex_1()
                 .overflow_hidden()
                 .gap(Space::Lg)
+                .w_full()
+                .max_w(Width::Reading)
+                .mx_auto()
                 .px(Space::Xl)
                 .py(Space::Lg)
                 .child(Marker::new("m-review", IconName::Eye, "Ada requested your review · 25 Nov"))
@@ -316,7 +319,7 @@ pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
                 ),
         )
         .child(
-            div().px(Space::Lg).pb(Space::Md).child(
+            div().w_full().max_w(Width::Reading).mx_auto().px(Space::Lg).pb(Space::Md).child(
                 Composer::new("composer-box", &input, "Message to Claude", "Send").agent(DropdownMenu::new(
                     Button::new("agent", "Claude · Opus").variant(ButtonVariant::Ghost).size(ControlSize::Sm),
                     |_, _| Menu::new().item(MenuItem::new("Claude").checked(true)).item(MenuItem::new("Codex")),

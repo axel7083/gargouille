@@ -13,7 +13,12 @@
 //! - `process`: the agent in its own process group (Unix) or job object (Windows), so that
 //!   stopping it ends every process it started;
 //! - `connection`: the agent, its capabilities, sessions and turns;
-//! - `v1`: the ACP v1 adapter.
+//! - `v1`: the ACP v1 adapter;
+//! - `recording` (features `test-support`, `recorder`): a recorded session, JSONL;
+//! - `replay` (feature `test-support`): the agent side of a recording, played to a client
+//!   (`fake-agent --replay`);
+//! - `recorder` (feature `recorder`): records a session with a real agent
+//!   (`cargo xtask record-agent`). The app enables neither feature.
 //!
 //! The app never answers a permission request for the user: until they can be asked, every
 //! request is answered "cancelled". The client advertises plans only: no file system, no
@@ -21,6 +26,12 @@
 
 mod connection;
 mod process;
+#[cfg(feature = "recorder")]
+pub mod recorder;
+#[cfg(any(feature = "test-support", feature = "recorder"))]
+pub mod recording;
+#[cfg(feature = "test-support")]
+pub mod replay;
 mod v1;
 
 use std::path::PathBuf;

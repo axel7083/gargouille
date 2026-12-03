@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 cargo_metadata.workspace = true
+# `record-agent`: the recorder, so the ACP SDK stays in `gargouille-agent`.
+gargouille-agent = { workspace = true, features = ["recorder"] }
 sha2.workspace = true
 
 [lints]

@@ -1,0 +1,51 @@
+# Agent recordings
+
+Sessions with coding agents, recorded by hand and replayed in the tests by
+`fake-agent --replay` ([testing](../../../../docs/testing.md#agent-recordings)). One folder per
+agent; `fake/` holds recordings of the fake agent itself, which exercise the format and the
+replay.
+
+## Format
+
+JSONL. The first line is the header; the format's `version` is required:
+
+```json
+{"version":1,"agent":{"name":"fake-agent","version":"0.1.0"},"scenario":"hello","root":"{root}"}
+```
+
+Then one line per JSON-RPC message, in the order seen: who sent it, when (milliseconds since
+the start) and the message as sent.
+
+```json
+{"from":"client","ms":2,"message":{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"{root}","mcpServers":[]}}}
+{"from":"agent","ms":2,"message":{"jsonrpc":"2.0","id":1,"result":{"sessionId":"…"}}}
+```
+
+Placeholders: `{root}` the session folder, `{home}` the home directory, `{user}` and `{host}`
+the user and host names, `{secret}` a token.
+
+## Recording
+
+By hand, with your own login, never in CI:
+
+```
+cargo xtask record-agent --out crates/agent/tests/recordings/<agent>/<scenario>.jsonl \
+  --scenario <scenario> [--folder <dir>] -- <agent command> [args]
+```
+
+A line is a prompt; `:cancel` cancels the turn, `:set <config id> <value>` sets a config option,
+`:quit` stops. A permission request takes an option's number, or `c`; a question form takes each
+field (empty: its default; `:decline`, `:cancel`). One recording per path through a conversation.
+
+A recording replayed through Gargouille's connection must contain what Gargouille answers: until
+the user can be asked, it cancels every permission request, so answer `c`.
+
+## Before committing
+
+The repository is public. The recorder prints what it scrubbed; then read the whole file:
+
+- no path outside `{root}` that names you, your machine or your projects;
+- no user name, host name, e-mail address or organisation other than placeholders;
+- no token, key, cookie or URL with credentials, including in tool call output;
+- no content from a real project: record in the throwaway folder (no `--folder`) or a sample one;
+- the scenario does what its name says, and nothing else.

@@ -15,7 +15,7 @@ outside it, such as a new major version or a new gpui-kit.
 
 | Crate | For | Why this one |
 |---|---|---|
-| `agent-client-protocol` (no features) | `gargouille-agent` only, in its `v1` adapter: talking to coding agents (ACP v1), and the fake agent of the tests | The protocol's own Rust SDK, maintained by its organisation (agentclientprotocol; authored by Zed). Without `process`: agents are spawned with tokio, so no async-io or async-process |
+| `agent-client-protocol` (no features) | `gargouille-agent` only, in its `v1` adapter: talking to coding agents (ACP v1); its recorder (the requests Gargouille sends) and the fake agent of the tests | The protocol's own Rust SDK, maintained by its organisation (agentclientprotocol; authored by Zed). Without `process`: agents are spawned with tokio, so no async-io or async-process |
 | `anyhow` | Errors in the app, `xtask` and test support | The standard for application errors |
 | `clap` | `gargouille`: the command line (`gargouille update`) | The standard; derive API |
 | `base64` | `gargouille-update`: reading the minisign key id | The standard; the version the updater and reqwest already use |
@@ -28,7 +28,7 @@ outside it, such as a new major version or a new gpui-kit.
 | `image` (PNG only) | `gargouille-ui` feature `test-support`: reading and writing golden images | Already in the graph through gpui, same version |
 | `etcetera` | `gargouille-platform`: the platform's data, config, state and cache directories | Follows XDG (so the Flatpak sandbox), Apple and Windows conventions; two publishers, released within the year. `directories` and `dirs` have one publisher, and `directories` no release since January 2025 |
 | `oo7` (0.6, `async-std`) | `gargouille-platform` on Linux: the Secret Service, or the Secret portal inside the Flatpak | Two publishers (linux-credentials); the one crate that does both. The version and features gpui already uses, so there is one copy and no tokio runtime is needed |
-| `regex` | `gargouille-model`: fencing untrusted text | rust-lang organisation |
+| `regex` | `gargouille-model`: fencing untrusted text; `gargouille-agent` feature `recorder`: token formats and names scrubbed from recordings | rust-lang organisation |
 | `reqwest` (rustls, no default provider) | `gargouille-source`: the HTTP client of every source kind | Already in the graph through the updater, same version; the de facto Rust HTTP client. One publisher (seanmonstar, hyper's author) |
 | `rustls` (ring) | `gargouille-source`: TLS for `reqwest`, verified against the system's trust store (internal certificate authorities) | rustls organisation; ring, as the updater already uses, so no aws-lc-rs and no OpenSSL |
 | `rusqlite` (bundled SQLite) | `gargouille-store`: the local database | Two publishers; bundles SQLite so every platform has the same version |

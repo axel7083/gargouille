@@ -11,6 +11,8 @@ mod projects;
 #[cfg(test)]
 mod tests;
 
+mod references;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,6 +47,18 @@ pub struct GitHub;
 impl SourceKind for GitHub {
     fn id(&self) -> &'static str {
         KIND
+    }
+
+    fn identity(&self) -> gargouille_model::SourceIdentity {
+        IDENTITY
+    }
+
+    fn find_references(
+        &self,
+        text: &str,
+        context: &gargouille_source::ReferenceContext,
+    ) -> Vec<gargouille_source::Found> {
+        references::find(self, text, context)
     }
 
     fn feed_kinds(&self) -> &'static [FeedKind] {

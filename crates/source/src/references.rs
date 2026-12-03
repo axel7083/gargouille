@@ -1,0 +1,231 @@
+//! Finding the items a text names: each kind recognises its own links and references
+//! ([`SourceKind::find_references`]); [`find_references`]
+//! asks every kind and merges their answers. Nothing here knows a kind by name.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use gargouille_model::ItemKey;
+
+use crate::SourceKind;
+
+/// A configured connection's host, by kind: where a bare `owner/repo#12` may live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceHost {
+    /// The kind's id: `github`.
+    pub kind: String,
+    /// The host, lower case: `github.com`.
+    pub host: String,
+}
+
+/// A container items are known in: a repository, a project, a Jira project key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Container {
+    /// The kind's id.
+    pub kind: String,
+    /// The host.
+    pub host: String,
+    /// Its path: `acme/widget`, `group/project`, `KEY`.
+    pub path: String,
+}
+
+/// What a text is read against: a bare `#12` means something only in a repository, `KEY-12` only
+/// when `KEY` is a known project.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReferenceContext {
+    /// The item the text is about (a conversation's): bare references are read in its container.
+    pub home: Option<ItemKey>,
+    /// The configured connections' hosts.
+    pub hosts: Vec<SourceHost>,
+    /// The containers items are known in.
+    pub containers: Vec<Container>,
+}
+
+impl ReferenceContext {
+    /// The hosts of `kind`, the configured ones first, then `default` when none is.
+    #[must_use]
+    pub fn hosts_of(&self, kind: &str, default: &str) -> Vec<String> {
+        let hosts: Vec<String> = self
+            .hosts
+            .iter()
+            .filter(|host| host.kind == kind)
+            .map(|host| host.host.clone())
+            .collect();
+        if hosts.is_empty() {
+            vec![default.to_owned()]
+        } else {
+            hosts
+        }
+    }
+
+    /// The home item, when it is of `kind`.
+    #[must_use]
+    pub fn home_of(&self, kind: &str) -> Option<&ItemKey> {
+        self.home.as_ref().filter(|home| home.kind() == kind)
+    }
+}
+
+/// A span of a text naming an item: its byte range, and the items it may be, likeliest first (a
+/// GitHub `#12` is an issue or a pull request; `acme/widget#12` may be on GitHub or GitLab).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// Where, in bytes.
+    pub range: Range<usize>,
+    /// What, likeliest first.
+    pub candidates: Vec<ItemKey>,
+}
+
+/// The items `text` names, by asking every kind: spans in order, without overlap. Where kinds
+/// find the same span, their candidates are merged, the home's kind first; where spans overlap,
+/// the longest wins (a link over a reference inside it).
+#[must_use]
+pub fn find_references(kinds: &[Arc<dyn SourceKind>], text: &str, context: &ReferenceContext) -> Vec<Found> {
+    let mut all: Vec<(Found, bool)> = kinds
+        .iter()
+        .flat_map(|kind| {
+            let home = context.home_of(kind.id()).is_some();
+            kind.find_references(text, context)
+                .into_iter()
+                .map(move |found| (found, home))
+        })
+        .collect();
+    // Longest first, then the home's kind first, so merging keeps the best order.
+    all.sort_by(|(a, a_home), (b, b_home)| {
+        (b.range.len(), b_home, std::cmp::Reverse(a.range.start)).cmp(&(
+            a.range.len(),
+            a_home,
+            std::cmp::Reverse(b.range.start),
+        ))
+    });
+    let mut kept: Vec<Found> = Vec::new();
+    for (found, _) in all {
+        if let Some(same) = kept.iter_mut().find(|kept| kept.range == found.range) {
+            for candidate in found.candidates {
+                if !same.candidates.contains(&candidate) {
+                    same.candidates.push(candidate);
+                }
+            }
+        } else if !kept
+            .iter()
+            .any(|kept| kept.range.start < found.range.end && found.range.start < kept.range.end)
+        {
+            kept.push(found);
+        }
+    }
+    kept.retain(|found| !found.candidates.is_empty());
+    kept.sort_by_key(|found| found.range.start);
+    kept
+}
+
+/// The links (`https://…`) of `text`, with their ranges: what a kind's
+/// [`SourceKind::parse_link`] is tried on.
+pub fn links(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+    text.match_indices("https://").map(move |(start, _)| {
+        let rest = &text[start..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`'))
+            .unwrap_or(rest.len());
+        // A sentence's punctuation or a closing bracket is not part of the link.
+        let link = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']);
+        (start..start + link.len(), link)
+    })
+}
+
+/// Whether the byte before `start` in `text` lets a reference start there: the text's start, or
+/// not a letter, digit, `/` or `_` (so `acme/widget#12` is not read as `#12`).
+#[must_use]
+pub fn starts_reference(text: &str, start: usize) -> bool {
+    text[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|before| !(before.is_alphanumeric() || matches!(before, '/' | '_' | '-' | '.')))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ConnectionConfig, Connector, FeedKind, Result, Secrets};
+    use gargouille_model::SourceIdentity;
+
+    /// A kind finding `acme/widget#12` as an issue on its own kind, and a link around it.
+    struct Kind(&'static str);
+
+    impl SourceKind for Kind {
+        fn id(&self) -> &'static str {
+            self.0
+        }
+        fn feed_kinds(&self) -> &'static [FeedKind] {
+            &[]
+        }
+        fn connect(&self, _: &ConnectionConfig, _: &dyn Secrets) -> Result<Arc<dyn Connector>> {
+            unimplemented!("not read")
+        }
+        fn identity(&self) -> SourceIdentity {
+            SourceIdentity {
+                id: self.0,
+                name: self.0,
+                mark: b"",
+                color_light: 0,
+                color_dark: 0,
+            }
+        }
+        fn find_references(&self, text: &str, _: &ReferenceContext) -> Vec<Found> {
+            let mut found = Vec::new();
+            if let Some(start) = text.find("acme/widget#12") {
+                found.push(Found {
+                    range: start..start + 14,
+                    candidates: vec![ItemKey::issue(self.0, "host", "acme/widget", 12)],
+                });
+            }
+            if let Some(start) = text.find("https://") {
+                found.push(Found {
+                    range: start..text.len(),
+                    candidates: vec![ItemKey::change(self.0, "host", "acme/widget", 12)],
+                });
+            }
+            found
+        }
+    }
+
+    fn kinds() -> Vec<Arc<dyn SourceKind>> {
+        vec![Arc::new(Kind("one")), Arc::new(Kind("two"))]
+    }
+
+    #[test]
+    fn kinds_finding_the_same_span_merge_their_candidates_home_first() {
+        let context = ReferenceContext {
+            home: Some(ItemKey::issue("two", "host", "x/y", 1)),
+            ..ReferenceContext::default()
+        };
+        let found = find_references(&kinds(), "see acme/widget#12", &context);
+        assert_eq!(found.len(), 1);
+        let kinds: Vec<&str> = found[0].candidates.iter().map(ItemKey::kind).collect();
+        assert_eq!(kinds, ["two", "one"]);
+    }
+
+    #[test]
+    fn a_longer_span_wins_over_one_inside_it() {
+        let text = "https://host/acme/widget#12";
+        let found = find_references(&kinds(), text, &ReferenceContext::default());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].range, 0..text.len());
+    }
+
+    #[test]
+    fn links_stop_at_space_and_sentence_punctuation() {
+        let text = "See https://example.com/a/b, then (https://example.com/c).";
+        let found: Vec<&str> = links(text).map(|(_, link)| link).collect();
+        assert_eq!(found, ["https://example.com/a/b", "https://example.com/c"]);
+        let (range, _) = links(text).next().unwrap();
+        assert_eq!(&text[range], "https://example.com/a/b");
+    }
+
+    #[test]
+    fn a_reference_starts_after_a_space_or_a_bracket_only() {
+        assert!(starts_reference("#12", 0));
+        assert!(starts_reference("see #12", 4));
+        assert!(starts_reference("(#12)", 1));
+        assert!(!starts_reference("widget#12", 6));
+        assert!(!starts_reference("a/b#12", 3));
+    }
+}

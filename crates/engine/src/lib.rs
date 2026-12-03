@@ -36,6 +36,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
+use gargouille_model::SourceIdentity;
 use gargouille_model::agent::{
     AgentDeletion, AgentReport, AgentSession, AnswerError, ConfigError, ConfigOption, ConfigValue, ConfiguredAgent,
     PermissionAnswer, QuestionAnswer, RequestId, SessionEvent, SessionKey, SessionSummary, StartOptions, StopReason,
@@ -50,6 +51,8 @@ pub use agents::{AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, NewAgent
 pub use attention::{Facts, care};
 pub use config::{SOURCES_VERSION, SourcesConfig};
 pub use gargouille_model::agent::AgentFailure;
+/// Finding the items a text names.
+pub use gargouille_source::{Container, Found, ReferenceContext, SourceHost};
 pub use gargouille_store::{Change, Commit, Entity as Changed, Origin};
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
@@ -233,6 +236,8 @@ impl std::fmt::Debug for Engine {
 
 pub(crate) struct Shared {
     store: Arc<Store>,
+    /// The source kinds this build knows.
+    kinds: Vec<Arc<dyn SourceKind>>,
     sources: SourcesConfig,
     agents: AgentsConfig,
     connectors: RwLock<HashMap<String, Arc<dyn Connector>>>,
@@ -328,6 +333,7 @@ impl Engine {
             background: std::sync::atomic::AtomicBool::new(false),
             started_at: Timestamp(Timestamp::now().0 - NOTIFY_GRACE_MS),
             config_warnings,
+            kinds: options.kinds.clone(),
         });
         runtime.spawn(sync::start(Arc::clone(&shared), options.kinds, options.tokens));
         Ok(Self {
@@ -342,6 +348,52 @@ impl Engine {
     ) -> Handle<T> {
         let runtime = self.runtime.as_ref().expect("the runtime lives until drop");
         Handle::spawn(runtime.handle(), work(Arc::clone(&self.shared)))
+    }
+
+    /// How each known source's items are shown.
+    pub fn identities(&self) -> Vec<SourceIdentity> {
+        self.shared.kinds.iter().map(|kind| kind.identity()).collect()
+    }
+
+    /// The items `text` names, read in `context`: each source finds its own
+    /// ([`gargouille_source::find_references`]).
+    pub fn find_references(&self, text: &str, context: &ReferenceContext) -> Vec<Found> {
+        gargouille_source::find_references(&self.shared.kinds, text, context)
+    }
+
+    /// What texts are read against: the configured connections' hosts, the containers of the
+    /// items known, and `home`, the item they are about.
+    pub fn reference_context(&self, home: Option<ItemKey>) -> Handle<ReferenceContext> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let hosts = shared
+                    .sources
+                    .connections
+                    .iter()
+                    .filter_map(|connection| {
+                        let rest = connection
+                            .url
+                            .split_once("://")
+                            .map_or(connection.url.as_str(), |(_, rest)| rest);
+                        let host = rest.split(['/', ':']).next()?.to_ascii_lowercase();
+                        Some(SourceHost {
+                            kind: connection.kind.clone(),
+                            host,
+                        })
+                    })
+                    .collect();
+                let entries = shared.store(|store| store.read(|r| r.entries())).await?;
+                let mut containers: Vec<Container> =
+                    entries.iter().map(|entry| container(&entry.row.item.key)).collect();
+                containers.sort();
+                containers.dedup();
+                Ok(ReferenceContext {
+                    home,
+                    hosts,
+                    containers,
+                })
+            })
+        })
     }
 
     /// The inbox: every feed's entries merged per item, with the care the rules give them.
@@ -740,3 +792,29 @@ async fn ready(shared: &Shared) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+/// The container `key` is in: its path, or for a ticket its key's project (`OCPBUGS`).
+fn container(key: &ItemKey) -> Container {
+    let path = match key.item() {
+        gargouille_model::ItemRef::Ticket(ticket) => ticket.split('-').next().unwrap_or(ticket).to_owned(),
+        _ => key.path().to_owned(),
+    };
+    Container {
+        kind: key.kind().to_owned(),
+        host: key.host().to_owned(),
+        path,
+    }
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    #[test]
+    fn a_ticket_is_in_its_project_and_a_change_in_its_repository() {
+        let ticket = container(&ItemKey::ticket("jira", "issues.acme.com", "KEY-12"));
+        assert_eq!((ticket.kind.as_str(), ticket.path.as_str()), ("jira", "KEY"));
+        let change = container(&ItemKey::change("github", "github.com", "acme/widget", 3));
+        assert_eq!(change.path, "acme/widget");
+    }
+}

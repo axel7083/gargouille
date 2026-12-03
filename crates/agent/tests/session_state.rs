@@ -41,11 +41,21 @@ fn drain(received: &mut mpsc::UnboundedReceiver<Event>) -> Vec<Update> {
     std::iter::from_fn(|| received.try_recv().ok().map(|event| event.update)).collect()
 }
 
-/// What `prompt` told, between `Running` and `Idle`.
+/// What `prompt` told in a new session, between `Running` and `Idle`.
 async fn told(connection: &Connection, received: &mut mpsc::UnboundedReceiver<Event>, prompt: &str) -> Vec<Update> {
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    told_in(connection, received, &session, prompt).await
+}
+
+/// What `prompt` told in `session`, between `Running` and `Idle`.
+async fn told_in(
+    connection: &Connection,
+    received: &mut mpsc::UnboundedReceiver<Event>,
+    session: &SessionId,
+    prompt: &str,
+) -> Vec<Update> {
     drain(received);
-    assert_eq!(connection.prompt(&session, prompt).await.unwrap(), StopReason::EndTurn);
+    assert_eq!(connection.prompt(session, prompt).await.unwrap(), StopReason::EndTurn);
     let updates = drain(received);
     assert_eq!(updates.first(), Some(&Update::State(SessionState::Running)));
     assert_eq!(
@@ -239,18 +249,62 @@ async fn a_value_not_offered_or_of_another_type_is_refused_without_asking_the_ag
 #[tokio::test]
 async fn the_agent_changing_its_options_replaces_them_an_unknown_type_dropped() {
     let (connection, mut received) = configured().await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    let updates = told(&connection, &mut received, "config-update").await;
+    let updates = told_in(&connection, &mut received, &session, "config-update").await;
 
     // `dial`, of a type no version has, is not one.
     assert_eq!(updates, [Update::ConfigOptions(options("smart", "low", false))]);
-    let session = SessionId(format!("fake-{}-0", std::process::id()));
     assert_eq!(connection.config_options(&session), options("smart", "low", false));
     // What can be set follows: `high` is offered now.
     connection
         .set_config_option(&session, "effort", ConfigValue::Id("high".into()))
         .await
         .unwrap();
+}
+
+/// The next `count` config options told.
+async fn next_options(received: &mut mpsc::UnboundedReceiver<Event>, count: usize) -> Vec<Vec<ConfigOption>> {
+    let mut told = Vec::new();
+    while told.len() < count {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), received.recv())
+            .await
+            .expect("the options are told")
+            .unwrap();
+        if let Update::ConfigOptions(options) = event.update {
+            told.push(options);
+        }
+    }
+    told
+}
+
+#[tokio::test]
+async fn options_answered_are_told_in_wire_order_before_an_update_right_after_them() {
+    let (connection, mut received) = connected(fake::Options {
+        session_config: Some(fake::FakeConfig::default()),
+        at_config: fake::AtConfig::AnswerThenUpdate,
+        ..fake::Options::default()
+    })
+    .await;
+
+    // The agent changes the model itself right after answering: its update is the last word.
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    assert_eq!(
+        next_options(&mut received, 2).await,
+        [options("fast", "low", false), options("smart", "low", false)]
+    );
+    assert_eq!(connection.config_options(&session), options("smart", "low", false));
+
+    let answered = connection
+        .set_config_option(&session, "model", ConfigValue::Id("fast".into()))
+        .await
+        .unwrap();
+    assert_eq!(answered, options("fast", "low", false));
+    assert_eq!(
+        next_options(&mut received, 2).await,
+        [options("fast", "low", false), options("smart", "low", false)]
+    );
+    assert_eq!(connection.config_options(&session), options("smart", "low", false));
 }
 
 #[tokio::test]
@@ -511,4 +565,82 @@ async fn a_turn_cancelled_with_every_tool_call_ended_reports_none() {
             .iter()
             .any(|update| matches!(update, Update::ToolCall(_)))
     );
+}
+
+/// `prompt` in `session`, cancelled once `Running`: how it ended, and what was told after.
+async fn cancelled(
+    connection: &Connection,
+    received: &mut mpsc::UnboundedReceiver<Event>,
+    session: &SessionId,
+    prompt: &str,
+) -> (StopReason, Vec<Update>) {
+    drain(received);
+    let (stop, ()) = tokio::join!(connection.prompt(session, prompt), async {
+        assert_eq!(
+            received.recv().await.unwrap().update,
+            Update::State(SessionState::Running)
+        );
+        connection.cancel(session).unwrap();
+    });
+    (stop.unwrap(), drain(received))
+}
+
+fn tool_calls(updates: &[Update]) -> Vec<&ToolCall> {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            Update::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_tool_call_an_ended_turn_left_unfinished_is_not_cancelled_with_the_next_turn() {
+    let (connection, mut received) = connected(fake::Options::default()).await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    // `tool-1` never ends.
+    let left = told_in(&connection, &mut received, &session, "tools-left").await;
+    assert_eq!(tool_calls(&left)[0].status, Some(ToolStatus::InProgress));
+
+    let (stop, updates) = cancelled(&connection, &mut received, &session, "wait").await;
+
+    assert_eq!(stop, StopReason::Cancelled);
+    assert_eq!(tool_calls(&updates), [] as [&ToolCall; 0]);
+}
+
+#[tokio::test]
+async fn a_late_update_of_a_tool_call_reported_cancelled_is_not_cancelled_with_the_next_turn() {
+    let (connection, mut received) = connected(fake::Options::default()).await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    let (stop, ()) = tokio::join!(connection.prompt(&session, "tools-late"), async {
+        loop {
+            if let Update::ToolCall(call) = received.recv().await.unwrap().update {
+                assert_eq!(call.id, "tool-1");
+                break;
+            }
+        }
+        connection.cancel(&session).unwrap();
+    });
+    assert_eq!(stop.unwrap(), StopReason::Cancelled);
+    // Reported cancelled, then the agent's late word: in progress.
+    let late: Vec<_> = drain(&mut received)
+        .into_iter()
+        .filter_map(|update| match update {
+            Update::ToolCall(call) => Some((call.id, call.status)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        late,
+        [
+            ("tool-1".to_owned(), Some(ToolStatus::Cancelled)),
+            ("tool-1".to_owned(), Some(ToolStatus::InProgress)),
+        ]
+    );
+
+    let (stop, updates) = cancelled(&connection, &mut received, &session, "wait").await;
+
+    assert_eq!(stop, StopReason::Cancelled);
+    assert_eq!(tool_calls(&updates), [] as [&ToolCall; 0]);
 }

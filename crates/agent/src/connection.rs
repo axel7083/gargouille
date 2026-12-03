@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gargouille_model::agent::{
     AgentFailure, AgentReport, CloseReason, ConfigError, ConfigOption, ConfigValue, Event, PermissionAnswer,
-    QuestionAnswer, RequestId, SessionId, SignInKind, StopReason, Update,
+    QuestionAnswer, RequestId, SessionId, SignInKind, StopReason,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -188,13 +188,7 @@ impl Connection {
     pub async fn new_session(&self, folder: &Path) -> Result<SessionId> {
         let folder = std::path::absolute(folder).map_err(Error::other)?;
         let session = self.wire.new_session(&folder).await;
-        let (session, options) = self.explain(session).await?;
-        if let Some(options) = options {
-            self.requests.emit(Event {
-                session: Some(session.clone()),
-                update: Update::ConfigOptions(options),
-            });
-        }
+        let session = self.explain(session).await?;
         lock(&self.sessions).push(session.clone());
         Ok(session)
     }
@@ -225,12 +219,7 @@ impl Connection {
             .ok_or_else(|| ConfigError::UnknownOption(id.to_owned()))?
             .check(&value)?;
         let options = self.wire.set_config_option(session, id, value).await;
-        let options = self.explain(options).await?;
-        self.requests.emit(Event {
-            session: Some(session.clone()),
-            update: Update::ConfigOptions(options.clone()),
-        });
-        Ok(options)
+        self.explain(options).await
     }
 
     /// Sends `text` to `session`; resolves when the turn ends, after its updates were given to
@@ -268,10 +257,11 @@ impl Connection {
     /// Asks the agent to end `session`'s current turn: its prompt resolves with
     /// [`StopReason::Cancelled`]. Updates sent until then still arrive.
     ///
-    /// As ACP v1 asks: `session/cancel` is sent, then each tool call of the session not yet
-    /// ended is told [`ToolStatus::Cancelled`] (what the agent tells about it afterwards still
-    /// arrives), and every request of the session still waiting for the user is answered
-    /// "cancelled" (a question `cancel`), and closed ([`CloseReason::TurnCancelled`]).
+    /// As ACP v1 asks: `session/cancel` is sent, then every request of the session still waiting
+    /// for the user is answered "cancelled" (a question `cancel`) and closed
+    /// ([`CloseReason::TurnCancelled`]), and each tool call of the turn not yet ended is told
+    /// [`ToolStatus::Cancelled`] (what the agent tells about it afterwards still arrives). A
+    /// request arriving meanwhile or later in the turn is answered "cancelled" unseen.
     ///
     /// [`ToolStatus::Cancelled`]: gargouille_model::agent::ToolStatus::Cancelled
     ///
@@ -280,10 +270,7 @@ impl Connection {
     /// When the agent stopped.
     pub fn cancel(&self, session: &SessionId) -> Result<()> {
         lock(&self.cancelled).insert(session.clone());
-        let sent = self.wire.cancel(session);
-        self.requests.cancel_tool_calls(session);
-        self.requests.close_session(session, CloseReason::TurnCancelled);
-        sent
+        self.requests.cancel_turn(session, || self.wire.cancel(session))
     }
 
     /// Answers permission request `id` with the user's `answer`; it closes

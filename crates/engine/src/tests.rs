@@ -1223,6 +1223,30 @@ fn a_choice_no_longer_offered_is_skipped_and_kept_and_an_equal_one_not_sent() {
 }
 
 #[test]
+fn an_agent_crashing_while_a_remembered_choice_is_set_fails_the_session() {
+    use gargouille_model::agent::ConfigValue;
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--config-options", "--crash-on-set-config"]);
+    engine
+        .shared
+        .store
+        .write(|w| w.set_agent_choice("fake", "fast", &ConfigValue::Boolean(true), Timestamp(1)))
+        .unwrap();
+
+    let result = start_session(&engine, &dir);
+
+    let Err(Error::Agent(crate::AgentFailure::Crashed { stderr, .. })) = result else {
+        panic!("not a crash: {result:?}");
+    };
+    assert!(
+        stderr.ends_with("fake-agent: crashing at session/set_config_option"),
+        "{stderr}"
+    );
+    assert_eq!(engine.shared.sessions.count(), 0);
+}
+
+#[test]
 fn a_config_value_not_offered_is_refused_and_not_remembered() {
     use gargouille_model::agent::{ConfigError, ConfigValue};
 

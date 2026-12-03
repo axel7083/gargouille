@@ -64,6 +64,12 @@ impl Sessions {
             .ok_or_else(|| Error::UnknownSession(session.clone()))
     }
 
+    /// How many sessions run.
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> usize {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
     /// The agent request `id` waits on.
     fn asking(&self, id: RequestId) -> Result<Arc<Connection>> {
         self.requests
@@ -247,7 +253,10 @@ pub(crate) async fn start(shared: Arc<Shared>, agent: String, folder: PathBuf) -
         Ok(session) => session,
         Err(error) => return stopped(connection, Err(error)).await,
     };
-    remembered(&shared, &agent, &connection, &session).await;
+    // The agent gone meanwhile: ended, the failure told.
+    if let Err(error) = remembered(&shared, &agent, &connection, &session).await {
+        return stopped(connection, Err(error)).await;
+    }
     let mut sessions = shared.sessions.running.lock().unwrap_or_else(PoisonError::into_inner);
     if sessions.contains_key(&session) {
         // Dropping the connection ends its agent.
@@ -264,24 +273,38 @@ pub(crate) async fn start(shared: Arc<Shared>, agent: String, folder: PathBuf) -
 /// Sets on `session`, new, the config options the user chose for `agent` and it still offers
 /// with that value, where they differ: in the agent's order, the options read again after each
 /// one, since one may change the others (a model, its efforts). A choice not offered is kept for
-/// later sessions. Nothing here fails the session: a failure is logged.
-async fn remembered(shared: &Shared, agent: &str, connection: &Connection, session: &SessionId) {
+/// later sessions. A choice refused is logged; only the agent stopping or crashing fails the
+/// session.
+async fn remembered(
+    shared: &Shared,
+    agent: &str,
+    connection: &Connection,
+    session: &SessionId,
+) -> gargouille_agent::Result<()> {
     let id = agent.to_owned();
     let choices = match shared.store(move |store| store.read(|r| r.agent_choices(&id))).await {
         Ok(choices) => choices.into_iter().collect::<HashMap<_, _>>(),
         Err(error) => {
             tracing::warn!(agent, "cannot read the agent's remembered choices: {error}");
-            return;
+            return Ok(());
         }
     };
     // Each option is set once at most: an agent changing it back cannot loop.
     let mut tried = HashSet::new();
     while let Some((id, value)) = next_choice(&connection.config_options(session), &choices, &tried) {
         tried.insert(id.clone());
-        if let Err(error) = connection.set_config_option(session, &id, value).await {
-            tracing::warn!(agent, %session, option = id, "cannot set a remembered choice: {error}");
+        match connection.set_config_option(session, &id, value).await {
+            Ok(_) => {}
+            Err(
+                error @ (gargouille_agent::Error::Stopped
+                | gargouille_agent::Error::Failure(AgentFailure::Crashed { .. })),
+            ) => {
+                return Err(error);
+            }
+            Err(error) => tracing::warn!(agent, %session, option = id, "cannot set a remembered choice: {error}"),
         }
     }
+    Ok(())
 }
 
 /// The first of `options` with a choice it allows and does not have, not `tried` yet.

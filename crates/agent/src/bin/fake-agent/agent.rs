@@ -41,6 +41,9 @@
 //! - `info`: the session's title and last activity, then the title cleared (the time unchanged);
 //! - `tools-wait`: tool calls `tool-1` in progress, `tool-2` pending and `tool-3` completed, waits
 //!   for the turn to be cancelled, then completes `tool-1` and ends `Cancelled`;
+//! - `tools-left`: tool call `tool-1` in progress, never ended, then `EndTurn`;
+//! - `tools-late`: tool call `tool-1` in progress, waits for the turn to be cancelled, then tells
+//!   it in progress again (late) and ends `Cancelled`;
 //! - anything else: `Hello, ` and `world` (one message), a plan, a tool call started then
 //!   completed, the plan again with its step done, `EndTurn`. The plan is a `plan_update` when the
 //!   client advertised `plan`, a v1 `plan` otherwise.
@@ -54,7 +57,9 @@
 //! request before answering it, or then fail it; [`Options::ask_at_new_session`] asks one about
 //! the new session as it answers `session/new`. With [`Options::session_config`], a session has
 //! config options ([`FakeConfig`]): a grouped `model`, an `effort` whose values depend on the
-//! model, and a boolean `fast`; `session/set_config_option` changes them.
+//! model, and a boolean `fast`; `session/set_config_option` changes them. [`Options::at_config`]
+//! can change the model right after answering `session/new` or `session/set_config_option`, or
+//! crash at `session/set_config_option`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -104,6 +109,23 @@ pub struct Options {
     /// The config options a new session starts with, if any (`--config-options`: the default
     /// ones).
     pub session_config: Option<FakeConfig>,
+    /// What it does at `session/new` and `session/set_config_option` besides answering them.
+    pub at_config: AtConfig,
+}
+
+/// What the fake agent does at `session/new` and `session/set_config_option` besides answering
+/// them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AtConfig {
+    /// Nothing.
+    #[default]
+    Answer,
+    /// It changes the model itself right after answering ([`FakeConfig::changed_by_the_agent`])
+    /// (`--update-after-config`).
+    AnswerThenUpdate,
+    /// It exits with status 3 at `session/set_config_option` instead, as a process only
+    /// ([`Options::exits`]); answers with an error otherwise (`--crash-on-set-config`).
+    Crash,
 }
 
 /// What the fake agent does at `initialize` besides answering it.
@@ -129,15 +151,13 @@ where
     R: AsyncRead + Send + 'static,
     W: AsyncWrite + Send + 'static,
 {
-    let opened = Arc::new(Opened::new(options.session_config));
+    let opened = Arc::new(Opened::new(options.session_config, options.at_config, options.exits));
     let (on_new, on_close, on_config) = (Arc::clone(&opened), Arc::clone(&opened), Arc::clone(&opened));
     let sign_in = options.sign_in;
     let (on_new_sign_in, on_authenticate, on_logout) = (sign_in.clone(), sign_in.clone(), sign_in.clone());
     let (logout, exits) = (options.logout, options.exits);
-    let cancelled = Arc::new(Notify::new());
-    let on_cancel = Arc::clone(&cancelled);
-    let client = Arc::new(Mutex::new(None::<InitializeRequest>));
-    let on_initialize = Arc::clone(&client);
+    let (cancelled, on_cancel) = shared(Notify::new());
+    let (client, on_initialize) = shared(Mutex::new(None::<InitializeRequest>));
     let (can_close, closed) = (options.closed.is_some(), options.closed);
     let (at_initialize, ask_at_new_session) = (options.at_initialize, options.ask_at_new_session);
     let early_answer = Arc::new(Mutex::new(None::<String>));
@@ -169,13 +189,15 @@ where
                 if ask_at_new_session {
                     ask_early(&cx, &json!({ "sessionId": session }), Arc::clone(&on_new_answer))?;
                 }
-                responder.respond(NewSessionResponse::new(session).config_options(options))
+                responder.respond(NewSessionResponse::new(session.clone()).config_options(options))?;
+                on_new.answered(&cx, &session)
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: SetSessionConfigOptionRequest, responder, _cx| {
-                responder.respond_with_result(on_config.set_config(&request))
+            async move |request: SetSessionConfigOptionRequest, responder, cx: ConnectionTo<Client>| {
+                responder.respond_with_result(on_config.set_config(&request))?;
+                on_config.answered(&cx, &request.session_id.0)
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -286,14 +308,19 @@ struct Opened {
     ids: Mutex<HashMap<String, Option<FakeConfig>>>,
     /// The config options a new session starts with.
     start: Option<FakeConfig>,
+    at_config: AtConfig,
+    /// It runs as a process ([`Options::exits`]).
+    exits: bool,
 }
 
 impl Opened {
-    fn new(start: Option<FakeConfig>) -> Self {
+    fn new(start: Option<FakeConfig>, at_config: AtConfig, exits: bool) -> Self {
         Self {
             next: AtomicU32::new(0),
             ids: Mutex::default(),
             start,
+            at_config,
+            exits,
         }
     }
 
@@ -319,6 +346,13 @@ impl Opened {
         &self,
         request: &SetSessionConfigOptionRequest,
     ) -> agent_client_protocol::Result<SetSessionConfigOptionResponse> {
+        if self.at_config == AtConfig::Crash {
+            if self.exits {
+                eprintln!("fake-agent: crashing at session/set_config_option");
+                std::process::exit(3);
+            }
+            return Err(agent_client_protocol::Error::internal_error());
+        }
         let mut ids = lock(&self.ids);
         let Some(Some(config)) = ids.get_mut(&*request.session_id.0) else {
             return Err(SchemaError::session_not_found(request.session_id.clone()).into());
@@ -329,8 +363,23 @@ impl Opened {
         Ok(SetSessionConfigOptionResponse::new(config.options()))
     }
 
-    /// The agent changes `session`'s model itself ([`FakeConfig::changed_by_the_agent`]): the
-    /// `session/update` telling it.
+    /// `session/new` or `session/set_config_option` about `session` was answered: with
+    /// [`AtConfig::AnswerThenUpdate`], the agent changes its model right after.
+    fn answered(&self, cx: &ConnectionTo<Client>, session: &str) -> agent_client_protocol::Result<()> {
+        if self.at_config == AtConfig::AnswerThenUpdate {
+            self.tell_changed(cx, session)?;
+        }
+        Ok(())
+    }
+
+    /// The agent changes `session`'s model itself ([`FakeConfig::changed_by_the_agent`]) and tells
+    /// it.
+    fn tell_changed(&self, cx: &ConnectionTo<Client>, session: &str) -> agent_client_protocol::Result<()> {
+        let update = self.changed_by_the_agent(session);
+        cx.send_notification(UntypedMessage::new("session/update", update)?)
+    }
+
+    /// The agent changes `session`'s model itself: the `session/update` telling it.
     fn changed_by_the_agent(&self, session: &str) -> serde_json::Value {
         let mut ids = lock(&self.ids);
         let options = ids
@@ -446,16 +495,23 @@ async fn turn(
         }
         "/review" => say(message("reviewed", "msg-1"))?,
         echo if echo.starts_with("/echo ") => say(message(&echo["/echo ".len()..], "msg-1"))?,
-        "config-update" => {
-            let update = asked.opened.changed_by_the_agent(&session.0);
-            cx.send_notification(UntypedMessage::new("session/update", update)?)?;
-        }
+        "config-update" => asked.opened.tell_changed(cx, &session.0)?,
         "tools-wait" => {
             for update in told(&prompt, client) {
                 say(update)?;
             }
             cancelled.notified().await;
             say(completed("tool-1"))?;
+            return Ok(Some(StopReason::Cancelled));
+        }
+        "tools-left" => say(running("tool-1"))?,
+        "tools-late" => {
+            say(running("tool-1"))?;
+            cancelled.notified().await;
+            say(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                "tool-1",
+                ToolCallUpdateFields::new().status(ToolCallStatus::InProgress),
+            )))?;
             return Ok(Some(StopReason::Cancelled));
         }
         "early-answer" => say(message(
@@ -588,6 +644,15 @@ fn client_said(client: Option<&InitializeRequest>) -> String {
             serde_json::to_string(&client.client_capabilities).unwrap_or_default(),
         )
     })
+}
+
+/// Tool call `id`, started.
+fn running(id: &str) -> SessionUpdate {
+    SessionUpdate::ToolCall(
+        ToolCall::new(id.to_owned(), "Run the tests")
+            .kind(ToolKind::Execute)
+            .status(ToolCallStatus::InProgress),
+    )
 }
 
 fn completed(id: &str) -> SessionUpdate {
@@ -795,6 +860,12 @@ impl FakeConfig {
         }
         Ok(())
     }
+}
+
+/// `value`, shared twice.
+fn shared<T>(value: T) -> (Arc<T>, Arc<T>) {
+    let value = Arc::new(value);
+    (Arc::clone(&value), value)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

@@ -7,8 +7,8 @@
 //! One arriving once its turn is cancelled, or once the agent stopped, is answered "cancelled" at
 //! once and only told closed: the user never sees it.
 //!
-//! What goes by is followed too: each session's config options, as last told, and its tool calls
-//! not yet ended, which cancelling a turn reports cancelled.
+//! What goes by is followed too: each session's config options, as last told, and the tool calls
+//! of its turn not yet ended, which cancelling the turn reports cancelled.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -56,7 +56,8 @@ struct Inner {
     stopped: bool,
     /// Each session's config options, as last told.
     config: HashMap<SessionId, Vec<ConfigOption>>,
-    /// Each session's tool calls not yet ended, in the order they started.
+    /// The tool calls of each session's turn not yet ended, in the order they started; forgotten
+    /// when a turn starts or ends.
     unfinished: HashMap<SessionId, Vec<String>>,
 }
 
@@ -140,11 +141,23 @@ impl Requests {
         lock(&self.inner).config.get(session).cloned()
     }
 
-    /// The turn of `session` is cancelled: each of its tool calls not yet ended is told
-    /// [`ToolStatus::Cancelled`] at once. What the agent tells about them afterwards still goes
-    /// by.
-    pub(crate) fn cancel_tool_calls(&self, session: &SessionId) {
+    /// Cancels the turn of `session`, all under one lock: no request of it is shown meanwhile.
+    /// Every request of it until the turn ends is answered "cancelled" unseen; `send_cancel`
+    /// sends `session/cancel`; then each request of it waiting is answered "cancelled" and closed
+    /// ([`CloseReason::TurnCancelled`]), and each of its tool calls not yet ended is told
+    /// [`ToolStatus::Cancelled`]. What the agent tells about them afterwards still goes by.
+    /// Gives what `send_cancel` gave.
+    pub(crate) fn cancel_turn(&self, session: &SessionId, send_cancel: impl FnOnce() -> Result<()>) -> Result<()> {
         let mut inner = lock(&self.inner);
+        if inner.running.contains(session) {
+            inner.cancelling.insert(session.clone());
+        }
+        let sent = send_cancel();
+        self.close_where(
+            &mut inner,
+            |asked| asked.session() == Some(session),
+            CloseReason::TurnCancelled,
+        );
         for id in inner.unfinished.remove(session).unwrap_or_default() {
             (self.on_event)(Event {
                 session: Some(session.clone()),
@@ -155,6 +168,7 @@ impl Requests {
                 }),
             });
         }
+        sent
     }
 
     /// A turn of `session` starts: `Running`.
@@ -162,14 +176,17 @@ impl Requests {
         let mut inner = lock(&self.inner);
         inner.running.insert(session.clone());
         inner.cancelling.remove(session);
+        inner.unfinished.remove(session);
         self.state(session, SessionState::Running);
     }
 
-    /// The turn of `session` ended: `Idle`.
+    /// The turn of `session` ended: `Idle`. A tool call it left unfinished is not the next
+    /// turn's.
     pub(crate) fn turn_ended(&self, session: &SessionId, stop_reason: StopReason) {
         let mut inner = lock(&self.inner);
         inner.running.remove(session);
         inner.cancelling.remove(session);
+        inner.unfinished.remove(session);
         self.state(session, SessionState::Idle { stop_reason });
     }
 
@@ -251,16 +268,6 @@ impl Requests {
             let answer = pending.asked.dismissed();
             self.close(&inner, pending, answer, CloseReason::Withdrawn);
         }
-    }
-
-    /// Answers every request of `session` "cancelled". When its running turn is cancelled
-    /// ([`CloseReason::TurnCancelled`]), so is every request of it until the turn ends.
-    pub(crate) fn close_session(&self, session: &SessionId, why: CloseReason) {
-        let mut inner = lock(&self.inner);
-        if why == CloseReason::TurnCancelled && inner.running.contains(session) {
-            inner.cancelling.insert(session.clone());
-        }
-        self.close_where(&mut inner, |asked| asked.session() == Some(session), why);
     }
 
     /// Answers every request "cancelled"; with [`CloseReason::Stopped`], every later one too.

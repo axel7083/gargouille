@@ -145,18 +145,26 @@ fn config_option(option: acp::SessionConfigOption) -> Option<ConfigOption> {
         id: option.id.0.to_string(),
         name: option.name,
         description: option.description,
-        category: option.category.map(|category| match category {
-            acp::SessionConfigOptionCategory::Mode => ConfigCategory::Mode,
-            acp::SessionConfigOptionCategory::Model => ConfigCategory::Model,
-            acp::SessionConfigOptionCategory::ModelConfig => ConfigCategory::ModelConfig,
-            acp::SessionConfigOptionCategory::ThoughtLevel => ConfigCategory::ThoughtLevel,
-            // Not a stable variant of the SDK yet.
-            acp::SessionConfigOptionCategory::Other(other) if other == "speed" => ConfigCategory::Speed,
-            acp::SessionConfigOptionCategory::Other(other) => ConfigCategory::Other(other),
-            other => ConfigCategory::Other(wire_name(serde_json::to_value(&other))),
-        }),
+        category: option.category.map(config_category),
         kind,
     })
+}
+
+fn config_category(category: acp::SessionConfigOptionCategory) -> ConfigCategory {
+    let name = match category {
+        acp::SessionConfigOptionCategory::Mode => return ConfigCategory::Mode,
+        acp::SessionConfigOptionCategory::Model => return ConfigCategory::Model,
+        acp::SessionConfigOptionCategory::ModelConfig => return ConfigCategory::ModelConfig,
+        acp::SessionConfigOptionCategory::ThoughtLevel => return ConfigCategory::ThoughtLevel,
+        acp::SessionConfigOptionCategory::Other(other) => other,
+        other => wire_name(serde_json::to_value(&other)),
+    };
+    // By name: `Other("speed")` in this SDK, a variant of its own in a later one.
+    if name == "speed" {
+        ConfigCategory::Speed
+    } else {
+        ConfigCategory::Other(name)
+    }
 }
 
 fn config_choice(choice: acp::SessionConfigSelectOption) -> ConfigChoice {
@@ -356,6 +364,19 @@ mod tests {
             panic!("not a tool call");
         };
         assert_eq!(unchanged.raw_input, None);
+    }
+
+    #[test]
+    fn speed_is_a_category_whichever_variant_the_sdk_reads_it_as() {
+        // `Speed` with `unstable_speed_config_category`, as the tests build the SDK: a later SDK.
+        let read: acp::SessionConfigOptionCategory = serde_json::from_value(json!("speed")).unwrap();
+        assert!(!matches!(read, acp::SessionConfigOptionCategory::Other(_)), "{read:?}");
+        assert_eq!(config_category(read), ConfigCategory::Speed);
+        // This SDK.
+        assert_eq!(
+            config_category(acp::SessionConfigOptionCategory::Other("speed".into())),
+            ConfigCategory::Speed
+        );
     }
 
     fn from_wire(update: Json) -> Update {

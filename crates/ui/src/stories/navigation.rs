@@ -11,8 +11,8 @@ use gpui_kit::{AnyElement, App, Window, div, rems, size};
 use super::Story;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
-    Breadcrumb, Button, ButtonVariant, Collapsible, IconName, Label, Rail, RailItem, Resizable, Sidebar, SidebarGroup,
-    SidebarItem, StatusBar, Tab, TabBar, TabVariant, Toolbar,
+    Breadcrumb, Button, ButtonVariant, Collapsible, IconName, Island, Label, PanelHeader, Rail, RailItem, Resizable,
+    Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, Toolbar,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -28,6 +28,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "sidebar",
             size: size(rems(19.), rems(30.)),
             render: sidebar,
+        },
+        Story {
+            component: "PanelHeader",
+            name: "panel-headers",
+            size: size(rems(30.), rems(7.)),
+            render: panel_headers,
         },
         Story {
             component: "Rail",
@@ -307,5 +313,32 @@ fn rail_items(_: &mut Window, _: &mut App) -> AnyElement {
             ]
             .map(|item| div().w(crate::tokens::Width::Rail).child(item)),
         )
+        .into_any_element()
+}
+
+fn panel_headers(_: &mut Window, _: &mut App) -> AnyElement {
+    let header = |id: &'static str, show: bool| {
+        PanelHeader::new(id, "Inbox")
+            .count(5)
+            .action(
+                Button::icon((id, 1usize), IconName::Search, "Search")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm),
+            )
+            .action(
+                Button::icon((id, 2usize), IconName::ChevronsUpDown, "Fold all")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm),
+            )
+            .on_collapse("Hide the inbox", |_, _, _| {})
+            .show_actions(show)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Sm)
+        // At rest, then as the pointer over the panel shows it.
+        .child(Island::new("at-rest", "At rest").child(header("rest", false)))
+        .child(Island::new("hovered", "Hovered").child(header("hover", true)))
         .into_any_element()
 }

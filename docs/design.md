@@ -141,6 +141,7 @@ and behave the same. Every link and card has a `ContextMenu`.
 | `Breadcrumb` | Where the user is, as a path | [Breadcrumb](https://www.shadcn-svelte.com/docs/components/breadcrumb) | |
 | `Collapsible` | A titled part that opens and closes, the chevron before the title | [Collapsible](https://www.shadcn-svelte.com/docs/components/collapsible) | open, a count, trailing actions |
 | `Toolbar` | Controls at the top of a panel, at its start and end | gpui-kit's toolbar | |
+| `PanelHeader` | A panel's title and count; its actions and collapse button show only while the pointer is over the panel | JetBrains' tool windows | forced visible with the focus |
 | `StatusBar` | The line at the bottom of the window | gpui-kit's status bar | |
 | `Resizable` | Panels with handles between them | [Resizable](https://www.shadcn-svelte.com/docs/components/resizable) | horizontal, vertical |
 

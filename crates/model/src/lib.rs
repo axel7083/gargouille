@@ -1,10 +1,11 @@
 //! Gargouille's plain types, shared by the backend and the desktop app.
 //!
 //! No I/O and no gpui: a source kind fills these types, the store keeps them, the frontends show
-//! them. A capability a source lacks is visible as a missing `Section` or `Action`, never as
+//! them. [`agent`] holds the types of sessions with coding agents. A capability a source lacks is visible as a missing `Section` or `Action`, never as
 //! source-specific code in the app.
 
 mod action;
+pub mod agent;
 mod feed;
 mod item;
 mod key;

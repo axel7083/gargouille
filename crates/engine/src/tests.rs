@@ -595,3 +595,127 @@ fn a_frontend_that_listens_before_syncing_misses_nothing() {
     polled_after(&engine, 0);
     assert_eq!(last_poll(&engine), 1, "one loop per feed, however often it is asked");
 }
+
+// ----- agent sessions -----
+
+/// The fake agent `gargouille-agent` builds, next to this test binary's target directory: a
+/// workspace test run (`cargo test --workspace`, `cargo nextest run --workspace`) builds it.
+fn fake_agent() -> crate::AgentCommand {
+    let name = format!("fake-agent{}", std::env::consts::EXE_SUFFIX);
+    let exe = std::env::current_exe().unwrap();
+    let program = exe
+        .ancestors()
+        .map(|dir| dir.join(&name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "no {name} above {}: run the tests of the whole workspace",
+                exe.display()
+            )
+        });
+    crate::AgentCommand {
+        program,
+        args: Vec::new(),
+        env: Vec::new(),
+    }
+}
+
+/// The agent's words, in order.
+fn said(events: &[gargouille_model::agent::Event]) -> String {
+    use gargouille_model::agent::{MessageChunk, MessageRole, Update};
+
+    events
+        .iter()
+        .filter_map(|event| match &event.update {
+            Update::Message(MessageChunk {
+                role: MessageRole::Agent,
+                text,
+                ..
+            }) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_session_streams_its_updates_and_ends_its_turn() {
+    use gargouille_model::agent::{SessionState, StopReason, Update};
+
+    let dir = TempDir::new();
+    let engine = start(&dir, &Arc::new(Script::default()));
+    let mut events = engine.agent_events();
+
+    let session = futures::executor::block_on(engine.start_session(fake_agent(), dir.0.clone())).unwrap();
+    let stop = futures::executor::block_on(engine.prompt(session.clone(), "hello".into())).unwrap();
+
+    assert_eq!(stop, StopReason::EndTurn);
+    // Published before the turn ended.
+    let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert!(received.iter().all(|event| event.session == session));
+    assert_eq!(said(&received), "Hello, world");
+    assert!(
+        received
+            .iter()
+            .any(|event| matches!(&event.update, Update::ToolCall(call) if call.id == "call-1"))
+    );
+    assert_eq!(received.first().unwrap().update, Update::State(SessionState::Running));
+    assert_eq!(
+        received.last().unwrap().update,
+        Update::State(SessionState::Idle {
+            stop_reason: StopReason::EndTurn
+        })
+    );
+
+    futures::executor::block_on(engine.stop_session(session.clone())).unwrap();
+    assert!(matches!(
+        futures::executor::block_on(engine.prompt(session, "hello".into())),
+        Err(Error::UnknownSession(_))
+    ));
+}
+
+#[test]
+fn a_turn_is_cancelled_through_the_engine() {
+    use gargouille_model::agent::StopReason;
+
+    let dir = TempDir::new();
+    let engine = start(&dir, &Arc::new(Script::default()));
+    let session = futures::executor::block_on(engine.start_session(fake_agent(), dir.0.clone())).unwrap();
+
+    let turn = engine.prompt(session.clone(), "wait".into());
+    futures::executor::block_on(engine.cancel_turn(session.clone())).unwrap();
+
+    assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::Cancelled);
+    futures::executor::block_on(engine.stop_session(session)).unwrap();
+}
+
+/// The app quitting without stopping its sessions leaves no agent running.
+#[cfg(target_os = "linux")]
+#[test]
+fn dropping_the_engine_ends_its_agents_and_their_processes() {
+    let dir = TempDir::new();
+    let engine = start(&dir, &Arc::new(Script::default()));
+    let mut events = engine.agent_events();
+    let session = futures::executor::block_on(engine.start_session(fake_agent(), dir.0.clone())).unwrap();
+    futures::executor::block_on(engine.prompt(session.clone(), "pid".into())).unwrap();
+    let pid = said(&std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>());
+    futures::executor::block_on(engine.prompt(session, "spawn".into())).unwrap();
+    let child = said(&std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>());
+
+    drop(engine);
+
+    // A zombie ended too: only its parent's wait is missing.
+    let ended = |pid: &str| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
+            stat.rsplit_once(')')
+                .is_some_and(|(_, rest)| matches!(rest.trim_start().chars().next(), Some('Z' | 'X')))
+        })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !(ended(&pid) && ended(&child)) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        ended(&pid) && ended(&child),
+        "the agent {pid} and its child {child} ended"
+    );
+}

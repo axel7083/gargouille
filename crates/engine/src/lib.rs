@@ -4,10 +4,13 @@
 //! syncs every feed in the background, answers queries, performs writes, decides what needs the
 //! user and tells the frontends what changed. It never depends on gpui.
 //!
+//! It also runs sessions with coding agents ([`Engine::start_session`]), in memory for now.
+//!
 //! Every call returns a [`Handle`]: the work runs on the engine's runtime, and the handle can be
 //! awaited on any executor (gpui's, a test's), so a UI thread never waits on the network or the
 //! database.
 
+mod agents;
 mod attention;
 mod config;
 mod handle;
@@ -22,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
+use gargouille_model::agent::{Event as AgentEvent, SessionId, StopReason};
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
 use gargouille_source::{Account, Connector, Fetched, Quota, Receipt, SourceKind};
 use gargouille_store::Store;
@@ -29,6 +33,7 @@ use tokio::sync::{broadcast, watch};
 
 pub use attention::{Facts, care};
 pub use config::{SOURCES_VERSION, SourcesConfig};
+pub use gargouille_agent::AgentCommand;
 pub use gargouille_store::{Change, Commit, Entity as Changed, Origin};
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
@@ -88,6 +93,12 @@ pub enum Error {
     /// The secret store failed.
     #[error("secrets: {0}")]
     Secrets(String),
+    /// A coding agent failed.
+    #[error(transparent)]
+    Agent(#[from] gargouille_agent::Error),
+    /// No such agent session (never started, or stopped).
+    #[error("unknown agent session {0}")]
+    UnknownSession(SessionId),
 }
 
 /// An engine result.
@@ -164,6 +175,8 @@ pub(crate) struct Shared {
     connectors: RwLock<HashMap<String, Arc<dyn Connector>>>,
     changes: broadcast::Sender<Commit>,
     notifications: broadcast::Sender<Notification>,
+    agent_events: broadcast::Sender<AgentEvent>,
+    sessions: agents::Sessions,
     status: watch::Sender<Status>,
     /// Bumped by `sync_now`; each feed loop watches it, so a request made while a feed is being
     /// read is not lost.
@@ -234,6 +247,8 @@ impl Engine {
             connectors: RwLock::new(HashMap::new()),
             changes: broadcast::channel(256).0,
             notifications: broadcast::channel(64).0,
+            agent_events: agents::channel(),
+            sessions: agents::Sessions::default(),
             status: watch::channel(Status::default()).0,
             wake: watch::channel(0).0,
             poll_interval: options.poll_interval,
@@ -407,6 +422,36 @@ impl Engine {
     #[must_use]
     pub fn status(&self) -> watch::Receiver<Status> {
         self.shared.status.subscribe()
+    }
+
+    /// Starts `command` in `folder` and opens a session with it there. What the agent streams
+    /// arrives on [`Engine::agent_events`]; its permission requests are cancelled, never approved.
+    pub fn start_session(&self, command: AgentCommand, folder: PathBuf) -> Handle<SessionId> {
+        self.spawn(move |shared| Box::pin(agents::start(shared, command, folder)))
+    }
+
+    /// Sends `text` to `session`; resolves when the turn ends, after its updates were published:
+    /// `SessionState::Running` first, `SessionState::Idle` last.
+    pub fn prompt(&self, session: SessionId, text: String) -> Handle<StopReason> {
+        self.spawn(move |shared| Box::pin(async move { agents::prompt(&shared, session, text).await }))
+    }
+
+    /// Asks `session`'s agent to end the current turn: its prompt resolves with
+    /// [`StopReason::Cancelled`].
+    pub fn cancel_turn(&self, session: SessionId) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(async move { agents::cancel(&shared, &session) }))
+    }
+
+    /// Ends `session`: closes it when its agent can, then ends the agent and every process it
+    /// started.
+    pub fn stop_session(&self, session: SessionId) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(async move { agents::stop(&shared, session).await }))
+    }
+
+    /// What the agents stream, per session, with each session's state.
+    #[must_use]
+    pub fn agent_events(&self) -> broadcast::Receiver<AgentEvent> {
+        self.shared.agent_events.subscribe()
     }
 }
 

@@ -15,6 +15,7 @@ outside it, such as a new major version or a new gpui-kit.
 
 | Crate | For | Why this one |
 |---|---|---|
+| `agent-client-protocol` (no features) | `gargouille-agent` only, in its `v1` adapter: talking to coding agents (ACP v1), and the fake agent of the tests | The protocol's own Rust SDK, maintained by its organisation (agentclientprotocol; authored by Zed). Without `process`: agents are spawned with tokio, so no async-io or async-process |
 | `anyhow` | Errors in the app, `xtask` and test support | The standard for application errors |
 | `clap` | `gargouille`: the command line (`gargouille update`) | The standard; derive API |
 | `base64` | `gargouille-update`: reading the minisign key id | The standard; the version the updater and reqwest already use |
@@ -31,14 +32,17 @@ outside it, such as a new major version or a new gpui-kit.
 | `reqwest` (rustls, no default provider) | `gargouille-source`: the HTTP client of every source kind | Already in the graph through the updater, same version; the de facto Rust HTTP client. One publisher (seanmonstar, hyper's author) |
 | `rustls` (ring) | `gargouille-source`: TLS for `reqwest`, verified against the system's trust store (internal certificate authorities) | rustls organisation; ring, as the updater already uses, so no aws-lc-rs and no OpenSSL |
 | `rusqlite` (bundled SQLite) | `gargouille-store`: the local database | Two publishers; bundles SQLite so every platform has the same version |
+| `rustix` (`process`), Unix only | `gargouille-agent`: signalling an agent's process group (`SIGTERM`, then `SIGKILL`), so that stopping it ends every process it started | Bytecode Alliance; a safe API over the system calls (no `unsafe` on our side, unlike `libc`). Already in the graph (async-io, tempfile): no new crate |
 | `rust-i18n` | `gargouille`: UI strings ([decision](decisions/0003-i18n.md)) | gpui-kit's own choice, maintained by Longbridge (gpui-component) |
 | `serde`, `serde_json` | Plain types, configuration, JSON columns | The standard |
 | `sha2` | `xtask`: checking the pinned Mesa build | RustCrypto |
 | `thiserror` | Error types of library crates | The standard derive for `std::error::Error` |
-| `tokio` | `gargouille-engine`: its runtime (network, timers, the blocking pool for SQLite) | tokio-rs organisation |
+| `tokio` | `gargouille-engine`: its runtime (network, timers, the blocking pool for SQLite); `gargouille-agent`: agent processes and their pipes, the grace periods when stopping them | tokio-rs organisation |
+| `tokio-util` (`compat`) | `gargouille-agent`: tokio's pipes as the futures I/O traits the ACP SDK reads and writes | tokio-rs organisation; already in the graph |
 | `toml` | `gargouille-engine`: `sources.toml` | toml-rs organisation |
 | `toml_edit` | `gargouille-engine`: changing `sources.toml` from the settings while keeping the user's comments, order and spacing | toml-rs organisation, like `toml`; shares its parser and writer crates |
 | `tracing`, `tracing-subscriber` | `gargouille`: the log, on stderr | tokio-rs; the logging the Rust async ecosystem uses |
+| `win32job`, Windows only | `gargouille-agent`: an agent's processes in a job object that kills them all when it is closed | The safe API over job objects (the `windows` crate's is `unsafe`), on `windows` 0.62, which gpui already uses; adds only `thiserror` 1. One publisher (Ohad Ravid), small and stable |
 
 ## Other inputs
 

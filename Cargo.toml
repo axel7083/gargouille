@@ -12,6 +12,9 @@ repository = "https://github.com/axel7083/gargouille"
 publish = false
 
 [workspace.dependencies]
+# The Agent Client Protocol's own SDK: stable protocol v1, no `process` feature (agents are spawned
+# with tokio).
+agent-client-protocol = "5.6"
 anyhow = "1"
 base64 = "0.23"
 # A git revision for the updater's version-in-signature check (anti-rollback), not released yet.
@@ -22,6 +25,7 @@ clap = { version = "4", features = ["derive"] }
 etcetera = "0.11"
 # Exact: gpui-kit pins gpui-pre, and every gpui crate must come from its pins.
 gpui-kit = "=0.12.0"
+gargouille-agent = { path = "crates/agent" }
 gargouille-engine = { path = "crates/engine" }
 gargouille-github = { path = "crates/github" }
 gargouille-gitlab = { path = "crates/gitlab" }
@@ -47,16 +51,22 @@ reqwest = { version = "0.13", default-features = false, features = ["charset", "
 rusqlite = { version = "0.43", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rust-i18n = "4.2"
+# Unix: signalling an agent's process group, through a safe API. Already in the graph (async-io, tempfile).
+rustix = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 thiserror = "2"
 tokio = "1"
+# Bridging tokio's pipes to the futures I/O traits the ACP SDK reads and writes.
+tokio-util = "0.7"
 toml = "1"
 # Editing sources.toml from the settings without losing the user's comments and order.
 toml_edit = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "fmt", "std"] }
+# Windows: an agent's processes in a job object that kills them when closed, through a safe API.
+win32job = "2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

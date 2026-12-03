@@ -33,6 +33,8 @@ rustix = { workspace = true, features = ["process"] }
 win32job.workspace = true
 
 [dev-dependencies]
+# `Speed`, a category a later SDK reads: still told `speed` (`v1::update`).
+agent-client-protocol = { workspace = true, features = ["unstable_speed_config_category"] }
 # The tests record sessions and replay them, through `fake-agent --replay` too.
 gargouille-agent = { path = ".", features = ["recorder", "test-support"] }
 

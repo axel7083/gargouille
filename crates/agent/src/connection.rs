@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gargouille_model::agent::{
-    AgentFailure, AgentReport, CloseReason, Event, PermissionAnswer, QuestionAnswer, RequestId, SessionId, SignInKind,
-    StopReason,
+    AgentFailure, AgentReport, CloseReason, ConfigError, ConfigOption, ConfigValue, Event, PermissionAnswer,
+    QuestionAnswer, RequestId, SessionId, SignInKind, StopReason,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -179,7 +179,8 @@ impl Connection {
         self.explain(signed_out).await
     }
 
-    /// Opens a session in `folder`.
+    /// Opens a session in `folder`. The config options the agent answered with are given to
+    /// `on_event` ([`Update::ConfigOptions`](gargouille_model::agent::Update::ConfigOptions)) before this resolves.
     ///
     /// # Errors
     ///
@@ -190,6 +191,35 @@ impl Connection {
         let session = self.explain(session).await?;
         lock(&self.sessions).push(session.clone());
         Ok(session)
+    }
+
+    /// `session`'s config options, as the agent last told them; none before it did.
+    #[must_use]
+    pub fn config_options(&self, session: &SessionId) -> Vec<ConfigOption> {
+        self.requests.config_options(session).unwrap_or_default()
+    }
+
+    /// Sets config option `id` of `session` to `value`: a value id the select offers, a boolean
+    /// for a boolean. The agent answers with every option, since one may change others: they are
+    /// given to `on_event` ([`Update::ConfigOptions`](gargouille_model::agent::Update::ConfigOptions)) and returned.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] when the session has no such option or it does not take `value`: nothing
+    /// is sent; the agent's failure when it refuses.
+    pub async fn set_config_option(
+        &self,
+        session: &SessionId,
+        id: &str,
+        value: ConfigValue,
+    ) -> Result<Vec<ConfigOption>> {
+        self.config_options(session)
+            .iter()
+            .find(|option| option.id == id)
+            .ok_or_else(|| ConfigError::UnknownOption(id.to_owned()))?
+            .check(&value)?;
+        let options = self.wire.set_config_option(session, id, value).await;
+        self.explain(options).await
     }
 
     /// Sends `text` to `session`; resolves when the turn ends, after its updates were given to
@@ -228,17 +258,19 @@ impl Connection {
     /// [`StopReason::Cancelled`]. Updates sent until then still arrive.
     ///
     /// As ACP v1 asks: `session/cancel` is sent, then every request of the session still waiting
-    /// for the user is answered "cancelled" (a question `cancel`), and closed
-    /// ([`CloseReason::TurnCancelled`]).
+    /// for the user is answered "cancelled" (a question `cancel`) and closed
+    /// ([`CloseReason::TurnCancelled`]), and each tool call of the turn not yet ended is told
+    /// [`ToolStatus::Cancelled`] (what the agent tells about it afterwards still arrives). A
+    /// request arriving meanwhile or later in the turn is answered "cancelled" unseen.
+    ///
+    /// [`ToolStatus::Cancelled`]: gargouille_model::agent::ToolStatus::Cancelled
     ///
     /// # Errors
     ///
     /// When the agent stopped.
     pub fn cancel(&self, session: &SessionId) -> Result<()> {
         lock(&self.cancelled).insert(session.clone());
-        let sent = self.wire.cancel(session);
-        self.requests.close_session(session, CloseReason::TurnCancelled);
-        sent
+        self.requests.cancel_turn(session, || self.wire.cancel(session))
     }
 
     /// Answers permission request `id` with the user's `answer`; it closes

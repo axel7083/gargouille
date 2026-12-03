@@ -3,8 +3,9 @@
 Sessions with coding agents, recorded by hand and replayed in the tests by
 `fake-agent --replay` ([testing](../../../../docs/testing.md#agent-recordings)). One folder per
 agent; `fake/` holds recordings of the fake agent itself, which exercise the format and the
-replay: `hello` and `cancel`, `permission` (allowed once) and `question` (a form with a field of
-every kind, accepted).
+replay: `hello` and `cancel`, `permission` (allowed once), `question` (a form with a field of
+every kind, accepted) and `session-state` (`fake-agent --config-options`: a plan, commands, usage,
+three config options set with `:set`, and a command sent as a prompt).
 
 ## Format
 

@@ -3,10 +3,13 @@
 //! starts for the prompt `spawn`.
 //!
 //! `fake-agent [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize]
-//! [--ask-at-new-session]`: sessions need signing in, which writes `file` (so it lasts across
-//! processes); `--logout` advertises signing out, which removes it; `--ask-at-initialize` asks a
-//! question while initialising, `--fail-initialize` too, then fails to initialise;
-//! `--ask-at-new-session` asks one about each new session as soon as it is opened.
+//! [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config]`:
+//! sessions need signing in, which writes `file` (so it lasts across processes); `--logout`
+//! advertises signing out, which removes it; `--ask-at-initialize` asks a question while
+//! initialising, `--fail-initialize` too, then fails to initialise; `--ask-at-new-session` asks
+//! one about each new session as soon as it is opened; `--config-options` gives sessions config
+//! options; `--update-after-config` changes one right after answering `session/new` or
+//! `session/set_config_option`; `--crash-on-set-config` exits at `session/set_config_option`.
 //!
 //! `fake-agent --replay <recording> [--pace recorded]` plays a recorded agent instead
 //! (`gargouille_agent::replay`, built with the `test-support` feature, as the tests are): a client
@@ -36,7 +39,7 @@ async fn main() -> ExitCode {
         flags => {
             let Some(options) = options(flags) else {
                 eprintln!(
-                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize] [--ask-at-new-session]]"
+                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize] [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config]]"
                 );
                 return ExitCode::from(2);
             };
@@ -52,7 +55,8 @@ async fn main() -> ExitCode {
 }
 
 /// `[--sign-in <file>] [--logout] [--ask-at-initialize] [--fail-initialize]
-/// [--ask-at-new-session]`; `None` for anything else.
+/// [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config]`;
+/// `None` for anything else.
 fn options(mut flags: &[&str]) -> Option<agent::Options> {
     let mut options = agent::Options {
         exits: true,
@@ -75,6 +79,18 @@ fn options(mut flags: &[&str]) -> Option<agent::Options> {
             }
             ["--ask-at-new-session", rest @ ..] => {
                 options.ask_at_new_session = true;
+                rest
+            }
+            ["--config-options", rest @ ..] => {
+                options.session_config = Some(agent::FakeConfig::default());
+                rest
+            }
+            ["--update-after-config", rest @ ..] => {
+                options.at_config = agent::AtConfig::AnswerThenUpdate;
+                rest
+            }
+            ["--crash-on-set-config", rest @ ..] => {
+                options.at_config = agent::AtConfig::Crash;
                 rest
             }
             ["--fail-initialize", rest @ ..] => {

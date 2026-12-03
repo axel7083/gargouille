@@ -2,6 +2,9 @@
 //! their sessions: one agent process per session, in memory only. What an agent asks the user
 //! waits for their answer, routed back to it by request id.
 //!
+//! The config options the user sets (model, effort…) are remembered per agent in the store, and
+//! set again on each new session of that agent while it offers them ([`remembered`]).
+//!
 //! - `config`: `agents.toml` read, over Gargouille's own agents (`defaults.toml`);
 //! - `file`: `agents.toml` changed in place.
 //!
@@ -10,14 +13,15 @@
 mod config;
 mod file;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use gargouille_agent::{AgentCommand, Connection};
+use gargouille_model::Timestamp;
 use gargouille_model::agent::{
-    AgentFailure, AgentReport, ConfiguredAgent, Event, PermissionAnswer, QuestionAnswer, RequestId, SessionId,
-    StopReason, Update,
+    AgentFailure, AgentReport, ConfigOption, ConfigValue, ConfiguredAgent, Event, PermissionAnswer, QuestionAnswer,
+    RequestId, SessionId, StopReason, Update,
 };
 use tokio::sync::broadcast;
 
@@ -29,7 +33,7 @@ use crate::{Error, Result, Shared};
 /// The running sessions, and the agent each request waiting for the user came from.
 #[derive(Default)]
 pub(crate) struct Sessions {
-    running: Mutex<HashMap<SessionId, Arc<Connection>>>,
+    running: Mutex<HashMap<SessionId, Running>>,
     /// Kept up to date by the agents' events; weak, so an agent ends with its session.
     requests: Arc<Mutex<Routes>>,
 }
@@ -39,14 +43,31 @@ type Routes = HashMap<RequestId, Agent>;
 
 type Agent = Arc<OnceLock<Weak<Connection>>>;
 
+/// A running session: its agent's connection, and the agent's id in `agents.toml`.
+#[derive(Clone)]
+struct Running {
+    connection: Arc<Connection>,
+    agent: String,
+}
+
 impl Sessions {
     fn get(&self, session: &SessionId) -> Result<Arc<Connection>> {
+        Ok(self.running(session)?.connection)
+    }
+
+    fn running(&self, session: &SessionId) -> Result<Running> {
         self.running
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(session)
             .cloned()
             .ok_or_else(|| Error::UnknownSession(session.clone()))
+    }
+
+    /// How many sessions run.
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> usize {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner).len()
     }
 
     /// The agent request `id` waits on.
@@ -232,6 +253,10 @@ pub(crate) async fn start(shared: Arc<Shared>, agent: String, folder: PathBuf) -
         Ok(session) => session,
         Err(error) => return stopped(connection, Err(error)).await,
     };
+    // The agent gone meanwhile: ended, the failure told.
+    if let Err(error) = remembered(&shared, &agent, &connection, &session).await {
+        return stopped(connection, Err(error)).await;
+    }
     let mut sessions = shared.sessions.running.lock().unwrap_or_else(PoisonError::into_inner);
     if sessions.contains_key(&session) {
         // Dropping the connection ends its agent.
@@ -241,13 +266,78 @@ pub(crate) async fn start(shared: Arc<Shared>, agent: String, folder: PathBuf) -
         }));
     }
     publish.own(&session);
-    sessions.insert(session.clone(), connection);
+    sessions.insert(session.clone(), Running { connection, agent });
     Ok(session)
+}
+
+/// Sets on `session`, new, the config options the user chose for `agent` and it still offers
+/// with that value, where they differ: in the agent's order, the options read again after each
+/// one, since one may change the others (a model, its efforts). A choice not offered is kept for
+/// later sessions. A choice refused is logged; only the agent stopping or crashing fails the
+/// session.
+async fn remembered(
+    shared: &Shared,
+    agent: &str,
+    connection: &Connection,
+    session: &SessionId,
+) -> gargouille_agent::Result<()> {
+    let id = agent.to_owned();
+    let choices = match shared.store(move |store| store.read(|r| r.agent_choices(&id))).await {
+        Ok(choices) => choices.into_iter().collect::<HashMap<_, _>>(),
+        Err(error) => {
+            tracing::warn!(agent, "cannot read the agent's remembered choices: {error}");
+            return Ok(());
+        }
+    };
+    // Each option is set once at most: an agent changing it back cannot loop.
+    let mut tried = HashSet::new();
+    while let Some((id, value)) = next_choice(&connection.config_options(session), &choices, &tried) {
+        tried.insert(id.clone());
+        match connection.set_config_option(session, &id, value).await {
+            Ok(_) => {}
+            Err(
+                error @ (gargouille_agent::Error::Stopped
+                | gargouille_agent::Error::Failure(AgentFailure::Crashed { .. })),
+            ) => {
+                return Err(error);
+            }
+            Err(error) => tracing::warn!(agent, %session, option = id, "cannot set a remembered choice: {error}"),
+        }
+    }
+    Ok(())
+}
+
+/// The first of `options` with a choice it allows and does not have, not `tried` yet.
+fn next_choice(
+    options: &[ConfigOption],
+    choices: &HashMap<String, ConfigValue>,
+    tried: &HashSet<String>,
+) -> Option<(String, ConfigValue)> {
+    options.iter().find_map(|option| {
+        let value = choices.get(&option.id)?;
+        (!tried.contains(&option.id) && option.check(value).is_ok() && option.current() != *value)
+            .then(|| (option.id.clone(), value.clone()))
+    })
 }
 
 pub(crate) async fn prompt(shared: &Shared, session: SessionId, text: String) -> Result<StopReason> {
     let connection = shared.sessions.get(&session)?;
     Ok(connection.prompt(&session, &text).await?)
+}
+
+/// Sets config option `id` of `session`, then remembers it for its agent's next sessions.
+pub(crate) async fn set_config_option(
+    shared: &Shared,
+    session: SessionId,
+    id: String,
+    value: ConfigValue,
+) -> Result<Vec<ConfigOption>> {
+    let Running { connection, agent } = shared.sessions.running(&session)?;
+    let options = connection.set_config_option(&session, &id, value.clone()).await?;
+    shared
+        .store(move |store| store.write(|w| w.set_agent_choice(&agent, &id, &value, Timestamp::now())))
+        .await?;
+    Ok(options)
 }
 
 pub(crate) fn cancel(shared: &Shared, session: &SessionId) -> Result<()> {
@@ -261,7 +351,8 @@ pub(crate) async fn stop(shared: &Shared, session: SessionId) -> Result<()> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .remove(&session)
-        .ok_or(Error::UnknownSession(session))?;
+        .ok_or(Error::UnknownSession(session))?
+        .connection;
     Ok(connection.stop().await?)
 }
 

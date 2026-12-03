@@ -10,18 +10,20 @@ use std::sync::{Arc, Mutex};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AuthMethod, AuthenticateRequest, CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock,
-    CreateElicitationResponse, ElicitationCapabilities, ElicitationFormCapabilities, Implementation, InitializeRequest,
-    InitializeResponse, LogoutRequest, NewSessionRequest, PlanCapabilities, PromptRequest, RequestPermissionRequest,
-    SessionNotification, TextContent,
+    AuthMethod, AuthenticateRequest, BooleanConfigOptionCapabilities, CancelNotification, ClientCapabilities,
+    ClientSessionCapabilities, CloseSessionRequest, CompactionCapabilities, ContentBlock, CreateElicitationResponse,
+    ElicitationCapabilities, ElicitationFormCapabilities, Implementation, InitializeRequest, InitializeResponse,
+    LogoutRequest, NewSessionRequest, NoticeCapabilities, PlanCapabilities, PromptRequest, RequestPermissionRequest,
+    SessionConfigOptionValue, SessionConfigOptionsCapabilities, SessionNotification, SetSessionConfigOptionRequest,
+    TextContent,
 };
 use agent_client_protocol::{
     ByteStreams, Client, ErrorCode, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, Protocol,
     Responder, UntypedMessage,
 };
 use gargouille_model::agent::{
-    AgentFailure, AgentInfo, AgentReport, Event, PromptSupport, SessionId, SessionSupport, SignInKind, SignInMethod,
-    StopReason, Update,
+    AgentFailure, AgentInfo, AgentReport, ConfigOption, ConfigValue, Event, PromptSupport, SessionId, SessionSupport,
+    SignInKind, SignInMethod, StopReason, Update,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
@@ -37,6 +39,8 @@ pub(crate) struct Wire {
     shutdown: Mutex<Option<oneshot::Sender<()>>>,
     /// How to sign in, told with a `-32000`.
     sign_in: Vec<SignInMethod>,
+    /// Where what the agent answers about a session goes, in wire order.
+    requests: Arc<Requests>,
 }
 
 impl Wire {
@@ -50,7 +54,8 @@ impl Wire {
         let transport = ByteStreams::new(writer.compat_write(), reader.compat());
         let (connected, acp) = oneshot::channel();
         let (shutdown, stopped) = oneshot::channel::<()>();
-        let (on_update, on_permission, on_question) = (Arc::clone(&requests), Arc::clone(&requests), requests);
+        let (on_update, on_permission, on_question) =
+            (Arc::clone(&requests), Arc::clone(&requests), Arc::clone(&requests));
         let driver = Client
             .v1()
             .name("gargouille")
@@ -118,6 +123,7 @@ impl Wire {
             acp,
             shutdown: Mutex::new(Some(shutdown)),
             sign_in: Vec::new(),
+            requests,
         };
         let initialized = match wire.acp.send_request(initialize()).block_task().await {
             Ok(initialized) => initialized,
@@ -158,9 +164,47 @@ impl Wire {
         Ok(())
     }
 
+    /// Opens a session in `folder`. Its config options, when the agent gave some (its modes are
+    /// ignored), are told ([`Update::ConfigOptions`]) before the agent's next message is read: in
+    /// order with the updates that follow.
     pub(crate) async fn new_session(&self, folder: &Path) -> Result<SessionId> {
-        let session = self.request(NewSessionRequest::new(folder), None).await?;
-        Ok(SessionId(session.session_id.0.to_string()))
+        let requests = Arc::clone(&self.requests);
+        self.request_in_order(NewSessionRequest::new(folder), None, move |answer| {
+            let session = SessionId(answer.session_id.0.to_string());
+            if let Some(options) = answer.config_options {
+                requests.emit(Event {
+                    session: Some(session.clone()),
+                    update: Update::ConfigOptions(update::config_options(options)),
+                });
+            }
+            session
+        })
+        .await
+    }
+
+    /// Sets config option `id` of `session`; resolves with all of them, as the agent answered,
+    /// told ([`Update::ConfigOptions`]) before the agent's next message is read.
+    pub(crate) async fn set_config_option(
+        &self,
+        session: &SessionId,
+        id: &str,
+        value: ConfigValue,
+    ) -> Result<Vec<ConfigOption>> {
+        let value = match value {
+            ConfigValue::Id(id) => SessionConfigOptionValue::value_id(id),
+            ConfigValue::Boolean(value) => SessionConfigOptionValue::boolean(value),
+        };
+        let request = SetSessionConfigOptionRequest::new(wire_session(session), id.to_owned(), value);
+        let (requests, about) = (Arc::clone(&self.requests), session.clone());
+        self.request_in_order(request, Some(session), move |answer| {
+            let options = update::config_options(answer.config_options);
+            requests.emit(Event {
+                session: Some(about),
+                update: Update::ConfigOptions(options.clone()),
+            });
+            options
+        })
+        .await
     }
 
     /// Sends `text`; resolves with the agent's answer.
@@ -218,6 +262,32 @@ impl Wire {
             .map_err(|error| self.error(&error, session))
     }
 
+    /// Sends `request`, about `session` if any; `then` takes the answer on the dispatch loop,
+    /// before the agent's next message is read: what it tells is in wire order.
+    async fn request_in_order<R, T>(
+        &self,
+        request: R,
+        session: Option<&SessionId>,
+        then: impl FnOnce(R::Response) -> T + Send + 'static,
+    ) -> Result<T>
+    where
+        R: agent_client_protocol::JsonRpcRequest,
+        T: Send + 'static,
+    {
+        let (answered, answer) = oneshot::channel();
+        self.acp
+            .prepare_request(request)
+            .on_receiving_result(async move |result| {
+                let _ = answered.send(result.map(then));
+                // An error here would end the connection: the caller is told instead.
+                Ok(())
+            })
+            .map_err(|error| self.error(&error, session))?;
+        // Dropped unanswered: the connection ended.
+        let result = answer.await.map_err(|_| Error::Stopped)?;
+        result.map_err(|error| self.error(&error, session))
+    }
+
     /// An error from the SDK, for a request about `session` if any: the agent's, explained, or the
     /// end of the connection.
     fn error(&self, error: &agent_client_protocol::Error, session: Option<&SessionId>) -> Error {
@@ -239,15 +309,24 @@ impl Wire {
     }
 }
 
-/// `initialize`: who the client is, and only what this crate handles: plans and question forms. No
-/// URL questions, file system, terminal, subagents, notices or compaction.
+/// `initialize`: who the client is, and only what this crate handles: plans, question forms,
+/// notices, compactions and boolean config options. No URL questions, file system, terminal or
+/// subagents.
 fn initialize() -> InitializeRequest {
     InitializeRequest::new(ProtocolVersion::V1)
         .client_info(Implementation::new("gargouille", env!("CARGO_PKG_VERSION")).title("Gargouille"))
         .client_capabilities(
             ClientCapabilities::new()
                 .plan(PlanCapabilities::new())
-                .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new())),
+                .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()))
+                .session(
+                    ClientSessionCapabilities::new()
+                        .notices(NoticeCapabilities::new())
+                        .compaction(CompactionCapabilities::new())
+                        .config_options(
+                            SessionConfigOptionsCapabilities::new().boolean(BooleanConfigOptionCapabilities::new()),
+                        ),
+                ),
         )
 }
 

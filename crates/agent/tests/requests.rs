@@ -598,7 +598,8 @@ async fn a_question_scoped_to_a_request_belongs_to_no_session() {
     assert!(!events.states().contains(&SessionState::RequiresAction));
 }
 
-/// The order on the wire, read from a hand-written agent: `session/cancel`, then the answer.
+/// The order on the wire, read from a hand-written agent: `session/cancel`, then the answer; and
+/// as told: the request closed, then the tool call cancelled.
 #[tokio::test]
 async fn a_cancelled_turn_sends_session_cancel_then_answers_the_permission_request() {
     let (client, agent) = tokio::io::duplex(64 * 1024);
@@ -620,6 +621,11 @@ async fn a_cancelled_turn_sends_session_cancel_then_answers_the_permission_reque
                     write(json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": "s" } })).await;
                 }
                 Some("session/prompt") => {
+                    write(json!({ "jsonrpc": "2.0", "method": "session/update", "params": {
+                        "sessionId": "s",
+                        "update": { "sessionUpdate": "tool_call", "toolCallId": "t", "title": "Run", "status": "in_progress" },
+                    } }))
+                    .await;
                     write(
                         json!({ "jsonrpc": "2.0", "id": "ask", "method": "session/request_permission", "params": {
                         "sessionId": "s",
@@ -660,6 +666,22 @@ async fn a_cancelled_turn_sends_session_cancel_then_answers_the_permission_reque
     });
 
     assert_eq!(stop.unwrap(), StopReason::Cancelled);
+    let told: Vec<Update> = std::iter::from_fn(|| received.try_recv().ok().map(|event| event.update))
+        .filter(|update| !matches!(update, Update::State(_)))
+        .collect();
+    assert!(
+        matches!(
+            &told[..],
+            [
+                Update::RequestClosed {
+                    why: CloseReason::TurnCancelled,
+                    ..
+                },
+                Update::ToolCall(call),
+            ] if call.id == "t" && call.status == Some(ToolStatus::Cancelled)
+        ),
+        "{told:?}"
+    );
     assert_eq!(client_sent.recv().await.unwrap()["method"], "session/prompt");
     let cancel = client_sent.recv().await.unwrap();
     assert_eq!(cancel["method"], "session/cancel", "{cancel}");
@@ -668,4 +690,140 @@ async fn a_cancelled_turn_sends_session_cancel_then_answers_the_permission_reque
         answer,
         json!({ "jsonrpc": "2.0", "id": "ask", "result": { "outcome": { "outcome": "cancelled" } } })
     );
+}
+
+/// A hand-written agent with one session `s`: a prompt tells tool call `t` running; each sender
+/// on the returned one makes it ask a permission, told once written; the turn ends `cancelled`
+/// once `session/cancel` and an answer to everything asked arrived.
+fn racing_agent(
+    reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    mut writer: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
+) -> mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>> {
+    let (ask, mut asked) = mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<()>>();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(reader).lines();
+        let (mut prompt, mut cancelled, mut waiting, mut next) = (None, false, 0_u32, 0_u32);
+        loop {
+            let message: serde_json::Value = tokio::select! {
+                line = lines.next_line() => match line {
+                    Ok(Some(line)) => serde_json::from_str(&line).unwrap(),
+                    _ => return,
+                },
+                Some(written) = asked.recv() => {
+                    next += 1;
+                    waiting += 1;
+                    let request = json!({ "jsonrpc": "2.0", "id": format!("ask-{next}"), "method": "session/request_permission", "params": {
+                        "sessionId": "s",
+                        "toolCall": { "toolCallId": "t", "title": "Run" },
+                        "options": [{ "optionId": "ok", "name": "Allow", "kind": "allow_once" }],
+                    } });
+                    writer.write_all(format!("{request}\n").as_bytes()).await.unwrap();
+                    let _ = written.send(());
+                    continue;
+                }
+            };
+            let id = message["id"].clone();
+            let answer = match message["method"].as_str() {
+                Some("initialize") => Some(json!({ "protocolVersion": 1, "agentCapabilities": {} })),
+                Some("session/new") => Some(json!({ "sessionId": "s" })),
+                Some("session/prompt") => {
+                    prompt = Some(id.clone());
+                    let update = json!({ "jsonrpc": "2.0", "method": "session/update", "params": {
+                        "sessionId": "s",
+                        "update": { "sessionUpdate": "tool_call", "toolCallId": "t", "title": "Run", "status": "in_progress" },
+                    } });
+                    writer.write_all(format!("{update}\n").as_bytes()).await.unwrap();
+                    None
+                }
+                Some("session/cancel") => {
+                    cancelled = true;
+                    None
+                }
+                _ => {
+                    // An answer.
+                    waiting -= 1;
+                    None
+                }
+            };
+            if let Some(result) = answer {
+                let reply = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                writer.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+            }
+            if cancelled
+                && waiting == 0
+                && let Some(id) = prompt.take()
+            {
+                let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "cancelled" } });
+                writer.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+            }
+        }
+    });
+    ask
+}
+
+/// A request racing the cancel is either shown before it, and closed with the turn, or arrives
+/// after it and is never shown: never shown once the cancel told anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_racing_the_cancel_is_never_shown_once_the_cancel_began() {
+    for round in 0..200 {
+        let (client, agent) = tokio::io::duplex(64 * 1024);
+        let (agent_reader, agent_writer) = tokio::io::split(agent);
+        let ask = racing_agent(agent_reader, agent_writer);
+        let (client_reader, client_writer) = tokio::io::split(client);
+        let (events, mut received) = mpsc::unbounded_channel();
+        let connection = Connection::connect(client_reader, client_writer, move |event: Event| {
+            let _ = events.send(event.update);
+        })
+        .await
+        .unwrap();
+        let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+        let turn = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(connection.prompt(&session, "go"), async {
+                loop {
+                    if let Update::ToolCall(_) = received.recv().await.unwrap() {
+                        break;
+                    }
+                }
+                // On the wire before `session/cancel`: the client reads it while it cancels.
+                let (written, sent) = tokio::sync::oneshot::channel();
+                ask.send(written).unwrap();
+                sent.await.unwrap();
+                // Each round a little later.
+                for _ in 0..round % 20 {
+                    tokio::task::yield_now().await;
+                }
+                connection.cancel(&session).unwrap();
+            })
+        })
+        .await;
+
+        let (stop, ()) = turn.expect("the cancelled turn ends without the user");
+        assert_eq!(stop.unwrap(), StopReason::Cancelled);
+        let told: Vec<Update> = std::iter::from_fn(|| received.try_recv().ok()).collect();
+        let cancel = told
+            .iter()
+            .position(|update| matches!(update, Update::ToolCall(call) if call.status == Some(ToolStatus::Cancelled)))
+            .expect("the tool call is cancelled");
+        assert!(
+            !told[cancel..].iter().any(|update| matches!(
+                update,
+                Update::PermissionRequested(_) | Update::State(SessionState::RequiresAction)
+            )),
+            "round {round}: {told:?}"
+        );
+        assert_eq!(
+            told.iter()
+                .filter(|update| matches!(
+                    update,
+                    Update::RequestClosed {
+                        why: CloseReason::TurnCancelled,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "round {round}: {told:?}"
+        );
+    }
 }

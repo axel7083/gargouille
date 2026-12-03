@@ -1121,3 +1121,224 @@ fn an_agent_crashing_mid_turn_is_told_with_the_end_of_its_stderr() {
     assert!(stderr.ends_with("fake-agent: stderr line 50"), "{stderr}");
     futures::executor::block_on(engine.stop_session(session)).unwrap();
 }
+
+// ----- session state -----
+
+/// The config options `events` told about `session`, in order.
+fn config_told(
+    events: &mut tokio::sync::broadcast::Receiver<gargouille_model::agent::Event>,
+    session: &gargouille_model::agent::SessionId,
+) -> Vec<Vec<(String, gargouille_model::agent::ConfigValue)>> {
+    use gargouille_model::agent::Update;
+
+    std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| event.session.as_ref() == Some(session))
+        .filter_map(|event| match event.update {
+            Update::ConfigOptions(options) => Some(
+                options
+                    .iter()
+                    .map(|option| (option.id.clone(), option.current()))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The fake's options with these values.
+fn config(model: &str, effort: &str, fast: bool) -> Vec<(String, gargouille_model::agent::ConfigValue)> {
+    use gargouille_model::agent::ConfigValue;
+
+    vec![
+        ("model".to_owned(), ConfigValue::Id(model.to_owned())),
+        ("effort".to_owned(), ConfigValue::Id(effort.to_owned())),
+        ("fast".to_owned(), ConfigValue::Boolean(fast)),
+    ]
+}
+
+#[test]
+fn the_config_options_set_are_set_again_on_the_agents_next_session() {
+    use gargouille_model::agent::ConfigValue;
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--config-options"]);
+    let first = start_session(&engine, &dir).unwrap();
+    let set = |id: &str, value| futures::executor::block_on(engine.set_config_option(first.clone(), id.into(), value));
+    set("model", ConfigValue::Id("smart".into())).unwrap();
+    set("effort", ConfigValue::Id("high".into())).unwrap();
+    set("fast", ConfigValue::Boolean(true)).unwrap();
+    futures::executor::block_on(engine.stop_session(first)).unwrap();
+
+    let mut events = engine.agent_events();
+    let second = start_session(&engine, &dir).unwrap();
+
+    // Published before the session is returned: as the agent opened it, then each choice set, in
+    // the agent's order. `high` is offered once the model is `smart` only.
+    assert_eq!(
+        config_told(&mut events, &second),
+        [
+            config("fast", "low", false),
+            config("smart", "low", false),
+            config("smart", "high", false),
+            config("smart", "high", true),
+        ]
+    );
+    futures::executor::block_on(engine.stop_session(second)).unwrap();
+}
+
+#[test]
+fn a_choice_no_longer_offered_is_skipped_and_kept_and_an_equal_one_not_sent() {
+    use gargouille_model::agent::ConfigValue;
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--config-options"]);
+    engine
+        .shared
+        .store
+        .write(|w| {
+            w.set_agent_choice("fake", "model", &ConfigValue::Id("retired".into()), Timestamp(1))?;
+            w.set_agent_choice("fake", "effort", &ConfigValue::Id("low".into()), Timestamp(1))?;
+            w.set_agent_choice("fake", "fast", &ConfigValue::Boolean(true), Timestamp(1))?;
+            // Another agent's.
+            w.set_agent_choice("missing", "fast", &ConfigValue::Boolean(false), Timestamp(1))
+        })
+        .unwrap();
+    let mut events = engine.agent_events();
+
+    let session = start_session(&engine, &dir).unwrap();
+
+    assert_eq!(
+        config_told(&mut events, &session),
+        [config("fast", "low", false), config("fast", "low", true)]
+    );
+    assert!(
+        engine
+            .shared
+            .store
+            .read(|r| r.agent_choices("fake"))
+            .unwrap()
+            .contains(&("model".to_owned(), ConfigValue::Id("retired".into())))
+    );
+    futures::executor::block_on(engine.stop_session(session)).unwrap();
+}
+
+#[test]
+fn an_agent_crashing_while_a_remembered_choice_is_set_fails_the_session() {
+    use gargouille_model::agent::ConfigValue;
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--config-options", "--crash-on-set-config"]);
+    engine
+        .shared
+        .store
+        .write(|w| w.set_agent_choice("fake", "fast", &ConfigValue::Boolean(true), Timestamp(1)))
+        .unwrap();
+
+    let result = start_session(&engine, &dir);
+
+    let Err(Error::Agent(crate::AgentFailure::Crashed { stderr, .. })) = result else {
+        panic!("not a crash: {result:?}");
+    };
+    assert!(
+        stderr.ends_with("fake-agent: crashing at session/set_config_option"),
+        "{stderr}"
+    );
+    assert_eq!(engine.shared.sessions.count(), 0);
+}
+
+#[test]
+fn a_config_value_not_offered_is_refused_and_not_remembered() {
+    use gargouille_model::agent::{ConfigError, ConfigValue};
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--config-options"]);
+    let session = start_session(&engine, &dir).unwrap();
+
+    let result = futures::executor::block_on(engine.set_config_option(
+        session.clone(),
+        "effort".into(),
+        ConfigValue::Id("high".into()),
+    ));
+
+    assert!(
+        matches!(&result, Err(Error::InvalidConfigValue(ConfigError::NotOffered { .. }))),
+        "{result:?}"
+    );
+    assert_eq!(engine.shared.store.read(|r| r.agent_choices("fake")).unwrap(), []);
+    assert!(matches!(
+        futures::executor::block_on(engine.set_config_option(
+            gargouille_model::agent::SessionId("nope".into()),
+            "fast".into(),
+            ConfigValue::Boolean(true)
+        )),
+        Err(Error::UnknownSession(_))
+    ));
+    futures::executor::block_on(engine.stop_session(session)).unwrap();
+}
+
+#[test]
+fn what_an_agent_tells_about_its_session_is_published() {
+    use gargouille_model::agent::Update;
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &[]);
+    let session = start_session(&engine, &dir).unwrap();
+    let mut events = engine.agent_events();
+
+    for prompt in ["plans", "commands", "usage", "notice", "compaction", "info"] {
+        futures::executor::block_on(engine.prompt(session.clone(), prompt.into())).unwrap();
+    }
+
+    let updates: Vec<Update> = std::iter::from_fn(|| events.try_recv().ok())
+        .inspect(|event| assert_eq!(event.session.as_ref(), Some(&session)))
+        .map(|event| event.update)
+        .collect();
+    let has = |which: fn(&Update) -> bool| updates.iter().any(which);
+    assert!(has(|update| matches!(update, Update::Plan { .. })));
+    assert!(has(|update| matches!(update, Update::PlanRemoved { .. })));
+    assert!(has(|update| matches!(update, Update::Commands(_))));
+    assert!(has(|update| matches!(update, Update::Usage { .. })));
+    // Advertised by the engine's agents: the fake sends them.
+    assert!(has(|update| matches!(update, Update::Notice { .. })));
+    assert!(has(|update| matches!(update, Update::Compaction { .. })));
+    assert!(has(|update| matches!(update, Update::CompactionSummary { .. })));
+    assert!(has(|update| matches!(update, Update::SessionInfo { .. })));
+    futures::executor::block_on(engine.stop_session(session)).unwrap();
+}
+
+#[test]
+fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_cancelled() {
+    use gargouille_model::agent::{StopReason, ToolStatus, Update};
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &[]);
+    let session = start_session(&engine, &dir).unwrap();
+    let mut events = engine.agent_events();
+
+    let turn = engine.prompt(session.clone(), "tools-wait".into());
+    loop {
+        if let Update::ToolCall(call) = events.blocking_recv().unwrap().update
+            && call.id == "tool-3"
+        {
+            break;
+        }
+    }
+    futures::executor::block_on(engine.cancel_turn(session.clone())).unwrap();
+
+    assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::Cancelled);
+    let statuses: Vec<(String, Option<ToolStatus>)> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event.update {
+            Update::ToolCall(call) => Some((call.id, call.status)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            ("tool-1".to_owned(), Some(ToolStatus::Cancelled)),
+            ("tool-2".to_owned(), Some(ToolStatus::Cancelled)),
+            ("tool-1".to_owned(), Some(ToolStatus::Completed)),
+        ]
+    );
+    futures::executor::block_on(engine.stop_session(session)).unwrap();
+}

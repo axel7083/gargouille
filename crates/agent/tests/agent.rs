@@ -163,7 +163,7 @@ async fn an_unknown_update_is_other_and_the_session_goes_on() {
 }
 
 #[tokio::test]
-async fn the_agent_learns_who_the_client_is_and_that_it_takes_plans_and_question_forms_only() {
+async fn the_agent_learns_who_the_client_is_and_what_it_takes_only() {
     let (connection, mut received) = connected().await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
@@ -176,9 +176,14 @@ async fn the_agent_learns_who_the_client_is_and_that_it_takes_plans_and_question
     assert_eq!(capabilities["plan"], serde_json::json!({}));
     // Forms, no URL questions.
     assert_eq!(capabilities["elicitation"], serde_json::json!({ "form": {} }));
+    // Notices, compactions, boolean config options; nothing else of a session.
+    assert_eq!(
+        capabilities["session"],
+        serde_json::json!({ "notices": {}, "compaction": {}, "configOptions": { "boolean": {} } })
+    );
     for (name, value) in capabilities.as_object().unwrap() {
         assert!(
-            name == "plan" || name == "elicitation" || !advertised(value),
+            ["plan", "elicitation", "session"].contains(&name.as_str()) || !advertised(value),
             "{name} is advertised: {value}"
         );
     }

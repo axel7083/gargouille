@@ -9,8 +9,8 @@ use gargouille_agent::recording::Recording;
 use gargouille_agent::replay::{Pace, Replay, ReplayError};
 use gargouille_agent::{AgentCommand, Connection, Error};
 use gargouille_model::agent::{
-    AgentFailure, Event, MessageChunk, MessageRole, PermissionAnswer, QuestionAnswer, SessionState, StopReason, Update,
-    Value,
+    AgentFailure, Command, ConfigValue, Cost, Event, MessageChunk, MessageRole, PermissionAnswer, QuestionAnswer,
+    SessionState, StopReason, Update, Value,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -93,6 +93,91 @@ async fn the_hello_recording_replays_through_a_connection() {
     });
     assert_eq!(stop.unwrap(), StopReason::EndTurn);
     assert_eq!(said(&drain(&mut received)), "cancelled");
+
+    connection.stop().await.unwrap();
+    played.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn the_session_state_recording_replays_through_a_connection() {
+    let (connection, mut received, played) =
+        replayed(Replay::from_file(&recording("session-state.jsonl")).unwrap()).await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    let current = |updates: &[Update]| match updates {
+        [Update::ConfigOptions(options)] => options
+            .iter()
+            .map(|option| (option.id.clone(), option.current()))
+            .collect::<Vec<_>>(),
+        other => panic!("not config options: {other:?}"),
+    };
+    let id = |value: &str| ConfigValue::Id(value.into());
+    assert_eq!(
+        current(&drain(&mut received)),
+        [
+            ("model".to_owned(), id("fast")),
+            ("effort".to_owned(), id("low")),
+            ("fast".to_owned(), ConfigValue::Boolean(false))
+        ]
+    );
+
+    connection.prompt(&session, "hello").await.unwrap();
+    let updates = drain(&mut received);
+    assert_eq!(said(&updates), "Hello, world");
+    assert_eq!(
+        updates
+            .iter()
+            .filter(|update| matches!(update, Update::Plan { id, .. } if id == "plan-1"))
+            .count(),
+        2
+    );
+
+    connection.prompt(&session, "commands").await.unwrap();
+    let commands: Vec<Vec<Command>> = drain(&mut received)
+        .into_iter()
+        .filter_map(|update| match update {
+            Update::Commands(commands) => Some(commands),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[1][0].input_hint.as_deref(), Some("what to say"));
+
+    connection.prompt(&session, "usage").await.unwrap();
+    assert!(drain(&mut received).contains(&Update::Usage {
+        used: 53_000,
+        size: 200_000,
+        cost: Some(Cost {
+            amount: 0.045,
+            currency: "USD".into()
+        }),
+    }));
+
+    // As recorded with `:set`: what is sent is what the recorder sent.
+    connection
+        .set_config_option(&session, "model", id("smart"))
+        .await
+        .unwrap();
+    connection
+        .set_config_option(&session, "effort", id("high"))
+        .await
+        .unwrap();
+    connection
+        .set_config_option(&session, "fast", ConfigValue::Boolean(true))
+        .await
+        .unwrap();
+    drain(&mut received);
+    assert_eq!(
+        connection
+            .config_options(&session)
+            .iter()
+            .map(|option| option.current())
+            .collect::<Vec<_>>(),
+        [id("smart"), id("high"), ConfigValue::Boolean(true)]
+    );
+
+    // A command is a prompt.
+    connection.prompt(&session, "/echo hi there").await.unwrap();
+    assert_eq!(said(&drain(&mut received)), "hi there");
 
     connection.stop().await.unwrap();
     played.await.unwrap().unwrap();

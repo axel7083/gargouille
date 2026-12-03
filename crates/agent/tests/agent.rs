@@ -83,7 +83,7 @@ async fn a_prompt_streams_its_updates_between_running_and_idle() {
     assert_eq!(stop, StopReason::EndTurn);
     // Every update arrived before the turn ended.
     let events: Vec<Event> = std::iter::from_fn(|| received.try_recv().ok()).collect();
-    assert!(events.iter().all(|event| event.session == session));
+    assert!(events.iter().all(|event| event.session.as_ref() == Some(&session)));
     let updates: Vec<Update> = events.into_iter().map(|event| event.update).collect();
     assert_eq!(
         updates,
@@ -97,12 +97,13 @@ async fn a_prompt_streams_its_updates_between_running_and_idle() {
                 title: Some("Read the issue".into()),
                 kind: Some(ToolKind::Read),
                 status: Some(ToolStatus::InProgress),
+                content: Some(Vec::new()),
+                locations: Some(Vec::new()),
             }),
             Update::ToolCall(ToolCall {
                 id: "call-1".into(),
-                title: None,
-                kind: None,
                 status: Some(ToolStatus::Completed),
+                ..ToolCall::default()
             }),
             plan(PlanStatus::Completed),
             idle(StopReason::EndTurn),
@@ -149,17 +150,6 @@ async fn cancelling_a_turn_ends_it_as_cancelled() {
 }
 
 #[tokio::test]
-async fn a_permission_request_is_cancelled_never_approved() {
-    let (connection, mut received) = connected().await;
-    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
-
-    let stop = connection.prompt(&session, "permission").await.unwrap();
-
-    assert_eq!(stop, StopReason::EndTurn);
-    assert_eq!(said(&drain(&mut received)), "cancelled");
-}
-
-#[tokio::test]
 async fn an_unknown_update_is_other_and_the_session_goes_on() {
     let (connection, mut received) = connected().await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
@@ -172,7 +162,7 @@ async fn an_unknown_update_is_other_and_the_session_goes_on() {
 }
 
 #[tokio::test]
-async fn the_agent_learns_who_the_client_is_and_that_it_takes_plans_only() {
+async fn the_agent_learns_who_the_client_is_and_that_it_takes_plans_and_question_forms_only() {
     let (connection, mut received) = connected().await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
@@ -183,8 +173,13 @@ async fn the_agent_learns_who_the_client_is_and_that_it_takes_plans_only() {
     assert_eq!(info, format!("gargouille {} Gargouille", env!("CARGO_PKG_VERSION")));
     let capabilities: serde_json::Value = serde_json::from_str(capabilities).unwrap();
     assert_eq!(capabilities["plan"], serde_json::json!({}));
+    // Forms, no URL questions.
+    assert_eq!(capabilities["elicitation"], serde_json::json!({ "form": {} }));
     for (name, value) in capabilities.as_object().unwrap() {
-        assert!(name == "plan" || !advertised(value), "{name} is advertised: {value}");
+        assert!(
+            name == "plan" || name == "elicitation" || !advertised(value),
+            "{name} is advertised: {value}"
+        );
     }
 }
 

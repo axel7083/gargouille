@@ -7,26 +7,26 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gargouille_model::agent::{
-    AgentFailure, AgentReport, Event, SessionId, SessionState, SignInKind, StopReason, Update,
+    AgentFailure, AgentReport, CloseReason, Event, PermissionAnswer, QuestionAnswer, RequestId, SessionId, SignInKind,
+    StopReason,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::process::{self, Process, StderrTail};
+use crate::requests::{Answer, OnEvent, Requests};
 use crate::{AgentCommand, Error, Result, lock, v1};
 
 /// How long `stop` waits for the agent to close each session.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
-/// Where what an agent streams goes.
-pub(crate) type OnEvent = Arc<dyn Fn(Event) + Send + Sync>;
-
 /// One agent, connected and initialised.
 ///
 /// [`Connection::stop`] closes its sessions and ends its process and every process it started.
-/// Dropping it without stopping it kills them all at once.
+/// Dropping it without stopping it kills them all at once. Either answers what still waits for the
+/// user "cancelled".
 pub struct Connection {
     wire: v1::Wire,
-    on_event: OnEvent,
+    requests: Arc<Requests>,
     report: AgentReport,
     /// The sessions opened, closed by `stop`.
     sessions: Mutex<Vec<SessionId>>,
@@ -57,7 +57,9 @@ impl Connection {
     /// log; its last lines are told if it crashes.
     ///
     /// Each update the agent streams is given to `on_event`, in order, before the turn it belongs
-    /// to ends. `on_event` runs on the connection's dispatch loop: it must not block.
+    /// to ends; so is each permission request and question, which waits for
+    /// [`Connection::answer_permission`] or [`Connection::answer_question`]. `on_event` runs on the
+    /// connection's dispatch loop: it must not block.
     ///
     /// # Errors
     ///
@@ -109,10 +111,18 @@ impl Connection {
         W: AsyncWrite + Send + 'static,
     {
         let on_event: OnEvent = Arc::new(on_event);
-        let (wire, report) = v1::Wire::connect(reader, writer, Arc::clone(&on_event)).await?;
+        let requests = Requests::new(on_event);
+        let (wire, report) = v1::Wire::connect(reader, writer, Arc::clone(&requests)).await?;
+        // Nothing can answer them any more.
+        let terminated = wire.on_terminated();
+        let on_end = Arc::clone(&requests);
+        tokio::spawn(async move {
+            terminated.await;
+            on_end.close_all(CloseReason::Stopped);
+        });
         Ok(Self {
             wire,
-            on_event,
+            requests,
             report,
             sessions: Mutex::new(Vec::new()),
             cancelled: Mutex::new(HashSet::new()),
@@ -175,8 +185,13 @@ impl Connection {
     }
 
     /// Sends `text` to `session`; resolves when the turn ends, after its updates were given to
-    /// `on_event`. The session's state is given too: [`SessionState::Running`] first, then
+    /// `on_event`. The session's state is given too: [`SessionState::Running`] first,
+    /// [`SessionState::RequiresAction`] while a request of the session waits for the user, then
     /// [`SessionState::Idle`] with the stop reason, [`StopReason::Error`] when the turn failed.
+    ///
+    /// [`SessionState::Running`]: gargouille_model::agent::SessionState::Running
+    /// [`SessionState::RequiresAction`]: gargouille_model::agent::SessionState::RequiresAction
+    /// [`SessionState::Idle`]: gargouille_model::agent::SessionState::Idle
     ///
     /// # Errors
     ///
@@ -184,7 +199,7 @@ impl Connection {
     /// stopped. A cancelled turn is not an error.
     pub async fn prompt(&self, session: &SessionId, text: &str) -> Result<StopReason> {
         lock(&self.cancelled).remove(session);
-        self.state(session, SessionState::Running);
+        self.requests.turn_started(session);
         let result = self.wire.prompt(session, text).await;
         let result = self.explain(result).await;
         let cancelled = lock(&self.cancelled).remove(session);
@@ -194,7 +209,7 @@ impl Connection {
             Err(Error::Failure(AgentFailure::Other { .. })) if cancelled => StopReason::Cancelled,
             Err(_) => StopReason::Error,
         };
-        self.state(session, SessionState::Idle { stop_reason });
+        self.requests.turn_ended(session, stop_reason);
         match result {
             Err(error) if stop_reason == StopReason::Error => Err(error),
             _ => Ok(stop_reason),
@@ -204,22 +219,52 @@ impl Connection {
     /// Asks the agent to end `session`'s current turn: its prompt resolves with
     /// [`StopReason::Cancelled`]. Updates sent until then still arrive.
     ///
+    /// As ACP v1 asks: `session/cancel` is sent, then every request of the session still waiting
+    /// for the user is answered "cancelled" (a question `cancel`), and closed
+    /// ([`CloseReason::TurnCancelled`]).
+    ///
     /// # Errors
     ///
     /// When the agent stopped.
     pub fn cancel(&self, session: &SessionId) -> Result<()> {
         lock(&self.cancelled).insert(session.clone());
-        self.wire.cancel(session)
+        let sent = self.wire.cancel(session);
+        self.requests.close_session(session, CloseReason::TurnCancelled);
+        sent
     }
 
-    /// Closes the sessions (when the agent can), closes the agent's input and gives it two seconds
-    /// to exit, then ends every process it started; resolves once they all ended.
+    /// Answers permission request `id` with the user's `answer`; it closes
+    /// ([`CloseReason::Answered`]), and its session is `Running` again when nothing else waits.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownRequest`] when no such request waits (never asked, or closed);
+    /// [`Error::Answer`] when the option was not offered: nothing is sent.
+    pub fn answer_permission(&self, id: RequestId, answer: PermissionAnswer) -> Result<()> {
+        self.requests.answer(id, Answer::Permission(answer))
+    }
+
+    /// Answers question `id` with the user's `answer`, as [`Connection::answer_permission`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownRequest`] when no such question waits; [`Error::Answer`] with every
+    /// problem, by field, when an accepted answer does not fit the form
+    /// ([`Question::check`](gargouille_model::agent::Question::check)): nothing is sent.
+    pub fn answer_question(&self, id: RequestId, answer: QuestionAnswer) -> Result<()> {
+        self.requests.answer(id, Answer::Question(answer))
+    }
+
+    /// Answers what still waits for the user "cancelled" ([`CloseReason::Stopped`]), closes the
+    /// sessions (when the agent can), closes the agent's input and gives it two seconds to exit,
+    /// then ends every process it started; resolves once they all ended.
     ///
     /// # Errors
     ///
     /// When the processes cannot be signalled.
     pub async fn stop(&self) -> Result<()> {
         self.stopping.store(true, Ordering::Relaxed);
+        self.requests.close_all(CloseReason::Stopped);
         if self.report.sessions.close {
             let sessions = std::mem::take(&mut *lock(&self.sessions));
             for session in sessions {
@@ -252,12 +297,11 @@ impl Connection {
             result => result,
         }
     }
+}
 
-    fn state(&self, session: &SessionId, state: SessionState) {
-        (self.on_event)(Event {
-            session: session.clone(),
-            update: Update::State(state),
-        });
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.requests.close_all(CloseReason::Stopped);
     }
 }
 

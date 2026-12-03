@@ -3,8 +3,8 @@
 
 use agent_client_protocol::v1::schema as acp;
 use gargouille_model::agent::{
-    MessageChunk, MessageRole, Plan, PlanEntry, PlanPriority, PlanStatus, StopReason, ToolCall, ToolKind, ToolStatus,
-    Update,
+    Location, MessageChunk, MessageRole, Plan, PlanEntry, PlanPriority, PlanStatus, StopReason, ToolCall, ToolContent,
+    ToolKind, ToolStatus, Update,
 };
 
 /// The id of the plan a v1 `plan` update sends: one per session, without an id. Sent only to a
@@ -22,13 +22,10 @@ pub(super) fn update(update: acp::SessionUpdate) -> Update {
             title: Some(call.title),
             kind: Some(tool_kind(call.kind)),
             status: Some(tool_status(call.status)),
+            content: Some(call.content.into_iter().map(tool_content).collect()),
+            locations: Some(call.locations.into_iter().map(location).collect()),
         }),
-        acp::SessionUpdate::ToolCallUpdate(update) => Update::ToolCall(ToolCall {
-            id: update.tool_call_id.0.to_string(),
-            title: update.fields.title,
-            kind: update.fields.kind.map(tool_kind),
-            status: update.fields.status.map(tool_status),
-        }),
+        acp::SessionUpdate::ToolCallUpdate(update) => Update::ToolCall(tool_call_update(update)),
         acp::SessionUpdate::Plan(plan) => Update::Plan {
             id: LEGACY_PLAN_ID.to_owned(),
             plan: Plan::Items(plan.entries.into_iter().map(plan_entry).collect()),
@@ -52,6 +49,24 @@ pub(super) fn update(update: acp::SessionUpdate) -> Update {
             id: removed.plan_id.0.to_string(),
         },
         _ => Update::Other,
+    }
+}
+
+/// A v1 tool call patch: a field absent is `None`.
+pub(super) fn tool_call_update(update: acp::ToolCallUpdate) -> ToolCall {
+    ToolCall {
+        id: update.tool_call_id.0.to_string(),
+        title: update.fields.title,
+        kind: update.fields.kind.map(tool_kind),
+        status: update.fields.status.map(tool_status),
+        content: update
+            .fields
+            .content
+            .map(|content| content.into_iter().map(tool_content).collect()),
+        locations: update
+            .fields
+            .locations
+            .map(|locations| locations.into_iter().map(location).collect()),
     }
 }
 
@@ -94,6 +109,29 @@ fn plan_entry(entry: acp::PlanEntry) -> PlanEntry {
             // And statuses of a later version.
             _ => PlanStatus::Pending,
         },
+    }
+}
+
+/// Text and diffs; images, resources, terminals and sessions are `Other`.
+fn tool_content(content: acp::ToolCallContent) -> ToolContent {
+    match content {
+        acp::ToolCallContent::Content(acp::Content {
+            content: acp::ContentBlock::Text(text),
+            ..
+        }) => ToolContent::Text(text.text),
+        acp::ToolCallContent::Diff(diff) => ToolContent::Diff {
+            path: diff.path,
+            old_text: diff.old_text,
+            new_text: diff.new_text,
+        },
+        _ => ToolContent::Other,
+    }
+}
+
+fn location(location: acp::ToolCallLocation) -> Location {
+    Location {
+        path: location.path,
+        line: location.line,
     }
 }
 

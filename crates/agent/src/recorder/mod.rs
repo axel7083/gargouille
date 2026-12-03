@@ -10,13 +10,14 @@
 //! - `:quit` (or the end of the input) closes the session, when the agent can, and stops.
 //!
 //! A permission request lists its options and reads a number (`c`: cancelled); a question form
-//! reads each field (empty: its default; `:decline`, `:cancel`). Other requests from the agent are
-//! answered "method not found".
+//! reads each field (empty: its default; `:decline`, `:cancel`); a URL question is refused
+//! (`-32602`), as Gargouille does. Other requests from the agent are answered "method not found".
 //!
 //! The client advertises what Gargouille will handle, so recordings cover it: plans, question
-//! forms, sub-agents, notices, compaction and boolean config options. No file system, no terminal.
-//! Its requests are built with the same SDK types as the [`Connection`](crate::Connection)'s,
-//! so they are the messages Gargouille sends.
+//! forms, sub-agents, notices, compaction and boolean config options. No file system, no terminal,
+//! no URL questions. Its requests and answers are built with the same SDK types as the
+//! [`Connection`](crate::Connection)'s, so they are the messages Gargouille sends: a recording
+//! replays through it when it is answered the same way.
 //!
 //! Without a folder, the session runs in a throwaway one: placeholder files in a git repository.
 //! The recording is [scrubbed](Scrubber) when it is written.
@@ -490,7 +491,7 @@ impl Client<'_> {
             Kind::Request => {
                 let answer = match method {
                     "session/request_permission" => Ok(self.permission(&params).await?),
-                    "elicitation/create" => Ok(self.elicitation(&params).await?),
+                    "elicitation/create" => self.elicitation(&params).await?,
                     _ => {
                         self.show.line(&format!("[{method}] not supported: method not found"))?;
                         Err(to_value(&agent_client_protocol::v1::schema::Error::method_not_found()))
@@ -565,39 +566,28 @@ impl Client<'_> {
         Ok(to_value(&RequestPermissionResponse::new(outcome)))
     }
 
-    /// `elicitation/create`: a form is filled field by field; a URL is accepted or not.
-    async fn elicitation(&mut self, params: &Value) -> io::Result<Value> {
+    /// `elicitation/create`: a form is filled field by field. Another mode (URL) is not
+    /// advertised: refused with `-32602`, as the connection does.
+    async fn elicitation(&mut self, params: &Value) -> io::Result<Answer> {
         let message = params["message"].as_str().unwrap_or_default();
-        let action = match params["mode"].as_str() {
-            Some("form") => {
-                self.show.line(&format!("[question] {message}"))?;
-                self.form(&params["requestedSchema"]).await?
-            }
-            Some("url") => {
-                self.show.line(&format!(
-                    "[question] {message}\n  open {}\n  empty: accepted; :decline, :cancel",
-                    params["url"].as_str().unwrap_or_default()
-                ))?;
-                self.show.ask("answer> ")?;
-                match self.input.next().await.as_deref().map(str::trim) {
-                    Some("") => ElicitationAction::Accept(ElicitationAcceptAction::new()),
-                    Some(":decline") => ElicitationAction::Decline,
-                    _ => ElicitationAction::Cancel,
-                }
-            }
-            mode => {
-                self.show
-                    .line(&format!("[question] mode {mode:?} not supported: cancelled"))?;
-                ElicitationAction::Cancel
-            }
-        };
+        if params["mode"].as_str() != Some("form") {
+            self.show.line(&format!(
+                "[question] mode {} not supported: refused (-32602)",
+                params["mode"]
+            ))?;
+            return Ok(Err(to_value(
+                &agent_client_protocol::v1::schema::Error::invalid_params(),
+            )));
+        }
+        self.show.line(&format!("[question] {message}"))?;
+        let action = self.form(&params["requestedSchema"]).await?;
         let shown = match &action {
             ElicitationAction::Accept(_) => "accepted",
             ElicitationAction::Decline => "declined",
             _ => "cancelled",
         };
         self.show.line(&format!("[question] {shown}"))?;
-        Ok(to_value(&CreateElicitationResponse::new(action)))
+        Ok(Ok(to_value(&CreateElicitationResponse::new(action))))
     }
 
     async fn form(&mut self, schema: &Value) -> io::Result<ElicitationAction> {

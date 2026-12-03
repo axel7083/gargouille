@@ -6,7 +6,9 @@
 //!
 //! It also runs sessions with coding agents ([`Engine::start_session`]), in memory for now: the
 //! agents are configured in `agents.toml` ([`AgentsConfig`]), over Gargouille's own; their failures
-//! are explained ([`AgentFailure`]).
+//! are explained ([`AgentFailure`]). What an agent asks the user waits for their answer
+//! ([`Engine::answer_permission`], [`Engine::answer_question`]): the engine never answers for
+//! them.
 //!
 //! Every call returns a [`Handle`]: the work runs on the engine's runtime, and the handle can be
 //! awaited on any executor (gpui's, a test's), so a UI thread never waits on the network or the
@@ -27,7 +29,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
-use gargouille_model::agent::{AgentReport, ConfiguredAgent, Event as AgentEvent, SessionId, StopReason};
+use gargouille_model::agent::{
+    AgentReport, AnswerError, ConfiguredAgent, Event as AgentEvent, PermissionAnswer, QuestionAnswer, RequestId,
+    SessionId, StopReason,
+};
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
 use gargouille_source::{Account, Connector, Fetched, Quota, Receipt, SourceKind};
 use gargouille_store::Store;
@@ -111,6 +116,12 @@ pub enum Error {
     /// The session's agent was stopped while it was asked something.
     #[error("the agent stopped")]
     AgentStopped,
+    /// No such permission request or question waits: never asked, or closed.
+    #[error("no {0} waits for an answer")]
+    UnknownRequest(RequestId),
+    /// The answer does not fit what was asked, by field: nothing was sent.
+    #[error("the answer is refused: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
+    InvalidAnswer(Vec<AnswerError>),
 }
 
 impl From<gargouille_agent::Error> for Error {
@@ -122,6 +133,8 @@ impl From<gargouille_agent::Error> for Error {
                 code: None,
                 message: format!("cannot stop the agent: {error}"),
             }),
+            gargouille_agent::Error::UnknownRequest(id) => Self::UnknownRequest(id),
+            gargouille_agent::Error::Answer(problems) => Self::InvalidAnswer(problems),
         }
     }
 }
@@ -479,7 +492,8 @@ impl Engine {
     }
 
     /// Starts agent `id` in `folder` and opens a session with it there. What the agent streams
-    /// arrives on [`Engine::agent_events`]; its permission requests are cancelled, never approved.
+    /// arrives on [`Engine::agent_events`]; so do its permission requests and questions, which wait
+    /// for [`Engine::answer_permission`] and [`Engine::answer_question`].
     /// A failure is explained: [`Error::Agent`] with [`AgentFailure::NotInstalled`],
     /// [`AgentFailure::SignInRequired`]…
     pub fn start_session(&self, id: String, folder: PathBuf) -> Handle<SessionId> {
@@ -493,18 +507,39 @@ impl Engine {
     }
 
     /// Asks `session`'s agent to end the current turn: its prompt resolves with
-    /// [`StopReason::Cancelled`].
+    /// [`StopReason::Cancelled`]. What the session's agent asked and still waits is answered
+    /// "cancelled" and closed.
     pub fn cancel_turn(&self, session: SessionId) -> Handle<()> {
         self.spawn(move |shared| Box::pin(async move { agents::cancel(&shared, &session) }))
     }
 
-    /// Ends `session`: closes it when its agent can, then ends the agent and every process it
-    /// started.
+    /// Answers permission request `request` (from an
+    /// [`Update::PermissionRequested`](gargouille_model::agent::Update::PermissionRequested)) with
+    /// the user's `answer`. A selected option must be one offered: otherwise
+    /// [`Error::InvalidAnswer`], and nothing is sent. [`Error::UnknownRequest`] when it no longer
+    /// waits.
+    pub fn answer_permission(&self, request: RequestId, answer: PermissionAnswer) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(async move { agents::answer_permission(&shared, request, answer) }))
+    }
+
+    /// Answers question `request` (from an
+    /// [`Update::QuestionAsked`](gargouille_model::agent::Update::QuestionAsked)) with the user's
+    /// `answer`. An accepted one is checked against the form
+    /// ([`Question::check`](gargouille_model::agent::Question::check)): otherwise
+    /// [`Error::InvalidAnswer`] with every problem by field, and nothing is sent.
+    /// [`Error::UnknownRequest`] when it no longer waits.
+    pub fn answer_question(&self, request: RequestId, answer: QuestionAnswer) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(async move { agents::answer_question(&shared, request, answer) }))
+    }
+
+    /// Ends `session`: what its agent still asks is answered "cancelled", then it is closed when
+    /// its agent can, and the agent and every process it started are ended.
     pub fn stop_session(&self, session: SessionId) -> Handle<()> {
         self.spawn(move |shared| Box::pin(async move { agents::stop(&shared, session).await }))
     }
 
-    /// What the agents stream, per session, with each session's state.
+    /// What the agents stream, per session, with each session's state, and what they ask the user
+    /// (a question asked outside any session has none).
     #[must_use]
     pub fn agent_events(&self) -> broadcast::Receiver<AgentEvent> {
         self.shared.agent_events.subscribe()

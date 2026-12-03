@@ -2,8 +2,18 @@
 //! doing. Shaped like the Agent Client Protocol's v2: a message is chunks with a role and an id, a
 //! tool call is one upsert, a plan is replaced whole, a session has a state. The protocol versions
 //! are mapped onto them by `gargouille-agent`.
+//!
+//! What an agent asks the user (a permission, a question) is in `requests`: never answered for
+//! them.
+
+mod requests;
 
 use std::path::PathBuf;
+
+pub use requests::{
+    AnswerError, ChoiceOption, CloseReason, Field, FieldKind, PermissionAnswer, PermissionKind, PermissionOption,
+    PermissionRequest, Question, QuestionAnswer, RequestId, TextFormat, Value,
+};
 
 /// A session, as the agent named it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -16,16 +26,17 @@ impl std::fmt::Display for SessionId {
 }
 
 /// Something about one of an agent's sessions: what it streamed, or its state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Event {
-    /// The session.
-    pub session: SessionId,
+    /// The session; `None` for a question the agent asks outside any session (while signing in or
+    /// opening one: a request-scoped question), and when it closes.
+    pub session: Option<SessionId>,
     /// What happened.
     pub update: Update,
 }
 
 /// One update of a session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     /// A chunk of a message, appended to it.
     Message(MessageChunk),
@@ -45,6 +56,17 @@ pub enum Update {
     },
     /// What the session is doing.
     State(SessionState),
+    /// The agent asks the user to allow a tool call; it waits until answered or closed.
+    PermissionRequested(PermissionRequest),
+    /// The agent asks the user a question (a form); it waits until answered or closed.
+    QuestionAsked(Question),
+    /// A permission request or a question is no longer waiting: the app stops showing it.
+    RequestClosed {
+        /// The request.
+        id: RequestId,
+        /// Why.
+        why: CloseReason,
+    },
     /// Anything else (commands, modes, usage, non-text content, updates of a later version…):
     /// not shown yet.
     Other,
@@ -73,7 +95,7 @@ pub enum MessageRole {
 }
 
 /// A tool call, created or patched: a field left `None` is unchanged.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolCall {
     /// Its id, unique in the session.
     pub id: String,
@@ -83,6 +105,37 @@ pub struct ToolCall {
     pub kind: Option<ToolKind>,
     /// Where it stands.
     pub status: Option<ToolStatus>,
+    /// What it produced or proposes, replaced whole.
+    pub content: Option<Vec<ToolContent>>,
+    /// The files it touches, replaced whole.
+    pub locations: Option<Vec<Location>>,
+}
+
+/// Something a tool call shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolContent {
+    /// Text, the agent's words.
+    Text(String),
+    /// A file changed.
+    Diff {
+        /// The file, absolute.
+        path: PathBuf,
+        /// Its text before; `None` for a new file.
+        old_text: Option<String>,
+        /// Its text after.
+        new_text: String,
+    },
+    /// Anything else (images, resources, terminals, content of a later version): not shown yet.
+    Other,
+}
+
+/// A file a tool call touches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    /// The file, absolute.
+    pub path: PathBuf,
+    /// The line, from 1.
+    pub line: Option<u32>,
 }
 
 /// What kind of tool a call uses.
@@ -185,7 +238,7 @@ pub enum SessionState {
         /// Why the last turn ended.
         stop_reason: StopReason,
     },
-    /// The agent waits for the user (ACP v2).
+    /// The agent waits for the user: a permission request or a question is open during a turn.
     RequiresAction,
     /// Not known.
     Unknown,

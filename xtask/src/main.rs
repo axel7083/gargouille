@@ -16,9 +16,12 @@
 //!   local `visual`.
 //! - `set-version <version> <date>`: the next release's version in the workspace, `Cargo.lock`
 //!   and the Flatpak's metainfo `<releases>` (docs/releasing.md).
+//! - `record-agent --out <file> --scenario <name> [--folder <dir>] -- <agent command>`: a session
+//!   with an agent, driven from the terminal and recorded for the replay in tests (docs/testing.md).
 
 mod flatpak;
 mod package;
+mod record_agent;
 mod smoke;
 mod update_e2e;
 mod version;
@@ -46,7 +49,8 @@ commands:
   smoke [cargo build arguments | --packaged [--profile P] [--features F]]
   update-e2e
   bless [--from-run <CI run id>]
-  set-version <version> <date>";
+  set-version <version> <date>
+  record-agent --out <file> --scenario <name> [--folder <dir>] -- <agent command> [args]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -64,6 +68,7 @@ fn main() -> ExitCode {
         ["bless"] => visual::bless(None),
         ["bless", "--from-run", run] => visual::bless(Some(run)),
         ["set-version", version, date] => version::set_version(version, date),
+        ["record-agent", args @ ..] => record_agent::record_agent(args),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::FAILURE;

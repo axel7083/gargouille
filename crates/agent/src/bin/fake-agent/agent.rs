@@ -8,6 +8,9 @@
 //! - `client`: says the client's name, version and title, then its capabilities as JSON;
 //! - `fail`: answers the prompt with an error;
 //! - `future`: sends an update of a kind no version of ACP has, then says `still here`;
+//! - `question`: asks a form (a required `name`, a boolean `tea`) when the client advertised
+//!   forms, then says the answer (`accepted {…}`, `declined`, `cancelled`); `no questions`
+//!   otherwise;
 //! - anything else: `Hello, ` and `world` (one message), a plan, a tool call started then
 //!   completed, the plan again with its step done, `EndTurn`. The plan is a `plan_update` when the
 //!   client advertised `plan`, a v1 `plan` otherwise.
@@ -18,11 +21,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse, ContentBlock, ContentChunk,
-    InitializeRequest, InitializeResponse, MessageId, NewSessionRequest, NewSessionResponse, PermissionOption,
-    PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanUpdate, PlanUpdateContent,
-    PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, SessionCapabilities,
-    SessionCloseCapabilities, SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallStatus, ToolCallUpdate,
-    ToolCallUpdateFields, ToolKind,
+    CreateElicitationRequest, ElicitationAction, ElicitationFormMode, ElicitationSchema, ElicitationSessionScope,
+    Implementation, InitializeRequest, InitializeResponse, MessageId, NewSessionRequest, NewSessionResponse,
+    PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanUpdate,
+    PlanUpdateContent, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
+    SessionCapabilities, SessionCloseCapabilities, SessionId, SessionNotification, SessionUpdate, StopReason, ToolCall,
+    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::{ByteStreams, Client, UntypedMessage};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -62,7 +66,8 @@ where
                 }
                 responder.respond(
                     InitializeResponse::new(version)
-                        .agent_capabilities(AgentCapabilities::new().session_capabilities(session)),
+                        .agent_capabilities(AgentCapabilities::new().session_capabilities(session))
+                        .agent_info(Implementation::new("fake-agent", env!("CARGO_PKG_VERSION"))),
                 )
             },
             agent_client_protocol::on_receive_request!(),
@@ -158,6 +163,7 @@ async fn turn(
             };
             say(message(&said, "msg-1"))?;
         }
+        "question" => say(message(&question(cx, &session, client).await?, "msg-1"))?,
         "pid" => say(message(&std::process::id().to_string(), "msg-1"))?,
         "spawn" => {
             let mut child = std::process::Command::new(std::env::current_exe().map_err(|error| internal(&error))?)
@@ -202,6 +208,41 @@ async fn turn(
         }
     }
     Ok(Some(StopReason::EndTurn))
+}
+
+/// Asks the question form, when the client advertised forms; what to say about the answer.
+async fn question(
+    cx: &ConnectionTo<Client>,
+    session: &SessionId,
+    client: Option<&InitializeRequest>,
+) -> agent_client_protocol::Result<String> {
+    let forms = client.is_some_and(|client| {
+        client
+            .client_capabilities
+            .elicitation
+            .as_ref()
+            .is_some_and(|elicitation| elicitation.form.is_some())
+    });
+    if !forms {
+        return Ok("no questions".to_owned());
+    }
+    let form = ElicitationFormMode::new(
+        ElicitationSessionScope::new(session.clone()),
+        ElicitationSchema::new().string("name", true).boolean("tea", false),
+    );
+    let action = cx
+        .send_request(CreateElicitationRequest::new(form, "Who are you?"))
+        .block_task()
+        .await?
+        .action;
+    Ok(match action {
+        ElicitationAction::Accept(accepted) => format!(
+            "accepted {}",
+            serde_json::to_string(&accepted.content).unwrap_or_default()
+        ),
+        ElicitationAction::Decline => "declined".to_owned(),
+        _ => "cancelled".to_owned(),
+    })
 }
 
 fn message(text: &str, id: &str) -> SessionUpdate {

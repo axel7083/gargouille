@@ -8,9 +8,17 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# `replay`: an agent answering with a recorded session, for the tests (`fake-agent --replay`).
+test-support = ["dep:serde"]
+# `recorder`: recording a session with a real agent, for `cargo xtask record-agent`.
+recorder = ["dep:regex", "dep:serde"]
+
 [dependencies]
 agent-client-protocol.workspace = true
 gargouille-model.workspace = true
+regex = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
@@ -22,6 +30,10 @@ rustix = { workspace = true, features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
 win32job.workspace = true
+
+[dev-dependencies]
+# The tests record sessions and replay them, through `fake-agent --replay` too.
+gargouille-agent = { path = ".", features = ["recorder", "test-support"] }
 
 [lints]
 workspace = true

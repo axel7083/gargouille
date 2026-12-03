@@ -3,12 +3,49 @@
 | Level | What | Where it runs |
 |---|---|---|
 | Unit | `#[test]` for logic, run by `cargo test` / `cargo nextest run`, with every feature; on Linux also with the default features (the release update channel), and a release build with `e2e-key` must refuse to compile | Linux, macOS, Windows |
-| Agents | `gargouille-agent` and the engine's sessions against `fake-agent` (`crates/agent/src/bin/fake-agent`), an ACP agent whose replies depend on the prompt: in-process through a pipe (the updates and session states in order, cancels, errors, what the client advertises; and a hand-written answer in another protocol version, refused), and as a process (stopping or dropping a connection ends the agent and a process it started; checked in `/proc` on Linux). The engine's test finds the binary next to its own, so it needs a workspace build (`cargo test --workspace`) | Linux, macOS, Windows |
+| Agents | `gargouille-agent` and the engine's sessions against `fake-agent` (`crates/agent/src/bin/fake-agent`), an ACP agent whose replies depend on the prompt: in-process through a pipe (the updates and session states in order, cancels, errors, what the client advertises; and a hand-written answer in another protocol version, refused), and as a process (stopping or dropping a connection ends the agent and a process it started; checked in `/proc` on Linux). The engine's test finds the binary next to its own, so it needs a workspace build (`cargo test --workspace`). [Recorded sessions](#agent-recordings) are replayed by `fake-agent --replay`, strictly: a client sending something else than recorded fails with the difference. End to end, a session recorded with the recorder against `fake-agent` replays with the same updates | Linux, macOS, Windows |
 | Interaction | `#[gpui_kit::test]` with gpui-kit's `test-support`: open the real window, find elements by id, check role, label and key bindings (`crates/gargouille/tests/ui.rs`) | Linux, macOS, Windows |
 | Visual | Every component story, light and dark, rendered offscreen and compared with a reviewed golden image | Linux (CI job `visual`) |
 | Smoke | `cargo xtask smoke`: the app prints `gargouille <version>` for `--version` and its installation for `update --info`, starts, and logs `window opened` within a minute, with no panic or error. With `--packaged`, the app runs from its [package](packaging.md), installed (macOS: `MacApp`, Windows: `WindowsInstaller`) | Linux (the binary, on Xvfb), macOS and Windows (packaged); CI job `smoke` |
 | Update | `cargo xtask update-e2e`: version 0.0.1 and 0.0.2 are built, packaged and signed with the test key; 0.0.1 is installed and must refuse a package signed for another file, and one signed as another version than the manifest advertises; then `gargouille update --yes` must leave 0.0.2 installed ([updates](updates.md)) | macOS (CI job `update`, required); Windows (workflow `update-e2e.yml`, nightly and on demand) |
 | Flatpak | `cargo xtask flatpak`: the Flatpak builds, passes `flatpak-builder-lint` (manifest and repository), installs, and the installed app reports its version, `install Flatpak` and `updater off` ([packaging](packaging.md#the-flatpak)) | Linux (CI job `flatpak`) |
+
+## Agent recordings
+
+Agent sessions are tested on recordings of real ones, without an API key. A recording is JSONL
+in `crates/agent/tests/recordings/<agent>/`: a header (format `version`, the agent's name and
+version, the scenario), then every JSON-RPC message in the order seen, with who sent it and when
+([format](../crates/agent/tests/recordings/README.md)).
+
+`fake-agent --replay <file> [--pace recorded]` (`gargouille-agent`'s `replay`, feature
+`test-support`) plays the agent: it sends the recorded agent messages in order, and at each
+recorded client message compares the client's next one with it. Request ids are mapped, the
+session folder is `{root}` both ways, `initialize` is compared on its protocol version only;
+everything else must be equal. A difference ends the replay with the path of the first
+difference and both messages. Timing is instant by default; `--pace recorded` follows the
+recording, for realistic streaming. The scripted `fake-agent` stays for what a recording cannot
+produce reliably: cancel races, crashes, malformed output.
+
+### Recording a session
+
+By hand, locally, with your own login; never in CI:
+
+```
+cargo xtask record-agent --out crates/agent/tests/recordings/<agent>/<scenario>.jsonl \
+  --scenario <scenario> [--folder <dir>] -- <agent command> [args]
+```
+
+The recorder (`gargouille-agent`'s `recorder`, feature `recorder`) is a terminal ACP client
+advertising what Gargouille will handle: plans, question forms, sub-agents, notices, compaction,
+boolean config options; no file system or terminal. A line is a prompt; `:cancel` cancels the
+turn, `:set <config id> <value>` sets a config option, `:quit` closes the session and stops.
+Permission requests and question forms are answered from the terminal. Without `--folder`, the
+session runs in a throwaway folder: placeholder files in a new git repository.
+
+The repository is public. When the recording is written, the session folder becomes `{root}`,
+the home directory `{home}`, the user and host names `{user}` and `{host}`, and token formats
+(GitHub, GitLab, Anthropic, `sk-`, Slack, AWS, Google, JWT) `{secret}`; the recorder prints what
+it replaced. Then read the whole file before committing it.
 
 ## Visual tests
 

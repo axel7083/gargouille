@@ -1,0 +1,209 @@
+//! Recordings played to a [`Connection`]: the committed ones (`tests/recordings`), in-process and
+//! through `fake-agent --replay`; a client that strays from the recording fails with the
+//! difference.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gargouille_agent::recording::Recording;
+use gargouille_agent::replay::{Pace, Replay, ReplayError};
+use gargouille_agent::{AgentCommand, Connection, Error};
+use gargouille_model::agent::{Event, MessageChunk, MessageRole, SessionState, StopReason, Update};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+fn recording(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/recordings/fake")
+        .join(name)
+}
+
+/// A connection to `replay` running in this process, what it streams, and how the replay ended.
+async fn replayed(
+    replay: Replay,
+) -> (
+    Connection,
+    mpsc::UnboundedReceiver<Event>,
+    JoinHandle<Result<(), ReplayError>>,
+) {
+    let (client, agent) = tokio::io::duplex(64 * 1024);
+    let (agent_reader, agent_writer) = tokio::io::split(agent);
+    let played = tokio::spawn(async move { replay.serve(agent_reader, agent_writer).await });
+    let (client_reader, client_writer) = tokio::io::split(client);
+    let (events, received) = mpsc::unbounded_channel();
+    let connection = Connection::connect(client_reader, client_writer, move |event| {
+        let _ = events.send(event);
+    })
+    .await
+    .unwrap();
+    (connection, received, played)
+}
+
+fn drain(received: &mut mpsc::UnboundedReceiver<Event>) -> Vec<Update> {
+    std::iter::from_fn(|| received.try_recv().ok().map(|event| event.update)).collect()
+}
+
+fn said(updates: &[Update]) -> String {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            Update::Message(MessageChunk {
+                role: MessageRole::Agent,
+                text,
+                ..
+            }) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_hello_recording_replays_through_a_connection() {
+    let (connection, mut received, played) = replayed(Replay::from_file(&recording("hello.jsonl")).unwrap()).await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    assert_eq!(connection.prompt(&session, "hello").await.unwrap(), StopReason::EndTurn);
+    let updates = drain(&mut received);
+    assert_eq!(said(&updates), "Hello, world");
+    assert_eq!(
+        updates
+            .iter()
+            .filter(|update| matches!(update, Update::ToolCall(_)))
+            .count(),
+        2
+    );
+    assert_eq!(
+        updates
+            .iter()
+            .filter(|update| matches!(update, Update::Plan { .. }))
+            .count(),
+        2
+    );
+    // The recorded permission request was cancelled, as the connection answers it.
+    assert_eq!(
+        connection.prompt(&session, "permission").await.unwrap(),
+        StopReason::EndTurn
+    );
+    assert_eq!(said(&drain(&mut received)), "cancelled");
+
+    connection.stop().await.unwrap();
+    played.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn the_cancel_recording_replays_through_a_connection() {
+    let (connection, mut received, played) = replayed(Replay::from_file(&recording("cancel.jsonl")).unwrap()).await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    let (stop, ()) = tokio::join!(connection.prompt(&session, "wait"), async {
+        tokio::task::yield_now().await;
+        connection.cancel(&session).unwrap();
+    });
+
+    assert_eq!(stop.unwrap(), StopReason::Cancelled);
+    let updates = drain(&mut received);
+    assert_eq!(said(&updates), "late");
+    assert_eq!(
+        updates.last(),
+        Some(&Update::State(SessionState::Idle {
+            stop_reason: StopReason::Cancelled
+        }))
+    );
+    connection.stop().await.unwrap();
+    played.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn another_prompt_than_recorded_fails_with_the_difference() {
+    let (connection, _received, played) = replayed(Replay::from_file(&recording("hello.jsonl")).unwrap()).await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    let result = connection.prompt(&session, "goodbye").await;
+
+    // The replay closed the connection.
+    assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+    let error = played.await.unwrap().unwrap_err();
+    assert!(matches!(error, ReplayError::Mismatch(_)), "{error:?}");
+    let shown = error.to_string();
+    assert!(
+        shown.contains(r#"at /params/prompt/0/text: expected "hello", got "goodbye""#),
+        "{shown}"
+    );
+    assert!(shown.contains("recording line 6"), "{shown}");
+    assert!(
+        shown.contains("expected:\n{") && shown.contains("actual:\n{"),
+        "{shown}"
+    );
+}
+
+#[tokio::test]
+async fn a_client_hanging_up_early_names_what_was_expected() {
+    let (connection, _received, played) = replayed(Replay::from_file(&recording("hello.jsonl")).unwrap()).await;
+
+    connection.stop().await.unwrap();
+
+    let error = played.await.unwrap().unwrap_err();
+    assert!(matches!(error, ReplayError::HungUp { line: 4, .. }), "{error:?}");
+    assert!(error.to_string().contains("session/new"), "{error}");
+}
+
+#[tokio::test]
+async fn the_recorded_pace_is_followed_on_request() {
+    let mut recording = Recording::parse(&std::fs::read_to_string(recording("hello.jsonl")).unwrap()).unwrap();
+    // The answer to the first prompt comes 200 ms after it.
+    let prompt = recording
+        .lines
+        .iter()
+        .position(|line| line.message["method"] == "session/prompt")
+        .unwrap();
+    let base = recording.lines[prompt].ms;
+    for line in &mut recording.lines[prompt + 1..] {
+        line.ms = base + 200;
+    }
+    let (connection, _received, _played) = replayed(Replay::new(recording).pace(Pace::Recorded)).await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    let start = tokio::time::Instant::now();
+    connection.prompt(&session, "hello").await.unwrap();
+
+    assert!(start.elapsed() >= Duration::from_millis(200), "{:?}", start.elapsed());
+}
+
+// ----- fake-agent --replay -----
+
+fn replaying(name: &str) -> AgentCommand {
+    AgentCommand {
+        program: env!("CARGO_BIN_EXE_fake-agent").into(),
+        args: vec!["--replay".into(), recording(name).display().to_string()],
+        env: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn fake_agent_replays_a_recording() {
+    let (events, mut received) = mpsc::unbounded_channel();
+    let folder = std::env::temp_dir();
+    let connection = Connection::spawn(&replaying("hello.jsonl"), &folder, move |event| {
+        let _ = events.send(event);
+    })
+    .await
+    .unwrap();
+    let session = connection.new_session(&folder).await.unwrap();
+
+    assert_eq!(connection.prompt(&session, "hello").await.unwrap(), StopReason::EndTurn);
+    assert_eq!(said(&drain(&mut received)), "Hello, world");
+    connection.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn fake_agent_stops_at_a_difference() {
+    let folder = std::env::temp_dir();
+    let connection = Connection::spawn(&replaying("hello.jsonl"), &folder, |_| {})
+        .await
+        .unwrap();
+    let session = connection.new_session(&folder).await.unwrap();
+
+    let result = connection.prompt(&session, "goodbye").await;
+
+    assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+}

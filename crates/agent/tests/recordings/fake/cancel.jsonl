@@ -1,0 +1,9 @@
+{"version":1,"agent":{"name":"fake-agent","version":"0.1.0"},"scenario":"cancel","root":"{root}"}
+{"from":"client","ms":0,"message":{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"session":{"compaction":{},"configOptions":{"boolean":{}},"notices":{}},"subagents":{},"plan":{},"auth":{"terminal":false},"elicitation":{"form":{}}},"clientInfo":{"name":"gargouille","title":"Gargouille","version":"0.1.0"}}}}
+{"from":"agent","ms":2,"message":{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":false,"audio":false,"embeddedContext":false},"mcpCapabilities":{"http":false,"sse":false},"sessionCapabilities":{},"auth":{}},"authMethods":[],"agentInfo":{"name":"fake-agent","version":"0.1.0"}}}}
+{"from":"client","ms":2,"message":{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"{root}","mcpServers":[]}}}
+{"from":"agent","ms":2,"message":{"jsonrpc":"2.0","id":1,"result":{"sessionId":"fake-349831-0"}}}
+{"from":"client","ms":2,"message":{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"fake-349831-0","prompt":[{"type":"text","text":"wait"}]}}}
+{"from":"client","ms":2,"message":{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"fake-349831-0"}}}
+{"from":"agent","ms":3,"message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-349831-0","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"},"messageId":"msg-late"}}}}
+{"from":"agent","ms":3,"message":{"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}}

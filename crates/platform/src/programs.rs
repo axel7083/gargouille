@@ -143,6 +143,19 @@ mod tests {
         }
     }
 
+    /// The same path, ignoring case on Windows: an extension from `PATHEXT` comes in its case
+    /// (`.EXE`), the file on disk in its own.
+    fn same(found: Option<PathBuf>, expected: &Path) -> bool {
+        let Some(found) = found else { return false };
+        if cfg!(windows) {
+            found
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&expected.to_string_lossy())
+        } else {
+            found == expected
+        }
+    }
+
     fn path_of(dirs: &[PathBuf]) -> OsString {
         std::env::join_paths(dirs).unwrap()
     }
@@ -154,7 +167,7 @@ mod tests {
         dir.program("c", &program_name("agent"));
         let path = ProgramPath::new(path_of(&[dir.0.join("a"), dir.0.join("b"), dir.0.join("c")]), None);
 
-        assert_eq!(path.find("agent"), Some(first));
+        assert!(same(path.find("agent"), &first), "{:?}", path.find("agent"));
         assert_eq!(path.find("other"), None);
         assert_eq!(ProgramPath::new("", None).find("agent"), None);
         assert_eq!(path.find(""), None);

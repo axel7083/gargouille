@@ -4,9 +4,13 @@
 //! syncs every feed in the background, answers queries, performs writes, decides what needs the
 //! user and tells the frontends what changed. It never depends on gpui.
 //!
-//! It also runs sessions with coding agents ([`Engine::start_session`]), in memory for now: the
-//! agents are configured in `agents.toml` ([`AgentsConfig`]), over Gargouille's own; their failures
-//! are explained ([`AgentFailure`]). What an agent asks the user waits for their answer
+//! It also runs sessions with coding agents ([`Engine::start_session`]): the agents are
+//! configured in `agents.toml` ([`AgentsConfig`]), over Gargouille's own; their failures are
+//! explained ([`AgentFailure`]). Sessions and their transcripts are stored, written as the agents'
+//! events arrive and published as changes ([`Changed::Session`], [`Changed::Transcript`]), like the
+//! inbox's: listed ([`Engine::sessions`]), read ([`Engine::session`]), resumed, closed, deleted,
+//! renamed. On start, sessions that were open are detached: no agent runs for them, and none is
+//! started until the user resumes one. What an agent asks the user waits for their answer
 //! ([`Engine::answer_permission`], [`Engine::answer_question`]): the engine never answers for
 //! them. The config options the user sets ([`Engine::set_config_option`]) are remembered per
 //! agent, in the store, and set on its next sessions.
@@ -31,8 +35,9 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use gargouille_model::agent::{
-    AgentReport, AnswerError, ConfigError, ConfigOption, ConfigValue, ConfiguredAgent, Event as AgentEvent,
-    PermissionAnswer, QuestionAnswer, RequestId, SessionId, StopReason,
+    AgentDeletion, AgentReport, AgentSession, AnswerError, ConfigError, ConfigOption, ConfigValue, ConfiguredAgent,
+    PermissionAnswer, QuestionAnswer, RequestId, SessionEvent, SessionKey, SessionSummary, StartOptions, StopReason,
+    Transcript,
 };
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
 use gargouille_source::{Account, Connector, Fetched, Quota, Receipt, SourceKind};
@@ -111,9 +116,21 @@ pub enum Error {
     /// No agent with this id in `agents.toml`.
     #[error("unknown agent {0:?}")]
     UnknownAgent(String),
-    /// No such agent session (never started, or stopped).
-    #[error("unknown agent session {0}")]
-    UnknownSession(SessionId),
+    /// No such stored session (never started, or deleted).
+    #[error("unknown agent {0}")]
+    UnknownSession(SessionKey),
+    /// The session is stored, but no agent runs for it: resume it first.
+    #[error("no agent runs for {0}: resume it first")]
+    NotRunning(SessionKey),
+    /// The session's agent cannot reattach it (it does not resume sessions, or no longer knows
+    /// this one): it stays as history, detached; a new session can continue from it.
+    #[error("{session} cannot be resumed: {why}")]
+    NotResumable {
+        /// The session.
+        session: SessionKey,
+        /// Why.
+        why: AgentFailure,
+    },
     /// The session's agent was stopped while it was asked something.
     #[error("the agent stopped")]
     AgentStopped,
@@ -219,8 +236,10 @@ pub(crate) struct Shared {
     connectors: RwLock<HashMap<String, Arc<dyn Connector>>>,
     changes: broadcast::Sender<Commit>,
     notifications: broadcast::Sender<Notification>,
-    agent_events: broadcast::Sender<AgentEvent>,
+    agent_events: broadcast::Sender<SessionEvent>,
     sessions: agents::Sessions,
+    /// What agents tell about stored sessions, written in order.
+    transcripts: agents::Queue,
     status: watch::Sender<Status>,
     /// Bumped by `sync_now`; each feed loop watches it, so a request made while a feed is being
     /// read is not lost.
@@ -280,6 +299,11 @@ impl Engine {
             .build()
             .map_err(|error| Error::Config(format!("cannot start the runtime: {error}")))?;
         let store = Arc::new(Store::open(&options.database)?);
+        // No agent runs yet: the sessions that were open are history until resumed.
+        store.write(|w| w.detach_open_sessions(Timestamp::now()))?;
+        let changes = broadcast::channel(256).0;
+        let (transcripts, writer) = agents::Queue::new(Arc::clone(&store), broadcast::Sender::clone(&changes));
+        runtime.spawn(writer);
         let mut config_warnings = options.sources.warnings.clone();
         config_warnings.extend(options.sources.unknown_options(&options.kinds));
         config_warnings.extend(options.agents.warnings.iter().cloned());
@@ -291,10 +315,11 @@ impl Engine {
             sources: options.sources,
             agents: options.agents,
             connectors: RwLock::new(HashMap::new()),
-            changes: broadcast::channel(256).0,
+            changes,
             notifications: broadcast::channel(64).0,
             agent_events: agents::channel(),
             sessions: agents::Sessions::default(),
+            transcripts,
             status: watch::channel(Status::default()).0,
             wake: watch::channel(0).0,
             poll_interval: options.poll_interval,
@@ -496,18 +521,35 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { agents::sign_out(&shared, &id).await }))
     }
 
-    /// Starts agent `id` in `folder` and opens a session with it there. What the agent streams
-    /// arrives on [`Engine::agent_events`]; so do its permission requests and questions, which wait
-    /// for [`Engine::answer_permission`] and [`Engine::answer_question`].
-    /// A failure is explained: [`Error::Agent`] with [`AgentFailure::NotInstalled`],
-    /// [`AgentFailure::SignInRequired`]…
-    pub fn start_session(&self, id: String, folder: PathBuf) -> Handle<SessionId> {
-        self.spawn(move |shared| Box::pin(agents::start(shared, id, folder)))
+    /// Starts agent `agent` in `folder` and opens a session with it there, stored with `options`
+    /// (directories besides the folder, what it is about, a system prompt); its key. What the
+    /// agent streams arrives on [`Engine::agent_events`], and in the session's transcript; so do
+    /// its permission requests and questions, which wait for [`Engine::answer_permission`] and
+    /// [`Engine::answer_question`]. The system prompt goes as ACP's `systemPrompt` when the agent
+    /// takes one, else before the text of the first prompt, once. Directories the agent does not
+    /// take fail the start ([`AgentFailure::Unsupported`]). A failure is explained:
+    /// [`Error::Agent`] with [`AgentFailure::NotInstalled`], [`AgentFailure::SignInRequired`]…;
+    /// nothing is stored then.
+    pub fn start_session(&self, agent: String, folder: PathBuf, options: StartOptions) -> Handle<SessionKey> {
+        self.spawn(move |shared| Box::pin(agents::start(shared, agent, folder, options)))
     }
 
-    /// Sends `text` to `session`; resolves when the turn ends, after its updates were published:
-    /// `SessionState::Running` first, `SessionState::Idle` last.
-    pub fn prompt(&self, session: SessionId, text: String) -> Handle<StopReason> {
+    /// Every stored session, most recently changed first: what lists show and filter.
+    pub fn sessions(&self) -> Handle<Vec<SessionSummary>> {
+        self.spawn(|shared| Box::pin(async move { shared.store(|store| store.read(|r| r.sessions())).await }))
+    }
+
+    /// Stored session `session` with its transcript; `None` when it is not stored.
+    pub fn session(&self, session: SessionKey) -> Handle<Option<Transcript>> {
+        self.spawn(move |shared| {
+            Box::pin(async move { shared.store(move |store| store.read(|r| r.transcript(session))).await })
+        })
+    }
+
+    /// Sends `text` to `session`; resolves when the turn ends, after its updates were published
+    /// (`SessionState::Running` first, `SessionState::Idle` last) and written to its transcript,
+    /// with `text` before them. [`Error::NotRunning`] for a session without an agent.
+    pub fn prompt(&self, session: SessionKey, text: String) -> Handle<StopReason> {
         self.spawn(move |shared| Box::pin(async move { agents::prompt(&shared, session, text).await }))
     }
 
@@ -516,29 +558,29 @@ impl Engine {
     /// as the agent answered, also published
     /// ([`Update::ConfigOptions`](gargouille_model::agent::Update::ConfigOptions)). The choice is
     /// remembered for the agent: its next sessions start with it while it offers it.
-    pub fn set_config_option(&self, session: SessionId, id: String, value: ConfigValue) -> Handle<Vec<ConfigOption>> {
+    pub fn set_config_option(&self, session: SessionKey, id: String, value: ConfigValue) -> Handle<Vec<ConfigOption>> {
         self.spawn(move |shared| Box::pin(async move { agents::set_config_option(&shared, session, id, value).await }))
     }
 
     /// Asks `session`'s agent to end the current turn: its prompt resolves with
     /// [`StopReason::Cancelled`]. Its tool calls not yet ended are published cancelled at once;
     /// what the session's agent asked and still waits is answered "cancelled" and closed.
-    pub fn cancel_turn(&self, session: SessionId) -> Handle<()> {
-        self.spawn(move |shared| Box::pin(async move { agents::cancel(&shared, &session) }))
+    pub fn cancel_turn(&self, session: SessionKey) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(async move { agents::cancel(&shared, session).await }))
     }
 
     /// Answers permission request `request` (from an
     /// [`Update::PermissionRequested`](gargouille_model::agent::Update::PermissionRequested)) with
-    /// the user's `answer`. A selected option must be one offered: otherwise
-    /// [`Error::InvalidAnswer`], and nothing is sent. [`Error::UnknownRequest`] when it no longer
-    /// waits.
+    /// the user's `answer`, kept in the transcript. A selected option must be one offered:
+    /// otherwise [`Error::InvalidAnswer`], and nothing is sent. [`Error::UnknownRequest`] when it
+    /// no longer waits.
     pub fn answer_permission(&self, request: RequestId, answer: PermissionAnswer) -> Handle<()> {
         self.spawn(move |shared| Box::pin(async move { agents::answer_permission(&shared, request, answer) }))
     }
 
     /// Answers question `request` (from an
     /// [`Update::QuestionAsked`](gargouille_model::agent::Update::QuestionAsked)) with the user's
-    /// `answer`. An accepted one is checked against the form
+    /// `answer`, kept in the transcript. An accepted one is checked against the form
     /// ([`Question::check`](gargouille_model::agent::Question::check)): otherwise
     /// [`Error::InvalidAnswer`] with every problem by field, and nothing is sent.
     /// [`Error::UnknownRequest`] when it no longer waits.
@@ -546,31 +588,108 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { agents::answer_question(&shared, request, answer) }))
     }
 
-    /// Ends `session`: what its agent still asks is answered "cancelled", then it is closed when
-    /// its agent can, and the agent and every process it started are ended.
-    pub fn stop_session(&self, session: SessionId) -> Handle<()> {
-        self.spawn(move |shared| Box::pin(async move { agents::stop(&shared, session).await }))
+    /// Closes `session`: what its agent still asks is answered "cancelled", it is closed when its
+    /// agent can (`session/close`), and the agent and every process it started are ended. It stays
+    /// stored, closed; it may be resumed.
+    pub fn close_session(&self, session: SessionKey) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(async move { agents::close(&shared, session).await }))
     }
 
-    /// What the agents stream, per session, with each session's state, and what they ask the user
-    /// (a question asked outside any session has none).
+    /// Reattaches `session` to its agent, started again (`session/resume`, with the same
+    /// directories and system prompt when the agent takes them; never `session/load`): the
+    /// transcript stays Gargouille's. When the agent does not resume sessions or no longer knows
+    /// this one, it stays as history, detached: [`Error::NotResumable`]. Nothing happens to a
+    /// session already running.
+    pub fn resume_session(&self, session: SessionKey) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(agents::resume(shared, session)))
+    }
+
+    /// Deletes `session` and its transcript; its agent is stopped first when it runs. The agent
+    /// is asked to delete it too (`session/delete`) when it can, started for that when needed:
+    /// what became of it there is the answer ([`AgentDeletion`]), and the session is deleted here
+    /// whatever it is.
+    pub fn delete_session(&self, session: SessionKey) -> Handle<AgentDeletion> {
+        self.spawn(move |shared| Box::pin(agents::delete(shared, session)))
+    }
+
+    /// The user's title for `session`; `None` or blank goes back to the agent's.
+    pub fn rename_session(&self, session: SessionKey, title: Option<String>) -> Handle<()> {
+        self.session_row(session, move |w, now| w.rename_session(session, title.as_deref(), now))
+    }
+
+    /// Marks `session` done, or not.
+    pub fn mark_session_done(&self, session: SessionKey, done: bool) -> Handle<()> {
+        self.session_row(session, move |w, now| w.set_session_done(session, done, now))
+    }
+
+    /// Marks `session` read: the agent's last turn was seen.
+    pub fn mark_session_read(&self, session: SessionKey) -> Handle<()> {
+        self.session_row(session, move |w, _| w.set_session_unread(session, false))
+    }
+
+    /// Marks `session` unread.
+    pub fn mark_session_unread(&self, session: SessionKey) -> Handle<()> {
+        self.session_row(session, move |w, _| w.set_session_unread(session, true))
+    }
+
+    /// Changes stored session `session` with `write` (false: not stored); the change published.
+    fn session_row(
+        &self,
+        session: SessionKey,
+        write: impl FnOnce(&mut gargouille_store::Writer<'_>, Timestamp) -> gargouille_store::Result<bool> + Send + 'static,
+    ) -> Handle<()> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let now = Timestamp::now();
+                let (stored, commit) = shared.store(move |store| store.write(|w| write(w, now))).await?;
+                shared.publish(commit);
+                if stored {
+                    Ok(())
+                } else {
+                    Err(Error::UnknownSession(session))
+                }
+            })
+        })
+    }
+
+    /// Agent `agent`'s own sessions (`session/list`, every page), in `folder` only when given:
+    /// sessions started elsewhere too, each with its stored session when Gargouille has it. The
+    /// agent is started for it, then stopped; [`AgentFailure::Unsupported`] when it does not list
+    /// sessions.
+    pub fn list_agent_sessions(&self, agent: String, folder: Option<PathBuf>) -> Handle<Vec<AgentSession>> {
+        self.spawn(move |shared| Box::pin(async move { agents::list_sessions(&shared, agent, folder).await }))
+    }
+
+    /// Stores `session`, listed by agent `agent` ([`Engine::list_agent_sessions`]), as a detached
+    /// session with an empty transcript, to resume; its key (the stored one when it already is).
+    pub fn import_agent_session(&self, agent: String, session: AgentSession) -> Handle<SessionKey> {
+        self.spawn(move |shared| Box::pin(async move { agents::import(&shared, agent, session).await }))
+    }
+
+    /// What the agents stream, per stored session, with each session's state, and what they ask
+    /// the user (a question asked outside any session has none).
     #[must_use]
-    pub fn agent_events(&self) -> broadcast::Receiver<AgentEvent> {
+    pub fn agent_events(&self) -> broadcast::Receiver<SessionEvent> {
         self.shared.agent_events.subscribe()
     }
 }
 
 impl Drop for Engine {
-    /// Stops the runtime without waiting for its work: a UI thread dropping the engine never
-    /// blocks on a database call or a keychain prompt, and a drop inside an async context does not
-    /// panic. Work in flight is abandoned; every write is a transaction, so nothing half-written
-    /// stays.
+    /// Writes what agents told and is still queued (two seconds at most),
+    /// then stops the runtime without waiting for its work: a UI thread dropping the engine never
+    /// blocks on a database call or a keychain prompt for longer, and a drop inside an async
+    /// context does not panic. Other work in flight is abandoned; every write is a transaction,
+    /// so nothing half-written stays.
     fn drop(&mut self) {
+        self.shared.transcripts.drain(TRANSCRIPT_DRAIN);
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }
     }
 }
+
+/// How long dropping the engine waits for what agents told to be written.
+const TRANSCRIPT_DRAIN: Duration = Duration::from_secs(2);
 
 /// How far before the engine's start an item's update still counts as new.
 const NOTIFY_GRACE_MS: i64 = 5 * 60 * 1000;

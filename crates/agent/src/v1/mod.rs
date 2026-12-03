@@ -4,7 +4,7 @@
 mod request;
 mod update;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -12,18 +12,19 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AuthMethod, AuthenticateRequest, BooleanConfigOptionCapabilities, CancelNotification, ClientCapabilities,
     ClientSessionCapabilities, CloseSessionRequest, CompactionCapabilities, ContentBlock, CreateElicitationResponse,
-    ElicitationCapabilities, ElicitationFormCapabilities, Implementation, InitializeRequest, InitializeResponse,
-    LogoutRequest, NewSessionRequest, NoticeCapabilities, PlanCapabilities, PromptRequest, RequestPermissionRequest,
-    SessionConfigOptionValue, SessionConfigOptionsCapabilities, SessionNotification, SetSessionConfigOptionRequest,
-    TextContent,
+    DeleteSessionRequest, ElicitationCapabilities, ElicitationFormCapabilities, Implementation, InitializeRequest,
+    InitializeResponse, ListSessionsRequest, LogoutRequest, NewSessionRequest, NoticeCapabilities, PlanCapabilities,
+    PromptRequest, RequestPermissionRequest, ResumeSessionRequest, SessionConfigOptionValue,
+    SessionConfigOptionsCapabilities, SessionNotification, SetSessionConfigOptionRequest, SystemPrompt, TextContent,
 };
 use agent_client_protocol::{
     ByteStreams, Client, ErrorCode, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, Protocol,
     Responder, UntypedMessage,
 };
+use gargouille_model::Timestamp;
 use gargouille_model::agent::{
-    AgentFailure, AgentInfo, AgentReport, ConfigOption, ConfigValue, Event, PromptSupport, SessionId, SessionSupport,
-    SignInKind, SignInMethod, StopReason, Update,
+    AgentFailure, AgentInfo, AgentReport, AgentSession, ConfigOption, ConfigValue, Event, PromptSupport, SessionId,
+    SessionSupport, SignInKind, SignInMethod, StopReason, Update,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
@@ -164,12 +165,21 @@ impl Wire {
         Ok(())
     }
 
-    /// Opens a session in `folder`. Its config options, when the agent gave some (its modes are
-    /// ignored), are told ([`Update::ConfigOptions`]) before the agent's next message is read: in
-    /// order with the updates that follow.
-    pub(crate) async fn new_session(&self, folder: &Path) -> Result<SessionId> {
+    /// Opens a session in `folder`, with these directories besides it and this system prompt
+    /// (`append`, one text block), when given. Its config options, when the agent gave some (its
+    /// modes are ignored), are told ([`Update::ConfigOptions`]) before the agent's next message is
+    /// read: in order with the updates that follow.
+    pub(crate) async fn new_session(
+        &self,
+        folder: &Path,
+        directories: Vec<PathBuf>,
+        system_prompt: Option<&str>,
+    ) -> Result<SessionId> {
         let requests = Arc::clone(&self.requests);
-        self.request_in_order(NewSessionRequest::new(folder), None, move |answer| {
+        let request = NewSessionRequest::new(folder)
+            .additional_directories(directories)
+            .system_prompt(system_prompt.map(self::system_prompt));
+        self.request_in_order(request, None, move |answer| {
             let session = SessionId(answer.session_id.0.to_string());
             if let Some(options) = answer.config_options {
                 requests.emit(Event {
@@ -180,6 +190,64 @@ impl Wire {
             session
         })
         .await
+    }
+
+    /// Resumes `session` in `folder` (`session/resume`, never `session/load`), with these
+    /// directories besides it and this system prompt, when given. Its config options are told as
+    /// with [`Wire::new_session`].
+    pub(crate) async fn resume_session(
+        &self,
+        session: &SessionId,
+        folder: &Path,
+        directories: Vec<PathBuf>,
+        system_prompt: Option<&str>,
+    ) -> Result<()> {
+        let requests = Arc::clone(&self.requests);
+        let request = ResumeSessionRequest::new(wire_session(session), folder)
+            .additional_directories(directories)
+            .system_prompt(system_prompt.map(self::system_prompt));
+        let about = session.clone();
+        self.request_in_order(request, Some(session), move |answer| {
+            if let Some(options) = answer.config_options {
+                requests.emit(Event {
+                    session: Some(about),
+                    update: Update::ConfigOptions(update::config_options(options)),
+                });
+            }
+        })
+        .await
+    }
+
+    /// One page of the agent's sessions (`session/list`), in `cwd` only when given, from `cursor`
+    /// (the last page's, opaque): the sessions, and the next page's cursor (none at the end).
+    pub(crate) async fn list_sessions(
+        &self,
+        cwd: Option<&Path>,
+        cursor: Option<String>,
+    ) -> Result<(Vec<AgentSession>, Option<String>)> {
+        let request = ListSessionsRequest::new()
+            .cwd(cwd.map(Path::to_path_buf))
+            .cursor(cursor);
+        let page = self.request(request, None).await?;
+        let sessions = page
+            .sessions
+            .into_iter()
+            .map(|info| AgentSession {
+                id: SessionId(info.session_id.0.to_string()),
+                folder: info.cwd,
+                additional_directories: info.additional_directories,
+                title: info.title,
+                updated_at: info.updated_at.as_deref().and_then(Timestamp::parse),
+                stored: None,
+            })
+            .collect();
+        Ok((sessions, page.next_cursor))
+    }
+
+    pub(crate) async fn delete_session(&self, session: &SessionId) -> Result<()> {
+        self.request(DeleteSessionRequest::new(wire_session(session)), Some(session))
+            .await?;
+        Ok(())
     }
 
     /// Sets config option `id` of `session`; resolves with all of them, as the agent answered,
@@ -353,6 +421,7 @@ fn report(initialized: InitializeResponse) -> AgentReport {
             close: sessions.close.is_some(),
             delete: sessions.delete.is_some(),
             system_prompt: sessions.system_prompt.is_some(),
+            additional_directories: sessions.additional_directories.is_some(),
         },
         sign_in: initialized.auth_methods.into_iter().map(sign_in_method).collect(),
         sign_out: capabilities.auth.logout.is_some(),
@@ -393,6 +462,11 @@ fn answered_version(detail: &str) -> Option<u64> {
         .split(|c: char| !c.is_ascii_digit())
         .find(|number| !number.is_empty())
         .and_then(|number| number.parse().ok())
+}
+
+/// A system prompt: `append`, one text block (never empty: the caller checks).
+fn system_prompt(text: &str) -> SystemPrompt {
+    SystemPrompt::new(vec![ContentBlock::Text(TextContent::new(text.to_owned()))])
 }
 
 fn wire_session(session: &SessionId) -> agent_client_protocol::v1::schema::SessionId {

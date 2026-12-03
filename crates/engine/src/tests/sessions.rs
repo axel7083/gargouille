@@ -1,0 +1,614 @@
+//! Stored sessions through the engine, against the fake agent as a process: the transcript
+//! written and published, the system prompt, resuming after a restart, closing, deleting, listing
+//! and importing the agent's sessions, and no agent left running.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use futures::executor::block_on;
+use gargouille_model::agent::{
+    AgentDeletion, AgentFailure, Entry, MessageRole, SessionKey, SessionStatus, SessionSummary, StartOptions,
+    SystemPromptSent, ToolStatus, Transcript,
+};
+
+use super::{TempDir, start_with_fake_agent};
+use crate::{Changed, Engine, Error};
+
+/// Where the fake agent keeps its sessions, and appends the ids of its processes.
+fn state(dir: &TempDir) -> String {
+    dir.0.join("fake-state.json").display().to_string()
+}
+
+fn pid_file(dir: &TempDir) -> String {
+    dir.0.join("fake-pids").display().to_string()
+}
+
+/// An engine whose fake agent keeps its sessions in `dir`, writes its pids there, with `flags`.
+fn engine_in(dir: &TempDir, flags: &[&str]) -> Engine {
+    let (state, pids) = (state(dir), pid_file(dir));
+    let mut args = vec!["--state", state.as_str(), "--pid-file", pids.as_str()];
+    args.extend_from_slice(flags);
+    start_with_fake_agent(dir, &args)
+}
+
+fn start(engine: &Engine, dir: &TempDir, options: StartOptions) -> SessionKey {
+    block_on(engine.start_session("fake".into(), dir.0.clone(), options)).unwrap()
+}
+
+fn with_prompt(prompt: &str) -> StartOptions {
+    StartOptions {
+        system_prompt: Some(prompt.into()),
+        ..StartOptions::default()
+    }
+}
+
+fn summary(engine: &Engine, key: SessionKey) -> SessionSummary {
+    transcript(engine, key).summary
+}
+
+fn transcript(engine: &Engine, key: SessionKey) -> Transcript {
+    block_on(engine.session(key)).unwrap().unwrap()
+}
+
+/// What the agent said to `prompt`, as the transcript keeps it: its last message.
+fn said(engine: &Engine, key: SessionKey, prompt: &str) -> String {
+    block_on(engine.prompt(key, prompt.into())).unwrap();
+    transcript(engine, key)
+        .entries
+        .into_iter()
+        .rev()
+        .find_map(|entry| match entry.entry {
+            Entry::Message {
+                role: MessageRole::Agent,
+                text,
+                ..
+            } => Some(text),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn prompts(engine: &Engine, key: SessionKey) -> Vec<String> {
+    serde_json::from_str(&said(engine, key, "prompts")).unwrap()
+}
+
+/// Whether process `pid` ended (a zombie did: only its parent's wait is missing). Not on Linux:
+/// assumed.
+fn process_ended(pid: &str) -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
+        stat.rsplit_once(')')
+            .is_some_and(|(_, rest)| matches!(rest.trim_start().chars().next(), Some('Z' | 'X')))
+    })
+}
+
+/// Every fake agent started in `dir` ended (within 5 s); how many there were.
+fn all_ended(dir: &TempDir) -> usize {
+    let pids = std::fs::read_to_string(pid_file(dir)).unwrap_or_default();
+    let pids: Vec<&str> = pids.lines().collect();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !pids.iter().all(|pid| process_ended(pid)) {
+        assert!(std::time::Instant::now() < deadline, "an agent still runs: {pids:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    pids.len()
+}
+
+#[test]
+fn a_session_and_its_transcript_are_stored_and_their_changes_published() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &[]);
+    let mut changes = engine.changes();
+    let folder = dir.0.clone();
+
+    let key = block_on(engine.start_session(
+        "fake".into(),
+        folder.clone(),
+        StartOptions {
+            about: Some(gargouille_model::agent::SessionAbout::Item(super::key(7))),
+            ..StartOptions::default()
+        },
+    ))
+    .unwrap();
+    block_on(engine.prompt(key, "hello".into())).unwrap();
+
+    let sessions = block_on(engine.sessions()).unwrap();
+    assert_eq!(sessions.len(), 1);
+    let session = &sessions[0];
+    assert_eq!((session.key, session.agent.as_str()), (key, "fake"));
+    assert_eq!(session.folder, folder);
+    assert_eq!(session.status, SessionStatus::Open);
+    assert_eq!(
+        session.about,
+        Some(gargouille_model::agent::SessionAbout::Item(super::key(7)))
+    );
+    assert!(session.unread, "the agent ended a turn");
+    assert!(session.last_message_at.is_some());
+    // In order: the prompt, the answer (one message from two chunks), the plan (replaced), the
+    // tool call (patched).
+    let entries: Vec<Entry> = transcript(&engine, key)
+        .entries
+        .into_iter()
+        .map(|entry| entry.entry)
+        .collect();
+    assert_eq!(entries.len(), 4, "{entries:#?}");
+    assert!(matches!(&entries[0], Entry::Message { role: MessageRole::User, text, .. } if text == "hello"));
+    assert!(matches!(&entries[1], Entry::Message { role: MessageRole::Agent, text, .. } if text == "Hello, world"));
+    assert!(matches!(&entries[2], Entry::Plan { id, .. } if id == "plan-1"));
+    assert!(
+        matches!(&entries[3], Entry::ToolCall(call) if call.id == "call-1" && call.status == Some(ToolStatus::Completed) && call.title.as_deref() == Some("Read the issue"))
+    );
+
+    // Published as the inbox's are: by session.
+    let published: Vec<crate::Change> = std::iter::from_fn(|| changes.try_recv().ok())
+        .flat_map(|commit| commit.changes)
+        .collect();
+    let about_it = |entity| {
+        published
+            .iter()
+            .any(|change| change.entity == entity && change.key == key.0.to_string())
+    };
+    assert!(
+        about_it(Changed::Session) && about_it(Changed::Transcript),
+        "{published:?}"
+    );
+
+    // The user's own: read, renamed, done.
+    block_on(engine.mark_session_read(key)).unwrap();
+    block_on(engine.rename_session(key, Some("The bug".into()))).unwrap();
+    block_on(engine.mark_session_done(key, true)).unwrap();
+    let session = summary(&engine, key);
+    assert!(!session.unread && session.done_at.is_some());
+    assert_eq!(session.shown_title(), Some("The bug"));
+    let published: Vec<crate::Change> = std::iter::from_fn(|| changes.try_recv().ok())
+        .flat_map(|commit| commit.changes)
+        .collect();
+    assert_eq!(published.len(), 3, "{published:?}");
+    assert!(published.iter().all(|change| change.entity == Changed::Session));
+    assert!(matches!(
+        block_on(engine.rename_session(SessionKey(i64::MAX), None)),
+        Err(Error::UnknownSession(_))
+    ));
+    block_on(engine.close_session(key)).unwrap();
+    assert_eq!(summary(&engine, key).status, SessionStatus::Closed);
+}
+
+#[test]
+fn the_answer_to_a_permission_request_is_kept_in_the_transcript() {
+    use gargouille_model::agent::{CloseReason, PermissionAnswer, Update};
+
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &[]);
+    let mut events = engine.agent_events();
+    let key = start(&engine, &dir, StartOptions::default());
+
+    let turn = engine.prompt(key, "permission".into());
+    let request = loop {
+        let event = events.blocking_recv().unwrap();
+        if let Update::PermissionRequested(request) = event.update {
+            assert_eq!(event.session, Some(key));
+            break request;
+        }
+    };
+    block_on(engine.answer_permission(request.id, PermissionAnswer::Selected("allow-always".into()))).unwrap();
+    block_on(turn).unwrap();
+
+    let entries: Vec<Entry> = transcript(&engine, key)
+        .entries
+        .into_iter()
+        .map(|entry| entry.entry)
+        .collect();
+    assert!(
+        entries.contains(&Entry::Permission {
+            request,
+            answer: Some(PermissionAnswer::Selected("allow-always".into())),
+            closed: Some(CloseReason::Answered),
+        }),
+        "{entries:#?}"
+    );
+    block_on(engine.close_session(key)).unwrap();
+}
+
+#[test]
+fn the_system_prompt_goes_with_the_session_when_the_agent_takes_one() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &["--system-prompt"]);
+    let key = start(&engine, &dir, with_prompt("Be brief."));
+
+    assert_eq!(
+        said(&engine, key, "setup"),
+        "system prompt: Be brief.; directories: []; resumes: 0"
+    );
+    assert_eq!(prompts(&engine, key), ["setup", "prompts"]);
+    let session = summary(&engine, key);
+    assert_eq!(session.system_prompt.as_deref(), Some("Be brief."));
+    assert_eq!(session.system_prompt_sent, Some(SystemPromptSent::Acp));
+    block_on(engine.close_session(key)).unwrap();
+}
+
+#[test]
+fn without_a_system_prompt_capability_it_goes_before_the_first_prompt_once_even_across_a_resume() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &["--resume"]);
+    let key = start(&engine, &dir, with_prompt("Be brief."));
+    assert_eq!(summary(&engine, key).system_prompt_sent, None);
+
+    // The fake agent answers the prompt as a whole: not `setup` any more.
+    assert_eq!(said(&engine, key, "setup"), "Hello, world");
+    assert_eq!(
+        said(&engine, key, "setup"),
+        "system prompt: none; directories: []; resumes: 0"
+    );
+    assert_eq!(
+        prompts(&engine, key),
+        [
+            "Instructions for this session:\n\nBe brief.\n\n---\n\nsetup",
+            "setup",
+            "prompts"
+        ]
+    );
+    assert_eq!(summary(&engine, key).system_prompt_sent, Some(SystemPromptSent::Prompt));
+    // The transcript has the user's words only.
+    let first = transcript(&engine, key).entries.into_iter().next().unwrap().entry;
+    assert!(matches!(first, Entry::Message { role: MessageRole::User, text, .. } if text == "setup"));
+
+    block_on(engine.close_session(key)).unwrap();
+    block_on(engine.resume_session(key)).unwrap();
+    assert_eq!(
+        said(&engine, key, "setup"),
+        "system prompt: none; directories: []; resumes: 1"
+    );
+    assert_eq!(
+        prompts(&engine, key),
+        [
+            "Instructions for this session:\n\nBe brief.\n\n---\n\nsetup",
+            "setup",
+            "prompts",
+            "setup",
+            "prompts"
+        ]
+    );
+    block_on(engine.close_session(key)).unwrap();
+}
+
+#[test]
+fn after_a_restart_sessions_are_detached_and_resume_with_their_system_prompt_and_directories() {
+    let dir = TempDir::new();
+    let flags = ["--resume", "--system-prompt", "--additional-directories"];
+    let engine1 = engine_in(&dir, &flags);
+    let directories = vec![dir.0.join("docs"), dir.0.join("specs")];
+    let key = start(
+        &engine1,
+        &dir,
+        StartOptions {
+            additional_directories: directories.clone(),
+            system_prompt: Some("Be brief.".into()),
+            about: None,
+        },
+    );
+    block_on(engine1.prompt(key, "hello".into())).unwrap();
+    let before = transcript(&engine1, key).entries.len();
+    drop(engine1);
+    // The agent ended with the engine.
+    assert_eq!(all_ended(&dir), 1);
+
+    let engine2 = engine_in(&dir, &flags);
+    let session = summary(&engine2, key);
+    assert_eq!(session.status, SessionStatus::Detached);
+    assert_eq!(session.additional_directories, directories);
+    assert!(matches!(
+        block_on(engine2.prompt(key, "hello".into())),
+        Err(Error::NotRunning(_))
+    ));
+    // Nothing was started meanwhile.
+    assert_eq!(all_ended(&dir), 1);
+
+    block_on(engine2.resume_session(key)).unwrap();
+    assert_eq!(summary(&engine2, key).status, SessionStatus::Open);
+    let directories = serde_json::to_string(&directories).unwrap();
+    assert_eq!(
+        said(&engine2, key, "setup"),
+        format!("system prompt: Be brief.; directories: {directories}; resumes: 1")
+    );
+    // The transcript goes on from where it was.
+    assert_eq!(transcript(&engine2, key).entries.len(), before + 2);
+    drop(engine2);
+    assert_eq!(all_ended(&dir), 2);
+}
+
+#[test]
+fn a_session_its_agent_cannot_resume_stays_as_history() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &[]);
+    let key = start(&engine, &dir, StartOptions::default());
+    block_on(engine.prompt(key, "hello".into())).unwrap();
+    block_on(engine.close_session(key)).unwrap();
+
+    let resumed = block_on(engine.resume_session(key));
+
+    assert!(
+        matches!(&resumed, Err(Error::NotResumable { session, why: AgentFailure::Unsupported { what } }) if *session == key && what == "resuming sessions"),
+        "{resumed:?}"
+    );
+    let session = summary(&engine, key);
+    assert_eq!(session.status, SessionStatus::Detached);
+    assert_eq!(transcript(&engine, key).entries.len(), 4, "the transcript is kept");
+    assert_eq!(all_ended(&dir), 2, "the agent started to resume it was stopped");
+}
+
+#[test]
+fn a_session_the_agent_no_longer_knows_stays_as_history() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &["--resume"]);
+    let key = start(&engine, &dir, StartOptions::default());
+    block_on(engine.close_session(key)).unwrap();
+    std::fs::remove_file(state(&dir)).unwrap();
+
+    let resumed = block_on(engine.resume_session(key));
+
+    assert!(
+        matches!(
+            &resumed,
+            Err(Error::NotResumable {
+                why: AgentFailure::UnknownSession { .. },
+                ..
+            })
+        ),
+        "{resumed:?}"
+    );
+    assert_eq!(summary(&engine, key).status, SessionStatus::Detached);
+    assert_eq!(all_ended(&dir), 2);
+}
+
+#[test]
+fn an_agent_ending_by_itself_detaches_its_session() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &[]);
+    let key = start(&engine, &dir, StartOptions::default());
+
+    let crashed = block_on(engine.prompt(key, "crash".into()));
+
+    assert!(
+        matches!(crashed, Err(Error::Agent(AgentFailure::Crashed { .. }))),
+        "{crashed:?}"
+    );
+    super::eventually(|| summary(&engine, key).status == SessionStatus::Detached);
+    assert!(matches!(
+        block_on(engine.prompt(key, "hello".into())),
+        Err(Error::NotRunning(_))
+    ));
+}
+
+#[test]
+fn closing_a_session_stops_its_agent_with_or_without_session_close() {
+    for flags in [&["--close"][..], &[]] {
+        let dir = TempDir::new();
+        let engine = engine_in(&dir, flags);
+        let key = start(&engine, &dir, StartOptions::default());
+
+        block_on(engine.close_session(key)).unwrap();
+
+        assert_eq!(summary(&engine, key).status, SessionStatus::Closed, "{flags:?}");
+        assert_eq!(all_ended(&dir), 1, "{flags:?}");
+        assert_eq!(engine.shared.sessions.count(), 0);
+        // Closed already: nothing more to do.
+        block_on(engine.close_session(key)).unwrap();
+    }
+}
+
+#[test]
+fn deleting_a_running_session_stops_its_agent_and_deletes_it_there_when_it_can() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &["--delete", "--list", "--close"]);
+    let kept = start(&engine, &dir, StartOptions::default());
+    let key = start(&engine, &dir, StartOptions::default());
+    block_on(engine.prompt(key, "hello".into())).unwrap();
+
+    assert_eq!(block_on(engine.delete_session(key)).unwrap(), AgentDeletion::Deleted);
+
+    assert!(block_on(engine.session(key)).unwrap().is_none());
+    assert_eq!(
+        block_on(engine.sessions())
+            .unwrap()
+            .iter()
+            .map(|session| session.key)
+            .collect::<Vec<_>>(),
+        [kept]
+    );
+    let listed = block_on(engine.list_agent_sessions("fake".into(), None)).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].stored, Some(kept));
+    assert!(matches!(
+        block_on(engine.delete_session(key)),
+        Err(Error::UnknownSession(_))
+    ));
+    block_on(engine.close_session(kept)).unwrap();
+    // Both sessions' agents, and the one listing.
+    assert_eq!(all_ended(&dir), 3);
+}
+
+#[test]
+fn a_session_is_deleted_here_whatever_its_agent_does() {
+    let dir = TempDir::new();
+    // Detached, the agent started to delete it.
+    let engine = engine_in(&dir, &["--delete"]);
+    let key = start(&engine, &dir, StartOptions::default());
+    block_on(engine.close_session(key)).unwrap();
+    assert_eq!(block_on(engine.delete_session(key)).unwrap(), AgentDeletion::Deleted);
+    assert_eq!(all_ended(&dir), 2);
+    drop(engine);
+
+    // An agent that does not delete sessions.
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &[]);
+    let key = start(&engine, &dir, StartOptions::default());
+    assert_eq!(
+        block_on(engine.delete_session(key)).unwrap(),
+        AgentDeletion::Unsupported
+    );
+    assert_eq!(block_on(engine.sessions()).unwrap().len(), 0);
+    assert_eq!(all_ended(&dir), 1);
+
+    // An agent that cannot start.
+    let listed = gargouille_model::agent::AgentSession {
+        id: gargouille_model::agent::SessionId("elsewhere".into()),
+        folder: dir.0.clone(),
+        additional_directories: Vec::new(),
+        title: None,
+        updated_at: None,
+        stored: None,
+    };
+    let key = block_on(engine.import_agent_session("missing".into(), listed)).unwrap();
+    let deletion = block_on(engine.delete_session(key)).unwrap();
+    assert!(
+        matches!(&deletion, AgentDeletion::Failed(AgentFailure::NotInstalled { .. })),
+        "{deletion:?}"
+    );
+    assert_eq!(block_on(engine.sessions()).unwrap().len(), 0);
+}
+
+#[test]
+fn a_session_started_elsewhere_is_listed_imported_and_resumed() {
+    let elsewhere = TempDir::new();
+    let other = engine_in(&elsewhere, &["--list", "--resume"]);
+    let mut started = Vec::new();
+    for prompt in ["one", "two", "three"] {
+        let key = start(&other, &elsewhere, StartOptions::default());
+        block_on(other.prompt(key, prompt.into())).unwrap();
+        block_on(other.close_session(key)).unwrap();
+        started.push(summary(&other, key).agent_session);
+    }
+    drop(other);
+
+    // Another Gargouille, the same agent (its sessions in the same state file).
+    let dir = TempDir::new();
+    let (state, pids) = (state(&elsewhere), pid_file(&dir));
+    let engine = start_with_fake_agent(&dir, &["--state", &state, "--pid-file", &pids, "--list", "--resume"]);
+
+    // Three sessions, two per page: every page read.
+    let listed = block_on(engine.list_agent_sessions("fake".into(), Some(elsewhere.0.clone()))).unwrap();
+    let mut ids: Vec<_> = listed.iter().map(|session| session.id.clone()).collect();
+    ids.sort();
+    started.sort();
+    assert_eq!(ids, started);
+    assert!(listed.iter().all(|session| session.stored.is_none()));
+    assert_eq!(
+        block_on(engine.list_agent_sessions("fake".into(), Some(dir.0.clone())))
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let one = listed
+        .iter()
+        .find(|session| session.title.as_deref() == Some("one"))
+        .unwrap();
+    let key = block_on(engine.import_agent_session("fake".into(), one.clone())).unwrap();
+    // Once only.
+    assert_eq!(
+        block_on(engine.import_agent_session("fake".into(), one.clone())).unwrap(),
+        key
+    );
+    let session = summary(&engine, key);
+    assert_eq!(session.status, SessionStatus::Detached);
+    assert_eq!(session.shown_title(), Some("one"));
+    assert_eq!(session.folder, Path::new(&elsewhere.0));
+    assert_eq!(transcript(&engine, key).entries.len(), 0);
+    let listed = block_on(engine.list_agent_sessions("fake".into(), None)).unwrap();
+    assert_eq!(listed.iter().filter(|session| session.stored == Some(key)).count(), 1);
+
+    block_on(engine.resume_session(key)).unwrap();
+    assert_eq!(prompts(&engine, key), ["one", "prompts"]);
+    block_on(engine.close_session(key)).unwrap();
+    assert_eq!(all_ended(&dir), 4, "three listings and a resume");
+}
+
+#[test]
+fn directories_the_agent_does_not_take_fail_the_start_and_store_nothing() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &[]);
+
+    let started = block_on(engine.start_session(
+        "fake".into(),
+        dir.0.clone(),
+        StartOptions {
+            additional_directories: vec![PathBuf::from("/elsewhere")],
+            ..StartOptions::default()
+        },
+    ));
+
+    assert!(
+        matches!(&started, Err(Error::Agent(AgentFailure::Unsupported { what })) if what == "additional directories"),
+        "{started:?}"
+    );
+    assert_eq!(block_on(engine.sessions()).unwrap().len(), 0);
+    assert_eq!(all_ended(&dir), 1);
+}
+
+/// What agents told just before the app quits is written all the same: dropping the engine
+/// writes what is queued first (for a while at most).
+#[test]
+fn what_is_queued_when_the_engine_is_dropped_is_written() {
+    use gargouille_model::agent::{MessageChunk, SessionId, Update};
+    use gargouille_store::{NewSession, Store};
+
+    const CHUNKS: usize = 5000;
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &[]);
+    let agent_session = SessionId("burst".into());
+    let now = gargouille_model::Timestamp::now();
+    let (key, _) = engine
+        .shared
+        .store
+        .write(|w| {
+            w.create_session(&NewSession {
+                agent: "fake",
+                agent_session: &agent_session,
+                folder: &dir.0,
+                additional_directories: &[],
+                about: None,
+                agent_title: None,
+                system_prompt: None,
+                system_prompt_sent: None,
+                status: SessionStatus::Open,
+                created_at: now,
+                updated_at: now,
+            })
+        })
+        .unwrap();
+
+    // A burst of messages, each its own entry, then the app quits at once.
+    for number in 0..CHUNKS {
+        engine.shared.transcripts.update(
+            key,
+            Update::Message(MessageChunk {
+                role: MessageRole::Agent,
+                id: Some(format!("m-{number}")),
+                text: number.to_string(),
+            }),
+        );
+    }
+    drop(engine);
+
+    let store = Store::open(&dir.0.join("gargouille.db")).unwrap();
+    let transcript = store.read(|r| r.transcript(key)).unwrap().unwrap();
+    assert_eq!(transcript.entries.len(), CHUNKS);
+    assert!(
+        matches!(&transcript.entries[CHUNKS - 1].entry, Entry::Message { text, .. } if *text == (CHUNKS - 1).to_string())
+    );
+}
+
+/// Once the engine is dropping, nothing more is taken: what an agent tells while it is stopped
+/// is not written after the store was let go.
+#[test]
+fn a_dropped_queue_takes_nothing_more() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &[]);
+    let transcripts = engine.shared.transcripts.clone();
+    drop(engine);
+    // Neither blocks nor panics.
+    transcripts.update(SessionKey(1), gargouille_model::agent::Update::Other);
+    assert_eq!(transcripts.pending(), 0);
+}

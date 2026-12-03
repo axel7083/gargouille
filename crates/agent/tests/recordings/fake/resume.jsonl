@@ -1,0 +1,18 @@
+{"version":1,"agent":{"name":"fake-agent","version":"0.1.0"},"scenario":"resume","root":"{root}"}
+{"from":"client","ms":0,"message":{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"session":{"compaction":{},"configOptions":{"boolean":{}},"notices":{}},"subagents":{},"plan":{},"auth":{"terminal":false},"elicitation":{"form":{}}},"clientInfo":{"name":"gargouille","title":"Gargouille","version":"0.1.0"}}}}
+{"from":"agent","ms":5,"message":{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":false,"audio":false,"embeddedContext":false},"mcpCapabilities":{"http":false,"sse":false},"sessionCapabilities":{"resume":{},"close":{}},"auth":{}},"authMethods":[],"agentInfo":{"name":"fake-agent","title":"Fake agent","version":"0.1.0"}}}}
+{"from":"client","ms":5,"message":{"jsonrpc":"2.0","id":1,"method":"session/resume","params":{"sessionId":"fake-1526903-0","cwd":"{root}"}}}
+{"from":"agent","ms":6,"message":{"jsonrpc":"2.0","id":1,"result":{}}}
+{"from":"client","ms":6,"message":{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"fake-1526903-0","prompt":[{"type":"text","text":"setup"}]}}}
+{"from":"agent","ms":7,"message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-1526903-0","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"system prompt: none; directories: []; resumes: 1"},"messageId":"msg-1"}}}}
+{"from":"agent","ms":7,"message":{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}}
+{"from":"client","ms":8,"message":{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"fake-1526903-0","prompt":[{"type":"text","text":"hello"}]}}}
+{"from":"agent","ms":9,"message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-1526903-0","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello, "},"messageId":"msg-1"}}}}
+{"from":"agent","ms":9,"message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-1526903-0","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"world"},"messageId":"msg-1"}}}}
+{"from":"agent","ms":9,"message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-1526903-0","update":{"sessionUpdate":"plan_update","plan":{"type":"items","planId":"plan-1","entries":[{"content":"Read the issue","priority":"high","status":"in_progress"}]}}}}}
+{"from":"agent","ms":9,"message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-1526903-0","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Read the issue","kind":"read","status":"in_progress"}}}}
+{"from":"agent","ms":9,"message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-1526903-0","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed"}}}}
+{"from":"agent","ms":9,"message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-1526903-0","update":{"sessionUpdate":"plan_update","plan":{"type":"items","planId":"plan-1","entries":[{"content":"Read the issue","priority":"high","status":"completed"}]}}}}}
+{"from":"agent","ms":9,"message":{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}}
+{"from":"client","ms":10,"message":{"jsonrpc":"2.0","id":4,"method":"session/close","params":{"sessionId":"fake-1526903-0"}}}
+{"from":"agent","ms":10,"message":{"jsonrpc":"2.0","id":4,"result":{}}}

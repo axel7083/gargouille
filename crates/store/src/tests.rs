@@ -574,3 +574,687 @@ fn a_database_at_the_first_migration_gains_agent_choices_and_keeps_its_data() {
         [("fast".to_owned(), ConfigValue::Boolean(false))]
     );
 }
+
+// ----- agent sessions -----
+
+mod sessions {
+    use std::path::{Path, PathBuf};
+
+    use gargouille_model::Timestamp;
+    use gargouille_model::agent::{
+        CloseReason, Command, CompactionStatus, ConfigCategory, ConfigKind, ConfigOption, Cost, Entry, MessageChunk,
+        MessageRole, NoticeSeverity, Patch, PermissionAnswer, PermissionKind, PermissionOption, PermissionRequest,
+        Plan, PlanEntry, PlanPriority, PlanStatus, RequestId, SessionAbout, SessionId, SessionKey, SessionState,
+        SessionStatus, StopReason, SummaryContent, SystemPromptSent, ToolCall, ToolKind, ToolStatus, Update, Usage,
+    };
+
+    use super::{TempDir, key, open};
+    use crate::{Change, Entity, NewSession, Store};
+
+    fn new_session(store: &Store, agent_session: &str) -> SessionKey {
+        let id = SessionId(agent_session.into());
+        let about = SessionAbout::Item(key(1));
+        let directories = [PathBuf::from("/work/docs")];
+        store
+            .write(|w| {
+                w.create_session(&NewSession {
+                    agent: "fake",
+                    agent_session: &id,
+                    folder: Path::new("/work/widget"),
+                    additional_directories: &directories,
+                    about: Some(&about),
+                    agent_title: None,
+                    system_prompt: Some("Be brief."),
+                    system_prompt_sent: None,
+                    status: SessionStatus::Open,
+                    created_at: Timestamp(1),
+                    updated_at: Timestamp(1),
+                })
+            })
+            .unwrap()
+            .0
+    }
+
+    fn apply(store: &Store, session: SessionKey, updates: &[Update], at: i64) -> Vec<Change> {
+        store
+            .write(|w| {
+                for update in updates {
+                    w.apply_update(session, update, Timestamp(at))?;
+                }
+                Ok(())
+            })
+            .unwrap()
+            .1
+            .changes
+    }
+
+    fn chunk(role: MessageRole, id: Option<&str>, text: &str) -> Update {
+        Update::Message(MessageChunk {
+            role,
+            id: id.map(str::to_owned),
+            text: text.into(),
+        })
+    }
+
+    fn entries(store: &Store, session: SessionKey) -> Vec<Entry> {
+        store
+            .read(|r| r.transcript(session))
+            .unwrap()
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|entry| entry.entry)
+            .collect()
+    }
+
+    fn message(role: MessageRole, id: Option<&str>, text: &str) -> Entry {
+        Entry::Message {
+            role,
+            id: id.map(str::to_owned),
+            text: text.into(),
+        }
+    }
+
+    fn changed(entities: &[Entity], session: SessionKey) -> Vec<Change> {
+        entities
+            .iter()
+            .map(|entity| Change {
+                entity: *entity,
+                key: session.0.to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_session_is_stored_with_what_lists_show() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        drop(store);
+        let store = open(&dir.db());
+
+        let sessions = store.read(|r| r.sessions()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        let summary = &sessions[0];
+        assert_eq!(summary.key, session);
+        assert_eq!(
+            (summary.agent.as_str(), summary.agent_session.0.as_str()),
+            ("fake", "s-1")
+        );
+        assert_eq!(summary.folder, Path::new("/work/widget"));
+        assert_eq!(summary.additional_directories, [PathBuf::from("/work/docs")]);
+        assert_eq!(summary.about, Some(SessionAbout::Item(key(1))));
+        assert_eq!(summary.system_prompt.as_deref(), Some("Be brief."));
+        assert_eq!(summary.system_prompt_sent, None);
+        assert_eq!(summary.status, SessionStatus::Open);
+        assert!(!summary.unread);
+        assert_eq!(
+            store
+                .read(|r| r.session_by_agent("fake", &SessionId("s-1".into())))
+                .unwrap(),
+            Some(session)
+        );
+        assert_eq!(
+            store
+                .read(|r| r.session_by_agent("other", &SessionId("s-1".into())))
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn chunks_grow_their_message_and_a_new_id_or_role_starts_another() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        store
+            .write(|w| w.add_user_message(session, "hello", Timestamp(2)))
+            .unwrap();
+        apply(
+            &store,
+            session,
+            &[
+                chunk(MessageRole::Thought, Some("t-1"), "Let me "),
+                chunk(MessageRole::Thought, Some("t-1"), "think"),
+                chunk(MessageRole::Agent, Some("m-1"), "Hello, "),
+                Update::ToolCall(ToolCall {
+                    id: "call-1".into(),
+                    title: Some("Read".into()),
+                    ..ToolCall::default()
+                }),
+                // The same message, after a tool call: it grows.
+                chunk(MessageRole::Agent, Some("m-1"), "world"),
+                chunk(MessageRole::Agent, Some("m-2"), "Again"),
+                // Without ids: the last entry only.
+                chunk(MessageRole::Agent, None, "a"),
+                chunk(MessageRole::Agent, None, "b"),
+                Update::Notice {
+                    severity: NoticeSeverity::Info,
+                    title: "Note".into(),
+                    description: None,
+                },
+                chunk(MessageRole::Agent, None, "c"),
+            ],
+            3,
+        );
+
+        assert_eq!(
+            entries(&store, session),
+            [
+                message(MessageRole::User, None, "hello"),
+                message(MessageRole::Thought, Some("t-1"), "Let me think"),
+                message(MessageRole::Agent, Some("m-1"), "Hello, world"),
+                Entry::ToolCall(ToolCall {
+                    id: "call-1".into(),
+                    title: Some("Read".into()),
+                    ..ToolCall::default()
+                }),
+                message(MessageRole::Agent, Some("m-2"), "Again"),
+                message(MessageRole::Agent, None, "ab"),
+                Entry::Notice {
+                    severity: NoticeSeverity::Info,
+                    title: "Note".into(),
+                    description: None,
+                },
+                message(MessageRole::Agent, None, "c"),
+            ]
+        );
+        let summary = store.read(|r| r.session(session)).unwrap().unwrap();
+        assert_eq!(summary.last_message_at, Some(Timestamp(3)));
+        assert_eq!(summary.updated_at, Timestamp(3));
+    }
+
+    #[test]
+    fn a_tool_call_is_one_entry_patched_and_a_plan_replaced_then_removed() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let plan = |status| {
+            Plan::Items(vec![PlanEntry {
+                content: "Read".into(),
+                priority: PlanPriority::High,
+                status,
+            }])
+        };
+        apply(
+            &store,
+            session,
+            &[
+                Update::ToolCall(ToolCall {
+                    id: "call-1".into(),
+                    title: Some("Run the tests".into()),
+                    kind: Some(ToolKind::Execute),
+                    status: Some(ToolStatus::InProgress),
+                    raw_input: Some(r#"{"command":"cargo test"}"#.into()),
+                    ..ToolCall::default()
+                }),
+                Update::Plan {
+                    id: "plan-1".into(),
+                    plan: plan(PlanStatus::InProgress),
+                },
+                Update::Plan {
+                    id: "plan-2".into(),
+                    plan: plan(PlanStatus::Pending),
+                },
+                Update::ToolCall(ToolCall {
+                    id: "call-1".into(),
+                    status: Some(ToolStatus::Completed),
+                    ..ToolCall::default()
+                }),
+                Update::Plan {
+                    id: "plan-1".into(),
+                    plan: plan(PlanStatus::Completed),
+                },
+                Update::PlanRemoved { id: "plan-2".into() },
+                Update::PlanRemoved { id: "never".into() },
+            ],
+            4,
+        );
+
+        assert_eq!(
+            entries(&store, session),
+            [
+                Entry::ToolCall(ToolCall {
+                    id: "call-1".into(),
+                    title: Some("Run the tests".into()),
+                    kind: Some(ToolKind::Execute),
+                    status: Some(ToolStatus::Completed),
+                    raw_input: Some(r#"{"command":"cargo test"}"#.into()),
+                    ..ToolCall::default()
+                }),
+                Entry::Plan {
+                    id: "plan-1".into(),
+                    plan: plan(PlanStatus::Completed),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_request_keeps_its_answer_and_how_it_closed_and_the_session_turns_unread() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let request = PermissionRequest {
+            id: RequestId(7),
+            session: SessionId("s-1".into()),
+            tool_call: ToolCall {
+                id: "call-1".into(),
+                ..ToolCall::default()
+            },
+            options: vec![PermissionOption {
+                id: "allow".into(),
+                name: "Allow".into(),
+                kind: PermissionKind::AllowOnce,
+            }],
+        };
+        apply(&store, session, &[Update::PermissionRequested(request.clone())], 2);
+        assert!(store.read(|r| r.session(session)).unwrap().unwrap().unread);
+        store.write(|w| w.set_session_unread(session, false)).unwrap();
+        apply(
+            &store,
+            session,
+            &[Update::RequestClosed {
+                id: RequestId(7),
+                why: CloseReason::Answered,
+            }],
+            3,
+        );
+        store
+            .write(|w| {
+                w.record_permission_answer(
+                    session,
+                    RequestId(7),
+                    &PermissionAnswer::Selected("allow".into()),
+                    Timestamp(3),
+                )
+            })
+            .unwrap();
+        assert!(!store.read(|r| r.session(session)).unwrap().unwrap().unread);
+        apply(
+            &store,
+            session,
+            &[Update::State(SessionState::Idle {
+                stop_reason: StopReason::EndTurn,
+            })],
+            4,
+        );
+
+        assert_eq!(
+            entries(&store, session),
+            [Entry::Permission {
+                request,
+                answer: Some(PermissionAnswer::Selected("allow".into())),
+                closed: Some(CloseReason::Answered),
+            }]
+        );
+        assert!(store.read(|r| r.session(session)).unwrap().unwrap().unread);
+    }
+
+    #[test]
+    fn compactions_are_patched_and_the_latest_config_commands_usage_and_title_kept() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let option = |current: bool| ConfigOption {
+            id: "fast".into(),
+            name: "Fast".into(),
+            description: None,
+            category: Some(ConfigCategory::Speed),
+            kind: ConfigKind::Boolean { current },
+        };
+        let command = |name: &str| Command {
+            name: name.into(),
+            description: "Does it".into(),
+            input_hint: None,
+        };
+        apply(
+            &store,
+            session,
+            &[
+                Update::Compaction {
+                    id: "cmp-1".into(),
+                    status: CompactionStatus::InProgress,
+                    summary: Patch::Unchanged,
+                    error: Patch::Unchanged,
+                },
+                Update::CompactionSummary {
+                    id: "cmp-1".into(),
+                    content: SummaryContent::Text("One".into()),
+                },
+                Update::CompactionSummary {
+                    id: "cmp-1".into(),
+                    content: SummaryContent::Text("Two".into()),
+                },
+                Update::Compaction {
+                    id: "cmp-1".into(),
+                    status: CompactionStatus::Completed,
+                    summary: Patch::Unchanged,
+                    error: Patch::Set("late".into()),
+                },
+                Update::CompactionSummary {
+                    id: "cmp-2".into(),
+                    content: SummaryContent::Text("Alone".into()),
+                },
+                Update::ConfigOptions(vec![option(false)]),
+                Update::ConfigOptions(vec![option(true)]),
+                Update::Commands(vec![command("echo"), command("review")]),
+                Update::Commands(vec![command("echo")]),
+                Update::Usage {
+                    used: 10,
+                    size: 100,
+                    cost: Some(Cost {
+                        amount: 0.5,
+                        currency: "USD".into(),
+                    }),
+                },
+                Update::Usage {
+                    used: 20,
+                    size: 100,
+                    cost: None,
+                },
+                Update::SessionInfo {
+                    title: Patch::Set("Fix the bug".into()),
+                    updated_at: Patch::Unchanged,
+                },
+            ],
+            5,
+        );
+
+        let transcript = store.read(|r| r.transcript(session)).unwrap().unwrap();
+        let entries: Vec<_> = transcript.entries.into_iter().map(|entry| entry.entry).collect();
+        assert_eq!(
+            entries,
+            [
+                Entry::Compaction {
+                    id: "cmp-1".into(),
+                    status: CompactionStatus::Completed,
+                    summary: vec![SummaryContent::Text("One".into()), SummaryContent::Text("Two".into())],
+                    error: Some("late".into()),
+                },
+                Entry::Compaction {
+                    id: "cmp-2".into(),
+                    status: CompactionStatus::InProgress,
+                    summary: vec![SummaryContent::Text("Alone".into())],
+                    error: None,
+                },
+            ]
+        );
+        assert_eq!(transcript.config_options, [option(true)]);
+        assert_eq!(transcript.commands, [command("echo")]);
+        assert_eq!(
+            transcript.usage,
+            Some(Usage {
+                used: 20,
+                size: 100,
+                cost: None
+            })
+        );
+        assert_eq!(transcript.summary.agent_title.as_deref(), Some("Fix the bug"));
+        assert_eq!(transcript.summary.shown_title(), Some("Fix the bug"));
+    }
+
+    #[test]
+    fn the_users_title_is_shown_over_the_agents_until_cleared() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        store
+            .write(|w| w.rename_session(session, Some("Mine"), Timestamp(6)))
+            .unwrap();
+        apply(
+            &store,
+            session,
+            &[Update::SessionInfo {
+                title: Patch::Set("The agent's".into()),
+                updated_at: Patch::Unchanged,
+            }],
+            7,
+        );
+        let summary = store.read(|r| r.session(session)).unwrap().unwrap();
+        assert_eq!(summary.shown_title(), Some("Mine"));
+        store
+            .write(|w| w.rename_session(session, Some("  "), Timestamp(8)))
+            .unwrap();
+        let summary = store.read(|r| r.session(session)).unwrap().unwrap();
+        assert_eq!(summary.shown_title(), Some("The agent's"));
+    }
+
+    #[test]
+    fn what_changed_is_told_per_session_and_its_transcript() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let ((), commit) = store.write(|_| Ok(())).unwrap();
+        assert_eq!(commit.changes, []);
+        let session = new_session(&store, "s-1");
+        assert_eq!(
+            store.read(|r| r.changes_since(gargouille_model::Revision(0))).unwrap(),
+            [(
+                gargouille_model::Revision(1),
+                Change {
+                    entity: Entity::Session,
+                    key: session.0.to_string()
+                }
+            )]
+        );
+
+        // An entry: the transcript, and the session (its activity, which lists sort by).
+        assert_eq!(
+            apply(&store, session, &[chunk(MessageRole::Agent, Some("m"), "Hi")], 2),
+            changed(&[Entity::Session, Entity::Transcript], session)
+        );
+        // The latest config options: the transcript only.
+        assert_eq!(
+            apply(&store, session, &[Update::Commands(Vec::new())], 3),
+            changed(&[Entity::Transcript], session)
+        );
+        assert_eq!(apply(&store, session, &[Update::Commands(Vec::new())], 3), []);
+        assert_eq!(apply(&store, session, &[Update::State(SessionState::Running)], 4), []);
+        // The session's row: the session only.
+        let ((), commit) = store
+            .write(|w| w.set_session_done(session, true, Timestamp(5)).map(drop))
+            .unwrap();
+        assert_eq!(commit.changes, changed(&[Entity::Session], session));
+        let ((), commit) = store
+            .write(|w| w.set_session_done(session, true, Timestamp(6)).map(drop))
+            .unwrap();
+        assert_eq!(commit.changes, [], "already done");
+        assert_eq!(
+            store.read(|r| r.session(session)).unwrap().unwrap().done_at,
+            Some(Timestamp(5))
+        );
+        // A session no longer stored: nothing.
+        let gone = SessionKey(session.0 + 1);
+        assert_eq!(apply(&store, gone, &[chunk(MessageRole::Agent, None, "Hi")], 7), []);
+        assert!(
+            !store
+                .write(|w| w.rename_session(gone, Some("x"), Timestamp(7)))
+                .unwrap()
+                .0
+        );
+    }
+
+    #[test]
+    fn deleting_a_session_deletes_its_transcript_and_its_key_is_never_reused() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let first = new_session(&store, "s-1");
+        apply(&store, first, &[chunk(MessageRole::Agent, None, "Hi")], 2);
+        let second = new_session(&store, "s-2");
+
+        let (deleted, commit) = store.write(|w| w.delete_session(second)).unwrap();
+        assert!(deleted);
+        assert_eq!(commit.changes, changed(&[Entity::Session, Entity::Transcript], second));
+        assert!(!store.write(|w| w.delete_session(second)).unwrap().0);
+        assert!(store.read(|r| r.transcript(second)).unwrap().is_none());
+        let third = new_session(&store, "s-3");
+        assert!(third.0 > second.0, "{third} reuses {second}");
+        assert_eq!(entries(&store, first).len(), 1);
+        store.write(|w| w.delete_session(first)).unwrap();
+        let left: i64 = rusqlite::Connection::open(dir.db())
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM session_entries", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn open_sessions_become_detached_and_what_waited_is_closed() {
+        use gargouille_model::agent::{Question, QuestionAnswer};
+
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let open_one = new_session(&store, "s-1");
+        let closed_one = new_session(&store, "s-2");
+        store
+            .write(|w| w.set_session_status(closed_one, SessionStatus::Closed, Timestamp(2)))
+            .unwrap();
+        let question = |id| Question {
+            id: RequestId(id),
+            session: Some(SessionId("s-1".into())),
+            tool_call: None,
+            message: "Why?".into(),
+            fields: Vec::new(),
+        };
+        apply(
+            &store,
+            open_one,
+            &[
+                Update::QuestionAsked(question(1)),
+                Update::QuestionAsked(question(2)),
+                Update::RequestClosed {
+                    id: RequestId(2),
+                    why: CloseReason::Answered,
+                },
+            ],
+            3,
+        );
+        store
+            .write(|w| w.record_question_answer(open_one, RequestId(2), &QuestionAnswer::Decline, Timestamp(3)))
+            .unwrap();
+
+        let (detached, _) = store.write(|w| w.detach_open_sessions(Timestamp(4))).unwrap();
+
+        assert_eq!(detached, [open_one]);
+        let status = |key| store.read(|r| r.session(key)).unwrap().unwrap().status;
+        assert_eq!(status(open_one), SessionStatus::Detached);
+        assert_eq!(status(closed_one), SessionStatus::Closed);
+        assert_eq!(
+            entries(&store, open_one),
+            [
+                Entry::Question {
+                    question: question(1),
+                    answer: None,
+                    closed: Some(CloseReason::Stopped),
+                },
+                Entry::Question {
+                    question: question(2),
+                    answer: Some(QuestionAnswer::Decline),
+                    closed: Some(CloseReason::Answered),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_system_prompt_is_claimed_for_the_first_prompt_once() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+
+        assert!(store.write(|w| w.claim_system_prompt(session)).unwrap().0);
+        assert!(!store.write(|w| w.claim_system_prompt(session)).unwrap().0);
+        assert_eq!(
+            store.read(|r| r.session(session)).unwrap().unwrap().system_prompt_sent,
+            Some(SystemPromptSent::Prompt)
+        );
+
+        // None to send, or sent with the session already.
+        let id = SessionId("s-2".into());
+        let sent = store
+            .write(|w| {
+                w.create_session(&NewSession {
+                    agent: "fake",
+                    agent_session: &id,
+                    folder: Path::new("/work"),
+                    additional_directories: &[],
+                    about: None,
+                    agent_title: None,
+                    system_prompt: Some("Be brief."),
+                    system_prompt_sent: Some(SystemPromptSent::Acp),
+                    status: SessionStatus::Open,
+                    created_at: Timestamp(1),
+                    updated_at: Timestamp(1),
+                })
+            })
+            .unwrap()
+            .0;
+        assert!(!store.write(|w| w.claim_system_prompt(sent)).unwrap().0);
+        let id = SessionId("s-3".into());
+        let none = store
+            .write(|w| {
+                w.create_session(&NewSession {
+                    agent: "fake",
+                    agent_session: &id,
+                    folder: Path::new("/work"),
+                    additional_directories: &[],
+                    about: None,
+                    agent_title: Some("Elsewhere"),
+                    system_prompt: Some("   "),
+                    system_prompt_sent: Some(SystemPromptSent::Acp),
+                    status: SessionStatus::Detached,
+                    created_at: Timestamp(1),
+                    updated_at: Timestamp(1),
+                })
+            })
+            .unwrap()
+            .0;
+        assert!(!store.write(|w| w.claim_system_prompt(none)).unwrap().0);
+        let summary = store.read(|r| r.session(none)).unwrap().unwrap();
+        assert_eq!((summary.system_prompt, summary.system_prompt_sent), (None, None));
+    }
+
+    #[test]
+    fn a_database_at_the_second_migration_gains_sessions_and_keeps_its_changes() {
+        use gargouille_model::agent::ConfigValue;
+
+        let dir = TempDir::new();
+        let mut connection = rusqlite::Connection::open(dir.db()).unwrap();
+        let transaction = connection.transaction().unwrap();
+        transaction.execute_batch(crate::MIGRATIONS[0]).unwrap();
+        transaction.execute_batch(crate::MIGRATIONS[1]).unwrap();
+        transaction.pragma_update(None, "user_version", 2).unwrap();
+        transaction
+            .execute_batch(
+                "INSERT INTO meta (name, value) VALUES ('revision', '3');
+                 INSERT INTO changes (rev, entity, key) VALUES (2, 'item_state', 'k'), (3, 'feed', 'f');
+                 INSERT INTO agent_choices (agent, config_id, type, value, at) VALUES ('fake', 'fast', 'boolean', 'true', 1);",
+            )
+            .unwrap();
+        transaction.commit().unwrap();
+        drop(connection);
+
+        let store = open(&dir.db());
+        assert_eq!(
+            store.read(|r| r.agent_choices("fake")).unwrap(),
+            [("fast".to_owned(), ConfigValue::Boolean(true))]
+        );
+        let session = new_session(&store, "s-1");
+        apply(&store, session, &[chunk(MessageRole::Agent, None, "Hi")], 2);
+        let changes = store.read(|r| r.changes_since(gargouille_model::Revision(0))).unwrap();
+        let changes: Vec<_> = changes
+            .into_iter()
+            .map(|(rev, change)| (rev.0, change.entity))
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (2, Entity::ItemState),
+                (3, Entity::Feed),
+                (4, Entity::Session),
+                (5, Entity::Session),
+                (5, Entity::Transcript),
+            ]
+        );
+    }
+}

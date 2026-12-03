@@ -9,7 +9,7 @@ use crate::{Change, Entity, Error, Result};
 /// Reads, on a read connection ([`crate::Store::read`]).
 #[derive(Debug)]
 pub struct Reader<'a> {
-    connection: &'a Connection,
+    pub(crate) connection: &'a Connection,
 }
 
 /// A connection's stored state.
@@ -588,7 +588,7 @@ fn state_from(row: &Row<'_>, at: usize) -> Result<UserState> {
     })
 }
 
-fn parse<T: std::str::FromStr>(text: &str, column: &'static str) -> Result<T> {
+pub(crate) fn parse<T: std::str::FromStr>(text: &str, column: &'static str) -> Result<T> {
     text.parse().map_err(|_| Error::Corrupt {
         column,
         reason: format!("unknown value {text:?}"),

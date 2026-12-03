@@ -11,8 +11,8 @@ use crate::{Change, Entity, Result};
 /// Writes, inside one transaction ([`crate::Store::write`]). Each records what it touched.
 #[derive(Debug)]
 pub struct Writer<'a> {
-    transaction: &'a Transaction<'a>,
-    revision: Revision,
+    pub(crate) transaction: &'a Transaction<'a>,
+    pub(crate) revision: Revision,
     touched: BTreeSet<Change>,
 }
 
@@ -66,7 +66,7 @@ impl<'a> Writer<'a> {
         self.touched.into_iter().collect()
     }
 
-    fn touch(&mut self, entity: Entity, key: impl Into<String>) {
+    pub(crate) fn touch(&mut self, entity: Entity, key: impl Into<String>) {
         self.touched.insert(Change {
             entity,
             key: key.into(),

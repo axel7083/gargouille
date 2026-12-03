@@ -16,8 +16,9 @@
 //!   local `visual`.
 //! - `set-version <version> <date>`: the next release's version in the workspace, `Cargo.lock`
 //!   and the Flatpak's metainfo `<releases>` (docs/releasing.md).
-//! - `record-agent --out <file> --scenario <name> [--folder <dir>] -- <agent command>`: a session
-//!   with an agent, driven from the terminal and recorded for the replay in tests (docs/testing.md).
+//! - `record-agent --out <file> --scenario <name> [--folder <dir>] [--resume <id>] -- <agent
+//!   command>`: a session with an agent (new, or resumed), driven from the terminal and recorded
+//!   for the replay in tests (docs/testing.md).
 
 mod flatpak;
 mod package;
@@ -50,7 +51,7 @@ commands:
   update-e2e
   bless [--from-run <CI run id>]
   set-version <version> <date>
-  record-agent --out <file> --scenario <name> [--folder <dir>] -- <agent command> [args]";
+  record-agent --out <file> --scenario <name> [--folder <dir>] [--resume <session id>] -- <agent command> [args]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

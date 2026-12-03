@@ -7,7 +7,7 @@
 //! drops it, and the agent keeps its current value.
 
 /// A config option of a session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConfigOption {
     /// Its id, which a value set names.
     pub id: String,
@@ -23,7 +23,8 @@ pub struct ConfigOption {
 
 /// What a config option is about, for the user interface only: never needed to set one.
 /// `ModelConfig` and `Speed` go next to the model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConfigCategory {
     /// The session's mode.
     Mode,
@@ -40,7 +41,8 @@ pub enum ConfigCategory {
 }
 
 /// A config option's type and current value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConfigKind {
     /// One value among those offered.
     Select {
@@ -57,7 +59,8 @@ pub enum ConfigKind {
 }
 
 /// The values a select offers: a list, or groups of them, never both.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConfigChoices {
     /// A list.
     Flat(Vec<ConfigChoice>),
@@ -66,7 +69,7 @@ pub enum ConfigChoices {
 }
 
 /// A value a select offers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConfigChoice {
     /// Its id, which setting it names.
     pub value: String,
@@ -77,7 +80,7 @@ pub struct ConfigChoice {
 }
 
 /// A group of values a select offers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConfigGroup {
     /// Its id.
     pub id: String,
@@ -88,7 +91,8 @@ pub struct ConfigGroup {
 }
 
 /// A value of a config option, as set or remembered.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConfigValue {
     /// A select's value id.
     Id(String),

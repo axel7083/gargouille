@@ -24,6 +24,7 @@ async fn recorded(lines: &[&str]) -> (Recorded, String) {
         agent: fake_agent(&[]),
         scenario: "test".into(),
         folder: None,
+        resume: None,
     };
     let mut out = Vec::new();
     let recorded = record(&options, Input::lines(lines.iter().copied()), &mut out)

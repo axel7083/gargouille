@@ -7,17 +7,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gargouille_model::agent::{
-    AgentFailure, AgentReport, CloseReason, ConfigError, ConfigOption, ConfigValue, Event, PermissionAnswer,
-    QuestionAnswer, RequestId, SessionId, SignInKind, StopReason,
+    AgentFailure, AgentReport, AgentSession, CloseReason, ConfigError, ConfigOption, ConfigValue, Event,
+    PermissionAnswer, QuestionAnswer, RequestId, SessionId, SignInKind, StopReason,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::process::{self, Process, StderrTail};
 use crate::requests::{Answer, OnEvent, Requests};
-use crate::{AgentCommand, Error, Result, lock, v1};
+use crate::{AgentCommand, Error, Result, SessionSetup, lock, v1};
 
 /// How long `stop` waits for the agent to close each session.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// How many pages of `session/list` are read at most: an agent paging forever is not followed.
+const LIST_PAGES: usize = 1000;
 
 /// One agent, connected and initialised.
 ///
@@ -179,18 +182,167 @@ impl Connection {
         self.explain(signed_out).await
     }
 
-    /// Opens a session in `folder`. The config options the agent answered with are given to
-    /// `on_event` ([`Update::ConfigOptions`](gargouille_model::agent::Update::ConfigOptions)) before this resolves.
+    /// Opens a session in `folder`, with nothing else ([`SessionSetup::default`]): as
+    /// [`Connection::open_session`].
     ///
     /// # Errors
     ///
-    /// When the agent refuses ([`AgentFailure::SignInRequired`] when signed out), or stopped.
+    /// As [`Connection::open_session`].
     pub async fn new_session(&self, folder: &Path) -> Result<SessionId> {
+        self.open_session(folder, &SessionSetup::default()).await
+    }
+
+    /// Opens a session in `folder` (`session/new`), with `setup`'s directories and system prompt
+    /// when given. The config options the agent answered with are given to `on_event`
+    /// ([`Update::ConfigOptions`]) before this resolves.
+    ///
+    /// [`Update::ConfigOptions`]: gargouille_model::agent::Update::ConfigOptions
+    ///
+    /// # Errors
+    ///
+    /// [`AgentFailure::Unsupported`] for directories or a system prompt the agent does not take
+    /// (nothing is sent); when the agent refuses ([`AgentFailure::SignInRequired`] when signed
+    /// out), or stopped.
+    pub async fn open_session(&self, folder: &Path, setup: &SessionSetup) -> Result<SessionId> {
         let folder = std::path::absolute(folder).map_err(Error::other)?;
-        let session = self.wire.new_session(&folder).await;
+        let (directories, system_prompt) = self.setup(setup)?;
+        let session = self
+            .wire
+            .new_session(&folder, directories, system_prompt.as_deref())
+            .await;
         let session = self.explain(session).await?;
         lock(&self.sessions).push(session.clone());
         Ok(session)
+    }
+
+    /// Reattaches to `session`, opened before (here or by another client), in `folder`
+    /// (`session/resume`; never `session/load`): the agent does not replay it. `setup` gives the
+    /// whole list of directories besides the folder, and the system prompt the session was opened
+    /// with, when the agent took one: ACP asks for the same again. The config options the agent
+    /// answered with are given to `on_event` before this resolves.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentFailure::Unsupported`] when the agent does not resume sessions, or does not take
+    /// what `setup` gives (nothing is sent); [`AgentFailure::UnknownSession`] when it does not know
+    /// the session (`-32002`); another failure when it refuses, or stopped.
+    pub async fn resume_session(&self, session: &SessionId, folder: &Path, setup: &SessionSetup) -> Result<()> {
+        if !self.report.sessions.resume {
+            return Err(unsupported("resuming sessions"));
+        }
+        let folder = std::path::absolute(folder).map_err(Error::other)?;
+        let (directories, system_prompt) = self.setup(setup)?;
+        let resumed = self
+            .wire
+            .resume_session(session, &folder, directories, system_prompt.as_deref())
+            .await;
+        self.explain(resumed).await?;
+        let mut sessions = lock(&self.sessions);
+        if !sessions.contains(session) {
+            sessions.push(session.clone());
+        }
+        Ok(())
+    }
+
+    /// What of `setup` is sent: absolute directories, a system prompt that is not blank; refused
+    /// when the agent does not take it.
+    fn setup(&self, setup: &SessionSetup) -> Result<(Vec<std::path::PathBuf>, Option<String>)> {
+        let supports = self.report.sessions;
+        if !setup.additional_directories.is_empty() && !supports.additional_directories {
+            return Err(unsupported("additional directories"));
+        }
+        let directories = setup
+            .additional_directories
+            .iter()
+            .map(std::path::absolute)
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(Error::other)?;
+        let system_prompt = setup
+            .system_prompt
+            .as_deref()
+            .filter(|prompt| !prompt.trim().is_empty())
+            .map(str::to_owned);
+        if system_prompt.is_some() && !supports.system_prompt {
+            return Err(unsupported("a system prompt"));
+        }
+        Ok((directories, system_prompt))
+    }
+
+    /// Closes `session` (`session/close`): the agent ends its work on it and frees it. What it
+    /// still asks is answered "cancelled" first ([`CloseReason::Stopped`]). A session the agent
+    /// does not know (`-32002`) counts as closed. The agent keeps running.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentFailure::Unsupported`] when the agent does not close sessions (nothing is sent);
+    /// when it refuses, or stopped.
+    pub async fn close_session(&self, session: &SessionId) -> Result<()> {
+        if !self.report.sessions.close {
+            return Err(unsupported("closing sessions"));
+        }
+        lock(&self.sessions).retain(|open| open != session);
+        // Its work ends: nothing it asked can be answered any more.
+        self.requests.session_ended(session);
+        let closed = self.wire.close_session(session).await;
+        match self.explain(closed).await {
+            Err(Error::Failure(AgentFailure::UnknownSession { .. })) => Ok(()),
+            closed => closed,
+        }
+    }
+
+    /// Deletes `session` at the agent (`session/delete`): it no longer lists it. A session the
+    /// agent does not know (`-32002`) counts as deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentFailure::Unsupported`] when the agent does not delete sessions (nothing is sent);
+    /// when it refuses, or stopped.
+    pub async fn delete_session(&self, session: &SessionId) -> Result<()> {
+        if !self.report.sessions.delete {
+            return Err(unsupported("deleting sessions"));
+        }
+        lock(&self.sessions).retain(|open| open != session);
+        self.requests.session_ended(session);
+        let deleted = self.wire.delete_session(session).await;
+        match self.explain(deleted).await {
+            Err(Error::Failure(AgentFailure::UnknownSession { .. })) => Ok(()),
+            deleted => deleted,
+        }
+    }
+
+    /// The agent's sessions (`session/list`), in `folder` only when given, every page read: a
+    /// page's cursor is only passed to the next request, never kept, and a page without one is
+    /// the last. Their directories are as the agent reports them, never merged with others.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentFailure::Unsupported`] when the agent does not list sessions (nothing is sent); when
+    /// it refuses, or stopped.
+    pub async fn list_sessions(&self, folder: Option<&Path>) -> Result<Vec<AgentSession>> {
+        if !self.report.sessions.list {
+            return Err(unsupported("listing sessions"));
+        }
+        let folder = folder.map(std::path::absolute).transpose().map_err(Error::other)?;
+        let mut sessions = Vec::new();
+        let mut cursor = None;
+        for _ in 0..LIST_PAGES {
+            let page = self.wire.list_sessions(folder.as_deref(), cursor.clone()).await;
+            let (listed, next) = self.explain(page).await?;
+            sessions.extend(listed);
+            // The same cursor again would loop: the agent is done.
+            match next {
+                Some(next) if Some(&next) != cursor.as_ref() => cursor = Some(next),
+                _ => return Ok(sessions),
+            }
+        }
+        tracing::warn!("the agent lists more than {LIST_PAGES} pages of sessions: the rest is not read");
+        Ok(sessions)
+    }
+
+    /// Resolves once the connection ended: stopped, or the agent's process gone. Holds nothing of
+    /// the connection.
+    pub fn ended(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.wire.on_terminated()
     }
 
     /// `session`'s config options, as the agent last told them; none before it did.

@@ -14,6 +14,7 @@
 //! thread.
 
 mod read;
+mod sessions;
 mod write;
 
 use std::path::Path;
@@ -23,6 +24,7 @@ use gargouille_model::Revision;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior};
 
 pub use read::{ConnectionRow, Details, EntryRow, FeedRow, Reader, Tier, UserState, WriteRow};
+pub use sessions::NewSession;
 pub use write::{FeedCursor, Origin, Writer};
 
 /// The cache's schema version: bump it with any change to `sql/cache.sql`.
@@ -42,6 +44,7 @@ const CACHE_TABLES: &[&str] = &[
 const MIGRATIONS: &[&str] = &[
     include_str!("../sql/user/0001.sql"),
     include_str!("../sql/user/0002.sql"),
+    include_str!("../sql/user/0003.sql"),
 ];
 const READERS: usize = 3;
 
@@ -84,6 +87,15 @@ pub enum Entity {
     Details,
     /// A connection's state.
     Connection,
+    /// A stored agent session: what lists show of it (key: its [`SessionKey`] number).
+    ///
+    /// [`SessionKey`]: gargouille_model::agent::SessionKey
+    Session,
+    /// A stored agent session's transcript, its config options, commands or usage (key: its
+    /// [`SessionKey`] number).
+    ///
+    /// [`SessionKey`]: gargouille_model::agent::SessionKey
+    Transcript,
 }
 
 impl Entity {
@@ -94,13 +106,23 @@ impl Entity {
             Self::Feed => "feed",
             Self::Details => "details",
             Self::Connection => "connection",
+            Self::Session => "session",
+            Self::Transcript => "transcript",
         }
     }
 
     fn parse(text: &str) -> Option<Self> {
-        [Self::Item, Self::ItemState, Self::Feed, Self::Details, Self::Connection]
-            .into_iter()
-            .find(|entity| entity.as_str() == text)
+        [
+            Self::Item,
+            Self::ItemState,
+            Self::Feed,
+            Self::Details,
+            Self::Connection,
+            Self::Session,
+            Self::Transcript,
+        ]
+        .into_iter()
+        .find(|entity| entity.as_str() == text)
     }
 }
 
@@ -113,6 +135,14 @@ pub enum Error {
     /// A stored value could not be read back.
     #[error("corrupt value in {column}: {reason}")]
     Corrupt {
+        /// Where.
+        column: &'static str,
+        /// What was wrong.
+        reason: String,
+    },
+    /// A value cannot be stored as is (a path that is not UTF-8): nothing was written.
+    #[error("cannot store {column}: {reason}")]
+    Unstorable {
         /// Where.
         column: &'static str,
         /// What was wrong.

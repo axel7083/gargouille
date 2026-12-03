@@ -565,7 +565,7 @@ async fn a_question_asked_while_initialising_waits_for_the_users_answer() {
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
     let mut answer = String::new();
     for _ in 0..100 {
-        connection.prompt(&session, "initialize-answer").await.unwrap();
+        connection.prompt(&session, "early-answer").await.unwrap();
         answer = said(&drain(&mut received));
         if answer != "not answered" {
             break;

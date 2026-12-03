@@ -900,13 +900,51 @@ fn a_question_asked_while_the_agent_initialises_is_answered_through_the_engine()
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while answer == "not answered" || answer.is_empty() {
         assert!(std::time::Instant::now() < deadline, "the agent got no answer");
-        futures::executor::block_on(engine.prompt(session.clone(), "initialize-answer".into())).unwrap();
+        futures::executor::block_on(engine.prompt(session.clone(), "early-answer".into())).unwrap();
         let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
         answer = said(&received);
         seen.extend(received.into_iter().map(|event| event.update));
     }
     assert_eq!(answer, r#"accepted {"name":"Ada"}"#);
     assert_eq!(closed(&seen), [CloseReason::Answered]);
+    futures::executor::block_on(engine.stop_session(session)).unwrap();
+}
+
+/// A question about the new session asked as `session/new` is answered, before the engine knows
+/// the session: published all the same, and answered.
+#[test]
+fn a_question_about_a_new_session_asked_at_once_is_published_and_answered() {
+    use gargouille_model::agent::{QuestionAnswer, Update, Value};
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--ask-at-new-session"]);
+    let mut events = engine.agent_events();
+
+    let session = start_session(&engine, &dir).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(asked(&mut events, &mut Vec::new()));
+        events
+    });
+    let Ok(Update::QuestionAsked(question)) = rx.recv_timeout(Duration::from_secs(5)) else {
+        panic!("no question published");
+    };
+    assert_eq!(question.session.as_ref(), Some(&session));
+    futures::executor::block_on(engine.answer_question(
+        question.id,
+        QuestionAnswer::Accept(vec![("name".into(), Value::Text("Ada".into()))]),
+    ))
+    .unwrap();
+
+    let mut events = engine.agent_events();
+    let mut answer = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while answer == "not answered" || answer.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the agent got no answer");
+        futures::executor::block_on(engine.prompt(session.clone(), "early-answer".into())).unwrap();
+        answer = said(&std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>());
+    }
+    assert_eq!(answer, r#"accepted {"name":"Ada"}"#);
     futures::executor::block_on(engine.stop_session(session)).unwrap();
 }
 

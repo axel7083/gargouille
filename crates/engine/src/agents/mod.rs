@@ -101,51 +101,100 @@ fn command(shared: &Shared, id: &str) -> Result<AgentCommand> {
     })
 }
 
-/// Starts `command` in `folder`. What it says about session `own` (once set), and what it asks
-/// outside any session, is published, its requests routed back to it; the rest is dropped: an
-/// agent speaks for its own session only.
-async fn spawn(
-    shared: &Shared,
-    command: &AgentCommand,
-    folder: &Path,
-    own: Arc<OnceLock<SessionId>>,
-) -> Result<Arc<Connection>> {
-    let events = shared.agent_events.clone();
-    let routes = Arc::clone(&shared.sessions.requests);
-    let this: Agent = Arc::default();
-    let connection = Connection::spawn(command, folder, {
-        let this = Arc::clone(&this);
-        move |event: Event| {
-            if event.session.is_some() && event.session.as_ref() != own.get() {
-                return;
+/// How many events about a session are held until the agent's session is known.
+const HELD: usize = 256;
+
+/// What an agent streams, published: about its own session once known, and about none; its
+/// requests routed back to it. The rest is dropped: an agent speaks for its own session only.
+///
+/// Events about a session before its own is known are held, then the ones about it given in
+/// order: the agent may speak about its new session before `session/new` has returned here.
+struct Publish {
+    events: broadcast::Sender<Event>,
+    routes: Arc<Mutex<Routes>>,
+    this: Agent,
+    own: Mutex<Own>,
+}
+
+#[derive(Default)]
+struct Own {
+    session: Option<SessionId>,
+    held: Vec<Event>,
+}
+
+impl Publish {
+    fn event(&self, event: Event) {
+        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
+        match (&event.session, &own.session) {
+            (Some(_), None) => {
+                // Beyond, a runaway agent: dropped.
+                if own.held.len() < HELD {
+                    own.held.push(event);
+                }
             }
-            let mut routes = routes.lock().unwrap_or_else(PoisonError::into_inner);
-            match &event.update {
-                Update::PermissionRequested(request) => {
-                    routes.insert(request.id, Arc::clone(&this));
-                }
-                Update::QuestionAsked(question) => {
-                    routes.insert(question.id, Arc::clone(&this));
-                }
-                Update::RequestClosed { id, .. } => {
-                    routes.remove(id);
-                }
-                _ => {}
-            }
-            drop(routes);
-            let _ = events.send(event);
+            (Some(session), Some(own)) if session != own => {}
+            // Published while `own` is locked: in order with the held ones.
+            _ => self.publish(event),
         }
+    }
+
+    /// The agent's session is `session`: what was held about it is published, the rest dropped.
+    fn own(&self, session: &SessionId) {
+        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
+        if own.session.is_some() {
+            return;
+        }
+        for event in std::mem::take(&mut own.held) {
+            if event.session.as_ref() == Some(session) {
+                self.publish(event);
+            }
+        }
+        own.session = Some(session.clone());
+    }
+
+    fn publish(&self, event: Event) {
+        let mut routes = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
+        match &event.update {
+            Update::PermissionRequested(request) => {
+                routes.insert(request.id, Arc::clone(&self.this));
+            }
+            Update::QuestionAsked(question) => {
+                routes.insert(question.id, Arc::clone(&self.this));
+            }
+            Update::RequestClosed { id, .. } => {
+                routes.remove(id);
+            }
+            _ => {}
+        }
+        drop(routes);
+        let _ = self.events.send(event);
+    }
+}
+
+/// Starts `command` in `folder`, what it streams published ([`Publish`]): its session is told
+/// to the [`Publish`] once known.
+async fn spawn(shared: &Shared, command: &AgentCommand, folder: &Path) -> Result<(Arc<Connection>, Arc<Publish>)> {
+    let publish = Arc::new(Publish {
+        events: shared.agent_events.clone(),
+        routes: Arc::clone(&shared.sessions.requests),
+        this: Agent::default(),
+        own: Mutex::default(),
+    });
+    let connection = Connection::spawn(command, folder, {
+        let publish = Arc::clone(&publish);
+        move |event: Event| publish.event(event)
     })
     .await?;
     let connection = Arc::new(connection);
-    let _ = this.set(Arc::downgrade(&connection));
-    Ok(connection)
+    let _ = publish.this.set(Arc::downgrade(&connection));
+    Ok((connection, publish))
 }
 
 /// Agent `id`, started for a question about itself: in the temporary directory, no session. What
 /// it asks meanwhile (signing in, say) is published.
 async fn started(shared: &Shared, id: &str) -> Result<Arc<Connection>> {
-    spawn(shared, &command(shared, id)?, &std::env::temp_dir(), Arc::default()).await
+    let (connection, _) = spawn(shared, &command(shared, id)?, &std::env::temp_dir()).await?;
+    Ok(connection)
 }
 
 /// Stops `connection`, then gives `result`.
@@ -176,15 +225,13 @@ pub(crate) async fn sign_out(shared: &Shared, id: &str) -> Result<()> {
 
 pub(crate) async fn start(shared: Arc<Shared>, agent: String, folder: PathBuf) -> Result<SessionId> {
     let command = command(&shared, &agent)?;
-    let own = Arc::new(OnceLock::new());
-    let connection = spawn(&shared, &command, &folder, Arc::clone(&own)).await?;
+    let (connection, publish) = spawn(&shared, &command, &folder).await?;
     let session = connection.new_session(&folder).await;
     // Signed out, say: the agent is ended, the failure told.
     let session = match session {
         Ok(session) => session,
         Err(error) => return stopped(connection, Err(error)).await,
     };
-    let _ = own.set(session.clone());
     let mut sessions = shared.sessions.running.lock().unwrap_or_else(PoisonError::into_inner);
     if sessions.contains_key(&session) {
         // Dropping the connection ends its agent.
@@ -193,6 +240,7 @@ pub(crate) async fn start(shared: Arc<Shared>, agent: String, folder: PathBuf) -
             message: format!("session {session} is already running"),
         }));
     }
+    publish.own(&session);
     sessions.insert(session.clone(), connection);
     Ok(session)
 }

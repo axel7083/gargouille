@@ -23,8 +23,8 @@
 //! - `request-question`: the same, scoped to the prompt request instead of the session;
 //! - `url-question`: asks a question in URL mode, which no client here advertises, then says how
 //!   it was answered (`refused -32602`);
-//! - `initialize-answer`: says how the question asked at `initialize` was answered
-//!   ([`AtInitialize::Ask`]), `not answered` until it is;
+//! - `early-answer`: says how the last question asked outside a turn was answered
+//!   ([`AtInitialize::Ask`], [`Options::ask_at_new_session`]), `not answered` until it is;
 //! - anything else: `Hello, ` and `world` (one message), a plan, a tool call started then
 //!   completed, the plan again with its step done, `EndTurn`. The plan is a `plan_update` when the
 //!   client advertised `plan`, a v1 `plan` otherwise.
@@ -35,7 +35,8 @@
 //! signing in (with either method: the client must not send the terminal one) writes the file,
 //! so the next process is signed in too. With [`Options::logout`], it advertises `logout`, which
 //! removes the file. [`Options::at_initialize`] can ask a question scoped to the `initialize`
-//! request before answering it, or then fail it.
+//! request before answering it, or then fail it; [`Options::ask_at_new_session`] asks one about
+//! the new session as it answers `session/new`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -74,6 +75,10 @@ pub struct Options {
     pub exits: bool,
     /// What it does at `initialize` besides answering it.
     pub at_initialize: AtInitialize,
+    /// It asks a question about a new session as it answers `session/new`, before any prompt
+    /// (`--ask-at-new-session`): just before the answer, so the client always reads the question
+    /// before it knows the session, as it may when the question follows the answer.
+    pub ask_at_new_session: bool,
 }
 
 /// What the fake agent does at `initialize` besides answering it.
@@ -111,9 +116,9 @@ where
     let on_initialize = Arc::clone(&client);
     let can_close = options.closed.is_some();
     let closed = options.closed;
-    let at_initialize = options.at_initialize;
-    let initialize_answer = Arc::new(Mutex::new(None::<String>));
-    let on_initialize_answer = Arc::clone(&initialize_answer);
+    let (at_initialize, ask_at_new_session) = (options.at_initialize, options.ask_at_new_session);
+    let early_answer = Arc::new(Mutex::new(None::<String>));
+    let (on_initialize_answer, on_new_answer) = (Arc::clone(&early_answer), Arc::clone(&early_answer));
     agent_client_protocol::Agent
         .v1()
         .name("fake-agent")
@@ -121,7 +126,7 @@ where
             async move |request: InitializeRequest, responder, cx: ConnectionTo<Client>| {
                 if at_initialize != AtInitialize::Answer {
                     let id = serde_json::to_value(responder.raw_id()).unwrap_or_default();
-                    ask_at_initialize(&cx, &id, Arc::clone(&on_initialize_answer))?;
+                    ask_early(&cx, &json!({ "requestId": id }), Arc::clone(&on_initialize_answer))?;
                 }
                 if at_initialize == AtInitialize::AskThenFail {
                     return responder.respond_with_error(agent_client_protocol::Error::internal_error());
@@ -133,11 +138,15 @@ where
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |_request: NewSessionRequest, responder, _cx| {
+            async move |_request: NewSessionRequest, responder, cx: ConnectionTo<Client>| {
                 if on_new_sign_in.as_ref().is_some_and(|file| !file.exists()) {
                     return responder.respond_with_error(agent_client_protocol::Error::auth_required());
                 }
-                responder.respond(NewSessionResponse::new(on_new.open()))
+                let session = on_new.open();
+                if ask_at_new_session {
+                    ask_early(&cx, &json!({ "sessionId": session }), Arc::clone(&on_new_answer))?;
+                }
+                responder.respond(NewSessionResponse::new(session))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -148,12 +157,8 @@ where
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |_request: LogoutRequest, responder, _cx| match &on_logout {
-                Some(file) if logout => {
-                    let _ = std::fs::remove_file(file);
-                    responder.respond(LogoutResponse::new())
-                }
-                _ => responder.respond_with_error(agent_client_protocol::Error::method_not_found()),
+            async move |_request: LogoutRequest, responder, _cx| {
+                responder.respond_with_result(log_out(on_logout.as_deref(), logout))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -178,14 +183,14 @@ where
                 }
                 let cancelled = Arc::clone(&cancelled);
                 let client = client.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                let initialize_answer = initialize_answer.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let early_answer = early_answer.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let prompt_id = serde_json::to_value(responder.raw_id()).unwrap_or_default();
                 cx.clone().spawn(async move {
                     let asked = Asked {
                         cancelled: &cancelled,
                         client: client.as_ref(),
                         prompt_id,
-                        initialize_answer,
+                        early_answer,
                     };
                     match turn(&cx, request, &asked, exits).await? {
                         Some(stop) => responder.respond(PromptResponse::new(stop)),
@@ -199,15 +204,15 @@ where
         .await
 }
 
-/// Asks a question scoped to the `initialize` request `id`, without waiting: its answer goes to
+/// Asks a question scoped by `scope` outside a turn, without waiting: its answer goes to
 /// `answered`.
-fn ask_at_initialize(
+fn ask_early(
     cx: &ConnectionTo<Client>,
-    id: &serde_json::Value,
+    scope: &serde_json::Value,
     answered: Arc<Mutex<Option<String>>>,
 ) -> agent_client_protocol::Result<()> {
     let question = cx.send_request(elicitation(
-        &json!({ "requestId": id }),
+        scope,
         &json!({ "properties": { "name": { "type": "string" } } }),
     ));
     cx.spawn(async move {
@@ -218,6 +223,17 @@ fn ask_at_initialize(
         *answered.lock().unwrap_or_else(PoisonError::into_inner) = Some(said);
         Ok(())
     })
+}
+
+/// Signs out by removing `file`, when `advertised`.
+fn log_out(file: Option<&std::path::Path>, advertised: bool) -> agent_client_protocol::Result<LogoutResponse> {
+    match file {
+        Some(file) if advertised => {
+            let _ = std::fs::remove_file(file);
+            Ok(LogoutResponse::new())
+        }
+        _ => Err(agent_client_protocol::Error::method_not_found()),
+    }
 }
 
 /// Closes session `id`, recording it in `closed` if any.
@@ -312,8 +328,8 @@ struct Asked<'a> {
     client: Option<&'a InitializeRequest>,
     /// The prompt request's id, for a question scoped to it.
     prompt_id: serde_json::Value,
-    /// How the question asked at `initialize` was answered.
-    initialize_answer: Option<String>,
+    /// How the last question asked outside a turn was answered.
+    early_answer: Option<String>,
 }
 
 /// A turn: how it ends, `None` for an error.
@@ -358,8 +374,8 @@ async fn turn(
             say(message(&said, "msg-1"))?;
             return Ok(Some(stop));
         }
-        "initialize-answer" => say(message(
-            asked.initialize_answer.as_deref().unwrap_or("not answered"),
+        "early-answer" => say(message(
+            asked.early_answer.as_deref().unwrap_or("not answered"),
             "msg-1",
         ))?,
         "pid" => say(message(&std::process::id().to_string(), "msg-1"))?,

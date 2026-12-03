@@ -247,7 +247,10 @@ fn editor_tabs(bar: TabBar, cx: &App) -> impl IntoElement {
             .aria_label(tab.label.clone())
             .aria_selected(selected)
             .h(size.height())
-            .flex_shrink_0()
+            // Tabs share the bar: past its width they shrink, their labels truncated, as an
+            // editor's do.
+            .min_w_0()
+            .max_w(crate::tokens::Width::Sidebar)
             .flex()
             .items_center()
             .gap(Space::Xs)
@@ -273,6 +276,8 @@ fn editor_tabs(bar: TabBar, cx: &App) -> impl IntoElement {
             .child(
                 Label::new(tab.label)
                     .id(("tab-label", index))
+                    .min_w_0()
+                    .truncate()
                     .typography(size.typography())
                     .text_color(if selected { fg } else { muted }),
             )
@@ -284,6 +289,8 @@ fn editor_tabs(bar: TabBar, cx: &App) -> impl IntoElement {
         .test_support()
         .role(Role::TabList)
         .flex_shrink_0()
+        .min_w_0()
+        .overflow_hidden()
         .flex()
         .items_center()
         .gap(Space::Xs)

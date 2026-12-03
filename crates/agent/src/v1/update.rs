@@ -6,6 +6,7 @@ use gargouille_model::agent::{
     Location, MessageChunk, MessageRole, Plan, PlanEntry, PlanPriority, PlanStatus, StopReason, ToolCall, ToolContent,
     ToolKind, ToolStatus, Update,
 };
+use serde_json::Value as Json;
 
 /// The id of the plan a v1 `plan` update sends: one per session, without an id. Sent only to a
 /// client that did not advertise `plan`.
@@ -24,6 +25,7 @@ pub(super) fn update(update: acp::SessionUpdate) -> Update {
             status: Some(tool_status(call.status)),
             content: Some(call.content.into_iter().map(tool_content).collect()),
             locations: Some(call.locations.into_iter().map(location).collect()),
+            raw_input: call.raw_input.as_ref().map(Json::to_string),
         }),
         acp::SessionUpdate::ToolCallUpdate(update) => Update::ToolCall(tool_call_update(update)),
         acp::SessionUpdate::Plan(plan) => Update::Plan {
@@ -67,6 +69,7 @@ pub(super) fn tool_call_update(update: acp::ToolCallUpdate) -> ToolCall {
             .fields
             .locations
             .map(|locations| locations.into_iter().map(location).collect()),
+        raw_input: update.fields.raw_input.as_ref().map(Json::to_string),
     }
 }
 
@@ -158,5 +161,44 @@ fn tool_status(status: acp::ToolCallStatus) -> ToolStatus {
         acp::ToolCallStatus::Failed => ToolStatus::Failed,
         // And statuses of a later version.
         _ => ToolStatus::Pending,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_tool_calls_raw_input_is_kept_as_compact_json() {
+        let input = json!({ "command": "cargo test --workspace", "timeout": 60 });
+        let call = acp::ToolCall::new("call-1", "Run the tests")
+            .kind(acp::ToolKind::Execute)
+            .raw_input(input.clone());
+        let Update::ToolCall(call) = update(acp::SessionUpdate::ToolCall(call)) else {
+            panic!("not a tool call");
+        };
+        assert_eq!(
+            call.raw_input.as_deref(),
+            Some(r#"{"command":"cargo test --workspace","timeout":60}"#)
+        );
+
+        // A patch: absent is unchanged.
+        let patch = |fields| {
+            update(acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                "call-1", fields,
+            )))
+        };
+        let Update::ToolCall(patched) = patch(acp::ToolCallUpdateFields::new().raw_input(json!(["ls", "-la"]))) else {
+            panic!("not a tool call");
+        };
+        assert_eq!(patched.raw_input.as_deref(), Some(r#"["ls","-la"]"#));
+        let Update::ToolCall(unchanged) =
+            patch(acp::ToolCallUpdateFields::new().status(acp::ToolCallStatus::Completed))
+        else {
+            panic!("not a tool call");
+        };
+        assert_eq!(unchanged.raw_input, None);
     }
 }

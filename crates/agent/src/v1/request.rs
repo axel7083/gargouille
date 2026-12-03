@@ -50,19 +50,21 @@ pub(super) fn permission_answer(answer: PermissionAnswer) -> acp::RequestPermiss
 }
 
 /// An `elicitation/create` in form mode, as a question; why it is refused (`-32602`) otherwise:
-/// URL mode is not advertised, nor any other.
+/// URL mode is not advertised, nor any other. Its scope is a `sessionId` (a string) or a
+/// `requestId` (a string or a number), exactly one; `null` is absent.
 pub(super) fn question(id: RequestId, params: &Json) -> Result<Question, String> {
     match params.get("mode").and_then(Json::as_str) {
         Some("form") => {}
         Some(mode) => return Err(format!("elicitation mode {mode:?} is not supported: form only")),
         None => return Err("an elicitation without a mode".to_owned()),
     }
-    let (session, tool_call) = match (params.get("sessionId"), params.get("requestId")) {
+    let given = |key| params.get(key).filter(|value| !value.is_null());
+    let (session, tool_call) = match (given("sessionId"), given("requestId")) {
         (Some(Json::String(session)), None) => (
             Some(SessionId(session.clone())),
             params.get("toolCallId").and_then(Json::as_str).map(str::to_owned),
         ),
-        (None, Some(_)) => (None, None),
+        (None, Some(Json::String(_) | Json::Number(_))) => (None, None),
         _ => return Err("an elicitation needs one of sessionId and requestId".to_owned()),
     };
     let message = params
@@ -289,13 +291,38 @@ mod tests {
     }
 
     #[test]
-    fn only_form_mode_with_one_scope_is_read() {
+    fn only_form_mode_is_read() {
         let url = json!({ "mode": "url", "sessionId": "s", "message": "?", "url": "https://example.com", "elicitationId": "e" });
         assert!(question(RequestId(1), &url).unwrap_err().contains("\"url\""));
-        let both = json!({ "mode": "form", "sessionId": "s", "requestId": 3, "message": "?", "requestedSchema": {} });
-        assert!(question(RequestId(1), &both).is_err());
-        let request =
-            json!({ "mode": "form", "requestId": 3, "message": "?", "requestedSchema": { "properties": {} } });
-        assert_eq!(question(RequestId(1), &request).unwrap().session, None);
+    }
+
+    /// `scope` read: the session asked about, or `Err` when refused.
+    fn scoped(scope: &Json) -> Result<Option<SessionId>, String> {
+        let mut params = json!({ "mode": "form", "message": "?", "requestedSchema": { "properties": {} } });
+        if let (Some(params), Some(scope)) = (params.as_object_mut(), scope.as_object()) {
+            params.extend(scope.clone());
+        }
+        question(RequestId(1), &params).map(|question| question.session)
+    }
+
+    #[test]
+    fn a_question_has_exactly_one_scope_null_being_none() {
+        let session = Ok(Some(SessionId("s".into())));
+        assert_eq!(scoped(&json!({ "sessionId": "s" })), session);
+        assert_eq!(scoped(&json!({ "sessionId": "s", "requestId": null })), session);
+        assert_eq!(scoped(&json!({ "requestId": 3 })), Ok(None));
+        assert_eq!(scoped(&json!({ "requestId": "r" })), Ok(None));
+        assert_eq!(scoped(&json!({ "sessionId": null, "requestId": 3 })), Ok(None));
+        for refused in [
+            json!({}),
+            json!({ "sessionId": null, "requestId": null }),
+            json!({ "sessionId": "s", "requestId": 3 }),
+            json!({ "sessionId": 3 }),
+            json!({ "requestId": true }),
+            json!({ "requestId": { "id": 3 } }),
+            json!({ "requestId": [3] }),
+        ] {
+            assert!(scoped(&refused).is_err(), "{refused}");
+        }
     }
 }

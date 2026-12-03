@@ -7,6 +7,8 @@
 //! - `permission-wait`: asks a permission and a question (when the client advertised forms) at
 //!   once, waits for the turn to be cancelled, then says both answers
 //!   (`permission cancelled, question cancel`) and ends `Cancelled`;
+//! - `permission-late`: waits for the turn to be cancelled, then asks a permission, says the
+//!   outcome and ends `Cancelled`: a request already sent when the cancel arrives;
 //! - `withdraw`: asks a permission, withdraws it (`$/cancel_request`), then says the outcome;
 //! - `pid`: says its process id;
 //! - `spawn`: starts itself as a child that sleeps (`fake-agent sleep`), says the child's id;
@@ -21,6 +23,8 @@
 //! - `request-question`: the same, scoped to the prompt request instead of the session;
 //! - `url-question`: asks a question in URL mode, which no client here advertises, then says how
 //!   it was answered (`refused -32602`);
+//! - `initialize-answer`: says how the question asked at `initialize` was answered
+//!   ([`AtInitialize::Ask`]), `not answered` until it is;
 //! - anything else: `Hello, ` and `world` (one message), a plan, a tool call started then
 //!   completed, the plan again with its step done, `EndTurn`. The plan is a `plan_update` when the
 //!   client advertised `plan`, a v1 `plan` otherwise.
@@ -30,7 +34,8 @@
 //! `fake-terminal` (run in a terminal), and answers `session/new` with `-32000` until signed in;
 //! signing in (with either method: the client must not send the terminal one) writes the file,
 //! so the next process is signed in too. With [`Options::logout`], it advertises `logout`, which
-//! removes the file.
+//! removes the file. [`Options::at_initialize`] can ask a question scoped to the `initialize`
+//! request before answering it, or then fail it.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -67,6 +72,20 @@ pub struct Options {
     pub logout: bool,
     /// It runs as a process: `crash` exits it.
     pub exits: bool,
+    /// What it does at `initialize` besides answering it.
+    pub at_initialize: AtInitialize,
+}
+
+/// What the fake agent does at `initialize` besides answering it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AtInitialize {
+    /// Nothing.
+    #[default]
+    Answer,
+    /// It asks a question scoped to `initialize` first (`--ask-at-initialize`).
+    Ask,
+    /// It asks the question, then fails `initialize` (`--fail-initialize`).
+    AskThenFail,
 }
 
 /// The sign-in method the agent runs itself.
@@ -92,11 +111,21 @@ where
     let on_initialize = Arc::clone(&client);
     let can_close = options.closed.is_some();
     let closed = options.closed;
+    let at_initialize = options.at_initialize;
+    let initialize_answer = Arc::new(Mutex::new(None::<String>));
+    let on_initialize_answer = Arc::clone(&initialize_answer);
     agent_client_protocol::Agent
         .v1()
         .name("fake-agent")
         .on_receive_request(
-            async move |request: InitializeRequest, responder, _cx| {
+            async move |request: InitializeRequest, responder, cx: ConnectionTo<Client>| {
+                if at_initialize != AtInitialize::Answer {
+                    let id = serde_json::to_value(responder.raw_id()).unwrap_or_default();
+                    ask_at_initialize(&cx, &id, Arc::clone(&on_initialize_answer))?;
+                }
+                if at_initialize == AtInitialize::AskThenFail {
+                    return responder.respond_with_error(agent_client_protocol::Error::internal_error());
+                }
                 let response = initialized(request.protocol_version, can_close, sign_in.is_some(), logout);
                 *on_initialize.lock().unwrap_or_else(PoisonError::into_inner) = Some(request);
                 responder.respond(response)
@@ -130,16 +159,7 @@ where
         )
         .on_receive_request(
             async move |request: CloseSessionRequest, responder, _cx| {
-                if !on_close.close(&request.session_id.0) {
-                    return responder.respond_with_error(SchemaError::session_not_found(request.session_id).into());
-                }
-                if let Some(closed) = &closed {
-                    closed
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(request.session_id.0.to_string());
-                }
-                responder.respond(CloseSessionResponse::new())
+                responder.respond_with_result(close_session(&on_close, closed.as_deref(), request.session_id))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -158,12 +178,14 @@ where
                 }
                 let cancelled = Arc::clone(&cancelled);
                 let client = client.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let initialize_answer = initialize_answer.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let prompt_id = serde_json::to_value(responder.raw_id()).unwrap_or_default();
                 cx.clone().spawn(async move {
                     let asked = Asked {
                         cancelled: &cancelled,
                         client: client.as_ref(),
                         prompt_id,
+                        initialize_answer,
                     };
                     match turn(&cx, request, &asked, exits).await? {
                         Some(stop) => responder.respond(PromptResponse::new(stop)),
@@ -175,6 +197,45 @@ where
         )
         .connect_to(ByteStreams::new(writer.compat_write(), reader.compat()))
         .await
+}
+
+/// Asks a question scoped to the `initialize` request `id`, without waiting: its answer goes to
+/// `answered`.
+fn ask_at_initialize(
+    cx: &ConnectionTo<Client>,
+    id: &serde_json::Value,
+    answered: Arc<Mutex<Option<String>>>,
+) -> agent_client_protocol::Result<()> {
+    let question = cx.send_request(elicitation(
+        &json!({ "requestId": id }),
+        &json!({ "properties": { "name": { "type": "string" } } }),
+    ));
+    cx.spawn(async move {
+        let said = match question.block_task().await {
+            Ok(answer) => action_said(&answer),
+            Err(error) => format!("error {}", i32::from(error.code)),
+        };
+        *answered.lock().unwrap_or_else(PoisonError::into_inner) = Some(said);
+        Ok(())
+    })
+}
+
+/// Closes session `id`, recording it in `closed` if any.
+fn close_session(
+    opened: &Opened,
+    closed: Option<&Mutex<Vec<String>>>,
+    id: SessionId,
+) -> agent_client_protocol::Result<CloseSessionResponse> {
+    if !opened.close(&id.0) {
+        return Err(SchemaError::session_not_found(id).into());
+    }
+    if let Some(closed) = closed {
+        closed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(id.0.to_string());
+    }
+    Ok(CloseSessionResponse::new())
 }
 
 /// The sessions it opened.
@@ -251,6 +312,8 @@ struct Asked<'a> {
     client: Option<&'a InitializeRequest>,
     /// The prompt request's id, for a question scoped to it.
     prompt_id: serde_json::Value,
+    /// How the question asked at `initialize` was answered.
+    initialize_answer: Option<String>,
 }
 
 /// A turn: how it ends, `None` for an error.
@@ -289,11 +352,16 @@ async fn turn(
             cx.send_notification(UntypedMessage::new("session/update", update)?)?;
             say(message("still here", "msg-1"))?;
         }
-        "permission" | "permission-wait" | "withdraw" | "question" | "request-question" | "url-question" => {
+        "permission" | "permission-wait" | "permission-late" | "withdraw" | "question" | "request-question"
+        | "url-question" => {
             let (said, stop) = ask(cx, &session, &prompt, asked).await?;
             say(message(&said, "msg-1"))?;
             return Ok(Some(stop));
         }
+        "initialize-answer" => say(message(
+            asked.initialize_answer.as_deref().unwrap_or("not answered"),
+            "msg-1",
+        ))?,
         "pid" => say(message(&std::process::id().to_string(), "msg-1"))?,
         "spawn" => {
             let mut child = std::process::Command::new(std::env::current_exe().map_err(|error| internal(&error))?)
@@ -372,6 +440,11 @@ async fn ask(
                 StopReason::Cancelled,
             ));
         }
+        "permission-late" => {
+            asked.cancelled.notified().await;
+            let outcome = cx.send_request(permission_request(session)).block_task().await?.outcome;
+            return Ok((outcome_said(&outcome), StopReason::Cancelled));
+        }
         "withdraw" => {
             let permission = cx.send_request(permission_request(session));
             permission.cancel()?;
@@ -438,8 +511,9 @@ fn permission_request(session: &SessionId) -> RequestPermissionRequest {
         .locations(vec![ToolCallLocation::new("/project/README.md").line(1)])
         .content(vec![
             ToolCallContent::from("Fix the title"),
-            ToolCallContent::Diff(Diff::new("/project/README.md", "# Sample\n").old_text("# Sampel\n".to_owned())),
-        ]);
+            ToolCallContent::Diff(Diff::new("/project/README.md", "# New\n").old_text("# Old\n".to_owned())),
+        ])
+        .raw_input(json!({ "path": "/project/README.md" }));
     RequestPermissionRequest::new(
         session.clone(),
         ToolCallUpdate::new("edit-1", call),

@@ -874,6 +874,66 @@ fn cancelling_or_stopping_through_the_engine_answers_what_waits_cancelled() {
     assert_eq!(closed(&seen), [CloseReason::Stopped]);
 }
 
+/// A question asked while the agent initialises, before the engine has its connection: answered
+/// once it has.
+#[test]
+fn a_question_asked_while_the_agent_initialises_is_answered_through_the_engine() {
+    use gargouille_model::agent::{CloseReason, QuestionAnswer, Update, Value};
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--ask-at-initialize"]);
+    let mut events = engine.agent_events();
+
+    let session = start_session(&engine, &dir).unwrap();
+    let Update::QuestionAsked(question) = asked(&mut events, &mut Vec::new()) else {
+        panic!("not a question");
+    };
+    assert_eq!(question.session, None);
+    futures::executor::block_on(engine.answer_question(
+        question.id,
+        QuestionAnswer::Accept(vec![("name".into(), Value::Text("Ada".into()))]),
+    ))
+    .unwrap();
+
+    let mut seen = Vec::new();
+    let mut answer = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while answer == "not answered" || answer.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the agent got no answer");
+        futures::executor::block_on(engine.prompt(session.clone(), "initialize-answer".into())).unwrap();
+        let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        answer = said(&received);
+        seen.extend(received.into_iter().map(|event| event.update));
+    }
+    assert_eq!(answer, r#"accepted {"name":"Ada"}"#);
+    assert_eq!(closed(&seen), [CloseReason::Answered]);
+    futures::executor::block_on(engine.stop_session(session)).unwrap();
+}
+
+/// An agent asking, then failing to initialise: what it asked is closed, nothing left waiting.
+#[test]
+fn a_question_asked_by_an_agent_that_fails_to_initialise_is_closed() {
+    use gargouille_model::agent::{CloseReason, PermissionAnswer, Update};
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--fail-initialize"]);
+    let mut events = engine.agent_events();
+
+    let failed = start_session(&engine, &dir);
+
+    assert!(matches!(failed, Err(Error::Agent(_))), "{failed:?}");
+    let mut seen = Vec::new();
+    let Update::QuestionAsked(question) = asked(&mut events, &mut seen) else {
+        panic!("not a question");
+    };
+    seen.extend(std::iter::from_fn(|| events.try_recv().ok().map(|event| event.update)));
+    assert_eq!(closed(&seen), [CloseReason::Stopped]);
+    assert!(matches!(
+        futures::executor::block_on(engine.answer_permission(question.id, PermissionAnswer::Cancelled)),
+        Err(Error::UnknownRequest(_))
+    ));
+}
+
 /// The app quitting without stopping its sessions leaves no agent running.
 #[cfg(target_os = "linux")]
 #[test]

@@ -99,6 +99,7 @@ async fn a_prompt_streams_its_updates_between_running_and_idle() {
                 status: Some(ToolStatus::InProgress),
                 content: Some(Vec::new()),
                 locations: Some(Vec::new()),
+                raw_input: None,
             }),
             Update::ToolCall(ToolCall {
                 id: "call-1".into(),
@@ -539,4 +540,58 @@ async fn an_agent_exiting_mid_turn_crashed_with_the_end_of_its_stderr() {
     assert_eq!(drain(&mut received).last(), Some(&idle(StopReason::Error)));
     // Stopping what is left is fine.
     connection.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_question_asked_while_initialising_waits_for_the_users_answer() {
+    use gargouille_model::agent::QuestionAnswer;
+
+    let options = fake::Options {
+        at_initialize: fake::AtInitialize::Ask,
+        ..fake::Options::default()
+    };
+    let (connection, mut received) = in_process(options).await;
+    let connection = connection.unwrap();
+
+    // Asked before `initialize` was answered.
+    let updates = drain(&mut received);
+    let [Update::QuestionAsked(question)] = updates.as_slice() else {
+        panic!("not one question: {updates:?}");
+    };
+    assert_eq!(question.session, None);
+    connection
+        .answer_question(question.id, QuestionAnswer::Decline)
+        .unwrap();
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    let mut answer = String::new();
+    for _ in 0..100 {
+        connection.prompt(&session, "initialize-answer").await.unwrap();
+        answer = said(&drain(&mut received));
+        if answer != "not answered" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(answer, "declined");
+}
+
+#[tokio::test]
+async fn what_an_agent_failing_to_initialise_asked_is_closed() {
+    use gargouille_model::agent::CloseReason;
+
+    let options = fake::Options {
+        at_initialize: fake::AtInitialize::AskThenFail,
+        ..fake::Options::default()
+    };
+    let (connection, mut received) = in_process(options).await;
+
+    assert!(connection.is_err());
+    let updates = drain(&mut received);
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [Update::QuestionAsked(question), Update::RequestClosed { id, why: CloseReason::Stopped }] if *id == question.id
+        ),
+        "{updates:?}"
+    );
 }

@@ -118,6 +118,10 @@ async fn a_recorded_permission_replays_when_answered_as_recorded() {
             panic!("not a permission request");
         };
         assert_eq!(request.options.len(), 4);
+        assert_eq!(
+            request.tool_call.raw_input.as_deref(),
+            Some(r#"{"path":"/project/README.md"}"#)
+        );
         connection
             .answer_permission(request.id, PermissionAnswer::Selected("allow".into()))
             .unwrap();

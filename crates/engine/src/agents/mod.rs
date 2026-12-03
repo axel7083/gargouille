@@ -34,7 +34,10 @@ pub(crate) struct Sessions {
     requests: Arc<Mutex<Routes>>,
 }
 
-type Routes = HashMap<RequestId, Weak<Connection>>;
+/// Each request's agent, set once it initialised: a request may arrive before.
+type Routes = HashMap<RequestId, Agent>;
+
+type Agent = Arc<OnceLock<Weak<Connection>>>;
 
 impl Sessions {
     fn get(&self, session: &SessionId) -> Result<Arc<Connection>> {
@@ -52,6 +55,7 @@ impl Sessions {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&id)
+            .and_then(|agent| agent.get())
             .and_then(Weak::upgrade)
             .ok_or(Error::UnknownRequest(id))
     }
@@ -108,7 +112,7 @@ async fn spawn(
 ) -> Result<Arc<Connection>> {
     let events = shared.agent_events.clone();
     let routes = Arc::clone(&shared.sessions.requests);
-    let this = Arc::new(OnceLock::<Weak<Connection>>::new());
+    let this: Agent = Arc::default();
     let connection = Connection::spawn(command, folder, {
         let this = Arc::clone(&this);
         move |event: Event| {
@@ -118,10 +122,10 @@ async fn spawn(
             let mut routes = routes.lock().unwrap_or_else(PoisonError::into_inner);
             match &event.update {
                 Update::PermissionRequested(request) => {
-                    routes.insert(request.id, this.get().cloned().unwrap_or_default());
+                    routes.insert(request.id, Arc::clone(&this));
                 }
                 Update::QuestionAsked(question) => {
-                    routes.insert(question.id, this.get().cloned().unwrap_or_default());
+                    routes.insert(question.id, Arc::clone(&this));
                 }
                 Update::RequestClosed { id, .. } => {
                     routes.remove(id);

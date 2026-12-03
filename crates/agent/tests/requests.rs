@@ -156,11 +156,12 @@ async fn a_permission_request_shows_the_tool_call_and_waits_for_the_users_choice
                 ToolContent::Text("Fix the title".into()),
                 ToolContent::Diff {
                     path: "/project/README.md".into(),
-                    old_text: Some("# Sampel\n".into()),
-                    new_text: "# Sample\n".into(),
+                    old_text: Some("# Old\n".into()),
+                    new_text: "# New\n".into(),
                 },
             ])
         );
+        assert_eq!(call.raw_input.as_deref(), Some(r#"{"path":"/project/README.md"}"#));
         let options: Vec<_> = request
             .options
             .iter()
@@ -263,6 +264,10 @@ async fn a_question_has_a_field_of_every_kind() {
     assert_eq!(stop.unwrap(), StopReason::EndTurn);
     assert_eq!(question.session, Some(session));
     assert_eq!(question.message, "Who are you?");
+    // In the agent's order.
+    let keys: Vec<_> = question.fields.iter().map(|field| field.key.as_str()).collect();
+    let keys = keys.join(" ");
+    assert_eq!(keys, "name email birthday age ratio tea colour size days tools mood");
     let field = |key: &str| question.fields.iter().find(|field| field.key == key).unwrap();
     let name = field("name");
     assert!(name.required);
@@ -494,6 +499,45 @@ async fn stopping_answers_what_waits_cancelled() {
     });
 
     assert_eq!(events.closed(), [(id, CloseReason::Stopped)]);
+    // Never `Running` again: the turn ends, however the agent ended it.
+    let states = events.states();
+    assert_eq!(states[..2], [SessionState::Running, SessionState::RequiresAction]);
+    assert!(matches!(states[2..], [SessionState::Idle { .. }]), "{states:?}");
+}
+
+/// A request the agent sent before it read `session/cancel` arrives once the turn is cancelled:
+/// answered "cancelled" at once, never shown.
+#[tokio::test]
+async fn a_request_arriving_once_the_turn_is_cancelled_is_answered_cancelled_unseen() {
+    let (connection, session, mut events) = session().await;
+
+    let turn = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(connection.prompt(&session, "permission-late"), async {
+            loop {
+                let event = events.received.recv().await.unwrap();
+                events.seen.push(event.clone());
+                if event.update == Update::State(SessionState::Running) {
+                    break;
+                }
+            }
+            connection.cancel(&session).unwrap();
+        })
+    })
+    .await;
+
+    let (stop, ()) = turn.expect("the cancelled turn ends without the user");
+    assert_eq!(stop.unwrap(), StopReason::Cancelled);
+    assert_eq!(events.said(), "cancelled");
+    let closed = events.closed();
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].1, CloseReason::TurnCancelled);
+    assert!(
+        !events
+            .all()
+            .iter()
+            .any(|update| matches!(update, Update::PermissionRequested(_)))
+    );
+    assert_eq!(events.states(), [SessionState::Running, idle(StopReason::Cancelled)]);
 }
 
 #[tokio::test]

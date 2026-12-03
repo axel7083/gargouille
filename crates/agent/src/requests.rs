@@ -4,6 +4,8 @@
 //!
 //! A request closes when the user answers it, when the turn is cancelled or the session stops
 //! (answered "cancelled"), or when the agent withdraws it; [`Update::RequestClosed`] tells which.
+//! One arriving once its turn is cancelled, or once the agent stopped, is answered "cancelled" at
+//! once and only told closed: the user never sees it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,6 +47,10 @@ pub(crate) struct Requests {
 struct Inner {
     pending: BTreeMap<RequestId, Pending>,
     running: HashSet<SessionId>,
+    /// The sessions whose running turn was cancelled, until it ends.
+    cancelling: HashSet<SessionId>,
+    /// Closed for good ([`CloseReason::Stopped`]): nothing can answer any more.
+    stopped: bool,
 }
 
 struct Pending {
@@ -102,6 +108,7 @@ impl Requests {
     pub(crate) fn turn_started(&self, session: &SessionId) {
         let mut inner = lock(&self.inner);
         inner.running.insert(session.clone());
+        inner.cancelling.remove(session);
         self.state(session, SessionState::Running);
     }
 
@@ -109,15 +116,35 @@ impl Requests {
     pub(crate) fn turn_ended(&self, session: &SessionId, stop_reason: StopReason) {
         let mut inner = lock(&self.inner);
         inner.running.remove(session);
+        inner.cancelling.remove(session);
         self.state(session, SessionState::Idle { stop_reason });
     }
 
     /// Shows `asked` to the user, and its session `RequiresAction` during a turn; `reply` sends
-    /// the answer. The receiver ends when the request closes.
+    /// the answer. The receiver ends when the request closes: at once when its turn is cancelled
+    /// or the agent stopped, answered "cancelled" without showing it.
     pub(crate) fn ask(&self, asked: Asked, reply: Reply) -> oneshot::Receiver<()> {
         let (gone, closed) = oneshot::channel();
         let mut inner = lock(&self.inner);
         let session = asked.session().cloned();
+        let late = if inner.stopped {
+            Some(CloseReason::Stopped)
+        } else {
+            session
+                .as_ref()
+                .filter(|session| inner.cancelling.contains(*session))
+                .map(|_| CloseReason::TurnCancelled)
+        };
+        if let Some(why) = late {
+            // Never shown: its session's state is unchanged.
+            let id = asked.id();
+            reply(asked.dismissed());
+            (self.on_event)(Event {
+                session,
+                update: Update::RequestClosed { id, why },
+            });
+            return closed;
+        }
         let update = match &asked {
             Asked::Permission(request) => Update::PermissionRequested(request.clone()),
             Asked::Question(question) => Update::QuestionAsked(question.clone()),
@@ -173,18 +200,26 @@ impl Requests {
         }
     }
 
-    /// Answers every request of `session` "cancelled".
+    /// Answers every request of `session` "cancelled". When its running turn is cancelled
+    /// ([`CloseReason::TurnCancelled`]), so is every request of it until the turn ends.
     pub(crate) fn close_session(&self, session: &SessionId, why: CloseReason) {
-        self.close_where(|asked| asked.session() == Some(session), why);
-    }
-
-    /// Answers every request "cancelled".
-    pub(crate) fn close_all(&self, why: CloseReason) {
-        self.close_where(|_| true, why);
-    }
-
-    fn close_where(&self, which: impl Fn(&Asked) -> bool, why: CloseReason) {
         let mut inner = lock(&self.inner);
+        if why == CloseReason::TurnCancelled && inner.running.contains(session) {
+            inner.cancelling.insert(session.clone());
+        }
+        self.close_where(&mut inner, |asked| asked.session() == Some(session), why);
+    }
+
+    /// Answers every request "cancelled"; with [`CloseReason::Stopped`], every later one too.
+    pub(crate) fn close_all(&self, why: CloseReason) {
+        let mut inner = lock(&self.inner);
+        if why == CloseReason::Stopped {
+            inner.stopped = true;
+        }
+        self.close_where(&mut inner, |_| true, why);
+    }
+
+    fn close_where(&self, inner: &mut Inner, which: impl Fn(&Asked) -> bool, why: CloseReason) {
         let ids: Vec<RequestId> = inner
             .pending
             .iter()
@@ -194,13 +229,13 @@ impl Requests {
         for id in ids {
             if let Some(pending) = inner.pending.remove(&id) {
                 let answer = pending.asked.dismissed();
-                self.close(&inner, pending, answer, why);
+                self.close(inner, pending, answer, why);
             }
         }
     }
 
     /// Sends `answer`, tells the request closed, and its session `Running` again when its turn
-    /// runs and nothing else waits.
+    /// runs, nothing else waits and the agent is not stopping.
     fn close(&self, inner: &Inner, pending: Pending, answer: Answer, why: CloseReason) {
         let id = pending.asked.id();
         let session = pending.asked.session().cloned();
@@ -210,6 +245,7 @@ impl Requests {
             update: Update::RequestClosed { id, why },
         });
         if let Some(session) = session
+            && why != CloseReason::Stopped
             && inner.running.contains(&session)
             && !inner
                 .pending

@@ -104,7 +104,8 @@ impl Connection {
     ///
     /// # Errors
     ///
-    /// When the agent does not initialise, or speaks another protocol version.
+    /// When the agent does not initialise, or speaks another protocol version; what it asked
+    /// meanwhile is closed ([`CloseReason::Stopped`]).
     pub async fn connect<R, W>(reader: R, writer: W, on_event: impl Fn(Event) + Send + Sync + 'static) -> Result<Self>
     where
         R: AsyncRead + Send + 'static,
@@ -112,7 +113,14 @@ impl Connection {
     {
         let on_event: OnEvent = Arc::new(on_event);
         let requests = Requests::new(on_event);
-        let (wire, report) = v1::Wire::connect(reader, writer, Arc::clone(&requests)).await?;
+        let (wire, report) = match v1::Wire::connect(reader, writer, Arc::clone(&requests)).await {
+            Ok(connected) => connected,
+            Err(error) => {
+                // What it asked while initialising: nothing can answer it any more.
+                requests.close_all(CloseReason::Stopped);
+                return Err(error);
+            }
+        };
         // Nothing can answer them any more.
         let terminated = wire.on_terminated();
         let on_end = Arc::clone(&requests);

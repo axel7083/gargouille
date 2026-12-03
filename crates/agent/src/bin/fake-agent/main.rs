@@ -2,8 +2,10 @@
 //! network. What it does is in `agent.rs`. `fake-agent sleep` only sleeps: the process the agent
 //! starts for the prompt `spawn`.
 //!
-//! `fake-agent [--sign-in <file>] [--logout]`: sessions need signing in, which writes `file`
-//! (so it lasts across processes); `--logout` advertises signing out, which removes it.
+//! `fake-agent [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize]`: sessions
+//! need signing in, which writes `file` (so it lasts across processes); `--logout` advertises
+//! signing out, which removes it; `--ask-at-initialize` asks a question while initialising,
+//! `--fail-initialize` too, then fails to initialise.
 //!
 //! `fake-agent --replay <recording> [--pace recorded]` plays a recorded agent instead
 //! (`gargouille_agent::replay`, built with the `test-support` feature, as the tests are): a client
@@ -33,7 +35,7 @@ async fn main() -> ExitCode {
         flags => {
             let Some(options) = options(flags) else {
                 eprintln!(
-                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout]]"
+                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize]]"
                 );
                 return ExitCode::from(2);
             };
@@ -48,7 +50,8 @@ async fn main() -> ExitCode {
     }
 }
 
-/// `[--sign-in <file>] [--logout]`; `None` for anything else.
+/// `[--sign-in <file>] [--logout] [--ask-at-initialize] [--fail-initialize]`; `None` for anything
+/// else.
 fn options(mut flags: &[&str]) -> Option<agent::Options> {
     let mut options = agent::Options {
         exits: true,
@@ -63,6 +66,14 @@ fn options(mut flags: &[&str]) -> Option<agent::Options> {
             }
             ["--logout", rest @ ..] => {
                 options.logout = true;
+                rest
+            }
+            ["--ask-at-initialize", rest @ ..] => {
+                options.at_initialize = agent::AtInitialize::Ask;
+                rest
+            }
+            ["--fail-initialize", rest @ ..] => {
+                options.at_initialize = agent::AtInitialize::AskThenFail;
                 rest
             }
             _ => return None,

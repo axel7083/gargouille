@@ -109,6 +109,9 @@ pub struct ToolCall {
     pub content: Option<Vec<ToolContent>>,
     /// The files it touches, replaced whole.
     pub locations: Option<Vec<Location>>,
+    /// What the agent gave the tool, as compact JSON text: an `execute` command in full, when its
+    /// title only sums it up.
+    pub raw_input: Option<String>,
 }
 
 /// Something a tool call shows.

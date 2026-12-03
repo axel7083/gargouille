@@ -30,9 +30,10 @@ use crate::{
     Rail, RailItem, Source, SourceMark, StepState, Tab, TabBar, TabVariant, Trace, TraceStep,
 };
 
-/// A whole window, 1596 × 952 px at the base: a desktop screen.
+/// A whole window, maximized on a 2560 × 1440 screen at 100 % scale under GNOME's top bar:
+/// 2560 × 1408 px, in rems at the base.
 fn window_size() -> gpui_kit::Size<gpui_kit::Rems> {
-    size(rems(114.), rems(68.))
+    size(rems(2560. / 14.), rems(1408. / 14.))
 }
 
 pub(super) fn stories() -> Vec<Story> {

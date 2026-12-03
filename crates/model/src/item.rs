@@ -98,7 +98,7 @@ pub struct Label {
 }
 
 impl ItemType {
-    /// The name the store and the CLI use.
+    /// The name the store uses.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -116,7 +116,7 @@ impl ItemType {
 }
 
 impl ItemState {
-    /// The name the store and the CLI use.
+    /// The name the store uses.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -131,7 +131,7 @@ impl ItemState {
 }
 
 impl Care {
-    /// The name the store and the CLI use.
+    /// The name the store uses.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {

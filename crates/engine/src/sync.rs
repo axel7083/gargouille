@@ -12,13 +12,8 @@ use crate::{Notification, Shared, inbox};
 /// The longest wait after repeated failures.
 const MAX_BACKOFF: Duration = Duration::from_mins(30);
 
-/// Connects every configured connection, then, with `background`, syncs each feed in its own task.
-pub(crate) async fn start(
-    shared: Arc<Shared>,
-    kinds: Vec<Arc<dyn SourceKind>>,
-    tokens: Arc<dyn TokenStore>,
-    background: bool,
-) {
+/// Connects every configured connection. Feeds are read once someone listens: [`crate::Engine::sync_in_background`].
+pub(crate) async fn start(shared: Arc<Shared>, kinds: Vec<Arc<dyn SourceKind>>, tokens: Arc<dyn TokenStore>) {
     let kinds: HashMap<&str, Arc<dyn SourceKind>> = kinds.iter().map(|kind| (kind.id(), Arc::clone(kind))).collect();
     for connection in &shared.sources.connections {
         let outcome = async {
@@ -55,9 +50,6 @@ pub(crate) async fn start(
         });
     }
     shared.status.send_modify(|status| status.ready = true);
-    if background {
-        in_background(&shared);
-    }
 }
 
 /// Starts reading every feed in its own task, once: later calls do nothing.

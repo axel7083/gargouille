@@ -217,18 +217,21 @@ connection = "fake"
 kind = "notifications"
 "#;
 
+/// An engine reading its feeds in the background.
 fn start(dir: &TempDir, script: &Arc<Script>) -> Engine {
-    start_with(dir, script, true)
+    let engine = start_idle(dir, script);
+    engine.sync_in_background();
+    engine
 }
 
-fn start_with(dir: &TempDir, script: &Arc<Script>, background_sync: bool) -> Engine {
+/// An engine that reads its feeds only when asked.
+fn start_idle(dir: &TempDir, script: &Arc<Script>) -> Engine {
     Engine::start(EngineOptions {
         database: dir.0.join("gargouille.db"),
         sources: SourcesConfig::parse(SOURCES).unwrap(),
         kinds: vec![Arc::new(FakeKind(Arc::clone(script)))],
         tokens: Arc::new(FakeTokens),
         poll_interval: Duration::from_secs(3600),
-        background_sync,
     })
     .unwrap()
 }
@@ -305,7 +308,7 @@ fn done_hides_an_item_here_and_marks_it_done_at_its_source() {
     let engine = start(&dir, &script);
     eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
 
-    futures::executor::block_on(engine.mark_done(key(1), Origin::Cli)).unwrap();
+    futures::executor::block_on(engine.mark_done(key(1), Origin::Click)).unwrap();
     assert!(
         inbox(&engine, InboxQuery::default()).is_empty(),
         "hidden at once, before the source answers"
@@ -326,7 +329,7 @@ fn done_hides_an_item_here_and_marks_it_done_at_its_source() {
     });
     assert_eq!(
         (writes[0].action.as_str(), writes[0].origin.as_str()),
-        ("mark_done", "cli")
+        ("mark_done", "click")
     );
 }
 
@@ -440,7 +443,7 @@ fn done_on_an_item_whose_source_is_not_connected_says_so() {
     eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
     engine.shared.connectors.write().unwrap().clear();
 
-    let outcome = futures::executor::block_on(engine.mark_done(key(1), Origin::Cli));
+    let outcome = futures::executor::block_on(engine.mark_done(key(1), Origin::Click));
 
     assert!(matches!(outcome, Err(Error::NotConnected(_))), "{outcome:?}");
     assert!(inbox(&engine, InboxQuery::default()).is_empty(), "still done here");
@@ -485,12 +488,12 @@ fn a_failing_source_is_reported_in_the_status() {
 fn writing_to_an_unknown_item_is_an_error() {
     let dir = TempDir::new();
     let engine = start(&dir, &Arc::new(Script::default()));
-    let outcome = futures::executor::block_on(engine.perform(key(9), Action::MarkRead, Origin::Cli));
+    let outcome = futures::executor::block_on(engine.perform(key(9), Action::MarkRead, Origin::Click));
     assert!(matches!(outcome, Err(Error::UnknownItem(_))));
 }
 
 #[test]
-fn without_background_sync_feeds_are_read_on_demand() {
+fn feeds_are_read_only_once_asked() {
     let dir = TempDir::new();
     let script = Arc::new(Script::default());
     script
@@ -498,7 +501,7 @@ fn without_background_sync_feeds_are_read_on_demand() {
         .lock()
         .unwrap()
         .push_back(Ok(poll(vec![entry(1, Reason::Mention, Timestamp(100))], "e1")));
-    let engine = start_with(&dir, &script, false);
+    let engine = start_idle(&dir, &script);
     futures::executor::block_on(engine.ready()).unwrap();
     std::thread::sleep(Duration::from_millis(50));
     assert!(
@@ -515,7 +518,7 @@ fn without_background_sync_feeds_are_read_on_demand() {
 #[test]
 fn the_account_of_a_connection_is_asked_to_its_source() {
     let dir = TempDir::new();
-    let engine = start_with(&dir, &Arc::new(Script::default()), false);
+    let engine = start_idle(&dir, &Arc::new(Script::default()));
     let account = futures::executor::block_on(engine.account("fake".into())).unwrap();
     assert_eq!(account.login, "me");
     assert!(matches!(
@@ -534,7 +537,7 @@ fn done_on_an_item_no_feed_lists_with_a_thread_tells_the_source_nothing() {
     let engine = start(&dir, &script);
     eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
 
-    futures::executor::block_on(engine.mark_done(key(1), Origin::Cli)).unwrap();
+    futures::executor::block_on(engine.mark_done(key(1), Origin::Click)).unwrap();
 
     assert!(script.performed.lock().unwrap().is_empty());
     assert!(
@@ -552,7 +555,7 @@ fn an_item_view_has_its_row_details_and_actions() {
         .lock()
         .unwrap()
         .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
-    let engine = start_with(&dir, &script, false);
+    let engine = start_idle(&dir, &script);
     futures::executor::block_on(engine.sync_once()).unwrap();
 
     let view = futures::executor::block_on(engine.item(key(1))).unwrap().unwrap();
@@ -581,7 +584,7 @@ fn a_frontend_that_listens_before_syncing_misses_nothing() {
         .lock()
         .unwrap()
         .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, fresh)], "e1")));
-    let engine = start_with(&dir, &script, false);
+    let engine = start_idle(&dir, &script);
     let mut notifications = engine.notifications();
 
     engine.sync_in_background();

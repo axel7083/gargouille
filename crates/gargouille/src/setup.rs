@@ -114,7 +114,6 @@ impl Setup {
             kinds: self.kinds.clone(),
             tokens,
             poll_interval: self.poll_interval,
-            background_sync: false,
         })?;
         Ok(Arc::new(engine))
     }

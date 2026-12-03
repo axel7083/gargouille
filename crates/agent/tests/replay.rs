@@ -8,7 +8,10 @@ use std::time::Duration;
 use gargouille_agent::recording::Recording;
 use gargouille_agent::replay::{Pace, Replay, ReplayError};
 use gargouille_agent::{AgentCommand, Connection, Error};
-use gargouille_model::agent::{AgentFailure, Event, MessageChunk, MessageRole, SessionState, StopReason, Update};
+use gargouille_model::agent::{
+    AgentFailure, Event, MessageChunk, MessageRole, PermissionAnswer, QuestionAnswer, SessionState, StopReason, Update,
+    Value,
+};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -79,15 +82,112 @@ async fn the_hello_recording_replays_through_a_connection() {
             .count(),
         2
     );
-    // The recorded permission request was cancelled, as the connection answers it.
-    assert_eq!(
-        connection.prompt(&session, "permission").await.unwrap(),
-        StopReason::EndTurn
-    );
+    // The recorded permission request was cancelled: so is it here.
+    let (stop, ()) = tokio::join!(connection.prompt(&session, "permission"), async {
+        let id = loop {
+            if let Update::PermissionRequested(request) = received.recv().await.unwrap().update {
+                break request.id;
+            }
+        };
+        connection.answer_permission(id, PermissionAnswer::Cancelled).unwrap();
+    });
+    assert_eq!(stop.unwrap(), StopReason::EndTurn);
     assert_eq!(said(&drain(&mut received)), "cancelled");
 
     connection.stop().await.unwrap();
     played.await.unwrap().unwrap();
+}
+
+/// The first request `received` asks.
+async fn asked(received: &mut mpsc::UnboundedReceiver<Event>) -> Update {
+    loop {
+        let update = received.recv().await.unwrap().update;
+        if matches!(update, Update::PermissionRequested(_) | Update::QuestionAsked(_)) {
+            return update;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_recorded_permission_replays_when_answered_as_recorded() {
+    let (connection, mut received, played) = replayed(Replay::from_file(&recording("permission.jsonl")).unwrap()).await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    let (stop, ()) = tokio::join!(connection.prompt(&session, "permission"), async {
+        let Update::PermissionRequested(request) = asked(&mut received).await else {
+            panic!("not a permission request");
+        };
+        assert_eq!(request.options.len(), 4);
+        assert_eq!(
+            request.tool_call.raw_input.as_deref(),
+            Some(r#"{"path":"/project/README.md"}"#)
+        );
+        connection
+            .answer_permission(request.id, PermissionAnswer::Selected("allow".into()))
+            .unwrap();
+    });
+
+    assert_eq!(stop.unwrap(), StopReason::EndTurn);
+    assert_eq!(said(&drain(&mut received)), "selected allow");
+    connection.stop().await.unwrap();
+    played.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_recorded_question_replays_when_answered_as_recorded() {
+    let (connection, mut received, played) = replayed(Replay::from_file(&recording("question.jsonl")).unwrap()).await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    let (stop, ()) = tokio::join!(connection.prompt(&session, "question"), async {
+        let Update::QuestionAsked(question) = asked(&mut received).await else {
+            panic!("not a question");
+        };
+        let text = |text: &str| Value::Text(text.into());
+        let answer = [
+            ("name", text("Ada")),
+            ("email", text("ada@example.com")),
+            ("birthday", text("1815-12-10")),
+            ("age", Value::Integer(36)),
+            ("ratio", Value::Number(0.5)),
+            ("tea", Value::Boolean(false)),
+            ("colour", text("green")),
+            ("size", text("l")),
+            ("days", Value::Choices(vec!["mon".into(), "wed".into()])),
+            ("tools", Value::Choices(vec!["git".into(), "cargo".into()])),
+        ];
+        let answer = answer.into_iter().map(|(key, value)| (key.to_owned(), value)).collect();
+        connection
+            .answer_question(question.id, QuestionAnswer::Accept(answer))
+            .unwrap();
+    });
+
+    assert_eq!(stop.unwrap(), StopReason::EndTurn);
+    assert!(said(&drain(&mut received)).starts_with("accepted {"));
+    connection.stop().await.unwrap();
+    played.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_recorded_question_answered_otherwise_fails_the_replay() {
+    let (connection, mut received, played) = replayed(Replay::from_file(&recording("question.jsonl")).unwrap()).await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    let (_stop, ()) = tokio::join!(connection.prompt(&session, "question"), async {
+        let Update::QuestionAsked(question) = asked(&mut received).await else {
+            panic!("not a question");
+        };
+        connection
+            .answer_question(question.id, QuestionAnswer::Decline)
+            .unwrap();
+    });
+
+    let error = played.await.unwrap().unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(r#"/result/action: expected "accept", got "decline""#),
+        "{error}"
+    );
 }
 
 #[tokio::test]

@@ -19,7 +19,8 @@ agent-client-protocol.workspace = true
 gargouille-model.workspace = true
 regex = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
-serde_json.workspace = true
+# `preserve_order`: a question's fields keep the order the agent sent them in.
+serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
 tokio-util = { workspace = true, features = ["compat"] }

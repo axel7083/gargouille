@@ -2,7 +2,14 @@
 //!
 //! Its answer depends on the prompt:
 //! - `wait`: nothing until the turn is cancelled, then says `late` and ends `Cancelled`;
-//! - `permission`: asks to edit a file, then says the outcome (`cancelled` or `selected <id>`);
+//! - `permission`: asks to edit a file (with its locations, a text and a diff; one option of each
+//!   kind), then says the outcome (`cancelled` or `selected <id>`);
+//! - `permission-wait`: asks a permission and a question (when the client advertised forms) at
+//!   once, waits for the turn to be cancelled, then says both answers
+//!   (`permission cancelled, question cancel`) and ends `Cancelled`;
+//! - `permission-late`: waits for the turn to be cancelled, then asks a permission, says the
+//!   outcome and ends `Cancelled`: a request already sent when the cancel arrives;
+//! - `withdraw`: asks a permission, withdraws it (`$/cancel_request`), then says the outcome;
 //! - `pid`: says its process id;
 //! - `spawn`: starts itself as a child that sleeps (`fake-agent sleep`), says the child's id;
 //! - `client`: says the client's name, version and title, then its capabilities as JSON;
@@ -10,9 +17,14 @@
 //! - `crash`: writes 50 lines to its standard error and exits with status 3, as a process only
 //!   ([`Options::exits`]); answers with an error otherwise;
 //! - `future`: sends an update of a kind no version of ACP has, then says `still here`;
-//! - `question`: asks a form (a required `name`, a boolean `tea`) when the client advertised
-//!   forms, then says the answer (`accepted {…}`, `declined`, `cancelled`); `no questions`
-//!   otherwise;
+//! - `question`: asks a form with a field of every kind ([`question_schema`]) when the client
+//!   advertised forms, then says the answer (`accepted {…}`, `declined`, `cancelled`);
+//!   `no questions` otherwise;
+//! - `request-question`: the same, scoped to the prompt request instead of the session;
+//! - `url-question`: asks a question in URL mode, which no client here advertises, then says how
+//!   it was answered (`refused -32602`);
+//! - `early-answer`: says how the last question asked outside a turn was answered
+//!   ([`AtInitialize::Ask`], [`Options::ask_at_new_session`]), `not answered` until it is;
 //! - anything else: `Hello, ` and `world` (one message), a plan, a tool call started then
 //!   completed, the plan again with its step done, `EndTurn`. The plan is a `plan_update` when the
 //!   client advertised `plan`, a v1 `plan` otherwise.
@@ -22,7 +34,9 @@
 //! `fake-terminal` (run in a terminal), and answers `session/new` with `-32000` until signed in;
 //! signing in (with either method: the client must not send the terminal one) writes the file,
 //! so the next process is signed in too. With [`Options::logout`], it advertises `logout`, which
-//! removes the file.
+//! removes the file. [`Options::at_initialize`] can ask a question scoped to the `initialize`
+//! request before answering it, or then fail it; [`Options::ask_at_new_session`] asks one about
+//! the new session as it answers `session/new`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -35,15 +49,15 @@ use agent_client_protocol::v1::schema::Error as SchemaError;
 use agent_client_protocol::v1::schema::{
     AgentAuthCapabilities, AgentCapabilities, AuthMethod, AuthMethodAgent, AuthMethodTerminal, AuthenticateRequest,
     AuthenticateResponse, CancelNotification, CloseSessionRequest, CloseSessionResponse, ContentBlock, ContentChunk,
-    CreateElicitationRequest, ElicitationAction, ElicitationFormMode, ElicitationSchema, ElicitationSessionScope,
-    Implementation, InitializeRequest, InitializeResponse, LogoutCapabilities, LogoutRequest, LogoutResponse,
+    Diff, Implementation, InitializeRequest, InitializeResponse, LogoutCapabilities, LogoutRequest, LogoutResponse,
     MessageId, NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind, Plan, PlanEntry,
     PlanEntryPriority, PlanEntryStatus, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
     RequestPermissionOutcome, RequestPermissionRequest, SessionCapabilities, SessionCloseCapabilities, SessionId,
-    SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
-    ToolKind,
+    SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus,
+    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::{ByteStreams, Client, UntypedMessage};
+use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
@@ -59,6 +73,24 @@ pub struct Options {
     pub logout: bool,
     /// It runs as a process: `crash` exits it.
     pub exits: bool,
+    /// What it does at `initialize` besides answering it.
+    pub at_initialize: AtInitialize,
+    /// It asks a question about a new session as it answers `session/new`, before any prompt
+    /// (`--ask-at-new-session`): just before the answer, so the client always reads the question
+    /// before it knows the session, as it may when the question follows the answer.
+    pub ask_at_new_session: bool,
+}
+
+/// What the fake agent does at `initialize` besides answering it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AtInitialize {
+    /// Nothing.
+    #[default]
+    Answer,
+    /// It asks a question scoped to `initialize` first (`--ask-at-initialize`).
+    Ask,
+    /// It asks the question, then fails `initialize` (`--fail-initialize`).
+    AskThenFail,
 }
 
 /// The sign-in method the agent runs itself.
@@ -84,11 +116,21 @@ where
     let on_initialize = Arc::clone(&client);
     let can_close = options.closed.is_some();
     let closed = options.closed;
+    let (at_initialize, ask_at_new_session) = (options.at_initialize, options.ask_at_new_session);
+    let early_answer = Arc::new(Mutex::new(None::<String>));
+    let (on_initialize_answer, on_new_answer) = (Arc::clone(&early_answer), Arc::clone(&early_answer));
     agent_client_protocol::Agent
         .v1()
         .name("fake-agent")
         .on_receive_request(
-            async move |request: InitializeRequest, responder, _cx| {
+            async move |request: InitializeRequest, responder, cx: ConnectionTo<Client>| {
+                if at_initialize != AtInitialize::Answer {
+                    let id = serde_json::to_value(responder.raw_id()).unwrap_or_default();
+                    ask_early(&cx, &json!({ "requestId": id }), Arc::clone(&on_initialize_answer))?;
+                }
+                if at_initialize == AtInitialize::AskThenFail {
+                    return responder.respond_with_error(agent_client_protocol::Error::internal_error());
+                }
                 let response = initialized(request.protocol_version, can_close, sign_in.is_some(), logout);
                 *on_initialize.lock().unwrap_or_else(PoisonError::into_inner) = Some(request);
                 responder.respond(response)
@@ -96,11 +138,15 @@ where
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |_request: NewSessionRequest, responder, _cx| {
+            async move |_request: NewSessionRequest, responder, cx: ConnectionTo<Client>| {
                 if on_new_sign_in.as_ref().is_some_and(|file| !file.exists()) {
                     return responder.respond_with_error(agent_client_protocol::Error::auth_required());
                 }
-                responder.respond(NewSessionResponse::new(on_new.open()))
+                let session = on_new.open();
+                if ask_at_new_session {
+                    ask_early(&cx, &json!({ "sessionId": session }), Arc::clone(&on_new_answer))?;
+                }
+                responder.respond(NewSessionResponse::new(session))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -111,27 +157,14 @@ where
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |_request: LogoutRequest, responder, _cx| match &on_logout {
-                Some(file) if logout => {
-                    let _ = std::fs::remove_file(file);
-                    responder.respond(LogoutResponse::new())
-                }
-                _ => responder.respond_with_error(agent_client_protocol::Error::method_not_found()),
+            async move |_request: LogoutRequest, responder, _cx| {
+                responder.respond_with_result(log_out(on_logout.as_deref(), logout))
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
             async move |request: CloseSessionRequest, responder, _cx| {
-                if !on_close.close(&request.session_id.0) {
-                    return responder.respond_with_error(SchemaError::session_not_found(request.session_id).into());
-                }
-                if let Some(closed) = &closed {
-                    closed
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(request.session_id.0.to_string());
-                }
-                responder.respond(CloseSessionResponse::new())
+                responder.respond_with_result(close_session(&on_close, closed.as_deref(), request.session_id))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -150,8 +183,16 @@ where
                 }
                 let cancelled = Arc::clone(&cancelled);
                 let client = client.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let early_answer = early_answer.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let prompt_id = serde_json::to_value(responder.raw_id()).unwrap_or_default();
                 cx.clone().spawn(async move {
-                    match turn(&cx, request, &cancelled, client.as_ref(), exits).await? {
+                    let asked = Asked {
+                        cancelled: &cancelled,
+                        client: client.as_ref(),
+                        prompt_id,
+                        early_answer,
+                    };
+                    match turn(&cx, request, &asked, exits).await? {
                         Some(stop) => responder.respond(PromptResponse::new(stop)),
                         None => responder.respond_with_error(agent_client_protocol::Error::internal_error()),
                     }
@@ -161,6 +202,56 @@ where
         )
         .connect_to(ByteStreams::new(writer.compat_write(), reader.compat()))
         .await
+}
+
+/// Asks a question scoped by `scope` outside a turn, without waiting: its answer goes to
+/// `answered`.
+fn ask_early(
+    cx: &ConnectionTo<Client>,
+    scope: &serde_json::Value,
+    answered: Arc<Mutex<Option<String>>>,
+) -> agent_client_protocol::Result<()> {
+    let question = cx.send_request(elicitation(
+        scope,
+        &json!({ "properties": { "name": { "type": "string" } } }),
+    ));
+    cx.spawn(async move {
+        let said = match question.block_task().await {
+            Ok(answer) => action_said(&answer),
+            Err(error) => format!("error {}", i32::from(error.code)),
+        };
+        *answered.lock().unwrap_or_else(PoisonError::into_inner) = Some(said);
+        Ok(())
+    })
+}
+
+/// Signs out by removing `file`, when `advertised`.
+fn log_out(file: Option<&std::path::Path>, advertised: bool) -> agent_client_protocol::Result<LogoutResponse> {
+    match file {
+        Some(file) if advertised => {
+            let _ = std::fs::remove_file(file);
+            Ok(LogoutResponse::new())
+        }
+        _ => Err(agent_client_protocol::Error::method_not_found()),
+    }
+}
+
+/// Closes session `id`, recording it in `closed` if any.
+fn close_session(
+    opened: &Opened,
+    closed: Option<&Mutex<Vec<String>>>,
+    id: SessionId,
+) -> agent_client_protocol::Result<CloseSessionResponse> {
+    if !opened.close(&id.0) {
+        return Err(SchemaError::session_not_found(id).into());
+    }
+    if let Some(closed) = closed {
+        closed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(id.0.to_string());
+    }
+    Ok(CloseSessionResponse::new())
 }
 
 /// The sessions it opened.
@@ -229,14 +320,26 @@ fn initialized(version: ProtocolVersion, can_close: bool, sign_in: bool, logout:
         .agent_info(Implementation::new("fake-agent", env!("CARGO_PKG_VERSION")).title("Fake agent"))
 }
 
+/// What a turn knows besides its prompt.
+struct Asked<'a> {
+    /// Notified by `session/cancel`.
+    cancelled: &'a Notify,
+    /// What the client sent at `initialize`.
+    client: Option<&'a InitializeRequest>,
+    /// The prompt request's id, for a question scoped to it.
+    prompt_id: serde_json::Value,
+    /// How the last question asked outside a turn was answered.
+    early_answer: Option<String>,
+}
+
 /// A turn: how it ends, `None` for an error.
 async fn turn(
     cx: &ConnectionTo<Client>,
     request: PromptRequest,
-    cancelled: &Notify,
-    client: Option<&InitializeRequest>,
+    asked: &Asked<'_>,
     exits: bool,
 ) -> agent_client_protocol::Result<Option<StopReason>> {
+    let (cancelled, client) = (asked.cancelled, asked.client);
     let session = request.session_id;
     let prompt = match request.prompt.first() {
         Some(ContentBlock::Text(text)) => text.text.clone(),
@@ -265,26 +368,16 @@ async fn turn(
             cx.send_notification(UntypedMessage::new("session/update", update)?)?;
             say(message("still here", "msg-1"))?;
         }
-        "permission" => {
-            let outcome = cx
-                .send_request(RequestPermissionRequest::new(
-                    session.clone(),
-                    ToolCallUpdate::new("edit-1", ToolCallUpdateFields::new().title("Edit README.md")),
-                    vec![
-                        PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
-                        PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
-                    ],
-                ))
-                .block_task()
-                .await?
-                .outcome;
-            let said = match outcome {
-                RequestPermissionOutcome::Selected(selected) => format!("selected {}", selected.option_id.0),
-                _ => "cancelled".to_owned(),
-            };
+        "permission" | "permission-wait" | "permission-late" | "withdraw" | "question" | "request-question"
+        | "url-question" => {
+            let (said, stop) = ask(cx, &session, &prompt, asked).await?;
             say(message(&said, "msg-1"))?;
+            return Ok(Some(stop));
         }
-        "question" => say(message(&question(cx, &session, client).await?, "msg-1"))?,
+        "early-answer" => say(message(
+            asked.early_answer.as_deref().unwrap_or("not answered"),
+            "msg-1",
+        ))?,
         "pid" => say(message(&std::process::id().to_string(), "msg-1"))?,
         "spawn" => {
             let mut child = std::process::Command::new(std::env::current_exe().map_err(|error| internal(&error))?)
@@ -331,39 +424,181 @@ async fn turn(
     Ok(Some(StopReason::EndTurn))
 }
 
-/// Asks the question form, when the client advertised forms; what to say about the answer.
-async fn question(
+/// A turn asking the client something: what to say, how it ends.
+async fn ask(
     cx: &ConnectionTo<Client>,
     session: &SessionId,
-    client: Option<&InitializeRequest>,
-) -> agent_client_protocol::Result<String> {
-    let forms = client.is_some_and(|client| {
+    prompt: &str,
+    asked: &Asked<'_>,
+) -> agent_client_protocol::Result<(String, StopReason)> {
+    let said = match prompt {
+        "permission" => {
+            let outcome = cx.send_request(permission_request(session)).block_task().await?.outcome;
+            outcome_said(&outcome)
+        }
+        "permission-wait" => {
+            let permission = cx.send_request(permission_request(session));
+            let question = forms(asked.client).then(|| {
+                let scope = json!({ "sessionId": session.0 });
+                cx.send_request(elicitation(
+                    &scope,
+                    &json!({ "properties": { "why": { "type": "string" } } }),
+                ))
+            });
+            asked.cancelled.notified().await;
+            let permission = outcome_said(&permission.block_task().await?.outcome);
+            let question = match question {
+                Some(question) => action_said(&question.block_task().await?),
+                None => "not asked".to_owned(),
+            };
+            return Ok((
+                format!("permission {permission}, question {question}"),
+                StopReason::Cancelled,
+            ));
+        }
+        "permission-late" => {
+            asked.cancelled.notified().await;
+            let outcome = cx.send_request(permission_request(session)).block_task().await?.outcome;
+            return Ok((outcome_said(&outcome), StopReason::Cancelled));
+        }
+        "withdraw" => {
+            let permission = cx.send_request(permission_request(session));
+            permission.cancel()?;
+            match permission.block_task().await {
+                Ok(answer) => outcome_said(&answer.outcome),
+                Err(error) => format!("error {}", i32::from(error.code)),
+            }
+        }
+        "question" | "request-question" => {
+            if forms(asked.client) {
+                let scope = if prompt == "question" {
+                    json!({ "sessionId": session.0 })
+                } else {
+                    json!({ "requestId": asked.prompt_id })
+                };
+                let answer = cx
+                    .send_request(elicitation(&scope, &question_schema()))
+                    .block_task()
+                    .await?;
+                action_said(&answer)
+            } else {
+                "no questions".to_owned()
+            }
+        }
+        "url-question" => {
+            let params = json!({
+                "mode": "url",
+                "sessionId": session.0,
+                "elicitationId": "url-1",
+                "url": "https://example.com/sign-in",
+                "message": "Sign in",
+            });
+            match cx
+                .send_request(UntypedMessage::new("elicitation/create", params)?)
+                .block_task()
+                .await
+            {
+                Ok(answer) => format!("answered {answer}"),
+                Err(error) => format!("refused {}", i32::from(error.code)),
+            }
+        }
+        _ => unreachable!("not a prompt asking something"),
+    };
+    Ok((said, StopReason::EndTurn))
+}
+
+/// Whether the client advertised question forms.
+fn forms(client: Option<&InitializeRequest>) -> bool {
+    client.is_some_and(|client| {
         client
             .client_capabilities
             .elicitation
             .as_ref()
             .is_some_and(|elicitation| elicitation.form.is_some())
-    });
-    if !forms {
-        return Ok("no questions".to_owned());
-    }
-    let form = ElicitationFormMode::new(
-        ElicitationSessionScope::new(session.clone()),
-        ElicitationSchema::new().string("name", true).boolean("tea", false),
-    );
-    let action = cx
-        .send_request(CreateElicitationRequest::new(form, "Who are you?"))
-        .block_task()
-        .await?
-        .action;
-    Ok(match action {
-        ElicitationAction::Accept(accepted) => format!(
-            "accepted {}",
-            serde_json::to_string(&accepted.content).unwrap_or_default()
-        ),
-        ElicitationAction::Decline => "declined".to_owned(),
-        _ => "cancelled".to_owned(),
     })
+}
+
+/// Asks to edit `README.md`, offering an option of each kind.
+fn permission_request(session: &SessionId) -> RequestPermissionRequest {
+    let call = ToolCallUpdateFields::new()
+        .title("Edit README.md")
+        .kind(ToolKind::Edit)
+        .status(ToolCallStatus::Pending)
+        .locations(vec![ToolCallLocation::new("/project/README.md").line(1)])
+        .content(vec![
+            ToolCallContent::from("Fix the title"),
+            ToolCallContent::Diff(Diff::new("/project/README.md", "# New\n").old_text("# Old\n".to_owned())),
+        ])
+        .raw_input(json!({ "path": "/project/README.md" }));
+    RequestPermissionRequest::new(
+        session.clone(),
+        ToolCallUpdate::new("edit-1", call),
+        vec![
+            PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+            PermissionOption::new("allow-always", "Always allow edits", PermissionOptionKind::AllowAlways),
+            PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
+            PermissionOption::new(
+                "reject-always",
+                "Always reject edits",
+                PermissionOptionKind::RejectAlways,
+            ),
+        ],
+    )
+}
+
+fn outcome_said(outcome: &RequestPermissionOutcome) -> String {
+    match outcome {
+        RequestPermissionOutcome::Selected(selected) => format!("selected {}", selected.option_id.0),
+        _ => "cancelled".to_owned(),
+    }
+}
+
+/// A form question, `scope` its `sessionId` or `requestId`.
+fn elicitation(scope: &serde_json::Value, schema: &serde_json::Value) -> UntypedMessage {
+    let mut params = json!({ "mode": "form", "message": "Who are you?", "requestedSchema": schema });
+    params["requestedSchema"]["type"] = json!("object");
+    if let (Some(params), Some(scope)) = (params.as_object_mut(), scope.as_object()) {
+        params.extend(scope.clone());
+    }
+    UntypedMessage::new("elicitation/create", params).unwrap_or_else(|_| unreachable!("an object"))
+}
+
+/// A field of every kind: text (with a format, lengths, a date), numbers (whole, with bounds and a
+/// default; with fractions), a boolean, single choices (`enum`, titled `oneOf`), multiple choices
+/// (`items.enum`, titled `items.anyOf`, with counts), and one of a kind no version has. `name` is
+/// required.
+pub fn question_schema() -> serde_json::Value {
+    json!({
+        "properties": {
+            "name": { "type": "string", "title": "Name", "minLength": 1, "maxLength": 20 },
+            "email": { "type": "string", "format": "email", "description": "Where to write" },
+            "birthday": { "type": "string", "format": "date" },
+            "age": { "type": "integer", "minimum": 0, "maximum": 150, "default": 30 },
+            "ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+            "tea": { "type": "boolean", "default": true },
+            "colour": { "type": "string", "enum": ["red", "green", "blue"] },
+            "size": { "type": "string", "oneOf": [
+                { "const": "s", "title": "Small" },
+                { "const": "l", "title": "Large", "description": "Roomy" },
+            ] },
+            "days": { "type": "array", "items": { "type": "string", "enum": ["mon", "tue", "wed"] }, "minItems": 1, "maxItems": 2 },
+            "tools": { "type": "array", "items": { "anyOf": [
+                { "const": "git", "title": "Git" },
+                { "const": "cargo", "title": "Cargo" },
+            ] } },
+            "mood": { "type": "_mood", "title": "Mood" },
+        },
+        "required": ["name"],
+    })
+}
+
+/// What to say about a question's answer.
+fn action_said(answer: &serde_json::Value) -> String {
+    match answer["action"].as_str() {
+        Some("accept") => format!("accepted {}", answer.get("content").unwrap_or(&json!(null))),
+        Some("decline") => "declined".to_owned(),
+        _ => "cancelled".to_owned(),
+    }
 }
 
 fn message(text: &str, id: &str) -> SessionUpdate {

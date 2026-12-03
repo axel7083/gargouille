@@ -1,0 +1,671 @@
+//! Permission requests and questions against the fake agent, in-process: they wait for the user,
+//! answers are checked before they are sent, cancelling the turn or stopping answers them
+//! "cancelled", and the session `RequiresAction` meanwhile.
+
+#[path = "../src/bin/fake-agent/agent.rs"]
+#[allow(dead_code, reason = "the fake agent's other options are for other tests")]
+mod fake;
+
+use gargouille_agent::{Connection, Error};
+use gargouille_model::agent::{
+    ChoiceOption, CloseReason, Event, FieldKind, Location, MessageChunk, MessageRole, PermissionAnswer, PermissionKind,
+    PermissionRequest, Question, QuestionAnswer, RequestId, SessionId, SessionState, StopReason, TextFormat,
+    ToolContent, ToolKind, ToolStatus, Update, Value,
+};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+
+/// A connection to the fake agent, a session, and what it streams.
+async fn session() -> (Connection, SessionId, Events) {
+    let (client, agent) = tokio::io::duplex(64 * 1024);
+    let (agent_reader, agent_writer) = tokio::io::split(agent);
+    tokio::spawn(fake::serve(agent_reader, agent_writer, fake::Options::default()));
+    let (client_reader, client_writer) = tokio::io::split(client);
+    let (events, received) = mpsc::unbounded_channel();
+    let connection = Connection::connect(client_reader, client_writer, move |event| {
+        let _ = events.send(event);
+    })
+    .await
+    .unwrap();
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    (
+        connection,
+        session,
+        Events {
+            received,
+            seen: Vec::new(),
+        },
+    )
+}
+
+/// What the connection gave, read as it comes.
+struct Events {
+    received: mpsc::UnboundedReceiver<Event>,
+    seen: Vec<Event>,
+}
+
+impl Events {
+    /// The next request asked.
+    async fn asked(&mut self) -> Event {
+        loop {
+            let event = self.received.recv().await.expect("the connection gives events");
+            self.seen.push(event.clone());
+            if matches!(event.update, Update::PermissionRequested(_) | Update::QuestionAsked(_)) {
+                return event;
+            }
+        }
+    }
+
+    async fn permission(&mut self) -> PermissionRequest {
+        match self.asked().await.update {
+            Update::PermissionRequested(request) => request,
+            other => panic!("not a permission request: {other:?}"),
+        }
+    }
+
+    async fn question(&mut self) -> Question {
+        match self.asked().await.update {
+            Update::QuestionAsked(question) => question,
+            other => panic!("not a question: {other:?}"),
+        }
+    }
+
+    /// Every update so far.
+    fn all(&mut self) -> Vec<Update> {
+        while let Ok(event) = self.received.try_recv() {
+            self.seen.push(event);
+        }
+        self.seen.iter().map(|event| event.update.clone()).collect()
+    }
+
+    fn said(&mut self) -> String {
+        self.all()
+            .iter()
+            .filter_map(|update| match update {
+                Update::Message(MessageChunk {
+                    role: MessageRole::Agent,
+                    text,
+                    ..
+                }) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn closed(&mut self) -> Vec<(RequestId, CloseReason)> {
+        self.all()
+            .into_iter()
+            .filter_map(|update| match update {
+                Update::RequestClosed { id, why } => Some((id, why)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn states(&mut self) -> Vec<SessionState> {
+        self.all()
+            .into_iter()
+            .filter_map(|update| match update {
+                Update::State(state) => Some(state),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+fn idle(stop_reason: StopReason) -> SessionState {
+    SessionState::Idle { stop_reason }
+}
+
+#[tokio::test]
+async fn a_permission_request_shows_the_tool_call_and_waits_for_the_users_choice() {
+    for option in ["allow", "allow-always", "reject", "reject-always"] {
+        let (connection, session, mut events) = session().await;
+
+        let (stop, request) = tokio::join!(connection.prompt(&session, "permission"), async {
+            let request = events.permission().await;
+            // Nothing is answered meanwhile.
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            assert_eq!(events.closed(), []);
+            connection
+                .answer_permission(request.id, PermissionAnswer::Selected(option.into()))
+                .unwrap();
+            request
+        });
+
+        assert_eq!(stop.unwrap(), StopReason::EndTurn);
+        assert_eq!(events.said(), format!("selected {option}"));
+        assert_eq!(events.closed(), [(request.id, CloseReason::Answered)]);
+        assert_eq!(request.session, session);
+        let call = &request.tool_call;
+        assert_eq!(call.id, "edit-1");
+        assert_eq!(call.title.as_deref(), Some("Edit README.md"));
+        assert_eq!(call.kind, Some(ToolKind::Edit));
+        assert_eq!(call.status, Some(ToolStatus::Pending));
+        assert_eq!(
+            call.locations,
+            Some(vec![Location {
+                path: "/project/README.md".into(),
+                line: Some(1),
+            }])
+        );
+        assert_eq!(
+            call.content,
+            Some(vec![
+                ToolContent::Text("Fix the title".into()),
+                ToolContent::Diff {
+                    path: "/project/README.md".into(),
+                    old_text: Some("# Old\n".into()),
+                    new_text: "# New\n".into(),
+                },
+            ])
+        );
+        assert_eq!(call.raw_input.as_deref(), Some(r#"{"path":"/project/README.md"}"#));
+        let options: Vec<_> = request
+            .options
+            .iter()
+            .map(|option| (option.id.as_str(), option.kind))
+            .collect();
+        assert_eq!(
+            options,
+            [
+                ("allow", PermissionKind::AllowOnce),
+                ("allow-always", PermissionKind::AllowAlways),
+                ("reject", PermissionKind::RejectOnce),
+                ("reject-always", PermissionKind::RejectAlways),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_session_requires_action_while_a_request_waits() {
+    let (connection, session, mut events) = session().await;
+
+    let (stop, ()) = tokio::join!(connection.prompt(&session, "permission"), async {
+        let request = events.permission().await;
+        connection
+            .answer_permission(request.id, PermissionAnswer::Cancelled)
+            .unwrap();
+    });
+
+    assert_eq!(stop.unwrap(), StopReason::EndTurn);
+    assert_eq!(events.said(), "cancelled");
+    assert_eq!(
+        events.states(),
+        [
+            SessionState::Running,
+            SessionState::RequiresAction,
+            SessionState::Running,
+            idle(StopReason::EndTurn)
+        ]
+    );
+    // The request comes before `RequiresAction`, and closes before `Running` again.
+    let updates = events.all();
+    let at = |wanted: fn(&Update) -> bool| updates.iter().position(wanted).unwrap();
+    assert!(
+        at(|update| matches!(update, Update::PermissionRequested(_)))
+            < at(|update| *update == Update::State(SessionState::RequiresAction))
+    );
+    assert!(
+        at(|update| matches!(update, Update::RequestClosed { .. }))
+            < updates
+                .iter()
+                .rposition(|update| *update == Update::State(SessionState::Running))
+                .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn an_answer_not_offered_or_to_no_request_is_refused_and_nothing_is_sent() {
+    let (connection, session, mut events) = session().await;
+
+    let (stop, ()) = tokio::join!(connection.prompt(&session, "permission"), async {
+        let request = events.permission().await;
+        let refused = connection.answer_permission(request.id, PermissionAnswer::Selected("yolo".into()));
+        assert!(
+            matches!(&refused, Err(Error::Answer(problems)) if problems[0].to_string() == r#""yolo" is not one of the options offered"#),
+            "{refused:?}"
+        );
+        assert!(matches!(
+            connection.answer_question(request.id, QuestionAnswer::Decline),
+            Err(Error::Answer(_))
+        ));
+        assert!(matches!(
+            connection.answer_permission(RequestId(u64::MAX), PermissionAnswer::Cancelled),
+            Err(Error::UnknownRequest(RequestId(u64::MAX)))
+        ));
+        connection
+            .answer_permission(request.id, PermissionAnswer::Selected("reject".into()))
+            .unwrap();
+        // Closed: answered once.
+        let again = connection.answer_permission(request.id, PermissionAnswer::Cancelled);
+        assert!(
+            matches!(again, Err(Error::UnknownRequest(id)) if id == request.id),
+            "{again:?}"
+        );
+    });
+
+    assert_eq!(stop.unwrap(), StopReason::EndTurn);
+    assert_eq!(events.said(), "selected reject");
+}
+
+#[tokio::test]
+async fn a_question_has_a_field_of_every_kind() {
+    let (connection, session, mut events) = session().await;
+
+    let (stop, question) = tokio::join!(connection.prompt(&session, "question"), async {
+        let question = events.question().await;
+        connection.answer_question(question.id, QuestionAnswer::Cancel).unwrap();
+        question
+    });
+
+    assert_eq!(stop.unwrap(), StopReason::EndTurn);
+    assert_eq!(question.session, Some(session));
+    assert_eq!(question.message, "Who are you?");
+    // In the agent's order.
+    let keys: Vec<_> = question.fields.iter().map(|field| field.key.as_str()).collect();
+    let keys = keys.join(" ");
+    assert_eq!(keys, "name email birthday age ratio tea colour size days tools mood");
+    let field = |key: &str| question.fields.iter().find(|field| field.key == key).unwrap();
+    let name = field("name");
+    assert!(name.required);
+    assert_eq!(name.title.as_deref(), Some("Name"));
+    assert_eq!(
+        name.kind,
+        FieldKind::Text {
+            format: None,
+            min_length: Some(1),
+            max_length: Some(20),
+            default: None
+        }
+    );
+    assert!(!field("email").required);
+    assert_eq!(field("email").description.as_deref(), Some("Where to write"));
+    assert!(matches!(
+        field("email").kind,
+        FieldKind::Text {
+            format: Some(TextFormat::Email),
+            ..
+        }
+    ));
+    assert!(matches!(
+        field("birthday").kind,
+        FieldKind::Text {
+            format: Some(TextFormat::Date),
+            ..
+        }
+    ));
+    assert_eq!(
+        field("age").kind,
+        FieldKind::Number {
+            integer: true,
+            minimum: Some(0.0),
+            maximum: Some(150.0),
+            default: Some(30.0)
+        }
+    );
+    assert!(matches!(field("ratio").kind, FieldKind::Number { integer: false, .. }));
+    assert_eq!(field("tea").kind, FieldKind::Boolean { default: Some(true) });
+    let option = |value: &str, title: Option<&str>, description: Option<&str>| ChoiceOption {
+        value: value.into(),
+        title: title.map(Into::into),
+        description: description.map(Into::into),
+    };
+    assert_eq!(
+        field("colour").kind,
+        FieldKind::Choice {
+            options: vec![
+                option("red", None, None),
+                option("green", None, None),
+                option("blue", None, None)
+            ],
+            multiple: false,
+            min_items: None,
+            max_items: None,
+            default: Vec::new(),
+        }
+    );
+    assert_eq!(
+        field("size").kind,
+        FieldKind::Choice {
+            options: vec![
+                option("s", Some("Small"), None),
+                option("l", Some("Large"), Some("Roomy"))
+            ],
+            multiple: false,
+            min_items: None,
+            max_items: None,
+            default: Vec::new(),
+        }
+    );
+    assert!(matches!(
+        field("days").kind,
+        FieldKind::Choice {
+            multiple: true,
+            min_items: Some(1),
+            max_items: Some(2),
+            ..
+        }
+    ));
+    assert!(
+        matches!(&field("tools").kind, FieldKind::Choice { multiple: true, options, .. } if options[0] == option("git", Some("Git"), None))
+    );
+    assert!(
+        matches!(&field("mood").kind, FieldKind::Other { raw } if serde_json::from_str::<serde_json::Value>(raw).unwrap() == json!({ "type": "_mood", "title": "Mood" }))
+    );
+    assert_eq!(field("mood").title.as_deref(), Some("Mood"));
+}
+
+fn answer(values: &[(&str, Value)]) -> QuestionAnswer {
+    QuestionAnswer::Accept(
+        values
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn a_question_is_accepted_declined_or_cancelled() {
+    let accepted = answer(&[
+        ("name", Value::Text("Ada".into())),
+        ("email", Value::Text("ada@example.com".into())),
+        ("birthday", Value::Text("1815-12-10".into())),
+        ("age", Value::Integer(36)),
+        ("ratio", Value::Number(0.5)),
+        ("tea", Value::Boolean(false)),
+        ("colour", Value::Text("green".into())),
+        ("size", Value::Text("l".into())),
+        ("days", Value::Choices(vec!["mon".into(), "wed".into()])),
+        ("tools", Value::Choices(vec!["cargo".into()])),
+    ]);
+    let cases = [
+        (
+            accepted,
+            r#"accepted {"age":36,"birthday":"1815-12-10","colour":"green","days":["mon","wed"],"email":"ada@example.com","name":"Ada","ratio":0.5,"size":"l","tea":false,"tools":["cargo"]}"#,
+        ),
+        (
+            answer(&[("name", Value::Text("Ada".into()))]),
+            r#"accepted {"name":"Ada"}"#,
+        ),
+        (QuestionAnswer::Decline, "declined"),
+        (QuestionAnswer::Cancel, "cancelled"),
+    ];
+    for (given, said) in cases {
+        let (connection, session, mut events) = session().await;
+
+        let (stop, id) = tokio::join!(connection.prompt(&session, "question"), async {
+            let question = events.question().await;
+            connection.answer_question(question.id, given.clone()).unwrap();
+            question.id
+        });
+
+        assert_eq!(stop.unwrap(), StopReason::EndTurn);
+        assert_eq!(events.said(), said);
+        assert_eq!(events.closed(), [(id, CloseReason::Answered)]);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_does_not_fit_the_form_is_refused_by_field_and_nothing_is_sent() {
+    let (connection, session, mut events) = session().await;
+
+    let (stop, ()) = tokio::join!(connection.prompt(&session, "question"), async {
+        let question = events.question().await;
+        let refused = connection.answer_question(
+            question.id,
+            answer(&[
+                ("email", Value::Text("ada".into())),
+                ("birthday", Value::Text("1815-13-10".into())),
+                ("age", Value::Integer(200)),
+                ("ratio", Value::Number(1.5)),
+                ("tea", Value::Text("yes".into())),
+                ("colour", Value::Text("pink".into())),
+                ("days", Value::Choices(vec!["mon".into(), "tue".into(), "wed".into()])),
+                ("mood", Value::Text("fine".into())),
+                ("extra", Value::Integer(1)),
+            ]),
+        );
+        let Err(Error::Answer(problems)) = refused else {
+            panic!("not refused: {refused:?}");
+        };
+        let fields: Vec<_> = problems
+            .iter()
+            .map(|problem| problem.field.as_deref().unwrap())
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                "email", "birthday", "age", "ratio", "tea", "colour", "days", "mood", "extra", "name"
+            ]
+        );
+        assert_eq!(problems.last().unwrap().to_string(), "name: required");
+        // Still waiting: declined, as the agent then says.
+        connection
+            .answer_question(question.id, QuestionAnswer::Decline)
+            .unwrap();
+    });
+
+    assert_eq!(stop.unwrap(), StopReason::EndTurn);
+    assert_eq!(events.said(), "declined");
+}
+
+#[tokio::test]
+async fn cancelling_the_turn_answers_what_waits_cancelled() {
+    let (connection, session, mut events) = session().await;
+
+    let (stop, ids) = tokio::join!(connection.prompt(&session, "permission-wait"), async {
+        let mut ids = vec![events.asked().await, events.asked().await];
+        ids.sort_by_key(|event| matches!(event.update, Update::QuestionAsked(_)));
+        assert_eq!(events.states().last(), Some(&SessionState::RequiresAction));
+        connection.cancel(&session).unwrap();
+        ids.into_iter()
+            .map(|event| match event.update {
+                Update::PermissionRequested(request) => request.id,
+                Update::QuestionAsked(question) => question.id,
+                _ => unreachable!(),
+            })
+            .collect::<Vec<_>>()
+    });
+
+    assert_eq!(stop.unwrap(), StopReason::Cancelled);
+    assert_eq!(events.said(), "permission cancelled, question cancelled");
+    let mut closed = events.closed();
+    closed.sort_by_key(|(id, _)| *id);
+    assert_eq!(
+        closed,
+        [
+            (ids[0], CloseReason::TurnCancelled),
+            (ids[1], CloseReason::TurnCancelled)
+        ]
+    );
+    assert_eq!(events.states().last(), Some(&idle(StopReason::Cancelled)));
+    assert!(matches!(
+        connection.answer_permission(ids[0], PermissionAnswer::Cancelled),
+        Err(Error::UnknownRequest(_))
+    ));
+}
+
+#[tokio::test]
+async fn stopping_answers_what_waits_cancelled() {
+    let (connection, session, mut events) = session().await;
+
+    let (_stop, id) = tokio::join!(connection.prompt(&session, "permission"), async {
+        let request = events.permission().await;
+        connection.stop().await.unwrap();
+        request.id
+    });
+
+    assert_eq!(events.closed(), [(id, CloseReason::Stopped)]);
+    // Never `Running` again: the turn ends, however the agent ended it.
+    let states = events.states();
+    assert_eq!(states[..2], [SessionState::Running, SessionState::RequiresAction]);
+    assert!(matches!(states[2..], [SessionState::Idle { .. }]), "{states:?}");
+}
+
+/// A request the agent sent before it read `session/cancel` arrives once the turn is cancelled:
+/// answered "cancelled" at once, never shown.
+#[tokio::test]
+async fn a_request_arriving_once_the_turn_is_cancelled_is_answered_cancelled_unseen() {
+    let (connection, session, mut events) = session().await;
+
+    let turn = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(connection.prompt(&session, "permission-late"), async {
+            loop {
+                let event = events.received.recv().await.unwrap();
+                events.seen.push(event.clone());
+                if event.update == Update::State(SessionState::Running) {
+                    break;
+                }
+            }
+            connection.cancel(&session).unwrap();
+        })
+    })
+    .await;
+
+    let (stop, ()) = turn.expect("the cancelled turn ends without the user");
+    assert_eq!(stop.unwrap(), StopReason::Cancelled);
+    assert_eq!(events.said(), "cancelled");
+    let closed = events.closed();
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].1, CloseReason::TurnCancelled);
+    assert!(
+        !events
+            .all()
+            .iter()
+            .any(|update| matches!(update, Update::PermissionRequested(_)))
+    );
+    assert_eq!(events.states(), [SessionState::Running, idle(StopReason::Cancelled)]);
+}
+
+#[tokio::test]
+async fn a_question_in_url_mode_is_refused_with_invalid_params() {
+    let (connection, session, mut events) = session().await;
+
+    assert_eq!(
+        connection.prompt(&session, "url-question").await.unwrap(),
+        StopReason::EndTurn
+    );
+
+    assert_eq!(events.said(), "refused -32602");
+    assert!(
+        !events
+            .all()
+            .iter()
+            .any(|update| matches!(update, Update::QuestionAsked(_)))
+    );
+}
+
+#[tokio::test]
+async fn a_request_the_agent_withdraws_closes() {
+    let (connection, session, mut events) = session().await;
+
+    assert_eq!(
+        connection.prompt(&session, "withdraw").await.unwrap(),
+        StopReason::EndTurn
+    );
+
+    // Answered "cancelled", as asked.
+    assert_eq!(events.said(), "cancelled");
+    let closed = events.closed();
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].1, CloseReason::Withdrawn);
+    assert_eq!(events.states().last(), Some(&idle(StopReason::EndTurn)));
+}
+
+#[tokio::test]
+async fn a_question_scoped_to_a_request_belongs_to_no_session() {
+    let (connection, session, mut events) = session().await;
+
+    let (stop, asked) = tokio::join!(connection.prompt(&session, "request-question"), async {
+        let asked = events.asked().await;
+        let Update::QuestionAsked(question) = &asked.update else {
+            panic!("not a question: {asked:?}");
+        };
+        connection
+            .answer_question(question.id, answer(&[("name", Value::Text("Ada".into()))]))
+            .unwrap();
+        asked
+    });
+
+    assert_eq!(stop.unwrap(), StopReason::EndTurn);
+    assert_eq!(asked.session, None);
+    assert!(matches!(&asked.update, Update::QuestionAsked(question) if question.session.is_none()));
+    assert_eq!(events.said(), r#"accepted {"name":"Ada"}"#);
+    // Not the session's: it never required action.
+    assert!(!events.states().contains(&SessionState::RequiresAction));
+}
+
+/// The order on the wire, read from a hand-written agent: `session/cancel`, then the answer.
+#[tokio::test]
+async fn a_cancelled_turn_sends_session_cancel_then_answers_the_permission_request() {
+    let (client, agent) = tokio::io::duplex(64 * 1024);
+    let (agent_reader, mut agent_writer) = tokio::io::split(agent);
+    let (sent, mut client_sent) = mpsc::unbounded_channel::<serde_json::Value>();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(agent_reader).lines();
+        let mut write = async |message: serde_json::Value| {
+            agent_writer.write_all(format!("{message}\n").as_bytes()).await.unwrap();
+        };
+        while let Ok(Some(line)) = lines.next_line().await {
+            let message: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let id = message["id"].clone();
+            match message["method"].as_str() {
+                Some("initialize") => {
+                    write(json!({ "jsonrpc": "2.0", "id": id, "result": { "protocolVersion": 1, "agentCapabilities": {} } })).await;
+                }
+                Some("session/new") => {
+                    write(json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": "s" } })).await;
+                }
+                Some("session/prompt") => {
+                    write(
+                        json!({ "jsonrpc": "2.0", "id": "ask", "method": "session/request_permission", "params": {
+                        "sessionId": "s",
+                        "toolCall": { "toolCallId": "t", "title": "Run" },
+                        "options": [{ "optionId": "ok", "name": "Allow", "kind": "allow_once" }],
+                    } }),
+                    )
+                    .await;
+                    let _ = sent.send(message.clone());
+                    // Ends the turn once both arrived.
+                    let first = lines.next_line().await.unwrap().unwrap();
+                    let second = lines.next_line().await.unwrap().unwrap();
+                    let _ = sent.send(serde_json::from_str(&first).unwrap());
+                    let _ = sent.send(serde_json::from_str(&second).unwrap());
+                    write(json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "cancelled" } })).await;
+                }
+                _ => {}
+            }
+        }
+    });
+    let (client_reader, client_writer) = tokio::io::split(client);
+    let (events, mut received) = mpsc::unbounded_channel();
+    let connection = Connection::connect(client_reader, client_writer, move |event| {
+        let _ = events.send(event);
+    })
+    .await
+    .unwrap();
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    let (stop, ()) = tokio::join!(connection.prompt(&session, "go"), async {
+        loop {
+            let event: Event = received.recv().await.unwrap();
+            if matches!(event.update, Update::PermissionRequested(_)) {
+                break;
+            }
+        }
+        connection.cancel(&session).unwrap();
+    });
+
+    assert_eq!(stop.unwrap(), StopReason::Cancelled);
+    assert_eq!(client_sent.recv().await.unwrap()["method"], "session/prompt");
+    let cancel = client_sent.recv().await.unwrap();
+    assert_eq!(cancel["method"], "session/cancel", "{cancel}");
+    let answer = client_sent.recv().await.unwrap();
+    assert_eq!(
+        answer,
+        json!({ "jsonrpc": "2.0", "id": "ask", "result": { "outcome": { "outcome": "cancelled" } } })
+    );
+}

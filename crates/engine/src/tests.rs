@@ -683,7 +683,7 @@ fn a_session_streams_its_updates_and_ends_its_turn() {
     assert_eq!(stop, StopReason::EndTurn);
     // Published before the turn ended.
     let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
-    assert!(received.iter().all(|event| event.session == session));
+    assert!(received.iter().all(|event| event.session.as_ref() == Some(&session)));
     assert_eq!(said(&received), "Hello, world");
     assert!(
         received
@@ -718,6 +718,258 @@ fn a_turn_is_cancelled_through_the_engine() {
 
     assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::Cancelled);
     futures::executor::block_on(engine.stop_session(session)).unwrap();
+}
+
+/// The next request `events` tell, and every update until it.
+fn asked(
+    events: &mut tokio::sync::broadcast::Receiver<gargouille_model::agent::Event>,
+    seen: &mut Vec<gargouille_model::agent::Update>,
+) -> gargouille_model::agent::Update {
+    use gargouille_model::agent::Update;
+
+    loop {
+        let update = events.blocking_recv().unwrap().update;
+        seen.push(update.clone());
+        if matches!(update, Update::PermissionRequested(_) | Update::QuestionAsked(_)) {
+            return update;
+        }
+    }
+}
+
+fn closed(updates: &[gargouille_model::agent::Update]) -> Vec<gargouille_model::agent::CloseReason> {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            gargouille_model::agent::Update::RequestClosed { why, .. } => Some(*why),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_permission_request_waits_for_the_users_answer_through_the_engine() {
+    use gargouille_model::agent::{CloseReason, PermissionAnswer, RequestId, SessionState, StopReason, Update};
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &[]);
+    let mut events = engine.agent_events();
+    let session = start_session(&engine, &dir).unwrap();
+
+    let turn = engine.prompt(session.clone(), "permission".into());
+    let mut seen = Vec::new();
+    let Update::PermissionRequested(request) = asked(&mut events, &mut seen) else {
+        panic!("not a permission request");
+    };
+    let refused =
+        futures::executor::block_on(engine.answer_permission(request.id, PermissionAnswer::Selected("yolo".into())));
+    assert!(
+        matches!(&refused, Err(Error::InvalidAnswer(problems)) if problems.len() == 1),
+        "{refused:?}"
+    );
+    assert!(matches!(
+        futures::executor::block_on(engine.answer_permission(RequestId(u64::MAX), PermissionAnswer::Cancelled)),
+        Err(Error::UnknownRequest(_))
+    ));
+    futures::executor::block_on(
+        engine.answer_permission(request.id, PermissionAnswer::Selected("allow-always".into())),
+    )
+    .unwrap();
+
+    assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::EndTurn);
+    seen.extend(std::iter::from_fn(|| events.try_recv().ok().map(|event| event.update)));
+    let words: Vec<_> = seen
+        .iter()
+        .filter_map(|update| match update {
+            Update::Message(chunk) => Some(chunk.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(words, ["selected allow-always"]);
+    assert_eq!(closed(&seen), [CloseReason::Answered]);
+    let states: Vec<_> = seen
+        .iter()
+        .filter_map(|update| match update {
+            Update::State(state) => Some(*state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        states,
+        [
+            SessionState::Running,
+            SessionState::RequiresAction,
+            SessionState::Running,
+            SessionState::Idle {
+                stop_reason: StopReason::EndTurn
+            }
+        ]
+    );
+    assert!(matches!(
+        futures::executor::block_on(engine.answer_permission(request.id, PermissionAnswer::Cancelled)),
+        Err(Error::UnknownRequest(_))
+    ));
+    futures::executor::block_on(engine.stop_session(session)).unwrap();
+}
+
+#[test]
+fn a_question_is_answered_through_the_engine_once_it_fits() {
+    use gargouille_model::agent::{QuestionAnswer, StopReason, Update, Value};
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &[]);
+    let mut events = engine.agent_events();
+    let session = start_session(&engine, &dir).unwrap();
+
+    let turn = engine.prompt(session.clone(), "question".into());
+    let Update::QuestionAsked(question) = asked(&mut events, &mut Vec::new()) else {
+        panic!("not a question");
+    };
+    let refused = futures::executor::block_on(engine.answer_question(
+        question.id,
+        QuestionAnswer::Accept(vec![("age".into(), Value::Integer(-1))]),
+    ));
+    let Err(Error::InvalidAnswer(problems)) = refused else {
+        panic!("not refused: {refused:?}");
+    };
+    let fields: Vec<_> = problems.iter().map(|problem| problem.field.as_deref()).collect();
+    assert_eq!(fields, [Some("age"), Some("name")]);
+    futures::executor::block_on(engine.answer_question(
+        question.id,
+        QuestionAnswer::Accept(vec![("name".into(), Value::Text("Ada".into()))]),
+    ))
+    .unwrap();
+
+    assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::EndTurn);
+    let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert_eq!(said(&received), r#"accepted {"name":"Ada"}"#);
+    futures::executor::block_on(engine.stop_session(session)).unwrap();
+}
+
+#[test]
+fn cancelling_or_stopping_through_the_engine_answers_what_waits_cancelled() {
+    use gargouille_model::agent::{CloseReason, StopReason};
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &[]);
+    let mut events = engine.agent_events();
+    let session = start_session(&engine, &dir).unwrap();
+
+    let turn = engine.prompt(session.clone(), "permission-wait".into());
+    let mut seen = Vec::new();
+    asked(&mut events, &mut seen);
+    asked(&mut events, &mut seen);
+    futures::executor::block_on(engine.cancel_turn(session.clone())).unwrap();
+    assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::Cancelled);
+    let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert_eq!(said(&received), "permission cancelled, question cancelled");
+    seen.extend(received.into_iter().map(|event| event.update));
+    assert_eq!(closed(&seen), [CloseReason::TurnCancelled, CloseReason::TurnCancelled]);
+
+    let turn = engine.prompt(session.clone(), "permission".into());
+    let mut seen = Vec::new();
+    asked(&mut events, &mut seen);
+    futures::executor::block_on(engine.stop_session(session)).unwrap();
+    let _ = futures::executor::block_on(turn);
+    seen.extend(std::iter::from_fn(|| events.try_recv().ok().map(|event| event.update)));
+    assert_eq!(closed(&seen), [CloseReason::Stopped]);
+}
+
+/// A question asked while the agent initialises, before the engine has its connection: answered
+/// once it has.
+#[test]
+fn a_question_asked_while_the_agent_initialises_is_answered_through_the_engine() {
+    use gargouille_model::agent::{CloseReason, QuestionAnswer, Update, Value};
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--ask-at-initialize"]);
+    let mut events = engine.agent_events();
+
+    let session = start_session(&engine, &dir).unwrap();
+    let Update::QuestionAsked(question) = asked(&mut events, &mut Vec::new()) else {
+        panic!("not a question");
+    };
+    assert_eq!(question.session, None);
+    futures::executor::block_on(engine.answer_question(
+        question.id,
+        QuestionAnswer::Accept(vec![("name".into(), Value::Text("Ada".into()))]),
+    ))
+    .unwrap();
+
+    let mut seen = Vec::new();
+    let mut answer = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while answer == "not answered" || answer.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the agent got no answer");
+        futures::executor::block_on(engine.prompt(session.clone(), "early-answer".into())).unwrap();
+        let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        answer = said(&received);
+        seen.extend(received.into_iter().map(|event| event.update));
+    }
+    assert_eq!(answer, r#"accepted {"name":"Ada"}"#);
+    assert_eq!(closed(&seen), [CloseReason::Answered]);
+    futures::executor::block_on(engine.stop_session(session)).unwrap();
+}
+
+/// A question about the new session asked as `session/new` is answered, before the engine knows
+/// the session: published all the same, and answered.
+#[test]
+fn a_question_about_a_new_session_asked_at_once_is_published_and_answered() {
+    use gargouille_model::agent::{QuestionAnswer, Update, Value};
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--ask-at-new-session"]);
+    let mut events = engine.agent_events();
+
+    let session = start_session(&engine, &dir).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(asked(&mut events, &mut Vec::new()));
+        events
+    });
+    let Ok(Update::QuestionAsked(question)) = rx.recv_timeout(Duration::from_secs(5)) else {
+        panic!("no question published");
+    };
+    assert_eq!(question.session.as_ref(), Some(&session));
+    futures::executor::block_on(engine.answer_question(
+        question.id,
+        QuestionAnswer::Accept(vec![("name".into(), Value::Text("Ada".into()))]),
+    ))
+    .unwrap();
+
+    let mut events = engine.agent_events();
+    let mut answer = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while answer == "not answered" || answer.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the agent got no answer");
+        futures::executor::block_on(engine.prompt(session.clone(), "early-answer".into())).unwrap();
+        answer = said(&std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>());
+    }
+    assert_eq!(answer, r#"accepted {"name":"Ada"}"#);
+    futures::executor::block_on(engine.stop_session(session)).unwrap();
+}
+
+/// An agent asking, then failing to initialise: what it asked is closed, nothing left waiting.
+#[test]
+fn a_question_asked_by_an_agent_that_fails_to_initialise_is_closed() {
+    use gargouille_model::agent::{CloseReason, PermissionAnswer, Update};
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--fail-initialize"]);
+    let mut events = engine.agent_events();
+
+    let failed = start_session(&engine, &dir);
+
+    assert!(matches!(failed, Err(Error::Agent(_))), "{failed:?}");
+    let mut seen = Vec::new();
+    let Update::QuestionAsked(question) = asked(&mut events, &mut seen) else {
+        panic!("not a question");
+    };
+    seen.extend(std::iter::from_fn(|| events.try_recv().ok().map(|event| event.update)));
+    assert_eq!(closed(&seen), [CloseReason::Stopped]);
+    assert!(matches!(
+        futures::executor::block_on(engine.answer_permission(question.id, PermissionAnswer::Cancelled)),
+        Err(Error::UnknownRequest(_))
+    ));
 }
 
 /// The app quitting without stopping its sessions leaves no agent running.

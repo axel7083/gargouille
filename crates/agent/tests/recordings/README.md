@@ -3,7 +3,8 @@
 Sessions with coding agents, recorded by hand and replayed in the tests by
 `fake-agent --replay` ([testing](../../../../docs/testing.md#agent-recordings)). One folder per
 agent; `fake/` holds recordings of the fake agent itself, which exercise the format and the
-replay.
+replay: `hello` and `cancel`, `permission` (allowed once) and `question` (a form with a field of
+every kind, accepted).
 
 ## Format
 
@@ -37,8 +38,10 @@ A line is a prompt; `:cancel` cancels the turn, `:set <config id> <value>` sets 
 `:quit` stops. A permission request takes an option's number, or `c`; a question form takes each
 field (empty: its default; `:decline`, `:cancel`). One recording per path through a conversation.
 
-A recording replayed through Gargouille's connection must contain what Gargouille answers: until
-the user can be asked, it cancels every permission request, so answer `c`.
+A recording replayed through Gargouille's connection must contain what Gargouille sends: the
+test answers each permission request and question as you did (an option, `c`, the same values, or
+`:decline` / `:cancel`), and the replay fails at the first answer that differs. A URL question is
+refused (`-32602`) by both.
 
 ## Before committing
 

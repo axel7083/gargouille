@@ -13,6 +13,7 @@
 //! - `process`: the agent in its own process group (Unix) or job object (Windows), so that
 //!   stopping it ends every process it started;
 //! - `connection`: the agent, its capabilities, sessions and turns;
+//! - `requests`: what the agent asks the user, waiting for the answer, and the session states;
 //! - `v1`: the ACP v1 adapter;
 //! - `recording` (features `test-support`, `recorder`): a recorded session, JSONL;
 //! - `replay` (feature `test-support`): the agent side of a recording, played to a client
@@ -20,8 +21,12 @@
 //! - `recorder` (feature `recorder`): records a session with a real agent
 //!   (`cargo xtask record-agent`). The app enables neither feature.
 //!
-//! The app never answers a permission request for the user: until they can be asked, every
-//! request is answered "cancelled". The client advertises plans only: no file system, no
+//! The app never answers for the user (`requests`): a permission request or a question
+//! ([`Update::PermissionRequested`](gargouille_model::agent::Update::PermissionRequested),
+//! [`Update::QuestionAsked`](gargouille_model::agent::Update::QuestionAsked)) waits until the
+//! user answers it ([`Connection::answer_permission`], [`Connection::answer_question`]), checked
+//! first, or until the turn is cancelled or the session stops, which answer it "cancelled". The
+//! client advertises plans and question forms only: no URL questions, no file system, no
 //! terminal: a sign-in method run in a terminal is reported, never run (`auth.terminal` is not
 //! advertised).
 //!
@@ -37,13 +42,14 @@ pub mod recorder;
 pub mod recording;
 #[cfg(feature = "test-support")]
 pub mod replay;
+mod requests;
 mod v1;
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use connection::Connection;
-use gargouille_model::agent::AgentFailure;
+use gargouille_model::agent::{AgentFailure, AnswerError, RequestId};
 
 /// How to start an agent: a program speaking ACP on its standard input and output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +74,12 @@ pub enum Error {
     /// The agent was stopped.
     #[error("the agent stopped")]
     Stopped,
+    /// No such request waits: never asked, or closed.
+    #[error("no {0} waits for an answer")]
+    UnknownRequest(RequestId),
+    /// The answer does not fit what was asked: nothing was sent.
+    #[error("the answer is refused: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
+    Answer(Vec<AnswerError>),
 }
 
 impl Error {

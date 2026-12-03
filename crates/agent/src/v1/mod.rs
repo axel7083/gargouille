@@ -1,20 +1,24 @@
 //! The ACP v1 adapter: the SDK's v1 connection and wire types, mapped to and from the model's.
 //! No wire type leaves this module.
 
+mod request;
 mod update;
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AuthMethod, AuthenticateRequest, CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock,
-    Implementation, InitializeRequest, InitializeResponse, LogoutRequest, NewSessionRequest, PlanCapabilities,
-    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SessionNotification,
-    TextContent,
+    CreateElicitationResponse, ElicitationCapabilities, ElicitationFormCapabilities, Implementation, InitializeRequest,
+    InitializeResponse, LogoutRequest, NewSessionRequest, PlanCapabilities, PromptRequest, RequestPermissionRequest,
+    SessionNotification, TextContent,
 };
-use agent_client_protocol::{ByteStreams, Client, ErrorCode, JsonRpcMessage, JsonRpcNotification, UntypedMessage};
+use agent_client_protocol::{
+    ByteStreams, Client, ErrorCode, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, Protocol,
+    Responder, UntypedMessage,
+};
 use gargouille_model::agent::{
     AgentFailure, AgentInfo, AgentReport, Event, PromptSupport, SessionId, SessionSupport, SignInKind, SignInMethod,
     StopReason, Update,
@@ -23,7 +27,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
-use crate::connection::OnEvent;
+use crate::requests::{Answer, Asked, Requests, next_id};
 use crate::{Error, Result, lock};
 
 /// A v1 connection, initialised.
@@ -37,8 +41,8 @@ pub(crate) struct Wire {
 
 impl Wire {
     /// Initialises ACP v1 with an agent writing to `reader` and reading from `writer`; what it
-    /// streams goes to `on_event`.
-    pub(crate) async fn connect<R, W>(reader: R, writer: W, on_event: OnEvent) -> Result<(Self, AgentReport)>
+    /// streams and asks goes to `requests`.
+    pub(crate) async fn connect<R, W>(reader: R, writer: W, requests: Arc<Requests>) -> Result<(Self, AgentReport)>
     where
         R: AsyncRead + Send + 'static,
         W: AsyncWrite + Send + 'static,
@@ -46,13 +50,14 @@ impl Wire {
         let transport = ByteStreams::new(writer.compat_write(), reader.compat());
         let (connected, acp) = oneshot::channel();
         let (shutdown, stopped) = oneshot::channel::<()>();
+        let (on_update, on_permission, on_question) = (Arc::clone(&requests), Arc::clone(&requests), requests);
         let driver = Client
             .v1()
             .name("gargouille")
             .on_receive_notification(
                 async move |notification: SessionUpdateNotification, _cx| {
                     if let Some(event) = notification.event() {
-                        on_event(event);
+                        on_update.emit(event);
                     }
                     Ok(())
                 },
@@ -60,14 +65,35 @@ impl Wire {
             )
             .on_receive_request(
                 async move |request: RequestPermissionRequest, responder, _cx| {
-                    // Never approved on the user's behalf; until they can be asked, the answer is no.
-                    tracing::warn!(
-                        session = %request.session_id.0,
-                        tool_call = %request.tool_call.tool_call_id.0,
-                        title = request.tool_call.fields.title.as_deref().unwrap_or_default(),
-                        "permission request cancelled: the user cannot be asked yet",
-                    );
-                    responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled))
+                    let asked = Asked::Permission(request::permission(next_id(), request));
+                    ask(&on_permission, asked, responder, |answer| match answer {
+                        Answer::Permission(answer) => Some(request::permission_answer(answer)),
+                        Answer::Question(_) => None,
+                    });
+                    Ok(())
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |request: ElicitationRequest, responder, _cx| match request::question(next_id(), &request.0)
+                {
+                    Ok(question) => {
+                        ask(
+                            &on_question,
+                            Asked::Question(question),
+                            responder,
+                            |answer| match answer {
+                                Answer::Question(answer) => Some(request::question_answer(answer)),
+                                Answer::Permission(_) => None,
+                            },
+                        );
+                        Ok(())
+                    }
+                    Err(refused) => {
+                        // `-32602`, as the recorder answers it: a recording replays.
+                        tracing::warn!("question refused: {refused}");
+                        responder.respond_with_error(agent_client_protocol::Error::invalid_params())
+                    }
                 },
                 agent_client_protocol::on_receive_request!(),
             )
@@ -93,12 +119,7 @@ impl Wire {
             shutdown: Mutex::new(Some(shutdown)),
             sign_in: Vec::new(),
         };
-        // Only what this crate handles: plans. No file system, terminal, elicitation, subagents,
-        // notices or compaction.
-        let initialize = InitializeRequest::new(ProtocolVersion::V1)
-            .client_info(Implementation::new("gargouille", env!("CARGO_PKG_VERSION")).title("Gargouille"))
-            .client_capabilities(ClientCapabilities::new().plan(PlanCapabilities::new()));
-        let initialized = match wire.acp.send_request(initialize).block_task().await {
+        let initialized = match wire.acp.send_request(initialize()).block_task().await {
             Ok(initialized) => initialized,
             Err(error) => {
                 wire.end();
@@ -177,6 +198,14 @@ impl Wire {
         self.acp.terminated().await;
     }
 
+    /// Resolves once the connection ended; outlives the wire.
+    pub(crate) fn on_terminated(&self) -> impl Future<Output = ()> + Send + 'static {
+        let acp = self.acp.clone();
+        async move {
+            acp.terminated().await;
+        }
+    }
+
     /// Sends `request`, about `session` if any.
     async fn request<R>(&self, request: R, session: Option<&SessionId>) -> Result<R::Response>
     where
@@ -208,6 +237,18 @@ impl Wire {
             },
         })
     }
+}
+
+/// `initialize`: who the client is, and only what this crate handles: plans and question forms. No
+/// URL questions, file system, terminal, subagents, notices or compaction.
+fn initialize() -> InitializeRequest {
+    InitializeRequest::new(ProtocolVersion::V1)
+        .client_info(Implementation::new("gargouille", env!("CARGO_PKG_VERSION")).title("Gargouille"))
+        .client_capabilities(
+            ClientCapabilities::new()
+                .plan(PlanCapabilities::new())
+                .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new())),
+        )
 }
 
 /// What the agent said about itself, as the model's.
@@ -279,6 +320,70 @@ fn wire_session(session: &SessionId) -> agent_client_protocol::v1::schema::Sessi
     agent_client_protocol::v1::schema::SessionId::new(session.0.as_str())
 }
 
+/// Asks the user `asked`, answered on the wire through `responder` as `wire` says; the agent
+/// withdrawing it (`$/cancel_request`) closes it. Returns at once: the dispatch loop goes on.
+fn ask<T, P>(requests: &Arc<Requests>, asked: Asked, responder: Responder<T, P>, wire: fn(Answer) -> Option<T>)
+where
+    T: JsonRpcResponse + 'static,
+    P: Protocol,
+    Responder<T, P>: Send + 'static,
+{
+    let id = match &asked {
+        Asked::Permission(request) => request.id,
+        Asked::Question(question) => question.id,
+    };
+    let withdrawn = responder.cancellation();
+    let reply = Box::new(move |answer| {
+        if let Some(answer) = wire(answer) {
+            let _ = responder.respond(answer);
+        }
+    });
+    let closed = requests.ask(asked, reply);
+    let requests = Arc::clone(requests);
+    tokio::spawn(async move {
+        tokio::select! {
+            () = withdrawn.cancelled() => requests.withdraw(id),
+            _ = closed => {}
+        }
+    });
+}
+
+/// `elicitation/create`, read here rather than by the SDK: a field it cannot parse (a kind or a
+/// format of a later version) is kept raw instead of the question refused.
+#[derive(Debug, Clone)]
+struct ElicitationRequest(serde_json::Value);
+
+const ELICITATION_CREATE: &str = "elicitation/create";
+
+impl JsonRpcMessage for ElicitationRequest {
+    fn matches_method(method: &str) -> bool {
+        method == ELICITATION_CREATE
+    }
+
+    fn method(&self) -> &str {
+        ELICITATION_CREATE
+    }
+
+    fn to_untyped_message(&self) -> std::result::Result<UntypedMessage, agent_client_protocol::Error> {
+        UntypedMessage::new(ELICITATION_CREATE, &self.0)
+    }
+
+    fn parse_message(
+        method: &str,
+        params: &serde_json::Value,
+    ) -> std::result::Result<Self, agent_client_protocol::Error> {
+        if method == ELICITATION_CREATE {
+            Ok(Self(params.clone()))
+        } else {
+            Err(agent_client_protocol::Error::method_not_found())
+        }
+    }
+}
+
+impl JsonRpcRequest for ElicitationRequest {
+    type Response = CreateElicitationResponse;
+}
+
 /// `session/update`, read here rather than by the SDK: an update it cannot parse (one of a later
 /// version) is [`Update::Other`] instead of dropped.
 #[derive(Debug, Clone)]
@@ -292,7 +397,7 @@ impl SessionUpdateNotification {
         let update = serde_json::from_value::<SessionNotification>(self.0)
             .map_or(Update::Other, |notification| update::update(notification.update));
         Some(Event {
-            session: SessionId(session),
+            session: Some(SessionId(session)),
             update,
         })
     }

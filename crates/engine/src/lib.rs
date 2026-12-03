@@ -8,7 +8,8 @@
 //! agents are configured in `agents.toml` ([`AgentsConfig`]), over Gargouille's own; their failures
 //! are explained ([`AgentFailure`]). What an agent asks the user waits for their answer
 //! ([`Engine::answer_permission`], [`Engine::answer_question`]): the engine never answers for
-//! them.
+//! them. The config options the user sets ([`Engine::set_config_option`]) are remembered per
+//! agent, in the store, and set on its next sessions.
 //!
 //! Every call returns a [`Handle`]: the work runs on the engine's runtime, and the handle can be
 //! awaited on any executor (gpui's, a test's), so a UI thread never waits on the network or the
@@ -30,8 +31,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use gargouille_model::agent::{
-    AgentReport, AnswerError, ConfiguredAgent, Event as AgentEvent, PermissionAnswer, QuestionAnswer, RequestId,
-    SessionId, StopReason,
+    AgentReport, AnswerError, ConfigError, ConfigOption, ConfigValue, ConfiguredAgent, Event as AgentEvent,
+    PermissionAnswer, QuestionAnswer, RequestId, SessionId, StopReason,
 };
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
 use gargouille_source::{Account, Connector, Fetched, Quota, Receipt, SourceKind};
@@ -122,6 +123,9 @@ pub enum Error {
     /// The answer does not fit what was asked, by field: nothing was sent.
     #[error("the answer is refused: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
     InvalidAnswer(Vec<AnswerError>),
+    /// The session does not offer this config option, or this value for it: nothing was sent.
+    #[error(transparent)]
+    InvalidConfigValue(ConfigError),
 }
 
 impl From<gargouille_agent::Error> for Error {
@@ -135,6 +139,7 @@ impl From<gargouille_agent::Error> for Error {
             }),
             gargouille_agent::Error::UnknownRequest(id) => Self::UnknownRequest(id),
             gargouille_agent::Error::Answer(problems) => Self::InvalidAnswer(problems),
+            gargouille_agent::Error::Config(error) => Self::InvalidConfigValue(error),
         }
     }
 }
@@ -506,9 +511,18 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { agents::prompt(&shared, session, text).await }))
     }
 
+    /// Sets config option `id` of `session` (its model, effort…) to `value`, one it offers
+    /// ([`Error::InvalidConfigValue`] otherwise, and nothing is sent); resolves with every option
+    /// as the agent answered, also published
+    /// ([`Update::ConfigOptions`](gargouille_model::agent::Update::ConfigOptions)). The choice is
+    /// remembered for the agent: its next sessions start with it while it offers it.
+    pub fn set_config_option(&self, session: SessionId, id: String, value: ConfigValue) -> Handle<Vec<ConfigOption>> {
+        self.spawn(move |shared| Box::pin(async move { agents::set_config_option(&shared, session, id, value).await }))
+    }
+
     /// Asks `session`'s agent to end the current turn: its prompt resolves with
-    /// [`StopReason::Cancelled`]. What the session's agent asked and still waits is answered
-    /// "cancelled" and closed.
+    /// [`StopReason::Cancelled`]. Its tool calls not yet ended are published cancelled at once;
+    /// what the session's agent asked and still waits is answered "cancelled" and closed.
     pub fn cancel_turn(&self, session: SessionId) -> Handle<()> {
         self.spawn(move |shared| Box::pin(async move { agents::cancel(&shared, &session) }))
     }

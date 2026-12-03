@@ -26,9 +26,14 @@
 //! [`Update::QuestionAsked`](gargouille_model::agent::Update::QuestionAsked)) waits until the
 //! user answers it ([`Connection::answer_permission`], [`Connection::answer_question`]), checked
 //! first, or until the turn is cancelled or the session stops, which answer it "cancelled". The
-//! client advertises plans and question forms only: no URL questions, no file system, no
-//! terminal: a sign-in method run in a terminal is reported, never run (`auth.terminal` is not
-//! advertised).
+//! client advertises plans, question forms, notices, compactions and boolean config options only:
+//! no URL questions, no file system, no terminal: a sign-in method run in a terminal is reported,
+//! never run (`auth.terminal` is not advertised).
+//!
+//! A session's config options come with it and with each change the agent tells
+//! ([`Update::ConfigOptions`](gargouille_model::agent::Update::ConfigOptions));
+//! [`Connection::set_config_option`] sets one, checked against what is offered first. Session
+//! modes are not used. Cancelling a turn reports its unfinished tool calls cancelled at once.
 //!
 //! What goes wrong is an [`AgentFailure`]: the program not installed, a sign-in required
 //! (`-32000`), an unknown session (`-32002`), another protocol version, the process crashed (with
@@ -49,7 +54,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use connection::Connection;
-use gargouille_model::agent::{AgentFailure, AnswerError, RequestId};
+use gargouille_model::agent::{AgentFailure, AnswerError, ConfigError, RequestId};
 
 /// How to start an agent: a program speaking ACP on its standard input and output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +85,9 @@ pub enum Error {
     /// The answer does not fit what was asked: nothing was sent.
     #[error("the answer is refused: {}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
     Answer(Vec<AnswerError>),
+    /// The session does not offer this config option, or this value for it: nothing was sent.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
 }
 
 impl Error {

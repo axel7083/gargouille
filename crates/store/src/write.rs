@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use gargouille_model::agent::ConfigValue;
 use gargouille_model::{Care, FeedEntry, Item, ItemKey, Quota, Revision, Section, Timestamp};
 
 use crate::read::Tier;
@@ -469,5 +470,30 @@ impl<'a> Writer<'a> {
             params![key.to_string(), version.0, tier.as_str(), now.0],
         )?;
         Ok(inserted > 0)
+    }
+
+    /// Remembers that the user set config option `config_id` of agent `agent`'s sessions to
+    /// `value`, replacing what they set before. Nothing lists choices: no change is recorded.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn set_agent_choice(
+        &mut self,
+        agent: &str,
+        config_id: &str,
+        value: &ConfigValue,
+        now: Timestamp,
+    ) -> Result<()> {
+        let (kind, value) = match value {
+            ConfigValue::Id(id) => ("id", id.clone()),
+            ConfigValue::Boolean(value) => ("boolean", value.to_string()),
+        };
+        self.transaction.execute(
+            "INSERT INTO agent_choices (agent, config_id, type, value, at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (agent, config_id) DO UPDATE SET type = ?3, value = ?4, at = ?5",
+            params![agent, config_id, kind, value, now.0],
+        )?;
+        Ok(())
     }
 }

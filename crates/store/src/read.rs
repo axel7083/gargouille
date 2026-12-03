@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use gargouille_model::agent::ConfigValue;
 use gargouille_model::{Care, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Revision, Section, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
@@ -435,6 +436,40 @@ impl<'a> Reader<'a> {
             )
             .optional()?
             .is_some())
+    }
+
+    /// What the user set for agent `agent`'s sessions: each config option's id and value, by id.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails, or a stored value is not one.
+    pub fn agent_choices(&self, agent: &str) -> Result<Vec<(String, ConfigValue)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT config_id, type, value FROM agent_choices WHERE agent = ?1 ORDER BY config_id")?;
+        let rows = statement.query_map([agent], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (config_id, kind, value) = row?;
+            let value = match (kind.as_str(), value.as_str()) {
+                ("id", _) => ConfigValue::Id(value),
+                ("boolean", "true") => ConfigValue::Boolean(true),
+                ("boolean", "false") => ConfigValue::Boolean(false),
+                _ => {
+                    return Err(Error::Corrupt {
+                        column: "agent_choices.value",
+                        reason: format!("{kind} {value:?}"),
+                    });
+                }
+            };
+            Ok((config_id, value))
+        })
+        .collect()
     }
 
     /// The write log, newest first.

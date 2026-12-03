@@ -6,14 +6,17 @@
 //! (answered "cancelled"), or when the agent withdraws it; [`Update::RequestClosed`] tells which.
 //! One arriving once its turn is cancelled, or once the agent stopped, is answered "cancelled" at
 //! once and only told closed: the user never sees it.
+//!
+//! What goes by is followed too: each session's config options, as last told, and its tool calls
+//! not yet ended, which cancelling a turn reports cancelled.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gargouille_model::agent::{
-    AnswerError, CloseReason, Event, PermissionAnswer, PermissionRequest, Question, QuestionAnswer, RequestId,
-    SessionId, SessionState, StopReason, Update,
+    AnswerError, CloseReason, ConfigOption, Event, PermissionAnswer, PermissionRequest, Question, QuestionAnswer,
+    RequestId, SessionId, SessionState, StopReason, ToolCall, ToolStatus, Update,
 };
 use tokio::sync::oneshot;
 
@@ -51,6 +54,10 @@ struct Inner {
     cancelling: HashSet<SessionId>,
     /// Closed for good ([`CloseReason::Stopped`]): nothing can answer any more.
     stopped: bool,
+    /// Each session's config options, as last told.
+    config: HashMap<SessionId, Vec<ConfigOption>>,
+    /// Each session's tool calls not yet ended, in the order they started.
+    unfinished: HashMap<SessionId, Vec<String>>,
 }
 
 struct Pending {
@@ -98,10 +105,56 @@ impl Requests {
         })
     }
 
-    /// Gives `event` on, in order with the states.
+    /// Gives `event` on, in order with the states; follows the config options and tool calls it
+    /// tells.
     pub(crate) fn emit(&self, event: Event) {
-        let _inner = lock(&self.inner);
+        let mut inner = lock(&self.inner);
+        if let Some(session) = &event.session {
+            match &event.update {
+                Update::ConfigOptions(options) => {
+                    inner.config.insert(session.clone(), options.clone());
+                }
+                Update::ToolCall(ToolCall {
+                    id,
+                    status: Some(status),
+                    ..
+                }) => {
+                    let unfinished = inner.unfinished.entry(session.clone()).or_default();
+                    let known = unfinished.iter().position(|other| other == id);
+                    match (status.is_final(), known) {
+                        (true, Some(at)) => {
+                            unfinished.remove(at);
+                        }
+                        (false, None) => unfinished.push(id.clone()),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
         (self.on_event)(event);
+    }
+
+    /// `session`'s config options, as last told; `None` before any.
+    pub(crate) fn config_options(&self, session: &SessionId) -> Option<Vec<ConfigOption>> {
+        lock(&self.inner).config.get(session).cloned()
+    }
+
+    /// The turn of `session` is cancelled: each of its tool calls not yet ended is told
+    /// [`ToolStatus::Cancelled`] at once. What the agent tells about them afterwards still goes
+    /// by.
+    pub(crate) fn cancel_tool_calls(&self, session: &SessionId) {
+        let mut inner = lock(&self.inner);
+        for id in inner.unfinished.remove(session).unwrap_or_default() {
+            (self.on_event)(Event {
+                session: Some(session.clone()),
+                update: Update::ToolCall(ToolCall {
+                    id,
+                    status: Some(ToolStatus::Cancelled),
+                    ..ToolCall::default()
+                }),
+            });
+        }
     }
 
     /// A turn of `session` starts: `Running`.

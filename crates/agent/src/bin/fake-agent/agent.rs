@@ -25,6 +25,22 @@
 //!   it was answered (`refused -32602`);
 //! - `early-answer`: says how the last question asked outside a turn was answered
 //!   ([`AtInitialize::Ask`], [`Options::ask_at_new_session`]), `not answered` until it is;
+//! - `plans`: a checklist `plan-1`, a Markdown `plan-2`, `plan-1` emptied, `plan-2` removed, and
+//!   a plan it never sent removed;
+//! - `config-update`: changes the model to `smart` itself and tells every option
+//!   (`config_option_update`), with one of a type no version has;
+//! - `commands`: offers `/echo` (with an input hint) and `/review`, then only `/echo`;
+//! - `/echo <text>`: says `text`; `/review`: says `reviewed`;
+//! - `usage`: tells its usage with a cost, then without;
+//! - `notice`: one notice of each severity, and one of its own (`_fake`), when the client
+//!   advertised notices; `no notice` otherwise;
+//! - `compaction`: compaction `cmp-1` started, two summary chunks, then completed; `cmp-2` of a
+//!   status of its own (`_paused`) with an error, then cancelled with its summary and error
+//!   cleared; a chunk of `cmp-3`, never started; when the client advertised compaction, `no
+//!   compaction` otherwise;
+//! - `info`: the session's title and last activity, then the title cleared (the time unchanged);
+//! - `tools-wait`: tool calls `tool-1` in progress, `tool-2` pending and `tool-3` completed, waits
+//!   for the turn to be cancelled, then completes `tool-1` and ends `Cancelled`;
 //! - anything else: `Hello, ` and `world` (one message), a plan, a tool call started then
 //!   completed, the plan again with its step done, `EndTurn`. The plan is a `plan_update` when the
 //!   client advertised `plan`, a v1 `plan` otherwise.
@@ -36,9 +52,11 @@
 //! so the next process is signed in too. With [`Options::logout`], it advertises `logout`, which
 //! removes the file. [`Options::at_initialize`] can ask a question scoped to the `initialize`
 //! request before answering it, or then fail it; [`Options::ask_at_new_session`] asks one about
-//! the new session as it answers `session/new`.
+//! the new session as it answers `session/new`. With [`Options::session_config`], a session has
+//! config options ([`FakeConfig`]): a grouped `model`, an `effort` whose values depend on the
+//! model, and a boolean `fast`; `session/set_config_option` changes them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -48,13 +66,17 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::Error as SchemaError;
 use agent_client_protocol::v1::schema::{
     AgentAuthCapabilities, AgentCapabilities, AuthMethod, AuthMethodAgent, AuthMethodTerminal, AuthenticateRequest,
-    AuthenticateResponse, CancelNotification, CloseSessionRequest, CloseSessionResponse, ContentBlock, ContentChunk,
-    Diff, Implementation, InitializeRequest, InitializeResponse, LogoutCapabilities, LogoutRequest, LogoutResponse,
-    MessageId, NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind, Plan, PlanEntry,
-    PlanEntryPriority, PlanEntryStatus, PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse,
-    RequestPermissionOutcome, RequestPermissionRequest, SessionCapabilities, SessionCloseCapabilities, SessionId,
-    SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus,
-    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    AuthenticateResponse, AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, CancelNotification,
+    CloseSessionRequest, CloseSessionResponse, CompactionStatus, CompactionSummaryChunk, CompactionUpdate,
+    ContentBlock, ContentChunk, Cost, Diff, Implementation, InitializeRequest, InitializeResponse, LogoutCapabilities,
+    LogoutRequest, LogoutResponse, MessageId, NewSessionRequest, NewSessionResponse, Notice, NoticeSeverity,
+    PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanRemoved,
+    PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
+    SessionCapabilities, SessionCloseCapabilities, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigOptionValue, SessionConfigSelectGroup, SessionConfigSelectOption, SessionId, SessionInfoUpdate,
+    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
+    ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    UnstructuredCommandInput, UsageUpdate,
 };
 use agent_client_protocol::{ByteStreams, Client, UntypedMessage};
 use serde_json::json;
@@ -79,6 +101,9 @@ pub struct Options {
     /// (`--ask-at-new-session`): just before the answer, so the client always reads the question
     /// before it knows the session, as it may when the question follows the answer.
     pub ask_at_new_session: bool,
+    /// The config options a new session starts with, if any (`--config-options`: the default
+    /// ones).
+    pub session_config: Option<FakeConfig>,
 }
 
 /// What the fake agent does at `initialize` besides answering it.
@@ -104,18 +129,16 @@ where
     R: AsyncRead + Send + 'static,
     W: AsyncWrite + Send + 'static,
 {
-    let opened = Arc::new(Opened::default());
-    let (on_new, on_close) = (Arc::clone(&opened), Arc::clone(&opened));
+    let opened = Arc::new(Opened::new(options.session_config));
+    let (on_new, on_close, on_config) = (Arc::clone(&opened), Arc::clone(&opened), Arc::clone(&opened));
     let sign_in = options.sign_in;
     let (on_new_sign_in, on_authenticate, on_logout) = (sign_in.clone(), sign_in.clone(), sign_in.clone());
-    let logout = options.logout;
-    let exits = options.exits;
+    let (logout, exits) = (options.logout, options.exits);
     let cancelled = Arc::new(Notify::new());
     let on_cancel = Arc::clone(&cancelled);
     let client = Arc::new(Mutex::new(None::<InitializeRequest>));
     let on_initialize = Arc::clone(&client);
-    let can_close = options.closed.is_some();
-    let closed = options.closed;
+    let (can_close, closed) = (options.closed.is_some(), options.closed);
     let (at_initialize, ask_at_new_session) = (options.at_initialize, options.ask_at_new_session);
     let early_answer = Arc::new(Mutex::new(None::<String>));
     let (on_initialize_answer, on_new_answer) = (Arc::clone(&early_answer), Arc::clone(&early_answer));
@@ -142,11 +165,17 @@ where
                 if on_new_sign_in.as_ref().is_some_and(|file| !file.exists()) {
                     return responder.respond_with_error(agent_client_protocol::Error::auth_required());
                 }
-                let session = on_new.open();
+                let (session, options) = on_new.open();
                 if ask_at_new_session {
                     ask_early(&cx, &json!({ "sessionId": session }), Arc::clone(&on_new_answer))?;
                 }
-                responder.respond(NewSessionResponse::new(session))
+                responder.respond(NewSessionResponse::new(session).config_options(options))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: SetSessionConfigOptionRequest, responder, _cx| {
+                responder.respond_with_result(on_config.set_config(&request))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -181,17 +210,14 @@ where
                 if !opened.has(&request.session_id.0) {
                     return responder.respond_with_error(SchemaError::session_not_found(request.session_id).into());
                 }
-                let cancelled = Arc::clone(&cancelled);
-                let client = client.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                let early_answer = early_answer.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                let prompt_id = serde_json::to_value(responder.raw_id()).unwrap_or_default();
+                let asked = Asked {
+                    cancelled: Arc::clone(&cancelled),
+                    client: lock(&client).clone(),
+                    prompt_id: serde_json::to_value(responder.raw_id()).unwrap_or_default(),
+                    early_answer: lock(&early_answer).clone(),
+                    opened: Arc::clone(&opened),
+                };
                 cx.clone().spawn(async move {
-                    let asked = Asked {
-                        cancelled: &cancelled,
-                        client: client.as_ref(),
-                        prompt_id,
-                        early_answer,
-                    };
                     match turn(&cx, request, &asked, exits).await? {
                         Some(stop) => responder.respond(PromptResponse::new(stop)),
                         None => responder.respond_with_error(agent_client_protocol::Error::internal_error()),
@@ -254,30 +280,67 @@ fn close_session(
     Ok(CloseSessionResponse::new())
 }
 
-/// The sessions it opened.
-#[derive(Default)]
+/// The sessions it opened, with their config options.
 struct Opened {
     next: AtomicU32,
-    ids: Mutex<HashSet<String>>,
+    ids: Mutex<HashMap<String, Option<FakeConfig>>>,
+    /// The config options a new session starts with.
+    start: Option<FakeConfig>,
 }
 
 impl Opened {
-    fn open(&self) -> String {
+    fn new(start: Option<FakeConfig>) -> Self {
+        Self {
+            next: AtomicU32::new(0),
+            ids: Mutex::default(),
+            start,
+        }
+    }
+
+    /// A new session: its id, and its config options if it has some.
+    fn open(&self) -> (String, Option<Vec<SessionConfigOption>>) {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         let id = format!("fake-{}-{number}", std::process::id());
-        self.ids
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id.clone());
-        id
+        lock(&self.ids).insert(id.clone(), self.start.clone());
+        (id, self.start.as_ref().map(FakeConfig::options))
     }
 
     fn has(&self, id: &str) -> bool {
-        self.ids.lock().unwrap_or_else(PoisonError::into_inner).contains(id)
+        lock(&self.ids).contains_key(id)
     }
 
     fn close(&self, id: &str) -> bool {
-        self.ids.lock().unwrap_or_else(PoisonError::into_inner).remove(id)
+        lock(&self.ids).remove(id).is_some()
+    }
+
+    /// `session/set_config_option`: every option once set; `-32602` for an option or a value
+    /// not offered.
+    fn set_config(
+        &self,
+        request: &SetSessionConfigOptionRequest,
+    ) -> agent_client_protocol::Result<SetSessionConfigOptionResponse> {
+        let mut ids = lock(&self.ids);
+        let Some(Some(config)) = ids.get_mut(&*request.session_id.0) else {
+            return Err(SchemaError::session_not_found(request.session_id.clone()).into());
+        };
+        config
+            .set(&request.config_id.0, &request.value)
+            .map_err(|()| agent_client_protocol::Error::invalid_params())?;
+        Ok(SetSessionConfigOptionResponse::new(config.options()))
+    }
+
+    /// The agent changes `session`'s model itself ([`FakeConfig::changed_by_the_agent`]): the
+    /// `session/update` telling it.
+    fn changed_by_the_agent(&self, session: &str) -> serde_json::Value {
+        let mut ids = lock(&self.ids);
+        let options = ids
+            .get_mut(session)
+            .map(|config| config.get_or_insert_with(FakeConfig::default))
+            .map_or_default(FakeConfig::changed_by_the_agent);
+        json!({
+            "sessionId": session,
+            "update": { "sessionUpdate": "config_option_update", "configOptions": options },
+        })
     }
 }
 
@@ -321,25 +384,27 @@ fn initialized(version: ProtocolVersion, can_close: bool, sign_in: bool, logout:
 }
 
 /// What a turn knows besides its prompt.
-struct Asked<'a> {
+struct Asked {
     /// Notified by `session/cancel`.
-    cancelled: &'a Notify,
+    cancelled: Arc<Notify>,
     /// What the client sent at `initialize`.
-    client: Option<&'a InitializeRequest>,
+    client: Option<InitializeRequest>,
     /// The prompt request's id, for a question scoped to it.
     prompt_id: serde_json::Value,
     /// How the last question asked outside a turn was answered.
     early_answer: Option<String>,
+    /// The sessions, with their config options.
+    opened: Arc<Opened>,
 }
 
 /// A turn: how it ends, `None` for an error.
 async fn turn(
     cx: &ConnectionTo<Client>,
     request: PromptRequest,
-    asked: &Asked<'_>,
+    asked: &Asked,
     exits: bool,
 ) -> agent_client_protocol::Result<Option<StopReason>> {
-    let (cancelled, client) = (asked.cancelled, asked.client);
+    let (cancelled, client) = (&asked.cancelled, asked.client.as_ref());
     let session = request.session_id;
     let prompt = match request.prompt.first() {
         Some(ContentBlock::Text(text)) => text.text.clone(),
@@ -374,6 +439,25 @@ async fn turn(
             say(message(&said, "msg-1"))?;
             return Ok(Some(stop));
         }
+        "plans" | "commands" | "usage" | "info" | "notice" | "compaction" => {
+            for update in told(&prompt, client) {
+                say(update)?;
+            }
+        }
+        "/review" => say(message("reviewed", "msg-1"))?,
+        echo if echo.starts_with("/echo ") => say(message(&echo["/echo ".len()..], "msg-1"))?,
+        "config-update" => {
+            let update = asked.opened.changed_by_the_agent(&session.0);
+            cx.send_notification(UntypedMessage::new("session/update", update)?)?;
+        }
+        "tools-wait" => {
+            for update in told(&prompt, client) {
+                say(update)?;
+            }
+            cancelled.notified().await;
+            say(completed("tool-1"))?;
+            return Ok(Some(StopReason::Cancelled));
+        }
         "early-answer" => say(message(
             asked.early_answer.as_deref().unwrap_or("not answered"),
             "msg-1",
@@ -391,19 +475,7 @@ async fn turn(
             // Reaped when it ends; it outlives this agent unless the client ends the whole tree.
             std::thread::spawn(move || child.wait());
         }
-        "client" => {
-            let said = client.map_or_else(String::new, |client| {
-                let info = client.client_info.as_ref();
-                format!(
-                    "{} {} {}\n{}",
-                    info.map_or("", |info| info.name.as_str()),
-                    info.map_or("", |info| info.version.as_str()),
-                    info.and_then(|info| info.title.as_deref()).unwrap_or_default(),
-                    serde_json::to_string(&client.client_capabilities).unwrap_or_default(),
-                )
-            });
-            say(message(&said, "msg-1"))?;
-        }
+        "client" => say(message(&client_said(client), "msg-1"))?,
         _ => {
             let advertised = client.is_some_and(|client| client.client_capabilities.plan.is_some());
             say(message("Hello, ", "msg-1"))?;
@@ -414,10 +486,7 @@ async fn turn(
                     .kind(ToolKind::Read)
                     .status(ToolCallStatus::InProgress),
             ))?;
-            say(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                "call-1",
-                ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
-            )))?;
+            say(completed("call-1"))?;
             say(plan(advertised, PlanEntryStatus::Completed))?;
         }
     }
@@ -429,7 +498,7 @@ async fn ask(
     cx: &ConnectionTo<Client>,
     session: &SessionId,
     prompt: &str,
-    asked: &Asked<'_>,
+    asked: &Asked,
 ) -> agent_client_protocol::Result<(String, StopReason)> {
     let said = match prompt {
         "permission" => {
@@ -438,7 +507,7 @@ async fn ask(
         }
         "permission-wait" => {
             let permission = cx.send_request(permission_request(session));
-            let question = forms(asked.client).then(|| {
+            let question = forms(asked.client.as_ref()).then(|| {
                 let scope = json!({ "sessionId": session.0 });
                 cx.send_request(elicitation(
                     &scope,
@@ -470,7 +539,7 @@ async fn ask(
             }
         }
         "question" | "request-question" => {
-            if forms(asked.client) {
+            if forms(asked.client.as_ref()) {
                 let scope = if prompt == "question" {
                     json!({ "sessionId": session.0 })
                 } else {
@@ -505,6 +574,231 @@ async fn ask(
         _ => unreachable!("not a prompt asking something"),
     };
     Ok((said, StopReason::EndTurn))
+}
+
+/// Who the client said it is, then its capabilities as JSON.
+fn client_said(client: Option<&InitializeRequest>) -> String {
+    client.map_or_else(String::new, |client| {
+        let info = client.client_info.as_ref();
+        format!(
+            "{} {} {}\n{}",
+            info.map_or("", |info| info.name.as_str()),
+            info.map_or("", |info| info.version.as_str()),
+            info.and_then(|info| info.title.as_deref()).unwrap_or_default(),
+            serde_json::to_string(&client.client_capabilities).unwrap_or_default(),
+        )
+    })
+}
+
+fn completed(id: &str) -> SessionUpdate {
+    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+        id.to_owned(),
+        ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
+    ))
+}
+
+/// What prompt `plans`, `commands`, `usage`, `info`, `notice`, `compaction` or `tools-wait` (before
+/// the cancel) tells; a notice or a compaction only when `client` advertised them.
+fn told(prompt: &str, client: Option<&InitializeRequest>) -> Vec<SessionUpdate> {
+    let plan = |content| SessionUpdate::PlanUpdate(PlanUpdate::new(content));
+    let compaction = SessionUpdate::CompactionUpdate;
+    let chunk =
+        |id, text| SessionUpdate::CompactionSummaryChunk(CompactionSummaryChunk::new(id, ContentBlock::from(text)));
+    match prompt {
+        "plans" => vec![
+            plan(PlanUpdateContent::items(
+                "plan-1",
+                vec![PlanEntry::new(
+                    "Read the issue",
+                    PlanEntryPriority::High,
+                    PlanEntryStatus::Pending,
+                )],
+            )),
+            plan(PlanUpdateContent::markdown("plan-2", "# Plan\n\n1. Fix it\n")),
+            plan(PlanUpdateContent::items("plan-1", Vec::new())),
+            SessionUpdate::PlanRemoved(PlanRemoved::new("plan-2")),
+            SessionUpdate::PlanRemoved(PlanRemoved::new("plan-never")),
+        ],
+        "commands" => {
+            let echo = AvailableCommand::new("echo", "Say it again").input(AvailableCommandInput::Unstructured(
+                UnstructuredCommandInput::new("what to say"),
+            ));
+            vec![
+                SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
+                    echo.clone(),
+                    AvailableCommand::new("review", "Review the changes"),
+                ])),
+                SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![echo])),
+            ]
+        }
+        "usage" => vec![
+            SessionUpdate::UsageUpdate(UsageUpdate::new(53_000, 200_000).cost(Cost::new(0.045, "USD"))),
+            SessionUpdate::UsageUpdate(UsageUpdate::new(54_000, 200_000)),
+        ],
+        "info" => vec![
+            SessionUpdate::SessionInfoUpdate(
+                SessionInfoUpdate::new()
+                    .title("Fix the tests")
+                    .updated_at("2026-12-03T10:00:00Z"),
+            ),
+            SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new().title(None::<String>)),
+        ],
+        "notice" | "compaction" if !advertised(client, &format!("/session/{}", capability(prompt))) => {
+            vec![message(&format!("no {prompt}"), "msg-1")]
+        }
+        "tools-wait" => [
+            ("tool-1", ToolCallStatus::InProgress),
+            ("tool-2", ToolCallStatus::Pending),
+            ("tool-3", ToolCallStatus::Completed),
+        ]
+        .into_iter()
+        .map(|(id, status)| {
+            SessionUpdate::ToolCall(
+                ToolCall::new(id, "Run the tests")
+                    .kind(ToolKind::Execute)
+                    .status(status),
+            )
+        })
+        .collect(),
+        "notice" => [
+            NoticeSeverity::Info,
+            NoticeSeverity::Warning,
+            NoticeSeverity::Error,
+            NoticeSeverity::Other("_fake".to_owned()),
+        ]
+        .into_iter()
+        .map(|severity| {
+            SessionUpdate::Notice(
+                Notice::new(severity, "MCP server unavailable").description("Continuing without it.".to_owned()),
+            )
+        })
+        .collect(),
+        "compaction" => vec![
+            compaction(CompactionUpdate::new("cmp-1", CompactionStatus::InProgress)),
+            chunk("cmp-1", "## Kept\n"),
+            chunk("cmp-1", "The plan."),
+            compaction(CompactionUpdate::new("cmp-1", CompactionStatus::Completed)),
+            compaction(
+                CompactionUpdate::new("cmp-2", CompactionStatus::Other("_paused".to_owned()))
+                    .summary(vec![ContentBlock::from("Partial")])
+                    .error("Out of tokens"),
+            ),
+            compaction(
+                CompactionUpdate::new("cmp-2", CompactionStatus::Cancelled)
+                    .summary(Vec::new())
+                    .error(None::<String>),
+            ),
+            chunk("cmp-3", "Orphan"),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// The client capability under `session` a prompt needs.
+fn capability(prompt: &str) -> &str {
+    if prompt == "notice" { "notices" } else { prompt }
+}
+
+/// Whether the client advertised the capability at `pointer` in its capabilities.
+fn advertised(client: Option<&InitializeRequest>, pointer: &str) -> bool {
+    client.is_some_and(|client| {
+        serde_json::to_value(&client.client_capabilities)
+            .ok()
+            .and_then(|capabilities| capabilities.pointer(pointer).cloned())
+            .is_some_and(|capability| !capability.is_null())
+    })
+}
+
+/// A session's config options: `model` (grouped: `fast`, recommended; `smart`), `effort` (`low`
+/// and `medium`, and `high` with `smart` only) and `fast` (a boolean).
+#[derive(Debug, Clone)]
+pub struct FakeConfig {
+    model: String,
+    effort: String,
+    fast: bool,
+}
+
+impl Default for FakeConfig {
+    fn default() -> Self {
+        Self {
+            model: "fast".to_owned(),
+            effort: "low".to_owned(),
+            fast: false,
+        }
+    }
+}
+
+impl FakeConfig {
+    fn efforts(&self) -> &'static [&'static str] {
+        if self.model == "smart" {
+            &["low", "medium", "high"]
+        } else {
+            &["low", "medium"]
+        }
+    }
+
+    /// Every option, in its order: model, effort, fast.
+    fn options(&self) -> Vec<SessionConfigOption> {
+        let model = SessionConfigOption::select(
+            "model",
+            "Model",
+            self.model.clone(),
+            vec![
+                SessionConfigSelectGroup::new(
+                    "recommended",
+                    "Recommended",
+                    vec![SessionConfigSelectOption::new("fast", "Fast").description("For everyday tasks".to_owned())],
+                ),
+                SessionConfigSelectGroup::new("more", "More", vec![SessionConfigSelectOption::new("smart", "Smart")]),
+            ],
+        )
+        .category(SessionConfigOptionCategory::Model);
+        let effort = SessionConfigOption::select(
+            "effort",
+            "Effort",
+            self.effort.clone(),
+            self.efforts()
+                .iter()
+                .map(|effort| SessionConfigSelectOption::new(*effort, effort.to_uppercase()))
+                .collect::<Vec<_>>(),
+        )
+        .category(SessionConfigOptionCategory::ThoughtLevel);
+        let fast = SessionConfigOption::boolean("fast", "Fast mode", self.fast)
+            .description("Answers sooner".to_owned())
+            .category(SessionConfigOptionCategory::Other("speed".to_owned()));
+        vec![model, effort, fast]
+    }
+
+    /// The agent changes the model to `smart` itself: every option, as JSON, with one of a type no
+    /// version has.
+    fn changed_by_the_agent(&mut self) -> serde_json::Value {
+        let _ = self.set("model", &SessionConfigOptionValue::value_id("smart"));
+        let mut options = serde_json::to_value(self.options()).unwrap_or_default();
+        if let Some(options) = options.as_array_mut() {
+            options.push(json!({ "id": "dial", "name": "Dial", "type": "_dial", "currentValue": 3 }));
+        }
+        options
+    }
+
+    /// Sets option `id`; the effort goes back to `low` when the model no longer offers it.
+    fn set(&mut self, id: &str, value: &SessionConfigOptionValue) -> Result<(), ()> {
+        match (id, value.as_value_id().map(|value| &*value.0), value.as_bool()) {
+            ("model", Some(model @ ("fast" | "smart")), _) => {
+                model.clone_into(&mut self.model);
+                if !self.efforts().contains(&self.effort.as_str()) {
+                    "low".clone_into(&mut self.effort);
+                }
+            }
+            ("effort", Some(effort), _) if self.efforts().contains(&effort) => effort.clone_into(&mut self.effort),
+            ("fast", None, Some(fast)) => self.fast = fast,
+            _ => return Err(()),
+        }
+        Ok(())
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether the client advertised question forms.

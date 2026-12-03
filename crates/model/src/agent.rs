@@ -4,12 +4,19 @@
 //! are mapped onto them by `gargouille-agent`.
 //!
 //! What an agent asks the user (a permission, a question) is in `requests`: never answered for
-//! them.
+//! them. A session's config options are in `config`; its commands, usage, notices and
+//! compactions in `info`.
 
+mod config;
+mod info;
 mod requests;
 
 use std::path::PathBuf;
 
+pub use config::{
+    ConfigCategory, ConfigChoice, ConfigChoices, ConfigError, ConfigGroup, ConfigKind, ConfigOption, ConfigValue,
+};
+pub use info::{Command, CompactionStatus, Cost, NoticeSeverity, Patch, SummaryContent};
 pub use requests::{
     AnswerError, ChoiceOption, CloseReason, Field, FieldKind, PermissionAnswer, PermissionKind, PermissionOption,
     PermissionRequest, Question, QuestionAnswer, RequestId, TextFormat, Value,
@@ -42,17 +49,69 @@ pub enum Update {
     Message(MessageChunk),
     /// A tool call started or changed.
     ToolCall(ToolCall),
-    /// A plan, whole: it replaces the plan with the same id.
+    /// A plan, whole: it replaces the plan with the same id, whatever its type. An empty
+    /// checklist is empty, and may be hidden.
     Plan {
         /// The plan's id, unique in the session.
         id: String,
         /// The plan.
         plan: Plan,
     },
-    /// The plan with this id is gone.
+    /// The plan with this id is gone (cancelled): an id not known is ignored.
     PlanRemoved {
         /// The plan's id.
         id: String,
+    },
+    /// The session's config options, all of them in the agent's order: they replace the ones
+    /// before.
+    ConfigOptions(Vec<ConfigOption>),
+    /// The slash commands the agent offers, all of them: they replace the ones before.
+    Commands(Vec<Command>),
+    /// How full the session's context is, and what it has cost.
+    Usage {
+        /// Tokens in the context.
+        used: u64,
+        /// The context's size, in tokens.
+        size: u64,
+        /// What the session has cost so far, when the agent says.
+        cost: Option<Cost>,
+    },
+    /// Something for the user to see now, not part of the conversation: never stored or
+    /// replayed, and nothing depends on it being seen.
+    Notice {
+        /// How it presents itself.
+        severity: NoticeSeverity,
+        /// Plain text, never empty, standing alone.
+        title: String,
+        /// More, plain text.
+        description: Option<String>,
+    },
+    /// A compaction of the context started or changed: a patch of the compaction with this id,
+    /// placed where it was first seen. One first seen starts in progress, without a summary or
+    /// an error.
+    Compaction {
+        /// Its id, unique in the session.
+        id: String,
+        /// Where it stands.
+        status: CompactionStatus,
+        /// What the context keeps, replaced whole; `Cleared` empties it.
+        summary: Patch<Vec<SummaryContent>>,
+        /// What went wrong, for the user.
+        error: Patch<String>,
+    },
+    /// A piece appended to a compaction's summary; a compaction first seen here is in progress.
+    CompactionSummary {
+        /// The compaction's id.
+        id: String,
+        /// The piece.
+        content: SummaryContent,
+    },
+    /// The session's title or last activity changed: a patch.
+    SessionInfo {
+        /// Its title.
+        title: Patch<String>,
+        /// When it was last active, ISO 8601 as the agent sent it.
+        updated_at: Patch<String>,
     },
     /// What the session is doing.
     State(SessionState),
@@ -67,7 +126,7 @@ pub enum Update {
         /// Why.
         why: CloseReason,
     },
-    /// Anything else (commands, modes, usage, non-text content, updates of a later version…):
+    /// Anything else (modes, which are not used; non-text content; updates of a later version…):
     /// not shown yet.
     Other,
 }
@@ -179,8 +238,17 @@ pub enum ToolStatus {
     Completed,
     /// Failed.
     Failed,
-    /// Cancelled (ACP v2; v1 never sends it).
+    /// Cancelled: ACP v2 sends it; over v1 the client marks so every unfinished tool call of a
+    /// turn it cancels.
     Cancelled,
+}
+
+impl ToolStatus {
+    /// It ended: completed, failed or cancelled.
+    #[must_use]
+    pub fn is_final(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
 }
 
 /// A plan of the agent.

@@ -10,18 +10,20 @@ use std::sync::{Arc, Mutex};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AuthMethod, AuthenticateRequest, CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock,
-    CreateElicitationResponse, ElicitationCapabilities, ElicitationFormCapabilities, Implementation, InitializeRequest,
-    InitializeResponse, LogoutRequest, NewSessionRequest, PlanCapabilities, PromptRequest, RequestPermissionRequest,
-    SessionNotification, TextContent,
+    AuthMethod, AuthenticateRequest, BooleanConfigOptionCapabilities, CancelNotification, ClientCapabilities,
+    ClientSessionCapabilities, CloseSessionRequest, CompactionCapabilities, ContentBlock, CreateElicitationResponse,
+    ElicitationCapabilities, ElicitationFormCapabilities, Implementation, InitializeRequest, InitializeResponse,
+    LogoutRequest, NewSessionRequest, NoticeCapabilities, PlanCapabilities, PromptRequest, RequestPermissionRequest,
+    SessionConfigOptionValue, SessionConfigOptionsCapabilities, SessionNotification, SetSessionConfigOptionRequest,
+    TextContent,
 };
 use agent_client_protocol::{
     ByteStreams, Client, ErrorCode, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, Protocol,
     Responder, UntypedMessage,
 };
 use gargouille_model::agent::{
-    AgentFailure, AgentInfo, AgentReport, Event, PromptSupport, SessionId, SessionSupport, SignInKind, SignInMethod,
-    StopReason, Update,
+    AgentFailure, AgentInfo, AgentReport, ConfigOption, ConfigValue, Event, PromptSupport, SessionId, SessionSupport,
+    SignInKind, SignInMethod, StopReason, Update,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
@@ -158,9 +160,30 @@ impl Wire {
         Ok(())
     }
 
-    pub(crate) async fn new_session(&self, folder: &Path) -> Result<SessionId> {
+    /// Opens a session in `folder`: its id, and its config options when the agent gave some (its
+    /// modes are ignored).
+    pub(crate) async fn new_session(&self, folder: &Path) -> Result<(SessionId, Option<Vec<ConfigOption>>)> {
         let session = self.request(NewSessionRequest::new(folder), None).await?;
-        Ok(SessionId(session.session_id.0.to_string()))
+        Ok((
+            SessionId(session.session_id.0.to_string()),
+            session.config_options.map(update::config_options),
+        ))
+    }
+
+    /// Sets config option `id` of `session`; resolves with all of them, as the agent answered.
+    pub(crate) async fn set_config_option(
+        &self,
+        session: &SessionId,
+        id: &str,
+        value: ConfigValue,
+    ) -> Result<Vec<ConfigOption>> {
+        let value = match value {
+            ConfigValue::Id(id) => SessionConfigOptionValue::value_id(id),
+            ConfigValue::Boolean(value) => SessionConfigOptionValue::boolean(value),
+        };
+        let request = SetSessionConfigOptionRequest::new(wire_session(session), id.to_owned(), value);
+        let answer = self.request(request, Some(session)).await?;
+        Ok(update::config_options(answer.config_options))
     }
 
     /// Sends `text`; resolves with the agent's answer.
@@ -239,15 +262,24 @@ impl Wire {
     }
 }
 
-/// `initialize`: who the client is, and only what this crate handles: plans and question forms. No
-/// URL questions, file system, terminal, subagents, notices or compaction.
+/// `initialize`: who the client is, and only what this crate handles: plans, question forms,
+/// notices, compactions and boolean config options. No URL questions, file system, terminal or
+/// subagents.
 fn initialize() -> InitializeRequest {
     InitializeRequest::new(ProtocolVersion::V1)
         .client_info(Implementation::new("gargouille", env!("CARGO_PKG_VERSION")).title("Gargouille"))
         .client_capabilities(
             ClientCapabilities::new()
                 .plan(PlanCapabilities::new())
-                .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new())),
+                .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()))
+                .session(
+                    ClientSessionCapabilities::new()
+                        .notices(NoticeCapabilities::new())
+                        .compaction(CompactionCapabilities::new())
+                        .config_options(
+                            SessionConfigOptionsCapabilities::new().boolean(BooleanConfigOptionCapabilities::new()),
+                        ),
+                ),
         )
 }
 

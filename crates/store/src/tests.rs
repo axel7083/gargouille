@@ -508,3 +508,69 @@ fn details_are_stored_and_touch_only_when_they_change() {
         (sections, Some("e2"), Timestamp(6))
     );
 }
+
+#[test]
+fn an_agents_choices_are_remembered_replaced_and_kept_per_agent() {
+    use gargouille_model::agent::ConfigValue;
+
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let choose = |agent: &str, id: &str, value: ConfigValue| {
+        store
+            .write(|w| w.set_agent_choice(agent, id, &value, Timestamp(1)))
+            .unwrap()
+    };
+    choose("claude", "model", ConfigValue::Id("opus".into()));
+    choose("claude", "fast", ConfigValue::Boolean(true));
+    choose("codex", "model", ConfigValue::Id("gpt".into()));
+    let ((), commit) = choose("claude", "model", ConfigValue::Id("sonnet".into()));
+    // Nothing lists them.
+    assert_eq!(commit.changes, []);
+
+    drop(store);
+    let store = open(&dir.db());
+    assert_eq!(
+        store.read(|r| r.agent_choices("claude")).unwrap(),
+        [
+            ("fast".to_owned(), ConfigValue::Boolean(true)),
+            ("model".to_owned(), ConfigValue::Id("sonnet".into())),
+        ]
+    );
+    assert_eq!(
+        store.read(|r| r.agent_choices("codex")).unwrap(),
+        [("model".to_owned(), ConfigValue::Id("gpt".into()))]
+    );
+    assert_eq!(store.read(|r| r.agent_choices("opencode")).unwrap(), []);
+}
+
+#[test]
+fn a_database_at_the_first_migration_gains_agent_choices_and_keeps_its_data() {
+    use gargouille_model::agent::ConfigValue;
+
+    let dir = TempDir::new();
+    let mut connection = rusqlite::Connection::open(dir.db()).unwrap();
+    let transaction = connection.transaction().unwrap();
+    transaction.execute_batch(crate::MIGRATIONS[0]).unwrap();
+    transaction.pragma_update(None, "user_version", 1).unwrap();
+    transaction
+        .execute(
+            "INSERT INTO item_state (key, done_at, rev) VALUES (?1, 5, 1)",
+            [key(1).to_string()],
+        )
+        .unwrap();
+    transaction.commit().unwrap();
+    drop(connection);
+
+    let store = open(&dir.db());
+    assert_eq!(
+        store.read(|r| r.user_state(&key(1))).unwrap().done_at,
+        Some(Timestamp(5))
+    );
+    store
+        .write(|w| w.set_agent_choice("fake", "fast", &ConfigValue::Boolean(false), Timestamp(1)))
+        .unwrap();
+    assert_eq!(
+        store.read(|r| r.agent_choices("fake")).unwrap(),
+        [("fast".to_owned(), ConfigValue::Boolean(false))]
+    );
+}

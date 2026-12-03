@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gargouille_model::agent::{
-    AgentFailure, AgentReport, CloseReason, Event, PermissionAnswer, QuestionAnswer, RequestId, SessionId, SignInKind,
-    StopReason,
+    AgentFailure, AgentReport, CloseReason, ConfigError, ConfigOption, ConfigValue, Event, PermissionAnswer,
+    QuestionAnswer, RequestId, SessionId, SignInKind, StopReason, Update,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -179,7 +179,8 @@ impl Connection {
         self.explain(signed_out).await
     }
 
-    /// Opens a session in `folder`.
+    /// Opens a session in `folder`. The config options the agent answered with are given to
+    /// `on_event` ([`Update::ConfigOptions`]) before this resolves.
     ///
     /// # Errors
     ///
@@ -187,9 +188,49 @@ impl Connection {
     pub async fn new_session(&self, folder: &Path) -> Result<SessionId> {
         let folder = std::path::absolute(folder).map_err(Error::other)?;
         let session = self.wire.new_session(&folder).await;
-        let session = self.explain(session).await?;
+        let (session, options) = self.explain(session).await?;
+        if let Some(options) = options {
+            self.requests.emit(Event {
+                session: Some(session.clone()),
+                update: Update::ConfigOptions(options),
+            });
+        }
         lock(&self.sessions).push(session.clone());
         Ok(session)
+    }
+
+    /// `session`'s config options, as the agent last told them; none before it did.
+    #[must_use]
+    pub fn config_options(&self, session: &SessionId) -> Vec<ConfigOption> {
+        self.requests.config_options(session).unwrap_or_default()
+    }
+
+    /// Sets config option `id` of `session` to `value`: a value id the select offers, a boolean
+    /// for a boolean. The agent answers with every option, since one may change others: they are
+    /// given to `on_event` ([`Update::ConfigOptions`]) and returned.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] when the session has no such option or it does not take `value`: nothing
+    /// is sent; the agent's failure when it refuses.
+    pub async fn set_config_option(
+        &self,
+        session: &SessionId,
+        id: &str,
+        value: ConfigValue,
+    ) -> Result<Vec<ConfigOption>> {
+        self.config_options(session)
+            .iter()
+            .find(|option| option.id == id)
+            .ok_or_else(|| ConfigError::UnknownOption(id.to_owned()))?
+            .check(&value)?;
+        let options = self.wire.set_config_option(session, id, value).await;
+        let options = self.explain(options).await?;
+        self.requests.emit(Event {
+            session: Some(session.clone()),
+            update: Update::ConfigOptions(options.clone()),
+        });
+        Ok(options)
     }
 
     /// Sends `text` to `session`; resolves when the turn ends, after its updates were given to
@@ -227,9 +268,12 @@ impl Connection {
     /// Asks the agent to end `session`'s current turn: its prompt resolves with
     /// [`StopReason::Cancelled`]. Updates sent until then still arrive.
     ///
-    /// As ACP v1 asks: `session/cancel` is sent, then every request of the session still waiting
-    /// for the user is answered "cancelled" (a question `cancel`), and closed
-    /// ([`CloseReason::TurnCancelled`]).
+    /// As ACP v1 asks: `session/cancel` is sent, then each tool call of the session not yet
+    /// ended is told [`ToolStatus::Cancelled`] (what the agent tells about it afterwards still
+    /// arrives), and every request of the session still waiting for the user is answered
+    /// "cancelled" (a question `cancel`), and closed ([`CloseReason::TurnCancelled`]).
+    ///
+    /// [`ToolStatus::Cancelled`]: gargouille_model::agent::ToolStatus::Cancelled
     ///
     /// # Errors
     ///
@@ -237,6 +281,7 @@ impl Connection {
     pub fn cancel(&self, session: &SessionId) -> Result<()> {
         lock(&self.cancelled).insert(session.clone());
         let sent = self.wire.cancel(session);
+        self.requests.cancel_tool_calls(session);
         self.requests.close_session(session, CloseReason::TurnCancelled);
         sent
     }

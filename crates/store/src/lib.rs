@@ -39,7 +39,10 @@ const CACHE_TABLES: &[&str] = &[
     "connection_state",
     "items",
 ];
-const MIGRATIONS: &[&str] = &[include_str!("../sql/user/0001.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../sql/user/0001.sql"),
+    include_str!("../sql/user/0002.sql"),
+];
 const READERS: usize = 3;
 
 /// The database.

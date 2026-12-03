@@ -76,9 +76,10 @@ fn frame(place: &'static str, body: impl IntoElement, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The width of the list beside the rail: the same in every place, so switching places moves
+/// The width of the side panels, the list beside the rail and the details on the right, by
+/// default the same; the same in every place, so switching places moves
 /// nothing. One width for the whole app, resized by its handle and kept.
-const LIST: Width = Width::Dock;
+const SIDE: Width = Width::ListPane;
 
 /// An island `width` wide, or taking what is left when `None`.
 fn island(id: &'static str, label: &'static str, width: Option<Width>) -> Island {
@@ -112,7 +113,7 @@ fn panel(
 
 /// The details on the right: its header, then what the frame puts in it.
 fn details_island() -> Island {
-    island("details", "Details", Some(Width::ListPane)).child(panel(
+    island("details", "Details", Some(SIDE)).child(panel(
         "details-header",
         "Details",
         None,
@@ -129,7 +130,7 @@ fn views_list(selected: &'static str) -> Island {
             .count(count)
             .active(id == selected)
     };
-    island("views", "Views", Some(LIST))
+    island("views", "Views", Some(SIDE))
         .child(panel(
             "views-header",
             "Views",
@@ -308,7 +309,7 @@ fn details_of_item() -> Div {
 
 /// The inbox, in the agent's groups.
 fn inbox_list(show: bool) -> Island {
-    island("inbox", "Inbox", Some(LIST))
+    island("inbox", "Inbox", Some(SIDE))
         .child(panel(
             "inbox-header",
             "Inbox",
@@ -554,7 +555,7 @@ fn session_row(
 
 /// The Agents place: every session, by what it needs.
 fn sessions_list(selected: usize) -> Island {
-    let island = island("agents", "Agents", Some(LIST)).child(panel(
+    let island = island("agents", "Agents", Some(SIDE)).child(panel(
         "agents-header",
         "Agents",
         Some(6),

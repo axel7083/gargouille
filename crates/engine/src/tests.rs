@@ -13,7 +13,7 @@ use gargouille_source::{
     Secrets, SourceKind, Target, TokenUse,
 };
 
-use crate::{Engine, EngineOptions, Error, InboxQuery, Origin, SourcesConfig, TokenStore};
+use crate::{AgentsConfig, Engine, EngineOptions, Error, InboxQuery, Origin, SourcesConfig, TokenStore};
 
 // ----- a fake source kind -----
 
@@ -226,9 +226,15 @@ fn start(dir: &TempDir, script: &Arc<Script>) -> Engine {
 
 /// An engine that reads its feeds only when asked.
 fn start_idle(dir: &TempDir, script: &Arc<Script>) -> Engine {
+    start_with_agents(dir, script, AgentsConfig::default())
+}
+
+/// An engine with `agents`, reading its feeds only when asked.
+fn start_with_agents(dir: &TempDir, script: &Arc<Script>, agents: AgentsConfig) -> Engine {
     Engine::start(EngineOptions {
         database: dir.0.join("gargouille.db"),
         sources: SourcesConfig::parse(SOURCES).unwrap(),
+        agents,
         kinds: vec![Arc::new(FakeKind(Arc::clone(script)))],
         tokens: Arc::new(FakeTokens),
         poll_interval: Duration::from_secs(3600),
@@ -600,11 +606,10 @@ fn a_frontend_that_listens_before_syncing_misses_nothing() {
 
 /// The fake agent `gargouille-agent` builds, next to this test binary's target directory: a
 /// workspace test run (`cargo test --workspace`, `cargo nextest run --workspace`) builds it.
-fn fake_agent() -> crate::AgentCommand {
+fn fake_agent() -> PathBuf {
     let name = format!("fake-agent{}", std::env::consts::EXE_SUFFIX);
     let exe = std::env::current_exe().unwrap();
-    let program = exe
-        .ancestors()
+    exe.ancestors()
         .map(|dir| dir.join(&name))
         .find(|candidate| candidate.is_file())
         .unwrap_or_else(|| {
@@ -612,12 +617,39 @@ fn fake_agent() -> crate::AgentCommand {
                 "no {name} above {}: run the tests of the whole workspace",
                 exe.display()
             )
-        });
-    crate::AgentCommand {
-        program,
+        })
+}
+
+/// An engine whose `agents.toml` (in `dir`) has the fake agent as `fake`, the default, with
+/// `args`; and `missing`, whose program is nowhere.
+fn start_with_fake_agent(dir: &TempDir, args: &[&str]) -> Engine {
+    let path = dir.0.join("agents.toml");
+    let mut file = crate::AgentsFile::open(&path).unwrap();
+    file.set_agent(&crate::NewAgent {
+        id: "fake".into(),
+        name: "Fake".into(),
+        command: fake_agent().display().to_string(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        env: Vec::new(),
+    })
+    .unwrap();
+    file.set_agent(&crate::NewAgent {
+        id: "missing".into(),
+        name: "Missing".into(),
+        command: "gargouille-no-such-agent".into(),
         args: Vec::new(),
         env: Vec::new(),
-    }
+    })
+    .unwrap();
+    file.set_default(Some("fake")).unwrap();
+    file.save().unwrap();
+    let engine = start_with_agents(dir, &Arc::new(Script::default()), AgentsConfig::load(&path).unwrap());
+    engine.sync_in_background();
+    engine
+}
+
+fn start_session(engine: &Engine, dir: &TempDir) -> crate::Result<gargouille_model::agent::SessionId> {
+    futures::executor::block_on(engine.start_session("fake".into(), dir.0.clone()))
 }
 
 /// The agent's words, in order.
@@ -642,10 +674,10 @@ fn a_session_streams_its_updates_and_ends_its_turn() {
     use gargouille_model::agent::{SessionState, StopReason, Update};
 
     let dir = TempDir::new();
-    let engine = start(&dir, &Arc::new(Script::default()));
+    let engine = start_with_fake_agent(&dir, &[]);
     let mut events = engine.agent_events();
 
-    let session = futures::executor::block_on(engine.start_session(fake_agent(), dir.0.clone())).unwrap();
+    let session = start_session(&engine, &dir).unwrap();
     let stop = futures::executor::block_on(engine.prompt(session.clone(), "hello".into())).unwrap();
 
     assert_eq!(stop, StopReason::EndTurn);
@@ -678,8 +710,8 @@ fn a_turn_is_cancelled_through_the_engine() {
     use gargouille_model::agent::StopReason;
 
     let dir = TempDir::new();
-    let engine = start(&dir, &Arc::new(Script::default()));
-    let session = futures::executor::block_on(engine.start_session(fake_agent(), dir.0.clone())).unwrap();
+    let engine = start_with_fake_agent(&dir, &[]);
+    let session = start_session(&engine, &dir).unwrap();
 
     let turn = engine.prompt(session.clone(), "wait".into());
     futures::executor::block_on(engine.cancel_turn(session.clone())).unwrap();
@@ -693,9 +725,9 @@ fn a_turn_is_cancelled_through_the_engine() {
 #[test]
 fn dropping_the_engine_ends_its_agents_and_their_processes() {
     let dir = TempDir::new();
-    let engine = start(&dir, &Arc::new(Script::default()));
+    let engine = start_with_fake_agent(&dir, &[]);
     let mut events = engine.agent_events();
-    let session = futures::executor::block_on(engine.start_session(fake_agent(), dir.0.clone())).unwrap();
+    let session = start_session(&engine, &dir).unwrap();
     futures::executor::block_on(engine.prompt(session.clone(), "pid".into())).unwrap();
     let pid = said(&std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>());
     futures::executor::block_on(engine.prompt(session, "spawn".into())).unwrap();
@@ -718,4 +750,122 @@ fn dropping_the_engine_ends_its_agents_and_their_processes() {
         ended(&pid) && ended(&child),
         "the agent {pid} and its child {child} ended"
     );
+}
+
+#[test]
+fn the_agents_are_gargouilles_and_the_users_and_say_whether_they_are_installed() {
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &[]);
+
+    let agents = futures::executor::block_on(engine.agents()).unwrap();
+
+    let ids: Vec<&str> = agents.iter().map(|agent| agent.id.as_str()).collect();
+    assert_eq!(ids, ["opencode", "claude", "codex", "fake", "missing"]);
+    let fake = &agents[3];
+    assert!(fake.installed && fake.is_default && !fake.built_in);
+    assert_eq!(fake.name, "Fake");
+    let missing = &agents[4];
+    assert!(!missing.installed && !missing.is_default);
+    assert!(agents[..3].iter().all(|agent| agent.built_in && !agent.is_default));
+}
+
+#[test]
+fn an_agent_not_installed_or_unknown_is_told() {
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &[]);
+
+    let missing = futures::executor::block_on(engine.start_session("missing".into(), dir.0.clone()));
+    assert!(
+        matches!(&missing, Err(Error::Agent(crate::AgentFailure::NotInstalled { command })) if command == "gargouille-no-such-agent"),
+        "{missing:?}"
+    );
+    assert!(matches!(
+        futures::executor::block_on(engine.check_agent("missing".into())),
+        Err(Error::Agent(crate::AgentFailure::NotInstalled { .. }))
+    ));
+    assert!(matches!(
+        futures::executor::block_on(engine.start_session("nobody".into(), dir.0.clone())),
+        Err(Error::UnknownAgent(id)) if id == "nobody"
+    ));
+}
+
+#[test]
+fn checking_an_agent_tells_what_it_said_about_itself() {
+    let dir = TempDir::new();
+    let sign_in = dir.0.join("signed-in");
+    let engine = start_with_fake_agent(&dir, &["--sign-in", sign_in.to_str().unwrap(), "--logout"]);
+
+    let report = futures::executor::block_on(engine.check_agent("fake".into())).unwrap();
+
+    assert_eq!(report.info.unwrap().name, "fake-agent");
+    assert_eq!(report.protocol_version, 1);
+    assert!(report.sign_out);
+    let methods: Vec<&str> = report.sign_in.iter().map(|method| method.id.as_str()).collect();
+    assert_eq!(methods, ["fake-login", "fake-terminal"]);
+}
+
+#[test]
+fn signing_in_through_the_engine_makes_the_next_session_work() {
+    use crate::AgentFailure;
+    use gargouille_model::agent::StopReason;
+
+    let dir = TempDir::new();
+    let sign_in = dir.0.join("signed-in");
+    let engine = start_with_fake_agent(&dir, &["--sign-in", sign_in.to_str().unwrap(), "--logout"]);
+
+    let signed_out = start_session(&engine, &dir);
+    let Err(Error::Agent(AgentFailure::SignInRequired { methods })) = signed_out else {
+        panic!("not a sign-in required: {signed_out:?}");
+    };
+    assert_eq!(methods.len(), 2);
+
+    // A method run in a terminal is the user's to run: never sent.
+    let terminal = futures::executor::block_on(engine.sign_in("fake".into(), "fake-terminal".into()));
+    assert!(
+        matches!(terminal, Err(Error::Agent(AgentFailure::Unsupported { .. }))),
+        "{terminal:?}"
+    );
+    assert!(!sign_in.exists());
+
+    futures::executor::block_on(engine.sign_in("fake".into(), "fake-login".into())).unwrap();
+    let session = start_session(&engine, &dir).unwrap();
+    assert_eq!(
+        futures::executor::block_on(engine.prompt(session.clone(), "hello".into())).unwrap(),
+        StopReason::EndTurn
+    );
+    futures::executor::block_on(engine.stop_session(session)).unwrap();
+
+    futures::executor::block_on(engine.sign_out("fake".into())).unwrap();
+    assert!(matches!(
+        start_session(&engine, &dir),
+        Err(Error::Agent(AgentFailure::SignInRequired { .. }))
+    ));
+}
+
+#[test]
+fn signing_out_of_an_agent_that_cannot_is_unsupported() {
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &[]);
+
+    let result = futures::executor::block_on(engine.sign_out("fake".into()));
+
+    assert!(
+        matches!(&result, Err(Error::Agent(crate::AgentFailure::Unsupported { what })) if what == "signing out"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn an_agent_crashing_mid_turn_is_told_with_the_end_of_its_stderr() {
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &[]);
+    let session = start_session(&engine, &dir).unwrap();
+
+    let result = futures::executor::block_on(engine.prompt(session.clone(), "crash".into()));
+
+    let Err(Error::Agent(crate::AgentFailure::Crashed { stderr, .. })) = result else {
+        panic!("not a crash: {result:?}");
+    };
+    assert!(stderr.ends_with("fake-agent: stderr line 50"), "{stderr}");
+    futures::executor::block_on(engine.stop_session(session)).unwrap();
 }

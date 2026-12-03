@@ -1,4 +1,5 @@
-//! What Gargouille knows about the operating system: its identity, and where its files go.
+//! What Gargouille knows about the operating system: its identity, where its files go, and where
+//! programs are (`PATH`).
 //!
 //! The rest of the app asks this crate instead of the environment: it is the only crate allowed
 //! to read environment variables (`clippy.toml`).
@@ -8,9 +9,11 @@ use std::path::{Path, PathBuf};
 use etcetera::app_strategy::{AppStrategy as _, AppStrategyArgs, choose_native_strategy};
 
 mod install;
+mod programs;
 mod secrets;
 
 pub use install::Install;
+pub use programs::{ProgramPath, find_program};
 pub use secrets::{Keychain, SecretsError};
 
 /// The app's identity. One id names the app everywhere: the Flatpak, the desktop file and icon,

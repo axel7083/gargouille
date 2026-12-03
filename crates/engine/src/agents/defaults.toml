@@ -1,0 +1,21 @@
+# The agents Gargouille knows out of the box. The user's agents.toml adds agents, and replaces one
+# of these by giving its id. An agent is offered when its command is found.
+version = 1
+
+[[agent]]
+id = "opencode"
+name = "OpenCode"
+command = "opencode"
+args = ["acp"]
+
+[[agent]]
+id = "claude"
+name = "Claude"
+command = "claude-agent-acp"
+# Turns on Claude Code's todo tools, which claude-agent-acp reports as the session's plan.
+env = { CLAUDE_CODE_ENABLE_TODO_TOOLS = "1" }
+
+[[agent]]
+id = "codex"
+name = "Codex"
+command = "codex-acp"

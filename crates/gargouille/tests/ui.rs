@@ -198,6 +198,7 @@ fn setup(dir: &TempDir, fake: &Arc<Fake>, sources: &str) -> Arc<Setup> {
     std::fs::write(&path, sources).unwrap();
     Arc::new(Setup {
         sources: path,
+        agents: dir.0.join("agents.toml"),
         database: dir.0.join("gargouille.db"),
         kinds: vec![Arc::new(FakeKind(Arc::clone(fake)))],
         vault: Arc::new(FakeVault::default()),

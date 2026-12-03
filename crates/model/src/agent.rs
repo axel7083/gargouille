@@ -207,3 +207,160 @@ pub enum StopReason {
     /// The turn failed: over ACP v1, the prompt was answered with an error.
     Error,
 }
+
+/// An agent as configured (`agents.toml`), and whether it can be started here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfiguredAgent {
+    /// Its id in `agents.toml`.
+    pub id: String,
+    /// What the user calls it.
+    pub name: String,
+    /// Its program, as configured: a name looked up on `PATH`, or a path.
+    pub command: String,
+    /// Its program was found.
+    pub installed: bool,
+    /// It is the agent a session starts with when none is chosen.
+    pub is_default: bool,
+    /// It comes with Gargouille (possibly changed by the user's `agents.toml`).
+    pub built_in: bool,
+}
+
+/// Who an agent says it is (ACP `agentInfo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentInfo {
+    /// Its name, for programs.
+    pub name: String,
+    /// Its name, for people; `name` when absent.
+    pub title: Option<String>,
+    /// Its version.
+    pub version: String,
+}
+
+/// What an agent said about itself when it was initialised.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentReport {
+    /// Who it is, when it said.
+    pub info: Option<AgentInfo>,
+    /// The protocol version it speaks.
+    pub protocol_version: u16,
+    /// What a prompt may hold beyond text.
+    pub prompt: PromptSupport,
+    /// What it does with sessions beyond opening them.
+    pub sessions: SessionSupport,
+    /// How to sign in to it, in its order.
+    pub sign_in: Vec<SignInMethod>,
+    /// It signs out on request.
+    pub sign_out: bool,
+}
+
+/// What a prompt may hold beyond text and resource links.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "one flag per capability, as advertised")]
+pub struct PromptSupport {
+    /// Images.
+    pub image: bool,
+    /// Audio.
+    pub audio: bool,
+    /// Resources embedded whole.
+    pub embedded_context: bool,
+}
+
+/// What an agent does with sessions beyond opening them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "one flag per capability, as advertised")]
+pub struct SessionSupport {
+    /// Loads a past session, replaying it (`session/load`; Gargouille does not use it).
+    pub load: bool,
+    /// Reattaches to a past session (`session/resume`).
+    pub resume: bool,
+    /// Lists its sessions.
+    pub list: bool,
+    /// Closes a session on request.
+    pub close: bool,
+    /// Deletes a session on request.
+    pub delete: bool,
+    /// Takes a system prompt for a new session.
+    pub system_prompt: bool,
+}
+
+/// A way to sign in to an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInMethod {
+    /// Its id, as the agent named it.
+    pub id: String,
+    /// What the agent calls it.
+    pub name: String,
+    /// What the agent says about it.
+    pub description: Option<String>,
+    /// Who signs in.
+    pub kind: SignInKind,
+}
+
+/// Who signs in, and how.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignInKind {
+    /// The agent itself, when asked (`authenticate`).
+    Agent,
+    /// The user, running the agent's own program with these arguments and environment in a
+    /// terminal. Gargouille never runs it: it tells the user what to run.
+    Terminal {
+        /// The arguments, after the agent's own.
+        args: Vec<String>,
+        /// The environment, added to the user's, by name.
+        env: Vec<(String, String)>,
+    },
+    /// A kind this version does not know.
+    Other,
+}
+
+/// Why an agent could not do what it was asked, explained for the user. A cancelled turn is not
+/// one.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AgentFailure {
+    /// Its program cannot be found.
+    #[error("{command} is not installed")]
+    NotInstalled {
+        /// The program, as configured.
+        command: String,
+    },
+    /// The user must sign in first (JSON-RPC `-32000`).
+    #[error("sign in to the agent first")]
+    SignInRequired {
+        /// How, as the agent advertised.
+        methods: Vec<SignInMethod>,
+    },
+    /// The agent does not know the session (`-32002`).
+    #[error("the agent does not know session {session}")]
+    UnknownSession {
+        /// The session.
+        session: SessionId,
+    },
+    /// The agent speaks another version of the protocol.
+    #[error("the agent does not speak ACP version 1{}", .version.map_or_default(|version| format!(": it answered version {version}")))]
+    UnsupportedVersion {
+        /// The version it answered with, when known.
+        version: Option<u64>,
+    },
+    /// The agent does not do this: it did not advertise it.
+    #[error("the agent does not support {what}")]
+    Unsupported {
+        /// What it does not do.
+        what: String,
+    },
+    /// The agent's process ended while it was asked something.
+    #[error("the agent crashed ({status})")]
+    Crashed {
+        /// How it ended: `exit status: 3`, `signal: 9`.
+        status: String,
+        /// The last lines it wrote to its standard error.
+        stderr: String,
+    },
+    /// Anything else.
+    #[error("the agent: {message}")]
+    Other {
+        /// The JSON-RPC error code, when the agent answered with one.
+        code: Option<i64>,
+        /// What it said.
+        message: String,
+    },
+}

@@ -2,6 +2,9 @@
 //! network. What it does is in `agent.rs`. `fake-agent sleep` only sleeps: the process the agent
 //! starts for the prompt `spawn`.
 //!
+//! `fake-agent [--sign-in <file>] [--logout]`: sessions need signing in, which writes `file`
+//! (so it lasts across processes); `--logout` advertises signing out, which removes it.
+//!
 //! `fake-agent --replay <recording> [--pace recorded]` plays a recorded agent instead
 //! (`gargouille_agent::replay`, built with the `test-support` feature, as the tests are): a client
 //! sending something else than recorded ends it, with the difference on its standard error and a
@@ -27,17 +30,43 @@ async fn main() -> ExitCode {
             eprintln!("fake-agent was built without the `test-support` feature: no replay");
             ExitCode::from(2)
         }
-        [] => match agent::serve(tokio::io::stdin(), tokio::io::stdout(), agent::Options::default()).await {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("fake-agent: {error}");
-                ExitCode::FAILURE
+        flags => {
+            let Some(options) = options(flags) else {
+                eprintln!(
+                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout]]"
+                );
+                return ExitCode::from(2);
+            };
+            match agent::serve(tokio::io::stdin(), tokio::io::stdout(), options).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("fake-agent: {error}");
+                    ExitCode::FAILURE
+                }
             }
-        },
-        _ => {
-            eprintln!("usage: fake-agent [sleep | --replay <recording> [--pace recorded]]");
-            ExitCode::from(2)
         }
+    }
+}
+
+/// `[--sign-in <file>] [--logout]`; `None` for anything else.
+fn options(mut flags: &[&str]) -> Option<agent::Options> {
+    let mut options = agent::Options {
+        exits: true,
+        ..agent::Options::default()
+    };
+    loop {
+        flags = match flags {
+            [] => return Some(options),
+            ["--sign-in", file, rest @ ..] => {
+                options.sign_in = Some((*file).into());
+                rest
+            }
+            ["--logout", rest @ ..] => {
+                options.logout = true;
+                rest
+            }
+            _ => return None,
+        };
     }
 }
 

@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use gargouille_agent::{AgentCommand, Connection, Error};
 use gargouille_model::agent::{
-    Event, MessageChunk, MessageRole, Plan, PlanEntry, PlanPriority, PlanStatus, SessionState, StopReason, ToolCall,
-    ToolKind, ToolStatus, Update,
+    AgentFailure, AgentInfo, Event, MessageChunk, MessageRole, Plan, PlanEntry, PlanPriority, PlanStatus, SessionId,
+    SessionState, SignInKind, StopReason, ToolCall, ToolKind, ToolStatus, Update,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
@@ -117,7 +117,13 @@ async fn a_failed_prompt_ends_the_turn_with_an_error() {
 
     let result = connection.prompt(&session, "fail").await;
 
-    assert!(matches!(result, Err(Error::Agent(_))), "{result:?}");
+    assert!(
+        matches!(
+            result,
+            Err(Error::Failure(AgentFailure::Other { code: Some(-32603), .. }))
+        ),
+        "{result:?}"
+    );
     assert_eq!(
         drain(&mut received),
         [Update::State(SessionState::Running), idle(StopReason::Error)]
@@ -221,7 +227,10 @@ async fn another_protocol_version_is_refused() {
     for version in [0, 2, 3] {
         let error = agent_answering_version(version).await.unwrap_err();
 
-        assert!(matches!(error, Error::Version(_)), "{error:?}");
+        assert!(
+            matches!(error, Error::Failure(AgentFailure::UnsupportedVersion { version: Some(answered) }) if answered == u64::from(version)),
+            "{error:?}"
+        );
         assert!(error.to_string().contains(&version.to_string()), "{error}");
     }
 }
@@ -231,10 +240,11 @@ async fn stopping_closes_the_sessions_of_an_agent_that_can() {
     let closed = Arc::new(Mutex::new(Vec::new()));
     let (connection, _received) = in_process(fake::Options {
         closed: Some(Arc::clone(&closed)),
+        ..fake::Options::default()
     })
     .await;
     let connection = connection.unwrap();
-    assert!(connection.capabilities().close_session);
+    assert!(connection.report().sessions.close);
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
     connection.stop().await.unwrap();
@@ -244,6 +254,167 @@ async fn stopping_closes_the_sessions_of_an_agent_that_can() {
         connection.prompt(&session, "hello").await,
         Err(Error::Stopped)
     ));
+}
+
+// ----- what the agent says about itself, signing in, failures -----
+
+/// A file that does not exist yet, removed when dropped: where the fake agent keeps its sign-in.
+struct SignInFile(std::path::PathBuf);
+
+impl SignInFile {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        Self(std::env::temp_dir().join(format!(
+            "gargouille-agent-sign-in-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )))
+    }
+}
+
+impl Drop for SignInFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+async fn signed_out(file: &SignInFile, logout: bool) -> Connection {
+    let (connection, _received) = in_process(fake::Options {
+        sign_in: Some(file.0.clone()),
+        logout,
+        ..fake::Options::default()
+    })
+    .await;
+    connection.unwrap()
+}
+
+fn sign_in_required(result: gargouille_agent::Result<SessionId>) -> Vec<String> {
+    match result {
+        Err(Error::Failure(AgentFailure::SignInRequired { methods })) => {
+            methods.into_iter().map(|method| method.id).collect()
+        }
+        other => panic!("not a sign-in required: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_report_says_who_the_agent_is_and_what_it_can_do() {
+    let file = SignInFile::new();
+    let connection = signed_out(&file, true).await;
+
+    let report = connection.report();
+
+    assert_eq!(
+        report.info,
+        Some(AgentInfo {
+            name: "fake-agent".into(),
+            title: Some("Fake agent".into()),
+            version: env!("CARGO_PKG_VERSION").into(),
+        })
+    );
+    assert_eq!(report.protocol_version, 1);
+    assert!(report.sign_out);
+    assert!(!report.sessions.close && !report.sessions.resume && !report.prompt.image);
+    let methods: Vec<_> = report
+        .sign_in
+        .iter()
+        .map(|method| {
+            (
+                method.id.as_str(),
+                method.name.as_str(),
+                method.description.as_deref(),
+                &method.kind,
+            )
+        })
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            (
+                fake::SIGN_IN_AGENT,
+                "Fake login",
+                Some("In the agent"),
+                &SignInKind::Agent
+            ),
+            (
+                fake::SIGN_IN_TERMINAL,
+                "Fake terminal login",
+                None,
+                &SignInKind::Terminal {
+                    args: vec!["--login".into()],
+                    env: vec![("FAKE_LOGIN".into(), "1".into())],
+                }
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_session_needs_signing_in_then_works() {
+    let file = SignInFile::new();
+    let connection = signed_out(&file, false).await;
+    let folder = std::env::temp_dir();
+
+    assert_eq!(
+        sign_in_required(connection.new_session(&folder).await),
+        [fake::SIGN_IN_AGENT, fake::SIGN_IN_TERMINAL]
+    );
+    connection.sign_in(fake::SIGN_IN_AGENT).await.unwrap();
+
+    let session = connection.new_session(&folder).await.unwrap();
+    assert_eq!(connection.prompt(&session, "hello").await.unwrap(), StopReason::EndTurn);
+}
+
+#[tokio::test]
+async fn a_terminal_sign_in_method_is_never_sent_to_the_agent() {
+    let file = SignInFile::new();
+    let connection = signed_out(&file, false).await;
+
+    let result = connection.sign_in(fake::SIGN_IN_TERMINAL).await;
+
+    assert!(
+        matches!(&result, Err(Error::Failure(AgentFailure::Unsupported { what })) if what.contains("terminal")),
+        "{result:?}"
+    );
+    // The fake agent signs in with any method it is sent: it was sent none.
+    assert!(!file.0.exists());
+    sign_in_required(connection.new_session(&std::env::temp_dir()).await);
+    assert!(matches!(
+        connection.sign_in("no-such-method").await,
+        Err(Error::Failure(AgentFailure::Unsupported { .. }))
+    ));
+}
+
+#[tokio::test]
+async fn signing_out_only_when_the_agent_can() {
+    let file = SignInFile::new();
+    let connection = signed_out(&file, true).await;
+    connection.sign_in(fake::SIGN_IN_AGENT).await.unwrap();
+    connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    connection.sign_out().await.unwrap();
+
+    sign_in_required(connection.new_session(&std::env::temp_dir()).await);
+
+    let cannot = signed_out(&file, false).await;
+    let result = cannot.sign_out().await;
+    assert!(
+        matches!(&result, Err(Error::Failure(AgentFailure::Unsupported { what })) if what == "signing out"),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_session_the_agent_does_not_know_is_told() {
+    let (connection, _received) = connected().await;
+    let session = SessionId("nobody-opened-this".into());
+
+    let result = connection.prompt(&session, "hello").await;
+
+    assert!(
+        matches!(&result, Err(Error::Failure(AgentFailure::UnknownSession { session: unknown })) if *unknown == session),
+        "{result:?}"
+    );
 }
 
 // ----- the agent as a process -----
@@ -340,5 +511,37 @@ async fn a_missing_program_does_not_start() {
         env: Vec::new(),
     };
     let result = Connection::spawn(&command, &std::env::temp_dir(), |_| {}).await;
-    assert!(matches!(result, Err(Error::Spawn { .. })));
+    assert!(
+        matches!(&result, Err(Error::Failure(AgentFailure::NotInstalled { command })) if command == "gargouille-no-such-agent"),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_exiting_mid_turn_crashed_with_the_end_of_its_stderr() {
+    let folder = std::env::temp_dir();
+    let (events, mut received) = mpsc::unbounded_channel();
+    let connection = Connection::spawn(&fake_agent(), &folder, move |event| {
+        let _ = events.send(event);
+    })
+    .await
+    .unwrap();
+    let session = connection.new_session(&folder).await.unwrap();
+
+    let result = connection.prompt(&session, "crash").await;
+
+    let Err(Error::Failure(AgentFailure::Crashed { status, stderr })) = result else {
+        panic!("not a crash: {result:?}");
+    };
+    #[cfg(unix)]
+    assert_eq!(status, "exit status: 3");
+    #[cfg(not(unix))]
+    assert!(status.contains('3'), "{status}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 40, "the last 40 lines: {stderr}");
+    assert_eq!(lines.first(), Some(&"fake-agent: stderr line 11"));
+    assert_eq!(lines.last(), Some(&"fake-agent: stderr line 50"));
+    assert_eq!(drain(&mut received).last(), Some(&idle(StopReason::Error)));
+    // Stopping what is left is fine.
+    connection.stop().await.unwrap();
 }

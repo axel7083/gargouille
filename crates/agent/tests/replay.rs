@@ -8,7 +8,7 @@ use std::time::Duration;
 use gargouille_agent::recording::Recording;
 use gargouille_agent::replay::{Pace, Replay, ReplayError};
 use gargouille_agent::{AgentCommand, Connection, Error};
-use gargouille_model::agent::{Event, MessageChunk, MessageRole, SessionState, StopReason, Update};
+use gargouille_model::agent::{AgentFailure, Event, MessageChunk, MessageRole, SessionState, StopReason, Update};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -205,5 +205,9 @@ async fn fake_agent_stops_at_a_difference() {
 
     let result = connection.prompt(&session, "goodbye").await;
 
-    assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+    // The replay exits with the difference on its standard error: told as a crash.
+    assert!(
+        matches!(&result, Err(Error::Failure(AgentFailure::Crashed { stderr, .. })) if stderr.contains("got \"goodbye\"")),
+        "{result:?}"
+    );
 }

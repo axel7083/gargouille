@@ -12,7 +12,8 @@ use crate::tokens::{ActiveDensity as _, Space, Typography, TypographyExt as _, W
 use crate::{AlertVariant, Button, Label};
 
 type ContentBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
-type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// What an action does; `true` closes the dialog after.
+type ActionHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool>;
 type ConfirmHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The title of a dialog or sheet.
@@ -87,7 +88,7 @@ pub struct Dialog {
     title: SharedString,
     description: Option<SharedString>,
     body: Option<ContentBuilder>,
-    actions: Vec<(SharedString, bool, Option<ClickHandler>)>,
+    actions: Vec<(SharedString, bool, ActionHandler)>,
     width: Width,
 }
 
@@ -126,7 +127,27 @@ impl Dialog {
         primary: bool,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.actions.push((label.into(), primary, Some(Rc::new(on_click))));
+        self.actions.push((
+            label.into(),
+            primary,
+            Rc::new(move |event, window, cx| {
+                on_click(event, window, cx);
+                true
+            }),
+        ));
+        self
+    }
+
+    /// Adds an action that closes the dialog only when `on_click` returns `true`: a form that
+    /// checks its fields first and stays open to show what is wrong.
+    #[must_use]
+    pub fn checked_action(
+        mut self,
+        label: impl Into<SharedString>,
+        primary: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.actions.push((label.into(), primary, Rc::new(on_click)));
         self
     }
 
@@ -149,15 +170,15 @@ impl Dialog {
                 } else {
                     crate::ButtonVariant::Outline
                 });
-                match handler {
-                    // An action ends the dialog's task, as shadcn-svelte's dialog close does.
-                    Some(handler) => button.on_click(move |event, window, cx| {
-                        handler(event, window, cx);
+                // An action ends the dialog's task, as shadcn-svelte's dialog close does, unless it
+                // says the task is not done.
+                button.on_click(move |event, window, cx| {
+                    if handler(event, window, cx) {
                         window.close_dialog(cx);
-                    }),
-                    None => button,
-                }
-            });
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
         dialog
             .w(width)
             .title(title(self.title))
@@ -169,7 +190,9 @@ impl Dialog {
                     .children(description(self.description))
                     .children(self.body.map(|body| body(window, cx))),
             )
-            .footer(div().flex().justify_end().gap(Space::Sm).children(actions))
+            .when(!actions.is_empty(), |dialog| {
+                dialog.footer(div().flex().justify_end().gap(Space::Sm).children(actions))
+            })
     }
 }
 
@@ -261,7 +284,7 @@ impl AlertDialog {
                     .typography(Typography::Lg)
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .description(Label::new(self.description).typography(Typography::Md).muted(true))
+            .when_some(description(Some(self.description)), KitAlertDialog::description)
             .ok_text(self.confirm)
             .cancel_text(self.cancel)
             .show_cancel(true)

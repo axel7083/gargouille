@@ -231,14 +231,19 @@ impl RenderOnce for ItemRow {
                             .flex()
                             .items_center()
                             .gap(Space::Xs)
-                            .child(
-                                Label::new(second)
-                                    .id((id.clone(), "meta"))
-                                    .flex_shrink_0()
-                                    .typography(Typography::Sm)
-                                    .muted(true),
+                            .when(!second.is_empty(), |line| {
+                                line.child(
+                                    Label::new(second.clone())
+                                        .id((id.clone(), "meta"))
+                                        .flex_shrink_0()
+                                        .typography(Typography::Sm)
+                                        .muted(true),
+                                )
+                            })
+                            .children(
+                                self.brief
+                                    .map(|brief| brief_line((id.clone(), "brief"), &brief, !second.is_empty())),
                             )
-                            .children(self.brief.map(|brief| brief_line((id.clone(), "brief"), &brief)))
                             // The brief takes what is left; without one, a spacer pushes the trailing ones.
                             .when(!has_brief, |line| line.child(div().flex_1()))
                             .children(self.trailing),
@@ -253,10 +258,11 @@ impl RenderOnce for ItemRow {
     }
 }
 
-/// The agent's headline on a row, after the reference.
-fn brief_line(id: impl Into<ElementId>, brief: &str) -> gpui_kit::Div {
+/// The agent's headline on a row, after the reference when there is one.
+fn brief_line(id: impl Into<ElementId>, brief: &str, after: bool) -> gpui_kit::Div {
+    let text = if after { format!("· {brief}") } else { brief.to_owned() };
     div().flex_1().min_w_0().child(
-        Label::new(SharedString::from(format!("· {brief}")))
+        Label::new(SharedString::from(text))
             .id(id)
             .truncate()
             .typography(Typography::Sm),

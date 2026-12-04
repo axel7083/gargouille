@@ -177,12 +177,13 @@ impl RenderOnce for Brief {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let surfaces = cx.surfaces();
         let accent = surfaces.agent_border;
+        let has_actions = !self.actions.is_empty();
         let actions = self
             .actions
             .into_iter()
             .enumerate()
             .map(|(index, (label, primary, handler))| {
-                let button = Button::new(("brief-action", index), label)
+                let button = Button::new(ElementId::Name(format!("{}-action-{index}", self.id).into()), label)
                     .size(ControlSize::Sm)
                     .variant(if primary {
                         ButtonVariant::Primary
@@ -234,7 +235,9 @@ impl RenderOnce for Brief {
                     .map(|summary| Label::new(summary).id((self.id.clone(), "summary"))),
             )
             .children(self.why.map(|why| Label::secondary(why).id((self.id.clone(), "why"))))
-            .child(div().flex().flex_wrap().gap(Space::Sm).children(actions))
+            .when(has_actions, |brief| {
+                brief.child(div().flex().flex_wrap().gap(Space::Sm).children(actions))
+            })
             .when(self.provenance.is_some() || self.rating.is_some(), |brief| {
                 brief.child(footer(self.id.clone(), self.provenance, self.rating))
             })

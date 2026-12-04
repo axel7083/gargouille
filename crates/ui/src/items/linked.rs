@@ -1,7 +1,7 @@
 use gargouille_model::{ItemState, ItemType};
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{App, ClickEvent, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
 use gargouille_model::SourceIdentity;
 
@@ -70,14 +70,17 @@ impl RenderOnce for ItemMark {
 
 /// An item linked to the one on screen: a fix, a backport, the ticket it closes. On one line:
 /// its mark, its reference, how it relates, its title.
-#[derive(Debug, IntoElement)]
+#[derive(IntoElement)]
 pub struct LinkedItem {
     id: ElementId,
     mark: ItemMark,
     reference: SharedString,
     title: SharedString,
     relation: Option<SharedString>,
+    on_click: Option<ClickHandler>,
 }
+
+type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 impl LinkedItem {
     /// The item `reference` ("acme/widget#42"), titled `title`.
@@ -93,7 +96,15 @@ impl LinkedItem {
             reference: reference.into(),
             title: title.into(),
             relation: None,
+            on_click: None,
         }
+    }
+
+    /// What clicking it does: open the item, show it in the panel.
+    #[must_use]
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(std::rc::Rc::new(handler));
+        self
     }
 
     /// How it relates ("fixes", "backport of"), translated.
@@ -120,7 +131,11 @@ impl RenderOnce for LinkedItem {
             .gap(Space::Sm)
             .px(Space::Xs)
             .rounded(radius)
-            .hover(move |row| row.bg(hover))
+            .when_some(self.on_click, |row, handler| {
+                row.cursor_pointer()
+                    .hover(move |row| row.bg(hover))
+                    .on_click(move |event, window, cx| handler(event, window, cx))
+            })
             .child(self.mark)
             .child(
                 Label::new(self.reference)
@@ -134,5 +149,14 @@ impl RenderOnce for LinkedItem {
                     .flex_shrink_0()
             }))
             .child(Label::secondary(self.title).id((self.id, "title")).flex_1().truncate())
+    }
+}
+
+impl std::fmt::Debug for LinkedItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkedItem")
+            .field("id", &self.id)
+            .field("reference", &self.reference)
+            .finish_non_exhaustive()
     }
 }

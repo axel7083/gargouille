@@ -318,8 +318,8 @@ impl Questionnaire {
 
     /// Adds a choice, with a sentence under it; its key is its place (A, B, C…).
     #[must_use]
-    pub fn choice(mut self, label: impl Into<SharedString>, description: Option<&'static str>) -> Self {
-        self.choices.push((label.into(), description.map(SharedString::from)));
+    pub fn choice(mut self, label: impl Into<SharedString>, description: Option<impl Into<SharedString>>) -> Self {
+        self.choices.push((label.into(), description.map(Into::into)));
         self
     }
 

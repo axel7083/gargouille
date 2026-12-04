@@ -10,7 +10,10 @@ three config options set with `:set`, and a command sent as a prompt) and `resum
 `--resume <session id>`, two prompts, closed) and `prompt-content` (`fake-agent --image`: a
 prompt with a PNG of one pixel attached with `:image` and a resource link with `:link`) and
 `subagents` (the prompts `subagents` and `subagent-ask`: children and a grandchild, messages between
-sessions, the child's permission allowed and its question declined).
+sessions, the child's permission allowed and its question declined), and `v2` (`fake-agent
+--protocol 2`, in ACP v2: messages, a tool call created and patched, a plan, a permission allowed,
+the agent's states). The others were recorded in v1, before the client asked for v2: they replay
+as a v1 agent answers a client asking for v2.
 
 ## Format
 

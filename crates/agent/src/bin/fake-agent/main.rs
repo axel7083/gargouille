@@ -23,6 +23,10 @@
 //! `[--subagents-at-resume]`: resuming a session announces its sub-agents again (see the
 //! prompt `subagents`).
 //!
+//! `[--protocol 2]`: it speaks ACP v2 too, to a client asking for it (`v2.rs`); without it, v1
+//! only (a client asking for v2 is answered 1). `--initialize-answer <json>` answers
+//! `initialize` with `json` (`{"result": …}` or `{"error": …}`) and nothing else.
+//!
 //! `fake-agent --replay <recording> [--pace recorded]` plays a recorded agent instead
 //! (`gargouille_agent::replay`, built with the `test-support` feature, as the tests are): a client
 //! sending something else than recorded ends it, with the difference on its standard error and a
@@ -51,7 +55,7 @@ async fn main() -> ExitCode {
         flags => {
             let Some((options, pid_file)) = options(flags) else {
                 eprintln!(
-                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize] [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config] [--state <file>] [--resume] [--list] [--close] [--delete] [--system-prompt] [--additional-directories] [--image] [--audio] [--embedded-context] [--subagents-at-resume] [--pid-file <file>]]"
+                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize] [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config] [--state <file>] [--resume] [--list] [--close] [--delete] [--system-prompt] [--additional-directories] [--image] [--audio] [--embedded-context] [--subagents-at-resume] [--protocol 2 | --initialize-answer <json>] [--pid-file <file>]]"
                 );
                 return ExitCode::from(2);
             };
@@ -82,7 +86,7 @@ async fn main() -> ExitCode {
 /// [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config]
 /// [--state <file>] [--resume] [--list] [--close] [--delete] [--system-prompt]
 /// [--additional-directories] [--image] [--audio] [--embedded-context] [--subagents-at-resume]
-/// [--pid-file <file>]`, with
+/// [--protocol 2 | --initialize-answer <json>] [--pid-file <file>]`, with
 /// the pid file apart; `None` for anything
 /// else.
 fn options(mut flags: &[&str]) -> Option<(agent::Options, Option<std::path::PathBuf>)> {
@@ -168,6 +172,14 @@ fn options(mut flags: &[&str]) -> Option<(agent::Options, Option<std::path::Path
             }
             ["--crash-on-set-config", rest @ ..] => {
                 options.at_config = agent::AtConfig::Crash;
+                rest
+            }
+            ["--protocol", "2", rest @ ..] => {
+                options.speaks = agent::Speaks::V1AndV2;
+                rest
+            }
+            ["--initialize-answer", answer, rest @ ..] => {
+                options.speaks = agent::Speaks::Answers(serde_json::from_str(answer).ok()?);
                 rest
             }
             ["--fail-initialize", rest @ ..] => {

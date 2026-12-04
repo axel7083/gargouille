@@ -587,10 +587,10 @@ mod sessions {
     use gargouille_model::Timestamp;
     use gargouille_model::agent::{
         CloseReason, Command, CompactionStatus, ConfigCategory, ConfigKind, ConfigOption, Cost, Entry, MessageChunk,
-        MessageRole, NoticeSeverity, Patch, PermissionAnswer, PermissionKind, PermissionOption, PermissionRequest,
-        Plan, PlanEntry, PlanPriority, PlanStatus, RequestId, SessionAbout, SessionId, SessionKey, SessionState,
-        SessionStatus, StopReason, SummaryContent, SystemPromptSent, ToolCall, ToolKind, ToolStatus, Update, Usage,
-        Window,
+        MessageRole, NoticeSeverity, Patch, PermissionAnswer, PermissionCommand, PermissionKind, PermissionOption,
+        PermissionRequest, Plan, PlanEntry, PlanPriority, PlanStatus, RequestId, SessionAbout, SessionId, SessionKey,
+        SessionState, SessionStatus, StopReason, SummaryContent, SystemPromptSent, ToolCall, ToolContent, ToolKind,
+        ToolStatus, Update, Usage, Window,
     };
     use gargouille_model::agent::{PromptBlock, PromptContent, ResourceBody};
 
@@ -639,6 +639,17 @@ mod sessions {
             role,
             id: id.map(str::to_owned),
             text: text.into(),
+            replaces: false,
+        })
+    }
+
+    /// A whole message (ACP v2 `agent_message`…): its text replaces the message's.
+    fn whole(role: MessageRole, id: &str, text: &str) -> Update {
+        Update::Message(MessageChunk {
+            role,
+            id: Some(id.into()),
+            text: text.into(),
+            replaces: true,
         })
     }
 
@@ -783,6 +794,142 @@ mod sessions {
     }
 
     #[test]
+    fn a_whole_message_replaces_its_text_where_it_is_and_chunks_append_to_it() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        apply(
+            &store,
+            session,
+            &[
+                chunk(MessageRole::Agent, Some("m-1"), "Hello, "),
+                chunk(MessageRole::Agent, Some("m-1"), "wrld"),
+                // Another kind of message with the same id: another message.
+                whole(MessageRole::Thought, "m-1", "Hmm"),
+                // Replaced where it is, the thought after it left alone.
+                whole(MessageRole::Agent, "m-1", "Hello, "),
+                chunk(MessageRole::Thought, Some("m-1"), "."),
+                // A new id: created where first seen.
+                whole(MessageRole::Agent, "m-2", "Bye"),
+                // Cleared, then grown again by a chunk.
+                whole(MessageRole::Agent, "m-2", ""),
+                chunk(MessageRole::Agent, Some("m-2"), "See you"),
+                // An empty text that does not replace: created, empty.
+                chunk(MessageRole::User, Some("u-1"), ""),
+            ],
+            3,
+        );
+        assert_eq!(
+            entries(&store, session),
+            [
+                message(MessageRole::Agent, Some("m-1"), "Hello, "),
+                message(MessageRole::Thought, Some("m-1"), "Hmm."),
+                message(MessageRole::Agent, Some("m-2"), "See you"),
+                message(MessageRole::User, Some("u-1"), ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn content_appended_to_a_tool_call_follows_its_content_until_content_is_given_again() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let text = |text: &str| ToolContent::Text(text.into());
+        let appended = |texts: &[&str]| ToolCall {
+            id: "call-1".into(),
+            appended: texts.iter().map(|t| text(t)).collect(),
+            ..ToolCall::default()
+        };
+        let given = ToolCall {
+            id: "call-1".into(),
+            title: Some("Build".into()),
+            content: Some(vec![text("a")]),
+            ..ToolCall::default()
+        };
+        // One by one, then folded into one write.
+        apply(
+            &store,
+            session,
+            &[Update::ToolCall(given.clone()), Update::ToolCall(appended(&["b"]))],
+            2,
+        );
+        store
+            .write(|w| w.patch_tool_call(session, &[&appended(&["c"]), &appended(&["d", "e"])], Timestamp(3)))
+            .unwrap();
+        let expected = |content: Vec<ToolContent>| {
+            [Entry::ToolCall(ToolCall {
+                id: "call-1".into(),
+                title: Some("Build".into()),
+                content: Some(content),
+                ..ToolCall::default()
+            })]
+        };
+        assert_eq!(
+            entries(&store, session),
+            expected(vec![text("a"), text("b"), text("c"), text("d"), text("e")])
+        );
+        // Content given replaces what was appended; what follows is appended to it.
+        store
+            .write(|w| w.patch_tool_call(session, &[&appended(&["f"]), &given, &appended(&["g"])], Timestamp(4)))
+            .unwrap();
+        assert_eq!(entries(&store, session), expected(vec![text("a"), text("g")]));
+        // A tool call first seen through what is appended.
+        apply(
+            &store,
+            session,
+            &[Update::ToolCall(ToolCall {
+                id: "call-2".into(),
+                appended: vec![text("x")],
+                ..ToolCall::default()
+            })],
+            5,
+        );
+        assert_eq!(
+            entries(&store, session)[1],
+            Entry::ToolCall(ToolCall {
+                id: "call-2".into(),
+                content: Some(vec![text("x")]),
+                ..ToolCall::default()
+            })
+        );
+    }
+
+    #[test]
+    fn a_permission_without_a_tool_call_keeps_its_words_and_its_command() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let request = PermissionRequest {
+            id: RequestId(1),
+            session: SessionId("s-1".into()),
+            tool_call: None,
+            options: vec![PermissionOption {
+                id: "allow".into(),
+                name: "Allow".into(),
+                kind: PermissionKind::AllowOnce,
+            }],
+            title: Some("Run the tests?".into()),
+            description: Some("They take a minute.".into()),
+            command: Some(Box::new(PermissionCommand {
+                command: "cargo test".into(),
+                cwd: "/work".into(),
+                tool_call: Some("call-1".into()),
+                terminal: None,
+            })),
+        };
+        apply(&store, session, &[Update::PermissionRequested(request.clone())], 2);
+        assert_eq!(
+            entries(&store, session),
+            [Entry::Permission {
+                request,
+                answer: None,
+                closed: None,
+            }]
+        );
+    }
+
+    #[test]
     fn a_tool_call_is_one_entry_patched_and_a_plan_replaced_then_removed() {
         let dir = TempDir::new();
         let store = open(&dir.db());
@@ -856,15 +1003,18 @@ mod sessions {
         let request = PermissionRequest {
             id: RequestId(7),
             session: SessionId("s-1".into()),
-            tool_call: ToolCall {
+            tool_call: Some(ToolCall {
                 id: "call-1".into(),
                 ..ToolCall::default()
-            },
+            }),
             options: vec![PermissionOption {
                 id: "allow".into(),
                 name: "Allow".into(),
                 kind: PermissionKind::AllowOnce,
             }],
+            title: None,
+            description: None,
+            command: None,
         };
         apply(&store, session, &[Update::PermissionRequested(request.clone())], 2);
         assert!(store.read(|r| r.session(session)).unwrap().unwrap().unread);
@@ -894,6 +1044,7 @@ mod sessions {
             session,
             &[Update::State(SessionState::Idle {
                 stop_reason: StopReason::EndTurn,
+                error: None,
             })],
             4,
         );
@@ -1350,6 +1501,7 @@ mod sessions {
         let db = dir.db();
         assert_uses(&db, crate::sessions::sql::LATEST, "session_entries_ref");
         assert_uses(&db, crate::sessions::sql::LAST_MESSAGE, "session_entries_kind");
+        assert_uses(&db, crate::sessions::sql::MESSAGE, "session_entries_ref");
         assert_uses(
             &db,
             crate::sessions::sql::LAST_ENTRY,
@@ -1405,6 +1557,7 @@ mod sessions {
             }]),
             locations: None,
             raw_input: Some(r#"{"path":"src/lib.rs"}"#.into()),
+            appended: Vec::new(),
         }
     }
 
@@ -1523,12 +1676,15 @@ mod sessions {
                 name: "Allow".into(),
                 kind: PermissionKind::AllowOnce,
             }],
+            title: None,
+            description: None,
+            command: None,
         };
         // The same tool call; then one with its own title.
-        let same = request(1, call.clone());
+        let same = request(1, Some(call.clone()));
         let mut titled = call.clone();
         titled.title = Some("Edit src/lib.rs".into());
-        let other = request(2, titled.clone());
+        let other = request(2, Some(titled.clone()));
         apply(
             &store,
             session,
@@ -1581,9 +1737,9 @@ mod sessions {
         let Entry::Permission { request, .. } = &read[2] else {
             panic!("{read:?}");
         };
-        assert_eq!(request.tool_call.status, Some(ToolStatus::Completed));
-        assert_eq!(request.tool_call.title, titled.title);
-        assert_eq!(request.tool_call.content, call.content);
+        assert_eq!(request.tool_call.as_ref().unwrap().status, Some(ToolStatus::Completed));
+        assert_eq!(request.tool_call.as_ref().unwrap().title, titled.title);
+        assert_eq!(request.tool_call.as_ref().unwrap().content, call.content);
     }
 
     // ----- prompts: blocks, payloads apart -----

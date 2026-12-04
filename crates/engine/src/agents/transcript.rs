@@ -92,12 +92,14 @@ pub(crate) type Stored = Box<dyn FnOnce(Option<SessionKey>) + Send>;
 enum Record {
     /// What its agent told, shared with the published event.
     Update(SessionKey, Arc<Update>, Timestamp),
-    /// Chunks of one message, folded: their text, in order.
+    /// Chunks of one message, folded: their text, in order; replacing the message's when one of
+    /// them is a whole message (the text from the last one on).
     Message {
         session: SessionKey,
         role: MessageRole,
         id: Option<String>,
         text: String,
+        replaces: bool,
         at: Timestamp,
     },
     /// Patches of one tool call ([`Update::ToolCall`]), folded: in order.
@@ -309,12 +311,18 @@ fn fold(last: &mut Queued, update: &Arc<Update>, at: Timestamp) -> bool {
                 role,
                 id,
                 text,
+                replaces,
                 at: last_at,
                 ..
             },
             Update::Message(chunk),
         ) if *role == chunk.role && *id == chunk.id => {
-            text.push_str(&chunk.text);
+            if chunk.replaces {
+                text.clone_from(&chunk.text);
+                *replaces = true;
+            } else {
+                text.push_str(&chunk.text);
+            }
             *last_at = at;
             true
         }
@@ -324,7 +332,12 @@ fn fold(last: &mut Queued, update: &Arc<Update>, at: Timestamp) -> bool {
                     session: *session,
                     role: chunk.role,
                     id: chunk.id.clone(),
-                    text: format!("{}{}", first.text, chunk.text),
+                    text: if chunk.replaces {
+                        chunk.text.clone()
+                    } else {
+                        format!("{}{}", first.text, chunk.text)
+                    },
+                    replaces: first.replaces || chunk.replaces,
                     at,
                 };
                 true
@@ -406,6 +419,7 @@ fn covers(later: &ToolCall, earlier: &ToolCall) -> bool {
         && (earlier.content.is_none() || later.content.is_some())
         && (earlier.locations.is_none() || later.locations.is_some())
         && (earlier.raw_input.is_none() || later.raw_input.is_some())
+        && (earlier.appended.is_empty() || later.content.is_some())
 }
 
 /// The tool call of a [`Record::ToolCall`]'s update.
@@ -774,8 +788,9 @@ fn apply(
                 role,
                 id,
                 text,
+                replaces,
                 at,
-            } => writer.append_message(*session, *role, id.as_deref(), text, *at)?,
+            } => writer.append_message(*session, *role, id.as_deref(), text, *replaces, *at)?,
             Record::ToolCall(session, patches, at) => {
                 let patches: Vec<&ToolCall> = patches.iter().map(|patch| tool_call(patch)).collect();
                 writer.patch_tool_call(*session, &patches, *at)?;
@@ -876,6 +891,7 @@ mod tests {
             role: MessageRole::Agent,
             id: Some(id.into()),
             text: text.into(),
+            replaces: false,
         }))
     }
 
@@ -945,11 +961,14 @@ mod tests {
             Update::PermissionRequested(PermissionRequest {
                 id: RequestId(1),
                 session: SessionId("s".into()),
-                tool_call: ToolCall {
+                tool_call: Some(ToolCall {
                     id: "call-1".into(),
                     ..ToolCall::default()
-                },
+                }),
                 options: Vec::new(),
+                title: None,
+                description: None,
+                command: None,
             }),
             Update::QuestionAsked(Question {
                 id: RequestId(2),
@@ -960,6 +979,7 @@ mod tests {
             }),
             Update::State(SessionState::Idle {
                 stop_reason: StopReason::EndTurn,
+                error: None,
             }),
         ];
         for update in urgent {
@@ -1114,6 +1134,7 @@ mod tests {
             role: MessageRole::Thought,
             id: None,
             text: "hmm".into(),
+            replaces: false,
         }));
         let updates = [
             chunk("m-1", "Good "),
@@ -1164,6 +1185,68 @@ mod tests {
             one_by_one.entries.iter().map(|entry| &entry.entry).collect::<Vec<_>>()
         );
         assert_eq!(folded.usage, one_by_one.usage);
+    }
+
+    /// ACP v2's whole messages and content appended to a tool call fold too, as written one by one.
+    #[test]
+    fn whole_messages_and_appended_tool_content_fold_as_written_one_by_one() {
+        let message = |text: &str, replaces| {
+            Arc::new(Update::Message(MessageChunk {
+                role: MessageRole::Agent,
+                id: Some("m-1".into()),
+                text: text.into(),
+                replaces,
+            }))
+        };
+        let text = |text: &str| ToolContent::Text(text.into());
+        let call = |content: Option<&str>, appended: &[&str]| {
+            Arc::new(Update::ToolCall(ToolCall {
+                id: "call-1".into(),
+                content: content.map(|content| vec![text(content)]),
+                appended: appended.iter().map(|piece| text(piece)).collect(),
+                ..ToolCall::default()
+            }))
+        };
+        let updates = [
+            message("Good", false),
+            message("Hello", true),
+            message(", world", false),
+            call(Some("a"), &[]),
+            call(None, &["b"]),
+            call(None, &["c", "d"]),
+            message("", true),
+            message("Bye", false),
+            call(Some("x"), &["y"]),
+            call(None, &["z"]),
+        ];
+        let one_by_one = TempDir::new();
+        let expected = idle(&one_by_one);
+        for update in &updates {
+            expected
+                .store
+                .write(|w| w.apply_update(expected.key, update, Timestamp(2)))
+                .unwrap();
+        }
+        let dir = TempDir::new();
+        let idle = idle(&dir);
+        for update in &updates {
+            idle.queue.update(idle.key, Arc::clone(update));
+        }
+        let (store, key, _) = idle.write();
+        let read = |store: &Store, key| store.read(|r| r.transcript(key)).unwrap().unwrap();
+        let (folded, one_by_one) = (read(&store, key), read(&expected.store, expected.key));
+        let entries = |transcript: &gargouille_model::agent::Transcript| {
+            transcript
+                .entries
+                .iter()
+                .map(|entry| entry.entry.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(entries(&folded), entries(&one_by_one));
+        let Entry::ToolCall(call) = &entries(&folded)[1] else {
+            panic!("{folded:?}");
+        };
+        assert_eq!(call.content, Some(vec![text("x"), text("y"), text("z")]));
     }
 
     /// A message between sessions streamed piece by piece is one record, written once, as its

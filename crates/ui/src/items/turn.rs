@@ -76,20 +76,37 @@ impl TraceLine {
             .content
             .iter()
             .flatten()
-            .filter_map(|content| match content {
-                ToolContent::Text(text) => Some(Part::Text(text.clone().into())),
+            .flat_map(|content| match content {
+                ToolContent::Text(text) => vec![Part::Text(text.clone().into())],
                 ToolContent::Diff {
                     path,
                     old_text,
                     new_text,
-                } => Some(Part::Diff {
+                } => vec![Part::Diff {
                     file: file_name(path).into(),
                     path: path.display().to_string().into(),
                     old: old_text.clone().unwrap_or_default().into(),
                     new: new_text.clone().into(),
-                }),
+                }],
+                // ACP v2: the files changed and one patch for them all; each file shows its part.
+                ToolContent::Changes { changes, patch } => changes
+                    .iter()
+                    .map(|change| {
+                        let section = patch
+                            .as_ref()
+                            .and_then(|patch| patch_section(&patch.text, &change.path))
+                            .unwrap_or_default();
+                        let (added, removed) = section_changes(&section);
+                        Part::Patch {
+                            file: file_name(&change.path).into(),
+                            added,
+                            removed,
+                            patch: section.into(),
+                        }
+                    })
+                    .collect(),
                 // A sub-agent's session is shown through the sub-agent, not inside the call.
-                ToolContent::Session(_) | ToolContent::Other => None,
+                ToolContent::Session(_) | ToolContent::Other => Vec::new(),
             })
             .collect();
         if command.is_some() || !parts.is_empty() {
@@ -124,6 +141,13 @@ enum Part {
         old: SharedString,
         new: SharedString,
     },
+    /// A file it changed, as the agent's patch says (ACP v2): its lines counted once.
+    Patch {
+        file: SharedString,
+        added: usize,
+        removed: usize,
+        patch: SharedString,
+    },
 }
 
 impl RenderOnce for ToolDetail {
@@ -152,6 +176,19 @@ impl RenderOnce for ToolDetail {
                             .patch(change.patch)
                             .into_any_element()
                     }
+                    Part::Patch {
+                        file,
+                        added,
+                        removed,
+                        patch,
+                    } => DiffStat::counted(
+                        ElementId::Name(format!("{id}-diff-{index}").into()),
+                        file,
+                        added,
+                        removed,
+                    )
+                    .patch(patch)
+                    .into_any_element(),
                 }
             }))
     }
@@ -180,6 +217,39 @@ fn diffed(
     let change = change(path, old, new);
     cache.update(cx, |cache, _| *cache = Some((old.clone(), new.clone(), change.clone())));
     change
+}
+
+/// The part of a `git diff` patch that is about `file`, from its `diff --git` header on.
+fn patch_section(text: &str, file: &Path) -> Option<String> {
+    let file = file.to_string_lossy();
+    text.split_inclusive('\n')
+        .fold(Vec::<String>::new(), |mut sections, line| {
+            match sections.last_mut() {
+                Some(section) if !line.starts_with("diff --git ") => section.push_str(line),
+                _ => sections.push(line.to_owned()),
+            }
+            sections
+        })
+        .into_iter()
+        .find(|section| {
+            section
+                .lines()
+                .next()
+                .is_some_and(|header| header.starts_with("diff --git ") && header.contains(file.as_ref()))
+        })
+}
+
+/// Lines added and removed in one file's section of a patch.
+fn section_changes(section: &str) -> (usize, usize) {
+    section
+        .lines()
+        .skip(1)
+        .filter(|line| !line.starts_with("+++") && !line.starts_with("---"))
+        .fold((0, 0), |(added, removed), line| match line.as_bytes().first() {
+            Some(b'+') => (added + 1, removed),
+            Some(b'-') => (added, removed + 1),
+            _ => (added, removed),
+        })
 }
 
 fn file_name(path: &Path) -> String {
@@ -501,5 +571,17 @@ mod tests {
     fn a_command_with_backticks_keeps_its_fence() {
         assert_eq!(fenced("ls"), "```\nls\n```");
         assert_eq!(fenced("echo ```"), "````\necho ```\n````");
+    }
+
+    #[test]
+    fn a_patch_gives_each_file_its_section_and_counts() {
+        let patch = "diff --git /w/a.rs /w/a.rs\n--- /w/a.rs\n+++ /w/a.rs\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n+c\n\
+                     diff --git /w/b.rs /w/b.rs\ndeleted file mode 100644\n--- /w/b.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n";
+        let a = patch_section(patch, Path::new("/w/a.rs")).unwrap();
+        assert!(a.starts_with("diff --git /w/a.rs") && !a.contains("/w/b.rs"), "{a}");
+        assert_eq!(section_changes(&a), (2, 1));
+        let b = patch_section(patch, Path::new("/w/b.rs")).unwrap();
+        assert_eq!(section_changes(&b), (0, 1));
+        assert_eq!(patch_section(patch, Path::new("/w/c.rs")), None);
     }
 }

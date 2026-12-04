@@ -1,11 +1,16 @@
 //! The ACP v1 adapter: the SDK's v1 connection and wire types, mapped to and from the model's.
 //! No wire type leaves this module.
+//!
+//! **Deprecated:** frozen, bug fixes only. Gargouille speaks v2 (`v2`); this adapter is kept for
+//! the agents that do not speak v2 yet, and goes once the agents users rely on do. New features
+//! are v2's only.
 
 mod prompt;
 mod request;
 mod update;
 
 pub(crate) use prompt::blocks as prompt_blocks;
+pub(crate) use request::question;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -22,7 +27,7 @@ use agent_client_protocol::v1::schema::{
     SystemPrompt, TextContent,
 };
 use agent_client_protocol::{
-    ByteStreams, Client, ErrorCode, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, Protocol,
+    Client, ConnectTo, ErrorCode, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, Protocol,
     Responder, UntypedMessage,
 };
 use gargouille_model::Timestamp;
@@ -30,9 +35,8 @@ use gargouille_model::agent::{
     AgentFailure, AgentInfo, AgentReport, AgentSession, ConfigOption, ConfigValue, Event, PromptContent, PromptSupport,
     SessionId, SessionSupport, SignInKind, SignInMethod, StopReason, Update,
 };
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
-use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+use tokio_util::sync::CancellationToken;
 
 use crate::requests::{Answer, Asked, Requests, next_id};
 use crate::{Error, Result, lock};
@@ -41,7 +45,7 @@ use crate::{Error, Result, lock};
 pub(crate) struct Wire {
     acp: ConnectionTo<agent_client_protocol::Agent>,
     /// Ends the connection's driver, which drops the transport: the agent's input closes.
-    shutdown: Mutex<Option<oneshot::Sender<()>>>,
+    shutdown: CancellationToken,
     /// How to sign in, told with a `-32000`.
     sign_in: Vec<SignInMethod>,
     /// What a prompt may hold beyond text and resource links, as the agent advertised.
@@ -50,90 +54,105 @@ pub(crate) struct Wire {
     requests: Arc<Requests>,
 }
 
-impl Wire {
-    /// Initialises ACP v1 with an agent writing to `reader` and reading from `writer`; what it
-    /// streams and asks goes to `requests`.
-    pub(crate) async fn connect<R, W>(reader: R, writer: W, requests: Arc<Requests>) -> Result<(Self, AgentReport)>
-    where
-        R: AsyncRead + Send + 'static,
-        W: AsyncWrite + Send + 'static,
-    {
-        let transport = ByteStreams::new(writer.compat_write(), reader.compat());
-        let (connected, acp) = oneshot::channel();
-        let (shutdown, stopped) = oneshot::channel::<()>();
-        let (on_update, on_permission, on_question) =
-            (Arc::clone(&requests), Arc::clone(&requests), Arc::clone(&requests));
-        let driver = Client
-            .v1()
-            .name("gargouille")
-            .on_receive_notification(
-                async move |notification: SessionUpdateNotification, _cx| {
-                    if let Some(event) = notification.event() {
-                        on_update.emit(event);
-                    }
+/// Drives a v1 connection with `agent` until `stopped` or until the agent's output ends; the
+/// connection goes to `connected` as soon as it runs. What the agent streams and asks goes to
+/// `requests`.
+pub(crate) async fn drive(
+    agent: impl ConnectTo<Client>,
+    requests: Arc<Requests>,
+    connected: oneshot::Sender<ConnectionTo<agent_client_protocol::Agent>>,
+    stopped: CancellationToken,
+) -> agent_client_protocol::Result<()> {
+    let (on_update, on_permission, on_question) = (Arc::clone(&requests), Arc::clone(&requests), requests);
+    Client
+        .v1()
+        .name("gargouille")
+        .on_receive_notification(
+            async move |notification: SessionUpdateNotification, _cx| {
+                if let Some(event) = notification.event() {
+                    on_update.emit(event);
+                }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_request(
+            async move |request: RequestPermissionRequest, responder, _cx| {
+                let asked = Asked::Permission(request::permission(next_id(), request));
+                ask(&on_permission, asked, responder, |answer| match answer {
+                    Answer::Permission(answer) => Some(request::permission_answer(answer)),
+                    Answer::Question(_) => None,
+                });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: ElicitationRequest, responder, _cx| match request::question(next_id(), &request.0) {
+                Ok(question) => {
+                    ask(
+                        &on_question,
+                        Asked::Question(question),
+                        responder,
+                        |answer| match answer {
+                            Answer::Question(answer) => Some(request::question_answer(answer)),
+                            Answer::Permission(_) => None,
+                        },
+                    );
                     Ok(())
-                },
-                agent_client_protocol::on_receive_notification!(),
-            )
-            .on_receive_request(
-                async move |request: RequestPermissionRequest, responder, _cx| {
-                    let asked = Asked::Permission(request::permission(next_id(), request));
-                    ask(&on_permission, asked, responder, |answer| match answer {
-                        Answer::Permission(answer) => Some(request::permission_answer(answer)),
-                        Answer::Question(_) => None,
-                    });
-                    Ok(())
-                },
-                agent_client_protocol::on_receive_request!(),
-            )
-            .on_receive_request(
-                async move |request: ElicitationRequest, responder, _cx| match request::question(next_id(), &request.0)
-                {
-                    Ok(question) => {
-                        ask(
-                            &on_question,
-                            Asked::Question(question),
-                            responder,
-                            |answer| match answer {
-                                Answer::Question(answer) => Some(request::question_answer(answer)),
-                                Answer::Permission(_) => None,
-                            },
-                        );
-                        Ok(())
-                    }
-                    Err(refused) => {
-                        // `-32602`, as the recorder answers it: a recording replays.
-                        tracing::warn!("question refused: {refused}");
-                        responder.respond_with_error(agent_client_protocol::Error::invalid_params())
-                    }
-                },
-                agent_client_protocol::on_receive_request!(),
-            )
-            .connect_with(
-                transport,
-                async move |cx: ConnectionTo<agent_client_protocol::Agent>| {
-                    let _ = connected.send(cx.clone());
-                    tokio::select! {
-                        _ = stopped => {}
-                        () = cx.incoming_closed() => {}
-                    }
-                    Ok(())
-                },
-            );
-        tokio::spawn(async move {
-            if let Err(error) = driver.await {
-                tracing::warn!("agent connection: {error}");
+                }
+                Err(refused) => {
+                    // `-32602`, as the recorder answers it: a recording replays.
+                    tracing::warn!("question refused: {refused}");
+                    responder.respond_with_error(agent_client_protocol::Error::invalid_params())
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .connect_with(agent, async move |cx: ConnectionTo<agent_client_protocol::Agent>| {
+            let _ = connected.send(cx.clone());
+            tokio::select! {
+                () = stopped.cancelled() => {}
+                () = cx.incoming_closed() => {}
             }
-        });
-        let acp = acp.await.map_err(|_| Error::Stopped)?;
+            Ok(())
+        })
+        .await
+}
+
+/// The v1 implementation of a connection negotiated by the SDK's protocol connector: the
+/// connection goes to `connected` (once: a second one is refused).
+pub(crate) struct Slot {
+    pub(crate) requests: Arc<Requests>,
+    pub(crate) connected: Arc<Mutex<Option<oneshot::Sender<ConnectionTo<agent_client_protocol::Agent>>>>>,
+    pub(crate) stopped: CancellationToken,
+}
+
+impl ConnectTo<agent_client_protocol::Agent> for Slot {
+    async fn connect_to(self, agent: impl ConnectTo<Client>) -> agent_client_protocol::Result<()> {
+        let Some(connected) = lock(&self.connected).take() else {
+            return Err(agent_client_protocol::Error::internal_error().data("one v1 connection only"));
+        };
+        drive(agent, self.requests, connected, self.stopped).await
+    }
+}
+
+impl Wire {
+    /// Initialises ACP v1 on `acp` with `request`: the agent must answer version 1.
+    pub(crate) async fn initialize(
+        acp: ConnectionTo<agent_client_protocol::Agent>,
+        shutdown: CancellationToken,
+        requests: Arc<Requests>,
+        request: InitializeRequest,
+    ) -> Result<(Self, AgentReport)> {
         let mut wire = Self {
             acp,
-            shutdown: Mutex::new(Some(shutdown)),
+            shutdown,
             sign_in: Vec::new(),
             prompt: PromptSupport::default(),
             requests,
         };
-        let initialized = match wire.acp.send_request(initialize()).block_task().await {
+        let initialized = match wire.acp.send_request(request).block_task().await {
             Ok(initialized) => initialized,
             Err(error) => {
                 wire.end();
@@ -151,6 +170,27 @@ impl Wire {
         wire.sign_in.clone_from(&report.sign_in);
         wire.prompt = report.prompt;
         Ok((wire, report))
+    }
+
+    /// Repeats `initialize` with what this adapter handles ([`initialize`]), as a client may once
+    /// the agent chose v1; the agent's new answer.
+    pub(crate) async fn initialize_again(&mut self) -> Result<AgentReport> {
+        let initialized = self
+            .acp
+            .send_request(initialize())
+            .block_task()
+            .await
+            .map_err(|error| self.error(&error, None))?;
+        if initialized.protocol_version != ProtocolVersion::V1 {
+            return Err(AgentFailure::UnsupportedVersion {
+                version: Some(initialized.protocol_version.as_u16().into()),
+            }
+            .into());
+        }
+        let report = report(initialized);
+        self.sign_in.clone_from(&report.sign_in);
+        self.prompt = report.prompt;
+        Ok(report)
     }
 
     /// `initialize` failed: another protocol version (the SDK refuses an answer in another
@@ -320,9 +360,7 @@ impl Wire {
 
     /// Ends the connection: the agent's input closes.
     pub(crate) fn end(&self) {
-        if let Some(shutdown) = lock(&self.shutdown).take() {
-            let _ = shutdown.send(());
-        }
+        self.shutdown.cancel();
     }
 
     /// Resolves once the connection ended.
@@ -406,7 +444,7 @@ pub(crate) struct Prompt(PromptRequest);
 /// terminal.
 fn initialize() -> InitializeRequest {
     InitializeRequest::new(ProtocolVersion::V1)
-        .client_info(Implementation::new("gargouille", env!("CARGO_PKG_VERSION")).title("Gargouille"))
+        .client_info(client_info())
         .client_capabilities(
             ClientCapabilities::new()
                 .plan(PlanCapabilities::new())
@@ -420,6 +458,28 @@ fn initialize() -> InitializeRequest {
                             SessionConfigOptionsCapabilities::new().boolean(BooleanConfigOptionCapabilities::new()),
                         ),
                 ),
+        )
+}
+
+/// Who the client is.
+fn client_info() -> Implementation {
+    Implementation::new("gargouille", env!("CARGO_PKG_VERSION")).title("Gargouille")
+}
+
+/// `initialize` on a connection a v2 `initialize` opened, which a v1 agent answered: what the
+/// agent read of the v2 request, in v1's words (the SDK's protocol connector compares the two, and
+/// keeps the connection only when they are the same). Question forms and boolean config options:
+/// v2's baseline beyond them (plans, sub-agents, notices, compactions) has no v1 marker in a v2
+/// request, so the agent was not told about it.
+pub(crate) fn initialize_after_v2() -> InitializeRequest {
+    InitializeRequest::new(ProtocolVersion::V1)
+        .client_info(client_info())
+        .client_capabilities(
+            ClientCapabilities::new()
+                .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()))
+                .session(ClientSessionCapabilities::new().config_options(
+                    SessionConfigOptionsCapabilities::new().boolean(BooleanConfigOptionCapabilities::new()),
+                )),
         )
 }
 
@@ -481,7 +541,7 @@ fn sign_in_method(method: AuthMethod) -> SignInMethod {
 
 /// The version an agent answered, from the SDK's refusal: the number after `negotiated`, or the
 /// first one.
-fn answered_version(detail: &str) -> Option<u64> {
+pub(crate) fn answered_version(detail: &str) -> Option<u64> {
     let detail = detail.split_once("negotiated").map_or(detail, |(_, after)| after);
     detail
         .split(|c: char| !c.is_ascii_digit())
@@ -500,8 +560,12 @@ fn wire_session(session: &SessionId) -> agent_client_protocol::v1::schema::Sessi
 
 /// Asks the user `asked`, answered on the wire through `responder` as `wire` says; the agent
 /// withdrawing it (`$/cancel_request`) closes it. Returns at once: the dispatch loop goes on.
-fn ask<T, P>(requests: &Arc<Requests>, asked: Asked, responder: Responder<T, P>, wire: fn(Answer) -> Option<T>)
-where
+pub(crate) fn ask<T, P>(
+    requests: &Arc<Requests>,
+    asked: Asked,
+    responder: Responder<T, P>,
+    wire: fn(Answer) -> Option<T>,
+) where
     T: JsonRpcResponse + 'static,
     P: Protocol,
     Responder<T, P>: Send + 'static,

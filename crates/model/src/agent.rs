@@ -28,8 +28,8 @@ pub use prompt::{
     Unsupported,
 };
 pub use requests::{
-    AnswerError, ChoiceOption, CloseReason, Field, FieldKind, PermissionAnswer, PermissionKind, PermissionOption,
-    PermissionRequest, Question, QuestionAnswer, RequestId, TextFormat, Value,
+    AnswerError, ChoiceOption, CloseReason, Field, FieldKind, PermissionAnswer, PermissionCommand, PermissionKind,
+    PermissionOption, PermissionRequest, Question, QuestionAnswer, RequestId, TextFormat, Value,
 };
 pub use stored::{
     AgentDeletion, AgentSession, Entry, SessionAbout, SessionEvent, SessionKey, SessionStatus, SessionSummary,
@@ -174,6 +174,10 @@ pub struct MessageChunk {
     pub id: Option<String>,
     /// The text, appended to the message's.
     pub text: String,
+    /// The text replaces the message's instead (empty clears it): ACP v2's whole-message updates
+    /// (`agent_message`…). An empty text that does not replace only creates the message where it
+    /// is first seen.
+    pub replaces: bool,
 }
 
 /// Who a message is from.
@@ -206,6 +210,10 @@ pub struct ToolCall {
     /// What the agent gave the tool, as compact JSON text: an `execute` command in full, when its
     /// title only sums it up.
     pub raw_input: Option<String>,
+    /// What it produced, appended to its content after `content` (ACP v2
+    /// `tool_call_content_chunk`), in order. Never stored: a stored tool call has it in `content`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub appended: Vec<ToolContent>,
 }
 
 /// Something a tool call shows.
@@ -223,12 +231,64 @@ pub enum ToolContent {
         /// Its text after.
         new_text: String,
     },
+    /// Files changed, ACP v2's diff: what happened to each, and the changes as a patch when the
+    /// agent gave one.
+    Changes {
+        /// What happened to each file, at least one.
+        changes: Vec<FileChange>,
+        /// The changes as text, when the agent gave them.
+        patch: Option<DiffPatch>,
+    },
     /// Another session the tool call works on (a sub-agent it starts or waits for), for display
     /// only: it says nothing of who owns it or what it does. Shown as a link only to a session of
     /// the same tree (the tool call's own, its children…), the agent's id resolved there.
     Session(SessionId),
     /// Anything else (images, resources, terminals, content of a later version): not shown yet.
     Other,
+}
+
+/// What happened to one file of a [`ToolContent::Changes`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FileChange {
+    /// What happened to it.
+    pub operation: FileOperation,
+    /// The file, absolute: where it is after a move or a copy.
+    pub path: PathBuf,
+    /// Where it was before a move, or what it was copied from.
+    pub old_path: Option<PathBuf>,
+    /// What kind of file (`text`, `binary`, `directory`, `symlink`, or one this version does not
+    /// know), when the agent said.
+    pub file_type: Option<String>,
+    /// Its MIME type, when the agent said.
+    pub mime_type: Option<String>,
+}
+
+/// What happened to a file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileOperation {
+    /// Created.
+    Add,
+    /// Deleted.
+    Delete,
+    /// Changed.
+    Modify,
+    /// Moved or renamed.
+    Move,
+    /// Copied.
+    Copy,
+    /// One this version does not know, or the agent's own (`_…`), as sent.
+    Other(String),
+}
+
+/// The changes of a [`ToolContent::Changes`] as text.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DiffPatch {
+    /// Its format: `git_patch` (Git's `--patch` text, absolute paths), or one this version does
+    /// not know, as sent.
+    pub format: String,
+    /// The text.
+    pub text: String,
 }
 
 /// A file a tool call touches.
@@ -344,8 +404,8 @@ pub enum PlanStatus {
 }
 
 /// What a session is doing. Over ACP v1 the client infers it: `Running` once a prompt is sent,
-/// `Idle` when the prompt is answered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `Idle` when the prompt is answered. Over ACP v2 the agent tells it (`state_update`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionState {
     /// A turn is running.
     Running,
@@ -353,6 +413,8 @@ pub enum SessionState {
     Idle {
         /// Why the last turn ended.
         stop_reason: StopReason,
+        /// What failed, when the turn ended [`StopReason::Error`] and the agent said.
+        error: Option<TurnError>,
     },
     /// The agent waits for the user: a permission request or a question is open during a turn.
     RequiresAction,
@@ -374,8 +436,21 @@ pub enum StopReason {
     MaxTurnRequests,
     /// The agent refused to go on.
     Refusal,
-    /// The turn failed: over ACP v1, the prompt was answered with an error.
+    /// The turn failed: over ACP v1, the prompt was answered with an error; over ACP v2, the agent
+    /// said so.
     Error,
+    /// The agent did not say why, or gave a reason this version does not know (ACP v2): nothing is
+    /// inferred from it. Over ACP v1, a reason of a later version is `EndTurn`.
+    Other,
+}
+
+/// What made a turn fail, as the agent said: a JSON-RPC error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnError {
+    /// Its code.
+    pub code: i64,
+    /// What it said.
+    pub message: String,
 }
 
 /// An agent as configured (`agents.toml`), and whether it can be started here.
@@ -411,7 +486,7 @@ pub struct AgentInfo {
 pub struct AgentReport {
     /// Who it is, when it said.
     pub info: Option<AgentInfo>,
-    /// The protocol version it speaks.
+    /// The protocol version negotiated: 2, or 1 ([`AgentReport::deprecated_protocol`]).
     pub protocol_version: u16,
     /// What a prompt may hold beyond text.
     pub prompt: PromptSupport,
@@ -421,6 +496,15 @@ pub struct AgentReport {
     pub sign_in: Vec<SignInMethod>,
     /// It signs out on request.
     pub sign_out: bool,
+}
+
+impl AgentReport {
+    /// The agent speaks ACP v1, which Gargouille supports for now as deprecated: the user can be
+    /// told, as new features are v2's only.
+    #[must_use]
+    pub fn deprecated_protocol(&self) -> bool {
+        self.protocol_version < 2
+    }
 }
 
 /// What a prompt may hold beyond text and resource links.
@@ -508,7 +592,7 @@ pub enum AgentFailure {
         session: SessionId,
     },
     /// The agent speaks another version of the protocol.
-    #[error("the agent does not speak ACP version 1{}", .version.map_or_default(|version| format!(": it answered version {version}")))]
+    #[error("the agent speaks no ACP version Gargouille does (2, or 1, deprecated){}", .version.map_or_default(|version| format!(": it answered version {version}")))]
     UnsupportedVersion {
         /// The version it answered with, when known.
         version: Option<u64>,

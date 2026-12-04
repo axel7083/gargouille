@@ -6,11 +6,15 @@
 #[allow(dead_code, reason = "the fake agent's other options are for other tests")]
 mod fake;
 
+/// Whether the fake agent speaks v2 too (else v1 only: the client falls back to v1); the suite of `requests_v2.rs` speaks it.
+#[allow(dead_code, reason = "included by the v2 suite, which has its own")]
+const OVER_V2: bool = false;
+
 use gargouille_agent::{Connection, Error};
 use gargouille_model::agent::{
-    ChoiceOption, CloseReason, Event, FieldKind, Location, MessageChunk, MessageRole, PermissionAnswer, PermissionKind,
-    PermissionRequest, Question, QuestionAnswer, RequestId, SessionId, SessionState, StopReason, TextFormat,
-    ToolContent, ToolKind, ToolStatus, Update, Value,
+    ChoiceOption, CloseReason, DiffPatch, Event, FieldKind, FileChange, FileOperation, Location, MessageChunk,
+    MessageRole, PermissionAnswer, PermissionKind, PermissionRequest, Question, QuestionAnswer, RequestId, SessionId,
+    SessionState, StopReason, TextFormat, ToolContent, ToolKind, ToolStatus, Update, Value,
 };
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -20,7 +24,11 @@ use tokio::sync::mpsc;
 async fn session() -> (Connection, SessionId, Events) {
     let (client, agent) = tokio::io::duplex(64 * 1024);
     let (agent_reader, agent_writer) = tokio::io::split(agent);
-    tokio::spawn(fake::serve(agent_reader, agent_writer, fake::Options::default()));
+    tokio::spawn(fake::serve(
+        agent_reader,
+        agent_writer,
+        fake::Options::default().speaking_v2(crate::OVER_V2),
+    ));
     let (client_reader, client_writer) = tokio::io::split(client);
     let (events, received) = mpsc::unbounded_channel();
     let connection = Connection::connect(client_reader, client_writer, move |event| {
@@ -114,8 +122,26 @@ impl Events {
     }
 }
 
+/// Whether the suite runs over ACP v2.
+fn over_v2() -> bool {
+    crate::OVER_V2
+}
+
+/// Why a request a cancelled turn left waiting closed: answered "cancelled" by the client over
+/// v1; withdrawn by the agent (`$/cancel_request`) over v2, where the client answers nothing.
+fn closed_by_the_cancel() -> CloseReason {
+    if over_v2() {
+        CloseReason::Withdrawn
+    } else {
+        CloseReason::TurnCancelled
+    }
+}
+
 fn idle(stop_reason: StopReason) -> SessionState {
-    SessionState::Idle { stop_reason }
+    SessionState::Idle {
+        stop_reason,
+        error: None,
+    }
 }
 
 #[tokio::test]
@@ -138,7 +164,7 @@ async fn a_permission_request_shows_the_tool_call_and_waits_for_the_users_choice
         assert_eq!(events.said(), format!("selected {option}"));
         assert_eq!(events.closed(), [(request.id, CloseReason::Answered)]);
         assert_eq!(request.session, session);
-        let call = &request.tool_call;
+        let call = request.tool_call.as_ref().unwrap();
         assert_eq!(call.id, "edit-1");
         assert_eq!(call.title.as_deref(), Some("Edit README.md"));
         assert_eq!(call.kind, Some(ToolKind::Edit));
@@ -150,17 +176,36 @@ async fn a_permission_request_shows_the_tool_call_and_waits_for_the_users_choice
                 line: Some(1),
             }])
         );
+        let diff = if over_v2() {
+            ToolContent::Changes {
+                changes: vec![FileChange {
+                    operation: FileOperation::Modify,
+                    path: "/project/README.md".into(),
+                    old_path: None,
+                    file_type: Some("text".into()),
+                    mime_type: None,
+                }],
+                patch: Some(DiffPatch {
+                    format: "git_patch".into(),
+                    text: "diff --git /project/README.md /project/README.md\n--- /project/README.md\n\
+                           +++ /project/README.md\n@@ -1,1 +1,1 @@\n-# Old\n+# New\n"
+                        .into(),
+                }),
+            }
+        } else {
+            ToolContent::Diff {
+                path: "/project/README.md".into(),
+                old_text: Some("# Old\n".into()),
+                new_text: "# New\n".into(),
+            }
+        };
         assert_eq!(
             call.content,
-            Some(vec![
-                ToolContent::Text("Fix the title".into()),
-                ToolContent::Diff {
-                    path: "/project/README.md".into(),
-                    old_text: Some("# Old\n".into()),
-                    new_text: "# New\n".into(),
-                },
-            ])
+            Some(vec![ToolContent::Text("Fix the title".into()), diff])
         );
+        // Over v2 the request has its own words: here the tool call's title.
+        let title = over_v2().then(|| "Edit README.md".to_owned());
+        assert_eq!(request.title, title);
         assert_eq!(call.raw_input.as_deref(), Some(r#"{"path":"/project/README.md"}"#));
         let options: Vec<_> = request
             .options
@@ -476,10 +521,7 @@ async fn cancelling_the_turn_answers_what_waits_cancelled() {
     closed.sort_by_key(|(id, _)| *id);
     assert_eq!(
         closed,
-        [
-            (ids[0], CloseReason::TurnCancelled),
-            (ids[1], CloseReason::TurnCancelled)
-        ]
+        [(ids[0], closed_by_the_cancel()), (ids[1], closed_by_the_cancel())]
     );
     assert_eq!(events.states().last(), Some(&idle(StopReason::Cancelled)));
     assert!(matches!(
@@ -499,8 +541,13 @@ async fn stopping_answers_what_waits_cancelled() {
     });
 
     assert_eq!(events.closed(), [(id, CloseReason::Stopped)]);
-    // Never `Running` again: the turn ends, however the agent ended it.
     let states = events.states();
+    // Over v2 the agent tells the states: its turn goes on with the answer "cancelled".
+    if over_v2() {
+        assert!(matches!(states.last(), Some(SessionState::Idle { .. })), "{states:?}");
+        return;
+    }
+    // Never `Running` again: the turn ends, however the agent ended it.
     assert_eq!(states[..2], [SessionState::Running, SessionState::RequiresAction]);
     assert!(matches!(states[2..], [SessionState::Idle { .. }]), "{states:?}");
 }
@@ -529,8 +576,13 @@ async fn a_request_arriving_once_the_turn_is_cancelled_is_answered_cancelled_uns
     assert_eq!(stop.unwrap(), StopReason::Cancelled);
     assert_eq!(events.said(), "cancelled");
     let closed = events.closed();
-    assert_eq!(closed.len(), 1);
-    assert_eq!(closed[0].1, CloseReason::TurnCancelled);
+    // Over v2 the agent answers it itself: the client never hears of it.
+    if over_v2() {
+        assert_eq!(closed, []);
+    } else {
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].1, CloseReason::TurnCancelled);
+    }
     assert!(
         !events
             .all()

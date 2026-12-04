@@ -21,6 +21,7 @@ use serde_json::Value as Json;
 const LEGACY_PLAN_ID: &str = "plan";
 
 /// A v1 session update; one this crate does not show yet is `Other`.
+#[allow(clippy::too_many_lines, reason = "one arm per kind of update")]
 pub(super) fn update(update: acp::SessionUpdate) -> Update {
     match update {
         acp::SessionUpdate::UserMessageChunk(chunk) => message(MessageRole::User, chunk),
@@ -34,6 +35,7 @@ pub(super) fn update(update: acp::SessionUpdate) -> Update {
             content: Some(call.content.into_iter().map(tool_content).collect()),
             locations: Some(call.locations.into_iter().map(location).collect()),
             raw_input: call.raw_input.as_ref().map(Json::to_string),
+            appended: Vec::new(),
         }),
         acp::SessionUpdate::ToolCallUpdate(update) => Update::ToolCall(tool_call_update(update)),
         acp::SessionUpdate::Plan(plan) => Update::Plan {
@@ -336,6 +338,7 @@ pub(super) fn tool_call_update(update: acp::ToolCallUpdate) -> ToolCall {
             .locations
             .map(|locations| locations.into_iter().map(location).collect()),
         raw_input: update.fields.raw_input.as_ref().map(Json::to_string),
+        appended: Vec::new(),
     }
 }
 
@@ -358,6 +361,7 @@ fn message(role: MessageRole, chunk: acp::ContentChunk) -> Update {
             role,
             id: chunk.message_id.map(|id| id.0.to_string()),
             text: text.text,
+            replaces: false,
         }),
         _ => Update::Other,
     }

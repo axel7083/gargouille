@@ -6,6 +6,10 @@
 #[allow(dead_code, reason = "the fake agent's other options are for other tests")]
 mod fake;
 
+/// Whether the fake agent speaks v2 too (else v1 only: the client falls back to v1); the suite of `prompt_v2.rs` speaks it.
+#[allow(dead_code, reason = "included by the v2 suite, which has its own")]
+const OVER_V2: bool = false;
+
 use gargouille_agent::{Connection, Error};
 use gargouille_model::agent::{
     Data, Event, MAX_BLOCK_BYTES, MessageChunk, MessageRole, PromptContent, PromptError, PromptKind, ResourceBody,
@@ -22,7 +26,11 @@ async fn connected(takes: fake::Takes) -> (Connection, SessionId, mpsc::Unbounde
         prompt: takes,
         ..fake::Options::default()
     };
-    tokio::spawn(fake::serve(agent_reader, agent_writer, options));
+    tokio::spawn(fake::serve(
+        agent_reader,
+        agent_writer,
+        options.speaking_v2(crate::OVER_V2),
+    ));
     let (client_reader, client_writer) = tokio::io::split(client);
     let (events, received) = mpsc::unbounded_channel();
     let connection = Connection::connect(client_reader, client_writer, move |event| {
@@ -332,7 +340,11 @@ async fn a_block_acp_does_not_allow_or_too_large_is_refused_and_nothing_is_sent(
 async fn the_fake_agent_refuses_a_block_it_did_not_advertise() {
     let (client, agent) = tokio::io::duplex(64 * 1024);
     let (agent_reader, agent_writer) = tokio::io::split(agent);
-    tokio::spawn(fake::serve(agent_reader, agent_writer, fake::Options::default()));
+    tokio::spawn(fake::serve(
+        agent_reader,
+        agent_writer,
+        fake::Options::default().speaking_v2(crate::OVER_V2),
+    ));
     let (reader, mut writer) = tokio::io::split(client);
     let mut lines = BufReader::new(reader).lines();
     let mut call = async |id: u64, method: &str, params: Value| -> Value {

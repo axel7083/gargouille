@@ -292,6 +292,7 @@ fn a_child_has_its_own_transcript_usage_and_commands_never_added_to_its_parents(
                 role: MessageRole::Agent,
                 id: Some("m-1".into()),
                 text: "Looking".into(),
+                replaces: false,
             }),
             Update::ToolCall(ToolCall {
                 id: "call-1".into(),
@@ -339,11 +340,14 @@ fn a_question_of_a_child_is_its_trees_the_root_unread_too() {
         &[Update::PermissionRequested(PermissionRequest {
             id: gargouille_model::agent::RequestId(1),
             session: SessionId("g-1".into()),
-            tool_call: ToolCall {
+            tool_call: Some(ToolCall {
                 id: "edit-1".into(),
                 ..ToolCall::default()
-            },
+            }),
             options: Vec::new(),
+            title: None,
+            description: None,
+            command: None,
         })],
         3,
     );
@@ -366,6 +370,7 @@ fn a_session_goes_with_its_sub_agents_and_their_transcripts() {
             role: MessageRole::Agent,
             id: None,
             text: "Deep".into(),
+            replaces: false,
         })],
         3,
     );
@@ -513,6 +518,7 @@ fn a_message_between_sessions_is_one_entry_patched_and_grown() {
                 role: MessageRole::Agent,
                 id: Some("m-1".into()),
                 text: "Looking".into(),
+                replaces: false,
             }),
         ],
         3,

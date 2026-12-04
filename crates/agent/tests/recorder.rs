@@ -214,19 +214,20 @@ async fn the_recorder_answers_permissions_and_questions_and_sets_options() {
         .filter(|line| line.from == Side::Client)
         .map(|line| &line.message)
         .collect();
-    let session = sent[2]["params"]["sessionId"].clone();
+    // `initialize` twice: v2, then v1 again for this agent speaking v1 only.
+    let session = sent[3]["params"]["sessionId"].clone();
     assert_eq!(
-        sent[3]["result"],
+        sent[4]["result"],
         json!({ "outcome": { "outcome": "selected", "optionId": "allow" } })
     );
     assert_eq!(
-        sent[5]["result"],
+        sent[6]["result"],
         json!({ "action": "accept", "content": { "age": 30, "name": "Ada", "tea": true } })
     );
-    assert_eq!(sent[7]["error"]["code"], -32602);
-    assert_eq!(sent[8]["method"], "session/set_config_option");
+    assert_eq!(sent[8]["error"]["code"], -32602);
+    assert_eq!(sent[9]["method"], "session/set_config_option");
     assert_eq!(
-        sent[8]["params"],
+        sent[9]["params"],
         json!({ "sessionId": session, "configId": "model", "value": "fast" })
     );
 }
@@ -235,8 +236,26 @@ async fn the_recorder_answers_permissions_and_questions_and_sets_options() {
 async fn the_recorder_advertises_what_gargouille_will_handle() {
     let (recorded, _) = recorded(&[":quit"]).await;
 
+    // Asking for v2 first, as Gargouille does: forms, the rest needing no capability.
     let initialize = &recorded.recording.lines[0].message;
     assert_eq!(initialize["method"], "initialize");
+    assert_eq!(initialize["params"]["protocolVersion"], 2);
+    assert_eq!(initialize["params"]["info"]["name"], "gargouille");
+    assert_eq!(
+        initialize["params"]["capabilities"],
+        json!({ "elicitation": { "form": {} } })
+    );
+    // This agent answers 1: asked again in v1, with what v1 has words for.
+    let initialize = &recorded
+        .recording
+        .lines
+        .iter()
+        .filter(|line| line.from == Side::Client)
+        .nth(1)
+        .unwrap()
+        .message;
+    assert_eq!(initialize["method"], "initialize");
+    assert_eq!(initialize["params"]["protocolVersion"], 1);
     assert_eq!(initialize["params"]["clientInfo"]["name"], "gargouille");
     let capabilities = &initialize["params"]["clientCapabilities"];
     assert_eq!(capabilities["plan"], json!({}));
@@ -251,4 +270,36 @@ async fn the_recorder_advertises_what_gargouille_will_handle() {
         capabilities["fs"],
         json!({ "readTextFile": false, "writeTextFile": false })
     );
+}
+
+#[tokio::test]
+async fn the_recorder_records_a_v2_agent_turn_to_its_idle_state() {
+    let options = Options {
+        agent: fake_agent(&["--protocol", "2"]),
+        scenario: "test".into(),
+        folder: None,
+        resume: None,
+    };
+    let mut out = Vec::new();
+    let recorded = record(&options, Input::lines(["hello", "permission", "1", ":quit"]), &mut out)
+        .await
+        .unwrap();
+    let shown = String::from_utf8(out).unwrap();
+    for expected in [
+        "protocol 2",
+        "[state] running",
+        "[state] idle end_turn",
+        "[end] \"end_turn\"",
+        "agent: selected allow",
+    ] {
+        assert!(shown.contains(expected), "{expected} in:\n{shown}");
+    }
+    // One `initialize`, in v2.
+    let initializes = recorded
+        .recording
+        .lines
+        .iter()
+        .filter(|line| line.message["method"] == "initialize")
+        .count();
+    assert_eq!(initializes, 1);
 }

@@ -96,6 +96,39 @@ fn all_ended(dir: &TempDir) -> usize {
     pids.len()
 }
 
+/// An agent answering ACP v2 (the version Gargouille asks for): its session runs end to end and
+/// is stored as a v1 agent's, the agent's echo of the prompt not stored twice; resumed after a
+/// restart, its process ended.
+#[test]
+fn a_v2_agents_session_is_stored_as_a_v1_agents() {
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &["--protocol", "2", "--resume"]);
+    let key = start(&engine, &dir, StartOptions::default());
+    block_on(engine.prompt_text(key, "hello".into())).unwrap();
+
+    let entries: Vec<Entry> = transcript(&engine, key)
+        .entries
+        .into_iter()
+        .map(|entry| entry.entry)
+        .collect();
+    assert_eq!(entries.len(), 4, "{entries:#?}");
+    assert!(matches!(&entries[0], Entry::Message { role: MessageRole::User, text, .. } if text == "hello"));
+    assert!(matches!(&entries[1], Entry::Message { role: MessageRole::Agent, text, .. } if text == "Hello, world"));
+    assert!(matches!(&entries[2], Entry::Plan { id, .. } if id == "plan-1"));
+    assert!(
+        matches!(&entries[3], Entry::ToolCall(call) if call.id == "call-1" && call.status == Some(ToolStatus::Completed))
+    );
+    assert!(summary(&engine, key).unread, "the agent ended a turn");
+
+    drop(engine);
+    let engine = engine_in(&dir, &["--protocol", "2", "--resume"]);
+    assert_eq!(summary(&engine, key).status, SessionStatus::Detached);
+    block_on(engine.resume_session(key)).unwrap();
+    assert_eq!(prompts(&engine, key), ["hello", "prompts"]);
+    drop(engine);
+    assert_eq!(all_ended(&dir), 2);
+}
+
 #[test]
 fn a_session_and_its_transcript_are_stored_and_their_changes_published() {
     let dir = TempDir::new();
@@ -582,6 +615,7 @@ fn agent_chunk(id: &str, text: &str) -> std::sync::Arc<gargouille_model::agent::
             role: MessageRole::Agent,
             id: Some(id.into()),
             text: text.into(),
+            replaces: false,
         },
     ))
 }

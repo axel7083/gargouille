@@ -29,6 +29,14 @@ id of a known one (`opencode`, `claude`, `codex`) replaces it whole. Without the
 ones are all there is. An agent is installed when its `command` is found: a path that exists, or a
 name on `PATH` (on Windows, with the extensions of `PATHEXT`).
 
-Agents speak the [Agent Client Protocol](https://agentclientprotocol.com), version 1. When one
-needs signing in, Gargouille asks it to sign in with one of its own methods; a method the agent
-says is run in a terminal is shown to the user to run, never run by Gargouille.
+Agents speak the [Agent Client Protocol](https://agentclientprotocol.com). Gargouille always asks
+for version 2 (in Preview: ready to build on, not frozen); there is no setting for it. An agent
+answering 2 is spoken to in v2; one answering 1 is spoken to in v1 on the same connection, a
+**deprecated** fallback: frozen (bug fixes only), kept for the agents that do not speak v2 yet,
+and removed once the agents users rely on do. New features are v2's only. The app can tell the
+user an agent speaks the deprecated v1 (`AgentReport::deprecated_protocol`), and the log says so
+once per connection. At the time of writing, Claude (`claude-agent-acp`) and Codex (`codex-acp`)
+speak v2; OpenCode, Gemini CLI and Goose speak v1. An agent answering another version is refused.
+
+When one needs signing in, Gargouille asks it to sign in with one of its own methods; a method
+the agent says is run in a terminal is shown to the user to run, never run by Gargouille.

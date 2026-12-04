@@ -8,13 +8,14 @@ use std::time::Duration;
 
 use gargouille_model::agent::{
     AgentFailure, AgentReport, AgentSession, CloseReason, ConfigError, ConfigOption, ConfigValue, Event,
-    PermissionAnswer, PromptContent, QuestionAnswer, RequestId, SessionId, SignInKind, StopReason,
+    PermissionAnswer, PromptContent, QuestionAnswer, RequestId, SessionId, SignInKind, StopReason, TurnError,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::process::{self, Process, StderrTail};
 use crate::requests::{Answer, OnEvent, Requests};
-use crate::{AgentCommand, Error, Result, SessionSetup, lock, v1};
+use crate::wire::Wire;
+use crate::{AgentCommand, Error, Result, SessionSetup, lock};
 
 /// How long `stop` waits for the agent to close each session.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
@@ -28,7 +29,7 @@ const LIST_PAGES: usize = 1000;
 /// Dropping it without stopping it kills them all at once. Either answers what still waits for the
 /// user "cancelled".
 pub struct Connection {
-    wire: v1::Wire,
+    wire: Wire,
     requests: Arc<Requests>,
     report: AgentReport,
     /// The sessions opened, closed by `stop`.
@@ -103,12 +104,17 @@ impl Connection {
     }
 
     /// Initialises ACP with an agent writing to `reader` and reading from `writer`: a process's
-    /// pipes, or an in-process pipe in tests. `on_event` as in [`Connection::spawn`].
+    /// pipes, or an in-process pipe in tests. It asks for v2: an agent answering 2 is spoken to in
+    /// v2, one answering 1 in v1 (deprecated: [`AgentReport::deprecated_protocol`]), on the same
+    /// connection. `on_event` as in [`Connection::spawn`].
+    ///
+    /// [`AgentReport::deprecated_protocol`]: gargouille_model::agent::AgentReport::deprecated_protocol
     ///
     /// # Errors
     ///
-    /// When the agent does not initialise, or speaks another protocol version; what it asked
-    /// meanwhile is closed ([`CloseReason::Stopped`]).
+    /// When the agent does not initialise, or answers another protocol version
+    /// ([`AgentFailure::UnsupportedVersion`]); what it asked meanwhile is closed
+    /// ([`CloseReason::Stopped`]).
     pub async fn connect<R, W>(reader: R, writer: W, on_event: impl Fn(Event) + Send + Sync + 'static) -> Result<Self>
     where
         R: AsyncRead + Send + 'static,
@@ -116,7 +122,7 @@ impl Connection {
     {
         let on_event: OnEvent = Arc::new(on_event);
         let requests = Requests::new(on_event);
-        let (wire, report) = match v1::Wire::connect(reader, writer, Arc::clone(&requests)).await {
+        let (wire, report) = match Wire::connect(reader, writer, Arc::clone(&requests)).await {
             Ok(connected) => connected,
             Err(error) => {
                 // What it asked while initialising: nothing can answer it any more.
@@ -387,8 +393,10 @@ impl Connection {
 
     /// Sends `prompt` to `session`; resolves when the turn ends, after its updates were given to
     /// `on_event`. The session's state is given too: [`SessionState::Running`] first,
-    /// [`SessionState::RequiresAction`] while a request of the session waits for the user, then
-    /// [`SessionState::Idle`] with the stop reason, [`StopReason::Error`] when the turn failed.
+    /// [`SessionState::RequiresAction`] while the turn waits for the user, then
+    /// [`SessionState::Idle`] with the stop reason, [`StopReason::Error`] (and the error) when the
+    /// turn failed. Over ACP v2 the agent tells the states, and the turn ends at its first idle
+    /// state once it told the work running or answered the prompt; over v1 they are inferred.
     ///
     /// The prompt is checked first, whole ([`PromptSupport::accepts`] with what the agent
     /// advertised): one holding a block the agent does not take (an image, audio, an embedded
@@ -419,7 +427,17 @@ impl Connection {
             Err(Error::Failure(AgentFailure::Other { .. })) if cancelled => StopReason::Cancelled,
             Err(_) => StopReason::Error,
         };
-        self.requests.turn_ended(session, stop_reason);
+        let error = match &result {
+            Err(Error::Failure(AgentFailure::Other {
+                code: Some(code),
+                message,
+            })) if stop_reason == StopReason::Error => Some(TurnError {
+                code: *code,
+                message: message.clone(),
+            }),
+            _ => None,
+        };
+        self.requests.turn_ended(session, stop_reason, error);
         match result {
             Err(error) if stop_reason == StopReason::Error => Err(error),
             _ => Ok(stop_reason),
@@ -438,11 +456,14 @@ impl Connection {
     /// Asks the agent to end `session`'s current turn: its prompt resolves with
     /// [`StopReason::Cancelled`]. Updates sent until then still arrive.
     ///
-    /// As ACP v1 asks: `session/cancel` is sent, then every request of the session still waiting
-    /// for the user is answered "cancelled" (a question `cancel`) and closed
-    /// ([`CloseReason::TurnCancelled`]), and each tool call of the turn not yet ended is told
-    /// [`ToolStatus::Cancelled`] (what the agent tells about it afterwards still arrives). A
-    /// request arriving meanwhile or later in the turn is answered "cancelled" unseen.
+    /// Over ACP v2, `session/cancel` is sent and each tool call of the turn not yet ended is told
+    /// [`ToolStatus::Cancelled`] (a hint: what the agent tells about it afterwards still
+    /// arrives); the agent withdraws what it no longer needs ([`CloseReason::Withdrawn`]) and
+    /// tells the turn idle, `cancelled`. Over ACP v1 (deprecated), as v1 asks: `session/cancel`
+    /// is sent, then every request of the session still waiting for the user is answered
+    /// "cancelled" (a question `cancel`) and closed ([`CloseReason::TurnCancelled`]), and its tool
+    /// calls told cancelled likewise; a request arriving meanwhile or later in the turn is
+    /// answered "cancelled" unseen.
     ///
     /// [`ToolStatus::Cancelled`]: gargouille_model::agent::ToolStatus::Cancelled
     ///

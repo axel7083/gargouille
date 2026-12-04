@@ -1,20 +1,26 @@
 //! Coding agents over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP).
 //!
 //! A [`Connection`] is one agent: a process spawned from an [`AgentCommand`] (or any byte stream,
-//! in tests), initialised with protocol v1. It opens sessions in a folder, sends them prompts,
+//! in tests), initialised asking for ACP v2, the version Gargouille speaks; an agent that only
+//! speaks v1 (deprecated here: frozen, kept until the agents users rely on speak v2) is spoken to
+//! in v1 on the same connection. It opens sessions in a folder, sends them prompts,
 //! cancels their turns, and hands every update the agent streams to a callback as an
 //! [`Event`](gargouille_model::agent::Event).
 //!
 //! The updates are `gargouille_model::agent`'s, shaped like ACP v2 (messages with ids, tool calls
 //! as upserts, plans with ids, a session state). The v1 adapter (`v1`) maps the wire onto them
-//! and infers the session state from the prompts and their answers; a v2 adapter can sit next to
-//! it. Only this crate depends on the ACP SDK, and none of its types leaves the adapter.
+//! and infers the session state from the prompts and their answers; the v2 adapter (`v2`) maps
+//! v2's, whose agent tells the state. `wire` is the one a connection speaks, chosen from the
+//! version negotiated through the SDK's protocol connector. Only this crate
+//! depends on the ACP SDK, and none of its types leaves the adapters.
 //!
 //! - `process`: the agent in its own process group (Unix) or job object (Windows), so that
 //!   stopping it ends every process it started;
 //! - `connection`: the agent, its capabilities, sessions and turns;
 //! - `requests`: what the agent asks the user, waiting for the answer, and the session states;
-//! - `v1`: the ACP v1 adapter;
+//! - `v2`: the ACP v2 adapter;
+//! - `v1`: the ACP v1 adapter, deprecated (frozen: bug fixes only) for agents not speaking v2 yet;
+//! - `wire`: the adapter a connection speaks, and the negotiation;
 //! - `recording` (features `test-support`, `recorder`): a recorded session, JSONL;
 //! - `replay` (feature `test-support`): the agent side of a recording, played to a client
 //!   (`fake-agent --replay`);
@@ -25,11 +31,17 @@
 //! ([`Update::PermissionRequested`](gargouille_model::agent::Update::PermissionRequested),
 //! [`Update::QuestionAsked`](gargouille_model::agent::Update::QuestionAsked)) waits until the
 //! user answers it ([`Connection::answer_permission`], [`Connection::answer_question`]), checked
-//! first, or until the turn is cancelled or the session stops, which answer it "cancelled". The
-//! client advertises plans, question forms, sub-agents, notices, compactions and boolean config
-//! options only:
-//! no URL questions, no file system, no terminal: a sign-in method run in a terminal is reported,
-//! never run (`auth.terminal` is not advertised).
+//! first, until the agent withdraws it, or until the session stops, which answers it
+//! "cancelled" (over v1, cancelling the turn too). The client advertises question forms (over v1
+//! also plans, sub-agents, notices, compactions and boolean config options, which v2 needs no
+//! capability for) only: no URL questions, no file system, no terminal: a sign-in method run in
+//! a terminal is reported, never run (`auth.terminal` is not advertised).
+//!
+//! Over v2 a prompt's answer is the inserted message's id: the turn's end is the agent's idle
+//! state, with its stop reason and error; the agent's echo of the user's prompt is not given on
+//! (the app keeps the prompt as sent). Whole messages replace a message's text, content
+//! appended to a tool call follows its content, diffs are files changed with a patch, a
+//! permission request has its own words and may be about a command.
 //!
 //! A session is opened with directories besides its folder and a system prompt when the agent
 //! takes them ([`SessionSetup`]); reattached with `session/resume` (never `session/load`, which
@@ -71,6 +83,8 @@ pub mod recording;
 pub mod replay;
 mod requests;
 mod v1;
+mod v2;
+mod wire;
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};

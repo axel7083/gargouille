@@ -218,6 +218,9 @@ pub enum CloseReason {
     Withdrawn,
     /// The session or its agent stopped.
     Stopped,
+    /// Never shown: it names a session its agent did not announce (and Gargouille does not
+    /// follow), so it was answered "cancelled" at once.
+    Refused,
 }
 
 /// Why an answer is refused: nothing was sent.

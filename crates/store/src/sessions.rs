@@ -20,6 +20,15 @@
 //! which is stored apart, once per content (SHA-256), and read block by block
 //! ([`Reader::prompt_content`]), never with a transcript.
 //!
+//! A sub-agent's session (`sql/user/0005.sql`) is a session with a parent, created by its first
+//! announcement ([`Writer::announce_subagent`]) and patched by the next ones: never moved to
+//! another parent, never one of another tree's (an announcement naming a session stored without
+//! this parent is refused). Lists show sessions without a parent ([`Reader::sessions`]); a
+//! session's children are listed apart ([`Reader::subagents`]) and deleted with it. A sub-agent's
+//! status is its root's; what it may do and its work state are forgotten (state unknown, nothing
+//! allowed) when its root is resumed, detached or closed ([`Writer::forget_subagent_activity`]).
+//! A message to or from another session is one entry, patched by id, its chunks appended.
+//!
 //! Updates about a session that is no longer stored (deleted meanwhile) are dropped.
 
 use std::path::{Path, PathBuf};
@@ -27,9 +36,10 @@ use std::path::{Path, PathBuf};
 use gargouille_model::agent::{
     CloseReason, Command, CompactionStatus, ConfigOption, Cost, Entry, Location, MAX_BLOCK_BYTES, MAX_PROMPT_BYTES,
     MessageRole, Patch, PermissionAnswer, PermissionOption, PermissionRequest, Plan, PromptBlock, PromptContent,
-    Question, QuestionAnswer, RequestId, ResourceBody, SessionAbout, SessionId, SessionKey, SessionState,
-    SessionStatus, SessionSummary, SummaryContent, SystemPromptSent, ToolCall, ToolCallContent, ToolContent, ToolKind,
-    ToolStatus, Transcript, TranscriptEntry, Update, Usage, Window,
+    Question, QuestionAnswer, RequestId, ResourceBody, SessionAbout, SessionContent, SessionId, SessionKey,
+    SessionMessage, SessionState, SessionStatus, SessionSummary, Subagent, SubagentCapabilities, SubagentState,
+    SubagentUpdate, SummaryContent, SystemPromptSent, ToolCall, ToolCallContent, ToolContent, ToolKind, ToolStatus,
+    Transcript, TranscriptEntry, Update, Usage, Window,
 };
 use gargouille_model::{ItemKey, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -70,7 +80,8 @@ pub struct NewSession<'a> {
 macro_rules! summary_columns {
     () => {
         "id, agent, agent_session, folder, additional_directories, about_kind, about, title, agent_title, created_at,
-         updated_at, last_message_at, done_at, unread, system_prompt_sent, status"
+         updated_at, last_message_at, done_at, unread, system_prompt_sent, status, parent, subagent_title,
+         subagent_description, subagent_cancel, subagent_state"
     };
 }
 
@@ -84,12 +95,30 @@ macro_rules! entry_columns {
 /// The queries sessions run most, named so that tests check their plans: each searches an index,
 /// none sorts.
 pub(crate) mod sql {
-    /// Every session, most recently changed first.
+    /// Every session without a parent, most recently changed first.
     pub(crate) const SESSIONS: &str = concat!(
         "SELECT ",
         summary_columns!(),
-        " FROM sessions ORDER BY updated_at DESC, id DESC"
+        " FROM sessions WHERE parent IS NULL ORDER BY updated_at DESC, id DESC"
     );
+    /// A session's children, in the order they were announced.
+    pub(crate) const SUBAGENTS: &str = concat!(
+        "SELECT ",
+        summary_columns!(),
+        " FROM sessions WHERE parent = ?1 ORDER BY id"
+    );
+    /// The session at the top of a session's tree: itself, for one without a parent.
+    pub(crate) const ROOT: &str = "WITH RECURSIVE up (id, parent) AS (
+           SELECT id, parent FROM sessions WHERE id = ?1
+           UNION SELECT s.id, s.parent FROM sessions s JOIN up ON s.id = up.parent)
+         SELECT id FROM up WHERE parent IS NULL";
+    /// The child a session announced, by the agent's id for it.
+    pub(crate) const CHILD: &str = "SELECT id, parent FROM sessions WHERE agent = ?1 AND agent_session = ?2";
+    /// Every descendant of a session: its children, theirs…
+    pub(crate) const DESCENDANTS: &str = "WITH RECURSIVE down (id) AS (
+           SELECT id FROM sessions WHERE parent = ?1
+           UNION SELECT s.id FROM sessions s JOIN down ON s.parent = down.id)
+         SELECT id FROM down";
     /// One session.
     pub(crate) const SESSION: &str = concat!("SELECT ", summary_columns!(), " FROM sessions WHERE id = ?1");
     /// One session's system prompt, while it is still to be sent with a prompt.
@@ -240,6 +269,7 @@ fn kind_of(entry: &Entry) -> &'static str {
         Entry::Question { .. } => "question",
         Entry::Notice { .. } => "notice",
         Entry::Compaction { .. } => "compaction",
+        Entry::SessionMessage { .. } => "session_message",
     }
 }
 
@@ -261,6 +291,28 @@ fn role_from(text: &str) -> Result<MessageRole> {
             reason: format!("unknown value {other:?}"),
         }),
     }
+}
+
+/// `sets` (`column = value`, a value `?` taking the next parameter after the key, `?1`), numbered
+/// and joined; the condition that one of them changes a column (a patch repeating what is stored
+/// writes nothing); the last parameter's number.
+fn numbered(sets: &[&str]) -> (String, String, usize) {
+    let mut number = 1;
+    let mut numbered = Vec::with_capacity(sets.len());
+    let mut changes = Vec::with_capacity(sets.len());
+    for set in sets {
+        let set = if set.ends_with('?') {
+            number += 1;
+            format!("{set}{number}")
+        } else {
+            (*set).to_owned()
+        };
+        if let Some((column, value)) = set.split_once(" = ") {
+            changes.push(format!("{column} IS NOT {value}"));
+        }
+        numbered.push(set);
+    }
+    (numbered.join(", "), changes.join(" OR "), number)
 }
 
 fn path_text<'p>(path: &'p Path, column: &'static str) -> Result<&'p str> {
@@ -472,12 +524,272 @@ impl Writer<'_> {
     ///
     /// When a statement fails.
     pub fn set_session_status(&mut self, key: SessionKey, status: SessionStatus, now: Timestamp) -> Result<bool> {
-        self.update_session(
+        let stored = self.update_session(
             key,
             "status = ?2, updated_at = ?3",
             "status IS NOT ?2",
             &[&status.as_str(), &now.0],
-        )
+        )?;
+        // Its sub-agents run in its agent: theirs is its.
+        if stored {
+            let changed: Vec<i64> = self
+                .transaction
+                .prepare_cached(
+                    "WITH RECURSIVE down (id) AS (
+                       SELECT id FROM sessions WHERE parent = ?1
+                       UNION SELECT s.id FROM sessions s JOIN down ON s.parent = down.id)
+                     UPDATE sessions SET status = ?2, rev = ?3 WHERE id IN down AND status IS NOT ?2 RETURNING id",
+                )?
+                .query_map(params![key.0, status.as_str(), self.revision.0], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for id in changed {
+                self.touch(Entity::Session, id.to_string());
+            }
+        }
+        Ok(stored)
+    }
+
+    /// What session `key`'s sub-agents (all its descendants) may do and what their work does is
+    /// no longer known: its agent is resumed, detached or closed. Their state becomes
+    /// [`SubagentState::Unknown`] and nothing is allowed, until their parent tells again.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn forget_subagent_activity(&mut self, key: SessionKey) -> Result<()> {
+        let unknown = to_json(&SubagentState::Unknown, "sessions.subagent_state")?;
+        let changed: Vec<i64> = self
+            .transaction
+            .prepare_cached(
+                "WITH RECURSIVE down (id) AS (
+                   SELECT id FROM sessions WHERE parent = ?1
+                   UNION SELECT s.id FROM sessions s JOIN down ON s.parent = down.id)
+                 UPDATE sessions SET subagent_state = ?2, subagent_cancel = 0, rev = ?3
+                 WHERE id IN down AND (subagent_state IS NOT ?2 OR subagent_cancel IS NOT 0) RETURNING id",
+            )?
+            .query_map(params![key.0, unknown, self.revision.0], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in changed {
+            self.touch(Entity::Session, id.to_string());
+        }
+        Ok(())
+    }
+
+    /// Session `parent` announces a child, or patches what it says about one (`update`, see
+    /// [`SubagentUpdate`]): the child's session, created the first time with `parent` as its
+    /// parent (for good), its agent's, its status, and (unless told) its folder and directories.
+    /// `None` when it is refused: `parent` is not stored, or the agent's id for the child names a
+    /// session stored without this parent (another's child, or one of its own).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unstorable`] for a path that is not UTF-8; when a statement fails.
+    pub fn announce_subagent(
+        &mut self,
+        parent: SessionKey,
+        update: &SubagentUpdate,
+        now: Timestamp,
+    ) -> Result<Option<SessionKey>> {
+        let Some((agent, folder, directories, status)) = self
+            .transaction
+            .prepare_cached("SELECT agent, folder, additional_directories, status FROM sessions WHERE id = ?1")?
+            .query_row([parent.0], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let known: Option<(i64, Option<i64>)> = self
+            .transaction
+            .prepare_cached(sql::CHILD)?
+            .query_row(params![agent, update.child.0], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        match known {
+            Some((child, Some(of))) if of == parent.0 => {
+                let child = SessionKey(child);
+                self.patch_subagent(child, update, now)?;
+                return Ok(Some(child));
+            }
+            Some(_) => return Ok(None),
+            None => {}
+        }
+        let cwd = match &update.cwd {
+            Patch::Set(cwd) => Some(path_text(cwd, "sessions.subagent_cwd")?),
+            _ => None,
+        };
+        let told_directories = match &update.additional_directories {
+            Patch::Set(directories) => Some(directories_json(directories)?),
+            _ => None,
+        };
+        let state = match &update.state {
+            Patch::Set(state) => Some(to_json(state, "sessions.subagent_state")?),
+            _ => None,
+        };
+        let cancel = matches!(&update.capabilities, Patch::Set(capabilities) if capabilities.cancel);
+        self.transaction
+            .prepare_cached(
+                "INSERT INTO sessions (agent, agent_session, folder, additional_directories, created_at, updated_at,
+                                       status, rev, parent, subagent_title, subagent_description, subagent_cwd,
+                                       subagent_directories, subagent_cancel, subagent_state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            )?
+            .execute(params![
+                agent,
+                update.child.0,
+                cwd.unwrap_or(&folder),
+                told_directories.as_deref().unwrap_or(&directories),
+                now.0,
+                status,
+                self.revision.0,
+                parent.0,
+                patch_value(&update.title),
+                patch_value(&update.description),
+                cwd,
+                told_directories,
+                cancel,
+                state,
+            ])?;
+        let key = SessionKey(self.transaction.last_insert_rowid());
+        self.touch(Entity::Session, key.0.to_string());
+        Ok(Some(key))
+    }
+
+    /// Patches what child `child`'s parent says about it; its descendants that inherit its folder
+    /// or directories follow them.
+    fn patch_subagent(&mut self, child: SessionKey, update: &SubagentUpdate, now: Timestamp) -> Result<()> {
+        let mut sets: Vec<&str> = Vec::new();
+        let mut values: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        let mut set = |sets: &mut Vec<&str>, column: &'static str, value: Option<Box<dyn rusqlite::ToSql>>| {
+            sets.push(column);
+            if let Some(value) = value {
+                values.push(value);
+            }
+        };
+        match &update.title {
+            Patch::Set(title) => set(&mut sets, "subagent_title = ?", Some(Box::new(title.clone()))),
+            Patch::Cleared => set(&mut sets, "subagent_title = NULL", None),
+            Patch::Unchanged => {}
+        }
+        match &update.description {
+            Patch::Set(description) => set(
+                &mut sets,
+                "subagent_description = ?",
+                Some(Box::new(description.clone())),
+            ),
+            Patch::Cleared => set(&mut sets, "subagent_description = NULL", None),
+            Patch::Unchanged => {}
+        }
+        match &update.cwd {
+            Patch::Set(cwd) => {
+                let cwd = path_text(cwd, "sessions.subagent_cwd")?.to_owned();
+                set(&mut sets, "subagent_cwd = ?", Some(Box::new(cwd.clone())));
+                set(&mut sets, "folder = ?", Some(Box::new(cwd)));
+            }
+            Patch::Cleared => {
+                set(&mut sets, "subagent_cwd = NULL", None);
+                set(
+                    &mut sets,
+                    "folder = (SELECT p.folder FROM sessions p WHERE p.id = sessions.parent)",
+                    None,
+                );
+            }
+            Patch::Unchanged => {}
+        }
+        match &update.additional_directories {
+            Patch::Set(directories) => {
+                let directories = directories_json(directories)?;
+                set(
+                    &mut sets,
+                    "subagent_directories = ?",
+                    Some(Box::new(directories.clone())),
+                );
+                set(&mut sets, "additional_directories = ?", Some(Box::new(directories)));
+            }
+            Patch::Cleared => {
+                set(&mut sets, "subagent_directories = NULL", None);
+                set(
+                    &mut sets,
+                    "additional_directories = (SELECT p.additional_directories FROM sessions p WHERE p.id = sessions.parent)",
+                    None,
+                );
+            }
+            Patch::Unchanged => {}
+        }
+        match &update.capabilities {
+            Patch::Set(capabilities) => set(&mut sets, "subagent_cancel = ?", Some(Box::new(capabilities.cancel))),
+            Patch::Cleared => set(&mut sets, "subagent_cancel = 0", None),
+            Patch::Unchanged => {}
+        }
+        match &update.state {
+            Patch::Set(state) => set(
+                &mut sets,
+                "subagent_state = ?",
+                Some(Box::new(to_json(state, "sessions.subagent_state")?)),
+            ),
+            Patch::Cleared => set(&mut sets, "subagent_state = NULL", None),
+            Patch::Unchanged => {}
+        }
+        if sets.is_empty() {
+            return Ok(());
+        }
+        let (sets, when, number) = numbered(&sets);
+        values.push(Box::new(now.0));
+        let set = format!("{sets}, updated_at = max(updated_at, ?{})", number + 1);
+        let values: Vec<&dyn rusqlite::ToSql> = values.iter().map(AsRef::as_ref).collect();
+        self.update_session(child, &set, &when, &values)?;
+        if !matches!(update.cwd, Patch::Unchanged) {
+            self.inherited(child, "folder", "subagent_cwd")?;
+        }
+        if !matches!(update.additional_directories, Patch::Unchanged) {
+            self.inherited(child, "additional_directories", "subagent_directories")?;
+        }
+        Ok(())
+    }
+
+    /// `column` of `session`'s descendants that inherit it (their `told` is not set, nor that of
+    /// any session between) becomes `session`'s.
+    fn inherited(&mut self, session: SessionKey, column: &str, told: &str) -> Result<()> {
+        let changed: Vec<i64> = self
+            .transaction
+            .prepare_cached(&format!(
+                "WITH RECURSIVE inheriting (id) AS (
+                   SELECT id FROM sessions WHERE parent = ?1 AND {told} IS NULL
+                   UNION SELECT s.id FROM sessions s JOIN inheriting i ON s.parent = i.id WHERE s.{told} IS NULL)
+                 UPDATE sessions SET {column} = (SELECT p.{column} FROM sessions p WHERE p.id = ?1), rev = ?2
+                 WHERE id IN inheriting AND {column} IS NOT (SELECT p.{column} FROM sessions p WHERE p.id = ?1)
+                 RETURNING id"
+            ))?
+            .query_map(params![session.0, self.revision.0], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in changed {
+            self.touch(Entity::Session, id.to_string());
+        }
+        Ok(())
+    }
+
+    /// Session `key` asks the user something: it and its ancestors (a sub-agent's question is its
+    /// tree's) are unread.
+    fn asks(&mut self, key: SessionKey) -> Result<()> {
+        let changed: Vec<i64> = self
+            .transaction
+            .prepare_cached(
+                "WITH RECURSIVE up (id, parent) AS (
+                   SELECT id, parent FROM sessions WHERE id = ?1
+                   UNION SELECT s.id, s.parent FROM sessions s JOIN up ON s.id = up.parent)
+                 UPDATE sessions SET unread = 1, rev = ?2 WHERE id IN (SELECT id FROM up) AND unread = 0 RETURNING id",
+            )?
+            .query_map(params![key.0, self.revision.0], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in changed {
+            self.touch(Entity::Session, id.to_string());
+        }
+        Ok(())
     }
 
     /// Claims the sending of session `key`'s system prompt before its first prompt's text: true
@@ -499,40 +811,52 @@ impl Writer<'_> {
         Ok(claimed)
     }
 
-    /// Deletes session `key` and its transcript. Returns whether it was stored.
+    /// Deletes session `key` and its transcript, and its sub-agents' sessions with theirs. Returns
+    /// whether it was stored.
     ///
     /// # Errors
     ///
     /// When a statement fails.
     pub fn delete_session(&mut self, key: SessionKey) -> Result<bool> {
+        // Its sub-agents go with it (the foreign key's cascade): told gone too.
+        let mut gone: Vec<i64> = self
+            .transaction
+            .prepare_cached(sql::DESCENDANTS)?
+            .query_map([key.0], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         let deleted = self
             .transaction
             .execute("DELETE FROM sessions WHERE id = ?1", [key.0])?
             > 0;
         if deleted {
-            self.session_rows.remove(&key.0);
-            self.touch(Entity::Session, key.0.to_string());
-            self.touch(Entity::Transcript, key.0.to_string());
+            gone.push(key.0);
+            for id in gone {
+                self.session_rows.remove(&id);
+                self.touch(Entity::Session, id.to_string());
+                self.touch(Entity::Transcript, id.to_string());
+            }
         }
         Ok(deleted)
     }
 
-    /// Every open session becomes detached (no agent runs: Gargouille just started), and what any
-    /// agent asked that still waited is closed ([`CloseReason::Stopped`]). Returns the sessions
-    /// detached. Only the requests still waiting are read (an index of them), never every
+    /// Every open session becomes detached (no agent runs: Gargouille just started), its
+    /// sub-agents with it (their activity forgotten), and what any agent asked that still waited
+    /// is closed ([`CloseReason::Stopped`]). Returns the sessions detached (not their sub-agents). Only the requests still waiting are read (an index of them), never every
     /// transcript.
     ///
     /// # Errors
     ///
     /// When a statement fails or a stored entry is corrupt.
     pub fn detach_open_sessions(&mut self, now: Timestamp) -> Result<Vec<SessionKey>> {
+        // Their sub-agents follow them.
         let keys: Vec<SessionKey> = self
             .transaction
-            .prepare("SELECT id FROM sessions WHERE status = 'open' ORDER BY id")?
+            .prepare("SELECT id FROM sessions WHERE status = 'open' AND parent IS NULL ORDER BY id")?
             .query_map([], |row| row.get(0).map(SessionKey))?
             .collect::<rusqlite::Result<_>>()?;
         for key in &keys {
             self.set_session_status(*key, SessionStatus::Detached, now)?;
+            self.forget_subagent_activity(*key)?;
         }
         let waiting: Vec<(i64, i64, String)> = self
             .transaction
@@ -786,7 +1110,7 @@ impl Writer<'_> {
             Update::PermissionRequested(request) => {
                 let content = self.permission_content(key, request)?;
                 self.insert_content(key, "permission", Some(&request.id.0.to_string()), &content, true, now)?;
-                self.set_session_unread(key, true).map(drop)
+                self.asks(key)
             }
             Update::QuestionAsked(question) => {
                 let content = to_json(
@@ -798,7 +1122,11 @@ impl Writer<'_> {
                     "session_entries.content",
                 )?;
                 self.insert_content(key, "question", Some(&question.id.0.to_string()), &content, true, now)?;
-                self.set_session_unread(key, true).map(drop)
+                self.asks(key)
+            }
+            Update::Subagent(update) => self.announce_subagent(key, update, now).map(drop),
+            Update::SessionMessage(SessionMessage { id, .. }) | Update::SessionMessageChunk { id, .. } => {
+                self.patched_session_message(key, id, &[update], now)
             }
             Update::RequestClosed { id, why } => {
                 // A permission request or a question: never both.
@@ -866,6 +1194,86 @@ impl Writer<'_> {
             })?;
         }
         Ok(())
+    }
+
+    /// Patches message `id` of session `key`, to or from another session, with `updates` in order
+    /// ([`Update::SessionMessage`], [`Update::SessionMessageChunk`] naming it; others are
+    /// ignored): as each would in turn, its entry written once. Nothing happens when the session is
+    /// not stored.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails or the stored entry is corrupt.
+    pub fn patch_session_message(
+        &mut self,
+        key: SessionKey,
+        id: &str,
+        updates: &[&Update],
+        now: Timestamp,
+    ) -> Result<()> {
+        if self.has_session(key)? {
+            self.patched_session_message(key, id, updates, now)?;
+        }
+        Ok(())
+    }
+
+    fn patched_session_message(
+        &mut self,
+        key: SessionKey,
+        id: &str,
+        updates: &[&Update],
+        now: Timestamp,
+    ) -> Result<()> {
+        let stored = self
+            .latest(key, "session_message", id)?
+            .map(|(seq, content)| Ok::<_, Error>((seq, from_json::<Entry>(&content, "session_entries.content")?)))
+            .transpose()?;
+        let (seq, mut entry) = match stored {
+            Some((seq, entry @ Entry::SessionMessage { .. })) => (Some(seq), entry),
+            _ => (
+                None,
+                Entry::SessionMessage {
+                    id: id.to_owned(),
+                    sender: None,
+                    recipient: None,
+                    sender_message: None,
+                    recipient_message: None,
+                    content: Vec::new(),
+                },
+            ),
+        };
+        let Entry::SessionMessage {
+            sender,
+            recipient,
+            sender_message,
+            recipient_message,
+            content,
+            ..
+        } = &mut entry
+        else {
+            unreachable!("a session message")
+        };
+        for update in updates {
+            match update {
+                Update::SessionMessage(message) if message.id == id => {
+                    apply_patch_option(sender, &message.sender);
+                    apply_patch_option(recipient, &message.recipient);
+                    apply_patch_option(sender_message, &message.sender_message);
+                    apply_patch_option(recipient_message, &message.recipient_message);
+                    apply_patch(content, &message.content, Vec::new);
+                }
+                Update::SessionMessageChunk { id: of, content: piece } if of == id => match (content.last_mut(), piece)
+                {
+                    (Some(SessionContent::Text(text)), SessionContent::Text(more)) => text.push_str(more),
+                    _ => content.push(piece.clone()),
+                },
+                _ => {}
+            }
+        }
+        match seq {
+            Some(seq) => self.put_entry(key, seq, &entry, now),
+            None => self.insert_entry(key, Some(id), &entry, now).map(drop),
+        }
     }
 
     /// What `apply_update` folds into the session's row or patched entries: the latest config
@@ -940,7 +1348,10 @@ impl Writer<'_> {
             | Update::Notice { .. }
             | Update::PermissionRequested(_)
             | Update::QuestionAsked(_)
-            | Update::RequestClosed { .. } => Ok(()),
+            | Update::RequestClosed { .. }
+            | Update::Subagent(_)
+            | Update::SessionMessage(_)
+            | Update::SessionMessageChunk { .. } => Ok(()),
         }
     }
 
@@ -1351,6 +1762,23 @@ fn merge_tool_call(stored: &mut ToolCall, patch: ToolCall) {
     stored.raw_input = raw_input.or(stored.raw_input.take());
 }
 
+/// A patch's value, `None` when cleared or unchanged (a new row).
+fn patch_value<T>(patch: &Patch<T>) -> Option<&T> {
+    match patch {
+        Patch::Set(value) => Some(value),
+        Patch::Unchanged | Patch::Cleared => None,
+    }
+}
+
+/// Directories as stored: a JSON array of UTF-8 paths.
+fn directories_json(directories: &[PathBuf]) -> Result<String> {
+    let directories = directories
+        .iter()
+        .map(|path| path_text(path, "sessions.subagent_directories"))
+        .collect::<Result<Vec<_>>>()?;
+    to_json(&directories, "sessions.subagent_directories")
+}
+
 fn apply_patch<T: Clone>(stored: &mut T, patch: &Patch<T>, cleared: impl FnOnce() -> T) {
     match patch {
         Patch::Unchanged => {}
@@ -1368,8 +1796,8 @@ fn apply_patch_option<T: Clone>(stored: &mut Option<T>, patch: &Patch<T>) {
 }
 
 impl Reader<'_> {
-    /// Every stored session, most recently changed first (an index in that order: no sort), as
-    /// lists show them: not their system prompt.
+    /// Every stored session but sub-agents' (see [`Reader::subagents`]), most recently changed
+    /// first (an index in that order: no sort), as lists show them: not their system prompt.
     ///
     /// # Errors
     ///
@@ -1378,6 +1806,31 @@ impl Reader<'_> {
         let mut statement = self.connection.prepare_cached(sql::SESSIONS)?;
         let rows = statement.query_map([], |row| Ok(summary_from(row)))?;
         rows.map(|row| row?).collect()
+    }
+
+    /// The sub-agents session `parent` announced (its children, not theirs), in the order it did.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or a stored value is corrupt.
+    pub fn subagents(&self, parent: SessionKey) -> Result<Vec<SessionSummary>> {
+        let mut statement = self.connection.prepare_cached(sql::SUBAGENTS)?;
+        let rows = statement.query_map([parent.0], |row| Ok(summary_from(row)))?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// The session at the top of session `key`'s tree: itself for one without a parent. `None`
+    /// when it is not stored.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub fn session_root(&self, key: SessionKey) -> Result<Option<SessionKey>> {
+        Ok(self
+            .connection
+            .prepare_cached(sql::ROOT)?
+            .query_row([key.0], |row| row.get(0).map(SessionKey))
+            .optional()?)
     }
 
     /// Session `key`, if it is stored.
@@ -1813,11 +2266,11 @@ struct Head {
 /// (`sql::TRANSCRIPT_SESSION`).
 fn head_from(row: &Row<'_>) -> Result<Head> {
     let summary = summary_from(row)?;
-    let system_prompt: Option<String> = row.get(16)?;
-    let config_options: Option<String> = row.get(17)?;
-    let commands: Option<String> = row.get(18)?;
-    let (used, size): (Option<i64>, Option<i64>) = (row.get(19)?, row.get(20)?);
-    let (amount, currency): (Option<f64>, Option<String>) = (row.get(21)?, row.get(22)?);
+    let system_prompt: Option<String> = row.get(21)?;
+    let config_options: Option<String> = row.get(22)?;
+    let commands: Option<String> = row.get(23)?;
+    let (used, size): (Option<i64>, Option<i64>) = (row.get(24)?, row.get(25)?);
+    let (amount, currency): (Option<f64>, Option<String>) = (row.get(26)?, row.get(27)?);
     Ok(Head {
         summary,
         system_prompt,
@@ -1872,5 +2325,26 @@ fn summary_from(row: &Row<'_>) -> Result<SessionSummary> {
             .map(|sent| parse::<SystemPromptSent>(&sent, "sessions.system_prompt_sent"))
             .transpose()?,
         status: parse::<SessionStatus>(&status, "sessions.status")?,
+        parent: row.get::<_, Option<i64>>(16)?.map(SessionKey),
+        subagent: subagent_from(row)?,
     })
+}
+
+/// What a sub-agent's parent says about it (columns 16 to 20 of `summary_columns`); `None` for a
+/// session without a parent.
+fn subagent_from(row: &Row<'_>) -> Result<Option<Subagent>> {
+    if row.get::<_, Option<i64>>(16)?.is_none() {
+        return Ok(None);
+    }
+    let state: Option<String> = row.get(20)?;
+    Ok(Some(Subagent {
+        title: row.get(17)?,
+        description: row.get(18)?,
+        capabilities: SubagentCapabilities {
+            cancel: row.get::<_, Option<bool>>(19)?.unwrap_or(false),
+        },
+        state: state
+            .map(|state| from_json(&state, "sessions.subagent_state"))
+            .transpose()?,
+    }))
 }

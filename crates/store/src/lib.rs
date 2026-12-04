@@ -46,6 +46,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../sql/user/0002.sql"),
     include_str!("../sql/user/0003.sql"),
     include_str!("../sql/user/0004.sql"),
+    include_str!("../sql/user/0005.sql"),
 ];
 const READERS: usize = 3;
 
@@ -280,7 +281,18 @@ fn connect_reader(path: &Path) -> Result<Connection> {
     Ok(connection)
 }
 
+/// Migrates user data and rebuilds the cache when needed, in one transaction. Foreign keys are off
+/// meanwhile, as SQLite asks of a migration rebuilding a table others name (dropping it would
+/// delete what names it): the migrations applied are checked against them before committing.
 fn migrate(connection: &mut Connection) -> Result<()> {
+    // A pragma a transaction ignores: set before it, back on after.
+    connection.pragma_update(None, "foreign_keys", "OFF")?;
+    let migrated = migrate_unchecked(connection);
+    connection.pragma_update(None, "foreign_keys", "ON")?;
+    migrated
+}
+
+fn migrate_unchecked(connection: &mut Connection) -> Result<()> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let applied: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let known = i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX);
@@ -289,6 +301,16 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     }
     for migration in MIGRATIONS.iter().skip(usize::try_from(applied).unwrap_or(usize::MAX)) {
         transaction.execute_batch(migration)?;
+    }
+    if applied < known {
+        let broken: i64 =
+            transaction.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;
+        if broken > 0 {
+            return Err(Error::Corrupt {
+                column: "foreign keys",
+                reason: format!("{broken} rows name a row that is gone after migrating"),
+            });
+        }
     }
     transaction.pragma_update(None, "user_version", known)?;
     transaction.execute(

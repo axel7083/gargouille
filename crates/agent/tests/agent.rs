@@ -174,6 +174,7 @@ async fn the_agent_learns_who_the_client_is_and_what_it_takes_only() {
     assert_eq!(info, format!("gargouille {} Gargouille", env!("CARGO_PKG_VERSION")));
     let capabilities: serde_json::Value = serde_json::from_str(capabilities).unwrap();
     assert_eq!(capabilities["plan"], serde_json::json!({}));
+    assert_eq!(capabilities["subagents"], serde_json::json!({}));
     // Forms, no URL questions.
     assert_eq!(capabilities["elicitation"], serde_json::json!({ "form": {} }));
     // Notices, compactions, boolean config options; nothing else of a session.
@@ -183,7 +184,7 @@ async fn the_agent_learns_who_the_client_is_and_what_it_takes_only() {
     );
     for (name, value) in capabilities.as_object().unwrap() {
         assert!(
-            ["plan", "elicitation", "session"].contains(&name.as_str()) || !advertised(value),
+            ["plan", "subagents", "elicitation", "session"].contains(&name.as_str()) || !advertised(value),
             "{name} is advertised: {value}"
         );
     }

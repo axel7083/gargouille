@@ -8,7 +8,9 @@ every kind, accepted) and `session-state` (`fake-agent --config-options`: a plan
 three config options set with `:set`, and a command sent as a prompt) and `resume` (`fake-agent
 --state <file> --resume --close`: a session opened in an earlier recording, resumed with
 `--resume <session id>`, two prompts, closed) and `prompt-content` (`fake-agent --image`: a
-prompt with a PNG of one pixel attached with `:image` and a resource link with `:link`).
+prompt with a PNG of one pixel attached with `:image` and a resource link with `:link`) and
+`subagents` (the prompts `subagents` and `subagent-ask`: children and a grandchild, messages between
+sessions, the child's permission allowed and its question declined).
 
 ## Format
 

@@ -18,7 +18,8 @@ use agent_client_protocol::v1::schema::{
     DeleteSessionRequest, ElicitationCapabilities, ElicitationFormCapabilities, Implementation, InitializeRequest,
     InitializeResponse, ListSessionsRequest, LogoutRequest, NewSessionRequest, NoticeCapabilities, PlanCapabilities,
     PromptRequest, RequestPermissionRequest, ResumeSessionRequest, SessionConfigOptionValue,
-    SessionConfigOptionsCapabilities, SessionNotification, SetSessionConfigOptionRequest, SystemPrompt, TextContent,
+    SessionConfigOptionsCapabilities, SessionNotification, SetSessionConfigOptionRequest, SubagentCapabilities,
+    SystemPrompt, TextContent,
 };
 use agent_client_protocol::{
     ByteStreams, Client, ErrorCode, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, Protocol,
@@ -193,6 +194,8 @@ impl Wire {
             .system_prompt(system_prompt.map(self::system_prompt));
         self.request_in_order(request, None, move |answer| {
             let session = SessionId(answer.session_id.0.to_string());
+            // Before the agent's next message: it can never be anyone's child.
+            requests.root(&session);
             if let Some(options) = answer.config_options {
                 requests.emit(Event {
                     session: Some(session.clone()),
@@ -399,14 +402,15 @@ impl Wire {
 pub(crate) struct Prompt(PromptRequest);
 
 /// `initialize`: who the client is, and only what this crate handles: plans, question forms,
-/// notices, compactions and boolean config options. No URL questions, file system, terminal or
-/// subagents.
+/// sub-agents, notices, compactions and boolean config options. No URL questions, file system or
+/// terminal.
 fn initialize() -> InitializeRequest {
     InitializeRequest::new(ProtocolVersion::V1)
         .client_info(Implementation::new("gargouille", env!("CARGO_PKG_VERSION")).title("Gargouille"))
         .client_capabilities(
             ClientCapabilities::new()
                 .plan(PlanCapabilities::new())
+                .subagents(SubagentCapabilities::new())
                 .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()))
                 .session(
                     ClientSessionCapabilities::new()

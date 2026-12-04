@@ -1382,3 +1382,4 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
 
 mod prompt;
 mod sessions;
+mod subagents;

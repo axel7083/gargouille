@@ -91,7 +91,8 @@ impl TraceLine {
                         removed,
                     })
                 }
-                ToolContent::Other => None,
+                // A sub-agent's session is shown through the sub-agent, not inside the call.
+                ToolContent::Session(_) | ToolContent::Other => None,
             })
             .collect();
         if command.is_some() || !parts.is_empty() {

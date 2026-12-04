@@ -15,8 +15,15 @@
 //!   one write of the entry), a piece of the same compaction's summary added to it;
 //! - the session's latest config options, commands, usage and each plan (per id) replace the
 //!   one queued, where it is: only the last is written. A plan removed meanwhile is not replaced;
+//! - a message to or from another session folds its patches and chunks (same id), written once;
 //! - updates that change nothing stored (`SessionState::Running` and `Unknown`, `Update::Other`)
 //!   are not queued: they wake nothing.
+//!
+//! **Sub-agents.** A sub-agent's announcement creates its session under its parent's, in order
+//! with the parent's records ([`Queue::subagent`]); it cannot wait, and once written the
+//! announcement's caller learns the child's key (none when it is refused). What that releases
+//! (the child's events, held until then) is queued then: a flush waiting meanwhile waits for it
+//! too. A sub-agent's records are its own session's: they fold as any session's.
 //!
 //! Folding never reorders: what is folded is what the store would have made of the records one by
 //! one, in order, within a session; sessions are independent. An entry first seen in a folded
@@ -29,7 +36,8 @@
 //! distinct entries an agent makes while a write runs, not with its updates. An update is shared
 //! with the published event ([`Arc`]), never copied.
 //!
-//! When the engine is dropped (the app quits), the queue takes nothing more, and what it holds is
+//! When the engine is dropped (the app quits), the queue takes nothing more (but the events a
+//! sub-agent's announcement being written releases: published before), and what it holds is
 //! written before the runtime stops ([`Queue::drain`]), for a while at most: what is still not
 //! written past it is lost, and logged. The wait is a plain thread wait, never a runtime's: a drop
 //! inside async code neither panics nor waits for longer.
@@ -54,6 +62,32 @@ const BATCH: usize = 1024;
 /// than at each token.
 pub(crate) const WINDOW: Duration = Duration::from_millis(50);
 
+thread_local! {
+    /// The writer tells the announcements' callers their sub-agents' keys, on this thread: what
+    /// they queue then is taken even while draining (see [`Queue::drain`]).
+    static RELEASING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`RELEASING`] while it lives: unset however the callers return.
+struct Releasing;
+
+impl Releasing {
+    fn start() -> Self {
+        RELEASING.set(true);
+        Self
+    }
+}
+
+impl Drop for Releasing {
+    fn drop(&mut self) {
+        RELEASING.set(false);
+    }
+}
+
+/// Told the key of a sub-agent's session once its announcement is written; `None` when it is
+/// refused (or could not be written).
+pub(crate) type Stored = Box<dyn FnOnce(Option<SessionKey>) + Send>;
+
 /// Something to write about a session.
 enum Record {
     /// What its agent told, shared with the published event.
@@ -70,6 +104,16 @@ enum Record {
     ToolCall(SessionKey, Vec<Arc<Update>>, Timestamp),
     /// Pieces of one compaction's summary ([`Update::CompactionSummary`]), folded: in order.
     CompactionSummary(SessionKey, Vec<Arc<Update>>, Timestamp),
+    /// Patches and chunks of one message to or from another session, folded: in order.
+    SessionMessage(SessionKey, Vec<Arc<Update>>, Timestamp),
+    /// A sub-agent announced or patched by its parent ([`Update::Subagent`]): who to tell its key,
+    /// for an announcement.
+    Subagent {
+        parent: SessionKey,
+        update: Arc<Update>,
+        at: Timestamp,
+        stored: Option<Stored>,
+    },
     /// The user's prompt, shared with what is sent to the agent.
     UserMessage(SessionKey, Arc<[PromptContent]>, Timestamp),
     /// The user's answer to a permission request.
@@ -85,6 +129,8 @@ impl Record {
             | Self::Message { session, .. }
             | Self::ToolCall(session, ..)
             | Self::CompactionSummary(session, ..)
+            | Self::SessionMessage(session, ..)
+            | Self::Subagent { parent: session, .. }
             | Self::UserMessage(session, ..)
             | Self::PermissionAnswer(session, ..)
             | Self::QuestionAnswer(session, ..) => *session,
@@ -93,10 +139,15 @@ impl Record {
 
     /// The user waits for it: written without waiting for more.
     fn is_urgent(&self) -> bool {
-        matches!(self, Self::Update(_, update, _) if matches!(
-            **update,
-            Update::PermissionRequested(_) | Update::QuestionAsked(_) | Update::State(SessionState::Idle { .. })
-        ))
+        match self {
+            Self::Update(_, update, _) => matches!(
+                **update,
+                Update::PermissionRequested(_) | Update::QuestionAsked(_) | Update::State(SessionState::Idle { .. })
+            ),
+            // A sub-agent's events wait for it.
+            Self::Subagent { stored, .. } => stored.is_some(),
+            _ => false,
+        }
     }
 }
 
@@ -175,7 +226,11 @@ impl Pending {
         };
         let folded = match &record {
             Record::Update(_, update, at) => match &**update {
-                Update::Message(_) | Update::ToolCall(_) | Update::CompactionSummary { .. } => index(places.last)
+                Update::Message(_)
+                | Update::ToolCall(_)
+                | Update::CompactionSummary { .. }
+                | Update::SessionMessage(_)
+                | Update::SessionMessageChunk { .. } => index(places.last)
                     .and_then(|last| records.get_mut(last))
                     .is_some_and(|last| fold(last, update, *at)),
                 Update::ConfigOptions(_) => replace(records, index(places.config_options), &record),
@@ -225,6 +280,15 @@ impl Pending {
             updates,
             self.taken,
         )
+    }
+
+    /// What was just queued (the events a sub-agent's announcement released) belongs before
+    /// every waiter: published before any of them waited, it is waited for too.
+    fn defer(&mut self) {
+        let end = self.taken + self.records.len() as u64;
+        for (place, _) in &mut self.waiters {
+            *place = end;
+        }
     }
 
     /// The waiters whose records are written, up to `written`.
@@ -300,6 +364,20 @@ fn fold(last: &mut Queued, update: &Arc<Update>, at: Timestamp) -> bool {
             }
             _ => false,
         },
+        (Record::SessionMessage(_, parts, last_at), message)
+            if session_message_id(message).is_some()
+                && session_message_id(message) == session_message_id(&parts[0]) =>
+        {
+            parts.push(Arc::clone(update));
+            *last_at = at;
+            true
+        }
+        (Record::Update(session, first, _), message)
+            if session_message_id(message).is_some() && session_message_id(message) == session_message_id(first) =>
+        {
+            last.record = Record::SessionMessage(*session, vec![Arc::clone(first), Arc::clone(update)], at);
+            true
+        }
         _ => false,
     };
     if folded {
@@ -335,6 +413,15 @@ fn tool_call(update: &Update) -> &ToolCall {
     match update {
         Update::ToolCall(call) => call,
         _ => unreachable!("a tool call record holds tool calls only"),
+    }
+}
+
+/// The message to or from another session `update` patches or grows, if it does.
+fn session_message_id(update: &Update) -> Option<&str> {
+    match update {
+        Update::SessionMessage(message) => Some(&message.id),
+        Update::SessionMessageChunk { id, .. } => Some(id),
+        _ => None,
     }
 }
 
@@ -423,7 +510,28 @@ impl Queue {
         ) {
             return;
         }
+        if matches!(*update, Update::Subagent(_)) {
+            self.send(Record::Subagent {
+                parent: session,
+                update,
+                at: Timestamp::now(),
+                stored: None,
+            });
+            return;
+        }
         self.send(Record::Update(session, update, Timestamp::now()));
+    }
+
+    /// Session `parent` announces a sub-agent (`update`, an [`Update::Subagent`], shared with the
+    /// event published): its session is created (or found, its parent's), and `stored` told its key
+    /// once written, without waiting for the window; `None` when it is refused.
+    pub(crate) fn subagent(&self, parent: SessionKey, update: Arc<Update>, stored: Stored) {
+        self.send(Record::Subagent {
+            parent,
+            update,
+            at: Timestamp::now(),
+            stored: Some(stored),
+        });
     }
 
     pub(crate) fn user_message(&self, session: SessionKey, prompt: Arc<[PromptContent]>) {
@@ -453,8 +561,9 @@ impl Queue {
         self.pending.load(Ordering::Acquire)
     }
 
-    /// The engine is dropped: takes nothing more, and waits (`wait` at most, on this thread, never
-    /// a runtime's) until what was taken is written. What is still not written past it is logged:
+    /// The engine is dropped: takes nothing more from outside (what a sub-agent's announcement
+    /// written releases still is: it was published before), and waits (`wait` at most, on this
+    /// thread, never a runtime's) until what was taken is written, that included. What is still not written past it is logged:
     /// it is lost with the runtime.
     pub(crate) fn drain(&self, wait: Duration) {
         self.open.store(false, Ordering::Release);
@@ -486,8 +595,8 @@ impl Queue {
     }
 
     fn send(&self, record: Record) {
-        if !self.open.load(Ordering::Acquire) {
-            // Dropping: nothing more is taken.
+        if !self.open.load(Ordering::Acquire) && !RELEASING.get() {
+            // Dropping: nothing more is taken, but what an announcement written releases.
             tracing::debug!("the engine is stopping: an update of an agent session is not written");
             return;
         }
@@ -519,8 +628,10 @@ impl Queue {
             .records
             .iter()
             .flat_map(|queued| match &queued.record {
-                Record::Update(_, update, _) => vec![Arc::clone(update)],
-                Record::ToolCall(_, updates, _) | Record::CompactionSummary(_, updates, _) => updates.clone(),
+                Record::Update(_, update, _) | Record::Subagent { update, .. } => vec![Arc::clone(update)],
+                Record::ToolCall(_, updates, _)
+                | Record::CompactionSummary(_, updates, _)
+                | Record::SessionMessage(_, updates, _) => updates.clone(),
                 _ => Vec::new(),
             })
             .collect()
@@ -560,15 +671,37 @@ async fn write(state: Arc<State>, store: Arc<Store>, changes: broadcast::Sender<
         let (records, updates, end) = state.lock().take();
         if !records.is_empty() {
             let store = Arc::clone(&store);
-            let commits = tokio::task::spawn_blocking(move || written(&store, &records)).await;
+            let done = tokio::task::spawn_blocking(move || {
+                let (commits, keys) = written(&store, &records);
+                (commits, keys, records)
+            })
+            .await;
             pending.fetch_sub(updates, Ordering::AcqRel);
-            let Ok(commits) = commits else {
+            let Ok((commits, keys, records)) = done else {
                 return;
             };
             for commit in commits {
                 if !commit.changes.is_empty() {
                     let _ = changes.send(commit);
                 }
+            }
+            // Written: the announcements' callers learn their sub-agents' keys. What that queues
+            // is waited for as if queued before, and taken even while draining: it was published
+            // before the drain began.
+            let mut told = false;
+            let releasing = Releasing::start();
+            for (index, record) in records.into_iter().enumerate() {
+                if let Record::Subagent {
+                    stored: Some(stored), ..
+                } = record
+                {
+                    stored(keys.get(&index).copied().flatten());
+                    told = true;
+                }
+            }
+            drop(releasing);
+            if told {
+                state.lock().defer();
             }
         }
         let ready = state.lock().ready(end);
@@ -578,30 +711,63 @@ async fn write(state: Arc<State>, store: Arc<Store>, changes: broadcast::Sender<
     }
 }
 
+/// The keys of the sub-agents' sessions announcements wrote, by the record's index: `None` when
+/// refused.
+type Keys = HashMap<usize, Option<SessionKey>>;
+
 /// Writes `records` in one transaction; when it fails, one at a time, so that one that cannot be
-/// written loses only itself.
-fn written(store: &Store, records: &[Record]) -> Vec<Commit> {
-    match store.write(|w| apply(w, records)) {
-        Ok(((), commit)) => vec![commit],
+/// written loses only itself. With the sub-agents' keys the announcements wrote.
+fn written(store: &Store, records: &[Record]) -> (Vec<Commit>, Keys) {
+    let mut keys = Keys::new();
+    match store.write(|w| apply(w, records, 0, &mut keys)) {
+        Ok(((), commit)) => (vec![commit], keys),
         Err(error) => {
             tracing::warn!("cannot store what agents told at once, one at a time: {error}");
-            records
+            let mut keys = Keys::new();
+            let commits = records
                 .iter()
-                .filter_map(|record| match store.write(|w| apply(w, std::slice::from_ref(record))) {
-                    Ok(((), commit)) => Some(commit),
-                    Err(error) => {
-                        tracing::warn!("cannot store what an agent told: {error}");
-                        None
+                .enumerate()
+                .filter_map(|(index, record)| {
+                    let mut key = Keys::new();
+                    match store.write(|w| apply(w, std::slice::from_ref(record), index, &mut key)) {
+                        Ok(((), commit)) => {
+                            keys.extend(key);
+                            Some(commit)
+                        }
+                        Err(error) => {
+                            tracing::warn!("cannot store what an agent told: {error}");
+                            None
+                        }
                     }
                 })
-                .collect()
+                .collect();
+            (commits, keys)
         }
     }
 }
 
-fn apply(writer: &mut gargouille_store::Writer<'_>, records: &[Record]) -> gargouille_store::Result<()> {
-    for record in records {
+/// Applies `records`, the first at index `first` of the batch; the announcements' keys go to
+/// `keys`.
+fn apply(
+    writer: &mut gargouille_store::Writer<'_>,
+    records: &[Record],
+    first: usize,
+    keys: &mut Keys,
+) -> gargouille_store::Result<()> {
+    for (index, record) in records.iter().enumerate() {
         match record {
+            Record::Subagent { parent, update, at, .. } => {
+                if let Update::Subagent(announced) = &**update {
+                    let key = writer.announce_subagent(*parent, announced, *at)?;
+                    keys.insert(first + index, key);
+                }
+            }
+            Record::SessionMessage(session, parts, at) => {
+                if let Some(id) = session_message_id(&parts[0]) {
+                    let parts: Vec<&Update> = parts.iter().map(|part| &**part).collect();
+                    writer.patch_session_message(*session, id, &parts, *at)?;
+                }
+            }
             Record::Update(session, update, at) => writer.apply_update(*session, update, *at)?,
             Record::Message {
                 session,
@@ -998,5 +1164,153 @@ mod tests {
             one_by_one.entries.iter().map(|entry| &entry.entry).collect::<Vec<_>>()
         );
         assert_eq!(folded.usage, one_by_one.usage);
+    }
+
+    /// A message between sessions streamed piece by piece is one record, written once, as its
+    /// updates one by one would be.
+    #[test]
+    fn a_message_between_sessions_is_folded_and_written_once() {
+        use gargouille_model::agent::{Patch, SessionContent, SessionMessage};
+
+        let dir = TempDir::new();
+        let idle = idle(&dir);
+        let key = idle.key;
+        let piece = |text: &str| {
+            Arc::new(Update::SessionMessageChunk {
+                id: "from-parent".into(),
+                content: SessionContent::Text(text.into()),
+            })
+        };
+        idle.queue.update(
+            key,
+            Arc::new(Update::SessionMessage(SessionMessage {
+                id: "from-parent".into(),
+                sender: Patch::Set(SessionId("s".into())),
+                ..SessionMessage::default()
+            })),
+        );
+        for text in ["Find ", "out ", "why."] {
+            idle.queue.update(key, piece(text));
+        }
+        assert_eq!(idle.queue.queued(), 1);
+        let (store, key, transactions) = idle.write();
+
+        assert_eq!(transactions, 1);
+        assert_eq!(
+            entries(&store, key),
+            [Entry::SessionMessage {
+                id: "from-parent".into(),
+                sender: Some(SessionId("s".into())),
+                recipient: None,
+                sender_message: None,
+                recipient_message: None,
+                content: vec![SessionContent::Text("Find out why.".into())],
+            }]
+        );
+    }
+
+    /// A sub-agent's announcement is written without waiting, its caller told the child's key;
+    /// a flush waiting meanwhile waits for what the caller queues then.
+    #[test]
+    fn an_announcement_tells_its_caller_the_key_of_the_child_and_a_flush_waits_for_what_follows() {
+        use gargouille_model::agent::{Patch, SubagentUpdate};
+
+        let dir = TempDir::new();
+        let Idle {
+            store,
+            key: parent,
+            queue,
+            writer,
+            ..
+        } = idle(&dir);
+        let announce = Arc::new(Update::Subagent(SubagentUpdate {
+            child: SessionId("c".into()),
+            title: Patch::Set("Child".into()),
+            description: Patch::Unchanged,
+            cwd: Patch::Unchanged,
+            additional_directories: Patch::Unchanged,
+            capabilities: Patch::Unchanged,
+            state: Patch::Unchanged,
+        }));
+        let told = Arc::new(Mutex::new(None));
+        let (on_stored, then) = (Arc::clone(&told), queue.clone());
+        queue.subagent(
+            parent,
+            announce,
+            Box::new(move |key| {
+                *on_stored.lock().unwrap() = Some(key);
+                if let Some(child) = key {
+                    then.update(child, chunk("m-1", "held"));
+                }
+            }),
+        );
+        let runtime = paused();
+        runtime.spawn(writer);
+        // No window: urgent. The flush waits for the child's message the callback queued.
+        runtime.block_on(queue.flush());
+
+        let child = told.lock().unwrap().unwrap().unwrap();
+        assert_eq!(store.read(|r| r.session(child)).unwrap().unwrap().parent, Some(parent));
+        assert!(matches!(&entries(&store, child)[..], [Entry::Message { text, .. }] if text == "held"));
+    }
+
+    /// The engine dropped while a sub-agent's announcement is written: the events it releases
+    /// (queued by its caller once told the child's key) are still taken, and the drain waits for
+    /// them. Deterministic: the caller is told only once the drain began.
+    #[test]
+    fn a_drain_waits_for_the_events_an_announcement_in_flight_releases() {
+        use gargouille_model::agent::{Patch, SubagentUpdate};
+
+        let dir = TempDir::new();
+        let Idle {
+            store,
+            key: parent,
+            queue,
+            writer,
+            ..
+        } = idle(&dir);
+        let announce = Arc::new(Update::Subagent(SubagentUpdate {
+            child: SessionId("c".into()),
+            title: Patch::Set("Child".into()),
+            description: Patch::Unchanged,
+            cwd: Patch::Unchanged,
+            additional_directories: Patch::Unchanged,
+            capabilities: Patch::Unchanged,
+            state: Patch::Unchanged,
+        }));
+        let told = Arc::new(Mutex::new(None));
+        let (on_stored, then) = (Arc::clone(&told), queue.clone());
+        queue.subagent(
+            parent,
+            announce,
+            Box::new(move |key| {
+                // Written, and the engine is being dropped: what was held is released now.
+                while then.open.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                *on_stored.lock().unwrap() = Some(key);
+                if let Some(child) = key {
+                    then.update(child, chunk("m-1", "held"));
+                }
+            }),
+        );
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.spawn(writer);
+
+        queue.drain(Duration::from_secs(10));
+        drop(runtime);
+        drop(store);
+
+        let child = told.lock().unwrap().unwrap().unwrap();
+        let store = Store::open(&dir.0.join("gargouille.db")).unwrap();
+        assert!(
+            matches!(&entries(&store, child)[..], [Entry::Message { text, .. }] if text == "held"),
+            "{:?}",
+            entries(&store, child)
+        );
     }
 }

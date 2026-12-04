@@ -26,7 +26,8 @@
 //! [`Update::QuestionAsked`](gargouille_model::agent::Update::QuestionAsked)) waits until the
 //! user answers it ([`Connection::answer_permission`], [`Connection::answer_question`]), checked
 //! first, or until the turn is cancelled or the session stops, which answer it "cancelled". The
-//! client advertises plans, question forms, notices, compactions and boolean config options only:
+//! client advertises plans, question forms, sub-agents, notices, compactions and boolean config
+//! options only:
 //! no URL questions, no file system, no terminal: a sign-in method run in a terminal is reported,
 //! never run (`auth.terminal` is not advertised).
 //!
@@ -40,6 +41,15 @@
 //! ([`Update::ConfigOptions`](gargouille_model::agent::Update::ConfigOptions));
 //! [`Connection::set_config_option`] sets one, checked against what is offered first. Session
 //! modes are not used. Cancelling a turn reports its unfinished tool calls cancelled at once.
+//!
+//! Sub-agents (ACP `subagents`): a child session an agent announces on one of its sessions
+//! ([`Update::Subagent`](gargouille_model::agent::Update::Subagent)) speaks for itself, with its
+//! own id; its requests go to the user attributed to it. Nothing is sent for it but a cancel
+//! while its parent says it may be ([`Connection::cancel_subagent`]): prompting, closing,
+//! resuming, deleting it, setting its config options or cancelling it as a turn is refused,
+//! unsent. Its parent's resume forgets what it allowed until told again. Cancelling a parent's
+//! turn leaves its children to the agent: their requests are answered "cancelled" once the agent
+//! tells their work cancelled.
 //!
 //! A prompt is [`PromptContent`](gargouille_model::agent::PromptContent) blocks: text and resource
 //! links for any agent, images, audio and embedded resources only for one that advertised them

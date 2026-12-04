@@ -26,9 +26,9 @@ use crate::samples;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{
     AgentState, AgentStatus, AppFrame, Author, Avatar, Button, ButtonVariant, Card, Collapsible, Composer,
-    DocumentHead, DropdownMenu, GroupedList, IconName, InputState, Island, ItemMark, ItemRow, Label, LinkedItem,
-    ListGroup, Marker, Menu, MenuItem, Message, PanelHeader, Rail, RailItem, SessionRow, SidePanel, SourceMark,
-    StepState, Tab, TabBar, TabVariant, Trace, TraceStep,
+    DocumentHead, DropdownMenu, GroupedList, IconName, InputState, Island, ItemMark, ItemRow, Label, LineStatus,
+    LinkedItem, ListGroup, Marker, Menu, MenuItem, Message, PanelHeader, Rail, RailItem, SessionRow, SidePanel,
+    SourceMark, Tab, TabBar, TabVariant, Trace, TraceLine,
 };
 
 /// A whole window, maximized on a 2560 × 1440 screen at 100 % scale under GNOME's top bar:
@@ -418,7 +418,7 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
                             .gap(Space::Md)
                             .child(
                                 Trace::new("trace", "Worked for 6m 40s · 23 steps")
-                                    .step(TraceStep::new("Worked", StepState::Done)),
+                                    .line(TraceLine::new("frame-line-1", "Worked", LineStatus::Done)),
                             )
                             .child(Label::new(
                                 "The reader now keeps a cache for each feed, dropped on each sync round. Tests pass on main and on 1.3.",

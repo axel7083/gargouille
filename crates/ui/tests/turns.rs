@@ -1,0 +1,139 @@
+//! The parts of an agent's turn fold and unfold on a click, keeping their state.
+
+use gargouille_model::agent::{ToolCall, ToolContent, ToolKind, ToolStatus};
+use gargouille_ui::{Trace, TraceLine};
+use gpui_kit::component::theme::ThemeMode;
+use gpui_kit::prelude::*;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{Context, ElementId, TestAppContext, Window, div};
+
+struct Turn;
+
+impl Render for Turn {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let call = ToolCall {
+            id: "lint".into(),
+            title: Some("Ran the lint".into()),
+            kind: Some(ToolKind::Execute),
+            status: Some(ToolStatus::Failed),
+            raw_input: Some(r#"{"command":"lint"}"#.into()),
+            content: Some(vec![ToolContent::Text("no such task".into())]),
+            ..ToolCall::default()
+        };
+        div()
+            .size_full()
+            .child(Trace::new("trace", "Worked for 3s · 1 step").line(TraceLine::tool_call("lint", &call, None)))
+    }
+}
+
+fn header() -> ElementId {
+    (ElementId::from("trace"), "header").into()
+}
+
+fn line() -> ElementId {
+    (ElementId::from("lint"), "row").into()
+}
+
+#[gpui_kit::test]
+fn a_finished_turn_folds_and_its_lines_open_on_a_click(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let window = cx.add_window(|_, _| Turn);
+    cx.run_until_parked();
+    let window = window.into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(header()).expanded(), Some(false));
+        assert!(window.try_find(line()).is_none(), "a finished turn is folded");
+
+        window.click(header(), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(header()).expanded(), Some(true));
+        assert_eq!(window.find(line()).expanded(), Some(false), "a line's detail is folded");
+
+        window.click(line(), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(line()).expanded(), Some(true));
+    })
+    .unwrap();
+}
+
+struct Reply;
+
+impl Render for Reply {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            gargouille_ui::Message::new("reply", gargouille_ui::Author::Agent, "Claude")
+                .body(gargouille_ui::Label::new("Done."))
+                .action(gargouille_ui::Button::icon(
+                    "copy",
+                    gargouille_ui::IconName::Copy,
+                    "Copy",
+                )),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_message_shows_its_actions_to_the_keyboard(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Reply);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        // Shown while focus is in the message: Tab reaches the action.
+        assert_eq!(
+            window.find("copy").focused(),
+            Some(true),
+            "Tab reaches the message's action"
+        );
+    });
+}
+
+/// A turn that runs, then ends.
+struct Ending {
+    running: bool,
+}
+
+impl Render for Ending {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            Trace::new("ending", "Working")
+                .running(self.running)
+                .line(TraceLine::new(
+                    "step",
+                    "Read the reader",
+                    gargouille_ui::LineStatus::Done,
+                )),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_turn_that_ends_folds_into_its_summary(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (view, cx) = cx.add_window_view(|_, _| Ending { running: true });
+    let step = || ElementId::from((ElementId::from("step"), "row"));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(step()).is_some(), "running, its lines show");
+    });
+    view.update(cx, |view, cx| {
+        view.running = false;
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(step()).is_none(), "ended, it folds");
+    });
+}

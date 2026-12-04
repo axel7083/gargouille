@@ -4,11 +4,18 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
+    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Role, SharedString, StyleRefinement,
+    TestSupportExt as _, Window, div,
 };
 
 use crate::theme::ActiveSurfaces as _;
-use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _};
+use gpui_kit::component::bubble::{Bubble, BubbleVariant};
+use gpui_kit::component::message::{
+    Message as KitMessage, MessageAlignment, MessageContent, MessageFooter, MessageHeader,
+};
+use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
+
+use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{Button, ButtonVariant, Input, InputState, Label};
 
 /// What an agent is doing about something.
@@ -301,69 +308,139 @@ pub enum Author {
     Agent,
 }
 
-/// A turn of a conversation with an agent: the user's in a quiet box, the agent's as plain text
-/// under its name.
+/// The group a [`Message`]'s actions show on hover in.
+const MESSAGE_GROUP: &str = "message";
+
+/// One message of a conversation with an agent: the user's in a quiet bubble at the end, the
+/// agent's as text under its name, the full width. Its actions (copy, rate) show on hover.
 ///
-/// Follows shadcn-svelte's [message](https://www.shadcn-svelte.com/docs/components/message).
+/// Follows [shadcn-svelte's message](https://www.shadcn-svelte.com/docs/components/message) and
+/// [bubble](https://www.shadcn-svelte.com/docs/components/bubble), on gpui-kit's.
 #[derive(IntoElement)]
 pub struct Message {
     id: ElementId,
     author: Author,
     name: SharedString,
-    body: Option<AnyElement>,
+    time: Option<SharedString>,
+    body: Vec<AnyElement>,
+    actions: Vec<Button>,
 }
 
 impl Message {
-    /// A turn by `author`, named `name` ("You", "Claude").
+    /// A message by `author`, named `name` ("You", "Claude").
     pub fn new(id: impl Into<ElementId>, author: Author, name: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
             author,
             name: name.into(),
-            body: None,
+            time: None,
+            body: Vec::new(),
+            actions: Vec::new(),
         }
     }
 
-    /// What was said: text, a card, a tool call.
+    /// What was said: [`Markdown`](crate::Markdown), a [`Trace`](crate::Trace), a
+    /// [`Plan`](crate::Plan); repeat for several, one under the other.
     #[must_use]
     pub fn body(mut self, body: impl IntoElement) -> Self {
-        self.body = Some(body.into_any_element());
+        self.body.push(body.into_any_element());
+        self
+    }
+
+    /// When it was said ("20m"), by its name.
+    #[must_use]
+    pub fn time(mut self, time: impl Into<SharedString>) -> Self {
+        self.time = Some(time.into());
+        self
+    }
+
+    /// Adds an action shown on hover: an icon [`Button`] (copy, 👍, 👎, retry).
+    #[must_use]
+    pub fn action(mut self, button: Button) -> Self {
+        self.actions.push(button);
         self
     }
 }
 
 impl RenderOnce for Message {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let surfaces = cx.surfaces();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Its actions show on hover, and while the keyboard is on one of them: Tab reaches them.
+        let focus = window.use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle());
+        let focus = focus.read(cx).clone();
+        let focused = focus.contains_focused(window, cx);
         let muted = cx.theme().muted_foreground;
         let mine = self.author == Author::You;
-        div()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::Article)
-            .aria_label(self.name.clone())
-            .flex()
-            .flex_col()
-            .gap(Space::Xs)
-            .when(mine, |turn| turn.items_end())
-            .child(
+        let id = self.id.clone();
+        let body = div().flex().flex_col().gap(Space::Md).children(self.body);
+        let content = if mine {
+            MessageContent::new().bubble(
+                Bubble::new()
+                    .with_variant(BubbleVariant::Muted)
+                    .alignment(MessageAlignment::End)
+                    .child(body),
+            )
+        } else {
+            MessageContent::new().w_full().child(body.w_full())
+        };
+        let header = (!mine).then(|| {
+            MessageHeader::new().child(
                 div()
                     .flex()
                     .items_center()
                     .gap(Space::Xs)
-                    .when(!mine, |row| row.child(Icon::new(IconName::Bot).text_color(muted)))
-                    .child(Label::secondary(self.name).id((self.id.clone(), "name"))),
+                    .child(Icon::new(IconName::Bot).text_color(muted))
+                    .child(
+                        Label::new(self.name.clone())
+                            .id((id.clone(), "name"))
+                            .typography(Typography::Sm)
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .children(
+                        self.time
+                            .clone()
+                            .map(|time| Label::secondary(time).id((id.clone(), "time"))),
+                    ),
             )
-            .child(
+        });
+        let footer = (!self.actions.is_empty() || (mine && self.time.is_some())).then(|| {
+            MessageFooter::new().child(
                 div()
-                    .when(mine, |body| {
-                        body.max_w(crate::tokens::Width::ListPane)
-                            .px(Space::Md)
-                            .py(Space::Sm)
-                            .rounded(Radius::Lg.get(cx))
-                            .bg(surfaces.inline)
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xxs)
+                    .when(!focused, |actions| {
+                        actions
+                            .invisible()
+                            .group_hover(MESSAGE_GROUP, |actions| actions.visible())
                     })
-                    .children(self.body),
+                    .when(mine, |footer| {
+                        footer.children(self.time.map(|time| Label::secondary(time).id((id.clone(), "time"))))
+                    })
+                    .children(
+                        self.actions
+                            .into_iter()
+                            .map(|button| button.variant(ButtonVariant::Ghost).size(ControlSize::Sm)),
+                    ),
+            )
+        });
+        div()
+            .id(self.id)
+            .test_support()
+            .role(Role::Article)
+            .aria_label(self.name)
+            .group(MESSAGE_GROUP)
+            .track_focus(&focus)
+            .w_full()
+            .child(
+                KitMessage::new()
+                    .alignment(if mine {
+                        MessageAlignment::End
+                    } else {
+                        MessageAlignment::Start
+                    })
+                    .when_some(header, KitMessage::header)
+                    .content(content)
+                    .when_some(footer, KitMessage::footer),
             )
     }
 }
@@ -373,6 +450,74 @@ impl std::fmt::Debug for Message {
         f.debug_struct("Message")
             .field("id", &self.id)
             .field("author", &self.author)
+            .finish_non_exhaustive()
+    }
+}
+
+type RowRenderer = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement>;
+
+/// A conversation with an agent, scrolling: its messages and markers centred at the reading
+/// width. It follows what the agent writes while the reader is at the end; scrolled up, a
+/// button jumps back to the latest. Only what is visible is drawn.
+///
+/// Follows [shadcn-svelte's message scroller](https://www.shadcn-svelte.com/docs/components/message-scroller), on gpui-kit's.
+#[derive(IntoElement)]
+pub struct Conversation {
+    id: ElementId,
+    state: Entity<MessageScrollerState>,
+    jump: SharedString,
+    row: RowRenderer,
+}
+
+impl Conversation {
+    /// The conversation whose rows `state` counts, each drawn by `row`; `jump` names the button
+    /// back to the latest ("Jump to latest", translated).
+    pub fn new<E: IntoElement>(
+        id: impl Into<ElementId>,
+        state: &Entity<MessageScrollerState>,
+        jump: impl Into<SharedString>,
+        mut row: impl FnMut(usize, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            state: state.clone(),
+            jump: jump.into(),
+            row: Box::new(move |index, window, cx| row(index, window, cx).into_any_element()),
+        }
+    }
+}
+
+impl RenderOnce for Conversation {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut row = self.row;
+        let background = cx.surfaces().island;
+        div()
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::Log)
+            .size_full()
+            .child(
+                MessageScroller::new((self.id, "scroller"), self.state, move |index, window, cx| {
+                    div()
+                        .w_full()
+                        .max_w(Width::Reading)
+                        .mx_auto()
+                        .px(Space::Xl)
+                        .child(row(index, window, cx))
+                })
+                // One gap of the spacing scale between rows, instead of the kit's.
+                .with_row_style(StyleRefinement::default().px_0().pt_0().pb(Space::Md))
+                .with_jump_button_label(self.jump)
+                .with_bottom_fade(background)
+                .size_full(),
+            )
+    }
+}
+
+impl std::fmt::Debug for Conversation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Conversation")
+            .field("id", &self.id)
             .finish_non_exhaustive()
     }
 }

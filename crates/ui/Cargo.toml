@@ -20,6 +20,7 @@ gargouille-model.workspace = true
 gpui-kit.workspace = true
 image = { workspace = true, optional = true }
 markdown.workspace = true
+serde_json.workspace = true
 
 [[bin]]
 name = "gallery"
@@ -35,6 +36,11 @@ required-features = ["test-support"]
 # Components following live items, in a window.
 [[test]]
 name = "live"
+required-features = ["test-support"]
+
+# The parts of an agent's turn, clicked in a window.
+[[test]]
+name = "turns"
 required-features = ["test-support"]
 
 [lints]

@@ -1,6 +1,7 @@
 //! Fake data and the regions every mockup shares: items from GitHub, GitLab and Jira, each with
 //! what the agent made of it; an item's conversation; its facts; a plan.
 
+use gargouille_model::agent::{Location, ToolCall, ToolContent, ToolKind, ToolStatus};
 use gargouille_model::{ItemState, ItemType, SourceIdentity};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, FontWeight, Window, div};
@@ -8,9 +9,10 @@ use gpui_kit::{AnyElement, App, Div, FontWeight, Window, div};
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Composer, DescriptionList,
-    DropdownMenu, GroupedList, IconName, InputState, ItemMark, ItemRow, Label, ListGroup, Markdown, Marker, Menu,
-    MenuItem, Message, Questionnaire, RelativeTime, Segment, SourceMark, StatusBar, StepState, Trace, TraceStep,
+    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Composer, Conversation,
+    DescriptionList, DropdownMenu, GroupedList, IconName, InputState, ItemMark, ItemRow, Label, LineStatus, ListGroup,
+    Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Questionnaire, RelativeTime, Segment, SourceMark,
+    StatusBar, Trace, TraceLine,
 };
 
 /// How the agent sorted an item.
@@ -271,69 +273,107 @@ pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
     let input = window.use_keyed_state("composer", cx, |window, cx| {
         InputState::new(window, cx).placeholder("Ask Claude about acme/infra!88")
     });
+    let rows = window.use_keyed_state("conversation-rows", cx, |_, cx| MessageScrollerState::new(ROWS, cx));
     column()
         .size_full()
+        .child(div().flex_1().min_h_0().child(Conversation::new(
+            "conversation",
+            &rows,
+            "Jump to latest",
+            move |index, _, _| conversation_row(index, &home),
+        )))
         .child(
-            column()
-                .flex_1()
-                .overflow_hidden()
-                .gap(Space::Lg)
+            div()
                 .w_full()
                 .max_w(Width::Reading)
                 .mx_auto()
-                .px(Space::Xl)
-                .py(Space::Lg)
-                .child(Marker::new("m-review", IconName::Eye, "Ada requested your review · 25 Nov"))
-                .child(Marker::new("m-approved", IconName::Check, "You approved · 26 Nov"))
-                .child(Marker::new("m-pushed", IconName::GitCommitHorizontal, "Ada pushed 1 commit; your approval was reset · 20m"))
+                .px(Space::Lg)
+                .pb(Space::Md)
                 .child(
-                    Brief::new("brief", "Claude", "Your approval was reset by a new commit")
-                        .meta("brief · 20 minutes ago")
-                        .summary("The commit moves the release tag to 0.14.2 and renames the build and sign tasks. Nothing else changed since you approved.")
-                        .why("Why it is here: you approved it, and GitLab resets approvals on push.")
-                        .action("Compare with my approval", false, |_, _, _| {})
-                        .action("Approve again", true, |_, _, _| {})
-                        .provenance("Only visible to you · written by claude/haiku")
-                        .rating("Good brief", "Bad brief", |_, _, _| {}, |_, _, _| {}),
-                )
-                .child(Message::new("you", Author::You, "You").body(Markdown::new("q", "Are the renamed tasks used anywhere else?")))
-                .child(
-                    Message::new("agent", Author::Agent, "Claude").body(
-                        column()
-                            .gap(Space::Md)
-                            .child(
-                                Trace::new("trace", "Worked for 38s · 4 steps")
-                                    .open(true)
-                                    .step(TraceStep::new("Searched acme/infra for build-image", StepState::Done).icon(IconName::Search))
-                                    .step(TraceStep::new("Read acme/infra!103", StepState::Done))
-                                    .step(TraceStep::new("Ran its pipeline's lint locally", StepState::Failed)),
-                            )
-                            .child(
-                                Markdown::new(
-                                    "answer",
-                                    "Yes: !103 still calls `build-image` and `sign-image`, which is why its checks fail. \
-                                     The release it prepares is tracked in KEY-1288.",
-                                )
-                                .home(home),
-                            )
-                            .child(
-                                Questionnaire::new("question", "Shall I fix acme/infra!103?")
-                                    .choice("Push the fix to its branch", Some("It is your merge request."))
-                                    .choice("Comment with the fix", Some("For Grace, its author, to apply."))
-                                    .selected(Some(0))
-                                    .next("Go", |_, _, _| {}),
-                            ),
-                    ),
+                    Composer::new("composer-box", &input, "Message to Claude", "Send").agent(DropdownMenu::new(
+                        Button::new("agent", "Claude · Opus")
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Sm),
+                        |_, _| {
+                            Menu::new()
+                                .item(MenuItem::new("Claude").checked(true))
+                                .item(MenuItem::new("Codex"))
+                        },
+                    )),
                 ),
         )
-        .child(
-            div().w_full().max_w(Width::Reading).mx_auto().px(Space::Lg).pb(Space::Md).child(
-                Composer::new("composer-box", &input, "Message to Claude", "Send").agent(DropdownMenu::new(
-                    Button::new("agent", "Claude · Opus").variant(ButtonVariant::Ghost).size(ControlSize::Sm),
-                    |_, _| Menu::new().item(MenuItem::new("Claude").checked(true)).item(MenuItem::new("Codex")),
-                )),
-            ),
-        )
+}
+
+/// How many rows [`conversation_row`] draws.
+const ROWS: usize = 6;
+
+/// A row of the open item's conversation.
+fn conversation_row(index: usize, home: &gargouille_model::ItemKey) -> AnyElement {
+    let mut search = ToolCall {
+        id: "search".into(),
+        title: Some("Searched acme/infra for build-image".into()),
+        kind: Some(ToolKind::Search),
+        status: Some(ToolStatus::Completed),
+        ..ToolCall::default()
+    };
+    search.locations = Some(vec![Location {
+        path: "/ci/release.yml".into(),
+        line: Some(12),
+    }]);
+    let lint = ToolCall {
+        id: "lint".into(),
+        title: Some("Ran its pipeline's lint locally".into()),
+        kind: Some(ToolKind::Execute),
+        status: Some(ToolStatus::Failed),
+        raw_input: Some(r#"{"command":"gitlab-ci-local lint"}"#.into()),
+        content: Some(vec![ToolContent::Text("`build-image`: no such task.".into())]),
+        ..ToolCall::default()
+    };
+    match index {
+        0 => Marker::new("m-review", IconName::Eye, "Ada requested your review").time("25 Nov").into_any_element(),
+        1 => Marker::new("m-approved", IconName::Check, "You approved").time("26 Nov").into_any_element(),
+        2 => Marker::new("m-pushed", IconName::GitCommitHorizontal, "Ada pushed 1 commit; your approval was reset")
+            .time("20m")
+            .into_any_element(),
+        3 => Brief::new("brief", "Claude", "Your approval was reset by a new commit")
+            .meta("brief · 20 minutes ago")
+            .summary("The commit moves the release tag to 0.14.2 and renames the build and sign tasks. Nothing else changed since you approved.")
+            .why("Why it is here: you approved it, and GitLab resets approvals on push.")
+            .action("Compare with my approval", false, |_, _, _| {})
+            .action("Approve again", true, |_, _, _| {})
+            .provenance("Only visible to you · written by claude/haiku")
+            .rating("Good brief", "Bad brief", |_, _, _| {}, |_, _, _| {})
+            .into_any_element(),
+        4 => Message::new("you", Author::You, "You")
+            .time("12m")
+            .body(Markdown::new("q", "Are the renamed tasks used anywhere else?"))
+            .into_any_element(),
+        _ => Message::new("agent", Author::Agent, "Claude")
+            .time("11m")
+            .body(
+                Trace::new("trace", "Worked for 38s · 3 steps")
+                    .default_open(true)
+                    .line(TraceLine::tool_call("search", &search, Some(home)))
+                    .line(TraceLine::new("fake-line-2", "Read acme/infra!103", LineStatus::Done).icon(IconName::FileText))
+                    .line(TraceLine::tool_call("lint", &lint, Some(home))),
+            )
+            .body(
+                Markdown::new(
+                    "answer",
+                    "Yes: !103 still calls `build-image` and `sign-image`, which is why its checks fail. \
+                     The release it prepares is tracked in KEY-1288.",
+                )
+                .home(home.clone()),
+            )
+            .body(
+                Questionnaire::new("question", "Shall I fix acme/infra!103?")
+                    .choice("Push the fix to its branch", Some("It is your merge request."))
+                    .choice("Comment with the fix", Some("For Grace, its author, to apply."))
+                    .selected(Some(0))
+                    .next("Go", |_, _, _| {}),
+            )
+            .into_any_element(),
+    }
 }
 
 /// The checks, each job's steps as a bar.

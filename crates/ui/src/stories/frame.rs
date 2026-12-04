@@ -23,12 +23,12 @@ use gpui_kit::{AnyElement, App, Div, FontWeight, SharedString, Window, div, rems
 use super::Story;
 use super::fake::{self, column, tool};
 use crate::samples;
-use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    AgentState, AgentStatus, Author, Avatar, Button, ButtonVariant, Card, Collapsible, Composer, DropdownMenu,
-    IconName, InputState, Island, ItemMark, ItemRow, Label, LinkedItem, Marker, Menu, MenuItem, Message, PanelHeader,
-    Rail, RailItem, SourceMark, StepState, Tab, TabBar, TabVariant, Trace, TraceStep,
+    AgentState, AgentStatus, AppFrame, Author, Avatar, Button, ButtonVariant, Card, Collapsible, Composer,
+    DocumentHead, DropdownMenu, IconName, InputState, Island, ItemMark, ItemRow, Label, LinkedItem, Marker, Menu,
+    MenuItem, Message, PanelHeader, Rail, RailItem, SidePanel, SourceMark, StepState, Tab, TabBar, TabVariant, Trace,
+    TraceStep,
 };
 
 /// A whole window, maximized on a 2560 × 1440 screen at 100 % scale under GNOME's top bar:
@@ -56,39 +56,32 @@ pub(super) fn stories() -> Vec<Story> {
     ]
 }
 
-/// The window: the rail and islands on the canvas, the status bar under them.
-fn frame(place: &'static str, body: impl IntoElement, cx: &App) -> AnyElement {
-    column()
-        .size_full()
-        .bg(cx.surfaces().canvas)
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .gap(Space::Xs)
-                .p(Space::Xs)
-                .pb_0()
-                .child(rail(place))
-                // What the rail leaves: a body sized to the whole window would overflow it.
-                .child(div().flex_1().min_w_0().h_full().flex().child(body)),
-        )
-        .child(fake::status_bar())
-        .into_any_element()
+/// The window: an [`AppFrame`] with the rail of `place`, the left panel, the centre, the right
+/// panel and the status bar.
+fn frame(
+    place: &'static str,
+    left: Option<AnyElement>,
+    center: impl IntoElement,
+    right: Option<AnyElement>,
+) -> AnyElement {
+    let frame = AppFrame::new("window")
+        .rail(rail(place))
+        .center(center)
+        .status(fake::status_bar());
+    let frame = match left {
+        Some(left) => frame.left(left),
+        None => frame,
+    };
+    match right {
+        Some(right) => frame.right(right),
+        None => frame,
+    }
+    .into_any_element()
 }
 
-/// The width of the side panels, the list beside the rail and the details on the right, by
-/// default the same; the same in every place, so switching places moves
-/// nothing. One width for the whole app, resized by its handle and kept.
-const SIDE: Width = Width::ListPane;
-
-/// An island `width` wide, or taking what is left when `None`.
-fn island(id: &'static str, label: &'static str, width: Option<Width>) -> Island {
-    let island = Island::new(id, label).h_full();
-    match width {
-        Some(width) => island.w(width).flex_shrink_0(),
-        None => island.flex_1(),
-    }
+/// The centre: an island taking what the side panels leave.
+fn center(id: &'static str, label: &'static str) -> Island {
+    Island::new(id, label).size_full()
 }
 
 /// A panel's header: its actions and collapse button show on hover; `show` draws them as when
@@ -113,8 +106,8 @@ fn panel(
 }
 
 /// The details on the right: its header, then what the frame puts in it.
-fn details_island() -> Island {
-    island("details", "Details", Some(SIDE)).child(panel(
+fn details_island() -> SidePanel {
+    SidePanel::new("details", "Details").header(panel(
         "details-header",
         "Details",
         None,
@@ -124,14 +117,14 @@ fn details_island() -> Island {
 }
 
 /// The views, in groups instead of workspaces: "Work", "Personal". Tasks are views too.
-fn views_list(selected: &'static str) -> Island {
+fn views_list(selected: &'static str) -> SidePanel {
     let view = |id: &'static str, icon, label: &'static str, count: usize| {
         crate::SidebarItem::new(id, label)
             .icon(icon)
             .count(count)
             .active(id == selected)
     };
-    island("views", "Views", Some(SIDE))
+    SidePanel::new("views", "Views")
         .child(panel(
             "views-header",
             "Views",
@@ -174,37 +167,45 @@ fn rail(place: &'static str) -> Rail {
         .bottom(RailItem::new("settings", IconName::Settings, "Settings"))
 }
 
-/// The row of tabs, then where the open thing lives, then a rule: the chat starts under it.
-fn chat_head(tabs: TabBar, context: Div, cx: &App) -> Div {
-    column()
-        .flex_shrink_0()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(tabs)
-        .child(context)
+/// Where the open thing lives, its agent's state, and what follows them.
+struct Context {
+    parts: Vec<(AnyElement, &'static str)>,
+    state: Option<(AgentState, &'static str)>,
+    trailing: Vec<AnyElement>,
+}
+
+impl Context {
+    fn child(mut self, element: impl IntoElement) -> Self {
+        self.trailing.push(element.into_any_element());
+        self
+    }
+}
+
+/// The head of the centre: the open tabs, then where the open thing lives, then a rule.
+fn chat_head(tabs: TabBar, context: Context, _cx: &App) -> DocumentHead {
+    let head = context
+        .parts
+        .into_iter()
+        .fold(DocumentHead::new("head", tabs), |head, (mark, text)| {
+            head.part(mark, text)
+        });
+    let head = match context.state {
+        Some((state, label)) => head.status(AgentStatus::new("context-agent", state, label)),
+        None => head,
+    };
+    context.trailing.into_iter().fold(head, DocumentHead::trailing)
 }
 
 /// Where an item lives, as an editor shows a file's project and branch.
-fn context(parts: Vec<(AnyElement, &'static str)>, state: Option<(AgentState, &'static str)>) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(Space::Lg)
-        .px(Space::Lg)
-        .py(Space::Sm)
-        .children(parts.into_iter().enumerate().map(|(index, (mark, text))| {
-            div()
-                .flex()
-                .items_center()
-                .gap(Space::Xs)
-                .child(mark)
-                .child(Label::secondary(text).id(("context", index)))
-        }))
-        .child(div().flex_1())
-        .children(state.map(|(state, label)| AgentStatus::new("context-agent", state, label)))
+fn context(parts: Vec<(AnyElement, &'static str)>, state: Option<(AgentState, &'static str)>) -> Context {
+    Context {
+        parts,
+        state,
+        trailing: Vec::new(),
+    }
 }
 
-fn item_context() -> Div {
+fn item_context() -> Context {
     context(
         vec![
             (
@@ -309,9 +310,9 @@ fn details_of_item() -> Div {
 }
 
 /// The inbox, in the agent's groups.
-fn inbox_list(show: bool) -> Island {
-    island("inbox", "Inbox", Some(SIDE))
-        .child(panel(
+fn inbox_list(show: bool) -> SidePanel {
+    SidePanel::new("inbox", "Inbox")
+        .header(panel(
             "inbox-header",
             "Inbox",
             Some(5),
@@ -325,7 +326,7 @@ fn inbox_list(show: bool) -> Island {
 }
 
 fn item_chat(window: &mut Window, cx: &mut App) -> Island {
-    island("chat", "Conversation", None)
+    center("chat", "Conversation")
         .child(chat_head(open_tabs(0), item_context(), cx))
         .child(fake::conversation(window, cx))
 }
@@ -342,14 +343,9 @@ fn inbox_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     );
     frame(
         "inbox",
-        div()
-            .size_full()
-            .flex()
-            .gap(Space::Xs)
-            .child(inbox_list(true))
-            .child(chat)
-            .child(details),
-        cx,
+        Some(inbox_list(true).into_any_element()),
+        chat,
+        Some(details.into_any_element()),
     )
 }
 
@@ -459,7 +455,7 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         ],
         Some((AgentState::Working, "Working")),
     );
-    let chat = island("chat", "Conversation", None)
+    let chat = center("chat", "Conversation")
         .child(chat_head(open_tabs(2), context, cx))
         .child(conversation);
     let made_links = vec![
@@ -505,14 +501,9 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     );
     frame(
         "agents",
-        div()
-            .size_full()
-            .flex()
-            .gap(Space::Xs)
-            .child(sessions_list(1))
-            .child(chat)
-            .child(details),
-        cx,
+        Some(sessions_list(1).into_any_element()),
+        chat,
+        Some(details.into_any_element()),
     )
 }
 
@@ -555,8 +546,8 @@ fn session_row(
 }
 
 /// The Agents place: every session, by what it needs.
-fn sessions_list(selected: usize) -> Island {
-    let island = island("agents", "Agents", Some(SIDE)).child(panel(
+fn sessions_list(selected: usize) -> SidePanel {
+    let island = SidePanel::new("agents", "Agents").header(panel(
         "agents-header",
         "Agents",
         Some(6),
@@ -655,14 +646,9 @@ fn agents_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     );
     frame(
         "agents",
-        div()
-            .size_full()
-            .flex()
-            .gap(Space::Xs)
-            .child(sessions_list(0))
-            .child(chat)
-            .child(details),
-        cx,
+        Some(sessions_list(0).into_any_element()),
+        chat,
+        Some(details.into_any_element()),
     )
 }
 
@@ -766,7 +752,7 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         ],
         Some((AgentState::NeedsYou, "2 steps need you")),
     );
-    let chat = island("chat", "Task", None).child(chat_head(tabs, context, cx)).child(
+    let chat = center("chat", "Task").child(chat_head(tabs, context, cx)).child(
         column()
             .size_full()
             .child(
@@ -789,20 +775,15 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     );
     let details = ticket_details(cx);
     frame(
-        "tasks",
-        div()
-            .size_full()
-            .flex()
-            .gap(Space::Xs)
-            .child(list)
-            .child(chat)
-            .child(details),
-        cx,
+        "views",
+        Some(list.into_any_element()),
+        chat,
+        Some(details.into_any_element()),
     )
 }
 
 /// KEY-1288's details: its linked work at the top, the ticket under it.
-fn ticket_details(cx: &App) -> Island {
+fn ticket_details(cx: &App) -> SidePanel {
     let mut task_links = links();
     task_links.rotate_left(1);
     details_island().child(linked_list(task_links, 0, cx)).child(
@@ -970,7 +951,7 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
         ],
         None,
     );
-    let board = island("board", "Sprint 12", None)
+    let board = center("board", "Sprint 12")
         .child(chat_head(open_tabs(3), board_context, cx))
         .child(
             div()
@@ -1042,14 +1023,9 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
         );
     frame(
         "views",
-        div()
-            .size_full()
-            .flex()
-            .gap(Space::Xs)
-            .child(list)
-            .child(board)
-            .child(ticket_details(cx)),
-        cx,
+        Some(list.into_any_element()),
+        board,
+        Some(ticket_details(cx).into_any_element()),
     )
 }
 
@@ -1057,10 +1033,10 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
 /// button at the end of the context brings the details back.
 fn collapsed_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     let context = item_context().child(tool("show-details", IconName::PanelRight, "Show the details"));
-    let chat = island("chat", "Conversation", None)
+    let chat = center("chat", "Conversation")
         .child(chat_head(open_tabs(0), context, cx))
         .child(fake::conversation(window, cx));
-    frame("inbox", div().size_full().flex().child(chat), cx)
+    frame("inbox", None, chat, None)
 }
 
 /// "My tasks", a view opened as a tab: the tasks assigned to you, from Jira and GitHub, by status.
@@ -1076,19 +1052,14 @@ fn view_tasks_frame(_: &mut Window, cx: &mut App) -> AnyElement {
         ],
         None,
     );
-    let view = island("view", "My tasks", None)
+    let view = center("view", "My tasks")
         .child(chat_head(open_tabs(4), context, cx))
         .child(task_rows());
     frame(
         "views",
-        div()
-            .size_full()
-            .flex()
-            .gap(Space::Xs)
-            .child(views_list("v-tasks"))
-            .child(view)
-            .child(ticket_details(cx)),
-        cx,
+        Some(views_list("v-tasks").into_any_element()),
+        view,
+        Some(ticket_details(cx).into_any_element()),
     )
 }
 
@@ -1179,7 +1150,7 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
         ],
         None,
     );
-    let view = island("view", "Authored by me", None)
+    let view = center("view", "Authored by me")
         .child(chat_head(open_tabs(5), context, cx))
         .child(rows);
     let own = vec![
@@ -1225,13 +1196,8 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
     );
     frame(
         "views",
-        div()
-            .size_full()
-            .flex()
-            .gap(Space::Xs)
-            .child(views_list("v-authored"))
-            .child(view)
-            .child(details),
-        cx,
+        Some(views_list("v-authored").into_any_element()),
+        view,
+        Some(details.into_any_element()),
     )
 }

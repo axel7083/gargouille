@@ -228,6 +228,9 @@ pub enum Width {
     /// The most a conversation spreads, centred in what it is given: 1100 px, as in an IDE's
     /// agent chat. Wider lines are hard to read.
     Reading,
+    /// A side panel of the window, the list beside the rail or the details on the right, until
+    /// the user resizes them: 420 px.
+    Side,
 }
 
 impl Width {
@@ -235,7 +238,7 @@ impl Width {
     #[must_use]
     pub fn rems(self) -> Rems {
         at_base(match self {
-            Self::ListPane => 420.,
+            Self::ListPane | Self::Side => 420.,
             Self::Dialog => 480.,
             Self::Sheet => 560.,
             Self::Sidebar => 240.,
@@ -243,6 +246,16 @@ impl Width {
             Self::Dock => 300.,
             Self::Reading => 1100.,
         })
+    }
+}
+
+impl Width {
+    /// A side panel `pixels` wide, as the user dragged it, in rems: kept between the narrowest
+    /// ([`Width::Sidebar`]) and widest ([`Width::Sheet`]) a side panel may be.
+    #[must_use]
+    pub fn side_from_pixels(pixels: Pixels, rem: Pixels) -> Rems {
+        let width = f32::from(pixels) / f32::from(rem);
+        rems(width.clamp(Self::Sidebar.rems().0, Self::Sheet.rems().0))
     }
 }
 

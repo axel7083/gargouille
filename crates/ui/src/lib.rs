@@ -47,8 +47,8 @@ pub use items::{
     StepState, TimelineEvent, Trace, TraceStep, WorkspaceSwitcher,
 };
 pub use navigation::{
-    Breadcrumb, Collapsible, PanelHeader, Rail, RailItem, Resizable, Sidebar, SidebarGroup, SidebarItem, StatusBar,
-    Tab, TabBar, TabVariant, Toolbar,
+    AppFrame, Breadcrumb, Collapsible, DocumentHead, PanelHeader, Rail, RailItem, Resizable, SidePanel, SidePanelWidth,
+    Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, Toolbar,
 };
 pub use overlays::{
     AlertDialog, ContextMenu, Dialog, DropdownMenu, Menu, MenuItem, Notification, Popover, Sheet, close_dialog,

@@ -1,0 +1,344 @@
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, Div, ElementId, EmptyView, Global, Pixels, Rems, Role, SharedString, TestSupportExt as _, Window,
+    div,
+};
+
+use crate::theme::ActiveSurfaces as _;
+use crate::tokens::{Space, Width};
+use crate::{Island, Label, PanelHeader, StatusBar, TabBar};
+
+/// The width of both side panels, one for the whole app: dragging the edge of either resizes
+/// both, so switching places moves nothing. Save it with the app's settings and set it back at
+/// start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SidePanelWidth(pub Rems);
+
+impl Global for SidePanelWidth {}
+
+impl Default for SidePanelWidth {
+    fn default() -> Self {
+        Self(Width::Side.rems())
+    }
+}
+
+impl SidePanelWidth {
+    /// The width in use: the default until the user resizes a panel.
+    #[must_use]
+    pub fn get(cx: &App) -> Rems {
+        cx.try_global::<Self>().copied().unwrap_or_default().0
+    }
+
+    /// Sets the width, as saved.
+    pub fn set(width: Rems, cx: &mut App) {
+        cx.set_global(Self(width));
+        cx.refresh_windows();
+    }
+
+    fn set_pixels(width: Pixels, window: &Window, cx: &mut App) {
+        Self::set(Width::side_from_pixels(width, window.rem_size()), cx);
+    }
+}
+
+/// What is dragged when the left panel's edge is.
+struct LeftEdge;
+/// What is dragged when the right panel's edge is.
+struct RightEdge;
+
+/// The whole window: a rail of places, a side panel on the left (the list of the place), the
+/// centre (what is open, in tabs), a side panel on the right (the details of what is chosen),
+/// the status bar under them. The side panels share one width ([`SidePanelWidth`]); either can be
+/// collapsed, by leaving it out.
+#[derive(IntoElement)]
+pub struct AppFrame {
+    id: ElementId,
+    label: Option<SharedString>,
+    rail: Option<AnyElement>,
+    left: Option<AnyElement>,
+    center: Option<AnyElement>,
+    right: Option<AnyElement>,
+    status: Option<StatusBar>,
+}
+
+impl AppFrame {
+    /// An empty frame.
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            label: None,
+            rail: None,
+            left: None,
+            center: None,
+            right: None,
+            status: None,
+        }
+    }
+
+    /// What the window is, for assistive technology: the app's name.
+    #[must_use]
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// The rail of places: a [`Rail`](crate::Rail).
+    #[must_use]
+    pub fn rail(mut self, rail: impl IntoElement) -> Self {
+        self.rail = Some(rail.into_any_element());
+        self
+    }
+
+    /// The left panel, the place's list: a [`SidePanel`]. Left out, it is collapsed.
+    #[must_use]
+    pub fn left(mut self, panel: impl IntoElement) -> Self {
+        self.left = Some(panel.into_any_element());
+        self
+    }
+
+    /// The centre: what is open, under a [`DocumentHead`].
+    #[must_use]
+    pub fn center(mut self, center: impl IntoElement) -> Self {
+        self.center = Some(center.into_any_element());
+        self
+    }
+
+    /// The right panel, the details of what is chosen: a [`SidePanel`]. Left out, it is
+    /// collapsed.
+    #[must_use]
+    pub fn right(mut self, panel: impl IntoElement) -> Self {
+        self.right = Some(panel.into_any_element());
+        self
+    }
+
+    /// The status bar.
+    #[must_use]
+    pub fn status(mut self, status: StatusBar) -> Self {
+        self.status = Some(status);
+        self
+    }
+}
+
+/// The edge between a side panel and the centre: the gap between them, dragged to resize.
+fn edge<T: 'static>(id: (ElementId, &'static str), value: T) -> impl IntoElement {
+    div()
+        .id(id)
+        .w(Space::Xs)
+        .h_full()
+        .flex_shrink_0()
+        .cursor_col_resize()
+        .on_drag(value, |_, _, _, cx| cx.new(|_| EmptyView))
+}
+
+impl RenderOnce for AppFrame {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let width = SidePanelWidth::get(cx);
+        let left = self.left.map(|panel| {
+            div()
+                .flex()
+                .h_full()
+                .flex_shrink_0()
+                .on_drag_move::<LeftEdge>(|event, window, cx| {
+                    SidePanelWidth::set_pixels(event.event.position.x - event.bounds.left(), window, cx);
+                })
+                .child(div().w(width).h_full().child(panel))
+                .child(edge((self.id.clone(), "left-edge"), LeftEdge))
+        });
+        let right = self.right.map(|panel| {
+            div()
+                .flex()
+                .h_full()
+                .flex_shrink_0()
+                .on_drag_move::<RightEdge>(|event, window, cx| {
+                    SidePanelWidth::set_pixels(event.bounds.right() - event.event.position.x, window, cx);
+                })
+                .child(edge((self.id.clone(), "right-edge"), RightEdge))
+                .child(div().w(width).h_full().child(panel))
+        });
+        div()
+            .id(self.id)
+            .test_support()
+            .role(Role::Application)
+            .when_some(self.label, StatefulInteractiveElement::aria_label)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(cx.surfaces().canvas)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .p(Space::Xs)
+                    .pb_0()
+                    .children(self.rail.map(|rail| div().pr(Space::Xs).child(rail)))
+                    .children(left)
+                    .child(div().flex_1().min_w_0().h_full().flex().children(self.center))
+                    .children(right),
+            )
+            .children(self.status)
+    }
+}
+
+impl std::fmt::Debug for AppFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppFrame").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+/// A side panel: an [`Island`] under its [`PanelHeader`], whose actions show on hover.
+#[derive(IntoElement)]
+pub struct SidePanel {
+    id: ElementId,
+    label: SharedString,
+    header: Option<PanelHeader>,
+    children: Vec<AnyElement>,
+}
+
+impl SidePanel {
+    /// An empty panel; `label` names it.
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            header: None,
+            children: Vec::new(),
+        }
+    }
+
+    /// Its header.
+    #[must_use]
+    pub fn header(mut self, header: PanelHeader) -> Self {
+        self.header = Some(header);
+        self
+    }
+}
+
+impl ParentElement for SidePanel {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for SidePanel {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let content = (self.id.clone(), "content");
+        Island::new(self.id, self.label)
+            .size_full()
+            .children(self.header)
+            .child(
+                div()
+                    .id(content)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(self.children),
+            )
+    }
+}
+
+impl std::fmt::Debug for SidePanel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SidePanel")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The head of what is open in the centre: the tabs, then where it lives (as an editor shows a
+/// file's project and branch), then a rule: the content starts under it.
+#[derive(IntoElement)]
+pub struct DocumentHead {
+    id: ElementId,
+    label: Option<SharedString>,
+    tabs: TabBar,
+    parts: Vec<(AnyElement, SharedString)>,
+    status: Option<AnyElement>,
+    trailing: Vec<AnyElement>,
+}
+
+impl DocumentHead {
+    /// The head over `tabs`.
+    pub fn new(id: impl Into<ElementId>, tabs: TabBar) -> Self {
+        Self {
+            id: id.into(),
+            label: None,
+            tabs,
+            parts: Vec::new(),
+            status: None,
+            trailing: Vec::new(),
+        }
+    }
+
+    /// What is open, for assistive technology: the document's title.
+    #[must_use]
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Adds a part of where it lives, after `mark` ("acme/infra" after GitLab's mark); repeat.
+    #[must_use]
+    pub fn part(mut self, mark: impl IntoElement, text: impl Into<SharedString>) -> Self {
+        self.parts.push((mark.into_any_element(), text.into()));
+        self
+    }
+
+    /// The agent's state about it, at the end: an [`AgentStatus`](crate::AgentStatus).
+    #[must_use]
+    pub fn status(mut self, status: impl IntoElement) -> Self {
+        self.status = Some(status.into_any_element());
+        self
+    }
+
+    /// Something after the state: the button that shows a collapsed panel; repeat for several.
+    #[must_use]
+    pub fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing.push(element.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for DocumentHead {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self.id.clone();
+        let context: Div = div()
+            .flex()
+            .items_center()
+            .gap(Space::Lg)
+            .px(Space::Lg)
+            .py(Space::Sm)
+            .children(self.parts.into_iter().enumerate().map(|(index, (mark, text))| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xs)
+                    .child(mark)
+                    .child(Label::secondary(text).id(ElementId::Name(format!("{id}-part-{index}").into())))
+            }))
+            .child(div().flex_1())
+            .children(self.status)
+            .children(self.trailing);
+        div()
+            .id(self.id)
+            .test_support()
+            .role(Role::Banner)
+            .when_some(self.label, StatefulInteractiveElement::aria_label)
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(self.tabs)
+            .child(context)
+    }
+}
+
+impl std::fmt::Debug for DocumentHead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocumentHead")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}

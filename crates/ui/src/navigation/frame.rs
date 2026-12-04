@@ -53,6 +53,7 @@ struct RightEdge;
 #[derive(IntoElement)]
 pub struct AppFrame {
     id: ElementId,
+    label: Option<SharedString>,
     rail: Option<AnyElement>,
     left: Option<AnyElement>,
     center: Option<AnyElement>,
@@ -65,12 +66,20 @@ impl AppFrame {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
+            label: None,
             rail: None,
             left: None,
             center: None,
             right: None,
             status: None,
         }
+    }
+
+    /// What the window is, for assistive technology: the app's name.
+    #[must_use]
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     /// The rail of places: a [`Rail`](crate::Rail).
@@ -150,6 +159,7 @@ impl RenderOnce for AppFrame {
             .id(self.id)
             .test_support()
             .role(Role::Application)
+            .when_some(self.label, StatefulInteractiveElement::aria_label)
             .size_full()
             .flex()
             .flex_col()
@@ -212,12 +222,13 @@ impl ParentElement for SidePanel {
 
 impl RenderOnce for SidePanel {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let content = (self.id.clone(), "content");
         Island::new(self.id, self.label)
             .size_full()
             .children(self.header)
             .child(
                 div()
-                    .id("side-panel-content")
+                    .id(content)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -240,6 +251,7 @@ impl std::fmt::Debug for SidePanel {
 #[derive(IntoElement)]
 pub struct DocumentHead {
     id: ElementId,
+    label: Option<SharedString>,
     tabs: TabBar,
     parts: Vec<(AnyElement, SharedString)>,
     status: Option<AnyElement>,
@@ -251,11 +263,19 @@ impl DocumentHead {
     pub fn new(id: impl Into<ElementId>, tabs: TabBar) -> Self {
         Self {
             id: id.into(),
+            label: None,
             tabs,
             parts: Vec::new(),
             status: None,
             trailing: Vec::new(),
         }
+    }
+
+    /// What is open, for assistive technology: the document's title.
+    #[must_use]
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     /// Adds a part of where it lives, after `mark` ("acme/infra" after GitLab's mark); repeat.
@@ -304,6 +324,7 @@ impl RenderOnce for DocumentHead {
             .id(self.id)
             .test_support()
             .role(Role::Banner)
+            .when_some(self.label, StatefulInteractiveElement::aria_label)
             .flex_shrink_0()
             .flex()
             .flex_col()

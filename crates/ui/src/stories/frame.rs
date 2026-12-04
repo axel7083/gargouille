@@ -312,7 +312,7 @@ fn details_of_item() -> Div {
 /// The inbox, in the agent's groups.
 fn inbox_list(show: bool) -> SidePanel {
     SidePanel::new("inbox", "Inbox")
-        .child(panel(
+        .header(panel(
             "inbox-header",
             "Inbox",
             Some(5),

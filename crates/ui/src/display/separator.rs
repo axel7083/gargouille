@@ -36,6 +36,13 @@ impl Separator {
         }
     }
 
+    /// Replaces the element id: separators drawn in a loop or by one helper need their own.
+    #[must_use]
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = id.into();
+        self
+    }
+
     /// A word in the middle of the line ("or").
     #[must_use]
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {

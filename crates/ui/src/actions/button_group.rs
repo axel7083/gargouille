@@ -1,12 +1,13 @@
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::ButtonGroup as KitButtonGroup;
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Axis, ElementId, StyleRefinement, Window};
+use gpui_kit::{App, Axis, ElementId, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div};
 
 use crate::Button;
 use crate::tokens::{ActiveDensity as _, ControlSize};
 
-type GroupClickHandler = Box<dyn Fn(&Vec<usize>, &mut Window, &mut App)>;
+type GroupClickHandler = Box<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// [`Button`]s joined into one control: a choice among a few, or related actions.
 ///
@@ -15,6 +16,7 @@ type GroupClickHandler = Box<dyn Fn(&Vec<usize>, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct ButtonGroup {
     id: ElementId,
+    label: Option<SharedString>,
     buttons: Vec<Button>,
     vertical: bool,
     size: Option<ControlSize>,
@@ -28,6 +30,7 @@ impl ButtonGroup {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
+            label: None,
             buttons: Vec::new(),
             vertical: false,
             size: None,
@@ -35,6 +38,13 @@ impl ButtonGroup {
             on_click: None,
             style: StyleRefinement::default(),
         }
+    }
+
+    /// What the group is for, for assistive technology ("Text size").
+    #[must_use]
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     /// Adds a button; repeat for several.
@@ -67,7 +77,7 @@ impl ButtonGroup {
 
     /// What a click does, given the index of the clicked button.
     #[must_use]
-    pub fn on_click(mut self, handler: impl Fn(&Vec<usize>, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_click(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(handler));
         self
     }
@@ -82,7 +92,7 @@ impl Styled for ButtonGroup {
 impl RenderOnce for ButtonGroup {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = self.size.unwrap_or_else(|| cx.density().size());
-        let mut group = KitButtonGroup::new(self.id)
+        let mut group = KitButtonGroup::new((self.id.clone(), "buttons"))
             .layout(if self.vertical {
                 Axis::Vertical
             } else {
@@ -92,10 +102,21 @@ impl RenderOnce for ButtonGroup {
             .disabled(self.disabled)
             .children(self.buttons.into_iter().map(|button| button.into_kit(size)));
         if let Some(handler) = self.on_click {
-            group = group.on_click(handler);
+            // gpui-kit gives the clicked buttons; without a multiple choice, there is one.
+            group = group.on_click(move |clicked, window, cx| {
+                if let Some(&index) = clicked.first() {
+                    handler(index, window, cx);
+                }
+            });
         }
-        *group.style() = self.style;
-        group
+        div()
+            .id(self.id)
+            .test_support()
+            .role(Role::Group)
+            .when_some(self.label, StatefulInteractiveElement::aria_label)
+            .flex()
+            .child(group)
+            .refine_style(&self.style)
     }
 }
 

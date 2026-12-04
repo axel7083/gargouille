@@ -1,5 +1,5 @@
 use gpui_kit::component::button::{Toggle as KitToggle, ToggleGroup as KitToggleGroup, ToggleVariants as _};
-use gpui_kit::component::{Disableable as _, IconName, Sizable as _};
+use gpui_kit::component::{Disableable as _, IconName, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div};
 
@@ -243,7 +243,6 @@ impl RenderOnce for ToggleGroup {
         if let Some(handler) = self.on_click {
             group = group.on_click(handler);
         }
-        *group.style() = self.style;
         div()
             .id(self.id)
             .test_support()
@@ -251,6 +250,7 @@ impl RenderOnce for ToggleGroup {
             .aria_label(self.label)
             .flex()
             .child(group)
+            .refine_style(&self.style)
     }
 }
 

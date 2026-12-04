@@ -1,0 +1,338 @@
+//! The design tokens: every size the interface uses, defined once (docs/design.md).
+//!
+//! Sizes are written in pixels at the base font size and stored in rems, so the whole interface
+//! scales with the base. Names follow gpui-kit's token scales (`SpacingTokens`,
+//! `TypographyTokens`, `RadiusTokens`). Components and the app take their sizes from here, never
+//! from numbered helpers such as `p_3` or `text_sm` (`cargo xtask check-ui`).
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tokens are the one place raw sizes are written"
+)]
+
+use gpui_kit::component::{ActiveTheme as _, Size};
+use gpui_kit::{AbsoluteLength, App, DefiniteLength, Global, Length, Pixels, Rems, Styled, px, rems};
+
+use crate::theme;
+
+/// The base font size: the rem, of which every other size is a multiple.
+const BASE: f32 = 14.;
+
+/// The base font size, set as the theme's font size and so as every window's rem.
+#[must_use]
+pub fn base_font_size() -> Pixels {
+    px(BASE)
+}
+
+/// `pixels`, at the base font size, in rems.
+fn at_base(pixels: f32) -> Rems {
+    rems(pixels / BASE)
+}
+
+/// Space between and around things: padding, gaps, margins. gpui-kit's spacing scale, in pixels
+/// at the base: 2, 4, 8, 12, 16, 24, 32.
+///
+/// ```ignore
+/// div().p(Space::Lg).gap(Space::Sm)
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Space {
+    /// 2 px: an optical correction, a compact separator.
+    Xxs,
+    /// 4 px: an icon and its label in a menu, a title and its description.
+    Xs,
+    /// 8 px: an icon and its label in a button, the actions of a dialog.
+    Sm,
+    /// 12 px: the columns of a row, compact form rows.
+    Md,
+    /// 16 px: a panel's padding, form groups.
+    Lg,
+    /// 24 px: between major blocks.
+    Xl,
+    /// 32 px: breathing room around an empty state.
+    Xxl,
+}
+
+impl Space {
+    /// The space in rems.
+    #[must_use]
+    pub fn rems(self) -> Rems {
+        at_base(match self {
+            Self::Xxs => 2.,
+            Self::Xs => 4.,
+            Self::Sm => 8.,
+            Self::Md => 12.,
+            Self::Lg => 16.,
+            Self::Xl => 24.,
+            Self::Xxl => 32.,
+        })
+    }
+}
+
+impl From<Space> for AbsoluteLength {
+    fn from(space: Space) -> Self {
+        space.rems().into()
+    }
+}
+
+impl From<Space> for DefiniteLength {
+    fn from(space: Space) -> Self {
+        space.rems().into()
+    }
+}
+
+impl From<Space> for Length {
+    fn from(space: Space) -> Self {
+        space.rems().into()
+    }
+}
+
+/// A step of the type scale: a size and its line height. gpui-kit's names; the sizes, in pixels
+/// at the base, are those of a dense desktop interface (body text is the base, 14 px).
+///
+/// Weights are chosen where the text is used, with [`FontWeight`](gpui_kit::FontWeight). Named
+/// uses, so they look the
+/// same everywhere:
+///
+/// | Use | Step | Weight |
+/// |---|---|---|
+/// | Body text | `Md` | normal |
+/// | Secondary text: who, when, where from | `Sm` | normal, muted colour |
+/// | A label above a field, a column header | `Sm` | medium |
+/// | A section title | `Md` | semibold |
+/// | A panel or dialog title | `Lg` | semibold |
+/// | A page title | `Xl` | semibold |
+/// | Identifiers, shortcuts, code | `Mono` | normal |
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Typography {
+    /// 11 px on 16: counts, the smallest captions.
+    Xs,
+    /// 12 px on 16: secondary text and labels.
+    Sm,
+    /// 14 px on 20: body text.
+    Md,
+    /// 16 px on 24: panel and dialog titles.
+    Lg,
+    /// 20 px on 28: page titles.
+    Xl,
+    /// 13 px on 20, in the monospace font: identifiers, shortcuts, code.
+    Mono,
+}
+
+impl Typography {
+    /// The font size.
+    #[must_use]
+    pub fn size(self) -> Rems {
+        at_base(match self {
+            Self::Xs => 11.,
+            Self::Sm => 12.,
+            Self::Md => 14.,
+            Self::Lg => 16.,
+            Self::Xl => 20.,
+            Self::Mono => 13.,
+        })
+    }
+
+    /// The line height.
+    #[must_use]
+    pub fn line_height(self) -> Rems {
+        at_base(match self {
+            Self::Xs | Self::Sm => 16.,
+            Self::Md | Self::Mono => 20.,
+            Self::Lg => 24.,
+            Self::Xl => 28.,
+        })
+    }
+}
+
+/// Sets text in a step of the [`Typography`] scale.
+pub trait TypographyExt: Styled + Sized {
+    /// The size and line height of `step`, and for `Mono` the monospace font.
+    #[must_use]
+    fn typography(self, step: Typography) -> Self {
+        let styled = self.text_size(step.size()).line_height(step.line_height());
+        if step == Typography::Mono {
+            styled.font_family(theme::MONO_FAMILY)
+        } else {
+            styled
+        }
+    }
+}
+
+impl<T: Styled> TypographyExt for T {}
+
+/// The rounding of corners, in pixels at the base: the Islands theme's radii. A rounded thing
+/// inside another keeps its corners concentric: inner radius ≈ outer radius minus the space
+/// between them, rounded to the closest tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Radius {
+    /// 3 px: small things inside others: a tag, a key.
+    Sm,
+    /// 4 px: controls: buttons, inputs, menu entries.
+    Md,
+    /// 8 px: cards, popovers, menus.
+    Lg,
+    /// 10 px: islands, dialogs, sheets.
+    Xl,
+    /// Pills and circles only: avatars, counts.
+    Full,
+}
+
+impl Radius {
+    /// The radius in rems.
+    #[must_use]
+    pub fn rems(self) -> Rems {
+        at_base(match self {
+            Self::Sm => 3.,
+            Self::Md => 4.,
+            Self::Lg => 8.,
+            Self::Xl => 10.,
+            Self::Full => 9999.,
+        })
+    }
+
+    /// The radius in pixels at the base font size, for gpui-kit's theme.
+    #[must_use]
+    pub fn pixels(self) -> Pixels {
+        self.rems().to_pixels(base_font_size())
+    }
+
+    /// The radius in pixels at the window's rem, as [`Space`] scales: what `rounded` takes.
+    #[must_use]
+    pub fn get(self, cx: &App) -> Pixels {
+        self.rems().to_pixels(cx.theme().font_size)
+    }
+}
+
+/// The width of a region of the window, in pixels at the base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Width {
+    /// A list beside the thing it opens: 420 px.
+    ListPane,
+}
+
+impl Width {
+    /// The width in rems.
+    #[must_use]
+    pub fn rems(self) -> Rems {
+        at_base(match self {
+            Self::ListPane => 420.,
+        })
+    }
+}
+
+impl From<Width> for Length {
+    fn from(width: Width) -> Self {
+        width.rems().into()
+    }
+}
+
+/// How tightly the interface is packed. It picks the components' default [`Size`] and the height
+/// of rows, in one place.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Density {
+    /// The default: as much on screen as stays readable, like an IDE.
+    #[default]
+    Compact,
+    /// More room around everything.
+    Comfortable,
+}
+
+impl Global for Density {}
+
+/// The rows of lists, by how many lines of text they hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Row {
+    /// A title only: a menu entry, a setting.
+    OneLine,
+    /// A title and a line under it: an item in a list.
+    TwoLines,
+}
+
+impl Density {
+    /// The size components are drawn at unless told otherwise.
+    #[must_use]
+    pub fn size(self) -> Size {
+        match self {
+            Self::Compact => Size::Medium,
+            Self::Comfortable => Size::Large,
+        }
+    }
+
+    /// The height of a `row`. Rows of a list are all the same height, so virtual lists draw only
+    /// what is visible.
+    #[must_use]
+    pub fn row_height(self, row: Row) -> Rems {
+        at_base(match (self, row) {
+            (Self::Compact, Row::OneLine) => 28.,
+            (Self::Compact, Row::TwoLines) => 44.,
+            (Self::Comfortable, Row::OneLine) => 32.,
+            (Self::Comfortable, Row::TwoLines) => 52.,
+        })
+    }
+}
+
+/// The density in use.
+pub trait ActiveDensity {
+    /// The density set with [`set_density`], compact until then.
+    fn density(&self) -> Density;
+}
+
+impl ActiveDensity for App {
+    fn density(&self) -> Density {
+        self.try_global::<Density>().copied().unwrap_or_default()
+    }
+}
+
+/// Changes the density and redraws every window.
+pub fn set_density(density: Density, cx: &mut App) {
+    cx.set_global(density);
+    cx.refresh_windows();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spacing_is_gpui_kits_scale_at_the_base() {
+        let pixels: Vec<f32> = [
+            Space::Xxs,
+            Space::Xs,
+            Space::Sm,
+            Space::Md,
+            Space::Lg,
+            Space::Xl,
+            Space::Xxl,
+        ]
+        .map(|space| f32::from(space.rems().to_pixels(base_font_size())))
+        .to_vec();
+        assert_eq!(pixels, [2., 4., 8., 12., 16., 24., 32.]);
+    }
+
+    #[test]
+    fn body_text_is_the_base_size() {
+        assert_eq!(Typography::Md.size().to_pixels(base_font_size()), base_font_size());
+    }
+
+    #[test]
+    fn every_line_is_taller_than_its_text() {
+        for step in [
+            Typography::Xs,
+            Typography::Sm,
+            Typography::Md,
+            Typography::Lg,
+            Typography::Xl,
+            Typography::Mono,
+        ] {
+            assert!(step.line_height().0 > step.size().0, "{step:?}");
+        }
+    }
+
+    #[test]
+    fn comfortable_rows_are_taller() {
+        for row in [Row::OneLine, Row::TwoLines] {
+            assert!(Density::Comfortable.row_height(row).0 > Density::Compact.row_height(row).0);
+        }
+    }
+}

@@ -3,13 +3,14 @@
 use std::ops::Range;
 
 use gargouille_model::{Care, ItemKey};
+use gargouille_ui::tokens::Width;
 use gargouille_ui::{EmptyState, ItemIcon, ListRow, StateBadge};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Context, ElementId, Entity, Role, SharedString, Subscription, TestSupportExt as _,
-    UniformListScrollHandle, Window, div, rems, uniform_list,
+    UniformListScrollHandle, Window, div, uniform_list,
 };
 
 use crate::item::ItemPanel;
@@ -226,7 +227,7 @@ impl Render for InboxView {
             .child(
                 div()
                     .id("inbox-column")
-                    .w(rems(30.))
+                    .w(Width::ListPane)
                     .h_full()
                     .flex()
                     .flex_col()

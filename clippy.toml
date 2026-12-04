@@ -9,7 +9,8 @@ disallowed-methods = [
     { path = "std::env::vars", reason = "no configuration or test hook from environment variables (docs/guidelines.md)" },
 
     # gpui-pre's lib is `gpui`; `px` and the colours are defined in private modules re-exported at its root.
-    { path = "gpui::px", reason = "sizes come from rem helpers and theme values (docs/guidelines.md)", allow-invalid = true },
+    { path = "gpui::px", reason = "sizes come from the design tokens, gargouille_ui::tokens (docs/design.md)", allow-invalid = true },
+    { path = "gpui::rems", reason = "sizes come from the design tokens, gargouille_ui::tokens (docs/design.md)", allow-invalid = true },
     { path = "gpui::rgb", reason = "colours come from theme roles (docs/guidelines.md)", allow-invalid = true },
     { path = "gpui::rgba", reason = "colours come from theme roles (docs/guidelines.md)", allow-invalid = true },
     { path = "gpui::hsla", reason = "colours come from theme roles (docs/guidelines.md)", allow-invalid = true },

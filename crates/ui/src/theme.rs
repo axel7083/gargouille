@@ -1,0 +1,157 @@
+//! The theme: gpui-kit's, in the colours of the Islands look, with the bundled fonts and the base
+//! font size of the tokens.
+//!
+//! Islands: the window is a canvas, and every region (the list, an item, a dock) is an island on
+//! it, rounded, without a border, a small gap apart. The colours are those of the Islands Dark and
+//! Islands Light themes of [intellij-community](https://github.com/JetBrains/intellij-community)
+//! (`platform/platform-resources/src/themes/islands`, Apache-2.0).
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the theme is the one place colours are written"
+)]
+
+use std::borrow::Cow;
+
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::{App, Global, Hsla, rgb, rgba};
+
+use crate::tokens::{self, Radius};
+
+/// The family of the interface font: [Inter](https://rsms.me/inter/), under the SIL Open Font
+/// License (`assets/fonts/Inter-LICENSE.txt`).
+pub const FAMILY: &str = "Inter";
+
+/// The family of the monospace font: [JetBrains Mono](https://www.jetbrains.com/lp/mono/), under
+/// the SIL Open Font License (`assets/fonts/JetBrainsMono-LICENSE.txt`).
+pub const MONO_FAMILY: &str = "JetBrains Mono";
+
+/// Every bundled font file: the weights the type scale uses, so no system font changes how the
+/// interface looks.
+const FONTS: [&[u8]; 4] = [
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
+];
+
+/// Registers the bundled fonts. Call once, before the first window.
+///
+/// # Errors
+///
+/// When the text system rejects a font file.
+pub fn register_fonts(cx: &mut App) -> gpui_kit::Result<()> {
+    cx.text_system().add_fonts(FONTS.map(Cow::Borrowed).to_vec())
+}
+
+/// The surfaces of the Islands look that gpui-kit's theme has no role for.
+#[derive(Debug, Clone, Copy)]
+pub struct Surfaces {
+    /// The window behind the islands; the status bar and the window's own toolbars sit on it.
+    pub canvas: Hsla,
+    /// An island: the list, an item, a dock.
+    pub island: Hsla,
+    /// Something set into an island: a code block, a quiet field.
+    pub inline: Hsla,
+}
+
+impl Global for Surfaces {}
+
+/// The surfaces in use.
+pub trait ActiveSurfaces {
+    /// The surfaces of the current theme mode.
+    fn surfaces(&self) -> Surfaces;
+}
+
+impl ActiveSurfaces for App {
+    fn surfaces(&self) -> Surfaces {
+        // Before `set_mode`, the surfaces of the theme's mode: like the density, never a panic.
+        self.try_global::<Surfaces>()
+            .copied()
+            .unwrap_or_else(|| Surfaces::of(self.theme().mode.is_dark()))
+    }
+}
+
+impl Surfaces {
+    /// The surfaces of the dark or the light mode.
+    fn of(dark: bool) -> Self {
+        let pick = |dark_color: u32, light_color: u32| Hsla::from(rgb(if dark { dark_color } else { light_color }));
+        Self {
+            canvas: pick(0x26_28_2C, 0xE9_EA_EE),
+            island: pick(0x19_1A_1C, 0xFF_FF_FF),
+            inline: pick(0x21_23_26, 0xF7_F8_F9),
+        }
+    }
+}
+
+/// Switches the theme to `mode`, in the Islands colours, then sets what a theme change resets: the
+/// bundled fonts and the base font size.
+pub fn set_mode(mode: ThemeMode, cx: &mut App) {
+    Theme::change(mode, None, cx);
+    let dark = mode.is_dark();
+    let pick = |dark_color: u32, light_color: u32| Hsla::from(rgb(if dark { dark_color } else { light_color }));
+    let pick_alpha = |dark_color: u32, light_color: u32| Hsla::from(rgba(if dark { dark_color } else { light_color }));
+    let surfaces = Surfaces::of(dark);
+    cx.set_global(surfaces);
+    let base = tokens::base_font_size();
+    Theme::update(cx, |theme| {
+        theme.font_family = FAMILY.into();
+        theme.font_size = base;
+        theme.mono_font_family = MONO_FAMILY.into();
+        theme.mono_font_size = tokens::Typography::Mono.size().to_pixels(base);
+        theme.radius = Radius::Md.pixels();
+        theme.radius_lg = Radius::Lg.pixels();
+        theme.shadow = true;
+
+        let accent = Hsla::from(rgb(0x38_71_E1));
+        let c = &mut theme.colors;
+        c.background = surfaces.island;
+        c.foreground = pick(0xD1_D3_D9, 0x00_00_00);
+        c.muted = surfaces.inline;
+        c.muted_foreground = pick(0x9F_A2_A8, 0x5F_62_69);
+        c.border = pick(0x2F_31_35, 0xE4_E5_E9);
+        c.input = pick(0x40_43_4A, 0xD1_D3_D9);
+        c.ring = accent;
+        c.primary = accent;
+        c.primary_hover = pick(0x4A_80_EB, 0x4A_80_EB);
+        c.primary_active = pick(0x2E_63_CC, 0x2E_63_CC);
+        c.primary_foreground = pick(0xFF_FF_FF, 0xFF_FF_FF);
+        c.button_primary = accent;
+        c.button_primary_hover = c.primary_hover;
+        c.button_primary_active = c.primary_active;
+        c.button_primary_foreground = c.primary_foreground;
+        c.link = pick(0x71_A1_FE, 0x2F_5E_B9);
+        c.link_hover = c.link;
+        c.selection = pick(0x2A_43_71, 0xD0_DF_FE);
+        c.accent = pick_alpha(0xFF_FF_FF_17, 0x00_00_00_12);
+        c.list = surfaces.island;
+        c.list_hover = pick_alpha(0xFF_FF_FF_10, 0x00_00_00_08);
+        c.list_active = pick(0x2A_43_71, 0xD0_DF_FE);
+        c.list_active_border = c.list_active;
+        c.secondary = surfaces.inline;
+        c.secondary_hover = pick_alpha(0xFF_FF_FF_17, 0x00_00_00_12);
+        c.secondary_active = pick_alpha(0xFF_FF_FF_29, 0x00_00_00_20);
+        c.popover = pick(0x26_28_2C, 0xFF_FF_FF);
+        c.title_bar = surfaces.canvas;
+        c.title_bar_border = surfaces.canvas;
+        c.tab_bar = surfaces.island;
+        c.tab = surfaces.island;
+        // Neutral: a tinted tab read as a second selection, competing with the list's.
+        c.tab_active = surfaces.inline;
+        c.tab_foreground = c.muted_foreground;
+        c.tab_active_foreground = c.foreground;
+        c.sidebar = surfaces.island;
+        c.sidebar_border = surfaces.island;
+        c.sidebar_foreground = c.foreground;
+        c.sidebar_accent = c.list_active;
+        c.sidebar_accent_foreground = c.foreground;
+        c.success = pick(0x6D_B0_83, 0x33_85_55);
+        c.warning = pick(0xD5_96_37, 0xA5_69_06);
+        c.danger = pick(0xF5_7E_84, 0xC5_4E_58);
+        c.info = c.link;
+        c.blue = accent;
+        c.scrollbar_thumb = pick_alpha(0xFF_FF_FF_29, 0x00_00_00_29);
+        c.skeleton = surfaces.inline;
+    });
+}

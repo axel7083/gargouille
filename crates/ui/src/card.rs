@@ -2,6 +2,8 @@ use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div};
 
+use crate::tokens::{Radius, Space};
+
 /// A bordered surface that groups related content.
 ///
 /// ```ignore
@@ -56,13 +58,13 @@ impl RenderOnce for Card {
             .when_some(self.label, StatefulInteractiveElement::aria_label)
             .flex()
             .flex_col()
-            .gap_2()
-            .p_4()
+            .gap(Space::Sm)
+            .p(Space::Lg)
             .bg(theme.background)
             .text_color(theme.foreground)
             .border_1()
             .border_color(theme.border)
-            .rounded(theme.radius_lg)
+            .rounded(Radius::Lg.get(cx))
             .refine_style(&self.style)
             .children(self.children)
     }

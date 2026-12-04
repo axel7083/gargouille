@@ -4,6 +4,8 @@
 //! - `check-docs`: the crate table of `docs/architecture.md` lists exactly the workspace's packages.
 //! - `check-deps`: no gpui crate twice in the graph (gpui-kit pins them together), and no gpui in
 //!   the backend crates (they stay testable without a GPU).
+//! - `check-ui`: sizes come from the design tokens, and the app reaches gpui-kit's components
+//!   through `gargouille-ui` only (docs/design.md).
 //! - `visual [cargo test arguments]`: the golden-image test of the component stories, with the
 //!   pinned Mesa (Linux).
 //! - `flatpak`: the Flatpak, built, linted, installed for the user and run (Linux).
@@ -24,6 +26,7 @@ mod flatpak;
 mod package;
 mod record_agent;
 mod smoke;
+mod ui_check;
 mod update_e2e;
 mod version;
 mod visual;
@@ -44,6 +47,7 @@ const USAGE: &str = "usage: cargo xtask <command>
 commands:
   check-docs
   check-deps
+  check-ui
   visual [cargo test arguments]
   flatpak
   package [--profile P] [--features F]
@@ -59,6 +63,7 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         ["check-docs"] => check_docs(),
         ["check-deps"] => check_deps(),
+        ["check-ui"] => workspace_root().and_then(|root| ui_check::check_ui(&root)),
         ["visual", cargo_args @ ..] => visual::visual(cargo_args),
         ["flatpak"] => flatpak::flatpak(),
         ["package", args @ ..] => package::Build::parse(args)
@@ -82,6 +87,12 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The workspace's root directory.
+fn workspace_root() -> Result<std::path::PathBuf> {
+    let metadata = MetadataCommand::new().no_deps().exec().context("cargo metadata")?;
+    Ok(metadata.workspace_root.into_std_path_buf())
 }
 
 /// Fails when `docs/architecture.md` and the workspace disagree on the list of crates.

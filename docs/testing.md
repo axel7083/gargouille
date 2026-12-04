@@ -61,7 +61,8 @@ What makes an image reproducible:
   [`gfx-rs/ci-build` build31](https://github.com/gfx-rs/ci-build/releases/tag/build31)
   (Mesa 26.2.6), checked against its SHA-256 digest. It is the only Vulkan driver the test sees,
   and its vector width is fixed (`LP_NATIVE_VECTOR_WIDTH=256`). It needs `libLLVM.so.22.1`.
-- **The font:** Inter Regular, bundled in `crates/ui/assets/fonts` (SIL Open Font License).
+- **The fonts:** Inter (Regular, Medium, SemiBold) and JetBrains Mono, bundled in
+  `crates/ui/assets/fonts` (SIL Open Font License).
 - **The rest:** the versions in `Cargo.lock`, no motion, the story's fixed size.
 
 The comparison allows a difference of 2 per colour channel, and up to 16 pixels beyond it
@@ -84,6 +85,11 @@ A new story has no golden: its first run fails the same way, and is blessed the 
 `cargo xtask visual` downloads the pinned Mesa build into `target/` and runs the test with it.
 It needs a Linux host providing `libLLVM.so.22.1`, like the CI runner (Ubuntu 26.04). Goldens
 come from CI only: images rendered by another Mesa or a GPU are not blessed.
+
+To look at images while changing a component, without the pinned Mesa:
+`cargo test -p gargouille-ui --features test-support --test visual` renders every story with the
+host's Vulkan driver into `target/tmp/visual/actual/`. The images are close to CI's, not equal:
+review them, never bless them.
 
 Windows has no offscreen renderer in gpui-kit, and macOS draws through Metal: neither renders
 goldens.

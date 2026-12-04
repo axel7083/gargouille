@@ -15,6 +15,7 @@ use gpui_kit::{Bounds, Context, HeadlessAppContext, Render, Window, WindowBounds
 use image::{Rgba, RgbaImage};
 
 use crate::stories::Story;
+use crate::tokens::Space;
 
 /// An app with a real offscreen renderer, the bundled font and no motion.
 ///
@@ -29,7 +30,7 @@ pub fn headless_app() -> HeadlessAppContext {
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(|cx| {
-        crate::fonts::register(cx).expect("the bundled fonts load");
+        crate::theme::register_fonts(cx).expect("the bundled fonts load");
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
     });
@@ -43,7 +44,7 @@ pub fn headless_app() -> HeadlessAppContext {
 /// When the window cannot be opened or the renderer is missing.
 pub fn render_story(cx: &mut HeadlessAppContext, story: &Story, mode: ThemeMode) -> anyhow::Result<RgbaImage> {
     let handle = cx.update(|cx| {
-        crate::fonts::set_theme_mode(mode, cx);
+        crate::theme::set_mode(mode, cx);
         let size = story.size.map(|length| length.to_pixels(cx.theme().font_size));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -70,10 +71,12 @@ struct StoryView {
 
 impl Render for StoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The rem of a window under gpui-kit's `Root`, which a story has no need of.
+        window.set_rem_size(cx.theme().font_size);
         let theme = cx.theme();
         div()
             .size_full()
-            .p_2()
+            .p(Space::Sm)
             .bg(theme.background)
             .text_color(theme.foreground)
             .child((self.render)(window, cx))

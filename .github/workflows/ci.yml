@@ -56,6 +56,8 @@ jobs:
         run: cargo xtask check-docs
       - name: One version of each gpui crate
         run: cargo xtask check-deps
+      - name: Sizes from the design tokens, components from gargouille-ui
+        run: cargo xtask check-ui
       - name: Links
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:

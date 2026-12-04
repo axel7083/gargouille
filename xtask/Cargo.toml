@@ -13,6 +13,7 @@ anyhow.workspace = true
 cargo_metadata.workspace = true
 # `record-agent`: the recorder, so the ACP SDK stays in `gargouille-agent`.
 gargouille-agent = { workspace = true, features = ["recorder"] }
+regex.workspace = true
 sha2.workspace = true
 
 [lints]

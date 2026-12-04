@@ -433,10 +433,12 @@ async fn a_sub_agent_has_its_own_background_work_and_stays_listed() {
         backgrounds(&parent.into_iter().cloned().collect::<Vec<_>>()),
         [&listed(&[BackgroundWork::Subagent(child.clone())])]
     );
-    // Its own list: none when announced running, then its terminal, told once (its own state
-    // and its parent's mirror say the same).
-    let own: Vec<Update> = about(&child).into_iter().cloned().collect();
-    assert_eq!(backgrounds(&own), [&listed(&[]), &listed(&[terminal("child-term-1")])]);
+    // Its own list: none when announced running (mirrored in the announcement), then its
+    // terminal, told once (its own state and its parent's mirror say the same).
+    assert_eq!(
+        lists_of(&events, &child),
+        [Some(Vec::new()), Some(vec![terminal("child-term-1")])]
+    );
 
     // Its terminal is stopped naming the child.
     connection.cancel_terminal(&child, "child-term-1").await.unwrap();
@@ -667,5 +669,208 @@ async fn while_the_list_is_not_known_a_cancelled_turn_marks_no_tool_call() {
             .iter()
             .any(|update| status(update, "w") == Some(ToolStatus::Cancelled))
     );
+    connection.stop().await.unwrap();
+}
+
+/// Every event, about any session, until (and with) the first whose update `until` matches; a
+/// few seconds at most.
+async fn every_event_until(
+    received: &mut mpsc::UnboundedReceiver<Event>,
+    until: impl Fn(&Update) -> bool,
+) -> Vec<Event> {
+    let mut seen = Vec::new();
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(10), received.recv())
+            .await
+            .expect("an event in time")
+            .expect("the connection lives");
+        let done = until(&event.update);
+        seen.push(event);
+        if done {
+            return seen;
+        }
+    }
+}
+
+/// What `session` was told of its background list, in order: its own lists, and those its
+/// parent mirrored in an announcement.
+fn lists_of(events: &[Event], session: &SessionId) -> Vec<Option<Vec<BackgroundWork>>> {
+    events
+        .iter()
+        .filter_map(|event| match &event.update {
+            Update::Background(listed) if event.session.as_ref() == Some(session) => Some(listed.clone()),
+            Update::Subagent(SubagentUpdate {
+                child,
+                background: Some(listed),
+                ..
+            }) if child == session => Some(Some(listed.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_refused_announcement_mirrors_no_list() {
+    let (connection, mut received, _) = scripted(|message, out| {
+        let id = message["id"].clone();
+        if message["method"] == "session/prompt" {
+            let from = |session: &str, update: Value| {
+                json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update } })
+            };
+            out.push(json!({ "jsonrpc": "2.0", "id": id, "result": { "messageId": "u" } }));
+            let list = json!([{ "type": "subagent", "sessionId": "c" }, { "type": "subagent", "sessionId": "d" }]);
+            out.push(update(json!({ "sessionUpdate": "state_update", "state": "running", "background": list })));
+            out.push(update(json!({ "sessionUpdate": "subagent_update", "sessionId": "c",
+                "state": { "state": "running", "background": [{ "type": "terminal", "terminalId": "ct" }] } })));
+            out.push(update(json!({ "sessionUpdate": "subagent_update", "sessionId": "d",
+                "state": { "state": "running", "background": [{ "type": "terminal", "terminalId": "dt" }] } })));
+            // Child `c` names the root, then its sibling: refused, their lists with them.
+            out.push(from("c", json!({ "sessionUpdate": "subagent_update", "sessionId": "s",
+                "state": { "state": "idle", "stopReason": "end_turn", "background": [] } })));
+            out.push(from("c", json!({ "sessionUpdate": "subagent_update", "sessionId": "d",
+                "state": { "state": "idle", "stopReason": "end_turn", "background": [] } })));
+            out.push(update(json!({ "sessionUpdate": "agent_message_chunk", "messageId": "m", "content": { "type": "text", "text": "done" } })));
+            out.push(Value::Null);
+        }
+    })
+    .await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    let prompt = connection.prompt_text(&session, "go");
+    let events = tokio::select! {
+        _ = prompt => panic!("the turn waits"),
+        events = every_event_until(&mut received, |update| matches!(update, Update::Message(_))) => events,
+    };
+    let (root, sibling) = (SessionId("s".into()), SessionId("d".into()));
+    assert!(!lists_of(&events, &root).contains(&Some(Vec::new())), "{events:?}");
+    assert!(!lists_of(&events, &sibling).contains(&Some(Vec::new())), "{events:?}");
+    // Not given on at all.
+    let from_child = SessionId("c".into());
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.session.as_ref() == Some(&from_child) && matches!(event.update, Update::Subagent(_))),
+        "{events:?}"
+    );
+    // The children's own lists, as mirrored.
+    assert_eq!(lists_of(&events, &sibling), [Some(vec![terminal("dt")])]);
+    connection.stop().await.unwrap();
+}
+
+fn cancelled(updates: &[Update], id: &str) -> usize {
+    updates
+        .iter()
+        .filter(|update| status(update, id) == Some(ToolStatus::Cancelled))
+        .count()
+}
+
+#[tokio::test]
+async fn a_close_tells_each_tool_call_cancelled_once_and_an_empty_list_not_again() {
+    let (connection, mut received, _) = scripted(|message, out| {
+        let id = message["id"].clone();
+        match message["method"].as_str() {
+            Some("session/prompt") if message["params"]["prompt"][0]["text"] == "busy" => {
+                out.push(json!({ "jsonrpc": "2.0", "id": id, "result": { "messageId": "u" } }));
+                let list = json!([
+                    { "type": "tool_call", "toolCallId": "x" },
+                    { "type": "terminal", "terminalId": "t" },
+                    { "type": "terminal", "terminalId": "t1" },
+                    { "type": "terminal", "terminalId": "t2" },
+                ]);
+                out.push(update(json!({ "sessionUpdate": "state_update", "state": "running", "background": list })));
+                // Listed, and showing a listed terminal.
+                out.push(update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "x", "status": "in_progress",
+                    "content": [{ "type": "terminal", "terminalId": "t" }] })));
+                // Showing two listed terminals.
+                out.push(update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "y", "status": "in_progress",
+                    "content": [{ "type": "terminal", "terminalId": "t1" }, { "type": "terminal", "terminalId": "t2" }] })));
+                out.push(update(json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn", "background": list })));
+            }
+            Some("session/prompt") => {
+                out.push(json!({ "jsonrpc": "2.0", "id": id, "result": { "messageId": "u" } }));
+                out.push(update(json!({ "sessionUpdate": "state_update", "state": "running", "background": [] })));
+                out.push(update(json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn", "background": [] })));
+            }
+            Some("session/close") => out.push(json!({ "jsonrpc": "2.0", "id": id, "result": {} })),
+            _ => {}
+        }
+    })
+    .await;
+    let busy = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    connection.prompt_text(&busy, "busy").await.unwrap();
+    drain(&mut received);
+    connection.close_session(&busy).await.unwrap();
+    let told = updates(&mut received, &busy);
+    assert_eq!((cancelled(&told, "x"), cancelled(&told, "y")), (1, 1), "{told:?}");
+    assert_eq!(backgrounds(&told), [&listed(&[])]);
+
+    // Nothing listed: the list is not told empty again.
+    let quiet = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    connection.prompt_text(&quiet, "quiet").await.unwrap();
+    drain(&mut received);
+    connection.close_session(&quiet).await.unwrap();
+    assert_eq!(updates(&mut received, &quiet), []);
+    connection.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn stopping_counts_a_session_the_agent_no_longer_knows_as_closed() {
+    let (connection, mut received, _) = scripted(|message, out| {
+        let id = message["id"].clone();
+        match message["method"].as_str() {
+            Some("session/prompt") => {
+                out.push(json!({ "jsonrpc": "2.0", "id": id, "result": { "messageId": "u" } }));
+                let list = json!([{ "type": "tool_call", "toolCallId": "x" }]);
+                out.push(update(json!({ "sessionUpdate": "state_update", "state": "running", "background": list })));
+                out.push(update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "x", "status": "in_progress" })));
+                out.push(update(json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn", "background": list })));
+            }
+            Some("session/close") => out.push(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32002, "message": "Resource not found" } })),
+            _ => {}
+        }
+    })
+    .await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    connection.prompt_text(&session, "go").await.unwrap();
+    drain(&mut received);
+    connection.stop().await.unwrap();
+    let told = updates(&mut received, &session);
+    assert_eq!(cancelled(&told, "x"), 1, "{told:?}");
+    assert_eq!(backgrounds(&told), [&listed(&[])]);
+}
+
+#[tokio::test]
+async fn a_cancel_while_the_list_is_not_known_leaves_the_turns_tool_calls_to_a_later_cancel() {
+    let (connection, mut received, _) = scripted(|message, out| {
+        let id = message["id"].clone();
+        if message["method"] == "session/prompt" {
+            out.push(json!({ "jsonrpc": "2.0", "id": id, "result": { "messageId": "u" } }));
+            out.push(update(json!({ "sessionUpdate": "state_update", "state": "running", "background": [] })));
+            // A list that cannot be read: not known.
+            out.push(update(json!({ "sessionUpdate": "state_update", "state": "running", "background": [{ "type": "tool_call" }] })));
+            out.push(update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "w", "status": "in_progress" })));
+            out.push(Value::Null);
+            // Known again: nothing in the background.
+            out.push(update(json!({ "sessionUpdate": "state_update", "state": "running", "background": [] })));
+            out.push(Value::Null);
+            out.push(update(json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled", "background": [] })));
+        }
+    })
+    .await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    let (stop, told) = tokio::join!(connection.prompt_text(&session, "go"), async {
+        let mut told = until(&mut received, &session, |update| status(update, "w").is_some()).await;
+        connection.cancel(&session).unwrap();
+        told.extend(until(&mut received, &session, |update| update == &listed(&[])).await);
+        connection.cancel(&session).unwrap();
+        told.extend(
+            until(&mut received, &session, |update| {
+                matches!(update, Update::State(SessionState::Idle { .. }))
+            })
+            .await,
+        );
+        told
+    });
+    assert_eq!(stop.unwrap(), StopReason::Cancelled);
+    assert_eq!(cancelled(&told, "w"), 1, "{told:?}");
     connection.stop().await.unwrap();
 }

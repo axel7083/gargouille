@@ -12,7 +12,9 @@
 //! A sub-agent an agent announces is stored as a session under its parent ([`Publish`] says who
 //! may speak for which session), with its own transcript, usage and requests; nothing is sent for
 //! it but a cancel it allows ([`cancel_subagent`]): it is never prompted, closed, resumed or
-//! deleted on its own ([`Error::Subagent`]), and goes with its parent. Its activity is forgotten
+//! deleted on its own ([`Error::Subagent`]), and goes with its parent. Its background list, as its
+//! parent mirrors it in an announcement, is its own only once that announcement is accepted. Its
+//! activity is forgotten
 //! when its parent is resumed (before `session/resume`: what the agent tells from then on is
 //! current), detached or closed.
 //!
@@ -386,8 +388,11 @@ impl Publish {
     }
 
     /// What session `speaker` (stored as `key`) tells: published, an announcement checked first.
-    fn speak(&self, own: &mut Own, speaker: &SessionId, key: SessionKey, update: Update) {
-        let Update::Subagent(announced) = &update else {
+    /// The child's list an accepted announcement mirrors is then the child's own
+    /// ([`Update::Background`]), right after it; refused, the announcement writes nothing, its
+    /// list included.
+    fn speak(&self, own: &mut Own, speaker: &SessionId, key: SessionKey, mut update: Update) {
+        let Update::Subagent(announced) = &mut update else {
             return self.publish(Some(key), update);
         };
         let child = announced.child.clone();
@@ -395,6 +400,10 @@ impl Publish {
             tracing::warn!(%speaker, %child, "a sub-agent announcement refused: it {why}");
             return;
         }
+        let mirrored = announced.background.take().map(|listed| Event {
+            session: Some(child.clone()),
+            update: Update::Background(Some(listed)),
+        });
         let update = Arc::new(update);
         // Its first announcement (or the first since its parent was stored): its session is
         // stored, what is said of it held until then.
@@ -429,6 +438,9 @@ impl Publish {
             None => self.transcripts.update(key, Arc::clone(&update)),
         }
         self.send(Some(key), update);
+        if let Some(mirrored) = mirrored {
+            self.route(own, mirrored);
+        }
     }
 
     /// Sub-agent `child`'s session is stored as `key` (`None`: refused): what was held about it
@@ -1289,7 +1301,22 @@ mod tests {
             additional_directories: gargouille_model::agent::Patch::Unchanged,
             capabilities: gargouille_model::agent::Patch::Unchanged,
             state: gargouille_model::agent::Patch::Unchanged,
+            background: None,
         })
+    }
+
+    /// [`announces`], mirroring `child`'s background list `listed`.
+    fn mirrors(child: &str, listed: &[&str]) -> Update {
+        let mut update = announces(child);
+        if let Update::Subagent(announced) = &mut update {
+            announced.background = Some(
+                listed
+                    .iter()
+                    .map(|id| gargouille_model::agent::BackgroundWork::Terminal((*id).into()))
+                    .collect(),
+            );
+        }
+        update
     }
 
     fn published(received: &mut broadcast::Receiver<SessionEvent>) -> Vec<(Option<SessionKey>, Update)> {
@@ -1349,6 +1376,46 @@ mod tests {
         let own = publish.lock();
         assert_eq!(own.held_children, 0);
         assert!(matches!(own.children[&SessionId("g".into())].stored, Stored::Refused));
+    }
+
+    /// A child's list mirrored in its announcement is the child's, published once the
+    /// announcement is accepted, after it; a refused announcement (naming the agent's session, or
+    /// another's child) writes no list.
+    #[test]
+    fn a_mirrored_list_belongs_to_the_child_only_when_its_announcement_is_accepted() {
+        let (publish, mut received, _transcripts, _dir) = publishing("s");
+        let key = |key| Some(SessionKey(key));
+        let terminals = |ids: &[&str]| {
+            Update::Background(Some(
+                ids.iter()
+                    .map(|id| gargouille_model::agent::BackgroundWork::Terminal((*id).into()))
+                    .collect(),
+            ))
+        };
+
+        publish.event(on("s", mirrors("c", &["ct"])));
+        publish.event(on("s", mirrors("d", &["dt"])));
+        publish.child_stored(&SessionId("c".into()), Some(SessionKey(2)));
+        publish.child_stored(&SessionId("d".into()), Some(SessionKey(3)));
+        assert_eq!(
+            published(&mut received),
+            [
+                (key(1), announces("c")),
+                (key(1), announces("d")),
+                (key(2), terminals(&["ct"])),
+                (key(3), terminals(&["dt"])),
+            ]
+        );
+
+        publish.event(on("c", mirrors("s", &[])));
+        publish.event(on("c", mirrors("d", &[])));
+        assert_eq!(published(&mut received), []);
+        // Accepted again, once stored: right after the announcement.
+        publish.event(on("s", mirrors("c", &[])));
+        assert_eq!(
+            published(&mut received),
+            [(key(1), announces("c")), (key(2), terminals(&[]))]
+        );
     }
 
     /// A child announced while its parent is stored, once as many events as can be are held, is

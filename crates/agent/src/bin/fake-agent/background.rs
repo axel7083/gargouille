@@ -14,6 +14,10 @@
 //! - `background-subagent`: child `<session>-child-<n>` announced with its state and list (its own
 //!   cancellable terminal `child-term-<n>`, still running while the child is idle), the child
 //!   listed;
+//! - `background-spoof`: children `<session>-spoof-<n>-a` and `-b` announced running, each with
+//!   its own terminal listed (`a-term-<n>`, `b-term-<n>`), both listed; shortly after the turn,
+//!   child `a` sends announcements naming the session, then `b`, idle with empty lists (refused:
+//!   a session never writes another's list), then the session says `Spoofed`;
 //! - `background-wait`: tool call `watch-<n>` and terminal `term-<n>` (shown by tool call
 //!   `bash-<n>`, in progress) listed, foreground tool call `fg-<n>` in progress; waits for the
 //!   turn to be cancelled, then cancels `fg-<n>` only and ends `cancelled`, the list unchanged;
@@ -221,6 +225,32 @@ impl Background {
                 own.list(terminal_item(&terminal));
                 own.terminals.insert(terminal, true);
                 played.child = Some((child, own));
+            }
+            "background-spoof" => {
+                let n = self.number();
+                let (a, b) = (format!("{session}-spoof-{n}-a"), format!("{session}-spoof-{n}-b"));
+                for (child, terminal) in [(&a, format!("a-term-{n}")), (&b, format!("b-term-{n}"))] {
+                    played.updates.push(at(json!({
+                        "sessionUpdate": "subagent_update", "sessionId": child,
+                        "state": { "state": "running", "background": [terminal_item(&terminal)] },
+                    })));
+                    self.list(json!({ "type": "subagent", "sessionId": child }));
+                }
+                played.updates.push(at(self.idle("end_turn")));
+                // Shortly after, while idle: `a` names the session, then its sibling.
+                for named in [session, b.as_str()] {
+                    played.later.push((
+                        a.clone(),
+                        json!({
+                            "sessionUpdate": "subagent_update", "sessionId": named,
+                            "state": { "state": "idle", "stopReason": "end_turn", "background": [] },
+                        }),
+                    ));
+                }
+                played.later.push(at(json!({
+                    "sessionUpdate": "agent_message_chunk", "messageId": format!("{session}-spoofed-{n}"),
+                    "content": { "type": "text", "text": "Spoofed" },
+                })));
             }
             "background-wait" => {
                 let n = self.number();

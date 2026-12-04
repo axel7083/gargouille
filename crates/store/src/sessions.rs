@@ -1888,8 +1888,10 @@ impl Writer<'_> {
     /// Appends `pieces`, bytes terminal `id` of session `key` wrote, in order, as one piece (see
     /// the module), after `skipped` bytes it wrote before them that are already dropped (the
     /// caller kept only the last ones): a terminal first seen is created. Only its last
-    /// [`TERMINAL_OUTPUT_KEPT`] bytes are kept: the oldest are dropped, and counted. Nothing
-    /// happens when the session is not stored.
+    /// [`TERMINAL_OUTPUT_KEPT`] bytes are kept: the oldest are dropped, and counted. After such a
+    /// gap (`skipped` > 0), or with as many bytes as are kept, what was kept is all dropped first
+    /// (counted): new bytes are never stitched after older ones across a gap. Nothing happens
+    /// when the session is not stored.
     ///
     /// # Errors
     ///
@@ -1927,10 +1929,18 @@ impl Writer<'_> {
             data.extend_from_slice(&piece[from..]);
         }
         let mut dropped = terminal.output_dropped + skipped + (total - data.len()) as u64;
+        // After a gap (bytes already dropped), or as many as are kept: what was kept goes, all of
+        // it, never stitched before these.
+        let replaced = skipped > 0 || data.len() >= TERMINAL_OUTPUT_KEPT;
+        if replaced {
+            dropped += terminal.output_bytes;
+            terminal.output_bytes = 0;
+        }
         // Room made: the oldest pieces deleted, the last one dropped from trimmed.
         let mut kept = usize::try_from(terminal.output_bytes).unwrap_or(usize::MAX) + data.len();
         let (mut deleted, mut trimmed) = (Vec::new(), None);
         if let Some(seq) = seq
+            && !replaced
             && kept > TERMINAL_OUTPUT_KEPT
         {
             let mut statement = self.transaction.prepare_cached(sql::TERMINAL_OUTPUT_ROWS)?;
@@ -1953,7 +1963,13 @@ impl Writer<'_> {
         }
         terminal.output_bytes = kept as u64;
         terminal.output_dropped = dropped;
+        let known = seq.is_some();
         let seq = self.put_terminal(key, seq, terminal, now)?;
+        if replaced && known {
+            self.transaction
+                .prepare_cached("DELETE FROM session_terminal_output WHERE session = ?1 AND seq = ?2")?
+                .execute(params![key.0, seq])?;
+        }
         for idx in deleted {
             self.transaction
                 .prepare_cached("DELETE FROM session_terminal_output WHERE session = ?1 AND seq = ?2 AND idx = ?3")?

@@ -162,6 +162,34 @@ fn a_sub_agents_own_background_work_is_its_own() {
 }
 
 #[test]
+fn a_refused_announcement_writes_no_list() {
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--protocol", "2"]);
+    let root = start(&engine, &dir);
+    block_on(engine.prompt_text(root, "background-spoof".into())).unwrap();
+    let children = block_on(engine.subagents(root)).unwrap();
+    let sibling = children
+        .iter()
+        .find(|child| child.agent_session.0.ends_with("-b"))
+        .unwrap();
+    let listed = background(&engine, root);
+    assert_eq!(listed.as_ref().map(Vec::len), Some(2));
+    assert!(eventually(
+        || background(&engine, sibling.key) == Some(vec![BackgroundWork::Terminal("b-term-1".into())])
+    ));
+    // Child `a` names the root, then its sibling, with empty lists: neither is written.
+    assert!(eventually(|| entries(&engine, root).iter().any(|(_, entry)| matches!(
+        entry,
+        Entry::Message { role: MessageRole::Agent, text, .. } if text == "Spoofed"
+    ))));
+    assert_eq!(background(&engine, root), listed);
+    assert_eq!(
+        background(&engine, sibling.key),
+        Some(vec![BackgroundWork::Terminal("b-term-1".into())])
+    );
+}
+
+#[test]
 fn closing_a_session_stops_what_it_listed() {
     let dir = TempDir::new();
     let engine = start_with_fake_agent(&dir, &["--protocol", "2", "--close"]);

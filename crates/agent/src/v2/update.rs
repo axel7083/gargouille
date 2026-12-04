@@ -9,7 +9,8 @@
 //!
 //! Background work: a state's `background` list is told before the state
 //! ([`Update::Background`]), as a snapshot; a sub-agent's state mirrored by its parent, with its
-//! list, tells the child's list after the announcement. A list the SDK cannot read is not
+//! list, carries the child's list in the announcement ([`SubagentUpdate::background`]): applied
+//! only when the announcement is accepted. A list the SDK cannot read is not
 //! reported (never a list made empty). `terminal_update` and `terminal_output_chunk` are the
 //! agent's terminals, their bytes decoded chunk by chunk (each chunk is its own base64); a tool
 //! call's terminal content is a reference to one. `capabilities` of a tool call or a terminal
@@ -30,8 +31,7 @@ use gargouille_model::agent::{
 use serde_json::Value as Json;
 
 /// A v2 session update of `session` as the model's events: one, but for a state, told with its
-/// background list before it, and a sub-agent's state mirrored with its list, the child's list
-/// told after the announcement.
+/// background list before it.
 pub(super) fn events(session: &SessionId, update: acp::SessionUpdate) -> Vec<Event> {
     let on = |session: &SessionId, update| Event {
         session: Some(session.clone()),
@@ -42,19 +42,6 @@ pub(super) fn events(session: &SessionId, update: acp::SessionUpdate) -> Vec<Eve
             on(session, Update::Background(state_background(&state))),
             on(session, Update::State(session_state(state))),
         ],
-        acp::SessionUpdate::SubagentUpdate(update) => {
-            // Only a list given: a mirror leaving it out says nothing of the child's own.
-            let listed = match &update.state {
-                MaybeUndefined::Value(state) => state_background(state),
-                _ => None,
-            };
-            let child = session_id(&update.session_id);
-            let mut events = vec![on(session, Update::Subagent(subagent(update)))];
-            if let Some(listed) = listed {
-                events.push(on(&child, Update::Background(Some(listed))));
-            }
-            events
-        }
         update => vec![on(session, self::update(update))],
     }
 }
@@ -318,6 +305,11 @@ fn session_id(id: &acp::SessionId) -> SessionId {
 /// A sub-agent's announcement or patch. `capabilities` is replaced whole: a `cancel` absent is
 /// none.
 fn subagent(update: acp::SubagentUpdate) -> SubagentUpdate {
+    // Only a list given: a mirror leaving it out says nothing of the child's own.
+    let background = match &update.state {
+        MaybeUndefined::Value(state) => state_background(state),
+        _ => None,
+    };
     SubagentUpdate {
         child: session_id(&update.session_id),
         title: patch(update.title),
@@ -330,6 +322,7 @@ fn subagent(update: acp::SubagentUpdate) -> SubagentUpdate {
             cancel: capabilities.cancel.is_some(),
         }),
         state: map_patch(patch(update.state), subagent_state),
+        background,
     }
 }
 

@@ -153,6 +153,8 @@ fn subagent(update: acp::SubagentUpdate) -> SubagentUpdate {
             cancel: capabilities.cancel.is_some(),
         }),
         state: map_patch(patch(update.state), subagent_state),
+        // Background work is ACP v2 only.
+        background: None,
     }
 }
 

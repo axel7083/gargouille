@@ -607,7 +607,12 @@ impl Connection {
             for session in sessions {
                 let tree = self.requests.tree(&session);
                 let closed = tokio::time::timeout(CLOSE_WAIT, self.wire.close_session(&session)).await;
-                let closed = matches!(closed, Ok(Ok(())));
+                // A session the agent does not know (`-32002`) counts as closed, as in
+                // `close_session`.
+                let closed = matches!(
+                    closed,
+                    Ok(Ok(()) | Err(Error::Failure(AgentFailure::UnknownSession { .. })))
+                );
                 if !closed {
                     tracing::debug!(%session, "the agent did not close the session");
                 }

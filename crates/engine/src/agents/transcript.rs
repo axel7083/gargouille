@@ -1592,6 +1592,7 @@ mod tests {
             additional_directories: Patch::Unchanged,
             capabilities: Patch::Unchanged,
             state: Patch::Unchanged,
+            background: None,
         }));
         let told = Arc::new(Mutex::new(None));
         let (on_stored, then) = (Arc::clone(&told), queue.clone());
@@ -1638,6 +1639,7 @@ mod tests {
             additional_directories: Patch::Unchanged,
             capabilities: Patch::Unchanged,
             state: Patch::Unchanged,
+            background: None,
         }));
         let told = Arc::new(Mutex::new(None));
         let (on_stored, then) = (Arc::clone(&told), queue.clone());

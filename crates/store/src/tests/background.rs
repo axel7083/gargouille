@@ -330,6 +330,52 @@ fn a_large_output_keeps_only_its_last_bytes() {
     );
 }
 
+fn rows(dir: &TempDir) -> i64 {
+    rusqlite::Connection::open(dir.db())
+        .unwrap()
+        .query_row("SELECT count(*) FROM session_terminal_output", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// Bytes after a gap (some already dropped by the caller) are never stitched after older ones:
+/// what was kept goes, counted dropped, even when all of it would fit.
+#[test]
+fn output_after_a_gap_replaces_what_was_kept() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let key = session(&store, "s-1");
+    apply(&store, key, &[output("t", b"old "), output("t", b"bytes")], 2);
+    store
+        .write(|w| w.append_terminal_output(key, "t", 10, &[b"new", b"!"], Timestamp(3)))
+        .unwrap();
+    let (seq, stored) = terminal(&store, key, "t");
+    assert_eq!(kept(&store, key, seq), b"new!");
+    assert_eq!(stored.output_bytes, 4);
+    assert_eq!(stored.output_dropped, 9 + 10);
+    assert_eq!(rows(&dir), 1);
+}
+
+/// New bytes as many as are kept, or more, replace all that was: its tail kept, one row.
+#[test]
+fn output_as_large_as_what_is_kept_replaces_it_all() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let key = session(&store, "s-1");
+    apply(&store, key, &[output("t", b"one"), output("t", b"two")], 2);
+    let large: Vec<u8> = (0..(TERMINAL_OUTPUT_KEPT + 7))
+        .map(|at| u8::try_from(at % 13).unwrap())
+        .collect();
+    let (head, tail) = large.split_at(5);
+    store
+        .write(|w| w.append_terminal_output(key, "t", 0, &[head, tail], Timestamp(3)))
+        .unwrap();
+    let (seq, stored) = terminal(&store, key, "t");
+    assert_eq!(kept(&store, key, seq), &large[7..]);
+    assert_eq!(stored.output_bytes, TERMINAL_OUTPUT_KEPT as u64);
+    assert_eq!(stored.output_dropped, 6 + 7);
+    assert_eq!(rows(&dir), 1);
+}
+
 #[test]
 fn background_work_is_forgotten_with_the_sessions_activity() {
     let dir = TempDir::new();
@@ -347,6 +393,7 @@ fn background_work_is_forgotten_with_the_sessions_activity() {
                     additional_directories: Patch::Unchanged,
                     capabilities: Patch::Unchanged,
                     state: Patch::Unchanged,
+                    background: None,
                 },
                 Timestamp(2),
             )

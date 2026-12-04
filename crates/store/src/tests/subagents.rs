@@ -47,6 +47,7 @@ fn told(child: &str) -> SubagentUpdate {
         additional_directories: Patch::Unchanged,
         capabilities: Patch::Unchanged,
         state: Patch::Unchanged,
+        background: None,
     }
 }
 

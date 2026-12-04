@@ -2454,7 +2454,7 @@ dependencies = [
 
 [[package]]
 name = "gargouille"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2476,7 +2476,7 @@ dependencies = [
 
 [[package]]
 name = "gargouille-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agent-client-protocol",
  "base64 0.23.1",
@@ -2495,7 +2495,7 @@ dependencies = [
 
 [[package]]
 name = "gargouille-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "gargouille-agent",
@@ -2514,7 +2514,7 @@ dependencies = [
 
 [[package]]
 name = "gargouille-github"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "gargouille-model",
@@ -2527,7 +2527,7 @@ dependencies = [
 
 [[package]]
 name = "gargouille-gitlab"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "gargouille-model",
@@ -2540,7 +2540,7 @@ dependencies = [
 
 [[package]]
 name = "gargouille-jira"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "gargouille-model",
@@ -2553,7 +2553,7 @@ dependencies = [
 
 [[package]]
 name = "gargouille-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jiff 1.0.3",
  "regex",
@@ -2564,7 +2564,7 @@ dependencies = [
 
 [[package]]
 name = "gargouille-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "etcetera",
  "keyring",
@@ -2575,7 +2575,7 @@ dependencies = [
 
 [[package]]
 name = "gargouille-source"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "gargouille-model",
@@ -2588,7 +2588,7 @@ dependencies = [
 
 [[package]]
 name = "gargouille-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gargouille-model",
  "rusqlite",
@@ -2600,7 +2600,7 @@ dependencies = [
 
 [[package]]
 name = "gargouille-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "gargouille-model",
@@ -2613,7 +2613,7 @@ dependencies = [
 
 [[package]]
 name = "gargouille-update"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -9810,7 +9810,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "cargo_metadata",

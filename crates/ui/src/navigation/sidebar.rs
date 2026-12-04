@@ -108,8 +108,12 @@ impl RenderOnce for SidebarItem {
             .when_some(on_click, |row, handler| {
                 row.on_click(move |event, window, cx| handler(event, window, cx))
             })
-            .children(item.icon.map(Icon::new))
-            .children(item.leading)
+            // Its leading element, if any, instead of its icon.
+            .map(|row| match (item.leading, item.icon) {
+                (Some(leading), _) => row.child(leading),
+                (None, Some(icon)) => row.child(Icon::new(icon)),
+                (None, None) => row,
+            })
             .child(
                 Label::new(item.label)
                     .id((item.id.clone(), "label"))
@@ -239,6 +243,7 @@ impl RenderOnce for Sidebar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let background = theme.sidebar;
+        let sidebar = self.id.clone();
         let groups = self.groups.into_iter().enumerate().map(|(index, group)| {
             let mark = group.mark;
             let title = group.label.map(|label| {
@@ -251,7 +256,7 @@ impl RenderOnce for Sidebar {
                     .children(mark)
                     .child(
                         Label::new(label)
-                            .id(("sidebar-group", index))
+                            .id(ElementId::Name(format!("{sidebar}-group-{index}").into()))
                             .flex_1()
                             .typography(Typography::Sm)
                             .font_weight(FontWeight::MEDIUM)
@@ -280,7 +285,7 @@ impl RenderOnce for Sidebar {
             .children(self.header.map(|header| div().p(Space::Sm).child(header)))
             .child(
                 div()
-                    .id("sidebar-groups")
+                    .id((sidebar.clone(), "groups"))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()

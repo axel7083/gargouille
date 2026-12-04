@@ -99,6 +99,7 @@ impl std::fmt::Debug for Tab {
 #[derive(IntoElement)]
 pub struct TabBar {
     id: ElementId,
+    label: Option<SharedString>,
     tabs: Vec<Tab>,
     variant: TabVariant,
     selected: usize,
@@ -111,6 +112,7 @@ impl TabBar {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
+            label: None,
             tabs: Vec::new(),
             variant: TabVariant::default(),
             selected: 0,
@@ -140,6 +142,13 @@ impl TabBar {
         self
     }
 
+    /// What the tabs are, for assistive technology ("Open items").
+    #[must_use]
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
     /// Something at the end of the bar: a button that opens a new tab, a menu.
     #[must_use]
     pub fn trailing(mut self, element: impl IntoElement) -> Self {
@@ -155,6 +164,11 @@ impl TabBar {
     }
 }
 
+/// The id of the `part` of tab `index` of the bar `bar`: unique when several bars are drawn.
+fn tab_id(bar: &ElementId, part: &str, index: usize) -> ElementId {
+    ElementId::Name(format!("{bar}-{part}-{index}").into())
+}
+
 impl RenderOnce for TabBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         if self.variant == TabVariant::Editor {
@@ -166,21 +180,22 @@ impl RenderOnce for TabBar {
             TabVariant::Underline => KitVariant::Underline,
             TabVariant::Segmented => KitVariant::Segmented,
         };
+        let bar_id = self.id.clone();
         let tabs = self.tabs.into_iter().enumerate().map(|(index, tab)| {
             let mut kit = KitTab::new()
                 .label(tab.label.clone())
                 .aria_label(tab.label.clone())
                 .with_variant(variant)
                 .typography(size.typography());
-            // As a prefix: gpui-kit draws a tab given an icon as that icon alone.
-            if let Some(icon) = tab.icon {
-                kit = kit.prefix(div().pl(Space::Sm).flex().items_center().child(Icon::new(icon)));
-            }
+            // As a prefix: gpui-kit draws a tab given an icon as that icon alone. Its leading
+            // element, if any, instead of its icon.
             if let Some(leading) = tab.leading {
                 kit = kit.prefix(div().pl(Space::Sm).flex().items_center().child(SuffixSlot(leading)));
+            } else if let Some(icon) = tab.icon {
+                kit = kit.prefix(div().pl(Space::Sm).flex().items_center().child(Icon::new(icon)));
             }
             let close = tab.on_close.map(|(label, handler)| {
-                Button::icon(("tab-close", index), IconName::Close, label)
+                Button::icon(tab_id(&bar_id, "close", index), IconName::Close, label)
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Sm)
                     .on_click(move |event, window, cx| {
@@ -227,10 +242,11 @@ fn editor_tabs(bar: TabBar, cx: &App) -> impl IntoElement {
     let fill = cx.surfaces().inline;
     let radius = Radius::Lg.get(cx);
     let on_select = bar.on_select;
+    let bar_id = bar.id.clone();
     let tabs = bar.tabs.into_iter().enumerate().map(|(index, tab)| {
         let selected = index == bar.selected;
         let close = tab.on_close.map(|(label, handler)| {
-            Button::icon(("tab-close", index), IconName::Close, label)
+            Button::icon(tab_id(&bar_id, "close", index), IconName::Close, label)
                 .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Sm)
                 .on_click(move |event, window, cx| {
@@ -241,7 +257,7 @@ fn editor_tabs(bar: TabBar, cx: &App) -> impl IntoElement {
         });
         let on_select = on_select.clone();
         div()
-            .id(("tab", index))
+            .id(tab_id(&bar_id, "tab", index))
             .test_support()
             .role(Role::Tab)
             .aria_label(tab.label.clone())
@@ -268,14 +284,15 @@ fn editor_tabs(bar: TabBar, cx: &App) -> impl IntoElement {
             .when_some(on_select, |tab, handler| {
                 tab.on_click(move |_, window, cx| handler(&index, window, cx))
             })
-            .children(
-                tab.icon
-                    .map(|icon| Icon::new(icon).text_color(if selected { fg } else { muted })),
-            )
-            .children(tab.leading.map(SuffixSlot))
+            // Its leading element, if any, instead of its icon, as the other variants.
+            .map(|row| match (tab.leading, tab.icon) {
+                (Some(leading), _) => row.child(SuffixSlot(leading)),
+                (None, Some(icon)) => row.child(Icon::new(icon).text_color(if selected { fg } else { muted })),
+                (None, None) => row,
+            })
             .child(
                 Label::new(tab.label)
-                    .id(("tab-label", index))
+                    .id(tab_id(&bar_id, "label", index))
                     .min_w_0()
                     .truncate()
                     .typography(size.typography())
@@ -288,6 +305,7 @@ fn editor_tabs(bar: TabBar, cx: &App) -> impl IntoElement {
         .id(bar.id)
         .test_support()
         .role(Role::TabList)
+        .when_some(bar.label, StatefulInteractiveElement::aria_label)
         .flex_shrink_0()
         .min_w_0()
         .overflow_hidden()

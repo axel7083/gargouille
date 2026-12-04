@@ -329,15 +329,24 @@ impl RenderOnce for StatusBar {
 #[derive(IntoElement)]
 pub struct Resizable {
     id: ElementId,
+    label: Option<SharedString>,
     vertical: bool,
     panels: Vec<(Option<Width>, AnyElement)>,
 }
 
 impl Resizable {
+    /// What the panels are, for assistive technology ("Inbox and item").
+    #[must_use]
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
     /// Panels side by side.
     pub fn horizontal(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
+            label: None,
             vertical: false,
             panels: Vec::new(),
         }
@@ -363,17 +372,24 @@ impl RenderOnce for Resizable {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let rem = window.rem_size();
         let group = if self.vertical {
-            v_resizable(self.id)
+            v_resizable((self.id.clone(), "panels"))
         } else {
-            h_resizable(self.id)
+            h_resizable((self.id.clone(), "panels"))
         };
-        self.panels.into_iter().fold(group, |group, (size, content)| {
+        let group = self.panels.into_iter().fold(group, |group, (size, content)| {
             let panel = resizable_panel().child(content);
             group.child(match size {
                 Some(size) => panel.size(size.rems().to_pixels(rem)),
                 None => panel,
             })
-        })
+        });
+        div()
+            .id(self.id)
+            .test_support()
+            .role(Role::Group)
+            .when_some(self.label, StatefulInteractiveElement::aria_label)
+            .size_full()
+            .child(group)
     }
 }
 

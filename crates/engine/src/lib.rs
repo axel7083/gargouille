@@ -17,6 +17,12 @@
 //! them. The config options the user sets ([`Engine::set_config_option`]) are remembered per
 //! agent, in the store, and set on its next sessions.
 //!
+//! A session can work in git: in a worktree of its own or in a clone ([`Engine::worktree`]),
+//! snapshotted at the end of each turn ([`Engine::snapshots`], [`Engine::snapshot_diff`]),
+//! pushed on the user's click with the connection's token, which the agent never gets
+//! ([`Engine::push`]); what a turn opened or pushed is offered for linking
+//! ([`Engine::session_links`]).
+//!
 //! Every call returns a [`Handle`]: the work runs on the engine's runtime, and the handle can be
 //! awaited on any executor (gpui's, a test's), so a UI thread never waits on the network or the
 //! database.
@@ -24,6 +30,7 @@
 mod agents;
 mod attention;
 mod config;
+mod git;
 mod handle;
 mod inbox;
 mod sources_file;
@@ -54,6 +61,7 @@ pub use gargouille_model::agent::AgentFailure;
 /// Finding the items a text names.
 pub use gargouille_source::{Container, Found, ReferenceContext, SourceHost};
 pub use gargouille_store::{Change, Commit, Entity as Changed, Origin};
+pub use git::GitOptions;
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
 pub use sources_file::{NewConnection, NewFeed, SourcesFile};
@@ -77,6 +85,8 @@ pub struct EngineOptions {
     /// [`Engine::sync_in_background`] is called, after subscribing: a notification sent before
     /// anyone listens is lost.
     pub poll_interval: Duration,
+    /// How Gargouille runs git, and where its clones and sessions' worktrees go.
+    pub git: GitOptions,
 }
 
 impl std::fmt::Debug for EngineOptions {
@@ -87,6 +97,7 @@ impl std::fmt::Debug for EngineOptions {
             .field("agents", &self.agents)
             .field("kinds", &self.kinds.iter().map(|kind| kind.id()).collect::<Vec<_>>())
             .field("poll_interval", &self.poll_interval)
+            .field("git", &self.git)
             .finish_non_exhaustive()
     }
 }
@@ -158,6 +169,12 @@ pub enum Error {
     /// stored.
     #[error(transparent)]
     Prompt(#[from] PromptError),
+    /// Gargouille's git failed (what it said, any token redacted), or is not installed.
+    #[error("git: {0}")]
+    Git(String),
+    /// The session does not work in git: it was started without a worktree.
+    #[error("{0} does not work in git")]
+    NoWorktree(SessionKey),
 }
 
 impl From<gargouille_agent::Error> for Error {
@@ -258,6 +275,8 @@ pub(crate) struct Shared {
     sessions: agents::Sessions,
     /// What agents tell about stored sessions, written in order.
     transcripts: agents::Queue,
+    /// Sessions working in git: Gargouille's git, the tokens it uses, a lock per session.
+    git: git::Worktrees,
     status: watch::Sender<Status>,
     /// Bumped by `sync_now`; each feed loop watches it, so a request made while a feed is being
     /// read is not lost.
@@ -292,6 +311,20 @@ impl Shared {
             .await
             .map_err(|_| Error::Stopped)?
             .map_err(Error::from)
+    }
+
+    /// The configured connections' hosts, by kind: where a text's references may point.
+    fn source_hosts(&self) -> Vec<SourceHost> {
+        self.sources
+            .connections
+            .iter()
+            .filter_map(|connection| {
+                Some(SourceHost {
+                    kind: connection.kind.clone(),
+                    host: connection_host(&connection.url)?,
+                })
+            })
+            .collect()
     }
 
     /// Tells the frontends what a commit changed (nobody listening is fine).
@@ -338,6 +371,7 @@ impl Engine {
             agent_events: agents::channel(),
             sessions: agents::Sessions::default(),
             transcripts,
+            git: git::Worktrees::new(options.git),
             status: watch::channel(Status::default()).0,
             wake: watch::channel(0).0,
             poll_interval: options.poll_interval,
@@ -377,22 +411,7 @@ impl Engine {
     pub fn reference_context(&self, home: Option<ItemKey>) -> Handle<ReferenceContext> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                let hosts = shared
-                    .sources
-                    .connections
-                    .iter()
-                    .filter_map(|connection| {
-                        let rest = connection
-                            .url
-                            .split_once("://")
-                            .map_or(connection.url.as_str(), |(_, rest)| rest);
-                        let host = rest.split(['/', ':']).next()?.to_ascii_lowercase();
-                        Some(SourceHost {
-                            kind: connection.kind.clone(),
-                            host,
-                        })
-                    })
-                    .collect();
+                let hosts = shared.source_hosts();
                 let entries = shared.store(|store| store.read(|r| r.entries())).await?;
                 let mut containers: Vec<Container> =
                     entries.iter().map(|entry| container(&entry.row.item.key)).collect();
@@ -592,9 +611,13 @@ impl Engine {
     /// its permission requests and questions, which wait for [`Engine::answer_permission`] and
     /// [`Engine::answer_question`]. The system prompt goes as ACP's `systemPrompt` when the agent
     /// takes one, else before the text of the first prompt, once. Directories the agent does not
-    /// take fail the start ([`AgentFailure::Unsupported`]). A failure is explained:
-    /// [`Error::Agent`] with [`AgentFailure::NotInstalled`], [`AgentFailure::SignInRequired`]…;
-    /// nothing is stored then.
+    /// take fail the start ([`AgentFailure::Unsupported`]). With a worktree
+    /// ([`StartOptions::worktree`]), `folder` is a clone and the session runs in a new worktree
+    /// of it (at a pull or merge request's head, or at the default branch; fetched with the
+    /// connection's token, which the agent never gets) or in the clone itself
+    /// ([`Engine::worktree`]). A failure is explained: [`Error::Agent`] with
+    /// [`AgentFailure::NotInstalled`], [`AgentFailure::SignInRequired`]…, [`Error::Git`];
+    /// nothing is stored then, and a worktree created for it is removed.
     pub fn start_session(&self, agent: String, folder: PathBuf, options: StartOptions) -> Handle<SessionKey> {
         self.spawn(move |shared| Box::pin(agents::start(shared, agent, folder, options)))
     }
@@ -861,6 +884,13 @@ async fn ready(shared: &Shared) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+/// The host of a connection's URL, in lower case: `https://GitHub.com/` gives `github.com`.
+fn connection_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', ':']).next()?.to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
+}
 
 /// The container `key` is in: its path, or for a ticket its key's project (`OCPBUGS`).
 fn container(key: &ItemKey) -> Container {

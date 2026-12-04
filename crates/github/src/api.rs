@@ -66,6 +66,23 @@ pub(crate) struct Issue {
     pub body: String,
 }
 
+/// A pull request in a list (`GET /repos/{r}/pulls`), or as `POST /repos/{r}/pulls` created it.
+#[derive(Debug, Deserialize)]
+pub(crate) struct PullSummary {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub html_url: String,
+    pub user: Option<User>,
+    pub created_at: Option<String>,
+    pub updated_at: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub labels: Vec<Label>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub draft: bool,
+    pub merged_at: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct Label {
     pub name: String,

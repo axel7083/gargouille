@@ -249,6 +249,7 @@ fn start_with_agents(dir: &TempDir, script: &Arc<Script>, agents: AgentsConfig) 
         kinds: vec![Arc::new(FakeKind(Arc::clone(script)))],
         tokens: Arc::new(FakeTokens),
         poll_interval: Duration::from_secs(3600),
+        git: crate::GitOptions::new(dir.0.join("data")),
     })
     .unwrap()
 }
@@ -1374,6 +1375,7 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
     futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
+mod git;
 mod prompt;
 mod sessions;
 mod subagents;

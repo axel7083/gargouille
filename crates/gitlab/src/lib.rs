@@ -19,8 +19,8 @@ use futures::future::BoxFuture;
 use gargouille_model::{Action, CheckStatus, Item, ItemKey, ItemRef, Section};
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
-    Account, Auth, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched, LiveSpec, Poll,
-    Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
+    Account, Auth, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched,
+    GitAccess, LiveSpec, Lookup, Poll, Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -102,6 +102,15 @@ impl SourceKind for GitLab {
             Arc::new(read),
             Arc::new(write),
         )))
+    }
+
+    fn git_access(&self, connection: &ConnectionConfig) -> Option<GitAccess> {
+        Some(GitAccess {
+            base_url: format!("https://{}/", site(&connection.url)?),
+            // GitLab takes any token (personal, project, group, OAuth) as `oauth2`'s password.
+            username: "oauth2",
+            change_refs: "refs/merge-requests",
+        })
     }
 
     fn parse_link(&self, text: &str) -> Option<ItemKey> {
@@ -226,6 +235,54 @@ impl Connector for GitLabConnector {
             matches!(section, Section::Checks(checks) if checks.iter().any(|check| check.status != CheckStatus::Completed))
         });
         running.then_some(LiveSpec { every: LIVE_EVERY })
+    }
+
+    fn lookup<'a>(&'a self, query: &'a Lookup) -> BoxFuture<'a, Result<Vec<Item>>> {
+        Box::pin(async move {
+            let Lookup::Branch { repository, branch } = query else {
+                return Err(Error::Unsupported);
+            };
+            let requests: Vec<api::Target> = self
+                .read
+                .send(
+                    Request::get(format!("/projects/{}/merge_requests", project_id(repository)))
+                        .query("source_branch", branch.as_str())
+                        .query("state", "all"),
+                )
+                .await?
+                .json()?;
+            Ok(requests
+                .into_iter()
+                .map(|request| feeds::item(self, gargouille_model::ItemType::MergeRequest, repository, request))
+                .collect())
+        })
+    }
+
+    fn open_change<'a>(&'a self, repository: &'a str, change: &'a ChangeRequest) -> BoxFuture<'a, Result<Item>> {
+        Box::pin(async move {
+            let request: api::Target = self
+                .write
+                .send(
+                    Request::new(
+                        Method::Post,
+                        format!("/projects/{}/merge_requests", project_id(repository)),
+                    )
+                    .json(serde_json::json!({
+                        "source_branch": change.head,
+                        "target_branch": change.base,
+                        "title": change.title,
+                        "description": change.body,
+                    })),
+                )
+                .await?
+                .json()?;
+            Ok(feeds::item(
+                self,
+                gargouille_model::ItemType::MergeRequest,
+                repository,
+                request,
+            ))
+        })
     }
 
     fn actions(&self, _item: &Item, _sections: &[Section]) -> Vec<Action> {

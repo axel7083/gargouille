@@ -317,3 +317,87 @@ fn a_token_connection_without_a_token_does_not_connect() {
     connection.auth = Auth::None;
     assert!(GitLab.connect(&connection, &NoTokens).is_ok());
 }
+
+#[test]
+fn gargouilles_git_reaches_projects_where_gitlab_is_served() {
+    let connection = |url: &str| -> ConnectionConfig {
+        serde_json::from_value(serde_json::json!({"id": "work", "kind": "gitlab", "url": url})).unwrap()
+    };
+    let access = GitLab
+        .git_access(&connection("https://GitLab.example.com/gitlab/"))
+        .unwrap();
+    assert_eq!(
+        access.clone_url("acme/tools/cli"),
+        "https://gitlab.example.com/gitlab/acme/tools/cli.git"
+    );
+    assert_eq!(access.change_ref(12), "refs/merge-requests/12/head");
+    // GitLab takes a token as the password of `oauth2`: personal, project and group tokens alike.
+    assert_eq!(access.username, "oauth2");
+    assert!(GitLab.git_access(&connection("http://gitlab.example.com")).is_none());
+}
+
+#[test]
+fn the_merge_requests_of_a_branch_are_looked_up_in_its_project() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/merge_requests",
+        ok(fixture!("merge-requests-of-branch.json"), &[]),
+    );
+
+    let found = block_on(connector.lookup(&gargouille_source::Lookup::Branch {
+        repository: "acme/tools/cli".into(),
+        branch: "fix-cache".into(),
+    }))
+    .unwrap();
+
+    assert_eq!(
+        read.sent()[0].query,
+        [
+            ("source_branch".to_owned(), "fix-cache".to_owned()),
+            ("state".to_owned(), "all".to_owned())
+        ]
+    );
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].key, request(41));
+    assert_eq!(found[0].state, ItemState::Merged);
+    assert_eq!(found[0].item_type, ItemType::MergeRequest);
+    assert_eq!(found[0].connection, "work");
+}
+
+#[test]
+fn a_merge_request_is_opened_with_the_write_token() {
+    let (connector, read, write) = connector();
+    write.on(
+        Method::Post,
+        "/projects/acme%2Ftools%2Fcli/merge_requests",
+        ok(fixture!("merge-request-created.json"), &[]),
+    );
+
+    let opened = block_on(connector.open_change(
+        "acme/tools/cli",
+        &gargouille_source::ChangeRequest {
+            head: "fix-cache".into(),
+            base: "main".into(),
+            title: "Fix the cache key".into(),
+            body: "Found by a session.".into(),
+        },
+    ))
+    .unwrap();
+
+    assert_eq!(read.sent(), Vec::new());
+    assert_eq!(
+        write.sent()[0].body,
+        Some(serde_json::json!({
+            "source_branch": "fix-cache",
+            "target_branch": "main",
+            "title": "Fix the cache key",
+            "description": "Found by a session.",
+        }))
+    );
+    assert_eq!(opened.key, request(42));
+    assert_eq!(
+        opened.url,
+        "https://gitlab.example.com/acme/tools/cli/-/merge_requests/42"
+    );
+}

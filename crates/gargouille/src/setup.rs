@@ -1,13 +1,13 @@
 //! Where the app's files and tokens are, and which sources it knows: what starts the engine, and
 //! what the settings change. Tests give their own, on a temporary directory.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
 use futures::future::BoxFuture;
-use gargouille_engine::{AgentsConfig, Engine, EngineOptions, SourcesConfig, TokenStore};
+use gargouille_engine::{AgentsConfig, Engine, EngineOptions, GitOptions, SourcesConfig, TokenStore};
 use gargouille_platform::{AppIdentity, Keychain, Paths};
 use gargouille_source::SourceKind;
 
@@ -108,9 +108,9 @@ impl Setup {
     /// When the data directory cannot be created, `sources.toml` or `agents.toml` is invalid, or
     /// the database cannot be opened.
     pub fn start_engine(&self) -> anyhow::Result<Arc<Engine>> {
-        if let Some(data) = self.database.parent() {
-            std::fs::create_dir_all(data).with_context(|| format!("cannot create {}", data.display()))?;
-        }
+        // The data directory: the database's, and Gargouille's clones and sessions' worktrees.
+        let data = self.database.parent().map_or_default(Path::to_path_buf);
+        std::fs::create_dir_all(&data).with_context(|| format!("cannot create {}", data.display()))?;
         let tokens: Arc<dyn TokenStore> = Arc::clone(&self.vault) as Arc<dyn TokenStore>;
         let engine = Engine::start(EngineOptions {
             database: self.database.clone(),
@@ -119,6 +119,7 @@ impl Setup {
             kinds: self.kinds.clone(),
             tokens,
             poll_interval: self.poll_interval,
+            git: GitOptions::new(data),
         })?;
         Ok(Arc::new(engine))
     }

@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The `Authorization: Basic` header Gargouille's git gets a token in.
+base64.workspace = true
 futures.workspace = true
 gargouille-agent.workspace = true
 gargouille-model.workspace = true
@@ -18,7 +20,8 @@ gargouille-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+# `process`, `io-util`, `fs`: git as a subprocess, what it answers bounded, a temporary index.
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
 toml.workspace = true
 toml_edit.workspace = true
 tracing.workspace = true

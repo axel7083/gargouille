@@ -293,6 +293,28 @@ fn role_from(text: &str) -> Result<MessageRole> {
     }
 }
 
+/// `sets` (`column = value`, a value `?` taking the next parameter after the key, `?1`), numbered
+/// and joined; the condition that one of them changes a column (a patch repeating what is stored
+/// writes nothing); the last parameter's number.
+fn numbered(sets: &[&str]) -> (String, String, usize) {
+    let mut number = 1;
+    let mut numbered = Vec::with_capacity(sets.len());
+    let mut changes = Vec::with_capacity(sets.len());
+    for set in sets {
+        let set = if set.ends_with('?') {
+            number += 1;
+            format!("{set}{number}")
+        } else {
+            (*set).to_owned()
+        };
+        if let Some((column, value)) = set.split_once(" = ") {
+            changes.push(format!("{column} IS NOT {value}"));
+        }
+        numbered.push(set);
+    }
+    (numbered.join(", "), changes.join(" OR "), number)
+}
+
 fn path_text<'p>(path: &'p Path, column: &'static str) -> Result<&'p str> {
     path.to_str().ok_or_else(|| Error::Unstorable {
         column,
@@ -716,23 +738,11 @@ impl Writer<'_> {
         if sets.is_empty() {
             return Ok(());
         }
-        // Numbered after the key (?1): each `?` its own.
-        let mut number = 1;
-        let sets: Vec<String> = sets
-            .into_iter()
-            .map(|set| {
-                if set.ends_with('?') {
-                    number += 1;
-                    format!("{set}{number}")
-                } else {
-                    set.to_owned()
-                }
-            })
-            .collect();
+        let (sets, when, number) = numbered(&sets);
         values.push(Box::new(now.0));
-        let set = format!("{}, updated_at = max(updated_at, ?{})", sets.join(", "), number + 1);
+        let set = format!("{sets}, updated_at = max(updated_at, ?{})", number + 1);
         let values: Vec<&dyn rusqlite::ToSql> = values.iter().map(AsRef::as_ref).collect();
-        self.update_session(child, &set, "1", &values)?;
+        self.update_session(child, &set, &when, &values)?;
         if !matches!(update.cwd, Patch::Unchanged) {
             self.inherited(child, "folder", "subagent_cwd")?;
         }

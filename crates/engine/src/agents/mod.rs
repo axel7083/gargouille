@@ -41,8 +41,8 @@ use gargouille_agent::{AgentCommand, Connection, SessionSetup};
 use gargouille_model::Timestamp;
 use gargouille_model::agent::{
     AgentDeletion, AgentFailure, AgentReport, AgentSession, ConfigOption, ConfigValue, ConfiguredAgent, Event,
-    PermissionAnswer, PromptContent, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionId, SessionKey,
-    SessionStatus, SessionSummary, StartOptions, StopReason, SystemPromptSent, Update,
+    MAX_SUBAGENTS, PermissionAnswer, PromptContent, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionId,
+    SessionKey, SessionStatus, SessionSummary, StartOptions, StopReason, SystemPromptSent, Update,
 };
 use gargouille_store::NewSession;
 use tokio::sync::broadcast;
@@ -208,10 +208,6 @@ const HELD: usize = 256;
 /// write takes.
 const HELD_CHILDREN: usize = 4096;
 
-/// How many sub-agents an agent announces at most: each is a stored session, and a runaway agent
-/// does not fill the database. Beyond, announcements are refused.
-const CHILDREN: usize = 1024;
-
 /// What an agent streams, published: about its own session once known, about the sub-agents it
 /// announced, and about none; its requests routed back to it. The rest is refused: an agent speaks
 /// for its own session, and for the sessions it announced, only.
@@ -226,7 +222,8 @@ const CHILDREN: usize = 1024;
 /// refused (logged) when it names the session it arrives on, the agent's own, or a child of
 /// another parent (here, or stored: another session's id is never taken over); later ones from
 /// its parent patch it. The child's session is stored under its parent's ([`Queue::subagent`]);
-/// its events are held meanwhile, then published under its key, in order. An event about a
+/// its events are held meanwhile, then published under its key, in order; one
+/// announced while too many are held is refused, nothing kept of it. An event about a
 /// session that is neither the agent's nor announced is refused: ACP has the agent announce a
 /// child before anything about it. It is not held for an announcement that may never come: held,
 /// it would be published out of order with what the parent says of the child, and a runaway agent
@@ -241,6 +238,9 @@ struct Publish {
     this: Agent,
     /// Itself, for the callbacks of the sub-agents being stored.
     me: Weak<Publish>,
+    /// How many events about sub-agents being stored are held at most ([`HELD_CHILDREN`]; fewer
+    /// in tests).
+    held_cap: usize,
     own: Mutex<Own>,
 }
 
@@ -289,14 +289,16 @@ impl Own {
                 stored: Stored::Refused,
                 ..
             }) => Some("names a sub-agent refused"),
-            None if self.children.len() >= CHILDREN => Some("is one too many"),
+            // As many as its connection follows (refused ones count here): a runaway agent does
+            // not fill the database.
+            None if self.children.len() >= MAX_SUBAGENTS => Some("is one too many"),
             Some(_) | None => None,
         }
     }
 
-    /// Holds `event` about `session`, a sub-agent not stored yet; gives it back when too many are.
-    fn hold(&mut self, session: &SessionId, event: Event) -> Option<Event> {
-        if self.held_children >= HELD_CHILDREN {
+    /// Holds `event` about `session`, a sub-agent not stored yet; gives it back when `cap` are.
+    fn hold(&mut self, session: &SessionId, event: Event, cap: usize) -> Option<Event> {
+        if self.held_children >= cap {
             return Some(event);
         }
         match self.children.get_mut(session).map(|child| &mut child.stored) {
@@ -318,6 +320,7 @@ impl Publish {
             transcripts: shared.transcripts.clone(),
             this: Agent::default(),
             me: Weak::clone(me),
+            held_cap: HELD_CHILDREN,
             own: Mutex::default(),
         })
     }
@@ -358,7 +361,13 @@ impl Publish {
                 // A child it announces meanwhile is known at once: its own events, which may
                 // come before this one is stored, are held for it in turn.
                 if let Update::Subagent(announced) = &event.update {
-                    if let Some(why) = own.refuses(&session, &announced.child) {
+                    // Not held (too many are): refused whole, nothing registered for the child.
+                    let why = if own.held_children >= self.held_cap {
+                        Some("comes while too many events are held")
+                    } else {
+                        own.refuses(&session, &announced.child)
+                    };
+                    if let Some(why) = why {
                         tracing::warn!(speaker = %session, child = %announced.child, "a sub-agent announcement refused: it {why}");
                         return;
                     }
@@ -367,7 +376,7 @@ impl Publish {
                         stored: Stored::Announced(Vec::new()),
                     });
                 }
-                if let Some(event) = own.hold(&session, event) {
+                if let Some(event) = own.hold(&session, event, self.held_cap) {
                     self.refused(&event, "too many while its sub-agent is stored");
                 }
             }
@@ -907,6 +916,9 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
             return Err(error.into());
         }
     }
+    // What it told before answering (its sub-agents announced again, say) is stored once this
+    // resolves, as after a prompt.
+    shared.transcripts.flush().await;
     let now = Timestamp::now();
     let status = written(&shared, move |w| w.set_session_status(key, SessionStatus::Open, now)).await;
     if let Err(error) = status {
@@ -1171,6 +1183,7 @@ mod tests {
             transcripts: transcripts.clone(),
             this: Agent::default(),
             me: Weak::new(),
+            held_cap: HELD_CHILDREN,
             own: Mutex::default(),
         };
 
@@ -1192,6 +1205,14 @@ mod tests {
     /// A [`Publish`] whose agent's session is `root`, stored as session 1, its events on
     /// `received`; the writer is not run: sub-agents are told stored by hand.
     fn publishing(root: &str) -> (Arc<Publish>, broadcast::Receiver<SessionEvent>, Queue, TempDir) {
+        publishing_holding(root, HELD_CHILDREN)
+    }
+
+    /// [`publishing`], holding `held_cap` events about sub-agents being stored at most.
+    fn publishing_holding(
+        root: &str,
+        held_cap: usize,
+    ) -> (Arc<Publish>, broadcast::Receiver<SessionEvent>, Queue, TempDir) {
         let dir = TempDir::new();
         let store = Arc::new(Store::open(&dir.0.join("gargouille.db")).unwrap());
         let (transcripts, _writer) = Queue::new(store, broadcast::channel(16).0);
@@ -1203,6 +1224,7 @@ mod tests {
             transcripts: transcripts.clone(),
             this: Agent::default(),
             me: Weak::clone(me),
+            held_cap,
             own: Mutex::default(),
         });
         publish.own(&SessionId(root.into()), SessionKey(1));
@@ -1293,5 +1315,39 @@ mod tests {
         let own = publish.lock();
         assert_eq!(own.held_children, 0);
         assert!(matches!(own.children[&SessionId("g".into())].stored, Stored::Refused));
+    }
+
+    /// A child announced while its parent is stored, once as many events as can be are held, is
+    /// refused: nothing is registered for it, and a request it sends later is refused (answered
+    /// "cancelled") like any session never announced, never held.
+    #[test]
+    fn an_announcement_over_the_held_cap_registers_nothing() {
+        let (publish, mut received, _transcripts, _dir) = publishing_holding("s", 2);
+        let request = Update::PermissionRequested(gargouille_model::agent::PermissionRequest {
+            id: RequestId(7),
+            session: SessionId("g".into()),
+            tool_call: ToolCall::default(),
+            options: Vec::new(),
+        });
+
+        publish.event(on("s", announces("c")));
+        publish.event(on("c", says("one")));
+        publish.event(on("c", says("two")));
+        publish.event(on("c", announces("g")));
+        assert!(!publish.lock().children.contains_key(&SessionId("g".into())));
+        publish.child_stored(&SessionId("c".into()), Some(SessionKey(2)));
+        publish.event(on("g", request));
+
+        assert_eq!(
+            published(&mut received),
+            [
+                (Some(SessionKey(1)), announces("c")),
+                (Some(SessionKey(2)), says("one")),
+                (Some(SessionKey(2)), says("two")),
+            ]
+        );
+        let own = publish.lock();
+        assert!(!own.children.contains_key(&SessionId("g".into())));
+        assert_eq!(own.held_children, 0);
     }
 }

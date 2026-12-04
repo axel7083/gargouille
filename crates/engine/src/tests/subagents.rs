@@ -49,6 +49,20 @@ fn named(engine: &Engine, parent: SessionKey, id: &str) -> SessionSummary {
         .unwrap_or_else(|| panic!("no {id} under {parent}"))
 }
 
+/// Whether `holds` holds within a few seconds: what is published is being written meanwhile.
+fn eventually(holds: impl Fn() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if holds() {
+            return true;
+        }
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 fn entries(engine: &Engine, key: SessionKey) -> Vec<Entry> {
     block_on(engine.session(key))
         .unwrap()
@@ -212,7 +226,8 @@ fn a_sub_agents_requests_go_to_the_user_attributed_to_it() {
     };
     let asker = child(&engine, root, "child");
     assert_eq!(session, Some(asker.key));
-    assert!(summary(&engine, root).unread, "its tree asks");
+    // Published as it is written: waited for.
+    assert!(eventually(|| summary(&engine, root).unread), "its tree asks");
     block_on(engine.answer_permission(request.id, PermissionAnswer::Selected("allow".into()))).unwrap();
     let (session, update) = next_request(&mut events);
     let Update::QuestionAsked(question) = update else {
@@ -300,6 +315,9 @@ fn a_sub_agent_is_cancelled_only_when_it_allows_it_and_is_never_driven() {
 
     let turn = engine.prompt_text(root, "subagent-wait".into());
     let (session, _) = next_request(&mut events);
+    // The request is published once its child is stored; `other`, announced before it, is being
+    // stored meanwhile.
+    assert!(eventually(|| children(&engine, root).len() == 2));
     let (cancellable, other) = (child(&engine, root, "child"), child(&engine, root, "other"));
     assert_eq!(session, Some(cancellable.key));
 
@@ -415,6 +433,30 @@ fn what_an_agent_tells_of_its_children_while_resuming_is_current() {
         fake_says(&engine, root, "cancels"),
         [investigator.agent_session.0.as_str()]
     );
+}
+
+/// Sub-agents an agent announces while resuming, before it answers, are stored once the resume
+/// resolves, with what they said: new ones too, a grandchild included (held until its parent is
+/// stored). The grandchild's message, released alone once it is stored, would otherwise wait for
+/// the writer's window.
+#[test]
+fn sub_agents_announced_while_resuming_are_stored_when_the_resume_resolves() {
+    let dir = TempDir::new();
+    let engine = resuming(&dir, &["--subagents-at-resume"]);
+    let root = start(&engine, &dir);
+    block_on(engine.close_session(root)).unwrap();
+    assert_eq!(children(&engine, root), []);
+
+    block_on(engine.resume_session(root)).unwrap();
+
+    let investigator = child(&engine, root, "child");
+    assert_eq!(
+        investigator.subagent.unwrap().title.as_deref(),
+        Some("Test investigator")
+    );
+    let helper = grandchild(&engine, root);
+    assert_eq!(helper.subagent.unwrap().title.as_deref(), Some("Helper"));
+    assert_eq!(said(&engine, helper.key), ["Resumed"]);
 }
 
 #[test]

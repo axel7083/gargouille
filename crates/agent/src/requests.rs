@@ -12,20 +12,24 @@
 //!
 //! So are sub-agents: each child a session announced (`Update::Subagent`), with its parent (the
 //! first announcement's session, for good) and whether it may be cancelled, as last told. An
-//! announcement on a session that is neither opened here nor a child, or naming its own session, a
-//! session opened here, an ancestor, or a child of another parent is not followed. A child is never prompted: its requests never make a turn
-//! `RequiresAction` (its parent tells its state). Its work cancelled, here or by the agent (its
-//! parent tells it idle, `cancelled`), what it asks is answered "cancelled" and its tool calls not
-//! yet ended are told cancelled; idle, they are forgotten.
+//! announcement on a session opened here or a child is refused, not given on, when it names its
+//! own session, a session opened here, an ancestor, or a child of another parent, or a new child
+//! once [`MAX_SUBAGENTS`] are followed. One on a session neither opened here nor a child (the one
+//! being opened, say) is given on, not followed. A child is never prompted: its requests never
+//! make a turn `RequiresAction` (its parent tells its state). Its work cancelled here, it stays
+//! being cancelled until its parent tells it idle (or its state unknown): what it asks meanwhile
+//! is answered "cancelled" unseen. Its work cancelled, here or by the agent (its parent tells it
+//! idle, `cancelled`), what it asks is answered "cancelled" and its tool calls not yet ended are
+//! told cancelled; idle, they are forgotten.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gargouille_model::agent::{
-    AgentFailure, AnswerError, CloseReason, ConfigOption, Event, Patch, PermissionAnswer, PermissionRequest, Question,
-    QuestionAnswer, RequestId, SessionId, SessionState, StopReason, SubagentState, SubagentStop, ToolCall, ToolStatus,
-    Update,
+    AgentFailure, AnswerError, CloseReason, ConfigOption, Event, MAX_SUBAGENTS, Patch, PermissionAnswer,
+    PermissionRequest, Question, QuestionAnswer, RequestId, SessionId, SessionState, StopReason, SubagentState,
+    SubagentStop, ToolCall, ToolStatus, Update,
 };
 use tokio::sync::oneshot;
 
@@ -83,18 +87,18 @@ struct Child {
 }
 
 impl Inner {
-    /// Whether `outer` may announce `child`: `outer` a session opened here or a child of one;
-    /// `child` not itself, not a session opened here, not one of its ancestors, not another's
-    /// child.
+    /// Whether `outer`, a session opened here or a child of one, may announce `child`: not
+    /// itself, not a session opened here, not one of its ancestors, not another's child; a new
+    /// child only while fewer than [`MAX_SUBAGENTS`] are followed.
     fn may_announce(&self, outer: &SessionId, child: &SessionId) -> bool {
-        if !(self.roots.contains(outer) || self.children.contains_key(outer)) {
-            return false;
-        }
         if child == outer || self.roots.contains(child) {
             return false;
         }
         if let Some(known) = self.children.get(child) {
             return &known.parent == outer;
+        }
+        if self.children.len() >= MAX_SUBAGENTS {
+            return false;
         }
         // Not an ancestor of `outer` (it would make a cycle). Parents are set once, before their
         // children: the walk ends.
@@ -175,15 +179,22 @@ impl Requests {
     }
 
     /// Gives `event` on, in order with the states; follows the config options and tool calls it
-    /// tells.
+    /// tells. An announcement refused is not given on.
     pub(crate) fn emit(&self, event: Event) {
         let mut inner = lock(&self.inner);
         // What a child's state ends, once the event is given on.
         let mut ended = None;
         if let Some(session) = &event.session {
+            let known = inner.roots.contains(session) || inner.children.contains_key(session);
             match &event.update {
+                // On a session not known here (yet: the one being opened, say): given on, not
+                // followed; whoever listens decides.
+                Update::Subagent(update) if !known => {
+                    tracing::debug!(%session, child = %update.child, "a sub-agent announced on a session not followed");
+                }
                 Update::Subagent(update) if !inner.may_announce(session, &update.child) => {
                     tracing::warn!(%session, child = %update.child, "a sub-agent announcement refused");
+                    return;
                 }
                 Update::Subagent(update) => {
                     let child = inner.children.entry(update.child.clone()).or_insert_with(|| Child {
@@ -195,12 +206,18 @@ impl Requests {
                         Patch::Cleared => child.cancel = false,
                         Patch::Unchanged => {}
                     }
-                    if let Patch::Set(state) = &update.state {
-                        inner.cancelling.remove(&update.child);
-                        if let SubagentState::Idle { stop_reason } = state {
+                    // Being cancelled until its work is done: a `running` or `requires_action` told
+                    // meanwhile was on its way before the cancel was read.
+                    match &update.state {
+                        Patch::Set(SubagentState::Idle { stop_reason }) => {
+                            inner.cancelling.remove(&update.child);
                             let cancelled = stop_reason == &Some(SubagentStop::Reason(StopReason::Cancelled));
                             ended = Some((update.child.clone(), cancelled));
                         }
+                        Patch::Set(SubagentState::Unknown) => {
+                            inner.cancelling.remove(&update.child);
+                        }
+                        _ => {}
                     }
                 }
                 Update::ConfigOptions(options) => {

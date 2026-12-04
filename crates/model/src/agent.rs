@@ -36,7 +36,8 @@ pub use stored::{
     StartOptions, SystemPromptSent, ToolCallContent, Transcript, TranscriptEntry, Usage, Window,
 };
 pub use subagent::{
-    SessionContent, SessionMessage, Subagent, SubagentCapabilities, SubagentState, SubagentStop, SubagentUpdate,
+    MAX_SUBAGENTS, SessionContent, SessionMessage, Subagent, SubagentCapabilities, SubagentState, SubagentStop,
+    SubagentUpdate,
 };
 
 /// A session, as the agent named it.

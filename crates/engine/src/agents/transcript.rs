@@ -36,7 +36,8 @@
 //! distinct entries an agent makes while a write runs, not with its updates. An update is shared
 //! with the published event ([`Arc`]), never copied.
 //!
-//! When the engine is dropped (the app quits), the queue takes nothing more, and what it holds is
+//! When the engine is dropped (the app quits), the queue takes nothing more (but the events a
+//! sub-agent's announcement being written releases: published before), and what it holds is
 //! written before the runtime stops ([`Queue::drain`]), for a while at most: what is still not
 //! written past it is lost, and logged. The wait is a plain thread wait, never a runtime's: a drop
 //! inside async code neither panics nor waits for longer.
@@ -60,6 +61,28 @@ const BATCH: usize = 1024;
 /// model streams a token every 10 to 30 ms, so a message is written a few times a second rather
 /// than at each token.
 pub(crate) const WINDOW: Duration = Duration::from_millis(50);
+
+thread_local! {
+    /// The writer tells the announcements' callers their sub-agents' keys, on this thread: what
+    /// they queue then is taken even while draining (see [`Queue::drain`]).
+    static RELEASING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`RELEASING`] while it lives: unset however the callers return.
+struct Releasing;
+
+impl Releasing {
+    fn start() -> Self {
+        RELEASING.set(true);
+        Self
+    }
+}
+
+impl Drop for Releasing {
+    fn drop(&mut self) {
+        RELEASING.set(false);
+    }
+}
 
 /// Told the key of a sub-agent's session once its announcement is written; `None` when it is
 /// refused (or could not be written).
@@ -259,14 +282,12 @@ impl Pending {
         )
     }
 
-    /// What was queued after the waiters up to `written` belongs before them (the events a
-    /// sub-agent's announcement released): they wait for it too.
-    fn defer(&mut self, written: u64) {
+    /// What was just queued (the events a sub-agent's announcement released) belongs before
+    /// every waiter: published before any of them waited, it is waited for too.
+    fn defer(&mut self) {
         let end = self.taken + self.records.len() as u64;
         for (place, _) in &mut self.waiters {
-            if *place <= written {
-                *place = end;
-            }
+            *place = end;
         }
     }
 
@@ -540,8 +561,9 @@ impl Queue {
         self.pending.load(Ordering::Acquire)
     }
 
-    /// The engine is dropped: takes nothing more, and waits (`wait` at most, on this thread, never
-    /// a runtime's) until what was taken is written. What is still not written past it is logged:
+    /// The engine is dropped: takes nothing more from outside (what a sub-agent's announcement
+    /// written releases still is: it was published before), and waits (`wait` at most, on this
+    /// thread, never a runtime's) until what was taken is written, that included. What is still not written past it is logged:
     /// it is lost with the runtime.
     pub(crate) fn drain(&self, wait: Duration) {
         self.open.store(false, Ordering::Release);
@@ -573,8 +595,8 @@ impl Queue {
     }
 
     fn send(&self, record: Record) {
-        if !self.open.load(Ordering::Acquire) {
-            // Dropping: nothing more is taken.
+        if !self.open.load(Ordering::Acquire) && !RELEASING.get() {
+            // Dropping: nothing more is taken, but what an announcement written releases.
             tracing::debug!("the engine is stopping: an update of an agent session is not written");
             return;
         }
@@ -664,8 +686,10 @@ async fn write(state: Arc<State>, store: Arc<Store>, changes: broadcast::Sender<
                 }
             }
             // Written: the announcements' callers learn their sub-agents' keys. What that queues
-            // is waited for as if queued before.
+            // is waited for as if queued before, and taken even while draining: it was published
+            // before the drain began.
             let mut told = false;
+            let releasing = Releasing::start();
             for (index, record) in records.into_iter().enumerate() {
                 if let Record::Subagent {
                     stored: Some(stored), ..
@@ -675,8 +699,9 @@ async fn write(state: Arc<State>, store: Arc<Store>, changes: broadcast::Sender<
                     told = true;
                 }
             }
+            drop(releasing);
             if told {
-                state.lock().defer(end);
+                state.lock().defer();
             }
         }
         let ready = state.lock().ready(end);
@@ -1227,5 +1252,65 @@ mod tests {
         let child = told.lock().unwrap().unwrap().unwrap();
         assert_eq!(store.read(|r| r.session(child)).unwrap().unwrap().parent, Some(parent));
         assert!(matches!(&entries(&store, child)[..], [Entry::Message { text, .. }] if text == "held"));
+    }
+
+    /// The engine dropped while a sub-agent's announcement is written: the events it releases
+    /// (queued by its caller once told the child's key) are still taken, and the drain waits for
+    /// them. Deterministic: the caller is told only once the drain began.
+    #[test]
+    fn a_drain_waits_for_the_events_an_announcement_in_flight_releases() {
+        use gargouille_model::agent::{Patch, SubagentUpdate};
+
+        let dir = TempDir::new();
+        let Idle {
+            store,
+            key: parent,
+            queue,
+            writer,
+            ..
+        } = idle(&dir);
+        let announce = Arc::new(Update::Subagent(SubagentUpdate {
+            child: SessionId("c".into()),
+            title: Patch::Set("Child".into()),
+            description: Patch::Unchanged,
+            cwd: Patch::Unchanged,
+            additional_directories: Patch::Unchanged,
+            capabilities: Patch::Unchanged,
+            state: Patch::Unchanged,
+        }));
+        let told = Arc::new(Mutex::new(None));
+        let (on_stored, then) = (Arc::clone(&told), queue.clone());
+        queue.subagent(
+            parent,
+            announce,
+            Box::new(move |key| {
+                // Written, and the engine is being dropped: what was held is released now.
+                while then.open.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                *on_stored.lock().unwrap() = Some(key);
+                if let Some(child) = key {
+                    then.update(child, chunk("m-1", "held"));
+                }
+            }),
+        );
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.spawn(writer);
+
+        queue.drain(Duration::from_secs(10));
+        drop(runtime);
+        drop(store);
+
+        let child = told.lock().unwrap().unwrap().unwrap();
+        let store = Store::open(&dir.0.join("gargouille.db")).unwrap();
+        assert!(
+            matches!(&entries(&store, child)[..], [Entry::Message { text, .. }] if text == "held"),
+            "{:?}",
+            entries(&store, child)
+        );
     }
 }

@@ -167,6 +167,57 @@ fn a_child_is_created_by_its_first_announcement_and_patched_by_the_next() {
     assert_eq!(announce(&store, parent, &told("c-1"), 5), Some(child));
 }
 
+/// A patch telling what is already stored changes nothing: no revision, no change published,
+/// whatever it repeats (cleared fields, inherited folder and directories included).
+#[test]
+fn a_patch_repeating_what_is_stored_changes_nothing() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let parent = root(&store, "s-1");
+    let rev = |key: SessionKey| -> i64 {
+        rusqlite::Connection::open(dir.db())
+            .unwrap()
+            .query_row("SELECT rev FROM sessions WHERE id = ?1", [key.0], |row| row.get(0))
+            .unwrap()
+    };
+    let patches = [
+        SubagentUpdate {
+            title: Patch::Set("Test investigator".into()),
+            description: Patch::Cleared,
+            cwd: Patch::Set(PathBuf::from("/work/child")),
+            additional_directories: Patch::Set(vec![PathBuf::from("/work/more")]),
+            capabilities: Patch::Set(SubagentCapabilities { cancel: true }),
+            state: Patch::Set(SubagentState::Running),
+            ..told("c-1")
+        },
+        SubagentUpdate {
+            title: Patch::Cleared,
+            cwd: Patch::Cleared,
+            additional_directories: Patch::Cleared,
+            capabilities: Patch::Cleared,
+            state: Patch::Cleared,
+            ..told("c-1")
+        },
+    ];
+    let child = announce(&store, parent, &told("c-1"), 2).unwrap();
+
+    for (at, patch) in (3..).zip(&patches) {
+        let ((), first) = store
+            .write(|w| w.apply_update(parent, &Update::Subagent(patch.clone()), Timestamp(at)))
+            .unwrap();
+        assert!(first.changes.iter().any(|change| change.entity == Entity::Session));
+        let (before, stored) = (rev(child), summary(&store, child));
+
+        let ((), again) = store
+            .write(|w| w.apply_update(parent, &Update::Subagent(patch.clone()), Timestamp(at + 10)))
+            .unwrap();
+
+        assert!(again.changes.is_empty(), "{patch:?}: {:?}", again.changes);
+        assert_eq!(rev(child), before);
+        assert_eq!(summary(&store, child), stored);
+    }
+}
+
 #[test]
 fn a_child_never_changes_parents_nor_takes_another_session() {
     let dir = TempDir::new();

@@ -19,6 +19,12 @@
 //!   when `s`'s turn is cancelled, `s-child` goes idle `cancelled` (the work `s` waited on),
 //!   `s-other` keeps running, and `s` says `parent cancelled, permission <outcome>` and ends
 //!   `Cancelled`;
+//! - `subagent-late`: `s-child` (cancellable) running; once it is cancelled (`session/cancel`
+//!   naming it), what was already on its way: `s-child` `requires_action`, then a permission it
+//!   asks and waits for; then `s-child` idle `cancelled`, and `s` says `late permission
+//!   <outcome>`;
+//! - `subagent-flood <n>`: announces `n` children, `s-flood-1` to `s-flood-<n>`, then says
+//!   `flooded`;
 //! - `subagent-misbehave`: what a client must refuse, between what it must take: a message on
 //!   `s-early` before its announcement, then announced and a message after; `s-child` announced,
 //!   then announced again by `s-early` (another parent) as `Stolen`; `s` announced as its own child,
@@ -33,7 +39,7 @@
 //!
 //! With [`super::Options::subagents_at_resume`], resuming `s` announces `s-child` and
 //! `s-grandchild` again before answering (ancestors first, without capabilities or state, as
-//! history), then `s-child` running and cancellable after.
+//! history), and `s-grandchild` says `Resumed`; then `s-child` running and cancellable after.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -129,9 +135,11 @@ pub fn is_prompt(prompt: &str) -> bool {
             | "subagent-wait"
             | "subagent-misbehave"
             | "subagents-again"
+            | "subagent-late"
             | "cancels"
             | "misdirected"
     ) || prompt.starts_with("subagent-claim ")
+        || prompt.starts_with("subagent-flood ")
 }
 
 /// A turn of one of these prompts: how it ends.
@@ -170,6 +178,10 @@ pub async fn turn(
         "subagent-wait" => return turn.wait().await,
         "subagent-misbehave" => turn.misbehave().await?,
         "subagents-again" => turn.again()?,
+        "subagent-late" => turn.late().await?,
+        flood if flood.starts_with("subagent-flood ") => {
+            turn.flood(flood.trim_start_matches("subagent-flood ").parse().unwrap_or(0))?;
+        }
         claim => turn.claim(claim.trim_start_matches("subagent-claim "))?,
     }
     Ok(StopReason::EndTurn)
@@ -453,6 +465,38 @@ impl Turn<'_> {
         Ok(())
     }
 
+    /// `subagent-late`.
+    async fn late(&self) -> agent_client_protocol::Result<()> {
+        let Self { cx, s, asked, .. } = self;
+        let (child, _, _) = self.names();
+        self.announce(
+            s,
+            SubagentUpdate::new(child.clone())
+                .title("Late")
+                .capabilities(cancellable())
+                .state(running()),
+        )?;
+        asked.subagents.child_cancelled.notified().await;
+        // Sent as if before the cancel was read: the child still asks.
+        self.state(s, &child, StateUpdate::RequiresAction(RequiresActionStateUpdate::new()))?;
+        let permission = cx
+            .send_request(permission_request(&SessionId::new(child.as_str())))
+            .block_task()
+            .await?;
+        self.state(s, &child, idle(IdleStopReason::Cancelled))?;
+        self.say(&format!("late permission {}", outcome_said(&permission.outcome)))?;
+        Ok(())
+    }
+
+    /// `subagent-flood <n>`.
+    fn flood(&self, n: usize) -> agent_client_protocol::Result<()> {
+        let s = &self.s;
+        for i in 1..=n {
+            self.announce(s, SubagentUpdate::new(format!("{s}-flood-{i}")).title("Flood"))?;
+        }
+        self.say("flooded")
+    }
+
     /// `subagents-again`.
     fn again(&self) -> agent_client_protocol::Result<()> {
         let s = &self.s;
@@ -478,7 +522,8 @@ impl Turn<'_> {
 }
 
 /// What resuming `session` tells with [`super::Options::subagents_at_resume`]: before the answer,
-/// its child and grandchild announced again, ancestors first, without capabilities or state.
+/// its child and grandchild announced again, ancestors first, without capabilities or state, and
+/// the grandchild saying `Resumed`.
 pub fn before_resume(
     cx: &ConnectionTo<Client>,
     subagents: &Subagents,
@@ -496,8 +541,9 @@ pub fn before_resume(
     tell(
         cx,
         &child,
-        SessionUpdate::SubagentUpdate(SubagentUpdate::new(grandchild).title("Helper")),
-    )
+        SessionUpdate::SubagentUpdate(SubagentUpdate::new(grandchild.clone()).title("Helper")),
+    )?;
+    tell(cx, &grandchild, message("Resumed", "grandchild-resume-msg"))
 }
 
 /// After the answer: the child running and cancellable again.

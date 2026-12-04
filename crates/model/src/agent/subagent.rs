@@ -19,6 +19,11 @@ use std::path::PathBuf;
 
 use super::{Patch, SessionId, StopReason};
 
+/// How many sub-agents one agent may announce, all told: each is followed, and stored as a
+/// session, so a runaway agent fills neither the memory nor the database. Beyond, announcements of
+/// new children are refused.
+pub const MAX_SUBAGENTS: usize = 1024;
+
 /// What a parent tells about one of its children: a patch. A field `Unchanged` keeps what was
 /// told before, `Cleared` forgets it; a value replaces it whole (capabilities and state too,
 /// never merged).

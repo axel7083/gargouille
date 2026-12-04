@@ -12,9 +12,9 @@ use std::path::PathBuf;
 
 use gargouille_agent::{Connection, Error, SessionSetup};
 use gargouille_model::agent::{
-    AgentFailure, CloseReason, Command, ConfigValue, Cost, Event, MessageChunk, MessageRole, Patch, PermissionAnswer,
-    QuestionAnswer, SessionContent, SessionId, SessionMessage, SessionState, StopReason, SubagentCapabilities,
-    SubagentState, SubagentStop, SubagentUpdate, ToolCall, ToolContent, ToolStatus, Update,
+    AgentFailure, CloseReason, Command, ConfigValue, Cost, Event, MAX_SUBAGENTS, MessageChunk, MessageRole, Patch,
+    PermissionAnswer, QuestionAnswer, SessionContent, SessionId, SessionMessage, SessionState, StopReason,
+    SubagentCapabilities, SubagentState, SubagentStop, SubagentUpdate, ToolCall, ToolContent, ToolStatus, Update,
 };
 use tokio::sync::mpsc;
 
@@ -506,4 +506,113 @@ async fn a_child_cannot_be_its_own_parent_nor_change_parents() {
         connection.prompt_text(&parent, "hello").await.unwrap(),
         StopReason::EndTurn
     );
+}
+
+/// A child being cancelled stays so until it is told idle: what the agent sent before reading the
+/// cancel (the child `requires_action`, then a permission it asks) is answered "cancelled" unseen,
+/// and the child ends idle `cancelled` without the user doing anything.
+#[tokio::test]
+async fn a_child_being_cancelled_has_late_requests_answered_unseen() {
+    let (connection, mut received) = connected(fake::Options::default()).await;
+    let parent = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    let child = id(&format!("{parent}-child"));
+
+    let mut seen = Vec::new();
+    let played = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(connection.prompt_text(&parent, "subagent-late"), async {
+            loop {
+                let event = received.recv().await.unwrap();
+                let announced = matches!(&event.update, Update::Subagent(update)
+                    if update.child == child && update.capabilities == Patch::Set(SubagentCapabilities { cancel: true }));
+                seen.push(event);
+                if announced {
+                    break;
+                }
+            }
+            connection.cancel_subagent(&child).unwrap();
+        })
+    })
+    .await;
+
+    let (stop, ()) = played.expect("the late request was shown: nobody answers it");
+    assert_eq!(stop.unwrap(), StopReason::EndTurn);
+    seen.extend(drain(&mut received));
+    assert_eq!(said(&seen, &parent), "late permission cancelled");
+    let child_updates = about(&seen, &child);
+    assert!(
+        !child_updates
+            .iter()
+            .any(|update| matches!(update, Update::PermissionRequested(_))),
+        "{child_updates:#?}"
+    );
+    assert!(child_updates.iter().any(|update| matches!(
+        update,
+        Update::RequestClosed {
+            why: CloseReason::TurnCancelled,
+            ..
+        }
+    )));
+    assert_eq!(
+        subagent_updates(&seen, &parent).last(),
+        Some(&state(&child.0, ended(StopReason::Cancelled)))
+    );
+}
+
+/// An agent announces at most [`MAX_SUBAGENTS`] children: the next one is refused, not given on,
+/// and not followed.
+#[tokio::test]
+async fn announcements_beyond_the_most_children_are_refused_and_not_given_on() {
+    let (connection, mut received) = connected(fake::Options::default()).await;
+    let parent = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    connection
+        .prompt_text(&parent, &format!("subagent-flood {}", MAX_SUBAGENTS + 1))
+        .await
+        .unwrap();
+
+    let events = drain(&mut received);
+    assert_eq!(said(&events, &parent), "flooded");
+    let announced = subagent_updates(&events, &parent);
+    assert_eq!(announced.len(), MAX_SUBAGENTS);
+    let last = id(&format!("{parent}-flood-{}", MAX_SUBAGENTS + 1));
+    assert!(!announced.iter().any(|update| update.child == last));
+    // Not a child: anything may be sent for it (the agent refuses it), nothing is refused here.
+    assert!(!is_refused(&connection.cancel(&last)));
+}
+
+/// An announcement refused (another parent's child, the parent itself, an ancestor) is not given
+/// on: only those followed are.
+#[tokio::test]
+async fn a_refused_announcement_is_not_given_on() {
+    let (connection, mut received) = connected(fake::Options::default()).await;
+    let parent = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    let mut events = Vec::new();
+    let (stop, ()) = tokio::join!(connection.prompt_text(&parent, "subagent-misbehave"), async {
+        loop {
+            let event = received.recv().await.unwrap();
+            if let Update::PermissionRequested(request) = &event.update {
+                connection
+                    .answer_permission(request.id, PermissionAnswer::Cancelled)
+                    .unwrap();
+                break;
+            }
+            events.push(event);
+        }
+    });
+    assert_eq!(stop.unwrap(), StopReason::EndTurn);
+
+    events.extend(drain(&mut received));
+    let titles: Vec<Option<&str>> = events
+        .iter()
+        .filter_map(|event| match &event.update {
+            Update::Subagent(update) => Some(match &update.title {
+                Patch::Set(title) => Some(title.as_str()),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .collect();
+    // `Early` and `Mine` are followed; `Stolen`, `Myself` and `Cycle` are not given on.
+    assert_eq!(titles, [Some("Early"), Some("Mine")], "{events:#?}");
 }

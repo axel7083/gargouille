@@ -9,10 +9,11 @@ use gargouille_engine::Engine;
 use gargouille_platform::AppIdentity;
 use gargouille_ui::Empty;
 use gargouille_ui::theme;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{IconName, WindowExt as _, v_flex};
+use gpui_kit::component::{WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Context, ElementId, Entity, FocusHandle, KeyBinding, Menu, MenuItem, SharedString,

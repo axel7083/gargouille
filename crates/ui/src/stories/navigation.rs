@@ -1,0 +1,344 @@
+//! Stories of how a user finds their way.
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a story's canvas is a fixed size, not part of the interface"
+)]
+
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, Window, div, rems, size};
+
+use super::Story;
+use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
+use crate::{
+    Breadcrumb, Button, ButtonVariant, Collapsible, IconName, Island, Label, PanelHeader, Rail, RailItem, Resizable,
+    Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, Toolbar,
+};
+
+pub(super) fn stories() -> Vec<Story> {
+    vec![
+        Story {
+            component: "TabBar",
+            name: "tab-bars",
+            size: size(rems(44.), rems(10.5)),
+            render: tab_bars,
+        },
+        Story {
+            component: "Sidebar",
+            name: "sidebar",
+            size: size(rems(19.), rems(30.)),
+            render: sidebar,
+        },
+        Story {
+            component: "PanelHeader",
+            name: "panel-headers",
+            size: size(rems(30.), rems(7.)),
+            render: panel_headers,
+        },
+        Story {
+            component: "Rail",
+            name: "rail",
+            size: size(rems(6.), rems(26.)),
+            render: rail,
+        },
+        Story {
+            component: "RailItem",
+            name: "rail-items",
+            size: size(rems(16.), rems(5.5)),
+            render: rail_items,
+        },
+        Story {
+            component: "SidebarItem",
+            name: "sidebar-items",
+            size: size(rems(18.), rems(8.)),
+            render: sidebar_items,
+        },
+        Story {
+            component: "Breadcrumb",
+            name: "breadcrumb",
+            size: size(rems(30.), rems(2.5)),
+            render: breadcrumb,
+        },
+        Story {
+            component: "Collapsible",
+            name: "collapsibles",
+            size: size(rems(30.), rems(9.)),
+            render: collapsibles,
+        },
+        Story {
+            component: "Toolbar",
+            name: "toolbar",
+            size: size(rems(44.), rems(3.5)),
+            render: toolbar,
+        },
+        Story {
+            component: "StatusBar",
+            name: "status-bar",
+            size: size(rems(44.), rems(2.5)),
+            render: status_bar,
+        },
+        Story {
+            component: "Resizable",
+            name: "resizable",
+            size: size(rems(44.), rems(8.)),
+            render: resizable,
+        },
+    ]
+}
+
+fn count(n: usize) -> impl Fn(&mut Window, &mut App) -> AnyElement {
+    move |_, _| {
+        Label::new(n.to_string())
+            .typography(Typography::Sm)
+            .muted(true)
+            .into_any_element()
+    }
+}
+
+fn tab_bars(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Md)
+        .child(
+            TabBar::new("editor")
+                .selected(1)
+                .tab(Tab::new("Inbox").icon(IconName::Inbox).suffix(count(12)))
+                .tab(
+                    Tab::new("acme/widget#42")
+                        .icon(IconName::GitPullRequest)
+                        .on_close("Close this tab", |_, _, _| {}),
+                )
+                .tab(
+                    Tab::new("KEY-7")
+                        .icon(IconName::Ticket)
+                        .on_close("Close this tab", |_, _, _| {}),
+                )
+                .trailing(
+                    Button::icon("new-tab", IconName::Plus, "New tab")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm),
+                ),
+        )
+        .child(
+            TabBar::new("views")
+                .variant(TabVariant::Underline)
+                .tab(Tab::new("Conversation"))
+                .tab(Tab::new("Commits").suffix(count(2)))
+                .tab(Tab::new("Checks").suffix(count(34)))
+                .tab(Tab::new("Files").suffix(count(7))),
+        )
+        .child(
+            div().flex().child(
+                TabBar::new("segments")
+                    .variant(TabVariant::Segmented)
+                    .tab(Tab::new("List"))
+                    .tab(Tab::new("Board"))
+                    .tab(Tab::new("Table")),
+            ),
+        )
+        .into_any_element()
+}
+
+fn sidebar(_: &mut Window, _: &mut App) -> AnyElement {
+    Sidebar::new("nav", "Navigation")
+        .header(
+            Button::new("workspace", "Work")
+                .leading_icon(IconName::Building2)
+                .variant(ButtonVariant::Ghost),
+        )
+        .group(
+            SidebarGroup::untitled()
+                .item(
+                    SidebarItem::new("inbox", "Inbox")
+                        .icon(IconName::Inbox)
+                        .count(12)
+                        .active(true),
+                )
+                .item(
+                    SidebarItem::new("mine", "My pull requests")
+                        .icon(IconName::GitPullRequest)
+                        .count(3),
+                )
+                .item(
+                    SidebarItem::new("reviews", "Review requests")
+                        .icon(IconName::Eye)
+                        .count(5),
+                )
+                .item(SidebarItem::new("later", "Later").icon(IconName::Clock)),
+        )
+        .group(
+            SidebarGroup::new("Feeds")
+                .trailing(
+                    Button::icon("add-feed", IconName::Plus, "Add a feed")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm),
+                )
+                .item(
+                    SidebarItem::new("gh", "GitHub notifications")
+                        .icon(IconName::Github)
+                        .count(8),
+                )
+                .item(SidebarItem::new("gl", "GitLab to-dos").icon(IconName::Inbox).count(2))
+                .item(
+                    SidebarItem::new("jira", "Jira: my sprint")
+                        .icon(IconName::Ticket)
+                        .count(15),
+                ),
+        )
+        .footer(SidebarItem::new("settings", "Settings").icon(IconName::Settings))
+        .into_any_element()
+}
+
+fn sidebar_items(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .w(rems(16.))
+        .flex()
+        .flex_col()
+        .gap(Space::Xxs)
+        .child(
+            SidebarItem::new("active", "Inbox")
+                .icon(IconName::Inbox)
+                .count(12)
+                .active(true),
+        )
+        .child(SidebarItem::new("idle", "Review requests").icon(IconName::Eye).count(5))
+        .child(SidebarItem::new("empty", "Later").icon(IconName::Clock))
+        .into_any_element()
+}
+
+fn breadcrumb(_: &mut Window, _: &mut App) -> AnyElement {
+    Breadcrumb::new("where", "Location")
+        .link("Work", |_, _, _| {})
+        .link("acme/widget", |_, _, _| {})
+        .current("#42")
+        .into_any_element()
+}
+
+fn collapsibles(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            Collapsible::new("checks", "Checks")
+                .count(34)
+                .open(true)
+                .trailing(Label::new("1 failed").typography(Typography::Sm).muted(true))
+                .content(
+                    div()
+                        .px(Space::Xl)
+                        .py(Space::Xs)
+                        .child(Label::new("lint · test · smoke · visual").muted(true)),
+                ),
+        )
+        .child(Collapsible::new("reviews", "Reviews").count(3))
+        .child(Collapsible::new("files", "Files").count(7))
+        .into_any_element()
+}
+
+fn toolbar(_: &mut Window, _: &mut App) -> AnyElement {
+    Toolbar::new("list-tools", "List")
+        .start(
+            Button::new("filter", "Filter")
+                .leading_icon(IconName::Settings2)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+        )
+        .start(
+            Button::new("sort", "Updated")
+                .leading_icon(IconName::ArrowDown)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+        )
+        .end(
+            Button::icon("refresh", IconName::RefreshCw, "Refresh")
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+        )
+        .end(
+            Button::icon("more", IconName::Ellipsis, "More")
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+        )
+        .into_any_element()
+}
+
+fn status_bar(_: &mut Window, _: &mut App) -> AnyElement {
+    StatusBar::new("status", "Status")
+        .start(
+            Label::new("Synced 2 minutes ago")
+                .typography(Typography::Sm)
+                .muted(true),
+        )
+        .start(Label::new("659 items").typography(Typography::Sm).muted(true))
+        .end(Label::new("2 need you").typography(Typography::Sm).muted(true))
+        .into_any_element()
+}
+
+fn resizable(_: &mut Window, _: &mut App) -> AnyElement {
+    Resizable::horizontal("panes")
+        .panel(
+            Some(crate::tokens::Width::Sidebar),
+            div().size_full().p(Space::Sm).child(Label::new("A list").muted(true)),
+        )
+        .panel(
+            None,
+            div()
+                .size_full()
+                .p(Space::Sm)
+                .child(Label::new("What it opens").muted(true)),
+        )
+        .into_any_element()
+}
+
+fn rail(_: &mut Window, _: &mut App) -> AnyElement {
+    Rail::new("rail", "Places")
+        .item(RailItem::new("inbox", IconName::Inbox, "Inbox").active(true).dot(true))
+        .item(RailItem::new("agents", IconName::Bot, "Agents").dot(true))
+        .item(RailItem::new("tasks", IconName::ListChecks, "Tasks"))
+        .item(RailItem::new("views", IconName::LayoutDashboard, "Views"))
+        .bottom(RailItem::new("settings", IconName::Settings, "Settings"))
+        .into_any_element()
+}
+
+fn rail_items(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .gap(Space::Sm)
+        .children(
+            [
+                RailItem::new("active", IconName::Inbox, "Inbox").active(true),
+                RailItem::new("waiting", IconName::Bot, "Agents").dot(true),
+                RailItem::new("idle", IconName::ListChecks, "Tasks"),
+            ]
+            .map(|item| div().w(crate::tokens::Width::Rail).child(item)),
+        )
+        .into_any_element()
+}
+
+fn panel_headers(_: &mut Window, _: &mut App) -> AnyElement {
+    let header = |id: &'static str, show: bool| {
+        PanelHeader::new(id, "Inbox")
+            .count(5)
+            .action(
+                Button::icon((id, 1usize), IconName::Search, "Search")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm),
+            )
+            .action(
+                Button::icon((id, 2usize), IconName::ChevronsUpDown, "Fold all")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm),
+            )
+            .on_collapse("Hide the inbox", |_, _, _| {})
+            .show_actions(show)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Sm)
+        // At rest, then as the pointer over the panel shows it.
+        .child(Island::new("at-rest", "At rest").child(header("rest", false)))
+        .child(Island::new("hovered", "Hovered").child(header("hover", true)))
+        .into_any_element()
+}

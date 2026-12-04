@@ -5,8 +5,9 @@ use std::ops::Range;
 use gargouille_model::{Care, ItemKey};
 use gargouille_ui::tokens::Width;
 use gargouille_ui::{Empty, ItemIcon, ListRow, StateBadge};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Context, ElementId, Entity, Role, SharedString, Subscription, TestSupportExt as _,

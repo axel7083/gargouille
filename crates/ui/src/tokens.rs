@@ -219,6 +219,10 @@ pub enum Width {
     Dialog,
     /// A sheet over the side of the window: 560 px.
     Sheet,
+    /// The navigation of a window: 240 px.
+    Sidebar,
+    /// A rail of places at the edge of the window, an icon over its name: 64 px.
+    Rail,
 }
 
 impl Width {
@@ -229,6 +233,8 @@ impl Width {
             Self::ListPane => 420.,
             Self::Dialog => 480.,
             Self::Sheet => 560.,
+            Self::Sidebar => 240.,
+            Self::Rail => 64.,
         })
     }
 }
@@ -338,6 +344,15 @@ pub enum Row {
     OneLine,
     /// A title and a line under it: an item in a list.
     TwoLines,
+}
+
+impl Row {
+    /// The height of a toolbar holding controls of `size`: the control and a margin of
+    /// [`Space::Xs`] above and below.
+    #[must_use]
+    pub fn toolbar(self, size: ControlSize) -> Rems {
+        rems(size.height().0 + 2. * Space::Xs.rems().0)
+    }
 }
 
 impl Density {

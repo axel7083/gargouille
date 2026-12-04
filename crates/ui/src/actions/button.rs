@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button as KitButton, ButtonVariant as KitVariant, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, IconName, Selectable as _, Sizable as _};
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, ElementId, SharedString, StyleRefinement, Window};
 

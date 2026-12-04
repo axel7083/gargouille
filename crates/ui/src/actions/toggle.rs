@@ -1,5 +1,6 @@
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Toggle as KitToggle, ToggleGroup as KitToggleGroup, ToggleVariants as _};
-use gpui_kit::component::{Disableable as _, IconName, Sizable as _, StyledExt as _};
+use gpui_kit::component::{Disableable as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div};
 

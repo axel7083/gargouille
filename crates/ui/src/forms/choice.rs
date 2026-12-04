@@ -420,7 +420,9 @@ impl RenderOnce for ChoiceCard {
             theme.primary_foreground,
         );
         let radius = Radius::Lg.get(cx);
-        let (focus, ring) = keyboard::tab_stop(&self.id, window, cx);
+        // Only a choice that can be picked takes the focus.
+        let stop = self.on_click.as_ref().map(|_| keyboard::tab_stop(&self.id, window, cx));
+        let ring = stop.as_ref().is_some_and(|(_, ring)| *ring);
         let selected = self.selected;
         let mark = if self.multiple {
             div()
@@ -458,7 +460,7 @@ impl RenderOnce for ChoiceCard {
             })
             .aria_label(self.label.clone())
             .aria_selected(selected)
-            .track_focus(&focus)
+            .when_some(stop.map(|(focus, _)| focus), |card, focus| card.track_focus(&focus))
             .flex()
             .items_start()
             .gap(Space::Md)

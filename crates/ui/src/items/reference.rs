@@ -154,7 +154,8 @@ impl RenderOnce for ItemChip {
             .when_some(stop, |chip, (focus, ring)| {
                 chip.track_focus(&focus)
                     .on_key_down(move |event, window, cx| {
-                        if keyboard::activates(event) {
+                        // A link: Enter follows it; Space is left to scroll.
+                        if keyboard::follows(event) {
                             cx.stop_propagation();
                             live::open(&key_open, window, cx);
                         }

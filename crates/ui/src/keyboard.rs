@@ -18,27 +18,66 @@ pub(crate) fn tab_stop(id: &ElementId, window: &mut Window, cx: &mut App) -> (Fo
     (handle, ring)
 }
 
-/// Whether `event` activates a focused control: Enter or Space, without a modifier.
+/// Whether `event` activates a focused button, disclosure or choice: Enter or Space, once (a
+/// held key's repeats do nothing), without a modifier.
 pub(crate) fn activates(event: &KeyDownEvent) -> bool {
-    let keystroke = &event.keystroke;
-    !keystroke.modifiers.modified() && matches!(keystroke.key.as_str(), "enter" | "space")
+    pressed(event, &["enter", "space"])
 }
 
-/// Makes `element` the control of a disclosure (WAI-ARIA): a click, Enter or Space shows or
-/// hides what `open` says; a tab stop, with its ring when the keyboard focused it.
+/// Whether `event` follows a focused link: Enter only, once, as a link takes no Space (it
+/// scrolls).
+pub(crate) fn follows(event: &KeyDownEvent) -> bool {
+    pressed(event, &["enter"])
+}
+
+fn pressed(event: &KeyDownEvent, keys: &[&str]) -> bool {
+    let keystroke = &event.keystroke;
+    !event.is_held && !keystroke.modifiers.modified() && keys.contains(&keystroke.key.as_str())
+}
+
+/// Makes `element` the control of a disclosure (WAI-ARIA) of what `open` says: a click, Enter or
+/// Space shows or hides it; a tab stop, with its ring when the keyboard focused it.
 pub(crate) fn disclosure<E>(element: E, open: &Entity<bool>, id: &ElementId, window: &mut Window, cx: &mut App) -> E
 where
     E: StatefulInteractiveElement + ParentElement + Styled,
 {
+    let open = open.clone();
+    toggling(
+        element,
+        id,
+        move |cx| {
+            open.update(cx, |open, cx| {
+                *open = !*open;
+                cx.notify();
+            });
+        },
+        window,
+        cx,
+    )
+}
+
+/// Makes `element` a control that `toggle` acts for: a click, Enter or Space; a tab stop, with
+/// its ring when the keyboard focused it. For a disclosure whose state is not a plain flag.
+pub(crate) fn toggling<E>(
+    element: E,
+    id: &ElementId,
+    toggle: impl Fn(&mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> E
+where
+    E: StatefulInteractiveElement + ParentElement + Styled,
+{
     let (focus, ring) = tab_stop(id, window, cx);
-    let (click, key) = (open.clone(), open.clone());
+    let toggle = std::rc::Rc::new(toggle);
+    let key = toggle.clone();
     let element = element
         .track_focus(&focus)
-        .on_click(move |_, _, cx| toggle(&click, cx))
+        .on_click(move |_, _, cx| toggle(cx))
         .on_key_down(move |event, _, cx| {
             if activates(event) {
                 cx.stop_propagation();
-                toggle(&key, cx);
+                key(cx);
             }
         });
     if ring {
@@ -48,9 +87,29 @@ where
     }
 }
 
-fn toggle(open: &Entity<bool>, cx: &mut App) {
-    open.update(cx, |open, cx| {
-        *open = !*open;
-        cx.notify();
-    });
+#[cfg(test)]
+mod tests {
+    use gpui_kit::Keystroke;
+
+    use super::*;
+
+    fn key(source: &'static str, is_held: bool) -> KeyDownEvent {
+        KeyDownEvent {
+            keystroke: Keystroke::parse(source).expect("a keystroke"),
+            is_held,
+            prefer_character_input: false,
+        }
+    }
+
+    #[test]
+    fn enter_and_space_activate_once_and_a_link_takes_enter_only() {
+        assert!(activates(&key("enter", false)));
+        assert!(activates(&key("space", false)));
+        assert!(!activates(&key("enter", true)), "a held key's repeats do nothing");
+        assert!(!activates(&key("ctrl-enter", false)), "nor a modified key");
+        assert!(!activates(&key("a", false)));
+        assert!(follows(&key("enter", false)));
+        assert!(!follows(&key("space", false)), "a link takes no Space");
+        assert!(!follows(&key("enter", true)));
+    }
 }

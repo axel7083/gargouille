@@ -137,12 +137,15 @@ fn the_keyboard_reaches_an_item_in_a_text_and_opens_it(cx: &mut TestAppContext) 
     });
     let (_, cx) = cx.add_window_view(|_, _| Description::default());
     cx.run_until_parked();
-    // Tab until the chip, a link in the text, has the focus; Enter opens its item.
+    // Tab until the chip, a link in the text, has the focus; Space does not follow a link,
+    // Enter opens its item.
     for _ in 0..4 {
         cx.update(|window, cx| {
             window.render_frame(cx);
             window.focus_next(cx);
         });
+        cx.simulate_keystrokes("space");
+        assert!(opened.borrow().is_empty(), "Space does not follow a link");
         cx.simulate_keystrokes("enter");
         if !opened.borrow().is_empty() {
             break;

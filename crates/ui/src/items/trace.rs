@@ -7,7 +7,7 @@ use gpui_kit::component::marker::{
     Marker as KitMarker, MarkerAlignment, MarkerContent, MarkerIcon, MarkerLoadingStyle, MarkerVariant,
 };
 use gpui_kit::component::shimmer::ShimmerText;
-use gpui_kit::component::{ActiveTheme as _, Icon, ThemeStyled as _};
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
@@ -296,10 +296,8 @@ impl RenderOnce for Trace {
                 .into_any_element()
         };
         let header_id = ElementId::from((self.id.clone(), "header"));
-        let (focus, ring) = keyboard::tab_stop(&header_id, window, cx);
-        let key_fold = fold.clone();
         let header = div()
-            .id(header_id)
+            .id(header_id.clone())
             .test_support()
             // Running, it cannot be folded: a status, not a button.
             .role(if running { Role::Status } else { Role::Button })
@@ -311,23 +309,6 @@ impl RenderOnce for Trace {
             .gap(Space::Sm)
             .px(Space::Xs)
             .rounded(Radius::Md.get(cx))
-            .when(!running, |header| {
-                header
-                    .cursor_pointer()
-                    .hover(move |row| row.bg(hover))
-                    // A disclosure: a tab stop, Enter or Space folds or unfolds it.
-                    .track_focus(&focus)
-                    .on_key_down(move |event, _, cx| {
-                        if keyboard::activates(event) {
-                            cx.stop_propagation();
-                            key_fold.update(cx, |fold, cx| {
-                                fold.open = !fold.open;
-                                cx.notify();
-                            });
-                        }
-                    })
-                    .when(ring, |header| header.focus_ring_style(window, cx))
-            })
             .child(summary)
             .child(
                 Icon::new(if is_open {
@@ -336,15 +317,24 @@ impl RenderOnce for Trace {
                     IconName::ChevronRight
                 })
                 .text_color(muted),
-            )
-            .when(!running, |header| {
-                header.on_click(move |_, _, cx| {
+            );
+        // Over, it is a disclosure: a click, a tab stop, Enter or Space folds or unfolds it.
+        let header = if running {
+            header
+        } else {
+            keyboard::toggling(
+                header.cursor_pointer().hover(move |row| row.bg(hover)),
+                &header_id,
+                move |cx| {
                     fold.update(cx, |fold, cx| {
                         fold.open = !fold.open;
                         cx.notify();
                     });
-                })
-            });
+                },
+                window,
+                cx,
+            )
+        };
         div()
             .id(self.id)
             .test_support()

@@ -1,20 +1,18 @@
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ClickEvent, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{AnyElement, App, ClickEvent, ElementId, SharedString, Window, div};
 
 use super::{AgentState, AgentStatus};
-use crate::tokens::{ActiveDensity as _, Radius, Row, Space};
-use crate::{ContextMenu, Label, Menu};
+use crate::tokens::{ActiveDensity as _, Row, Space};
+use crate::{Item, ItemSize, Label, Menu};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 /// One session with an agent in a list: what it is about, its name, what the agent is doing, and
-/// what it said last.
+/// what it said last. An [`Item`] of size `Xs`, an [`option`](Item::option) of its list.
 #[derive(IntoElement)]
 pub struct SessionRow {
     style: StyleRefinement,
@@ -93,66 +91,44 @@ impl RenderOnce for SessionRow {
         let style = std::mem::take(&mut self.style);
 
         let height = cx.density().row_height(Row::TwoLines);
-        let theme = cx.theme();
-        let (active, hover) = (theme.list_active, theme.list_hover);
         let id = self.id.clone();
         let name: SharedString = format!("{}, {}", self.title, self.state_label).into();
-        let on_click = self.on_click;
-        let row = div()
-            .id(id.clone())
-            .test_support()
-            .role(Role::ListItem)
-            .aria_label(name.clone())
-            .aria_selected(self.selected)
-            .h(height)
-            .w_full()
+        // One slot for what it is about, whatever its mark, so names line up.
+        let about = div()
+            .w(Space::Lg)
+            .mr(Space::Xxs)
+            .flex()
+            .justify_center()
+            .children(self.about);
+        let title = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(Space::Sm)
-            .pl(Space::Xs)
-            .pr(Space::Sm)
-            .rounded(Radius::Md.get(cx))
-            .when(self.selected, |row| row.bg(active))
-            .when(!self.selected, |row| row.hover(move |row| row.bg(hover)))
-            .when_some(on_click, |row, handler| {
+            .child(Label::new(self.title).id((id.clone(), "title")).flex_1().truncate())
+            .child(AgentStatus::new((id.clone(), "state"), self.state, self.state_label));
+        // An `Item` of a list, always the same height so virtual lists draw only what shows.
+        let mut row = Item::new(id.clone())
+            .size(ItemSize::Xs)
+            .option()
+            .label(name)
+            .selected(self.selected)
+            .media(about)
+            .title_element(title)
+            .when_some(self.last, |row, last| {
+                row.description_element(Label::secondary(last).id((id, "last")).truncate())
+            })
+            .when_some(self.on_click, |row, handler| {
                 row.on_click(move |event, window, cx| handler(event, window, cx))
             })
-            // One slot for what it is about, whatever its mark, so names line up.
-            .child(
-                div()
-                    .w(Space::Lg)
-                    .mr(Space::Xxs)
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_center()
-                    .children(self.about),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(Space::Sm)
-                            .child(Label::new(self.title).id((id.clone(), "title")).flex_1().truncate())
-                            .child(AgentStatus::new((id.clone(), "state"), self.state, self.state_label)),
-                    )
-                    .children(
-                        self.last
-                            .map(|last| Label::secondary(last).id((id.clone(), "last")).truncate()),
-                    ),
-            );
-        let row = row.refine_style(&style);
-        match self.menu {
-            Some(menu) => {
-                ContextMenu::new((id, "menu"), name, row, move |window, cx| menu(window, cx)).into_any_element()
-            }
-            None => row.into_any_element(),
-        }
+            .when_some(self.menu, |row, menu| {
+                row.context_menu(move |window, cx| menu(window, cx))
+            })
+            .h(height)
+            .w_full();
+        row.style().refine(&style);
+        row
     }
 }
 

@@ -99,7 +99,7 @@ Each component follows a shadcn-svelte page and builds on gpui-kit. A control ta
 | `Separator` | A line between groups | [Separator](https://www.shadcn-svelte.com/docs/components/separator) | horizontal, vertical, with a word |
 | `Skeleton` | The shape of something loading | [Skeleton](https://www.shadcn-svelte.com/docs/components/skeleton) | a line of text, a block |
 | `Spinner` | Something running for an unknown time | [Spinner](https://www.shadcn-svelte.com/docs/components/spinner) | `Sm`, `Md`, `Lg` |
-| `Progress` | How far something has got | [Progress](https://www.shadcn-svelte.com/docs/components/progress) | a value, or indeterminate |
+| `Progress` | How far something has got | [Progress](https://www.shadcn-svelte.com/docs/components/progress) | a value, or indeterminate; warning |
 | `Empty` | A place with nothing in it, and what to do about it | [Empty](https://www.shadcn-svelte.com/docs/components/empty) | with a description, with an action |
 | `Alert` | A message that stays until it no longer applies | [Alert](https://www.shadcn-svelte.com/docs/components/alert) | `Info`, `Success`, `Warning`, `Destructive`; a title, a banner, closable |
 | `DescriptionList` | Facts as names and values | gpui-kit's description list | beside or above, columns, bordered |
@@ -177,8 +177,10 @@ Gargouille's own components, built from the catalogue only.
 | `Brief` | What the agent made of an item, written onto it: headline, summary, why, suggested actions, who wrote it, 👍/👎 | In the agent's colours; nothing it suggests runs before a click |
 | `Message` | One message of a conversation with an agent | [Message](https://www.shadcn-svelte.com/docs/components/message), [Bubble](https://www.shadcn-svelte.com/docs/components/bubble), on gpui-kit's. The user's in a muted bubble at the end; the agent's under its name, the full width, its parts one under the other (`Markdown`, `Trace`, `Plan`, `Confirmation`). Its actions (copy, rate) show on hover, in a row kept for them so nothing moves |
 | `Conversation` | A conversation, scrolling: its rows centred at the reading width | [Message Scroller](https://www.shadcn-svelte.com/docs/components/message-scroller), on gpui-kit's: follows the end while the reader is there, a button jumps back to it, draws only what is visible |
-| `Composer` | Where the user writes to the agent: context chips, the message, the agent, send | |
-| `ContextChip` | What the agent is given: an item, a task, a file | |
+| `Composer`, `ComposerState` | Where the user writes to the agent | The prompt input of shadcn-svelte's AI elements, on gpui-kit's textarea. Grows with the text (Enter sends, Shift+Enter starts a line); items mentioned inline as `ItemRef`s (`@` lists them from the directory, a reference typed in full becomes one); `/` at the start lists the agent's commands; attachments; the agent, its settings (`ConfigPicker`) and `ContextUsage` in the toolbar; send, or stop while the agent works (Escape too). Up writes the last message again. `ComposerStatus`: ready, working, waiting for an answer in the conversation, unavailable (why, and what fixes it). The open item is never attached: the session is about it already |
+| `ConfigPicker` | One of a session's config options (model, mode, effort…) | A menu of the agent's values (in groups when it gives some), showing the current one; a toggle for one that is on or off |
+| `ContextUsage` | How full a session's context is, and what it cost | A small bar, the share, the cost; in the warning colour from a share in percent (`warn_at`, 80 by default) |
+| `ContextChip` | Something attached to a message: a file, an image | Its mark and name; a remove button |
 | `ItemMark` | What an item is and where it comes from: its icon, its source's mark at the corner | On tabs, linked items |
 | `LinkedItem` | An item linked to the one on screen: mark, reference, relation, title | One line each; grouped, not behind a "+N" |
 | `ItemRef` | An item named in a text, as it is now: its icon in its state's colour and its reference | Live: reads the item from the `ItemDirectory`. Click opens it, hover shows its `ItemCard`, right click its menu (the directory's, the same everywhere); an unknown item stays text |

@@ -1,12 +1,15 @@
 use std::rc::Rc;
 
+use gpui_kit::component::Selectable;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::{AlertDialog as KitAlertDialog, Dialog as KitDialog};
 use gpui_kit::component::notification::Notification as KitNotification;
 use gpui_kit::component::popover::Popover as KitPopover;
 use gpui_kit::component::sheet::Sheet as KitSheet;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ClickEvent, ElementId, FontWeight, SharedString, Window, div};
+use gpui_kit::{
+    Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, SharedString, StyleRefinement, Window, div,
+};
 
 use crate::tokens::{ActiveDensity as _, Space, Typography, TypographyExt as _, Width};
 use crate::{AlertVariant, Button, Label};
@@ -28,15 +31,36 @@ fn description(description: Option<SharedString>) -> Option<impl IntoElement> {
     description.map(|description| Label::new(description).typography(Typography::Sm).muted(true))
 }
 
-/// Content floating by a [`Button`], opened by clicking it: a small form, details.
+/// Where an anchored [`Popover`] opens, from its anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PopoverSide {
+    /// Under it, its start edges aligned: the default.
+    #[default]
+    Below,
+    /// Over it, its start edges aligned: a list over a field at the bottom of a window.
+    Above,
+}
+
+type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Content floating by something: a small form, details, a list of choices.
 ///
-/// Follows [shadcn-svelte's popover](https://www.shadcn-svelte.com/docs/components/popover).
+/// Opened by clicking its [`Button`] ([`Popover::new`]); or anchored to a place and opened by its
+/// owner ([`Popover::anchored`]), as a list of suggestions over the field being typed in, which
+/// keeps the focus.
+///
+/// Follows [shadcn-svelte's popover](https://www.shadcn-svelte.com/docs/components/popover)
+/// (`Popover.Anchor` for the anchored form).
 #[derive(IntoElement)]
 pub struct Popover {
     id: ElementId,
-    trigger: Button,
+    trigger: Option<Button>,
     content: ContentBuilder,
-    open: bool,
+    default_open: bool,
+    open: Option<bool>,
+    side: PopoverSide,
+    keep_focus: Option<FocusHandle>,
+    on_dismiss: Option<DismissHandler>,
 }
 
 impl Popover {
@@ -47,29 +71,110 @@ impl Popover {
         content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         Self {
-            id: id.into(),
-            trigger,
-            content: Rc::new(content),
-            open: false,
+            trigger: Some(trigger),
+            ..Self::anchored(id, content)
         }
     }
 
-    /// Opens it when first drawn.
+    /// What `content` draws, attached where this element is laid out: an anchor of no size, put by
+    /// its owner along the edge it opens from, and open while [`Popover::open`] says so.
+    pub fn anchored(id: impl Into<ElementId>, content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        Self {
+            id: id.into(),
+            trigger: None,
+            content: Rc::new(content),
+            default_open: false,
+            open: None,
+            side: PopoverSide::Below,
+            keep_focus: None,
+            on_dismiss: None,
+        }
+    }
+
+    /// Opens it when first drawn; its button opens and closes it after.
     #[must_use]
     pub fn default_open(mut self, open: bool) -> Self {
-        self.open = open;
+        self.default_open = open;
         self
+    }
+
+    /// Whether it is open, decided by its owner.
+    #[must_use]
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = Some(open);
+        self
+    }
+
+    /// Where it opens from its anchor or button.
+    #[must_use]
+    pub fn side(mut self, side: PopoverSide) -> Self {
+        self.side = side;
+        self
+    }
+
+    /// Leaves the focus on `focus` while it is open, as a field being typed in.
+    #[must_use]
+    pub fn keep_focus(mut self, focus: &FocusHandle) -> Self {
+        self.keep_focus = Some(focus.clone());
+        self
+    }
+
+    /// What a click outside it or Escape in it does to a popover its owner opens: close it.
+    #[must_use]
+    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(handler));
+        self
+    }
+}
+
+/// The anchor of an anchored [`Popover`]: no size, no interaction.
+#[derive(IntoElement)]
+struct PopoverAnchor(bool);
+
+impl Selectable for PopoverAnchor {
+    fn selected(self, selected: bool) -> Self {
+        Self(selected)
+    }
+
+    fn is_selected(&self) -> bool {
+        self.0
+    }
+}
+
+impl RenderOnce for PopoverAnchor {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        div().w_full()
     }
 }
 
 impl RenderOnce for Popover {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let size = self.trigger.size_or(cx.density().size());
         let content = self.content;
-        KitPopover::new(self.id)
-            .trigger(self.trigger.into_kit(size))
-            .default_open(self.open)
-            .content(move |_, window, cx| content(window, cx))
+        let popover = KitPopover::new(self.id)
+            .anchor(match self.side {
+                PopoverSide::Below => Anchor::TopLeft,
+                PopoverSide::Above => Anchor::BottomLeft,
+            })
+            .default_open(self.default_open)
+            .when_some(self.open, KitPopover::open)
+            .when_some(self.keep_focus, |popover, focus| popover.track_focus(&focus))
+            .when_some(self.on_dismiss, |popover, handler| {
+                popover.on_open_change(move |open, window, cx| {
+                    if !open {
+                        handler(window, cx);
+                    }
+                })
+            })
+            .content(move |_, window, cx| content(window, cx));
+        match self.trigger {
+            Some(trigger) => {
+                let size = trigger.size_or(cx.density().size());
+                popover.trigger(trigger.into_kit(size))
+            }
+            None => popover
+                .trigger(PopoverAnchor(false))
+                .trigger_style(StyleRefinement::default().w_full()),
+        }
     }
 }
 

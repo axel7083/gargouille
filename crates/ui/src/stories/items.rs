@@ -5,26 +5,32 @@
     reason = "a story's canvas is a fixed size, not part of the interface"
 )]
 
-use gargouille_model::agent::{Location, PermissionKind, PlanStatus, ToolCall, ToolContent, ToolKind, ToolStatus};
+use gargouille_model::agent::{
+    Command, ConfigCategory, ConfigChoice, ConfigChoices, ConfigGroup, ConfigKind, ConfigOption, Location,
+    PermissionKind, PlanStatus, ToolCall, ToolContent, ToolKind, ToolStatus,
+};
 use gargouille_model::{ItemState, ItemType};
+use gpui_kit::base::input::Position;
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Hsla, Window, div, rems, size};
+use gpui_kit::{AnyElement, App, Entity, Hsla, Window, div, rems, size};
 
 use super::Story;
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Width};
 use crate::{
-    AgentState, AgentStatus, Author, Brief, Button, Card, CheckRow, CheckState, Comment, Composer, Confirmation,
-    ContextChip, Conversation, DiffStat, IconName, InputState, ItemCard, ItemIcon, ItemMark, ItemRef, ItemRow, Label,
-    LabelTag, LineStatus, LinkedItem, Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Plan,
-    Questionnaire, RelativeTime, Segment, SessionRow, SourceMark, StateTag, TimelineEvent, Trace, TraceLine,
-    WorkspaceSwitcher,
+    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, Card, CheckRow, CheckState, Comment, Composer,
+    ComposerState, ComposerStatus, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation, DiffStat,
+    DropdownMenu, IconName, InputState, ItemCard, ItemIcon, ItemMark, ItemRef, ItemRow, Label, LabelTag, LineStatus,
+    LinkedItem, Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Plan, Questionnaire, RelativeTime,
+    Segment, SessionRow, SourceMark, StateTag, TimelineEvent, Trace, TraceLine, WorkspaceSwitcher,
 };
 
 pub(super) fn stories() -> Vec<Story> {
     let mut stories = item_stories();
     stories.extend(agent_stories());
     stories.extend(turn_stories());
+    stories.extend(composer_stories());
     stories
 }
 
@@ -132,12 +138,6 @@ fn agent_stories() -> Vec<Story> {
             name: "messages",
             size: size(rems(40.), rems(16.)),
             render: messages,
-        },
-        Story {
-            component: "Composer",
-            name: "composer",
-            size: size(rems(36.), rems(9.)),
-            render: composer,
         },
         Story {
             component: "ContextChip",
@@ -472,19 +472,239 @@ fn messages(_: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-fn composer(window: &mut Window, cx: &mut App) -> AnyElement {
-    let state = window.use_keyed_state("composer-state", cx, |window, cx| {
-        InputState::new(window, cx).placeholder("Ask Claude about this merge request")
+/// A composer about `acme/infra!88`, kept under `key`, with `text` written in it once.
+fn composer_with(key: &'static str, text: &'static str, window: &mut Window, cx: &mut App) -> Entity<ComposerState> {
+    super::live::install(cx);
+    let state = window.use_keyed_state(key, cx, |window, cx| {
+        ComposerState::new("Ask Claude about acme/infra!88", window, cx).home(super::live::key("acme/infra!88"))
     });
-    Composer::new("composer", &state, "Message to Claude", "Send")
-        .context(ContextChip::new("chip-mr", "acme/infra!88").leading(SourceMark::new("chip-mr-mark", samples::GITLAB)))
-        .context(
-            ContextChip::new("chip-ticket", "KEY-1288").leading(SourceMark::new("chip-ticket-mark", samples::JIRA)),
+    if !text.is_empty() && state.read(cx).is_empty(cx) {
+        state.update(cx, |state, cx| {
+            state.input().update(cx, |input, cx| {
+                input.set_value(text, window, cx);
+                // Set while drawing, the caret stays at the start: put it after the text, where
+                // typing leaves it.
+                let end = u32::try_from(text.encode_utf16().count()).unwrap_or_default();
+                input.set_cursor_position(Position::new(0, end), window, cx);
+            });
+            state.changed(window, cx);
+        });
+    }
+    state
+}
+
+fn agent_menu() -> DropdownMenu {
+    DropdownMenu::new(
+        Button::new("agent", "Claude · Opus")
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm),
+        |_, _| {
+            Menu::new()
+                .item(MenuItem::new("Claude").checked(true))
+                .item(MenuItem::new("Codex"))
+        },
+    )
+}
+
+fn composer(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = composer_with(
+        "composer-state",
+        "Backport acme/widget#40 to 1.3 once !88 is merged, and add a line to KEY-1288 ",
+        window,
+        cx,
+    );
+    Composer::new("composer", &state, "Message to Claude", "Send", "Stop")
+        .attachment(
+            ContextChip::new("file", "release.yaml")
+                .leading(Icon::new(IconName::File))
+                .on_remove("Remove release.yaml", |_, _, _| {}),
         )
-        .agent(
-            crate::Button::new("agent", "Claude · Opus")
-                .variant(crate::ButtonVariant::Ghost)
-                .size(ControlSize::Sm),
+        .agent(agent_menu())
+        .setting(model_picker())
+        .setting(mode_picker())
+        .usage(ContextUsage::new("usage", 124_000, 200_000, "62% of the context used").cost("$0.42"))
+        .into_any_element()
+}
+
+/// The model, in groups, as an agent offers it.
+fn model_picker() -> ConfigPicker {
+    let choice = |value: &str, name: &str| ConfigChoice {
+        value: value.into(),
+        name: name.into(),
+        description: None,
+    };
+    ConfigPicker::new(
+        "model",
+        ConfigOption {
+            id: "model".into(),
+            name: "Model".into(),
+            description: None,
+            category: Some(ConfigCategory::Model),
+            kind: ConfigKind::Select {
+                current: "opus".into(),
+                options: ConfigChoices::Grouped(vec![
+                    ConfigGroup {
+                        id: "latest".into(),
+                        name: "Latest".into(),
+                        options: vec![choice("opus", "Opus"), choice("sonnet", "Sonnet")],
+                    },
+                    ConfigGroup {
+                        id: "fast".into(),
+                        name: "Fast".into(),
+                        options: vec![choice("haiku", "Haiku")],
+                    },
+                ]),
+            },
+        },
+        |_, _, _| {},
+    )
+}
+
+fn mode_picker() -> ConfigPicker {
+    ConfigPicker::new(
+        "mode",
+        ConfigOption {
+            id: "mode".into(),
+            name: "Mode".into(),
+            description: None,
+            category: Some(ConfigCategory::Mode),
+            kind: ConfigKind::Select {
+                current: "plan".into(),
+                options: ConfigChoices::Flat(vec![
+                    ConfigChoice {
+                        value: "default".into(),
+                        name: "Ask before edits".into(),
+                        description: None,
+                    },
+                    ConfigChoice {
+                        value: "plan".into(),
+                        name: "Plan".into(),
+                        description: None,
+                    },
+                ]),
+            },
+        },
+        |_, _, _| {},
+    )
+}
+
+fn config_pickers(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(Space::Xs)
+        .child(model_picker())
+        .child(mode_picker())
+        .child(ConfigPicker::new(
+            "fast",
+            ConfigOption {
+                id: "fast".into(),
+                name: "Fast".into(),
+                description: None,
+                category: Some(ConfigCategory::Speed),
+                kind: ConfigKind::Boolean { current: true },
+            },
+            |_, _, _| {},
+        ))
+        .into_any_element()
+}
+
+fn context_usage(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Sm)
+        .child(ContextUsage::new("low", 18_000, 200_000, "9% of the context used"))
+        .child(ContextUsage::new("high", 186_000, 200_000, "93% of the context used").cost("$1.87"))
+        .child(ContextUsage::new("custom", 124_000, 200_000, "62% of the context used").warn_at(60))
+        .into_any_element()
+}
+
+fn composer_commands(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = composer_with("composer-commands-state", "", window, cx);
+    if state.read(cx).is_empty(cx) {
+        let command = |name: &str, description: &str, hint: Option<&str>| Command {
+            name: name.into(),
+            description: description.into(),
+            input_hint: hint.map(Into::into),
+        };
+        state.update(cx, |state, cx| {
+            state.set_commands(
+                vec![
+                    command("review", "Review the changes of the branch", None),
+                    command(
+                        "compact",
+                        "Summarise the conversation to free the context",
+                        Some("what to keep"),
+                    ),
+                    command("release-notes", "Draft the release notes", None),
+                ],
+                cx,
+            );
+            state.input().update(cx, |input, cx| {
+                input.set_value("/re", window, cx);
+                input.set_cursor_position(Position::new(0, 3), window, cx);
+            });
+            state.changed(window, cx);
+        });
+    }
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(
+            Composer::new("composer-commands", &state, "Message to Claude", "Send", "Stop")
+                .agent(agent_menu())
+                .hint("Enter to insert · Esc to close"),
+        )
+        .into_any_element()
+}
+
+fn composer_mention(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = composer_with("composer-mention-state", "Does it wait for @rel", window, cx);
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(
+            Composer::new("composer-mention", &state, "Message to Claude", "Send", "Stop")
+                .agent(agent_menu())
+                .hint("Enter to insert · Esc to close"),
+        )
+        .into_any_element()
+}
+
+fn composer_states(window: &mut Window, cx: &mut App) -> AnyElement {
+    let working = composer_with("composer-working", "", window, cx);
+    let waiting = composer_with("composer-waiting", "", window, cx);
+    let unavailable = composer_with("composer-unavailable", "", window, cx);
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Md)
+        .child(
+            Composer::new("working", &working, "Message to Claude", "Send", "Stop")
+                .status(ComposerStatus::Working)
+                .agent(agent_menu()),
+        )
+        .child(
+            Composer::new("waiting", &waiting, "Message to Claude", "Send", "Stop")
+                .status(ComposerStatus::Waiting("Claude waits for your answer above".into()))
+                .agent(agent_menu()),
+        )
+        .child(
+            Composer::new("unavailable", &unavailable, "Message to Claude", "Send", "Stop").status(
+                ComposerStatus::Unavailable {
+                    reason: "Claude Code needs you to sign in.".into(),
+                    action: Some(
+                        Button::new("sign-in", "Sign in")
+                            .size(ControlSize::Sm)
+                            .into_any_element(),
+                    ),
+                },
+            ),
         )
         .into_any_element()
 }
@@ -544,6 +764,48 @@ fn linked_items(_: &mut Window, _: &mut App) -> AnyElement {
             "Add the 1.3 release files",
         ))
         .into_any_element()
+}
+
+/// Where the user writes to the agent.
+fn composer_stories() -> Vec<Story> {
+    vec![
+        Story {
+            component: "Composer",
+            name: "composer",
+            size: size(rems(48.), rems(10.)),
+            render: composer,
+        },
+        Story {
+            component: "Composer",
+            name: "composer-mention",
+            size: size(rems(48.), rems(20.)),
+            render: composer_mention,
+        },
+        Story {
+            component: "Composer",
+            name: "composer-commands",
+            size: size(rems(48.), rems(20.)),
+            render: composer_commands,
+        },
+        Story {
+            component: "ConfigPicker",
+            name: "config-pickers",
+            size: size(rems(36.), rems(3.)),
+            render: config_pickers,
+        },
+        Story {
+            component: "ContextUsage",
+            name: "context-usage",
+            size: size(rems(20.), rems(7.)),
+            render: context_usage,
+        },
+        Story {
+            component: "Composer",
+            name: "composer-states",
+            size: size(rems(48.), rems(22.)),
+            render: composer_states,
+        },
+    ]
 }
 
 /// The parts of an agent's turn.

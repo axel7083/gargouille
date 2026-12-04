@@ -26,7 +26,7 @@ use crate::samples;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{
     AgentState, AgentStatus, AppFrame, Author, Avatar, Button, ButtonVariant, Card, Collapsible, Composer,
-    DocumentHead, DropdownMenu, GroupedList, IconName, InputState, Island, ItemMark, ItemRow, Label, LineStatus,
+    ComposerState, DocumentHead, DropdownMenu, GroupedList, IconName, Island, ItemMark, ItemRow, Label, LineStatus,
     LinkedItem, ListGroup, Marker, Menu, MenuItem, Message, PanelHeader, Rail, RailItem, SessionRow, SidePanel,
     SourceMark, Tab, TabBar, TabVariant, Trace, TraceLine,
 };
@@ -395,7 +395,7 @@ fn made(id: &'static str, mark: ItemMark, text: &'static str) -> Marker {
 /// opens them.
 fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     let input = window.use_keyed_state("session-composer", cx, |window, cx| {
-        InputState::new(window, cx).placeholder("Ask Claude")
+        ComposerState::new("Ask Claude", window, cx)
     });
     let conversation = column()
         .size_full()
@@ -432,7 +432,7 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         )
         .child(
             div().w_full().max_w(Width::Reading).mx_auto().px(Space::Lg).pb(Space::Md).child(
-                Composer::new("session-box", &input, "Message to Claude", "Send").agent(DropdownMenu::new(
+                Composer::new("session-box", &input, "Message to Claude", "Send", "Stop").agent(DropdownMenu::new(
                     Button::new("agent", "Claude · Opus").variant(ButtonVariant::Ghost).size(ControlSize::Sm),
                     |_, _| Menu::new().item(MenuItem::new("Claude").checked(true)),
                 )),
@@ -648,7 +648,7 @@ fn step(
 fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     let list = views_list("v-tasks");
     let input = window.use_keyed_state("task-composer", cx, |window, cx| {
-        InputState::new(window, cx).placeholder("Ask Claude about KEY-1288")
+        ComposerState::new("Ask Claude about KEY-1288", window, cx)
     });
     let plan = Card::new("plan")
         .label("Plan")
@@ -735,7 +735,7 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
                         "acme/infra!103 still calls the renamed tasks, so step 3 comes before the approval. I have a fix ready for it.",
                     ))),
             )
-            .child(div().w_full().max_w(Width::Reading).mx_auto().px(Space::Lg).pb(Space::Md).child(Composer::new("task-box", &input, "Message to Claude", "Send"))),
+            .child(div().w_full().max_w(Width::Reading).mx_auto().px(Space::Lg).pb(Space::Md).child(Composer::new("task-box", &input, "Message to Claude", "Send", "Stop"))),
     );
     let details = ticket_details(cx);
     frame(

@@ -54,6 +54,12 @@ pub trait ItemDirectory {
 
     /// What can be done with `key`, on right click: the same menu wherever the item is shown.
     fn menu(&self, key: &ItemKey, window: &mut Window, cx: &mut App) -> Menu;
+
+    /// The items that match `query` (typed after `@`), the most likely first; none by default.
+    fn suggest(&self, query: &str, cx: &mut App) -> Vec<ItemKey> {
+        let _ = (query, cx);
+        Vec::new()
+    }
 }
 
 /// The directory in use, set once by the app (or a story).
@@ -87,6 +93,14 @@ pub fn menu(key: &ItemKey, window: &mut Window, cx: &mut App) -> Menu {
     match cx.try_global::<Directory>().map(|directory| directory.0.clone()) {
         Some(directory) => directory.menu(key, window, cx),
         None => Menu::new(),
+    }
+}
+
+/// The items that match `query`, with the directory in use; none without one.
+pub fn suggest(query: &str, cx: &mut App) -> Vec<ItemKey> {
+    match cx.try_global::<Directory>().map(|directory| directory.0.clone()) {
+        Some(directory) => directory.suggest(query, cx),
+        None => Vec::new(),
     }
 }
 

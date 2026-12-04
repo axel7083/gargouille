@@ -4,6 +4,7 @@ mod choice;
 mod field;
 mod select;
 mod text;
+pub mod typeahead;
 
 pub use choice::{Checkbox, RadioGroup, Switch};
 pub use field::{Field, Form};

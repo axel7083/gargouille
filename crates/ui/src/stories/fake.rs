@@ -9,10 +9,10 @@ use gpui_kit::{AnyElement, App, Div, FontWeight, Window, div};
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Composer, Conversation,
-    DescriptionList, DropdownMenu, GroupedList, IconName, InputState, ItemMark, ItemRow, Label, LineStatus, ListGroup,
-    Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Questionnaire, RelativeTime, Segment, SourceMark,
-    StatusBar, Trace, TraceLine,
+    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Composer, ComposerState,
+    Conversation, DescriptionList, DropdownMenu, GroupedList, IconName, ItemMark, ItemRow, Label, LineStatus,
+    ListGroup, Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Questionnaire, RelativeTime, Segment,
+    SourceMark, StatusBar, Trace, TraceLine,
 };
 
 /// How the agent sorted an item.
@@ -271,7 +271,7 @@ pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
     super::live::install(cx);
     let home = super::live::key("acme/infra!88");
     let input = window.use_keyed_state("composer", cx, |window, cx| {
-        InputState::new(window, cx).placeholder("Ask Claude about acme/infra!88")
+        ComposerState::new("Ask Claude about acme/infra!88", window, cx)
     });
     let rows = window.use_keyed_state("conversation-rows", cx, |_, cx| MessageScrollerState::new(ROWS, cx));
     column()
@@ -290,16 +290,18 @@ pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
                 .px(Space::Lg)
                 .pb(Space::Md)
                 .child(
-                    Composer::new("composer-box", &input, "Message to Claude", "Send").agent(DropdownMenu::new(
-                        Button::new("agent", "Claude · Opus")
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Sm),
-                        |_, _| {
-                            Menu::new()
-                                .item(MenuItem::new("Claude").checked(true))
-                                .item(MenuItem::new("Codex"))
-                        },
-                    )),
+                    Composer::new("composer-box", &input, "Message to Claude", "Send", "Stop").agent(
+                        DropdownMenu::new(
+                            Button::new("agent", "Claude · Opus")
+                                .variant(ButtonVariant::Ghost)
+                                .size(ControlSize::Sm),
+                            |_, _| {
+                                Menu::new()
+                                    .item(MenuItem::new("Claude").checked(true))
+                                    .item(MenuItem::new("Codex"))
+                            },
+                        ),
+                    ),
                 ),
         )
 }

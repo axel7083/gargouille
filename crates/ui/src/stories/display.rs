@@ -80,7 +80,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             component: "Progress",
             name: "progress",
-            size: size(rems(24.), rems(5.)),
+            size: size(rems(24.), rems(6.)),
             render: progress,
         },
         Story {
@@ -243,6 +243,7 @@ fn progress(_: &mut Window, _: &mut App) -> AnyElement {
         .child(Progress::new("none", "Downloading").value(0.))
         .child(Progress::new("some", "Downloading").value(40.))
         .child(Progress::new("all", "Downloading").value(100.))
+        .child(Progress::new("warning", "Context used").value(90.).warning(true))
         .into_any_element()
 }
 

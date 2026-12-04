@@ -19,6 +19,7 @@ icon_assets!(
         Repeat,
         ShieldCheck,
         ShieldQuestionMark,
+        SquareSlash,
         SquareTerminal,
         Trash,
         Wrench,

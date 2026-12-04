@@ -17,11 +17,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use gargouille_model::{Action, CheckStatus, Item, ItemKey, ItemRef, Section};
+use gargouille_model::{Action, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, Label, Section, Timestamp};
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
-    Account, Auth, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched, LiveSpec, Poll,
-    Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
+    Account, Auth, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched,
+    GitAccess, LiveSpec, Lookup, Poll, Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -97,6 +97,15 @@ impl SourceKind for GitHub {
             Arc::new(read),
             Arc::new(write),
         )))
+    }
+
+    fn git_access(&self, connection: &ConnectionConfig) -> Option<GitAccess> {
+        Some(GitAccess {
+            base_url: format!("https://{}/", host(&connection.url)?),
+            // A token is the password of any user name; this one also suits GitHub Apps' tokens.
+            username: "x-access-token",
+            change_refs: "refs/pull",
+        })
     }
 
     fn feed_options(&self, feed: &str) -> &'static [&'static str] {
@@ -235,6 +244,44 @@ impl Connector for GitHubConnector {
         running.then_some(LiveSpec { every: LIVE_EVERY })
     }
 
+    fn lookup<'a>(&'a self, query: &'a Lookup) -> BoxFuture<'a, Result<Vec<Item>>> {
+        Box::pin(async move {
+            let Lookup::Branch { repository, branch } = query else {
+                return Err(Error::Unsupported);
+            };
+            // GitHub names a head `owner:branch`: the repository's own branches, not a fork's.
+            let owner = repository.split('/').next().unwrap_or_default();
+            let pulls: Vec<api::PullSummary> = self
+                .read
+                .send(
+                    Request::get(format!("/repos/{repository}/pulls"))
+                        .query("head", format!("{owner}:{branch}"))
+                        .query("state", "all"),
+                )
+                .await?
+                .json()?;
+            Ok(pulls.into_iter().map(|pull| self.pull_item(repository, pull)).collect())
+        })
+    }
+
+    fn open_change<'a>(&'a self, repository: &'a str, change: &'a ChangeRequest) -> BoxFuture<'a, Result<Item>> {
+        Box::pin(async move {
+            let pull: api::PullSummary = self
+                .write
+                .send(
+                    Request::new(Method::Post, format!("/repos/{repository}/pulls")).json(serde_json::json!({
+                        "title": change.title,
+                        "body": change.body,
+                        "head": change.head,
+                        "base": change.base,
+                    })),
+                )
+                .await?
+                .json()?;
+            Ok(self.pull_item(repository, pull))
+        })
+    }
+
     fn actions(&self, _item: &Item, _sections: &[Section]) -> Vec<Action> {
         vec![Action::MarkDone]
     }
@@ -257,6 +304,42 @@ impl Connector for GitHubConnector {
                 _ => Err(Error::Unsupported),
             }
         })
+    }
+}
+
+impl GitHubConnector {
+    /// The item of pull request `pull` of `repository`.
+    fn pull_item(&self, repository: &str, pull: api::PullSummary) -> Item {
+        let state = if pull.merged_at.is_some() {
+            ItemState::Merged
+        } else if pull.state == "closed" {
+            ItemState::Closed
+        } else if pull.draft {
+            ItemState::Draft
+        } else {
+            ItemState::Open
+        };
+        Item {
+            key: ItemKey::change(KIND, &self.host, repository, pull.number),
+            connection: self.connection.clone(),
+            item_type: ItemType::PullRequest,
+            title: pull.title,
+            state,
+            url: pull.html_url,
+            author: pull.user.as_ref().map(|user| user.login.clone()),
+            author_is_bot: pull.user.as_ref().is_some_and(api::User::is_bot),
+            created_at: pull.created_at.as_deref().and_then(Timestamp::parse),
+            updated_at: Timestamp::parse(&pull.updated_at).unwrap_or(Timestamp(0)),
+            labels: pull
+                .labels
+                .into_iter()
+                .map(|label| Label {
+                    name: label.name,
+                    color: label.color,
+                })
+                .collect(),
+            ext: None,
+        }
     }
 }
 

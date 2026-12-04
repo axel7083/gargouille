@@ -113,6 +113,9 @@ pub struct StartOptions {
     pub about: Option<SessionAbout>,
     /// Instructions Gargouille trusts, for the whole session; blank is none.
     pub system_prompt: Option<String>,
+    /// Where it works in git: the folder is then the clone, and the session runs in a worktree
+    /// of it (or in the clone itself).
+    pub worktree: Option<super::WorktreeRequest>,
 }
 
 /// A stored session, as lists show it.

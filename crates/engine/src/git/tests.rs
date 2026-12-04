@@ -1,0 +1,613 @@
+//! Gargouille's git against real repositories in a temporary directory: a bare repository as the
+//! forge (a `file://` URL), never the network. The user's git configuration is kept out (a
+//! scratch `HOME` and global configuration, no system one).
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use gargouille_model::agent::{SessionKey, SnapshotPoint};
+use gargouille_source::GitAccess;
+
+use super::process::{Credentials, Git, Run};
+use super::{repo, snapshot};
+use crate::tests::TempDir;
+
+const TOKEN: &str = "gargouille-test-token-5f3a";
+
+/// Runs `future` on a runtime of its own: git runs as tokio processes.
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+/// A scratch git setup in a temporary directory: its configuration, and what runs git there.
+pub(crate) struct Scratch {
+    pub(crate) dir: TempDir,
+}
+
+impl Scratch {
+    pub(crate) fn new() -> Self {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(dir.0.join("home")).unwrap();
+        std::fs::write(
+            dir.0.join("gitconfig"),
+            "[init]\n\tdefaultBranch = main\n[user]\n\tname = Test\n\temail = test@example.com\n\
+             [protocol \"file\"]\n\tallow = always\n[advice]\n\tdetachedHead = false\n",
+        )
+        .unwrap();
+        Self { dir }
+    }
+
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.dir.0.join(name)
+    }
+
+    /// The environment that keeps the user's git configuration out.
+    pub(crate) fn environment(&self) -> Vec<(String, String)> {
+        vec![
+            ("HOME".into(), self.path("home").display().to_string()),
+            ("GIT_CONFIG_GLOBAL".into(), self.path("gitconfig").display().to_string()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ]
+    }
+
+    pub(crate) fn git(&self) -> Git {
+        Git::new(None, self.environment(), self.path("no-hooks"))
+    }
+
+    /// Runs git in `dir` for the test's own setup; its output.
+    pub(crate) fn run(&self, dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .envs(self.environment())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// A forge: bare repository `acme/widget` with `main` (one commit) and pull request 7's head
+    /// (a commit on top), under `remote/`; its `file://` base URL.
+    pub(crate) fn forge(&self) -> String {
+        let seed = self.path("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        self.run(&seed, &["init", "-q"]);
+        std::fs::write(seed.join("README.md"), "widget\n").unwrap();
+        std::fs::write(seed.join(".gitignore"), "*.log\n").unwrap();
+        self.run(&seed, &["add", "-A"]);
+        self.run(&seed, &["commit", "-qm", "first"]);
+        let bare = self.path("remote/acme/widget.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        self.run(&bare, &["init", "-q", "--bare"]);
+        self.run(&seed, &["push", "-q", bare.to_str().unwrap(), "main"]);
+        std::fs::write(seed.join("fix.txt"), "the fix\n").unwrap();
+        self.run(&seed, &["add", "-A"]);
+        self.run(&seed, &["commit", "-qm", "the fix"]);
+        self.run(&seed, &["push", "-q", bare.to_str().unwrap(), "HEAD:refs/pull/7/head"]);
+        file_url(&self.path("remote"))
+    }
+
+    /// The user's clone of the forge's `acme/widget`.
+    pub(crate) fn clone_of(&self, base: &str) -> PathBuf {
+        let clone = self.path("clone");
+        self.run(
+            &self.dir.0,
+            &["clone", "-q", &format!("{base}acme/widget.git"), "clone"],
+        );
+        clone
+    }
+}
+
+/// `dir` as a `file://` URL ending with `/`.
+pub(crate) fn file_url(dir: &Path) -> String {
+    let path = dir.display().to_string().replace('\\', "/");
+    if path.starts_with('/') {
+        format!("file://{path}/")
+    } else {
+        format!("file:///{path}/")
+    }
+}
+
+fn access(base: &str) -> GitAccess {
+    GitAccess {
+        base_url: base.to_owned(),
+        username: "x-access-token",
+        change_refs: "refs/pull",
+    }
+}
+
+/// Every file under `dir` holding `needle`.
+pub(crate) fn files_holding(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_holding(&path, needle));
+        } else if std::fs::read(&path).is_ok_and(|bytes| bytes.windows(needle.len()).any(|window| window == needle)) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// The token goes to git in its environment only, as an HTTP header scoped to the forge, with
+/// terminal prompts off; never in an argument. Without credentials, nothing of the kind.
+#[test]
+fn a_token_reaches_git_only_in_its_environment_scoped_to_the_forge() {
+    let scratch = Scratch::new();
+    let git = scratch.git();
+    let credentials = Credentials::new(&access("https://github.com/"), TOKEN);
+    let dir = scratch.dir.0.clone();
+
+    let command = git
+        .command(&Run::new(&dir, ["fetch", "https://github.com/acme/widget.git"]).credentials(Some(&credentials)))
+        .unwrap();
+    let envs: BTreeMap<String, Option<String>> = command
+        .as_std()
+        .get_envs()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.map(|value| value.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    let basic = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        format!("x-access-token:{TOKEN}"),
+    );
+    assert_eq!(envs["GIT_CONFIG_COUNT"].as_deref(), Some("1"));
+    assert_eq!(
+        envs["GIT_CONFIG_KEY_0"].as_deref(),
+        Some("http.https://github.com/.extraHeader")
+    );
+    assert_eq!(
+        envs["GIT_CONFIG_VALUE_0"].as_deref(),
+        Some(format!("Authorization: Basic {basic}").as_str())
+    );
+    assert_eq!(envs["GIT_TERMINAL_PROMPT"].as_deref(), Some("0"));
+    // Gargouille's own pointers to a repository are not given on.
+    assert_eq!(envs["GIT_DIR"], None);
+    let args: Vec<&OsStr> = command.as_std().get_args().collect();
+    assert!(
+        args.iter().all(|arg| {
+            let arg = arg.to_string_lossy();
+            !arg.contains(TOKEN) && !arg.contains(&basic)
+        }),
+        "{args:?}"
+    );
+    // Hooks off: nothing of the repository runs with the token in its environment.
+    assert!(
+        args.iter()
+            .any(|arg| arg.to_string_lossy().starts_with("core.hooksPath="))
+    );
+
+    let without = git.command(&Run::new(&dir, ["status"])).unwrap();
+    assert!(
+        without
+            .as_std()
+            .get_envs()
+            .all(|(name, _)| !name.to_string_lossy().starts_with("GIT_CONFIG_KEY"))
+    );
+    assert!(!format!("{credentials:?}").contains(TOKEN));
+}
+
+/// What git says is redacted before it is told: the token in no form appears in an error.
+#[test]
+fn what_git_says_is_redacted() {
+    let scratch = Scratch::new();
+    let git = scratch.git();
+    let credentials = Credentials::new(&access("https://github.com/"), TOKEN);
+    let dir = scratch.dir.0.clone();
+    let missing = format!("{}{TOKEN}", file_url(&scratch.path("nowhere")));
+
+    let error = block_on(git.output(Run::new(&dir, ["fetch", missing.as_str()]).credentials(Some(&credentials))))
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains(TOKEN), "{error}");
+    assert!(error.contains("{redacted}"), "{error}");
+}
+
+/// A snapshot holds the working tree's files, untracked ones too, ignored ones not, and touches
+/// neither `HEAD`, the index, the working tree nor a branch. Nothing changed: no new snapshot.
+/// Each has the previous one as its parent; diffs between them, from the base, to now.
+#[test]
+fn snapshots_hold_the_working_tree_and_touch_nothing() {
+    let scratch = Scratch::new();
+    let base = scratch.forge();
+    let clone = scratch.clone_of(&base);
+    let git = scratch.git();
+    let session = SessionKey(5);
+    std::fs::write(clone.join("README.md"), "widget, changed\n").unwrap();
+    std::fs::write(clone.join("new.txt"), "untracked\n").unwrap();
+    std::fs::write(clone.join("debug.log"), "ignored\n").unwrap();
+    scratch.run(&clone, &["add", "README.md"]);
+    let head = scratch.run(&clone, &["rev-parse", "HEAD"]);
+    let index = std::fs::read(clone.join(".git/index")).unwrap();
+    let status = scratch.run(&clone, &["status", "--porcelain"]);
+    let branches = scratch.run(&clone, &["for-each-ref", "refs/heads", "refs/remotes"]);
+
+    let first = block_on(snapshot::take(&git, &clone, session)).unwrap().unwrap();
+
+    assert_eq!(first.number, 1);
+    assert_eq!(scratch.run(&clone, &["rev-parse", "HEAD"]), head);
+    assert_eq!(std::fs::read(clone.join(".git/index")).unwrap(), index);
+    assert_eq!(scratch.run(&clone, &["status", "--porcelain"]), status);
+    assert_eq!(
+        scratch.run(&clone, &["for-each-ref", "refs/heads", "refs/remotes"]),
+        branches
+    );
+    assert_eq!(scratch.run(&clone, &["rev-parse", "refs/gargouille/5/1"]), first.commit);
+    assert_eq!(scratch.run(&clone, &["rev-parse", "refs/gargouille/5/1^"]), head);
+    let files = scratch.run(&clone, &["ls-tree", "-r", "--name-only", "refs/gargouille/5/1"]);
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        [".gitignore", "README.md", "new.txt"]
+    );
+    assert_eq!(
+        scratch.run(&clone, &["show", "refs/gargouille/5/1:README.md"]),
+        "widget, changed"
+    );
+
+    // Nothing changed since: none.
+    assert_eq!(block_on(snapshot::take(&git, &clone, session)).unwrap(), None);
+
+    std::fs::write(clone.join("new.txt"), "untracked, changed\n").unwrap();
+    let second = block_on(snapshot::take(&git, &clone, session)).unwrap().unwrap();
+    assert_eq!(second.number, 2);
+    assert_eq!(
+        scratch.run(&clone, &["rev-parse", "refs/gargouille/5/2^"]),
+        first.commit
+    );
+    let listed = block_on(snapshot::list(&git, &clone, session)).unwrap();
+    assert_eq!(listed, [first.clone(), second.clone()]);
+    // Another session's are its own.
+    assert_eq!(
+        block_on(snapshot::list(&git, &clone, SessionKey(6))).unwrap(),
+        Vec::new()
+    );
+
+    let between = block_on(snapshot::diff(
+        &git,
+        &clone,
+        session,
+        SnapshotPoint::Snapshot(1),
+        SnapshotPoint::Snapshot(2),
+    ))
+    .unwrap();
+    assert!(between.contains("+untracked, changed"), "{between}");
+    assert!(!between.contains("README.md"), "{between}");
+    let from_base = block_on(snapshot::diff(
+        &git,
+        &clone,
+        session,
+        SnapshotPoint::Base,
+        SnapshotPoint::Snapshot(1),
+    ))
+    .unwrap();
+    assert!(
+        from_base.contains("+widget, changed") && from_base.contains("new.txt"),
+        "{from_base}"
+    );
+    std::fs::write(clone.join("later.txt"), "after the turn\n").unwrap();
+    let since = block_on(snapshot::diff(
+        &git,
+        &clone,
+        session,
+        SnapshotPoint::Snapshot(2),
+        SnapshotPoint::Now,
+    ))
+    .unwrap();
+    assert!(
+        since.contains("+after the turn") && !since.contains("debug.log"),
+        "{since}"
+    );
+    assert!(
+        block_on(snapshot::diff(
+            &git,
+            &clone,
+            session,
+            SnapshotPoint::Snapshot(9),
+            SnapshotPoint::Now
+        ))
+        .is_err()
+    );
+    // Still untouched.
+    assert_eq!(std::fs::read(clone.join(".git/index")).unwrap(), index);
+}
+
+/// A repository without a commit yet is snapshotted too: the first snapshot has no parent.
+#[test]
+fn a_repository_without_a_commit_is_snapshotted() {
+    let scratch = Scratch::new();
+    let dir = scratch.path("empty");
+    std::fs::create_dir_all(&dir).unwrap();
+    scratch.run(&dir, &["init", "-q"]);
+    let git = scratch.git();
+    assert_eq!(block_on(snapshot::take(&git, &dir, SessionKey(1))).unwrap(), None);
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    let first = block_on(snapshot::take(&git, &dir, SessionKey(1))).unwrap().unwrap();
+    assert_eq!(first.number, 1);
+    let diff = block_on(snapshot::diff(
+        &git,
+        &dir,
+        SessionKey(1),
+        SnapshotPoint::Base,
+        SnapshotPoint::Snapshot(1),
+    ))
+    .unwrap();
+    assert!(diff.contains("+a"), "{diff}");
+}
+
+/// A worktree at a pull request's head: its ref fetched into a local one, the worktree on a new
+/// branch there. Removed with its branch; never the clone, nor anything outside the root.
+#[test]
+fn a_worktree_is_added_at_a_fetched_ref_and_removed_only_under_the_root() {
+    let scratch = Scratch::new();
+    let base = scratch.forge();
+    let clone = scratch.clone_of(&base);
+    let git = scratch.git();
+    let url = format!("{base}acme/widget.git");
+    let root = scratch.path("worktrees");
+    let path = root.join("w1");
+    let pull = scratch.run(
+        &scratch.path("remote/acme/widget.git"),
+        &["rev-parse", "refs/pull/7/head"],
+    );
+
+    assert_eq!(
+        block_on(repo::default_branch(&git, &clone, &url, None)).unwrap(),
+        "refs/heads/main"
+    );
+    block_on(repo::fetch(
+        &git,
+        &clone,
+        &url,
+        "refs/pull/7/head",
+        "refs/gargouille/fetch/w1",
+        None,
+    ))
+    .unwrap();
+    block_on(repo::add_worktree(
+        &git,
+        &clone,
+        &path,
+        "gargouille/w1",
+        "refs/gargouille/fetch/w1",
+    ))
+    .unwrap();
+
+    assert_eq!(scratch.run(&path, &["rev-parse", "HEAD"]), pull);
+    assert_eq!(scratch.run(&path, &["branch", "--show-current"]), "gargouille/w1");
+    assert_eq!(top(&git, &path), std::fs::canonicalize(&path).unwrap());
+    // The clone's own checkout is untouched.
+    assert_eq!(scratch.run(&clone, &["branch", "--show-current"]), "main");
+
+    // Never the clone, nor a path outside the root.
+    assert!(block_on(repo::remove_worktree(&git, &root, &clone, &clone, None)).is_err());
+    assert!(
+        block_on(repo::remove_worktree(
+            &git,
+            &scratch.path("elsewhere"),
+            &clone,
+            &path,
+            None
+        ))
+        .is_err()
+    );
+    assert!(path.exists() && clone.join("README.md").exists());
+
+    std::fs::write(path.join("work.txt"), "unsaved work\n").unwrap();
+    block_on(repo::remove_worktree(&git, &root, &clone, &path, Some("gargouille/w1"))).unwrap();
+    assert!(!path.exists());
+    assert!(clone.join("README.md").exists());
+    assert_eq!(scratch.run(&clone, &["branch", "--list", "gargouille/w1"]), "");
+    assert_eq!(
+        scratch
+            .run(&clone, &["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        1
+    );
+}
+
+fn top(git: &Git, dir: &Path) -> PathBuf {
+    std::fs::canonicalize(block_on(repo::top_level(git, dir)).unwrap()).unwrap()
+}
+
+/// After a fetch, a worktree, a push and a clone with a token, it is nowhere on disk: not in a
+/// remote URL, the configuration, a credential store, the forge.
+#[test]
+fn the_token_is_never_written_to_disk() {
+    let scratch = Scratch::new();
+    let base = scratch.forge();
+    let clone = scratch.clone_of(&base);
+    let git = scratch.git();
+    let url = format!("{base}acme/widget.git");
+    let credentials = Credentials::new(&access(&base), TOKEN);
+    let path = scratch.path("worktrees/w1");
+
+    block_on(repo::fetch(
+        &git,
+        &clone,
+        &url,
+        "refs/pull/7/head",
+        "refs/gargouille/fetch/w1",
+        Some(&credentials),
+    ))
+    .unwrap();
+    block_on(repo::add_worktree(
+        &git,
+        &clone,
+        &path,
+        "gargouille/w1",
+        "refs/gargouille/fetch/w1",
+    ))
+    .unwrap();
+    block_on(repo::push(&git, &path, &url, "fix-from-gargouille", Some(&credentials))).unwrap();
+    block_on(repo::clone(
+        &git,
+        &url,
+        &scratch.path("clones/acme/widget"),
+        Some(&credentials),
+    ))
+    .unwrap();
+
+    let basic = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        format!("x-access-token:{TOKEN}"),
+    );
+    for needle in [TOKEN, basic.as_str()] {
+        assert_eq!(files_holding(&scratch.dir.0, needle.as_bytes()), Vec::<PathBuf>::new());
+    }
+    assert_eq!(
+        scratch.run(
+            &scratch.path("remote/acme/widget.git"),
+            &["rev-parse", "refs/heads/fix-from-gargouille"]
+        ),
+        scratch.run(&path, &["rev-parse", "HEAD"])
+    );
+    let config = scratch.run(&clone, &["config", "--list", "--show-origin"]);
+    assert!(!config.contains(TOKEN) && !config.contains("extraheader"), "{config}");
+}
+
+/// A push is never forced: a branch that moved elsewhere is refused.
+#[test]
+fn a_push_is_never_forced() {
+    let scratch = Scratch::new();
+    let base = scratch.forge();
+    let clone = scratch.clone_of(&base);
+    let git = scratch.git();
+    let url = format!("{base}acme/widget.git");
+    // The forge's `main` has the first commit; the pull request's head is not on it: a push of
+    // an older commit onto the pull request's ref is not a fast-forward.
+    block_on(repo::push(&git, &clone, &url, "main", None)).unwrap();
+    scratch.run(&clone, &["checkout", "-q", "--detach", "HEAD"]);
+    std::fs::write(clone.join("other.txt"), "other\n").unwrap();
+    scratch.run(&clone, &["add", "-A"]);
+    scratch.run(&clone, &["commit", "-qm", "other"]);
+    scratch.run(&clone, &["push", "-q", "origin", "HEAD:refs/heads/moved"]);
+    scratch.run(&clone, &["reset", "-q", "--hard", "HEAD^"]);
+    assert!(block_on(repo::push(&git, &clone, &url, "moved", None)).is_err());
+    assert!(!block_on(repo::valid_branch(&git, &clone, "bad..name")).unwrap());
+    assert!(!block_on(repo::valid_branch(&git, &clone, "-x")).unwrap());
+    assert!(!block_on(repo::valid_branch(&git, &clone, "@{-1}")).unwrap());
+    assert!(block_on(repo::valid_branch(&git, &clone, "fix/cache")).unwrap());
+}
+
+/// The branches pushed during a turn: remote-tracking refs new or moved, by name at their remote.
+#[test]
+fn branches_pushed_are_the_remote_tracking_refs_new_or_moved() {
+    let refs = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(name, id)| ((*name).to_owned(), (*id).to_owned()))
+            .collect()
+    };
+    let before = refs(&[
+        ("refs/remotes/origin/main", "a"),
+        ("refs/remotes/origin/HEAD", "a"),
+        ("refs/remotes/my/fork/old", "b"),
+    ]);
+    let after = refs(&[
+        ("refs/remotes/origin/main", "a"),
+        ("refs/remotes/origin/HEAD", "a"),
+        ("refs/remotes/my/fork/old", "c"),
+        ("refs/remotes/origin/fix/cache", "d"),
+    ]);
+    let remotes = ["origin".to_owned(), "my/fork".to_owned()];
+    assert_eq!(repo::pushed_branches(&before, &after, &remotes), ["old", "fix/cache"]);
+    assert_eq!(repo::pushed_branches(&before, &before, &remotes), Vec::<String>::new());
+}
+
+/// The remote-tracking refs of a clone, and its remotes: what a turn's pushes are told by.
+#[test]
+fn the_remote_tracking_refs_and_remotes_are_read() {
+    let scratch = Scratch::new();
+    let base = scratch.forge();
+    let clone = scratch.clone_of(&base);
+    let git = scratch.git();
+    let before = block_on(repo::remote_refs(&git, &clone)).unwrap();
+    assert!(before.contains_key("refs/remotes/origin/main"), "{before:?}");
+    scratch.run(&clone, &["push", "-q", "origin", "HEAD:refs/heads/pushed"]);
+    let after = block_on(repo::remote_refs(&git, &clone)).unwrap();
+    let remotes = block_on(repo::remotes(&git, &clone)).unwrap();
+    assert_eq!(remotes, ["origin"]);
+    assert_eq!(repo::pushed_branches(&before, &after, &remotes), ["pushed"]);
+}
+
+/// What git is given, as the process sees it: a wrapper standing for git writes its environment
+/// down, then runs git. The token is there for the fetch only, as the header.
+#[cfg(unix)]
+#[test]
+fn the_process_receives_the_token_as_a_header_only_when_it_talks_to_the_forge() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scratch = Scratch::new();
+    let base = scratch.forge();
+    let clone = scratch.clone_of(&base);
+    let log = scratch.path("git-env.log");
+    let wrapper = scratch.path("fake-git");
+    let real = gargouille_platform::find_program("git").unwrap();
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n{{ echo \"--- $*\"; env; }} >> '{}'\nexec '{}' \"$@\"\n",
+            log.display(),
+            real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let git = Git::new(Some(wrapper), scratch.environment(), scratch.path("no-hooks"));
+    let credentials = Credentials::new(&access(&base), TOKEN);
+    let url = format!("{base}acme/widget.git");
+
+    block_on(repo::fetch(
+        &git,
+        &clone,
+        &url,
+        "refs/pull/7/head",
+        "refs/gargouille/fetch/w",
+        Some(&credentials),
+    ))
+    .unwrap();
+    block_on(repo::remote_refs(&git, &clone)).unwrap();
+
+    let logged = std::fs::read_to_string(&log).unwrap();
+    let mut runs = logged.split("--- ").filter(|run| !run.is_empty());
+    let fetch = runs.next().unwrap();
+    let basic = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        format!("x-access-token:{TOKEN}"),
+    );
+    assert!(fetch.starts_with("-c core.hooksPath="), "{fetch}");
+    assert!(fetch.contains("\nGIT_CONFIG_COUNT=1\n"), "{fetch}");
+    assert!(
+        fetch.contains(&format!("\nGIT_CONFIG_KEY_0=http.{base}.extraHeader\n")),
+        "{fetch}"
+    );
+    assert!(
+        fetch.contains(&format!("\nGIT_CONFIG_VALUE_0=Authorization: Basic {basic}\n")),
+        "{fetch}"
+    );
+    assert!(fetch.contains("\nGIT_TERMINAL_PROMPT=0\n"), "{fetch}");
+    assert!(!fetch.lines().next().unwrap().contains(TOKEN));
+    let local = runs.next().unwrap();
+    assert!(
+        !local.contains(TOKEN) && !local.contains(&basic) && !local.contains("GIT_CONFIG_KEY_0"),
+        "{local}"
+    );
+}

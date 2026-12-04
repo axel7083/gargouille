@@ -2156,3 +2156,4 @@ mod sessions {
 }
 
 mod subagents;
+mod worktrees;

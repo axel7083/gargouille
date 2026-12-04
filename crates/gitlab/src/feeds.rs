@@ -110,7 +110,7 @@ async fn pages<T: serde::de::DeserializeOwned>(
     Ok((all, quota))
 }
 
-fn item(connector: &GitLabConnector, item_type: ItemType, project: &str, target: api::Target) -> Item {
+pub(crate) fn item(connector: &GitLabConnector, item_type: ItemType, project: &str, target: api::Target) -> Item {
     let key = match item_type {
         ItemType::MergeRequest => ItemKey::change(KIND, &connector.host, project, target.iid),
         _ => ItemKey::issue(KIND, &connector.host, project, target.iid),

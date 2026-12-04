@@ -11,6 +11,12 @@
 //!   outcome and ends `Cancelled`: a request already sent when the cancel arrives;
 //! - `withdraw`: asks a permission, withdraws it (`$/cancel_request`), then says the outcome;
 //! - `pid`: says its process id;
+//! - `env`: says its environment, a `NAME=value` line each, sorted: what it was started with;
+//! - `tool <text>`: a tool call (`execute`, a new id each time) with `<text>` as its input's
+//!   `command` and its content;
+//! - `run <program> [args…]`: runs the program in its folder (arguments split on spaces, no
+//!   shell), a tool call with the command as its input and what it printed as its content, failed
+//!   when the program did;
 //! - `spawn`: starts itself as a child that sleeps (`fake-agent sleep`), says the child's id;
 //! - `client`: says the client's name, version and title, then its capabilities as JSON;
 //! - `setup`: says what the session was last opened or resumed with
@@ -1044,8 +1050,26 @@ fn crash() -> ! {
     std::process::exit(3);
 }
 
-/// A turn: how it ends, `None` for an error.
+/// A turn: how it ends, `None` for an error. The prompts `env`, `tool` and `run` first.
 async fn turn(
+    cx: &ConnectionTo<Client>,
+    request: PromptRequest,
+    asked: &Asked,
+    exits: bool,
+) -> agent_client_protocol::Result<Option<StopReason>> {
+    let said = match request.prompt.first() {
+        Some(ContentBlock::Text(text)) => command_said(&text.text),
+        _ => None,
+    };
+    let Some(update) = said else {
+        return scripted_turn(cx, request, asked, exits).await;
+    };
+    cx.send_notification(SessionNotification::new(request.session_id, update))?;
+    Ok(Some(StopReason::EndTurn))
+}
+
+/// Any other turn: how it ends, `None` for an error.
+async fn scripted_turn(
     cx: &ConnectionTo<Client>,
     request: PromptRequest,
     asked: &Asked,
@@ -1581,6 +1605,72 @@ fn plan(advertised: bool, status: PlanEntryStatus) -> SessionUpdate {
     } else {
         SessionUpdate::Plan(Plan::new(entries))
     }
+}
+
+/// What prompt `env`, `tool <text>` or `run <command>` tells; `None` for another prompt.
+fn command_said(prompt: &str) -> Option<SessionUpdate> {
+    if prompt == "env" {
+        // What it was started with: a test of what its client gives it, not configuration.
+        return Some(message(&environment(), "msg-1"));
+    }
+    if let Some(text) = prompt.strip_prefix("tool ") {
+        return Some(tool_call(text, text.to_owned(), true));
+    }
+    let command = prompt.strip_prefix("run ")?;
+    let (said, succeeded) = ran(command);
+    Some(tool_call(command, said, succeeded))
+}
+
+/// Its environment, a `NAME=value` line each, sorted.
+fn environment() -> String {
+    let mut lines: Vec<String> = std::env::vars_os()
+        .map(|(name, value)| format!("{}={}", name.to_string_lossy(), value.to_string_lossy()))
+        .collect();
+    lines.sort();
+    lines.join("\n")
+}
+
+/// Runs `command` in the agent's folder (split on spaces, no shell): what it printed, and whether
+/// it succeeded.
+fn ran(command: &str) -> (String, bool) {
+    let mut words = command.split_whitespace();
+    let Some(program) = words.next() else {
+        return ("nothing to run".into(), false);
+    };
+    match std::process::Command::new(program)
+        .args(words)
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        Ok(output) => (
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+            output.status.success(),
+        ),
+        Err(error) => (error.to_string(), false),
+    }
+}
+
+/// A tool call (`tool-<n>`, a new one each time) that ran `command` and said `said`, ended.
+fn tool_call(command: &str, said: String, succeeded: bool) -> SessionUpdate {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    SessionUpdate::ToolCall(
+        ToolCall::new(
+            format!("tool-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+            "Run a command",
+        )
+        .kind(ToolKind::Execute)
+        .status(if succeeded {
+            ToolCallStatus::Completed
+        } else {
+            ToolCallStatus::Failed
+        })
+        .raw_input(json!({ "command": command }))
+        .content(vec![ToolCallContent::from(said)]),
+    )
 }
 
 fn internal(error: &std::io::Error) -> agent_client_protocol::Error {

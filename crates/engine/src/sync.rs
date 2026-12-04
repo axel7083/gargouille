@@ -26,16 +26,19 @@ pub(crate) async fn start(shared: Arc<Shared>, kinds: Vec<Arc<dyn SourceKind>>, 
                     .map_err(|error| error.to_string())?,
                 Auth::None => Tokens::default(),
             };
-            kind.connect(connection, &loaded).map_err(|error| error.to_string())
+            let connector = kind.connect(connection, &loaded).map_err(|error| error.to_string())?;
+            Ok::<_, String>((Arc::clone(kind), connector, loaded))
         }
         .await;
         let error = match outcome {
-            Ok(connector) => {
+            Ok((kind, connector, tokens)) => {
                 shared
                     .connectors
                     .write()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(connection.id.clone(), connector);
+                // Gargouille's own git uses them too (never the agents).
+                shared.git.connected(kind.as_ref(), connection, tokens);
                 None
             }
             Err(error) => {

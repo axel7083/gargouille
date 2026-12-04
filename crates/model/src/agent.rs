@@ -8,7 +8,8 @@
 //! compactions in `info`. A session as Gargouille stores it, with its transcript, is in `stored`.
 //! What a prompt holds (text, resource links, images, audio, embedded resources) is in `prompt`.
 //! Sub-agents (child sessions an agent announces) and messages between sessions are in
-//! `subagent`.
+//! `subagent`. A session working in git (its worktree, snapshots, pushing, linked pull or merge
+//! requests) is in `worktree`.
 
 mod config;
 mod info;
@@ -16,6 +17,7 @@ mod prompt;
 mod requests;
 mod stored;
 mod subagent;
+mod worktree;
 
 use std::path::PathBuf;
 
@@ -38,6 +40,10 @@ pub use stored::{
 pub use subagent::{
     MAX_SUBAGENTS, SessionContent, SessionMessage, Subagent, SubagentCapabilities, SubagentState, SubagentStop,
     SubagentUpdate,
+};
+pub use worktree::{
+    LinkFound, LinkState, OpenChange, PushOptions, Pushed, SessionLink, Snapshot, SnapshotPoint, Worktree, WorktreeAt,
+    WorktreeRequest,
 };
 
 /// A session, as the agent named it.

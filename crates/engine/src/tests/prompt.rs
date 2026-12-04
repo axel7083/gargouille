@@ -169,12 +169,11 @@ fn the_system_prompt_goes_before_a_prompt_starting_with_an_image() {
 
     block_on(engine.prompt(key, vec![image(b"png"), PromptContent::Text("what is it?".into())])).unwrap();
 
+    // The instructions are a block of their own, before the image (the fake agent says a
+    // prompt's text blocks one after the other); the next prompt goes without them.
     assert_eq!(
         prompts(&engine, key),
-        [
-            "Instructions for this session:\n\nBe brief.\n\n---\n\nwhat is it?",
-            "prompts"
-        ]
+        ["Instructions for this session:\n\nBe brief.what is it?", "prompts"]
     );
     let summary = block_on(engine.session(key)).unwrap().unwrap().summary;
     assert_eq!(summary.system_prompt_sent, Some(SystemPromptSent::Prompt));

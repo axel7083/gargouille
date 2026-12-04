@@ -497,18 +497,16 @@ fn next_choice(
 
 /// A session's system prompt before the text of its first prompt, for an agent that takes no
 /// system prompt: set apart, so that it reads as instructions rather than the user's words. A
-/// prompt not starting with text starts with the instructions alone.
+/// prompt not starting with text starts with a block of its own, the instructions alone.
 fn with_system_prompt(system_prompt: &str, prompt: &[PromptContent]) -> Vec<PromptContent> {
-    let instructions = |text: &str| {
-        PromptContent::Text(format!(
-            "Instructions for this session:\n\n{system_prompt}\n\n---\n\n{text}"
-        ))
-    };
+    let instructions = format!("Instructions for this session:\n\n{system_prompt}");
     match prompt {
-        [PromptContent::Text(text), rest @ ..] => std::iter::once(instructions(text))
-            .chain(rest.iter().cloned())
-            .collect(),
-        _ => std::iter::once(instructions(""))
+        [PromptContent::Text(text), rest @ ..] => {
+            std::iter::once(PromptContent::Text(format!("{instructions}\n\n---\n\n{text}")))
+                .chain(rest.iter().cloned())
+                .collect()
+        }
+        _ => std::iter::once(PromptContent::Text(instructions))
             .chain(prompt.iter().cloned())
             .collect(),
     }
@@ -528,14 +526,12 @@ pub(crate) async fn prompt(shared: &Shared, key: SessionKey, prompt: Vec<PromptC
     let running = running(shared, key).await?;
     let support = running.connection.report().prompt;
     support.accepts(&prompt)?;
-    // The system prompt, when it goes before this prompt's text: checked with it before it is
-    // claimed, once per session (whoever claims it sends it).
-    let (summary, system_prompt) = shared
-        .store(move |store| store.read(|r| Ok((r.session(key)?, r.system_prompt(key)?))))
+    // The system prompt, when it goes before this prompt's text (still to send: one query):
+    // checked with it before it is claimed, once per session (whoever claims it sends it).
+    let pending = shared
+        .store(move |store| store.read(|r| r.pending_system_prompt(key)))
         .await?;
-    let with = system_prompt
-        .filter(|_| summary.is_some_and(|summary| summary.system_prompt_sent.is_none()))
-        .map(|system_prompt| with_system_prompt(&system_prompt, &prompt));
+    let with = pending.map(|system_prompt| with_system_prompt(&system_prompt, &prompt));
     if let Some(with) = &with {
         support.accepts(with)?;
     }
@@ -818,6 +814,44 @@ mod tests {
 
     use super::*;
     use crate::tests::TempDir;
+
+    fn texts(prompt: &[PromptContent]) -> Vec<Option<&str>> {
+        prompt
+            .iter()
+            .map(|block| match block {
+                PromptContent::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The system prompt goes before the first text, set apart; before a prompt not starting
+    /// with text, it is a block of its own, the instructions alone.
+    #[test]
+    fn the_system_prompt_is_set_apart_from_the_users_words() {
+        let image = PromptContent::Image {
+            data: b"png".as_slice().into(),
+            mime_type: "image/png".into(),
+            uri: None,
+        };
+        let text = PromptContent::Text("what is it?".into());
+
+        assert_eq!(
+            texts(&with_system_prompt("Be brief.", &[text.clone(), image.clone()])),
+            [
+                Some("Instructions for this session:\n\nBe brief.\n\n---\n\nwhat is it?"),
+                None
+            ]
+        );
+        assert_eq!(
+            texts(&with_system_prompt("Be brief.", &[image, text])),
+            [
+                Some("Instructions for this session:\n\nBe brief."),
+                None,
+                Some("what is it?")
+            ]
+        );
+    }
 
     /// What an agent tells is shared by the event every listener receives and the transcript's
     /// writer: one update, never copied.

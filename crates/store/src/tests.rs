@@ -1785,6 +1785,109 @@ mod sessions {
     }
 
     #[test]
+    fn a_single_text_too_large_is_refused_and_nothing_written() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let big = "x".repeat(gargouille_model::agent::MAX_BLOCK_BYTES + 1);
+
+        let refused = store.write(|w| w.add_user_prompt(session, &[PromptContent::Text(big)], Timestamp(2)));
+
+        assert!(matches!(refused, Err(crate::Error::Unstorable { .. })), "{refused:?}");
+        assert_eq!(entries(&store, session), []);
+    }
+
+    #[test]
+    fn a_prompt_too_large_in_all_is_refused_and_nothing_written() {
+        use gargouille_model::agent::{MAX_BLOCK_BYTES, MAX_PROMPT_BYTES};
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let full = vec![0u8; MAX_BLOCK_BYTES];
+        let mut blocks: Vec<PromptContent> = (0..MAX_PROMPT_BYTES / MAX_BLOCK_BYTES).map(|_| image(&full)).collect();
+        blocks.push(PromptContent::Text("x".into()));
+
+        let refused = store.write(|w| w.add_user_prompt(session, &blocks, Timestamp(2)));
+
+        assert!(matches!(refused, Err(crate::Error::Unstorable { .. })), "{refused:?}");
+        assert_eq!(entries(&store, session), []);
+        assert_eq!(payloads(&dir.db()), 0);
+    }
+
+    #[test]
+    fn an_empty_prompt_is_refused_and_nothing_written() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+
+        let refused = store.write(|w| w.add_user_prompt(session, &[], Timestamp(2)));
+
+        assert!(matches!(refused, Err(crate::Error::Unstorable { .. })), "{refused:?}");
+        assert_eq!(entries(&store, session), []);
+    }
+
+    #[test]
+    fn a_link_with_metadata_too_large_is_refused_and_nothing_written() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let link = PromptContent::ResourceLink {
+            uri: "https://example.com".into(),
+            name: "example".into(),
+            mime_type: None,
+            title: None,
+            description: Some("x".repeat(gargouille_model::agent::MAX_BLOCK_BYTES + 1)),
+            size: None,
+        };
+
+        let refused =
+            store.write(|w| w.add_user_prompt(session, &[PromptContent::Text("x".into()), link], Timestamp(2)));
+
+        assert!(matches!(refused, Err(crate::Error::Unstorable { .. })), "{refused:?}");
+        assert_eq!(entries(&store, session), []);
+    }
+
+    #[test]
+    fn the_system_prompt_is_pending_until_claimed() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let with = new_session(&store, "s-1");
+        let id = SessionId("s-2".into());
+        let without = store
+            .write(|w| {
+                w.create_session(&NewSession {
+                    agent: "fake",
+                    agent_session: &id,
+                    folder: Path::new("/work"),
+                    additional_directories: &[],
+                    about: None,
+                    agent_title: None,
+                    system_prompt: None,
+                    system_prompt_sent: None,
+                    status: SessionStatus::Open,
+                    created_at: Timestamp(1),
+                    updated_at: Timestamp(1),
+                })
+            })
+            .unwrap()
+            .0;
+
+        assert_eq!(store.read(|r| r.pending_system_prompt(without)).unwrap(), None);
+        assert_eq!(store.read(|r| r.pending_system_prompt(SessionKey(999))).unwrap(), None);
+        assert_eq!(
+            store.read(|r| r.pending_system_prompt(with)).unwrap().as_deref(),
+            Some("Be brief.")
+        );
+        assert!(store.write(|w| w.claim_system_prompt(with)).unwrap().0);
+        assert_eq!(store.read(|r| r.pending_system_prompt(with)).unwrap(), None);
+        assert_uses(
+            &dir.db(),
+            crate::sessions::sql::PENDING_SYSTEM_PROMPT,
+            "INTEGER PRIMARY KEY",
+        );
+    }
+
+    #[test]
     fn prompt_queries_search_their_indexes_and_sort_nothing() {
         let dir = TempDir::new();
         drop(open(&dir.db()));

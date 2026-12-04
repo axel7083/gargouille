@@ -18,11 +18,12 @@ use std::sync::Arc;
 
 use super::PromptSupport;
 
-/// The most a block may hold: its text, its data, its resource's body (8 MiB). Models commonly
+/// The most a block may hold: its text, its data, its resource's body, with its URI, name,
+/// title, description and MIME type ([`PromptContent::counted_bytes`]) (8 MiB). Models commonly
 /// take images of a few MB at most; a bigger one is refused rather than sent.
 pub const MAX_BLOCK_BYTES: usize = 8 * 1024 * 1024;
 
-/// The most a prompt may hold, every block's payload together (24 MiB): a few images and their
+/// The most a prompt may hold, every block together ([`PromptContent::counted_bytes`]) (24 MiB): a few images and their
 /// context. Sent as base64, it is a third larger on the wire.
 pub const MAX_PROMPT_BYTES: usize = 24 * 1024 * 1024;
 
@@ -192,6 +193,29 @@ impl PromptContent {
         }
     }
 
+    /// What it weighs against [`MAX_BLOCK_BYTES`] and [`MAX_PROMPT_BYTES`], in bytes: its payload
+    /// ([`PromptContent::payload_bytes`]) and every text it carries besides (a URI, a name, a
+    /// title, a description, a MIME type), so that no part of any block is unbounded.
+    #[must_use]
+    pub fn counted_bytes(&self) -> usize {
+        let text = |text: &Option<String>| text.as_deref().map_or(0, str::len);
+        self.payload_bytes()
+            + match self {
+                Self::Text(_) => 0,
+                Self::ResourceLink {
+                    uri,
+                    name,
+                    mime_type,
+                    title,
+                    description,
+                    ..
+                } => uri.len() + name.len() + text(mime_type) + text(title) + text(description),
+                Self::Image { mime_type, uri, .. } => mime_type.len() + text(uri),
+                Self::Audio { mime_type, .. } => mime_type.len(),
+                Self::Resource { uri, mime_type, .. } => uri.len() + text(mime_type),
+            }
+    }
+
     /// It without its payload, as a transcript shows it: text whole, the rest described.
     #[must_use]
     pub fn block(&self) -> PromptBlock {
@@ -234,7 +258,7 @@ impl PromptContent {
     /// What ACP requires of it, and [`MAX_BLOCK_BYTES`]: why not, if it is not fit to send.
     fn problem(&self) -> Option<PromptProblem> {
         let invalid = |reason: String| Some(PromptProblem::Invalid(reason));
-        let bytes = self.payload_bytes();
+        let bytes = self.counted_bytes();
         if bytes > MAX_BLOCK_BYTES {
             return Some(PromptProblem::TooLarge(bytes));
         }
@@ -443,7 +467,7 @@ impl PromptSupport {
                         limit: MAX_BLOCK_BYTES,
                     });
                 }
-                None => total += block.payload_bytes(),
+                None => total += block.counted_bytes(),
             }
         }
         if total > MAX_PROMPT_BYTES {
@@ -647,7 +671,7 @@ mod tests {
             ALL.accepts(&[image(&big, "image/png")]),
             Err(PromptError::BlockTooLarge {
                 index: 0,
-                bytes: MAX_BLOCK_BYTES + 1,
+                bytes: MAX_BLOCK_BYTES + 1 + "image/png".len(),
                 limit: MAX_BLOCK_BYTES
             })
         );
@@ -655,7 +679,8 @@ mod tests {
             ALL.accepts(&[PromptContent::Text("x".repeat(MAX_BLOCK_BYTES + 1))]),
             Err(PromptError::BlockTooLarge { index: 0, .. })
         ));
-        let full = Data::from(vec![0u8; MAX_BLOCK_BYTES]);
+        // Its MIME type counts too.
+        let full = Data::from(vec![0u8; MAX_BLOCK_BYTES - "image/png".len()]);
         let block = |_| PromptContent::Image {
             data: full.clone(),
             mime_type: "image/png".into(),
@@ -672,6 +697,68 @@ mod tests {
                 limit: MAX_PROMPT_BYTES
             })
         );
+    }
+
+    #[test]
+    fn a_links_or_a_resources_text_counts_against_the_limits() {
+        let huge = "x".repeat(MAX_BLOCK_BYTES + 1);
+        let described = PromptContent::ResourceLink {
+            uri: "https://example.com".into(),
+            name: "example".into(),
+            mime_type: None,
+            title: None,
+            description: Some(huge.clone()),
+            size: None,
+        };
+        assert!(
+            matches!(
+                ALL.accepts(&[described]),
+                Err(PromptError::BlockTooLarge { index: 0, .. })
+            ),
+            "a link's description"
+        );
+        let titled = PromptContent::ResourceLink {
+            uri: format!("https://example.com/{}", "a".repeat(MAX_BLOCK_BYTES / 2)),
+            name: "n".repeat(MAX_BLOCK_BYTES / 4),
+            mime_type: None,
+            title: Some("t".repeat(MAX_BLOCK_BYTES / 4)),
+            description: None,
+            size: None,
+        };
+        assert!(
+            matches!(ALL.accepts(&[titled]), Err(PromptError::BlockTooLarge { index: 0, .. })),
+            "a link's URI, name and title together"
+        );
+        let resource = PromptContent::Resource {
+            uri: format!("gargouille://item/{}", "1".repeat(MAX_BLOCK_BYTES)),
+            mime_type: None,
+            body: ResourceBody::Text(String::new()),
+        };
+        assert!(
+            matches!(
+                ALL.accepts(&[resource]),
+                Err(PromptError::BlockTooLarge { index: 0, .. })
+            ),
+            "a resource's URI"
+        );
+        // Links within the block limit, beyond the prompt's together.
+        let link = |_| PromptContent::ResourceLink {
+            uri: "https://example.com".into(),
+            name: "example".into(),
+            mime_type: None,
+            title: None,
+            description: Some("x".repeat(MAX_BLOCK_BYTES - 100)),
+            size: None,
+        };
+        let links: Vec<PromptContent> = (0..=MAX_PROMPT_BYTES / MAX_BLOCK_BYTES).map(link).collect();
+        assert!(matches!(ALL.accepts(&links), Err(PromptError::TooLarge { .. })));
+        // What a transcript shows of an image is its data's size, not its metadata.
+        let image = PromptContent::Image {
+            data: b"12345".as_slice().into(),
+            mime_type: "image/png".into(),
+            uri: Some("file:///pic.png".into()),
+        };
+        assert!(matches!(image.block(), PromptBlock::Image { bytes: 5, .. }));
     }
 
     #[test]

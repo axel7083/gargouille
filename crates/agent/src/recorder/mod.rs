@@ -312,6 +312,28 @@ fn image_type(path: &Path) -> Option<&'static str> {
     })
 }
 
+/// `:image`'s arguments: the file, and the MIME type given after it, if any. The last word is a
+/// MIME type only when it is an image's (`image/<subtype>`, token characters only): else it is
+/// part of the file's path, which may hold spaces.
+fn image_arguments(arguments: &str) -> (&str, Option<&str>) {
+    let arguments = arguments.trim();
+    match arguments.rsplit_once(' ') {
+        Some((path, mime)) if is_image_type(mime) => (path.trim(), Some(mime)),
+        _ => (arguments, None),
+    }
+}
+
+/// `mime` is `image/<subtype>`, its subtype of token characters only (no further `/`).
+fn is_image_type(mime: &str) -> bool {
+    mime.split_once('/').is_some_and(|(kind, subtype)| {
+        kind.eq_ignore_ascii_case("image")
+            && !subtype.is_empty()
+            && subtype
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "!#$&-^_.+".contains(c))
+    })
+}
+
 /// A response: its result, or its error.
 type Answer = Result<Value, Value>;
 
@@ -476,11 +498,11 @@ impl Client<'_> {
 
     /// `:image <file> [MIME type]`: the image goes with the next prompt.
     fn attach_image(&mut self, arguments: &str) -> io::Result<()> {
-        let (path, given) = match arguments.trim().rsplit_once(' ') {
-            Some((path, mime)) if mime.contains('/') => (path.trim(), Some(mime.to_owned())),
-            _ => (arguments.trim(), None),
-        };
-        let Some(mime_type) = given.or_else(|| image_type(Path::new(path)).map(str::to_owned)) else {
+        let (path, given) = image_arguments(arguments);
+        let Some(mime_type) = given
+            .map(str::to_owned)
+            .or_else(|| image_type(Path::new(path)).map(str::to_owned))
+        else {
             return self.show.line(":image <file> <MIME type>: which type of image is it?");
         };
         match std::fs::read(path) {
@@ -838,5 +860,28 @@ fn parse(kind: &str, answer: &str, choices: &[String]) -> Result<Value, String> 
         }
         _ if chosen(answer) => Ok(json!(answer)),
         _ => Err(format!("one of: {}", choices.join(", "))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::image_arguments;
+
+    #[test]
+    fn an_image_is_a_path_with_spaces_or_not_then_maybe_its_mime_type() {
+        assert_eq!(image_arguments(" /tmp/pic.png "), ("/tmp/pic.png", None));
+        assert_eq!(image_arguments("/tmp/pic image/png"), ("/tmp/pic", Some("image/png")));
+        assert_eq!(
+            image_arguments("/tmp/my folder/pic.png"),
+            ("/tmp/my folder/pic.png", None)
+        );
+        assert_eq!(
+            image_arguments("/tmp/my folder/pic  image/svg+xml"),
+            ("/tmp/my folder/pic", Some("image/svg+xml"))
+        );
+        // Not an image's MIME type: part of the path.
+        assert_eq!(image_arguments("/tmp/a text/plain"), ("/tmp/a text/plain", None));
+        assert_eq!(image_arguments("/tmp/a image/png/x"), ("/tmp/a image/png/x", None));
+        assert_eq!(image_arguments("/tmp/a image/"), ("/tmp/a image/", None));
     }
 }

@@ -25,11 +25,11 @@
 use std::path::{Path, PathBuf};
 
 use gargouille_model::agent::{
-    CloseReason, Command, CompactionStatus, ConfigOption, Cost, Entry, Location, MAX_BLOCK_BYTES, MessageRole, Patch,
-    PermissionAnswer, PermissionOption, PermissionRequest, Plan, PromptBlock, PromptContent, Question, QuestionAnswer,
-    RequestId, ResourceBody, SessionAbout, SessionId, SessionKey, SessionState, SessionStatus, SessionSummary,
-    SummaryContent, SystemPromptSent, ToolCall, ToolCallContent, ToolContent, ToolKind, ToolStatus, Transcript,
-    TranscriptEntry, Update, Usage, Window,
+    CloseReason, Command, CompactionStatus, ConfigOption, Cost, Entry, Location, MAX_BLOCK_BYTES, MAX_PROMPT_BYTES,
+    MessageRole, Patch, PermissionAnswer, PermissionOption, PermissionRequest, Plan, PromptBlock, PromptContent,
+    Question, QuestionAnswer, RequestId, ResourceBody, SessionAbout, SessionId, SessionKey, SessionState,
+    SessionStatus, SessionSummary, SummaryContent, SystemPromptSent, ToolCall, ToolCallContent, ToolContent, ToolKind,
+    ToolStatus, Transcript, TranscriptEntry, Update, Usage, Window,
 };
 use gargouille_model::{ItemKey, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -92,6 +92,9 @@ pub(crate) mod sql {
     );
     /// One session.
     pub(crate) const SESSION: &str = concat!("SELECT ", summary_columns!(), " FROM sessions WHERE id = ?1");
+    /// One session's system prompt, while it is still to be sent with a prompt.
+    pub(crate) const PENDING_SYSTEM_PROMPT: &str =
+        "SELECT system_prompt FROM sessions WHERE id = ?1 AND system_prompt_sent IS NULL";
     /// One session with its system prompt and the latest its agent told: what a transcript has
     /// besides its entries.
     pub(crate) const TRANSCRIPT_SESSION: &str = concat!(
@@ -279,6 +282,35 @@ fn from_json<T: serde::de::DeserializeOwned>(text: &str, column: &'static str) -
         column,
         reason: error.to_string(),
     })
+}
+
+/// Why `prompt` may not be stored, if it may not: empty, a block more than [`MAX_BLOCK_BYTES`],
+/// or more than [`MAX_PROMPT_BYTES`] in all. Checked before anything is built or written.
+fn storable(prompt: &[PromptContent]) -> Result<()> {
+    let refused = |reason: String| {
+        Err(Error::Unstorable {
+            column: "session_prompt_blocks",
+            reason,
+        })
+    };
+    if prompt.is_empty() {
+        return refused("the prompt is empty".into());
+    }
+    let mut total = 0usize;
+    for (index, block) in prompt.iter().enumerate() {
+        let bytes = block.counted_bytes();
+        if bytes > MAX_BLOCK_BYTES {
+            return refused(format!(
+                "block {}: {bytes} bytes, more than {MAX_BLOCK_BYTES}",
+                index + 1
+            ));
+        }
+        total += bytes;
+    }
+    if total > MAX_PROMPT_BYTES {
+        return refused(format!("the prompt: {total} bytes, more than {MAX_PROMPT_BYTES}"));
+    }
+    Ok(())
 }
 
 /// `value` as SQLite's integer.
@@ -532,14 +564,16 @@ impl Writer<'_> {
     /// block (`session_prompt_blocks`); an image's, audio's or embedded resource's payload is
     /// stored apart, once per content (by its SHA-256), never in the entry's row.
     ///
-    /// A block holding more than [`MAX_BLOCK_BYTES`] is refused, and nothing written: the engine
-    /// checks prompts before, this keeps the database safe all the same.
+    /// An empty prompt, a block holding more than [`MAX_BLOCK_BYTES`] or a prompt more than
+    /// [`MAX_PROMPT_BYTES`] (counted as [`PromptContent::counted_bytes`]) is refused, and nothing
+    /// written: the engine checks prompts before, this keeps the database safe all the same.
     ///
     /// # Errors
     ///
-    /// [`Error::Unstorable`] for a block too large; when a statement fails, or a size does not fit
-    /// SQLite's integers.
+    /// [`Error::Unstorable`] for a prompt empty or too large; when a statement fails, or a size
+    /// does not fit SQLite's integers.
     pub fn add_user_prompt(&mut self, key: SessionKey, prompt: &[PromptContent], now: Timestamp) -> Result<()> {
+        storable(prompt)?;
         if !self.has_session(key)? {
             return Ok(());
         }
@@ -554,20 +588,6 @@ impl Writer<'_> {
             })
             .collect::<Vec<_>>()
             .join("\n\n");
-        if let Some((index, block)) = prompt
-            .iter()
-            .enumerate()
-            .find(|(_, block)| block.payload_bytes() > MAX_BLOCK_BYTES)
-        {
-            return Err(Error::Unstorable {
-                column: "session_prompt_blocks",
-                reason: format!(
-                    "block {}: {} bytes, more than {MAX_BLOCK_BYTES}",
-                    index + 1,
-                    block.payload_bytes()
-                ),
-            });
-        }
         let seq = self.insert_message_at(key, MessageRole::User, None, &text, now)?;
         for (index, block) in prompt.iter().enumerate() {
             self.insert_prompt_block(key, seq, index, block)?;
@@ -1384,6 +1404,21 @@ impl Reader<'_> {
             .query_row("SELECT system_prompt FROM sessions WHERE id = ?1", [key.0], |row| {
                 row.get(0)
             })
+            .optional()?
+            .flatten())
+    }
+
+    /// Session `key`'s system prompt while it is still to be sent with a prompt (stored, never
+    /// sent nor claimed): one query, the engine asks before every prompt.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub fn pending_system_prompt(&self, key: SessionKey) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .prepare_cached(sql::PENDING_SYSTEM_PROMPT)?
+            .query_row([key.0], |row| row.get(0))
             .optional()?
             .flatten())
     }

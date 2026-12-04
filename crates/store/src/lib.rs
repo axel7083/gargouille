@@ -72,6 +72,12 @@ pub struct Change {
     pub entity: Entity,
     /// Which one: an item key, a feed id…
     pub key: String,
+    /// For a [`Entity::Transcript`]: the first of its entries that changed (their `seq`), so that
+    /// an open transcript reads only the entries from it on again
+    /// ([`Window::From`](gargouille_model::agent::Window::From)); `None` when none did (its
+    /// latest config options, commands or usage did, or the session is gone), and for any other
+    /// entity.
+    pub from_seq: Option<i64>,
 }
 
 /// The kinds of things a change can touch.
@@ -210,6 +216,7 @@ impl Store {
         let current = read::revision(&transaction)?;
         let mut writer = Writer::new(&transaction, Revision(current.0 + 1));
         let value = write(&mut writer)?;
+        writer.finish()?;
         let changes = writer.into_changes();
         let revision = if changes.is_empty() {
             current
@@ -219,9 +226,15 @@ impl Store {
                 "UPDATE meta SET value = ?1 WHERE name = 'revision'",
                 [next.0.to_string()],
             )?;
-            let mut insert = transaction.prepare("INSERT INTO changes (rev, entity, key) VALUES (?1, ?2, ?3)")?;
+            let mut insert =
+                transaction.prepare("INSERT INTO changes (rev, entity, key, from_seq) VALUES (?1, ?2, ?3, ?4)")?;
             for change in &changes {
-                insert.execute(rusqlite::params![next.0, change.entity.as_str(), change.key])?;
+                insert.execute(rusqlite::params![
+                    next.0,
+                    change.entity.as_str(),
+                    change.key,
+                    change.from_seq
+                ])?;
             }
             drop(insert);
             next

@@ -286,21 +286,22 @@ impl<'a> Reader<'a> {
     pub fn changes_since(&self, revision: Revision) -> Result<Vec<(Revision, Change)>> {
         let mut statement = self
             .connection
-            .prepare("SELECT rev, entity, key FROM changes WHERE rev > ?1 ORDER BY rev")?;
+            .prepare("SELECT rev, entity, key, from_seq FROM changes WHERE rev > ?1 ORDER BY rev")?;
         let rows = statement.query_map([revision.0], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, Option<i64>>(3)?,
             ))
         })?;
         rows.map(|row| {
-            let (rev, entity, key) = row?;
+            let (rev, entity, key, from_seq) = row?;
             let entity = Entity::parse(&entity).ok_or_else(|| Error::Corrupt {
                 column: "changes.entity",
                 reason: entity.clone(),
             })?;
-            Ok((Revision(rev), Change { entity, key }))
+            Ok((Revision(rev), Change { entity, key, from_seq }))
         })
         .collect()
     }

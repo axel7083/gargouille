@@ -121,11 +121,13 @@ fn a_poll_is_stored_and_read_back_with_its_labels_and_reason() {
     assert_eq!(commit.revision, Revision(1));
     assert!(commit.changes.contains(&Change {
         entity: Entity::Item,
-        key: key(1).to_string()
+        key: key(1).to_string(),
+        from_seq: None,
     }));
     assert!(commit.changes.contains(&Change {
         entity: Entity::Feed,
-        key: "notifications".into()
+        key: "notifications".into(),
+        from_seq: None,
     }));
 
     let rows = store.read(|r| r.feed("notifications")).unwrap();
@@ -215,7 +217,8 @@ fn a_done_item_comes_back_when_its_source_changes_it() {
         commit.changes,
         [Change {
             entity: Entity::ItemState,
-            key: key(1).to_string()
+            key: key(1).to_string(),
+            from_seq: None,
         }]
     );
     let state = store.read(|r| r.user_state(&key(1))).unwrap();
@@ -496,7 +499,8 @@ fn details_are_stored_and_touch_only_when_they_change() {
         .unwrap();
     assert!(first.changes.contains(&Change {
         entity: Entity::Details,
-        key: key(1).to_string()
+        key: key(1).to_string(),
+        from_seq: None,
     }));
     let ((), again) = store
         .write(|w| w.put_details(&key(1), &sections, Some("e2"), Timestamp(6)))
@@ -586,6 +590,7 @@ mod sessions {
         MessageRole, NoticeSeverity, Patch, PermissionAnswer, PermissionKind, PermissionOption, PermissionRequest,
         Plan, PlanEntry, PlanPriority, PlanStatus, RequestId, SessionAbout, SessionId, SessionKey, SessionState,
         SessionStatus, StopReason, SummaryContent, SystemPromptSent, ToolCall, ToolKind, ToolStatus, Update, Usage,
+        Window,
     };
 
     use super::{TempDir, key, open};
@@ -661,8 +666,16 @@ mod sessions {
             .map(|entity| Change {
                 entity: *entity,
                 key: session.0.to_string(),
+                from_seq: None,
             })
             .collect()
+    }
+
+    /// The session's and its transcript's changes, its entries from `from_seq` on.
+    fn entries_changed(session: SessionKey, from_seq: i64) -> Vec<Change> {
+        let mut changes = changed(&[Entity::Session, Entity::Transcript], session);
+        changes[1].from_seq = Some(from_seq);
+        changes
     }
 
     #[test]
@@ -684,7 +697,10 @@ mod sessions {
         assert_eq!(summary.folder, Path::new("/work/widget"));
         assert_eq!(summary.additional_directories, [PathBuf::from("/work/docs")]);
         assert_eq!(summary.about, Some(SessionAbout::Item(key(1))));
-        assert_eq!(summary.system_prompt.as_deref(), Some("Be brief."));
+        assert_eq!(
+            store.read(|r| r.system_prompt(session)).unwrap().as_deref(),
+            Some("Be brief.")
+        );
         assert_eq!(summary.system_prompt_sent, None);
         assert_eq!(summary.status, SessionStatus::Open);
         assert!(!summary.unread);
@@ -1033,15 +1049,39 @@ mod sessions {
                 gargouille_model::Revision(1),
                 Change {
                     entity: Entity::Session,
-                    key: session.0.to_string()
+                    key: session.0.to_string(),
+                    from_seq: None,
                 }
             )]
         );
 
-        // An entry: the transcript, and the session (its activity, which lists sort by).
+        // An entry: the transcript from it on, and the session (its activity, which lists sort
+        // by).
         assert_eq!(
             apply(&store, session, &[chunk(MessageRole::Agent, Some("m"), "Hi")], 2),
-            changed(&[Entity::Session, Entity::Transcript], session)
+            entries_changed(session, 1)
+        );
+        // The first entry changed in the transaction.
+        assert_eq!(
+            apply(
+                &store,
+                session,
+                &[
+                    chunk(MessageRole::Agent, Some("m"), " there"),
+                    chunk(MessageRole::Thought, Some("t"), "Hmm")
+                ],
+                2
+            ),
+            entries_changed(session, 1)
+        );
+        assert_eq!(
+            store
+                .read(|r| r.changes_since(gargouille_model::Revision(2)))
+                .unwrap()
+                .into_iter()
+                .map(|(_, change)| change)
+                .collect::<Vec<_>>(),
+            entries_changed(session, 1)
         );
         // The latest config options: the transcript only.
         assert_eq!(
@@ -1211,7 +1251,8 @@ mod sessions {
             .0;
         assert!(!store.write(|w| w.claim_system_prompt(none)).unwrap().0);
         let summary = store.read(|r| r.session(none)).unwrap().unwrap();
-        assert_eq!((summary.system_prompt, summary.system_prompt_sent), (None, None));
+        assert_eq!(summary.system_prompt_sent, None);
+        assert_eq!(store.read(|r| r.system_prompt(none)).unwrap(), None);
     }
 
     #[test]
@@ -1256,5 +1297,290 @@ mod sessions {
                 (5, Entity::Transcript),
             ]
         );
+    }
+
+    // ----- performance: plans and rows written -----
+
+    /// `EXPLAIN QUERY PLAN` of `sql` on the database at `path` (its parameters left NULL): one
+    /// line per step.
+    fn plan(path: &Path, sql: &str) -> Vec<String> {
+        let connection = rusqlite::Connection::open(path).unwrap();
+        let mut statement = connection.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let count = statement.parameter_count();
+        statement
+            .query_map(
+                rusqlite::params_from_iter(std::iter::repeat_n(rusqlite::types::Null, count)),
+                |row| row.get::<_, String>(3),
+            )
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// `sql` reads through `index` (only a partial index may be scanned whole), scans no table
+    /// and sorts nothing.
+    fn assert_uses(path: &Path, sql: &str, index: &str) {
+        let steps = plan(path, sql);
+        assert!(
+            steps.iter().any(|step| step.contains(&format!(" USING {index} "))
+                || step.contains(&format!(" INDEX {index} "))
+                || step.ends_with(&format!(" INDEX {index}"))),
+            "{index} not used by {sql}: {steps:?}"
+        );
+        assert!(
+            !steps.iter().any(|step| step.contains("TEMP B-TREE")),
+            "{sql} sorts: {steps:?}"
+        );
+        // No table is read whole; of the entries, only the partial index of the requests still
+        // waiting may be (it holds those only). The list of sessions walks its index: all of it.
+        let scans = |step: &String| {
+            step.starts_with("SCAN ")
+                && (!step.contains(" USING ")
+                    || (step.starts_with("SCAN session_") && !step.contains(" USING INDEX session_entries_waiting")))
+        };
+        assert!(!steps.iter().any(scans), "{sql} scans: {steps:?}");
+    }
+
+    #[test]
+    fn transcript_queries_search_their_indexes_and_sort_nothing() {
+        let dir = TempDir::new();
+        drop(open(&dir.db()));
+        let db = dir.db();
+        assert_uses(&db, crate::sessions::sql::LATEST, "session_entries_ref");
+        assert_uses(&db, crate::sessions::sql::LAST_MESSAGE, "session_entries_kind");
+        assert_uses(
+            &db,
+            crate::sessions::sql::LAST_ENTRY,
+            "sqlite_autoindex_session_entries_1",
+        );
+        assert_uses(&db, crate::sessions::sql::WAITING, "session_entries_waiting");
+        assert_uses(&db, crate::sessions::sql::SESSIONS, "sessions_updated");
+        assert_uses(&db, crate::sessions::sql::SESSION, "INTEGER PRIMARY KEY");
+        assert_uses(&db, crate::sessions::sql::TRANSCRIPT_SESSION, "INTEGER PRIMARY KEY");
+        assert_uses(
+            &db,
+            crate::sessions::sql::TOOL_BODY,
+            "sqlite_autoindex_session_tool_bodies_1",
+        );
+        for window in [
+            crate::sessions::sql::ENTRIES,
+            crate::sessions::sql::ENTRIES_LAST,
+            crate::sessions::sql::ENTRIES_BEFORE,
+            crate::sessions::sql::ENTRIES_FROM,
+        ] {
+            assert_uses(&db, window, "sqlite_autoindex_session_entries_1");
+            assert_uses(&db, window, "sqlite_autoindex_session_tool_bodies_1");
+        }
+    }
+
+    #[test]
+    fn a_batch_writes_each_entry_and_the_sessions_row_once() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let rows = || crate::lock(&store.writer).total_changes();
+
+        let before = rows();
+        let chunks: Vec<Update> = (0..10)
+            .map(|number| chunk(MessageRole::Agent, Some("m"), &number.to_string()))
+            .collect();
+        apply(&store, session, &chunks, 2);
+        // The entry: 1 insert and 9 appends; the session's row once; the revision; 2 changes.
+        assert_eq!(rows() - before, 10 + 1 + 1 + 2);
+    }
+
+    /// A tool call with a large body: a diff of `size` bytes.
+    fn large_call(id: &str, size: usize) -> ToolCall {
+        ToolCall {
+            id: id.into(),
+            title: Some("Edit".into()),
+            kind: Some(ToolKind::Edit),
+            status: Some(ToolStatus::Pending),
+            content: Some(vec![gargouille_model::agent::ToolContent::Diff {
+                path: PathBuf::from("/work/widget/src/lib.rs"),
+                old_text: None,
+                new_text: "x".repeat(size),
+            }]),
+            locations: None,
+            raw_input: Some(r#"{"path":"src/lib.rs"}"#.into()),
+        }
+    }
+
+    /// Rows the store's writer changed since it opened.
+    fn rows(store: &Store) -> u64 {
+        crate::lock(&store.writer).total_changes()
+    }
+
+    #[test]
+    fn a_tool_call_patched_many_times_at_once_is_written_once_and_its_body_only_when_it_changes() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let call = large_call("call-1", 100_000);
+        let status = |status| ToolCall {
+            id: "call-1".into(),
+            status: Some(status),
+            ..ToolCall::default()
+        };
+        let (in_progress, completed) = (status(ToolStatus::InProgress), status(ToolStatus::Completed));
+
+        let before = rows(&store);
+        store
+            .write(|w| w.patch_tool_call(session, &[&call, &in_progress, &completed], Timestamp(2)))
+            .unwrap();
+        // The entry and its body once; the session's row; the revision; 2 changes.
+        assert_eq!(rows(&store) - before, 1 + 1 + 1 + 1 + 2);
+
+        // A patch of its status only: the entry, not its body.
+        let before = rows(&store);
+        let failed = status(ToolStatus::Failed);
+        store
+            .write(|w| w.patch_tool_call(session, &[&failed], Timestamp(3)))
+            .unwrap();
+        assert_eq!(rows(&store) - before, 1 + 1 + 1 + 2);
+
+        let mut expected = call.clone();
+        expected.status = Some(ToolStatus::Failed);
+        assert_eq!(entries(&store, session), [Entry::ToolCall(expected)]);
+    }
+
+    #[test]
+    fn a_window_reads_some_entries_and_tool_calls_without_their_body() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let call = large_call("call-1", 10_000);
+        apply(
+            &store,
+            session,
+            &[
+                chunk(MessageRole::User, None, "Edit it"),
+                Update::ToolCall(call.clone()),
+                chunk(MessageRole::Agent, Some("m-1"), "Done"),
+                Update::Plan {
+                    id: "plan-1".into(),
+                    plan: Plan::Items(Vec::new()),
+                },
+                chunk(MessageRole::Agent, Some("m-2"), "Bye"),
+            ],
+            2,
+        );
+        apply(&store, session, &[Update::PlanRemoved { id: "plan-1".into() }], 3);
+        let window = |window| {
+            store
+                .read(|r| r.transcript_window(session, window))
+                .unwrap()
+                .unwrap()
+                .entries
+        };
+        let seqs = |entries: &[gargouille_model::agent::TranscriptEntry]| {
+            entries.iter().map(|entry| entry.seq).collect::<Vec<_>>()
+        };
+
+        let last = window(Window::Last(2));
+        assert_eq!(seqs(&last), [3, 5], "the removed plan leaves a gap");
+        assert_eq!(seqs(&window(Window::Before { seq: 3, count: 10 })), [1, 2]);
+        assert_eq!(seqs(&window(Window::Before { seq: 3, count: 1 })), [2]);
+        assert_eq!(seqs(&window(Window::From(2))), [2, 3, 5]);
+        assert_eq!(seqs(&window(Window::From(6))), Vec::<i64>::new());
+
+        let light = &window(Window::From(2))[0];
+        let mut without_body = call.clone();
+        without_body.content = None;
+        without_body.raw_input = None;
+        assert_eq!(light.entry, Entry::ToolCall(without_body));
+        let body = store.read(|r| r.tool_call_content(session, 2)).unwrap().unwrap();
+        let size = serde_json::to_string(&body.content).unwrap().len() + body.raw_input.as_ref().unwrap().len();
+        assert_eq!(light.body_bytes, Some(u64::try_from(size).unwrap()));
+        assert_eq!(
+            (body.content, body.raw_input),
+            (call.content.clone(), call.raw_input.clone())
+        );
+        assert_eq!(store.read(|r| r.tool_call_content(session, 1)).unwrap(), None);
+
+        // Whole: the body in, nothing deferred.
+        let whole = store.read(|r| r.transcript(session)).unwrap().unwrap();
+        assert_eq!(seqs(&whole.entries), [1, 2, 3, 5]);
+        assert_eq!(whole.entries[1].entry, Entry::ToolCall(call));
+        assert_eq!(whole.entries[1].body_bytes, None);
+        assert_eq!(whole.system_prompt.as_deref(), Some("Be brief."));
+    }
+
+    #[test]
+    fn a_permission_keeps_its_tool_calls_id_not_a_copy_and_reads_join_it_back() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let call = large_call("call-1", 50_000);
+        let request = |id, tool_call| PermissionRequest {
+            id: RequestId(id),
+            session: SessionId("s-1".into()),
+            tool_call,
+            options: vec![PermissionOption {
+                id: "allow".into(),
+                name: "Allow".into(),
+                kind: PermissionKind::AllowOnce,
+            }],
+        };
+        // The same tool call; then one with its own title.
+        let same = request(1, call.clone());
+        let mut titled = call.clone();
+        titled.title = Some("Edit src/lib.rs".into());
+        let other = request(2, titled.clone());
+        apply(
+            &store,
+            session,
+            &[
+                Update::ToolCall(call.clone()),
+                Update::PermissionRequested(same.clone()),
+                Update::PermissionRequested(other.clone()),
+            ],
+            2,
+        );
+
+        let stored: Vec<i64> = rusqlite::Connection::open(dir.db())
+            .unwrap()
+            .prepare("SELECT length(content) FROM session_entries WHERE kind = 'permission' ORDER BY seq")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(stored.iter().all(|&bytes| bytes < 1_000), "{stored:?}");
+
+        let read = entries(&store, session);
+        assert_eq!(
+            read[1..],
+            [
+                Entry::Permission {
+                    request: same,
+                    answer: None,
+                    closed: None,
+                },
+                Entry::Permission {
+                    request: other,
+                    answer: None,
+                    closed: None,
+                },
+            ]
+        );
+        // The tool call goes on: its permission follows it, what it asked beyond it kept.
+        apply(
+            &store,
+            session,
+            &[Update::ToolCall(ToolCall {
+                id: "call-1".into(),
+                status: Some(ToolStatus::Completed),
+                ..ToolCall::default()
+            })],
+            3,
+        );
+        let read = entries(&store, session);
+        let Entry::Permission { request, .. } = &read[2] else {
+            panic!("{read:?}");
+        };
+        assert_eq!(request.tool_call.status, Some(ToolStatus::Completed));
+        assert_eq!(request.tool_call.title, titled.title);
+        assert_eq!(request.tool_call.content, call.content);
     }
 }

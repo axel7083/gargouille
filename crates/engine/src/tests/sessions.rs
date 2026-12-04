@@ -187,7 +187,7 @@ fn the_answer_to_a_permission_request_is_kept_in_the_transcript() {
     let turn = engine.prompt(key, "permission".into());
     let request = loop {
         let event = events.blocking_recv().unwrap();
-        if let Update::PermissionRequested(request) = event.update {
+        if let Update::PermissionRequested(request) = std::sync::Arc::unwrap_or_clone(event.update) {
             assert_eq!(event.session, Some(key));
             break request;
         }
@@ -222,9 +222,9 @@ fn the_system_prompt_goes_with_the_session_when_the_agent_takes_one() {
         "system prompt: Be brief.; directories: []; resumes: 0"
     );
     assert_eq!(prompts(&engine, key), ["setup", "prompts"]);
-    let session = summary(&engine, key);
+    let session = transcript(&engine, key);
     assert_eq!(session.system_prompt.as_deref(), Some("Be brief."));
-    assert_eq!(session.system_prompt_sent, Some(SystemPromptSent::Acp));
+    assert_eq!(session.summary.system_prompt_sent, Some(SystemPromptSent::Acp));
     block_on(engine.close_session(key)).unwrap();
 }
 
@@ -547,19 +547,14 @@ fn directories_the_agent_does_not_take_fail_the_start_and_store_nothing() {
     assert_eq!(all_ended(&dir), 1);
 }
 
-/// What agents told just before the app quits is written all the same: dropping the engine
-/// writes what is queued first (for a while at most).
-#[test]
-fn what_is_queued_when_the_engine_is_dropped_is_written() {
-    use gargouille_model::agent::{MessageChunk, SessionId, Update};
-    use gargouille_store::{NewSession, Store};
+/// A session stored without an agent, for what the tests queue themselves.
+fn stored_session(engine: &Engine, dir: &TempDir, agent_session: &str) -> SessionKey {
+    use gargouille_model::agent::SessionId;
+    use gargouille_store::NewSession;
 
-    const CHUNKS: usize = 5000;
-    let dir = TempDir::new();
-    let engine = engine_in(&dir, &[]);
-    let agent_session = SessionId("burst".into());
+    let agent_session = SessionId(agent_session.into());
     let now = gargouille_model::Timestamp::now();
-    let (key, _) = engine
+    engine
         .shared
         .store
         .write(|w| {
@@ -577,18 +572,37 @@ fn what_is_queued_when_the_engine_is_dropped_is_written() {
                 updated_at: now,
             })
         })
-        .unwrap();
+        .unwrap()
+        .0
+}
+
+fn agent_chunk(id: &str, text: &str) -> std::sync::Arc<gargouille_model::agent::Update> {
+    std::sync::Arc::new(gargouille_model::agent::Update::Message(
+        gargouille_model::agent::MessageChunk {
+            role: MessageRole::Agent,
+            id: Some(id.into()),
+            text: text.into(),
+        },
+    ))
+}
+
+/// What agents told just before the app quits is written all the same: dropping the engine
+/// writes what is queued first (for a while at most).
+#[test]
+fn what_is_queued_when_the_engine_is_dropped_is_written() {
+    use gargouille_store::Store;
+
+    const CHUNKS: usize = 5000;
+    let dir = TempDir::new();
+    let engine = engine_in(&dir, &[]);
+    let key = stored_session(&engine, &dir, "burst");
 
     // A burst of messages, each its own entry, then the app quits at once.
     for number in 0..CHUNKS {
-        engine.shared.transcripts.update(
-            key,
-            Update::Message(MessageChunk {
-                role: MessageRole::Agent,
-                id: Some(format!("m-{number}")),
-                text: number.to_string(),
-            }),
-        );
+        engine
+            .shared
+            .transcripts
+            .update(key, agent_chunk(&format!("m-{number}"), &number.to_string()));
     }
     drop(engine);
 
@@ -609,6 +623,6 @@ fn a_dropped_queue_takes_nothing_more() {
     let transcripts = engine.shared.transcripts.clone();
     drop(engine);
     // Neither blocks nor panics.
-    transcripts.update(SessionKey(1), gargouille_model::agent::Update::Other);
+    transcripts.update(SessionKey(1), agent_chunk("m", "late"));
     assert_eq!(transcripts.pending(), 0);
 }

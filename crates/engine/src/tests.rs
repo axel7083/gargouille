@@ -182,10 +182,10 @@ impl TokenStore for FakeTokens {
     }
 }
 
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(pub(crate) PathBuf);
 
 impl TempDir {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
             "gargouille-engine-{}-{}-{}",
@@ -663,7 +663,7 @@ fn said(events: &[gargouille_model::agent::SessionEvent]) -> String {
 
     events
         .iter()
-        .filter_map(|event| match &event.update {
+        .filter_map(|event| match &*event.update {
             Update::Message(MessageChunk {
                 role: MessageRole::Agent,
                 text,
@@ -693,11 +693,11 @@ fn a_session_streams_its_updates_and_ends_its_turn() {
     assert!(
         received
             .iter()
-            .any(|event| matches!(&event.update, Update::ToolCall(call) if call.id == "call-1"))
+            .any(|event| matches!(&*event.update, Update::ToolCall(call) if call.id == "call-1"))
     );
-    assert_eq!(received.first().unwrap().update, Update::State(SessionState::Running));
+    assert_eq!(*received.first().unwrap().update, Update::State(SessionState::Running));
     assert_eq!(
-        received.last().unwrap().update,
+        *received.last().unwrap().update,
         Update::State(SessionState::Idle {
             stop_reason: StopReason::EndTurn
         })
@@ -733,7 +733,7 @@ fn asked(
     use gargouille_model::agent::Update;
 
     loop {
-        let update = events.blocking_recv().unwrap().update;
+        let update = std::sync::Arc::unwrap_or_clone(events.blocking_recv().unwrap().update);
         seen.push(update.clone());
         if matches!(update, Update::PermissionRequested(_) | Update::QuestionAsked(_)) {
             return update;
@@ -781,7 +781,12 @@ fn a_permission_request_waits_for_the_users_answer_through_the_engine() {
     .unwrap();
 
     assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::EndTurn);
-    seen.extend(std::iter::from_fn(|| events.try_recv().ok().map(|event| event.update)));
+    seen.extend(std::iter::from_fn(|| {
+        events
+            .try_recv()
+            .ok()
+            .map(|event| std::sync::Arc::unwrap_or_clone(event.update))
+    }));
     let words: Vec<_> = seen
         .iter()
         .filter_map(|update| match update {
@@ -867,7 +872,11 @@ fn cancelling_or_stopping_through_the_engine_answers_what_waits_cancelled() {
     assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::Cancelled);
     let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
     assert_eq!(said(&received), "permission cancelled, question cancelled");
-    seen.extend(received.into_iter().map(|event| event.update));
+    seen.extend(
+        received
+            .into_iter()
+            .map(|event| std::sync::Arc::unwrap_or_clone(event.update)),
+    );
     assert_eq!(closed(&seen), [CloseReason::TurnCancelled, CloseReason::TurnCancelled]);
 
     let turn = engine.prompt(session, "permission".into());
@@ -875,7 +884,12 @@ fn cancelling_or_stopping_through_the_engine_answers_what_waits_cancelled() {
     asked(&mut events, &mut seen);
     futures::executor::block_on(engine.close_session(session)).unwrap();
     let _ = futures::executor::block_on(turn);
-    seen.extend(std::iter::from_fn(|| events.try_recv().ok().map(|event| event.update)));
+    seen.extend(std::iter::from_fn(|| {
+        events
+            .try_recv()
+            .ok()
+            .map(|event| std::sync::Arc::unwrap_or_clone(event.update))
+    }));
     assert_eq!(closed(&seen), [CloseReason::Stopped]);
 }
 
@@ -908,7 +922,11 @@ fn a_question_asked_while_the_agent_initialises_is_answered_through_the_engine()
         futures::executor::block_on(engine.prompt(session, "early-answer".into())).unwrap();
         let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
         answer = said(&received);
-        seen.extend(received.into_iter().map(|event| event.update));
+        seen.extend(
+            received
+                .into_iter()
+                .map(|event| std::sync::Arc::unwrap_or_clone(event.update)),
+        );
     }
     assert_eq!(answer, r#"accepted {"name":"Ada"}"#);
     assert_eq!(closed(&seen), [CloseReason::Answered]);
@@ -970,7 +988,12 @@ fn a_question_asked_by_an_agent_that_fails_to_initialise_is_closed() {
     let Update::QuestionAsked(question) = asked(&mut events, &mut seen) else {
         panic!("not a question");
     };
-    seen.extend(std::iter::from_fn(|| events.try_recv().ok().map(|event| event.update)));
+    seen.extend(std::iter::from_fn(|| {
+        events
+            .try_recv()
+            .ok()
+            .map(|event| std::sync::Arc::unwrap_or_clone(event.update))
+    }));
     assert_eq!(closed(&seen), [CloseReason::Stopped]);
     assert!(matches!(
         futures::executor::block_on(engine.answer_permission(question.id, PermissionAnswer::Cancelled)),
@@ -1140,7 +1163,7 @@ fn config_told(
 
     std::iter::from_fn(|| events.try_recv().ok())
         .filter(|event| event.session == Some(session))
-        .filter_map(|event| match event.update {
+        .filter_map(|event| match std::sync::Arc::unwrap_or_clone(event.update) {
             Update::ConfigOptions(options) => Some(
                 options
                     .iter()
@@ -1295,7 +1318,7 @@ fn what_an_agent_tells_about_its_session_is_published() {
 
     let updates: Vec<Update> = std::iter::from_fn(|| events.try_recv().ok())
         .inspect(|event| assert_eq!(event.session.as_ref(), Some(&session)))
-        .map(|event| event.update)
+        .map(|event| std::sync::Arc::unwrap_or_clone(event.update))
         .collect();
     let has = |which: fn(&Update) -> bool| updates.iter().any(which);
     assert!(has(|update| matches!(update, Update::Plan { .. })));
@@ -1321,7 +1344,7 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
 
     let turn = engine.prompt(session, "tools-wait".into());
     loop {
-        if let Update::ToolCall(call) = events.blocking_recv().unwrap().update
+        if let Update::ToolCall(call) = std::sync::Arc::unwrap_or_clone(events.blocking_recv().unwrap().update)
             && call.id == "tool-3"
         {
             break;
@@ -1331,7 +1354,7 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
 
     assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::Cancelled);
     let statuses: Vec<(String, Option<ToolStatus>)> = std::iter::from_fn(|| events.try_recv().ok())
-        .filter_map(|event| match event.update {
+        .filter_map(|event| match std::sync::Arc::unwrap_or_clone(event.update) {
             Update::ToolCall(call) => Some((call.id, call.status)),
             _ => None,
         })

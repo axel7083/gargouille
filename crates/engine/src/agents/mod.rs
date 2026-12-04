@@ -259,10 +259,14 @@ impl Publish {
             _ => {}
         }
         drop(routes);
+        // Shared, never copied: by the transcript's writer and every listener.
+        let update = Arc::new(update);
         if let Some(session) = session {
-            self.transcripts.update(session, update.clone());
+            self.transcripts.update(session, Arc::clone(&update));
         }
-        let _ = self.events.send(SessionEvent { session, update });
+        if self.events.receiver_count() > 0 {
+            let _ = self.events.send(SessionEvent { session, update });
+        }
     }
 }
 
@@ -502,7 +506,7 @@ pub(crate) async fn prompt(shared: &Shared, key: SessionKey, text: String) -> Re
     // Once per session: whoever claims it sends it.
     let claimed = written(shared, move |w| w.claim_system_prompt(key)).await?;
     let system_prompt = if claimed {
-        summary(shared, key).await?.system_prompt
+        shared.store(move |store| store.read(|r| r.system_prompt(key))).await?
     } else {
         None
     };
@@ -552,6 +556,7 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
         return Ok(());
     }
     let summary = summary(&shared, key).await?;
+    let system_prompt = shared.store(move |store| store.read(|r| r.system_prompt(key))).await?;
     let command = command(&shared, &summary.agent)?;
     let (connection, publish) = spawn(&shared, &command, &summary.folder).await?;
     publish.own(&summary.agent_session, key);
@@ -577,9 +582,7 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
             Vec::new()
         },
         // The same as when it was opened: never one it did not get then.
-        system_prompt: summary
-            .system_prompt
-            .clone()
+        system_prompt: system_prompt
             .filter(|_| summary.system_prompt_sent == Some(SystemPromptSent::Acp) && supports.system_prompt),
     };
     match connection
@@ -764,7 +767,56 @@ pub(crate) fn answer_question(shared: &Shared, id: RequestId, answer: QuestionAn
     Ok(())
 }
 
+/// How many agent events the channel keeps for a listener that is behind: past them it lags
+/// ([`RecvError::Lagged`](tokio::sync::broadcast::error::RecvError::Lagged)), and reads the
+/// transcript again from the store. While anyone listens, the channel keeps the last ones however
+/// far listeners are: an event's update is shared ([`SessionEvent::update`]), not copied, but a
+/// large tool call stays in memory until this many events came after it. Bounded so, a busy agent
+/// pins a few hundred updates at most.
+const EVENTS: usize = 256;
+
 /// The channel agent events are published on.
 pub(crate) fn channel() -> broadcast::Sender<SessionEvent> {
-    broadcast::channel(1024).0
+    broadcast::channel(EVENTS).0
+}
+
+#[cfg(test)]
+mod tests {
+    use gargouille_model::agent::{ToolCall, ToolContent};
+    use gargouille_store::Store;
+
+    use super::*;
+    use crate::tests::TempDir;
+
+    /// What an agent tells is shared by the event every listener receives and the transcript's
+    /// writer: one update, never copied.
+    #[test]
+    fn a_published_update_is_shared_with_the_transcript_not_copied() {
+        let dir = TempDir::new();
+        let store = Arc::new(Store::open(&dir.0.join("gargouille.db")).unwrap());
+        let (transcripts, _writer) = Queue::new(store, broadcast::channel(16).0);
+        let events = channel();
+        let (mut first, mut second) = (events.subscribe(), events.subscribe());
+        let publish = Publish {
+            events,
+            routes: Arc::default(),
+            transcripts: transcripts.clone(),
+            this: Agent::default(),
+            own: Mutex::default(),
+        };
+
+        publish.publish(
+            Some(SessionKey(1)),
+            Update::ToolCall(ToolCall {
+                id: "call-1".into(),
+                content: Some(vec![ToolContent::Text("x".repeat(1_000_000))]),
+                ..ToolCall::default()
+            }),
+        );
+
+        let (first, second) = (first.try_recv().unwrap(), second.try_recv().unwrap());
+        let queued = transcripts.queued_updates();
+        assert!(Arc::ptr_eq(&first.update, &second.update));
+        assert!(Arc::ptr_eq(&first.update, &queued[0]));
+    }
 }

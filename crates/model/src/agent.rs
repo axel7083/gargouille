@@ -24,7 +24,7 @@ pub use requests::{
 };
 pub use stored::{
     AgentDeletion, AgentSession, Entry, SessionAbout, SessionEvent, SessionKey, SessionStatus, SessionSummary,
-    StartOptions, SystemPromptSent, Transcript, TranscriptEntry, Usage,
+    StartOptions, SystemPromptSent, ToolCallContent, Transcript, TranscriptEntry, Usage, Window,
 };
 
 /// A session, as the agent named it.

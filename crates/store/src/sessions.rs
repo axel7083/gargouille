@@ -5,21 +5,29 @@
 //! message when the id changes; without ids, a chunk continues the transcript's last entry only),
 //! a tool call, a plan and a compaction are one entry each, patched or replaced, a permission
 //! request or a question one entry with its answer and how it closed. Config options, commands and
-//! usage keep their latest value only. A change of an entry touches
-//! [`Entity::Transcript`] and [`Entity::Session`]
-//! (lists sort by `updated_at`); a change of the session's row only the latter.
+//! usage keep their latest value only. A change of an entry touches [`Entity::Transcript`] (from
+//! the first entry changed: [`Change::from_seq`](crate::Change::from_seq)) and
+//! [`Entity::Session`] (lists sort by `updated_at`); a change of the session's row only the
+//! latter. The session's row follows its entries once per transaction, however many changed.
+//!
+//! A tool call's body (its content and raw input, possibly large) is kept apart: a patch that
+//! does not change it leaves it, and windows of a transcript ([`Reader::transcript_window`]) read
+//! tool calls without it ([`Reader::tool_call_content`] reads it). A permission request keeps its
+//! tool call's id and only what it asked beyond the tool call's entry, joined back when read.
 //!
 //! Updates about a session that is no longer stored (deleted meanwhile) are dropped.
 
 use std::path::{Path, PathBuf};
 
 use gargouille_model::agent::{
-    CloseReason, Command, CompactionStatus, ConfigOption, Cost, Entry, MessageRole, Patch, PermissionAnswer,
-    QuestionAnswer, RequestId, SessionAbout, SessionId, SessionKey, SessionState, SessionStatus, SessionSummary,
-    SummaryContent, SystemPromptSent, ToolCall, Transcript, TranscriptEntry, Update, Usage,
+    CloseReason, Command, CompactionStatus, ConfigOption, Cost, Entry, Location, MessageRole, Patch, PermissionAnswer,
+    PermissionOption, PermissionRequest, Plan, Question, QuestionAnswer, RequestId, SessionAbout, SessionId,
+    SessionKey, SessionState, SessionStatus, SessionSummary, SummaryContent, SystemPromptSent, ToolCall,
+    ToolCallContent, ToolContent, ToolKind, ToolStatus, Transcript, TranscriptEntry, Update, Usage, Window,
 };
 use gargouille_model::{ItemKey, Timestamp};
-use rusqlite::{OptionalExtension as _, Row, params};
+use rusqlite::{Connection, OptionalExtension as _, Row, params};
+use serde::Serialize;
 
 use crate::read::parse;
 use crate::{Entity, Error, Reader, Result, Writer};
@@ -51,8 +59,156 @@ pub struct NewSession<'a> {
     pub updated_at: Timestamp,
 }
 
-const SUMMARY_COLUMNS: &str = "id, agent, agent_session, folder, additional_directories, about_kind, about, title,
-     agent_title, created_at, updated_at, last_message_at, done_at, unread, system_prompt, system_prompt_sent, status";
+/// What lists show of a session (not its system prompt, nor its latest config options).
+macro_rules! summary_columns {
+    () => {
+        "id, agent, agent_session, folder, additional_directories, about_kind, about, title, agent_title, created_at,
+         updated_at, last_message_at, done_at, unread, system_prompt_sent, status"
+    };
+}
+
+/// An entry, its tool call body's size, and (whole reads only) the body.
+macro_rules! entry_columns {
+    () => {
+        "e.seq, e.kind, e.ref, e.role, e.text, e.content, e.at, e.updated_at, b.bytes"
+    };
+}
+
+/// The queries sessions run most, named so that tests check their plans: each searches an index,
+/// none sorts.
+pub(crate) mod sql {
+    /// Every session, most recently changed first.
+    pub(crate) const SESSIONS: &str = concat!(
+        "SELECT ",
+        summary_columns!(),
+        " FROM sessions ORDER BY updated_at DESC, id DESC"
+    );
+    /// One session.
+    pub(crate) const SESSION: &str = concat!("SELECT ", summary_columns!(), " FROM sessions WHERE id = ?1");
+    /// One session with its system prompt and the latest its agent told: what a transcript has
+    /// besides its entries.
+    pub(crate) const TRANSCRIPT_SESSION: &str = concat!(
+        "SELECT ",
+        summary_columns!(),
+        ", system_prompt, config_options, commands, usage_used, usage_size, cost_amount, cost_currency
+         FROM sessions WHERE id = ?1"
+    );
+    /// The latest entry of a kind named `ref`: a tool call, a plan, a compaction, a request.
+    pub(crate) const LATEST: &str =
+        "SELECT seq, content FROM session_entries WHERE session = ?1 AND kind = ?2 AND ref = ?3
+         ORDER BY seq DESC LIMIT 1";
+    /// The session's last message, whatever came since.
+    pub(crate) const LAST_MESSAGE: &str =
+        "SELECT seq, role, ref FROM session_entries WHERE session = ?1 AND kind = 'message'
+         ORDER BY seq DESC LIMIT 1";
+    /// The session's last entry.
+    pub(crate) const LAST_ENTRY: &str =
+        "SELECT seq, role, ref, kind FROM session_entries WHERE session = ?1 ORDER BY seq DESC LIMIT 1";
+    /// Requests still waiting, in every session.
+    pub(crate) const WAITING: &str = "SELECT session, seq, content FROM session_entries WHERE waiting = 1";
+    /// A tool call's body.
+    pub(crate) const TOOL_BODY: &str =
+        "SELECT content, raw_input FROM session_tool_bodies WHERE session = ?1 AND seq = ?2";
+    /// Every entry, whole.
+    pub(crate) const ENTRIES: &str = concat!(
+        "SELECT ",
+        entry_columns!(),
+        ", b.content, b.raw_input FROM session_entries e
+         LEFT JOIN session_tool_bodies b ON b.session = e.session AND b.seq = e.seq
+         WHERE e.session = ?1 ORDER BY e.seq"
+    );
+    /// The last `?2` entries, last first, without bodies.
+    pub(crate) const ENTRIES_LAST: &str = concat!(
+        "SELECT ",
+        entry_columns!(),
+        ", NULL, NULL FROM session_entries e
+         LEFT JOIN session_tool_bodies b ON b.session = e.session AND b.seq = e.seq
+         WHERE e.session = ?1 ORDER BY e.seq DESC LIMIT ?2"
+    );
+    /// The `?3` entries before `?2`, last first, without bodies.
+    pub(crate) const ENTRIES_BEFORE: &str = concat!(
+        "SELECT ",
+        entry_columns!(),
+        ", NULL, NULL FROM session_entries e
+         LEFT JOIN session_tool_bodies b ON b.session = e.session AND b.seq = e.seq
+         WHERE e.session = ?1 AND e.seq < ?2 ORDER BY e.seq DESC LIMIT ?3"
+    );
+    /// The entries from `?2` on, without bodies.
+    pub(crate) const ENTRIES_FROM: &str = concat!(
+        "SELECT ",
+        entry_columns!(),
+        ", NULL, NULL FROM session_entries e
+         LEFT JOIN session_tool_bodies b ON b.session = e.session AND b.seq = e.seq
+         WHERE e.session = ?1 AND e.seq >= ?2 ORDER BY e.seq"
+    );
+}
+
+/// What a transaction changes in a session's row because its entries changed: written once, when
+/// the transaction ends ([`Writer::finish`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SessionRow {
+    /// The latest change of an entry.
+    updated_at: i64,
+    /// The latest message said, if any.
+    last_message_at: Option<i64>,
+}
+
+/// An entry as stored, borrowed from what is folded in: serialized like [`Entry`] (tests read
+/// every shape back), without copying what it borrows.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum StoredEntry<'a> {
+    ToolCall(StoredCall<'a>),
+    Plan {
+        id: &'a str,
+        plan: &'a Plan,
+    },
+    Permission {
+        request: StoredRequest<'a>,
+        answer: Option<&'a PermissionAnswer>,
+        closed: Option<CloseReason>,
+    },
+    Question {
+        question: &'a Question,
+        answer: Option<&'a QuestionAnswer>,
+        closed: Option<CloseReason>,
+    },
+}
+
+/// A tool call as stored: like [`ToolCall`]; its entry's without the body, a permission's with
+/// only what differs from its entry.
+#[derive(Serialize)]
+struct StoredCall<'a> {
+    id: &'a str,
+    title: Option<&'a str>,
+    kind: Option<ToolKind>,
+    status: Option<ToolStatus>,
+    content: Option<&'a [ToolContent]>,
+    locations: Option<&'a [Location]>,
+    raw_input: Option<&'a str>,
+}
+
+/// A permission request as stored: like [`PermissionRequest`].
+#[derive(Serialize)]
+struct StoredRequest<'a> {
+    id: RequestId,
+    session: &'a SessionId,
+    tool_call: StoredCall<'a>,
+    options: &'a [PermissionOption],
+}
+
+/// `asked`, unless `stored` is the same.
+fn unless_same<'a, T: PartialEq + ?Sized>(asked: Option<&'a T>, stored: Option<&T>) -> Option<&'a T> {
+    asked.filter(|asked| Some(*asked) != stored)
+}
+
+/// Whether `entry` is a request still waiting.
+fn is_waiting(entry: &Entry) -> bool {
+    matches!(
+        entry,
+        Entry::Permission { closed: None, .. } | Entry::Question { closed: None, .. }
+    )
+}
 
 fn kind_of(entry: &Entry) -> &'static str {
     match entry {
@@ -162,17 +318,18 @@ impl Writer<'_> {
         if !self.has_session(key)? {
             return Ok(false);
         }
+        let revision = self.revision.0;
         let mut all: Vec<&dyn rusqlite::ToSql> = vec![&key.0];
         all.extend_from_slice(values);
+        all.push(&revision);
         let changed = self.transaction.execute(
-            &format!("UPDATE sessions SET {set} WHERE id = ?1 AND ({when})"),
+            &format!(
+                "UPDATE sessions SET {set}, rev = ?{} WHERE id = ?1 AND ({when})",
+                all.len()
+            ),
             all.as_slice(),
         )?;
         if changed > 0 {
-            self.transaction.execute(
-                "UPDATE sessions SET rev = ?2 WHERE id = ?1",
-                params![key.0, self.revision.0],
-            )?;
             self.touch(Entity::Session, key.0.to_string());
         }
         Ok(true)
@@ -280,15 +437,17 @@ impl Writer<'_> {
             .execute("DELETE FROM sessions WHERE id = ?1", [key.0])?
             > 0;
         if deleted {
+            self.session_rows.remove(&key.0);
             self.touch(Entity::Session, key.0.to_string());
             self.touch(Entity::Transcript, key.0.to_string());
         }
         Ok(deleted)
     }
 
-    /// Every open session becomes detached (no agent runs: Gargouille just started), and what its
+    /// Every open session becomes detached (no agent runs: Gargouille just started), and what any
     /// agent asked that still waited is closed ([`CloseReason::Stopped`]). Returns the sessions
-    /// detached.
+    /// detached. Only the requests still waiting are read (an index of them), never every
+    /// transcript.
     ///
     /// # Errors
     ///
@@ -304,17 +463,13 @@ impl Writer<'_> {
         }
         let waiting: Vec<(i64, i64, String)> = self
             .transaction
-            .prepare(
-                "SELECT session, seq, content FROM session_entries
-                 WHERE kind IN ('permission','question') AND COALESCE(json_extract(content, '$.permission.closed'), json_extract(content, '$.question.closed')) IS NULL",
-            )?
+            .prepare(sql::WAITING)?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
         for (session, seq, content) in waiting {
             let mut entry: Entry = from_json(&content, "session_entries.content")?;
-            if close_request(&mut entry, CloseReason::Stopped) {
-                self.put_entry(SessionKey(session), seq, &entry, now)?;
-            }
+            close_request(&mut entry, CloseReason::Stopped);
+            self.put_entry(SessionKey(session), seq, &entry, now)?;
         }
         Ok(keys)
     }
@@ -343,11 +498,14 @@ impl Writer<'_> {
         answer: &PermissionAnswer,
         now: Timestamp,
     ) -> Result<()> {
-        self.patch_request(key, "permission", id, now, |entry| {
-            if let Entry::Permission { answer: stored, .. } = entry {
+        self.patch_request(key, "permission", id, now, |entry| match entry {
+            Entry::Permission { answer: stored, .. } if stored.as_ref() != Some(answer) => {
                 *stored = Some(answer.clone());
+                true
             }
+            _ => false,
         })
+        .map(drop)
     }
 
     /// Records the user's answer to question `id` of session `key`.
@@ -362,11 +520,14 @@ impl Writer<'_> {
         answer: &QuestionAnswer,
         now: Timestamp,
     ) -> Result<()> {
-        self.patch_request(key, "question", id, now, |entry| {
-            if let Entry::Question { answer: stored, .. } = entry {
+        self.patch_request(key, "question", id, now, |entry| match entry {
+            Entry::Question { answer: stored, .. } if stored.as_ref() != Some(answer) => {
                 *stored = Some(answer.clone());
+                true
             }
+            _ => false,
         })
+        .map(drop)
     }
 
     /// Folds `update`, told by session `key`'s agent at `now`, into the session (see the module).
@@ -381,15 +542,14 @@ impl Writer<'_> {
         }
         match update {
             Update::Message(chunk) => self.add_chunk(key, chunk.role, chunk.id.as_deref(), &chunk.text, now),
-            Update::ToolCall(call) => self.patch_tool_call(key, call, now),
+            Update::ToolCall(call) => self.tool_call_patched(key, &[call], now),
             Update::Plan { id, plan } => {
-                let entry = Entry::Plan {
-                    id: id.clone(),
-                    plan: plan.clone(),
-                };
+                let content = to_json(&StoredEntry::Plan { id, plan }, "session_entries.content")?;
                 match self.latest(key, "plan", id)? {
-                    Some((seq, _)) => self.put_entry(key, seq, &entry, now),
-                    None => self.insert_entry(key, Some(id), &entry, now),
+                    Some((seq, _)) => self.put_content(key, seq, &content, false, now),
+                    None => self
+                        .insert_content(key, "plan", Some(id), &content, false, now)
+                        .map(drop),
                 }
             }
             Update::PlanRemoved { id } => {
@@ -398,7 +558,7 @@ impl Writer<'_> {
                         "DELETE FROM session_entries WHERE session = ?1 AND seq = ?2",
                         params![key.0, seq],
                     )?;
-                    self.entries_changed(key, now)?;
+                    self.entry_changed(key, seq, now, false);
                 }
                 Ok(())
             }
@@ -412,36 +572,91 @@ impl Writer<'_> {
                     title: title.clone(),
                     description: description.clone(),
                 };
-                self.insert_entry(key, None, &entry, now)
+                self.insert_entry(key, None, &entry, now).map(drop)
             }
             Update::PermissionRequested(request) => {
-                let entry = Entry::Permission {
-                    request: request.clone(),
-                    answer: None,
-                    closed: None,
-                };
-                self.insert_entry(key, Some(&request.id.0.to_string()), &entry, now)?;
+                let content = self.permission_content(key, request)?;
+                self.insert_content(key, "permission", Some(&request.id.0.to_string()), &content, true, now)?;
                 self.set_session_unread(key, true).map(drop)
             }
             Update::QuestionAsked(question) => {
-                let entry = Entry::Question {
-                    question: question.clone(),
-                    answer: None,
-                    closed: None,
-                };
-                self.insert_entry(key, Some(&question.id.0.to_string()), &entry, now)?;
+                let content = to_json(
+                    &StoredEntry::Question {
+                        question,
+                        answer: None,
+                        closed: None,
+                    },
+                    "session_entries.content",
+                )?;
+                self.insert_content(key, "question", Some(&question.id.0.to_string()), &content, true, now)?;
                 self.set_session_unread(key, true).map(drop)
             }
             Update::RequestClosed { id, why } => {
-                for kind in ["permission", "question"] {
-                    self.patch_request(key, kind, *id, now, |entry| {
-                        close_request(entry, *why);
-                    })?;
+                // A permission request or a question: never both.
+                if !self.patch_request(key, "permission", *id, now, |entry| close_request(entry, *why))? {
+                    self.patch_request(key, "question", *id, now, |entry| close_request(entry, *why))?;
                 }
                 Ok(())
             }
             told => self.apply_told(key, told, now),
         }
+    }
+
+    /// Appends `text`, chunks of one message of session `key` (its `role` and `id`) folded
+    /// together, as [`Update::Message`] would each in turn. Nothing happens when the session is
+    /// not stored.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn append_message(
+        &mut self,
+        key: SessionKey,
+        role: MessageRole,
+        id: Option<&str>,
+        text: &str,
+        now: Timestamp,
+    ) -> Result<()> {
+        if self.has_session(key)? {
+            self.add_chunk(key, role, id, text, now)?;
+        }
+        Ok(())
+    }
+
+    /// Patches a tool call of session `key` with `patches`, in order, all with the same id: as
+    /// [`Update::ToolCall`] would each in turn, its entry written once. Its body is written only
+    /// when a patch changes it. Nothing happens when the session is not stored.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails or the stored entry is corrupt.
+    pub fn patch_tool_call(&mut self, key: SessionKey, patches: &[&ToolCall], now: Timestamp) -> Result<()> {
+        if self.has_session(key)? {
+            self.tool_call_patched(key, patches, now)?;
+        }
+        Ok(())
+    }
+
+    /// Appends `pieces` to the summary of compaction `id` of session `key`: as
+    /// [`Update::CompactionSummary`] would each in turn, its entry written once. Nothing happens
+    /// when the session is not stored.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails or the stored entry is corrupt.
+    pub fn append_compaction_summary<'p>(
+        &mut self,
+        key: SessionKey,
+        id: &str,
+        pieces: impl IntoIterator<Item = &'p SummaryContent>,
+        now: Timestamp,
+    ) -> Result<()> {
+        if self.has_session(key)? {
+            self.patch_compaction(key, id, now, |_, summary, _| {
+                summary.extend(pieces.into_iter().cloned());
+            })?;
+        }
+        Ok(())
     }
 
     /// What `apply_update` folds into the session's row or patched entries: the latest config
@@ -480,9 +695,7 @@ impl Writer<'_> {
             } => self.patch_compaction(key, id, now, |stored_status, stored_summary, stored_error| {
                 *stored_status = status.clone();
                 apply_patch(stored_summary, summary, Vec::new);
-                let mut kept = stored_error.take();
-                apply_patch_option(&mut kept, error);
-                *stored_error = kept;
+                apply_patch_option(stored_error, error);
             }),
             Update::CompactionSummary { id, content } => {
                 self.patch_compaction(key, id, now, |_, summary, _| summary.push(content.clone()))
@@ -522,7 +735,8 @@ impl Writer<'_> {
         }
     }
 
-    /// The latest of what the agent tells about session `key` changed: its transcript.
+    /// The latest of what the agent tells about session `key` changed: its transcript, not its
+    /// entries.
     fn latest_state(&mut self, key: SessionKey, set: &str, when: &str, values: &[&dyn rusqlite::ToSql]) -> Result<()> {
         let mut all: Vec<&dyn rusqlite::ToSql> = vec![&key.0];
         all.extend_from_slice(values);
@@ -545,28 +759,26 @@ impl Writer<'_> {
         text: &str,
         now: Timestamp,
     ) -> Result<()> {
-        // With an id, the session's last message, whatever came since (a tool call); without,
-        // the transcript's last entry only.
-        let last: Option<(i64, String, Option<String>, Option<String>)> = self
+        // With an id, the session's last message, whatever came since (a tool call): an index
+        // finds it without reading what came since. Without, the transcript's last entry only.
+        let last: Option<(i64, Option<String>, Option<String>)> = self
             .transaction
             .prepare_cached(if id.is_some() {
-                "SELECT seq, kind, role, ref FROM session_entries WHERE session = ?1 AND kind = 'message'
-                 ORDER BY seq DESC LIMIT 1"
+                sql::LAST_MESSAGE
             } else {
-                "SELECT seq, kind, role, ref FROM session_entries WHERE session = ?1 ORDER BY seq DESC LIMIT 1"
+                sql::LAST_ENTRY
             })?
-            .query_row([key.0], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            .query_row([key.0], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .optional()?;
         match last {
-            Some((seq, kind, Some(last_role), last_id))
-                if kind == "message" && last_role == role_str(role) && last_id.as_deref() == id =>
-            {
+            Some((seq, Some(last_role), last_id)) if last_role == role_str(role) && last_id.as_deref() == id => {
                 self.transaction
                     .prepare_cached(
                         "UPDATE session_entries SET text = text || ?3, updated_at = ?4 WHERE session = ?1 AND seq = ?2",
                     )?
                     .execute(params![key.0, seq, text, now.0])?;
-                self.message_said(key, now)
+                self.entry_changed(key, seq, now, true);
+                Ok(())
             }
             _ => self.insert_message(key, role, id, text, now),
         }
@@ -580,80 +792,195 @@ impl Writer<'_> {
         text: &str,
         now: Timestamp,
     ) -> Result<()> {
-        self.transaction
+        let seq: i64 = self
+            .transaction
             .prepare_cached(
                 "INSERT INTO session_entries (session, seq, kind, ref, role, text, at, updated_at)
                  VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM session_entries WHERE session = ?1), 'message',
-                         ?2, ?3, ?4, ?5, ?5)",
+                         ?2, ?3, ?4, ?5, ?5)
+                 RETURNING seq",
             )?
-            .execute(params![key.0, id, role_str(role), text, now.0])?;
-        self.message_said(key, now)
-    }
-
-    fn message_said(&mut self, key: SessionKey, now: Timestamp) -> Result<()> {
-        self.transaction
-            .prepare_cached("UPDATE sessions SET last_message_at = ?2 WHERE id = ?1")?
-            .execute(params![key.0, now.0])?;
-        self.entries_changed(key, now)
-    }
-
-    /// An entry of session `key` changed at `now`.
-    fn entries_changed(&mut self, key: SessionKey, now: Timestamp) -> Result<()> {
-        self.transaction
-            .prepare_cached("UPDATE sessions SET updated_at = ?2, rev = ?3 WHERE id = ?1")?
-            .execute(params![key.0, now.0, self.revision.0])?;
-        self.touch(Entity::Transcript, key.0.to_string());
-        self.touch(Entity::Session, key.0.to_string());
+            .query_row(params![key.0, id, role_str(role), text, now.0], |row| row.get(0))?;
+        self.entry_changed(key, seq, now, true);
         Ok(())
     }
 
-    fn insert_entry(&mut self, key: SessionKey, reference: Option<&str>, entry: &Entry, now: Timestamp) -> Result<()> {
+    /// Entry `seq` of session `key` changed at `now` (a message, when `message`): its transcript
+    /// is touched from it on; the session's row follows when the transaction ends.
+    fn entry_changed(&mut self, key: SessionKey, seq: i64, now: Timestamp, message: bool) {
+        let row = self.session_rows.entry(key.0).or_insert(SessionRow {
+            updated_at: now.0,
+            last_message_at: None,
+        });
+        row.updated_at = row.updated_at.max(now.0);
+        if message {
+            row.last_message_at = Some(row.last_message_at.map_or(now.0, |at| at.max(now.0)));
+        }
+        self.touch_from(Entity::Transcript, key.0.to_string(), seq);
+        self.touch(Entity::Session, key.0.to_string());
+    }
+
+    /// Writes the rows of the sessions whose entries changed: once each, whatever changed
+    /// ([`crate::Store::write`] calls it before committing).
+    pub(crate) fn finish(&mut self) -> Result<()> {
+        if self.session_rows.is_empty() {
+            return Ok(());
+        }
+        let rows = std::mem::take(&mut self.session_rows);
+        let mut statement = self.transaction.prepare_cached(
+            "UPDATE sessions SET updated_at = max(updated_at, ?2), last_message_at = coalesce(?3, last_message_at),
+                                 rev = ?4
+             WHERE id = ?1",
+        )?;
+        for (id, row) in rows {
+            statement.execute(params![id, row.updated_at, row.last_message_at, self.revision.0])?;
+        }
+        Ok(())
+    }
+
+    /// Inserts an entry of `kind` (not a message) with `content`; its place.
+    fn insert_content(
+        &mut self,
+        key: SessionKey,
+        kind: &str,
+        reference: Option<&str>,
+        content: &str,
+        waiting: bool,
+        now: Timestamp,
+    ) -> Result<i64> {
+        let seq: i64 = self
+            .transaction
+            .prepare_cached(
+                "INSERT INTO session_entries (session, seq, kind, ref, content, at, updated_at, waiting)
+                 VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM session_entries WHERE session = ?1), ?2, ?3, ?4,
+                         ?5, ?5, ?6)
+                 RETURNING seq",
+            )?
+            .query_row(params![key.0, kind, reference, content, now.0, waiting], |row| {
+                row.get(0)
+            })?;
+        self.entry_changed(key, seq, now, false);
+        Ok(seq)
+    }
+
+    fn insert_entry(&mut self, key: SessionKey, reference: Option<&str>, entry: &Entry, now: Timestamp) -> Result<i64> {
+        let content = to_json(entry, "session_entries.content")?;
+        self.insert_content(key, kind_of(entry), reference, &content, is_waiting(entry), now)
+    }
+
+    fn put_content(&mut self, key: SessionKey, seq: i64, content: &str, waiting: bool, now: Timestamp) -> Result<()> {
         self.transaction
             .prepare_cached(
-                "INSERT INTO session_entries (session, seq, kind, ref, content, at, updated_at)
-                 VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM session_entries WHERE session = ?1), ?2, ?3, ?4,
-                         ?5, ?5)",
+                "UPDATE session_entries SET content = ?3, updated_at = ?4, waiting = ?5 WHERE session = ?1 AND seq = ?2",
             )?
-            .execute(params![
-                key.0,
-                kind_of(entry),
-                reference,
-                to_json(entry, "session_entries.content")?,
-                now.0
-            ])?;
-        self.entries_changed(key, now)
+            .execute(params![key.0, seq, content, now.0, waiting])?;
+        self.entry_changed(key, seq, now, false);
+        Ok(())
     }
 
     fn put_entry(&mut self, key: SessionKey, seq: i64, entry: &Entry, now: Timestamp) -> Result<()> {
-        self.transaction
-            .prepare_cached("UPDATE session_entries SET content = ?3, updated_at = ?4 WHERE session = ?1 AND seq = ?2")?
-            .execute(params![key.0, seq, to_json(entry, "session_entries.content")?, now.0])?;
-        self.entries_changed(key, now)
+        let content = to_json(entry, "session_entries.content")?;
+        self.put_content(key, seq, &content, is_waiting(entry), now)
     }
 
-    /// The latest entry of `kind` named `reference` in session `key`: its place and content.
-    fn latest(&self, key: SessionKey, kind: &str, reference: &str) -> Result<Option<(i64, Entry)>> {
-        let found: Option<(i64, String)> = self
-            .transaction
-            .prepare_cached(
-                "SELECT seq, content FROM session_entries WHERE session = ?1 AND kind = ?2 AND ref = ?3
-                 ORDER BY seq DESC LIMIT 1",
-            )?
-            .query_row(params![key.0, kind, reference], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?;
-        found
-            .map(|(seq, content)| Ok((seq, from_json(&content, "session_entries.content")?)))
-            .transpose()
+    /// The latest entry of `kind` named `reference` in session `key`: its place and content, as
+    /// stored.
+    fn latest(&self, key: SessionKey, kind: &str, reference: &str) -> Result<Option<(i64, String)>> {
+        latest(self.transaction, key, kind, reference)
     }
 
-    fn patch_tool_call(&mut self, key: SessionKey, call: &ToolCall, now: Timestamp) -> Result<()> {
-        match self.latest(key, "tool_call", &call.id)? {
-            Some((seq, Entry::ToolCall(mut stored))) => {
-                merge_tool_call(&mut stored, call);
-                self.put_entry(key, seq, &Entry::ToolCall(stored), now)
+    /// `patches` folded into the tool call they name, in order: its entry written once, its body
+    /// only when a patch changes it.
+    fn tool_call_patched(&mut self, key: SessionKey, patches: &[&ToolCall], now: Timestamp) -> Result<()> {
+        let Some(first) = patches.first() else {
+            return Ok(());
+        };
+        let id = first.id.as_str();
+        let stored = self
+            .latest(key, "tool_call", id)?
+            .map(|(seq, content)| Ok::<_, Error>((seq, tool_call_from(&content)?)))
+            .transpose()?;
+        let given = |field: fn(&ToolCall) -> bool| patches.iter().rev().find(|patch| field(patch));
+        let stored_call = stored.as_ref().map(|(_, call)| call);
+        let light = StoredCall {
+            id,
+            title: given(|patch| patch.title.is_some())
+                .and_then(|patch| patch.title.as_deref())
+                .or_else(|| stored_call.and_then(|call| call.title.as_deref())),
+            kind: given(|patch| patch.kind.is_some())
+                .and_then(|patch| patch.kind)
+                .or_else(|| stored_call.and_then(|call| call.kind)),
+            status: given(|patch| patch.status.is_some())
+                .and_then(|patch| patch.status)
+                .or_else(|| stored_call.and_then(|call| call.status)),
+            content: None,
+            locations: given(|patch| patch.locations.is_some())
+                .and_then(|patch| patch.locations.as_deref())
+                .or_else(|| stored_call.and_then(|call| call.locations.as_deref())),
+            raw_input: None,
+        };
+        let light = to_json(&StoredEntry::ToolCall(light), "session_entries.content")?;
+        let seq = match &stored {
+            Some((seq, _)) => {
+                self.put_content(key, *seq, &light, false, now)?;
+                *seq
             }
-            _ => self.insert_entry(key, Some(&call.id), &Entry::ToolCall(call.clone()), now),
+            None => self.insert_content(key, "tool_call", Some(id), &light, false, now)?,
+        };
+        let content = given(|patch| patch.content.is_some()).and_then(|patch| patch.content.as_deref());
+        let raw_input = given(|patch| patch.raw_input.is_some()).and_then(|patch| patch.raw_input.as_deref());
+        if content.is_some() || raw_input.is_some() {
+            let content = content
+                .map(|content| to_json(&content, "session_tool_bodies.content"))
+                .transpose()?;
+            self.transaction
+                .prepare_cached(
+                    "INSERT INTO session_tool_bodies (session, seq, content, raw_input) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (session, seq) DO UPDATE SET content = coalesce(excluded.content, content),
+                                                               raw_input = coalesce(excluded.raw_input, raw_input)",
+                )?
+                .execute(params![key.0, seq, content, raw_input])?;
         }
+        Ok(())
+    }
+
+    /// A permission request as stored: its tool call's id, and only what it says that the tool
+    /// call's entry does not (all of it when the session has no such entry).
+    fn permission_content(&self, key: SessionKey, request: &PermissionRequest) -> Result<String> {
+        let asked = &request.tool_call;
+        let stored = whole_tool_call(self.transaction, key, &asked.id)?;
+        let stored = stored.as_ref();
+        let tool_call = StoredCall {
+            id: &asked.id,
+            title: unless_same(asked.title.as_deref(), stored.and_then(|call| call.title.as_deref())),
+            kind: unless_same(asked.kind.as_ref(), stored.and_then(|call| call.kind.as_ref())).copied(),
+            status: unless_same(asked.status.as_ref(), stored.and_then(|call| call.status.as_ref())).copied(),
+            content: unless_same(
+                asked.content.as_deref(),
+                stored.and_then(|call| call.content.as_deref()),
+            ),
+            locations: unless_same(
+                asked.locations.as_deref(),
+                stored.and_then(|call| call.locations.as_deref()),
+            ),
+            raw_input: unless_same(
+                asked.raw_input.as_deref(),
+                stored.and_then(|call| call.raw_input.as_deref()),
+            ),
+        };
+        to_json(
+            &StoredEntry::Permission {
+                request: StoredRequest {
+                    id: request.id,
+                    session: &request.session,
+                    tool_call,
+                    options: &request.options,
+                },
+                answer: None,
+                closed: None,
+            },
+            "session_entries.content",
+        )
     }
 
     fn patch_compaction(
@@ -663,7 +990,11 @@ impl Writer<'_> {
         now: Timestamp,
         patch: impl FnOnce(&mut CompactionStatus, &mut Vec<SummaryContent>, &mut Option<String>),
     ) -> Result<()> {
-        let (seq, mut status, mut summary, mut error) = match self.latest(key, "compaction", id)? {
+        let stored = self
+            .latest(key, "compaction", id)?
+            .map(|(seq, content)| Ok::<_, Error>((seq, from_json::<Entry>(&content, "session_entries.content")?)))
+            .transpose()?;
+        let (seq, mut status, mut summary, mut error) = match stored {
             Some((
                 seq,
                 Entry::Compaction {
@@ -681,28 +1012,92 @@ impl Writer<'_> {
         };
         match seq {
             Some(seq) => self.put_entry(key, seq, &entry, now),
-            None => self.insert_entry(key, Some(id), &entry, now),
+            None => self.insert_entry(key, Some(id), &entry, now).map(drop),
         }
     }
 
-    /// Patches the latest request entry of `kind` with id `id` in session `key`, when there is one.
+    /// Patches the latest request entry of `kind` with id `id` in session `key`, when there is one:
+    /// written when `patch` says it changed it. Returns whether there was one.
     fn patch_request(
         &mut self,
         key: SessionKey,
         kind: &str,
         id: RequestId,
         now: Timestamp,
-        patch: impl FnOnce(&mut Entry),
-    ) -> Result<()> {
-        if let Some((seq, mut entry)) = self.latest(key, kind, &id.0.to_string())? {
-            let before = entry.clone();
-            patch(&mut entry);
-            if entry != before {
-                self.put_entry(key, seq, &entry, now)?;
-            }
+        patch: impl FnOnce(&mut Entry) -> bool,
+    ) -> Result<bool> {
+        let Some((seq, content)) = self.latest(key, kind, &id.0.to_string())? else {
+            return Ok(false);
+        };
+        // As stored: a permission's tool call is not joined back.
+        let mut entry: Entry = from_json(&content, "session_entries.content")?;
+        if patch(&mut entry) {
+            self.put_entry(key, seq, &entry, now)?;
         }
-        Ok(())
+        Ok(true)
     }
+}
+
+/// The latest entry of `kind` named `reference` in session `key`: its place and content, as
+/// stored.
+fn latest(connection: &Connection, key: SessionKey, kind: &str, reference: &str) -> Result<Option<(i64, String)>> {
+    Ok(connection
+        .prepare_cached(sql::LATEST)?
+        .query_row(params![key.0, kind, reference], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?)
+}
+
+/// A tool call's entry, without its body.
+fn tool_call_from(content: &str) -> Result<ToolCall> {
+    match from_json(content, "session_entries.content")? {
+        Entry::ToolCall(call) => Ok(call),
+        _ => Err(Error::Corrupt {
+            column: "session_entries.content",
+            reason: "a tool_call entry that is not a tool call".into(),
+        }),
+    }
+}
+
+/// Tool call `seq`'s body, if it has one.
+fn tool_body(connection: &Connection, key: SessionKey, seq: i64) -> Result<Option<ToolCallContent>> {
+    let body: Option<(Option<String>, Option<String>)> = connection
+        .prepare_cached(sql::TOOL_BODY)?
+        .query_row(params![key.0, seq], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    body.map(|(content, raw_input)| {
+        Ok(ToolCallContent {
+            content: content
+                .map(|content| from_json(&content, "session_tool_bodies.content"))
+                .transpose()?,
+            raw_input,
+        })
+    })
+    .transpose()
+}
+
+/// The latest tool call `id` of session `key`, whole (with its body).
+fn whole_tool_call(connection: &Connection, key: SessionKey, id: &str) -> Result<Option<ToolCall>> {
+    let Some((seq, content)) = latest(connection, key, "tool_call", id)? else {
+        return Ok(None);
+    };
+    let mut call = tool_call_from(&content)?;
+    if let Some(body) = tool_body(connection, key, seq)? {
+        call.content = body.content;
+        call.raw_input = body.raw_input;
+    }
+    Ok(Some(call))
+}
+
+/// A permission entry as stored, its tool call joined back: the session's tool call, with what
+/// the request said beyond it.
+fn join_permission(connection: &Connection, key: SessionKey, entry: &mut Entry) -> Result<()> {
+    if let Entry::Permission { request, .. } = entry
+        && let Some(mut call) = whole_tool_call(connection, key, &request.tool_call.id)?
+    {
+        merge_tool_call(&mut call, std::mem::take(&mut request.tool_call));
+        request.tool_call = call;
+    }
+    Ok(())
 }
 
 /// Closes a request entry still waiting; returns whether it did.
@@ -716,8 +1111,8 @@ fn close_request(entry: &mut Entry, why: CloseReason) -> bool {
     }
 }
 
-/// `patch` applied to `stored`: a field given replaces the stored one.
-fn merge_tool_call(stored: &mut ToolCall, patch: &ToolCall) {
+/// `patch` applied to `stored`: a field given replaces the stored one (moved, not copied).
+fn merge_tool_call(stored: &mut ToolCall, patch: ToolCall) {
     let ToolCall {
         id: _,
         title,
@@ -726,7 +1121,7 @@ fn merge_tool_call(stored: &mut ToolCall, patch: &ToolCall) {
         content,
         locations,
         raw_input,
-    } = patch.clone();
+    } = patch;
     stored.title = title.or(stored.title.take());
     stored.kind = kind.or(stored.kind);
     stored.status = status.or(stored.status);
@@ -752,15 +1147,14 @@ fn apply_patch_option<T: Clone>(stored: &mut Option<T>, patch: &Patch<T>) {
 }
 
 impl Reader<'_> {
-    /// Every stored session, most recently changed first.
+    /// Every stored session, most recently changed first (an index in that order: no sort), as
+    /// lists show them: not their system prompt.
     ///
     /// # Errors
     ///
     /// When the query fails or a stored value is corrupt.
     pub fn sessions(&self) -> Result<Vec<SessionSummary>> {
-        let mut statement = self.connection.prepare(&format!(
-            "SELECT {SUMMARY_COLUMNS} FROM sessions ORDER BY updated_at DESC, id DESC"
-        ))?;
+        let mut statement = self.connection.prepare_cached(sql::SESSIONS)?;
         let rows = statement.query_map([], |row| Ok(summary_from(row)))?;
         rows.map(|row| row?).collect()
     }
@@ -772,13 +1166,25 @@ impl Reader<'_> {
     /// When the query fails or a stored value is corrupt.
     pub fn session(&self, key: SessionKey) -> Result<Option<SessionSummary>> {
         self.connection
-            .query_row(
-                &format!("SELECT {SUMMARY_COLUMNS} FROM sessions WHERE id = ?1"),
-                [key.0],
-                |row| Ok(summary_from(row)),
-            )
+            .prepare_cached(sql::SESSION)?
+            .query_row([key.0], |row| Ok(summary_from(row)))
             .optional()?
             .transpose()
+    }
+
+    /// Session `key`'s system prompt, if it is stored and has one.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub fn system_prompt(&self, key: SessionKey) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row("SELECT system_prompt FROM sessions WHERE id = ?1", [key.0], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .flatten())
     }
 
     /// The stored session of `agent` the agent names `agent_session`, if any.
@@ -797,89 +1203,214 @@ impl Reader<'_> {
             .optional()?)
     }
 
-    /// Session `key` with its transcript, if it is stored.
+    /// Session `key` with its whole transcript (every entry, tool calls with their body), if it is
+    /// stored. An open transcript reads a [`Window`] of it instead
+    /// ([`Reader::transcript_window`]).
     ///
     /// # Errors
     ///
     /// When the query fails or a stored value is corrupt.
     pub fn transcript(&self, key: SessionKey) -> Result<Option<Transcript>> {
-        let Some(summary) = self.session(key)? else {
+        self.read_transcript(key, None)
+    }
+
+    /// Session `key` with the entries of its transcript `window` says, in order, if it is
+    /// stored: its tool calls without their body ([`TranscriptEntry::body_bytes`] says its size;
+    /// [`Reader::tool_call_content`] reads it); a permission's tool call is whole.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or a stored value is corrupt.
+    pub fn transcript_window(&self, key: SessionKey, window: Window) -> Result<Option<Transcript>> {
+        self.read_transcript(key, Some(window))
+    }
+
+    /// The body of tool call `seq` of session `key`: its content and raw input. `None` when it
+    /// has none (or there is no such tool call).
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or a stored value is corrupt.
+    pub fn tool_call_content(&self, key: SessionKey, seq: i64) -> Result<Option<ToolCallContent>> {
+        tool_body(self.connection, key, seq)
+    }
+
+    fn read_transcript(&self, key: SessionKey, window: Option<Window>) -> Result<Option<Transcript>> {
+        let Some(head) = self
+            .connection
+            .prepare_cached(sql::TRANSCRIPT_SESSION)?
+            .query_row([key.0], |row| Ok(head_from(row)))
+            .optional()?
+            .transpose()?
+        else {
             return Ok(None);
         };
-        let (config_options, commands, used, size, amount, currency): Latest = self.connection.query_row(
-            "SELECT config_options, commands, usage_used, usage_size, cost_amount, cost_currency FROM sessions WHERE id = ?1",
-            [key.0],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
-        )?;
-        let config_options: Vec<ConfigOption> = config_options
-            .map(|options| from_json(&options, "sessions.config_options"))
-            .transpose()?
-            .unwrap_or_default();
-        let commands: Vec<Command> = commands
-            .map(|commands| from_json(&commands, "sessions.commands"))
-            .transpose()?
-            .unwrap_or_default();
-        let usage = used.zip(size).map(|(used, size)| Usage {
-            used: u64::try_from(used).unwrap_or(0),
-            size: u64::try_from(size).unwrap_or(0),
-            cost: amount.zip(currency).map(|(amount, currency)| Cost { amount, currency }),
-        });
-        let mut statement = self.connection.prepare(
-            "SELECT kind, ref, role, text, content, at, updated_at FROM session_entries WHERE session = ?1 ORDER BY seq",
-        )?;
-        let rows = statement.query_map([key.0], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, i64>(5)?,
-                row.get::<_, i64>(6)?,
-            ))
-        })?;
-        let mut entries = Vec::new();
-        for row in rows {
-            let (kind, reference, role, text, content, at, updated_at) = row?;
-            let entry = match (kind.as_str(), role, text, content) {
-                ("message", Some(role), Some(text), _) => Entry::Message {
-                    role: role_from(&role)?,
-                    id: reference,
-                    text,
-                },
-                (_, _, _, Some(content)) => from_json(&content, "session_entries.content")?,
-                _ => {
-                    return Err(Error::Corrupt {
-                        column: "session_entries.content",
-                        reason: format!("a {kind} entry without content"),
-                    });
-                }
-            };
-            entries.push(TranscriptEntry {
-                at: Timestamp(at),
-                updated_at: Timestamp(updated_at),
-                entry,
-            });
-        }
+        let limit = |count: usize| i64::try_from(count).unwrap_or(i64::MAX);
+        let entries = match window {
+            None => self.stored_entries(sql::ENTRIES, params![key.0], key)?,
+            Some(Window::From(seq)) => self.stored_entries(sql::ENTRIES_FROM, params![key.0, seq], key)?,
+            Some(Window::Last(count)) => {
+                let mut entries = self.stored_entries(sql::ENTRIES_LAST, params![key.0, limit(count)], key)?;
+                entries.reverse();
+                entries
+            }
+            Some(Window::Before { seq, count }) => {
+                let mut entries = self.stored_entries(sql::ENTRIES_BEFORE, params![key.0, seq, limit(count)], key)?;
+                entries.reverse();
+                entries
+            }
+        };
+        let Head {
+            summary,
+            system_prompt,
+            config_options,
+            commands,
+            usage,
+        } = head;
         Ok(Some(Transcript {
             summary,
+            system_prompt,
             entries,
             config_options,
             commands,
             usage,
         }))
     }
+
+    /// The entries `sql` selects (see `entry_columns`), with `values`, in its order.
+    fn stored_entries(
+        &self,
+        sql: &str,
+        values: impl rusqlite::Params,
+        key: SessionKey,
+    ) -> Result<Vec<TranscriptEntry>> {
+        let mut statement = self.connection.prepare_cached(sql)?;
+        let rows = statement.query_map(values, |row| {
+            Ok(Stored {
+                seq: row.get(0)?,
+                kind: row.get(1)?,
+                reference: row.get(2)?,
+                role: row.get(3)?,
+                text: row.get(4)?,
+                content: row.get(5)?,
+                at: row.get(6)?,
+                updated_at: row.get(7)?,
+                body_bytes: row.get(8)?,
+                body_content: row.get(9)?,
+                body_raw_input: row.get(10)?,
+            })
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(self.entry_from(row?, key)?);
+        }
+        Ok(entries)
+    }
+
+    fn entry_from(&self, stored: Stored, key: SessionKey) -> Result<TranscriptEntry> {
+        let Stored {
+            seq,
+            kind,
+            reference,
+            role,
+            text,
+            content,
+            at,
+            updated_at,
+            body_bytes,
+            body_content,
+            body_raw_input,
+        } = stored;
+        let mut deferred = None;
+        let entry = match (kind.as_str(), role, text, content) {
+            ("message", Some(role), Some(text), _) => Entry::Message {
+                role: role_from(&role)?,
+                id: reference,
+                text,
+            },
+            (_, _, _, Some(content)) => {
+                let mut entry: Entry = from_json(&content, "session_entries.content")?;
+                match &mut entry {
+                    Entry::ToolCall(call) if body_content.is_some() || body_raw_input.is_some() => {
+                        call.content = body_content
+                            .map(|content| from_json(&content, "session_tool_bodies.content"))
+                            .transpose()?;
+                        call.raw_input = body_raw_input;
+                    }
+                    Entry::ToolCall(_) => deferred = body_bytes.map(|bytes| u64::try_from(bytes).unwrap_or(0)),
+                    Entry::Permission { .. } => join_permission(self.connection, key, &mut entry)?,
+                    _ => {}
+                }
+                entry
+            }
+            _ => {
+                return Err(Error::Corrupt {
+                    column: "session_entries.content",
+                    reason: format!("a {kind} entry without content"),
+                });
+            }
+        };
+        Ok(TranscriptEntry {
+            seq,
+            at: Timestamp(at),
+            updated_at: Timestamp(updated_at),
+            entry,
+            body_bytes: deferred,
+        })
+    }
 }
 
-/// What a session's row keeps of the latest its agent told: config options, commands, usage.
-type Latest = (
-    Option<String>,
-    Option<String>,
-    Option<i64>,
-    Option<i64>,
-    Option<f64>,
-    Option<String>,
-);
+/// An entry's row (see `entry_columns`).
+struct Stored {
+    seq: i64,
+    kind: String,
+    reference: Option<String>,
+    role: Option<String>,
+    text: Option<String>,
+    content: Option<String>,
+    at: i64,
+    updated_at: i64,
+    body_bytes: Option<i64>,
+    body_content: Option<String>,
+    body_raw_input: Option<String>,
+}
+
+/// What a transcript has besides its entries.
+struct Head {
+    summary: SessionSummary,
+    system_prompt: Option<String>,
+    config_options: Vec<ConfigOption>,
+    commands: Vec<Command>,
+    usage: Option<Usage>,
+}
+
+/// The summary's columns, then the system prompt and the latest the agent told
+/// (`sql::TRANSCRIPT_SESSION`).
+fn head_from(row: &Row<'_>) -> Result<Head> {
+    let summary = summary_from(row)?;
+    let system_prompt: Option<String> = row.get(16)?;
+    let config_options: Option<String> = row.get(17)?;
+    let commands: Option<String> = row.get(18)?;
+    let (used, size): (Option<i64>, Option<i64>) = (row.get(19)?, row.get(20)?);
+    let (amount, currency): (Option<f64>, Option<String>) = (row.get(21)?, row.get(22)?);
+    Ok(Head {
+        summary,
+        system_prompt,
+        config_options: config_options
+            .map(|options| from_json(&options, "sessions.config_options"))
+            .transpose()?
+            .unwrap_or_default(),
+        commands: commands
+            .map(|commands| from_json(&commands, "sessions.commands"))
+            .transpose()?
+            .unwrap_or_default(),
+        usage: used.zip(size).map(|(used, size)| Usage {
+            used: u64::try_from(used).unwrap_or(0),
+            size: u64::try_from(size).unwrap_or(0),
+            cost: amount.zip(currency).map(|(amount, currency)| Cost { amount, currency }),
+        }),
+    })
+}
 
 fn summary_from(row: &Row<'_>) -> Result<SessionSummary> {
     let directories: String = row.get(4)?;
@@ -896,8 +1427,8 @@ fn summary_from(row: &Row<'_>) -> Result<SessionSummary> {
             });
         }
     };
-    let sent: Option<String> = row.get(15)?;
-    let status: String = row.get(16)?;
+    let sent: Option<String> = row.get(14)?;
+    let status: String = row.get(15)?;
     Ok(SessionSummary {
         key: SessionKey(row.get(0)?),
         agent: row.get(1)?,
@@ -912,7 +1443,6 @@ fn summary_from(row: &Row<'_>) -> Result<SessionSummary> {
         last_message_at: row.get::<_, Option<i64>>(11)?.map(Timestamp),
         done_at: row.get::<_, Option<i64>>(12)?.map(Timestamp),
         unread: row.get(13)?,
-        system_prompt: row.get(14)?,
         system_prompt_sent: sent
             .map(|sent| parse::<SystemPromptSent>(&sent, "sessions.system_prompt_sent"))
             .transpose()?,

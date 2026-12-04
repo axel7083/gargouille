@@ -7,8 +7,10 @@
 //! It also runs sessions with coding agents ([`Engine::start_session`]): the agents are
 //! configured in `agents.toml` ([`AgentsConfig`]), over Gargouille's own; their failures are
 //! explained ([`AgentFailure`]). Sessions and their transcripts are stored, written as the agents'
-//! events arrive and published as changes ([`Changed::Session`], [`Changed::Transcript`]), like the
-//! inbox's: listed ([`Engine::sessions`]), read ([`Engine::session`]), resumed, closed, deleted,
+//! events arrive and published as changes ([`Changed::Session`], [`Changed::Transcript`]: from the
+//! first entry changed), like the inbox's: listed ([`Engine::sessions`]), read whole
+//! ([`Engine::session`]) or by window ([`Engine::session_window`], tool call bodies apart:
+//! [`Engine::tool_call_content`]), resumed, closed, deleted,
 //! renamed. On start, sessions that were open are detached: no agent runs for them, and none is
 //! started until the user resumes one. What an agent asks the user waits for their answer
 //! ([`Engine::answer_permission`], [`Engine::answer_question`]): the engine never answers for
@@ -37,7 +39,7 @@ use std::time::Duration;
 use gargouille_model::agent::{
     AgentDeletion, AgentReport, AgentSession, AnswerError, ConfigError, ConfigOption, ConfigValue, ConfiguredAgent,
     PermissionAnswer, QuestionAnswer, RequestId, SessionEvent, SessionKey, SessionSummary, StartOptions, StopReason,
-    Transcript,
+    ToolCallContent, Transcript, Window,
 };
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
 use gargouille_source::{Account, Connector, Fetched, Quota, Receipt, SourceKind};
@@ -539,10 +541,41 @@ impl Engine {
         self.spawn(|shared| Box::pin(async move { shared.store(|store| store.read(|r| r.sessions())).await }))
     }
 
-    /// Stored session `session` with its transcript; `None` when it is not stored.
+    /// Stored session `session` with its whole transcript (tool calls with their body); `None`
+    /// when it is not stored. An open transcript reads a window of it instead
+    /// ([`Engine::session_window`]).
     pub fn session(&self, session: SessionKey) -> Handle<Option<Transcript>> {
         self.spawn(move |shared| {
             Box::pin(async move { shared.store(move |store| store.read(|r| r.transcript(session))).await })
+        })
+    }
+
+    /// Stored session `session` with the entries of its transcript `window` says; `None` when it
+    /// is not stored. Its tool calls come without their body
+    /// ([`TranscriptEntry::body_bytes`](gargouille_model::agent::TranscriptEntry::body_bytes)
+    /// says how large; [`Engine::tool_call_content`] reads it). An open transcript reads its last
+    /// entries ([`Window::Last`]), earlier ones as the user scrolls up ([`Window::Before`]), and
+    /// on a [`Changed::Transcript`] with a `from_seq` the entries from it on ([`Window::From`]),
+    /// which replace its own from there.
+    pub fn session_window(&self, session: SessionKey, window: Window) -> Handle<Option<Transcript>> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                shared
+                    .store(move |store| store.read(|r| r.transcript_window(session, window)))
+                    .await
+            })
+        })
+    }
+
+    /// The body of tool call `seq` of `session` (its content and raw input), when the user opens
+    /// it; `None` when it has none.
+    pub fn tool_call_content(&self, session: SessionKey, seq: i64) -> Handle<Option<ToolCallContent>> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                shared
+                    .store(move |store| store.read(|r| r.tool_call_content(session, seq)))
+                    .await
+            })
         })
     }
 

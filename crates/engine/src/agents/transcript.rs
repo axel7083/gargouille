@@ -1,47 +1,399 @@
 //! Sessions' transcripts written to the store as their agents' events arrive: one queue, in the
-//! order the events were published, written by one task in batches (what queued up meanwhile, in
-//! one transaction), each batch's changes published like the inbox's.
+//! order the events were published, written by one task in batches, each batch in one transaction
+//! and its changes published like the inbox's.
+//!
+//! **Coalescing.** An agent streams a message token by token, a tool call's output patch by
+//! patch: written one by one, each would be a transaction (and a change published). So the queue
+//! folds what it takes as it takes it, and the writer waits a little before writing:
+//!
+//! - after the first record wakes it, the writer collects for [`WINDOW`], then writes all that
+//!   came; at once, without waiting, when a record cannot wait: a flush ([`Queue::flush`], a turn's
+//!   prompt resolving), the drain on drop, a permission request, a question, a turn ending
+//!   (`SessionState::Idle`);
+//! - a session's record folds into its last one: a chunk of the same message (role and id) is
+//!   appended to it, a patch of the same tool call merged into it (the patches written at once,
+//!   one write of the entry), a piece of the same compaction's summary added to it;
+//! - the session's latest config options, commands, usage and each plan (per id) replace the
+//!   one queued, where it is: only the last is written. A plan removed meanwhile is not replaced;
+//! - updates that change nothing stored (`SessionState::Running` and `Unknown`, `Update::Other`)
+//!   are not queued: they wake nothing.
+//!
+//! Folding never reorders: what is folded is what the store would have made of the records one by
+//! one, in order, within a session; sessions are independent. An entry first seen in a folded
+//! record is stamped with the time of the record's last update.
+//!
+//! **Memory.** The queue is unbounded, so the agent's dispatch thread that publishes never waits
+//! on it; folding at the time a record is taken keeps it small: a burst of chunks of a message is
+//! one record (its text), a tool call patched again and again one record holding only the patches
+//! still needed (a patch every field of which a later one sets is dropped). It grows with the
+//! distinct entries an agent makes while a write runs, not with its updates. An update is shared
+//! with the published event ([`Arc`]), never copied.
 //!
 //! When the engine is dropped (the app quits), the queue takes nothing more, and what it holds is
 //! written before the runtime stops ([`Queue::drain`]), for a while at most: what is still not
 //! written past it is lost, and logged. The wait is a plain thread wait, never a runtime's: a drop
 //! inside async code neither panics nor waits for longer.
 
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use gargouille_model::Timestamp;
-use gargouille_model::agent::{PermissionAnswer, QuestionAnswer, RequestId, SessionKey, Update};
+use gargouille_model::agent::{
+    MessageRole, PermissionAnswer, QuestionAnswer, RequestId, SessionKey, SessionState, ToolCall, Update,
+};
 use gargouille_store::{Commit, Store};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{Notify, broadcast, oneshot};
 
 /// How many records one transaction writes at most.
 const BATCH: usize = 1024;
 
+/// How long the writer collects records after the first one woke it, unless one cannot wait: a
+/// model streams a token every 10 to 30 ms, so a message is written a few times a second rather
+/// than at each token.
+pub(crate) const WINDOW: Duration = Duration::from_millis(50);
+
 /// Something to write about a session.
 enum Record {
-    /// What its agent told.
-    Update(SessionKey, Update, Timestamp),
+    /// What its agent told, shared with the published event.
+    Update(SessionKey, Arc<Update>, Timestamp),
+    /// Chunks of one message, folded: their text, in order.
+    Message {
+        session: SessionKey,
+        role: MessageRole,
+        id: Option<String>,
+        text: String,
+        at: Timestamp,
+    },
+    /// Patches of one tool call ([`Update::ToolCall`]), folded: in order.
+    ToolCall(SessionKey, Vec<Arc<Update>>, Timestamp),
+    /// Pieces of one compaction's summary ([`Update::CompactionSummary`]), folded: in order.
+    CompactionSummary(SessionKey, Vec<Arc<Update>>, Timestamp),
     /// The user's prompt.
     UserMessage(SessionKey, String, Timestamp),
     /// The user's answer to a permission request.
     PermissionAnswer(SessionKey, RequestId, PermissionAnswer, Timestamp),
     /// The user's answer to a question.
     QuestionAnswer(SessionKey, RequestId, QuestionAnswer, Timestamp),
-    /// Everything queued before is written: tell.
+}
+
+impl Record {
+    fn session(&self) -> SessionKey {
+        match self {
+            Self::Update(session, ..)
+            | Self::Message { session, .. }
+            | Self::ToolCall(session, ..)
+            | Self::CompactionSummary(session, ..)
+            | Self::UserMessage(session, ..)
+            | Self::PermissionAnswer(session, ..)
+            | Self::QuestionAnswer(session, ..) => *session,
+        }
+    }
+
+    /// The user waits for it: written without waiting for more.
+    fn is_urgent(&self) -> bool {
+        matches!(self, Self::Update(_, update, _) if matches!(
+            **update,
+            Update::PermissionRequested(_) | Update::QuestionAsked(_) | Update::State(SessionState::Idle { .. })
+        ))
+    }
+}
+
+/// Someone waiting until what was queued before is written.
+enum Waiter {
+    /// A task ([`Queue::flush`]).
     Flush(oneshot::Sender<()>),
-    /// The same, told to a thread waiting outside the runtime ([`Queue::drain`]).
+    /// A thread outside the runtime ([`Queue::drain`]).
     Drain(std::sync::mpsc::Sender<()>),
+}
+
+impl Waiter {
+    fn done(self) {
+        match self {
+            Self::Flush(done) => {
+                let _ = done.send(());
+            }
+            Self::Drain(done) => {
+                let _ = done.send(());
+            }
+        }
+    }
+}
+
+/// A record, and how many updates it holds (folded ones count).
+struct Queued {
+    record: Record,
+    updates: usize,
+}
+
+/// Where a session's records that later ones fold into are, by place (see [`Pending::taken`]).
+#[derive(Default)]
+struct Places {
+    /// Its last record.
+    last: Option<u64>,
+    config_options: Option<u64>,
+    commands: Option<u64>,
+    usage: Option<u64>,
+    /// Per plan id.
+    plans: HashMap<String, u64>,
+}
+
+/// What is queued.
+#[derive(Default)]
+struct Pending {
+    records: VecDeque<Queued>,
+    /// How many records the writer took so far: a record's place is this plus its index.
+    taken: u64,
+    /// Per session, the records later ones fold into.
+    sessions: HashMap<SessionKey, Places>,
+    /// Each waits until every record before its place is written.
+    waiters: Vec<(u64, Waiter)>,
+    /// A record queued cannot wait.
+    urgent: bool,
+    /// No queue is left: the writer ends once everything is written.
+    closed: bool,
+    /// The writer stopped: nothing is taken any more.
+    gone: bool,
+}
+
+impl Pending {
+    /// Folds `record` into a record queued when it can (see the module), else queues it.
+    fn push(&mut self, record: Record) {
+        let Self {
+            records,
+            taken,
+            sessions,
+            ..
+        } = self;
+        let taken = *taken;
+        let places = sessions.entry(record.session()).or_default();
+        let index = |place: Option<u64>| {
+            place
+                .and_then(|place| place.checked_sub(taken))
+                .and_then(|index| usize::try_from(index).ok())
+        };
+        let folded = match &record {
+            Record::Update(_, update, at) => match &**update {
+                Update::Message(_) | Update::ToolCall(_) | Update::CompactionSummary { .. } => index(places.last)
+                    .and_then(|last| records.get_mut(last))
+                    .is_some_and(|last| fold(last, update, *at)),
+                Update::ConfigOptions(_) => replace(records, index(places.config_options), &record),
+                Update::Commands(_) => replace(records, index(places.commands), &record),
+                Update::Usage { .. } => replace(records, index(places.usage), &record),
+                Update::Plan { id, .. } => replace(records, index(places.plans.get(id).copied()), &record),
+                Update::PlanRemoved { id } => {
+                    places.plans.remove(id);
+                    false
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if folded {
+            return;
+        }
+        let place = taken + records.len() as u64;
+        if let Record::Update(_, update, _) = &record {
+            match &**update {
+                Update::ConfigOptions(_) => places.config_options = Some(place),
+                Update::Commands(_) => places.commands = Some(place),
+                Update::Usage { .. } => places.usage = Some(place),
+                Update::Plan { id, .. } => {
+                    places.plans.insert(id.clone(), place);
+                }
+                _ => {}
+            }
+        }
+        places.last = Some(place);
+        records.push_back(Queued { record, updates: 1 });
+    }
+
+    /// The records to write next (a batch at most), how many updates they hold, and the place up
+    /// to which they go.
+    fn take(&mut self) -> (Vec<Record>, usize, u64) {
+        let count = self.records.len().min(BATCH);
+        let batch: Vec<Queued> = self.records.drain(..count).collect();
+        self.taken += count as u64;
+        if self.records.is_empty() {
+            self.sessions.clear();
+            self.urgent = false;
+        }
+        let updates = batch.iter().map(|queued| queued.updates).sum();
+        (
+            batch.into_iter().map(|queued| queued.record).collect(),
+            updates,
+            self.taken,
+        )
+    }
+
+    /// The waiters whose records are written, up to `written`.
+    fn ready(&mut self, written: u64) -> Vec<Waiter> {
+        let (ready, waiting) = std::mem::take(&mut self.waiters)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(place, _)| *place <= written);
+        self.waiters = waiting;
+        ready.into_iter().map(|(_, waiter)| waiter).collect()
+    }
+}
+
+/// `update` folded into `last`, the last record of its session, when it continues it.
+fn fold(last: &mut Queued, update: &Arc<Update>, at: Timestamp) -> bool {
+    let folded = match (&mut last.record, &**update) {
+        (
+            Record::Message {
+                role,
+                id,
+                text,
+                at: last_at,
+                ..
+            },
+            Update::Message(chunk),
+        ) if *role == chunk.role && *id == chunk.id => {
+            text.push_str(&chunk.text);
+            *last_at = at;
+            true
+        }
+        (Record::Update(session, first, _), Update::Message(chunk)) => match &**first {
+            Update::Message(first) if first.role == chunk.role && first.id == chunk.id => {
+                last.record = Record::Message {
+                    session: *session,
+                    role: chunk.role,
+                    id: chunk.id.clone(),
+                    text: format!("{}{}", first.text, chunk.text),
+                    at,
+                };
+                true
+            }
+            _ => false,
+        },
+        (Record::ToolCall(_, patches, last_at), Update::ToolCall(call)) if tool_call(&patches[0]).id == call.id => {
+            // A patch whose every field this one sets again is not needed.
+            patches.retain(|patch| !covers(call, tool_call(patch)));
+            patches.push(Arc::clone(update));
+            *last_at = at;
+            true
+        }
+        (Record::Update(session, first, _), Update::ToolCall(call)) => match &**first {
+            Update::ToolCall(first_call) if first_call.id == call.id => {
+                let patches = if covers(call, first_call) {
+                    vec![Arc::clone(update)]
+                } else {
+                    vec![Arc::clone(first), Arc::clone(update)]
+                };
+                last.record = Record::ToolCall(*session, patches, at);
+                true
+            }
+            _ => false,
+        },
+        (Record::CompactionSummary(_, pieces, last_at), Update::CompactionSummary { id, .. })
+            if compaction_id(&pieces[0]) == id =>
+        {
+            pieces.push(Arc::clone(update));
+            *last_at = at;
+            true
+        }
+        (Record::Update(session, first, _), Update::CompactionSummary { id, .. }) => match &**first {
+            Update::CompactionSummary { id: first_id, .. } if first_id == id => {
+                last.record = Record::CompactionSummary(*session, vec![Arc::clone(first), Arc::clone(update)], at);
+                true
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    if folded {
+        last.updates += 1;
+    }
+    folded
+}
+
+/// `record` (the latest config options, commands, usage or a plan) replaces the one queued at
+/// `index`, if any, where it is.
+fn replace(records: &mut VecDeque<Queued>, index: Option<usize>, record: &Record) -> bool {
+    let (Some(queued), Record::Update(session, update, at)) = (index.and_then(|index| records.get_mut(index)), record)
+    else {
+        return false;
+    };
+    queued.record = Record::Update(*session, Arc::clone(update), *at);
+    queued.updates += 1;
+    true
+}
+
+/// Whether `later` sets every field `earlier` sets: `earlier` changes nothing after it.
+fn covers(later: &ToolCall, earlier: &ToolCall) -> bool {
+    (earlier.title.is_none() || later.title.is_some())
+        && (earlier.kind.is_none() || later.kind.is_some())
+        && (earlier.status.is_none() || later.status.is_some())
+        && (earlier.content.is_none() || later.content.is_some())
+        && (earlier.locations.is_none() || later.locations.is_some())
+        && (earlier.raw_input.is_none() || later.raw_input.is_some())
+}
+
+/// The tool call of a [`Record::ToolCall`]'s update.
+fn tool_call(update: &Update) -> &ToolCall {
+    match update {
+        Update::ToolCall(call) => call,
+        _ => unreachable!("a tool call record holds tool calls only"),
+    }
+}
+
+/// The compaction of a [`Record::CompactionSummary`]'s update.
+fn compaction_id(update: &Update) -> &str {
+    match update {
+        Update::CompactionSummary { id, .. } => id,
+        _ => unreachable!("a compaction record holds compaction summaries only"),
+    }
+}
+
+/// The queue's state, shared by the queues and the writer.
+#[derive(Default)]
+struct State {
+    pending: Mutex<Pending>,
+    /// Something was queued, or the queue closed.
+    wake: Notify,
+}
+
+impl State {
+    fn lock(&self) -> MutexGuard<'_, Pending> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Closes the queue when the last [`Queue`] goes: the writer ends once it wrote everything.
+struct Senders(Arc<State>);
+
+impl Drop for Senders {
+    fn drop(&mut self) {
+        self.0.lock().closed = true;
+        self.0.wake.notify_one();
+    }
+}
+
+/// The writer stopped (ended, or dropped with the runtime): nothing is taken any more, and whoever
+/// waits is let go.
+struct Stopped(Arc<State>);
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        let waiters = {
+            let mut pending = self.0.lock();
+            pending.gone = true;
+            std::mem::take(&mut pending.waiters)
+        };
+        // Dropped unanswered: a flush resolves, a drain stops waiting.
+        drop(waiters);
+    }
 }
 
 /// Where what is written about sessions goes.
 #[derive(Clone)]
 pub(crate) struct Queue {
-    sender: mpsc::UnboundedSender<Record>,
+    state: Arc<State>,
+    _senders: Arc<Senders>,
     /// Records are taken: until the engine is dropped.
     open: Arc<AtomicBool>,
-    /// Records taken and not written yet.
+    /// Updates taken and not written yet (folded ones count).
     pending: Arc<AtomicUsize>,
 }
 
@@ -51,17 +403,26 @@ impl Queue {
         store: Arc<Store>,
         changes: broadcast::Sender<Commit>,
     ) -> (Self, impl Future<Output = ()> + Send + 'static) {
-        let (sender, receiver) = mpsc::unbounded_channel();
+        let state = Arc::new(State::default());
         let pending = Arc::new(AtomicUsize::new(0));
         let queue = Self {
-            sender,
+            state: Arc::clone(&state),
+            _senders: Arc::new(Senders(Arc::clone(&state))),
             open: Arc::new(AtomicBool::new(true)),
             pending: Arc::clone(&pending),
         };
-        (queue, write(receiver, store, changes, pending))
+        (queue, write(state, store, changes, pending))
     }
 
-    pub(crate) fn update(&self, session: SessionKey, update: Update) {
+    /// What session `session`'s agent told, shared with the event published: not queued when it
+    /// changes nothing stored.
+    pub(crate) fn update(&self, session: SessionKey, update: Arc<Update>) {
+        if matches!(
+            *update,
+            Update::State(SessionState::Running | SessionState::Unknown) | Update::Other
+        ) {
+            return;
+        }
         self.send(Record::Update(session, update, Timestamp::now()));
     }
 
@@ -77,14 +438,17 @@ impl Queue {
         self.send(Record::QuestionAnswer(session, request, answer, Timestamp::now()));
     }
 
-    /// Resolves once everything queued before is written (or the writer stopped).
+    /// Resolves once everything queued before is written (or the writer stopped), at once: it
+    /// does not wait for the writer's window.
     pub(crate) async fn flush(&self) {
         let (done, written) = oneshot::channel();
-        self.send(Record::Flush(done));
+        if self.open.load(Ordering::Acquire) {
+            self.wait(Waiter::Flush(done));
+        }
         let _ = written.await;
     }
 
-    /// Records taken and not written yet.
+    /// Updates taken and not written yet.
     pub(crate) fn pending(&self) -> usize {
         self.pending.load(Ordering::Acquire)
     }
@@ -95,7 +459,7 @@ impl Queue {
     pub(crate) fn drain(&self, wait: Duration) {
         self.open.store(false, Ordering::Release);
         let (done, drained) = std::sync::mpsc::channel();
-        if self.sender.send(Record::Drain(done)).is_err() {
+        if !self.wait(Waiter::Drain(done)) {
             return;
         }
         if drained.recv_timeout(wait).is_err() {
@@ -106,53 +470,98 @@ impl Queue {
         }
     }
 
-    fn send(&self, record: Record) {
-        let counted = !matches!(record, Record::Flush(_) | Record::Drain(_));
-        if !self.open.load(Ordering::Acquire) {
-            // Dropping: nothing more is taken (a flush resolves at once).
-            if counted {
-                tracing::debug!("the engine is stopping: an update of an agent session is not written");
+    /// `waiter` is told once what is queued now is written; false when the writer stopped (it is
+    /// dropped: told at once).
+    fn wait(&self, waiter: Waiter) -> bool {
+        {
+            let mut pending = self.state.lock();
+            if pending.gone {
+                return false;
             }
+            let place = pending.taken + pending.records.len() as u64;
+            pending.waiters.push((place, waiter));
+        }
+        self.state.wake.notify_one();
+        true
+    }
+
+    fn send(&self, record: Record) {
+        if !self.open.load(Ordering::Acquire) {
+            // Dropping: nothing more is taken.
+            tracing::debug!("the engine is stopping: an update of an agent session is not written");
             return;
         }
-        if counted {
+        let urgent = record.is_urgent();
+        {
+            let mut pending = self.state.lock();
+            // The writer stops with the runtime only: then nothing is written any more.
+            if pending.gone {
+                return;
+            }
             self.pending.fetch_add(1, Ordering::AcqRel);
+            pending.push(record);
+            pending.urgent |= urgent;
         }
-        // The writer stops with the runtime only: then nothing is written any more.
-        if self.sender.send(record).is_err() && counted {
-            self.pending.fetch_sub(1, Ordering::AcqRel);
-        }
+        self.state.wake.notify_one();
+    }
+
+    /// How many records are queued (folded ones are one).
+    #[cfg(test)]
+    pub(crate) fn queued(&self) -> usize {
+        self.state.lock().records.len()
+    }
+
+    /// The updates queued, as shared.
+    #[cfg(test)]
+    pub(crate) fn queued_updates(&self) -> Vec<Arc<Update>> {
+        self.state
+            .lock()
+            .records
+            .iter()
+            .flat_map(|queued| match &queued.record {
+                Record::Update(_, update, _) => vec![Arc::clone(update)],
+                Record::ToolCall(_, updates, _) | Record::CompactionSummary(_, updates, _) => updates.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
     }
 }
 
-async fn write(
-    mut receiver: mpsc::UnboundedReceiver<Record>,
-    store: Arc<Store>,
-    changes: broadcast::Sender<Commit>,
-    pending: Arc<AtomicUsize>,
-) {
-    while let Some(first) = receiver.recv().await {
-        let mut batch = vec![first];
-        while batch.len() < BATCH {
-            match receiver.try_recv() {
-                Ok(record) => batch.push(record),
-                Err(_) => break,
+async fn write(state: Arc<State>, store: Arc<Store>, changes: broadcast::Sender<Commit>, pending: Arc<AtomicUsize>) {
+    let _stopped = Stopped(Arc::clone(&state));
+    loop {
+        // Something to write, or someone waiting.
+        loop {
+            {
+                let queued = state.lock();
+                if !queued.records.is_empty() || !queued.waiters.is_empty() {
+                    break;
+                }
+                if queued.closed {
+                    return;
+                }
+            }
+            state.wake.notified().await;
+        }
+        // What comes meanwhile is written with it, unless something cannot wait.
+        let deadline = tokio::time::Instant::now() + WINDOW;
+        loop {
+            {
+                let queued = state.lock();
+                if queued.urgent || !queued.waiters.is_empty() || queued.closed || queued.records.len() >= BATCH {
+                    break;
+                }
+            }
+            tokio::select! {
+                () = tokio::time::sleep_until(deadline) => break,
+                () = state.wake.notified() => {}
             }
         }
-        let (mut flushed, mut drained) = (Vec::new(), Vec::new());
-        let mut records = Vec::with_capacity(batch.len());
-        for record in batch {
-            match record {
-                Record::Flush(done) => flushed.push(done),
-                Record::Drain(done) => drained.push(done),
-                record => records.push(record),
-            }
-        }
+        let (records, updates, end) = state.lock().take();
         if !records.is_empty() {
             let store = Arc::clone(&store);
-            let count = records.len();
             let commits = tokio::task::spawn_blocking(move || written(&store, &records)).await;
-            pending.fetch_sub(count, Ordering::AcqRel);
+            pending.fetch_sub(updates, Ordering::AcqRel);
             let Ok(commits) = commits else {
                 return;
             };
@@ -162,11 +571,9 @@ async fn write(
                 }
             }
         }
-        for done in flushed {
-            let _ = done.send(());
-        }
-        for done in drained {
-            let _ = done.send(());
+        let ready = state.lock().ready(end);
+        for waiter in ready {
+            waiter.done();
         }
     }
 }
@@ -196,6 +603,25 @@ fn apply(writer: &mut gargouille_store::Writer<'_>, records: &[Record]) -> gargo
     for record in records {
         match record {
             Record::Update(session, update, at) => writer.apply_update(*session, update, *at)?,
+            Record::Message {
+                session,
+                role,
+                id,
+                text,
+                at,
+            } => writer.append_message(*session, *role, id.as_deref(), text, *at)?,
+            Record::ToolCall(session, patches, at) => {
+                let patches: Vec<&ToolCall> = patches.iter().map(|patch| tool_call(patch)).collect();
+                writer.patch_tool_call(*session, &patches, *at)?;
+            }
+            Record::CompactionSummary(session, pieces, at) => {
+                let id = compaction_id(&pieces[0]);
+                let pieces = pieces.iter().filter_map(|piece| match &**piece {
+                    Update::CompactionSummary { content, .. } => Some(content),
+                    _ => None,
+                });
+                writer.append_compaction_summary(*session, id, pieces, *at)?;
+            }
             Record::UserMessage(session, text, at) => writer.add_user_message(*session, text, *at)?,
             Record::PermissionAnswer(session, request, answer, at) => {
                 writer.record_permission_answer(*session, *request, answer, *at)?;
@@ -203,8 +629,372 @@ fn apply(writer: &mut gargouille_store::Writer<'_>, records: &[Record]) -> gargo
             Record::QuestionAnswer(session, request, answer, at) => {
                 writer.record_question_answer(*session, *request, answer, *at)?;
             }
-            Record::Flush(_) | Record::Drain(_) => {}
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use gargouille_model::agent::{
+        Entry, MessageChunk, Plan, PlanEntry, PlanPriority, PlanStatus, SessionId, SessionState, SessionStatus,
+        SummaryContent, ToolContent, ToolKind, ToolStatus, Update,
+    };
+    use gargouille_store::NewSession;
+
+    use super::*;
+    use crate::tests::TempDir;
+
+    /// A queue on a store of its own with one session, its writer not running yet.
+    struct Idle {
+        store: Arc<Store>,
+        key: SessionKey,
+        queue: Queue,
+        writer: std::pin::Pin<Box<dyn Future<Output = ()> + Send>>,
+        changes: broadcast::Receiver<Commit>,
+    }
+
+    fn idle(dir: &TempDir) -> Idle {
+        let store = Arc::new(Store::open(&dir.0.join("gargouille.db")).unwrap());
+        let (key, _) = store
+            .write(|w| {
+                w.create_session(&NewSession {
+                    agent: "fake",
+                    agent_session: &SessionId("s".into()),
+                    folder: &dir.0,
+                    additional_directories: &[],
+                    about: None,
+                    agent_title: None,
+                    system_prompt: None,
+                    system_prompt_sent: None,
+                    status: SessionStatus::Open,
+                    created_at: Timestamp(1),
+                    updated_at: Timestamp(1),
+                })
+            })
+            .unwrap();
+        let (sender, changes) = broadcast::channel(256);
+        let (queue, writer) = Queue::new(Arc::clone(&store), sender);
+        Idle {
+            store,
+            key,
+            queue,
+            writer: Box::pin(writer),
+            changes,
+        }
+    }
+
+    impl Idle {
+        /// Runs the writer until what is queued is written; how many transactions it took.
+        fn write(self) -> (Arc<Store>, SessionKey, usize) {
+            let Self {
+                store,
+                key,
+                queue,
+                writer,
+                mut changes,
+            } = self;
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.spawn(writer);
+            runtime.block_on(queue.flush());
+            (store, key, std::iter::from_fn(|| changes.try_recv().ok()).count())
+        }
+    }
+
+    fn chunk(id: &str, text: &str) -> Arc<Update> {
+        Arc::new(Update::Message(MessageChunk {
+            role: MessageRole::Agent,
+            id: Some(id.into()),
+            text: text.into(),
+        }))
+    }
+
+    fn entries(store: &Store, key: SessionKey) -> Vec<Entry> {
+        store
+            .read(|r| r.transcript(key))
+            .unwrap()
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|entry| entry.entry)
+            .collect()
+    }
+
+    /// A runtime whose clock is paused: it moves only when every task waits, to the next timer.
+    fn paused() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap()
+    }
+
+    /// The writer waits for [`WINDOW`] after the first record: what comes meanwhile is folded
+    /// into it and written with it, in one transaction.
+    #[test]
+    fn the_writer_collects_for_a_window_after_the_first_record() {
+        let dir = TempDir::new();
+        let Idle {
+            store,
+            key,
+            queue,
+            writer,
+            mut changes,
+        } = idle(&dir);
+        paused().block_on(async {
+            tokio::spawn(writer);
+            queue.update(key, chunk("m", "Good "));
+            tokio::time::sleep(WINDOW / 5).await;
+            // Not taken yet: the writer waits for more.
+            assert_eq!(queue.queued(), 1);
+            queue.update(key, chunk("m", "day"));
+            tokio::time::sleep(WINDOW / 5).await;
+            assert_eq!(queue.queued(), 1);
+            tokio::time::sleep(WINDOW).await;
+            queue.flush().await;
+        });
+        assert_eq!(std::iter::from_fn(|| changes.try_recv().ok()).count(), 1);
+        assert_eq!(
+            entries(&store, key),
+            [Entry::Message {
+                role: MessageRole::Agent,
+                id: Some("m".into()),
+                text: "Good day".into()
+            }]
+        );
+    }
+
+    /// What the user waits for is taken at once, without waiting for the window: a permission
+    /// request, a question, a turn ending, a flush.
+    #[test]
+    fn what_cannot_wait_is_written_without_waiting_for_the_window() {
+        use gargouille_model::agent::{PermissionRequest, Question, StopReason};
+
+        let urgent = [
+            Update::PermissionRequested(PermissionRequest {
+                id: RequestId(1),
+                session: SessionId("s".into()),
+                tool_call: ToolCall {
+                    id: "call-1".into(),
+                    ..ToolCall::default()
+                },
+                options: Vec::new(),
+            }),
+            Update::QuestionAsked(Question {
+                id: RequestId(2),
+                session: Some(SessionId("s".into())),
+                tool_call: None,
+                message: "Name?".into(),
+                fields: Vec::new(),
+            }),
+            Update::State(SessionState::Idle {
+                stop_reason: StopReason::EndTurn,
+            }),
+        ];
+        for update in urgent {
+            let dir = TempDir::new();
+            let Idle { queue, key, writer, .. } = idle(&dir);
+            paused().block_on(async {
+                tokio::spawn(writer);
+                queue.update(key, chunk("m", "Hello"));
+                tokio::task::yield_now().await;
+                assert_eq!(queue.queued(), 1, "the writer waits");
+                queue.update(key, Arc::new(update));
+                tokio::task::yield_now().await;
+                assert_eq!(queue.queued(), 0, "taken at once");
+            });
+        }
+
+        let dir = TempDir::new();
+        let Idle { queue, key, writer, .. } = idle(&dir);
+        paused().block_on(async {
+            tokio::spawn(writer);
+            let start = tokio::time::Instant::now();
+            queue.update(key, chunk("m", "Hello"));
+            queue.flush().await;
+            assert!(start.elapsed() < WINDOW, "a flush waited for the window");
+        });
+    }
+
+    #[test]
+    fn updates_that_change_nothing_stored_are_not_queued() {
+        let dir = TempDir::new();
+        let Idle { key, queue, .. } = idle(&dir);
+        queue.update(key, Arc::new(Update::State(SessionState::Running)));
+        queue.update(key, Arc::new(Update::State(SessionState::Unknown)));
+        queue.update(key, Arc::new(Update::Other));
+        assert_eq!(queue.pending(), 0);
+        assert_eq!(queue.queued(), 0);
+    }
+
+    /// A burst of chunks of a message is one record however long (the queue does not grow with
+    /// them); written, one entry in one transaction.
+    #[test]
+    fn a_burst_of_chunks_is_one_record_then_one_entry_in_one_transaction() {
+        const CHUNKS: usize = 10_000;
+        let dir = TempDir::new();
+        let idle = idle(&dir);
+        for number in 0..CHUNKS {
+            idle.queue.update(idle.key, chunk("m", &format!("{number} ")));
+            assert_eq!(idle.queue.queued(), 1);
+        }
+        assert_eq!(idle.queue.pending(), CHUNKS);
+
+        let (store, key, transactions) = idle.write();
+        assert_eq!(transactions, 1);
+        let text = (0..CHUNKS).fold(String::new(), |mut text, number| {
+            use std::fmt::Write as _;
+            let _ = write!(text, "{number} ");
+            text
+        });
+        assert_eq!(
+            entries(&store, key),
+            [Entry::Message {
+                role: MessageRole::Agent,
+                id: Some("m".into()),
+                text
+            }]
+        );
+    }
+
+    /// A tool call patched K times while queued is one record holding only the patches still
+    /// needed, written once.
+    #[test]
+    fn a_tool_call_patched_many_times_is_written_once() {
+        const PATCHES: usize = 500;
+        let dir = TempDir::new();
+        let idle = idle(&dir);
+        let patch = |number: usize| {
+            Arc::new(Update::ToolCall(ToolCall {
+                id: "call-1".into(),
+                status: Some(ToolStatus::InProgress),
+                content: Some(vec![ToolContent::Text(format!("line {number}"))]),
+                ..ToolCall::default()
+            }))
+        };
+        idle.queue.update(
+            idle.key,
+            Arc::new(Update::ToolCall(ToolCall {
+                id: "call-1".into(),
+                title: Some("Run".into()),
+                kind: Some(ToolKind::Execute),
+                ..ToolCall::default()
+            })),
+        );
+        for number in 0..PATCHES {
+            idle.queue.update(idle.key, patch(number));
+        }
+        assert_eq!(idle.queue.queued(), 1);
+        // The first (its title and kind) and the last: every other one is set again after it.
+        assert_eq!(idle.queue.queued_updates().len(), 2);
+
+        let (store, key, transactions) = idle.write();
+        assert_eq!(transactions, 1);
+        assert_eq!(
+            entries(&store, key),
+            [Entry::ToolCall(ToolCall {
+                id: "call-1".into(),
+                title: Some("Run".into()),
+                kind: Some(ToolKind::Execute),
+                status: Some(ToolStatus::InProgress),
+                content: Some(vec![ToolContent::Text(format!("line {}", PATCHES - 1))]),
+                ..ToolCall::default()
+            })]
+        );
+    }
+
+    #[test]
+    fn folded_records_are_written_as_their_updates_one_by_one_would_be() {
+        let call = |status, content: Option<&str>| {
+            Arc::new(Update::ToolCall(ToolCall {
+                id: "call-1".into(),
+                title: Some("Run".into()),
+                kind: Some(ToolKind::Execute),
+                status: Some(status),
+                content: content.map(|text| vec![ToolContent::Text(text.into())]),
+                ..ToolCall::default()
+            }))
+        };
+        let plan = |id: &str, status| {
+            Arc::new(Update::Plan {
+                id: id.into(),
+                plan: Plan::Items(vec![PlanEntry {
+                    content: "Step".into(),
+                    priority: PlanPriority::High,
+                    status,
+                }]),
+            })
+        };
+        let summary = |text: &str| {
+            Arc::new(Update::CompactionSummary {
+                id: "cmp-1".into(),
+                content: SummaryContent::Text(text.into()),
+            })
+        };
+        let usage = |used| {
+            Arc::new(Update::Usage {
+                used,
+                size: 100,
+                cost: None,
+            })
+        };
+        let thought = Arc::new(Update::Message(MessageChunk {
+            role: MessageRole::Thought,
+            id: None,
+            text: "hmm".into(),
+        }));
+        let updates = [
+            chunk("m-1", "Good "),
+            chunk("m-1", "day"),
+            plan("plan-1", PlanStatus::Pending),
+            plan("plan-2", PlanStatus::Pending),
+            usage(1),
+            call(ToolStatus::Pending, None),
+            call(ToolStatus::InProgress, Some("out")),
+            call(ToolStatus::Completed, Some("output")),
+            usage(2),
+            plan("plan-1", PlanStatus::InProgress),
+            Arc::new(Update::PlanRemoved { id: "plan-2".into() }),
+            plan("plan-2", PlanStatus::Completed),
+            summary("One"),
+            summary("Two"),
+            thought.clone(),
+            thought,
+            chunk("m-1", "again"),
+            plan("plan-1", PlanStatus::Completed),
+        ];
+        // One by one, in a store of their own.
+        let one_by_one = TempDir::new();
+        let expected = idle(&one_by_one);
+        for update in &updates {
+            expected
+                .store
+                .write(|w| w.apply_update(expected.key, update, Timestamp(2)))
+                .unwrap();
+        }
+
+        let dir = TempDir::new();
+        let idle = idle(&dir);
+        for update in &updates {
+            idle.queue.update(idle.key, Arc::clone(update));
+        }
+        // The first message, plan-1, plan-2, the usage, the tool call, plan-2 removed, then again
+        // (not folded across its removal), the compaction, the thought, the message again.
+        assert_eq!(idle.queue.queued(), 10);
+        assert_eq!(idle.queue.pending(), updates.len());
+
+        let (store, key, transactions) = idle.write();
+        assert_eq!(transactions, 1);
+        let read = |store: &Store, key| store.read(|r| r.transcript(key)).unwrap().unwrap();
+        let (folded, one_by_one) = (read(&store, key), read(&expected.store, expected.key));
+        assert_eq!(
+            folded.entries.iter().map(|entry| &entry.entry).collect::<Vec<_>>(),
+            one_by_one.entries.iter().map(|entry| &entry.entry).collect::<Vec<_>>()
+        );
+        assert_eq!(folded.usage, one_by_one.usage);
+    }
 }

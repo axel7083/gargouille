@@ -5,12 +5,13 @@
 //! agents may name sessions alike, and a session outlives the agent process it ran in.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::{ItemKey, Timestamp};
 
 use super::{
     CloseReason, Command, CompactionStatus, ConfigOption, Cost, MessageRole, NoticeSeverity, PermissionAnswer,
-    PermissionRequest, Plan, Question, QuestionAnswer, SessionId, SummaryContent, ToolCall, Update,
+    PermissionRequest, Plan, Question, QuestionAnswer, SessionId, SummaryContent, ToolCall, ToolContent, Update,
 };
 
 /// A stored session, as Gargouille names it: never reused, even once deleted.
@@ -142,9 +143,7 @@ pub struct SessionSummary {
     pub done_at: Option<Timestamp>,
     /// The agent ended a turn or asked something since the user last read it.
     pub unread: bool,
-    /// The system prompt it was started with.
-    pub system_prompt: Option<String>,
-    /// How the system prompt reached the agent, once it did.
+    /// How its system prompt (read with its transcript, not in lists) reached the agent, once it did.
     pub system_prompt_sent: Option<SystemPromptSent>,
     /// Whether an agent is attached.
     pub status: SessionStatus,
@@ -169,12 +168,14 @@ pub struct Usage {
     pub cost: Option<Cost>,
 }
 
-/// A stored session with its transcript.
+/// A stored session with its transcript: all of it, or a [`Window`] of it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transcript {
     /// The session.
     pub summary: SessionSummary,
-    /// What was said and done, in order.
+    /// The system prompt it was started with.
+    pub system_prompt: Option<String>,
+    /// What was said and done, in order: every entry, or the window's.
     pub entries: Vec<TranscriptEntry>,
     /// Its config options, as the agent last told: not their history.
     pub config_options: Vec<ConfigOption>,
@@ -184,15 +185,51 @@ pub struct Transcript {
     pub usage: Option<Usage>,
 }
 
+/// Which entries of a transcript to read, in order: an open transcript reads its last ones,
+/// earlier ones as the user scrolls up, and the ones a change names
+/// (its `from_seq`) again. A window's tool calls come without their body ([`ToolCallContent`]):
+/// [`TranscriptEntry::body_bytes`] says how large it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Window {
+    /// The last `n` entries.
+    Last(usize),
+    /// The `count` entries just before the one at `seq`.
+    Before {
+        /// The entry they precede (not included).
+        seq: i64,
+        /// How many, at most.
+        count: usize,
+    },
+    /// The entry at `seq` and every one after it: what replaces the entries from `seq` on after
+    /// a change (an entry no longer there was removed).
+    From(i64),
+}
+
+/// A tool call's body: what it produced or proposes and what the agent gave it, possibly large.
+/// A [`Window`] leaves it out of the tool calls it reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolCallContent {
+    /// What it produced or proposes.
+    pub content: Option<Vec<ToolContent>>,
+    /// What the agent gave the tool, as compact JSON text.
+    pub raw_input: Option<String>,
+}
+
 /// One entry of a transcript.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TranscriptEntry {
+    /// Its place in the transcript, from 1: it never changes, and a later entry has a greater one
+    /// (a removed plan leaves a gap).
+    pub seq: i64,
     /// When it was first seen.
     pub at: Timestamp,
     /// When it last changed (a message growing, a tool call patched).
     pub updated_at: Timestamp,
     /// What it is.
     pub entry: Entry,
+    /// A tool call read without its body (a [`Window`]): the body's size in bytes, its
+    /// `content` and `raw_input` left `None` here. `None` when the entry is whole.
+    pub body_bytes: Option<u64>,
 }
 
 /// What a transcript holds: the session's updates, folded. A message is one entry that grows
@@ -259,14 +296,15 @@ pub enum Entry {
 }
 
 /// Something about a session, as the engine publishes it: Gargouille's session, and what its
-/// agent told.
+/// agent told. Cloning it is cheap: the update is shared (with every listener, and with the
+/// writer of the session's transcript), never copied.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionEvent {
     /// The stored session; `None` for a question asked outside any session (while an agent
     /// starts).
     pub session: Option<SessionKey>,
     /// What happened.
-    pub update: Update,
+    pub update: Arc<Update>,
 }
 
 /// A session an agent lists (ACP `session/list`): possibly started elsewhere.

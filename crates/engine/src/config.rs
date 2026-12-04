@@ -254,6 +254,16 @@ mod tests {
     struct Kind;
 
     impl SourceKind for Kind {
+        fn identity(&self) -> gargouille_model::SourceIdentity {
+            gargouille_model::SourceIdentity {
+                id: "fake",
+                name: "Fake",
+                mark: b"<svg/>",
+                color_light: 0,
+                color_dark: 0,
+            }
+        }
+
         fn id(&self) -> &'static str {
             "fake"
         }

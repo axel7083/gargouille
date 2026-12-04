@@ -12,6 +12,7 @@ publish.workspace = true
 futures.workspace = true
 gargouille-model.workspace = true
 gargouille-source.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

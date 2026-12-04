@@ -11,6 +11,7 @@
 mod config;
 mod error;
 pub mod http;
+mod references;
 #[cfg(feature = "test-support")]
 pub mod replay;
 
@@ -20,10 +21,11 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 pub use gargouille_model::Quota;
-use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, Section, Timestamp};
+use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, Section, SourceIdentity, Timestamp};
 
 pub use config::{Auth, ConnectionConfig, FeedConfig, Secrets, TokenUse};
 pub use error::{Error, Result};
+pub use references::{Container, Found, ReferenceContext, SourceHost, find_references, links, starts_reference};
 
 /// A source kind: GitHub, GitLab, Jira. Registered once; connects each configured connection.
 pub trait SourceKind: Send + Sync {
@@ -54,6 +56,23 @@ pub trait SourceKind: Send + Sync {
     /// The item a pasted link or reference names, if it belongs to this kind.
     fn parse_link(&self, _text: &str) -> Option<ItemKey> {
         None
+    }
+
+    /// How its items are shown: its name, its mark, its colours.
+    fn identity(&self) -> SourceIdentity;
+
+    /// The items of this kind `text` names: its links, and its bare references (`#12`, `!34`,
+    /// `KEY-12`) read in `context`. Spans may overlap other kinds'; [`find_references`] merges
+    /// them.
+    fn find_references(&self, text: &str, _context: &ReferenceContext) -> Vec<Found> {
+        links(text)
+            .filter_map(|(range, link)| {
+                self.parse_link(link).map(|key| Found {
+                    range,
+                    candidates: vec![key],
+                })
+            })
+            .collect()
     }
 }
 

@@ -631,8 +631,9 @@ fn trace(_: &mut Window, _: &mut App) -> AnyElement {
                         call("read", ToolKind::Read, ToolStatus::Completed, "Read the reader"),
                         &[("/src/reader.rs", None)],
                     ),
+                    None,
                 ))
-                .line(TraceLine::tool_call("diff", &diff).default_open(true))
+                .line(TraceLine::tool_call("diff", &diff, None).default_open(true))
                 .line(TraceLine::tool_call(
                     "test",
                     &call(
@@ -641,6 +642,7 @@ fn trace(_: &mut Window, _: &mut App) -> AnyElement {
                         ToolStatus::InProgress,
                         "Running cargo test -p reader",
                     ),
+                    None,
                 )),
         )
         .child(Trace::new("folded", "Worked for 1m 12s · 9 steps"))
@@ -677,8 +679,8 @@ fn tool_calls(_: &mut Window, _: &mut App) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .child(TraceLine::tool_call("edit", &edit).default_open(true))
-        .child(TraceLine::tool_call("install", &install).default_open(true))
+        .child(TraceLine::tool_call("edit", &edit, None).default_open(true))
+        .child(TraceLine::tool_call("install", &install, None).default_open(true))
         .child(TraceLine::tool_call(
             "search",
             &call(
@@ -687,14 +689,17 @@ fn tool_calls(_: &mut Window, _: &mut App) -> AnyElement {
                 ToolStatus::Completed,
                 "Searched for build-image",
             ),
+            None,
         ))
         .child(TraceLine::tool_call(
             "fetch",
             &call("fetch", ToolKind::Fetch, ToolStatus::Pending, "Fetch the release notes"),
+            None,
         ))
         .child(TraceLine::tool_call(
             "delete",
             &call("delete", ToolKind::Delete, ToolStatus::Paused, "Delete the old cache"),
+            None,
         ))
         .child(TraceLine::tool_call(
             "move",
@@ -704,6 +709,7 @@ fn tool_calls(_: &mut Window, _: &mut App) -> AnyElement {
                 ToolStatus::Cancelled,
                 "Move cache.rs into reader/",
             ),
+            None,
         ))
         .into_any_element()
 }
@@ -734,7 +740,7 @@ fn conversation(window: &mut Window, cx: &mut App) -> AnyElement {
                 .body(plan_of_the_turn())
                 .body(
                     Confirmation::new("push", "Claude wants to run a command")
-                        .tool(TraceLine::tool_call("push-call", &push))
+                        .tool(TraceLine::tool_call("push-call", &push, None))
                         .option("Allow once", PermissionKind::AllowOnce, |_, _, _| {})
                         .option("Reject", PermissionKind::RejectOnce, |_, _, _| {}),
                 )
@@ -775,7 +781,7 @@ fn confirmations(_: &mut Window, _: &mut App) -> AnyElement {
         .gap(Space::Md)
         .child(
             Confirmation::new("waiting", "Claude wants to run a command")
-                .tool(TraceLine::tool_call("push", &push))
+                .tool(TraceLine::tool_call("push", &push, None))
                 .option("Allow once", PermissionKind::AllowOnce, |_, _, _| {})
                 .option("Always allow git push", PermissionKind::AllowAlways, |_, _, _| {})
                 .option("Reject", PermissionKind::RejectOnce, |_, _, _| {}),

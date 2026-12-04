@@ -363,7 +363,11 @@ impl Message {
 }
 
 impl RenderOnce for Message {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Its actions show on hover, and while the keyboard is on one of them: Tab reaches them.
+        let focus = window.use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle());
+        let focus = focus.read(cx).clone();
+        let focused = focus.contains_focused(window, cx);
         let muted = cx.theme().muted_foreground;
         let mine = self.author == Author::You;
         let id = self.id.clone();
@@ -404,8 +408,11 @@ impl RenderOnce for Message {
                     .flex()
                     .items_center()
                     .gap(Space::Xxs)
-                    .invisible()
-                    .group_hover(MESSAGE_GROUP, |actions| actions.visible())
+                    .when(!focused, |actions| {
+                        actions
+                            .invisible()
+                            .group_hover(MESSAGE_GROUP, |actions| actions.visible())
+                    })
                     .when(mine, |footer| {
                         footer.children(self.time.map(|time| Label::secondary(time).id((id.clone(), "time"))))
                     })
@@ -422,6 +429,7 @@ impl RenderOnce for Message {
             .role(Role::Article)
             .aria_label(self.name)
             .group(MESSAGE_GROUP)
+            .track_focus(&focus)
             .w_full()
             .child(
                 KitMessage::new()

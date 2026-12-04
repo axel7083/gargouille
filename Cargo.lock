@@ -2604,6 +2604,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "markdown",
+ "serde_json",
 ]
 
 [[package]]

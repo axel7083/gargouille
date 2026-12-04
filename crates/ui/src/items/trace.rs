@@ -248,14 +248,32 @@ impl Trace {
     }
 }
 
+/// Whether a [`Trace`] is open, and whether it ran when last drawn: an ending turn folds.
+struct Fold {
+    open: bool,
+    running: bool,
+}
+
 impl RenderOnce for Trace {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, border, hover) = (theme.muted_foreground, theme.border, theme.list_hover);
-        let default = self.default_open || self.running;
-        let open = window.use_keyed_state((self.id.clone(), "open"), cx, move |_, _| default);
+        let (default, running) = (self.default_open, self.running);
+        let fold = window.use_keyed_state((self.id.clone(), "open"), cx, move |_, _| Fold {
+            open: default,
+            running,
+        });
+        // A turn that just ended folds into its summary, as one drawn already over.
+        if fold.read(cx).running != running {
+            fold.update(cx, |fold, _| {
+                if !running {
+                    fold.open = default;
+                }
+                fold.running = running;
+            });
+        }
         // A running turn shows what it does, whatever the user folded before.
-        let is_open = self.running || *open.read(cx);
+        let is_open = running || fold.read(cx).open;
         let summary = if self.running {
             ShimmerText::new(self.summary.clone())
                 .id((self.id.clone(), "summary"))
@@ -269,17 +287,19 @@ impl RenderOnce for Trace {
         let header = div()
             .id((self.id.clone(), "header"))
             .test_support()
-            .role(Role::Button)
+            // Running, it cannot be folded: a status, not a button.
+            .role(if running { Role::Status } else { Role::Button })
             .aria_label(self.summary.clone())
-            .aria_expanded(is_open)
+            .when(!running, |header| header.aria_expanded(is_open))
             .h(cx.density().row_height(Row::OneLine))
             .flex()
             .items_center()
             .gap(Space::Sm)
             .px(Space::Xs)
             .rounded(Radius::Md.get(cx))
-            .cursor_pointer()
-            .hover(move |row| row.bg(hover))
+            .when(!running, |header| {
+                header.cursor_pointer().hover(move |row| row.bg(hover))
+            })
             .child(summary)
             .child(
                 Icon::new(if is_open {
@@ -289,10 +309,10 @@ impl RenderOnce for Trace {
                 })
                 .text_color(muted),
             )
-            .when(!self.running, |header| {
+            .when(!running, |header| {
                 header.on_click(move |_, _, cx| {
-                    open.update(cx, |open, cx| {
-                        *open = !*open;
+                    fold.update(cx, |fold, cx| {
+                        fold.open = !fold.open;
                         cx.notify();
                     });
                 })

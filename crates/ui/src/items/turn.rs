@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
+use gargouille_model::ItemKey;
 use gargouille_model::agent::{PermissionKind, PlanEntry, PlanStatus, ToolCall, ToolContent, ToolKind, ToolStatus};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon};
@@ -47,8 +48,9 @@ impl From<ToolStatus> for LineStatus {
 
 impl TraceLine {
     /// A tool call as the agent reported it: its kind's icon, its title, the files it touches;
-    /// folded under it, the command it runs, its words and the files it changes.
-    pub fn tool_call(id: impl Into<ElementId>, call: &ToolCall) -> Self {
+    /// folded under it, the command it runs, its words and the files it changes. References in
+    /// its words are read against `home`, the conversation's item.
+    pub fn tool_call(id: impl Into<ElementId>, call: &ToolCall, home: Option<&ItemKey>) -> Self {
         let id = id.into();
         let status = call.status.map_or(LineStatus::Pending, LineStatus::from);
         let command = (call.kind == Some(ToolKind::Execute))
@@ -68,12 +70,34 @@ impl TraceLine {
         if !files.is_empty() {
             line = line.description(files.join(", "));
         }
-        let contents = call.content.as_deref().unwrap_or_default();
-        if command.is_some() || !contents.is_empty() {
+        // What it gave, reduced once to what is shown: its words, and each change's counts.
+        let parts: Vec<Part> = call
+            .content
+            .iter()
+            .flatten()
+            .filter_map(|content| match content {
+                ToolContent::Text(text) => Some(Part::Text(text.clone().into())),
+                ToolContent::Diff {
+                    path,
+                    old_text,
+                    new_text,
+                } => {
+                    let (added, removed) = line_changes(old_text.as_deref().unwrap_or_default(), new_text);
+                    Some(Part::Diff {
+                        file: file_name(path).into(),
+                        added,
+                        removed,
+                    })
+                }
+                ToolContent::Other => None,
+            })
+            .collect();
+        if command.is_some() || !parts.is_empty() {
             line = line.detail(ToolDetail {
                 id,
                 command: command.map(SharedString::from),
-                contents: contents.to_vec(),
+                parts,
+                home: home.cloned(),
             });
         }
         line
@@ -85,7 +109,20 @@ impl TraceLine {
 struct ToolDetail {
     id: ElementId,
     command: Option<SharedString>,
-    contents: Vec<ToolContent>,
+    parts: Vec<Part>,
+    home: Option<ItemKey>,
+}
+
+/// One thing a tool call gave, as shown.
+enum Part {
+    /// Its words, in Markdown.
+    Text(SharedString),
+    /// A file it changed, counted.
+    Diff {
+        file: SharedString,
+        added: usize,
+        removed: usize,
+    },
 }
 
 impl RenderOnce for ToolDetail {
@@ -102,25 +139,18 @@ impl RenderOnce for ToolDetail {
                     fenced(&format!("$ {command}")),
                 )
             }))
-            .children(self.contents.into_iter().enumerate().filter_map(|(index, content)| {
-                match content {
-                    ToolContent::Text(text) => Some(
-                        Markdown::new(ElementId::Name(format!("{id}-text-{index}").into()), text).into_any_element(),
-                    ),
-                    ToolContent::Diff {
-                        path,
-                        old_text,
-                        new_text,
-                    } => Some(
-                        DiffStat::new(
-                            ElementId::Name(format!("{id}-diff-{index}").into()),
-                            file_name(&path),
-                            old_text.as_deref().unwrap_or_default(),
-                            &new_text,
-                        )
+            .children(self.parts.into_iter().enumerate().map(|(index, part)| {
+                match part {
+                    Part::Text(text) => Markdown::new(ElementId::Name(format!("{id}-text-{index}").into()), text)
+                        .when_some(self.home.clone(), Markdown::home)
                         .into_any_element(),
-                    ),
-                    ToolContent::Other => None,
+                    Part::Diff { file, added, removed } => DiffStat::counted(
+                        ElementId::Name(format!("{id}-diff-{index}").into()),
+                        file,
+                        added,
+                        removed,
+                    )
+                    .into_any_element(),
                 }
             }))
     }
@@ -136,9 +166,14 @@ pub struct DiffStat {
 }
 
 impl DiffStat {
-    /// The change of `file` from `old` to `new`.
+    /// The change of `file` from `old` to `new`, counted now.
     pub fn new(id: impl Into<ElementId>, file: impl Into<SharedString>, old: &str, new: &str) -> Self {
         let (added, removed) = line_changes(old, new);
+        Self::counted(id, file, added, removed)
+    }
+
+    /// A change of `file` already counted: `added` and `removed` lines.
+    pub fn counted(id: impl Into<ElementId>, file: impl Into<SharedString>, added: usize, removed: usize) -> Self {
         Self {
             id: id.into(),
             file: file.into(),
@@ -181,8 +216,8 @@ impl RenderOnce for DiffStat {
     }
 }
 
-/// Lines added and removed from `old` to `new`, as a diff counts them (lines in one and not the
-/// other, by count).
+/// Lines added and removed from `old` to `new`: lines in one and not in the other, by count. A
+/// line moved within the file counts as neither.
 fn line_changes(old: &str, new: &str) -> (usize, usize) {
     let mut counts: HashMap<&str, isize> = HashMap::new();
     for line in old.lines() {
@@ -213,24 +248,21 @@ fn fenced(code: &str) -> String {
     format!("{fence}\n{code}\n{fence}")
 }
 
-/// The command of an `execute` call's input (`{"command":"git diff"}`), or `None`.
+/// The command of an `execute` call's input: `{"command": "git diff"}`, or the words of
+/// `{"command": ["git", "diff"]}`; `None` for anything else.
 fn command_of(raw_input: &str) -> Option<String> {
-    let start = raw_input.find("\"command\"")? + "\"command\"".len();
-    let rest = raw_input[start..].trim_start().strip_prefix(':')?.trim_start();
-    let mut chars = rest.strip_prefix('"')?.chars();
-    let mut command = String::new();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Some(command),
-            '\\' => match chars.next()? {
-                'n' => command.push('\n'),
-                't' => command.push('\t'),
-                other => command.push(other),
-            },
-            c => command.push(c),
+    let input: serde_json::Value = serde_json::from_str(raw_input).ok()?;
+    match input.get("command")? {
+        serde_json::Value::String(command) => Some(command.clone()),
+        serde_json::Value::Array(words) => {
+            let words = words
+                .iter()
+                .map(serde_json::Value::as_str)
+                .collect::<Option<Vec<_>>>()?;
+            Some(words.join(" "))
         }
+        _ => None,
     }
-    None
 }
 
 /// What the agent plans to do, step by step, each with where it stands.
@@ -469,6 +501,17 @@ impl std::fmt::Debug for Confirmation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_is_read_as_json() {
+        assert_eq!(
+            command_of(r#"{"cwd":"a \"command\": x","command":"ls"}"#).as_deref(),
+            Some("ls")
+        );
+        assert_eq!(command_of(r#"{"command":["git","diff"]}"#).as_deref(), Some("git diff"));
+        assert_eq!(command_of(r#"{"command":"echo \u2192"}"#).as_deref(), Some("echo →"));
+        assert_eq!(command_of(r#"{"command":3}"#), None);
+    }
 
     #[test]
     fn a_command_is_read_from_its_input() {

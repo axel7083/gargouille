@@ -353,9 +353,9 @@ fn conversation_row(index: usize, home: &gargouille_model::ItemKey) -> AnyElemen
             .body(
                 Trace::new("trace", "Worked for 38s · 3 steps")
                     .default_open(true)
-                    .line(TraceLine::tool_call("search", &search))
+                    .line(TraceLine::tool_call("search", &search, Some(home)))
                     .line(TraceLine::new("fake-line-2", "Read acme/infra!103", LineStatus::Done).icon(IconName::FileText))
-                    .line(TraceLine::tool_call("lint", &lint)),
+                    .line(TraceLine::tool_call("lint", &lint, Some(home))),
             )
             .body(
                 Markdown::new(

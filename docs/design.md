@@ -63,6 +63,8 @@ notifications, dialogs, sheets.
 | Sizes come from the tokens, never from numbered helpers (`p_4`, `gap_2`, `w_64`, `text_sm`, `rounded_md`) | `cargo xtask check-ui` |
 | The app uses gpui-kit's components only through `gargouille-ui` | `cargo xtask check-ui`; the app's files not moved yet are listed in `xtask/src/ui_check.rs`, exempt from this rule and the one above until they move |
 | Every component renders with an element id, an accessibility role and, when it has a name, a label: the interaction tests find elements by them | review, interaction tests |
+| Every container and control takes a caller's style (`Styled`): sizing, flex and margins land on its root, as shadcn's `class` does, without a wrapper | review |
+| What shows on hover also shows on keyboard focus, and a disabled interaction drops its role and cursor | review, interaction tests |
 | Every component has stories for its variants, sizes and states; the visual tests compare each with a reviewed image, light and dark | test `every_component_has_a_story`, `cargo xtask visual` (a missing or orphan image fails) |
 | Components know no source by name: a source is data (`SourceIdentity`) given by its crate, so a new source needs no change here | review |
 | Every string a user sees comes from `locales/ui.yml` | interaction test `every_label_comes_from_the_translations` |
@@ -103,7 +105,7 @@ Each component follows a shadcn-svelte page and builds on gpui-kit. A control ta
 | `Empty` | A place with nothing in it, and what to do about it | [Empty](https://www.shadcn-svelte.com/docs/components/empty) | with a description, with an action |
 | `Alert` | A message that stays until it no longer applies | [Alert](https://www.shadcn-svelte.com/docs/components/alert) | `Info`, `Success`, `Warning`, `Destructive`; a title, a banner, closable |
 | `DescriptionList` | Facts as names and values | gpui-kit's description list | beside or above, columns, bordered |
-| `Markdown` | Text written in Markdown: a description, a comment, what an agent says. The items it names show as `ItemRef`s; code, escapes and links with words stay as written | [Typography](https://www.shadcn-svelte.com/docs/components/typography), on gpui-kit's `TextView` | `home`: the item bare references (`#12`, `!7`) are read against |
+| `Markdown` | Text written in Markdown: a description, a comment, what an agent says. The items it names show as `ItemChip`s; code, escapes and links with words stay as written | [Typography](https://www.shadcn-svelte.com/docs/components/typography), on gpui-kit's `TextView` | `home`: the item bare references (`#12`, `!7`) are read against |
 
 ### Forms
 
@@ -171,19 +173,18 @@ Gargouille's own components, built from the catalogue only.
 | `CheckRow` | One check of a change: its state, name, a detail, an action; its job's steps as a bar | Success, failure, pending (with the usual duration), skipped |
 | `Comment` | What someone wrote: avatar, name, role, when, the text | |
 | `TimelineEvent` | Something that happened, on one line: icon, who, what, when | |
-| `WorkspaceSwitcher` | Which workspace the window shows, and the menu to change it | |
 | `SourceMark` | Where an item comes from, at a glance: a source's mark in its colour | The source is data (`SourceIdentity`: name, mark, colours), given by its crate; no component knows a source by name |
 | `AgentStatus` | What an agent is doing: a dot and a word | Needs you, working, done, failed |
 | `Brief` | What the agent made of an item, written onto it: headline, summary, why, suggested actions, who wrote it, 👍/👎 | In the agent's colours; nothing it suggests runs before a click |
 | `Message` | One message of a conversation with an agent | [Message](https://www.shadcn-svelte.com/docs/components/message), [Bubble](https://www.shadcn-svelte.com/docs/components/bubble), on gpui-kit's. The user's in a muted bubble at the end; the agent's under its name, the full width, its parts one under the other (`Markdown`, `Trace`, `Plan`, `Confirmation`). Its actions (copy, rate) show on hover, in a row kept for them so nothing moves |
 | `Conversation` | A conversation, scrolling: its rows centred at the reading width | [Message Scroller](https://www.shadcn-svelte.com/docs/components/message-scroller), on gpui-kit's: follows the end while the reader is there, a button jumps back to it, draws only what is visible |
-| `Composer`, `ComposerState` | Where the user writes to the agent | The prompt input of shadcn-svelte's AI elements, on gpui-kit's textarea. Grows with the text (Enter sends, Shift+Enter starts a line); items mentioned inline as `ItemRef`s (`@` lists them from the directory, a reference typed in full becomes one); `/` at the start lists the agent's commands; attachments; the agent, its settings (`ConfigPicker`) and `ContextUsage` in the toolbar; send, or stop while the agent works (Escape too). Up writes the last message again. `ComposerStatus`: ready, working, waiting for an answer in the conversation, unavailable (why, and what fixes it). The open item is never attached: the session is about it already |
+| `Composer`, `ComposerState` | Where the user writes to the agent | The prompt input of shadcn-svelte's AI elements, on gpui-kit's textarea. Grows with the text (Enter sends, Shift+Enter starts a line); items mentioned inline as `ItemChip`s (`@` lists them from the directory, a reference typed in full becomes one); `/` at the start lists the agent's commands; attachments; the agent, its settings (`ConfigPicker`) and `ContextUsage` in the toolbar; send, or stop while the agent works (Escape too). Up writes the last message again. `ComposerStatus`: ready, working, waiting for an answer in the conversation, unavailable (why, and what fixes it). The open item is never attached: the session is about it already |
 | `ConfigPicker` | One of a session's config options (model, mode, effort…) | A menu of the agent's values (in groups when it gives some), showing the current one; a toggle for one that is on or off |
 | `ContextUsage` | How full a session's context is, and what it cost | A small bar, the share, the cost; in the warning colour from a share in percent (`warn_at`, 80 by default) |
 | `ContextChip` | Something attached to a message: a file, an image | Its mark and name; a remove button |
 | `ItemMark` | What an item is and where it comes from: its icon, its source's mark at the corner | On tabs, linked items |
 | `LinkedItem` | An item linked to the one on screen: mark, reference, relation, title | One line each; grouped, not behind a "+N" |
-| `ItemRef` | An item named in a text, as it is now: its icon in its state's colour and its reference | Live: reads the item from the `ItemDirectory`. Click opens it, hover shows its `ItemCard`, right click its menu (the directory's, the same everywhere); an unknown item stays text |
+| `ItemChip` | An item named in a text, as it is now: its icon in its state's colour and its reference | Live: reads the item from the `ItemDirectory`. Click opens it, hover shows its `ItemCard`, right click its menu (the directory's, the same everywhere); an unknown item stays text |
 | `ItemCard` | What an item is, at a glance: mark, reference, state over its title | The content of an item's `HoverCard` |
 | `Trace` | What an agent did in a turn, line by line | [Trace](https://www.shadcn-svelte.com/docs/components/trace). Running: its summary shimmers and its lines show; over: folded into its summary, a click opens it |
 | `TraceLine` | One line of a turn: a thought, a tool call, a step; what it gave folds under it | Pending, running (shimmering), paused, done, failed, cancelled. `TraceLine::tool_call` draws the agent's tool call: its kind's icon (`tool_icon`, the one place a tool kind becomes a picture), its files, its command and words as `Markdown`, its changes as `DiffStat`s |

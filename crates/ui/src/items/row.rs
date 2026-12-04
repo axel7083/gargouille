@@ -1,7 +1,9 @@
 use std::rc::Rc;
 
 use gargouille_model::{ItemState, ItemType};
+use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
@@ -23,6 +25,7 @@ type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 /// Follows [shadcn-svelte's item](https://www.shadcn-svelte.com/docs/components/item).
 #[derive(IntoElement)]
 pub struct ItemRow {
+    style: StyleRefinement,
     id: ElementId,
     item_type: ItemType,
     state: ItemState,
@@ -50,6 +53,7 @@ impl ItemRow {
         title: impl Into<SharedString>,
     ) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             item_type,
             state,
@@ -155,7 +159,9 @@ impl ItemRow {
 }
 
 impl RenderOnce for ItemRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let height = cx.density().row_height(Row::TwoLines);
         let theme = cx.theme();
         let (fg, muted, active, hover) = (
@@ -249,12 +255,19 @@ impl RenderOnce for ItemRow {
                             .children(self.trailing),
                     ),
             );
+        let row = row.refine_style(&style);
         match self.menu {
             Some(menu) => {
                 ContextMenu::new((id, "menu"), name, row, move |window, cx| menu(window, cx)).into_any_element()
             }
             None => row.into_any_element(),
         }
+    }
+}
+
+impl Styled for ItemRow {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
+use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::breadcrumb::{Breadcrumb as KitBreadcrumb, BreadcrumbItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{ActiveTheme as _, Icon};
@@ -21,6 +23,7 @@ type ToggleHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 /// Follows [shadcn-svelte's breadcrumb](https://www.shadcn-svelte.com/docs/components/breadcrumb).
 #[derive(IntoElement)]
 pub struct Breadcrumb {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     items: Vec<(SharedString, Option<ClickHandler>)>,
@@ -30,6 +33,7 @@ impl Breadcrumb {
     /// An empty path; `label` names it ("Location").
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             items: Vec::new(),
@@ -56,7 +60,9 @@ impl Breadcrumb {
 }
 
 impl RenderOnce for Breadcrumb {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let size = cx.density().size();
         let items = self.items.into_iter().map(|(label, handler)| {
             let item = BreadcrumbItem::new(label);
@@ -65,13 +71,20 @@ impl RenderOnce for Breadcrumb {
                 None => item,
             }
         });
-        div()
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::Navigation)
             .aria_label(self.label)
             .typography(size.typography())
-            .child(KitBreadcrumb::new().children(items))
+            .child(KitBreadcrumb::new().children(items)))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Breadcrumb {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -81,6 +94,7 @@ impl RenderOnce for Breadcrumb {
 /// The chevron is before the title, where the eye starts.
 #[derive(IntoElement)]
 pub struct Collapsible {
+    style: StyleRefinement,
     id: ElementId,
     title: SharedString,
     count: Option<usize>,
@@ -94,6 +108,7 @@ impl Collapsible {
     /// A closed part titled `title`.
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             title: title.into(),
             count: None,
@@ -141,7 +156,9 @@ impl Collapsible {
 }
 
 impl RenderOnce for Collapsible {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let height = cx.density().row_height(Row::OneLine);
         let theme = cx.theme();
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
@@ -192,12 +209,19 @@ impl RenderOnce for Collapsible {
             .gap(Space::Sm)
             .child(toggle)
             .children(self.trailing);
-        div()
+        (div()
             .id(self.id)
             .flex()
             .flex_col()
             .child(header)
-            .when(open, |part| part.children(self.content))
+            .when(open, |part| part.children(self.content)))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Collapsible {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -206,6 +230,7 @@ impl RenderOnce for Collapsible {
 /// Follows gpui-kit's toolbar; drawn here, so any element fits in it.
 #[derive(IntoElement)]
 pub struct Toolbar {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     start: Vec<AnyElement>,
@@ -216,6 +241,7 @@ impl Toolbar {
     /// An empty toolbar; `label` names it.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             start: Vec::new(),
@@ -239,9 +265,11 @@ impl Toolbar {
 }
 
 impl RenderOnce for Toolbar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let size: ControlSize = cx.density().size();
-        div()
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::Toolbar)
@@ -255,7 +283,14 @@ impl RenderOnce for Toolbar {
             .px(Space::Sm)
             .children(self.start)
             .child(div().flex_1())
-            .children(self.end)
+            .children(self.end))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Toolbar {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -265,6 +300,7 @@ impl RenderOnce for Toolbar {
 /// border, as in the Islands look.
 #[derive(IntoElement)]
 pub struct StatusBar {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     start: Vec<AnyElement>,
@@ -275,6 +311,7 @@ impl StatusBar {
     /// An empty status bar; `label` names it.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             start: Vec::new(),
@@ -298,10 +335,12 @@ impl StatusBar {
 }
 
 impl RenderOnce for StatusBar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         let (background, muted) = (cx.surfaces().canvas, theme.muted_foreground);
-        div()
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::Status)
@@ -318,7 +357,14 @@ impl RenderOnce for StatusBar {
             .typography(Typography::Sm)
             .children(self.start)
             .child(div().flex_1())
-            .children(self.end)
+            .children(self.end))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for StatusBar {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -328,6 +374,7 @@ impl RenderOnce for StatusBar {
 /// on gpui-kit's resizable panels.
 #[derive(IntoElement)]
 pub struct Resizable {
+    style: StyleRefinement,
     id: ElementId,
     label: Option<SharedString>,
     vertical: bool,
@@ -345,6 +392,7 @@ impl Resizable {
     /// Panels side by side.
     pub fn horizontal(id: impl Into<ElementId>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: None,
             vertical: false,
@@ -369,7 +417,9 @@ impl Resizable {
 }
 
 impl RenderOnce for Resizable {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let rem = window.rem_size();
         let group = if self.vertical {
             v_resizable((self.id.clone(), "panels"))
@@ -383,13 +433,20 @@ impl RenderOnce for Resizable {
                 None => panel,
             })
         });
-        div()
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::Group)
             .when_some(self.label, StatefulInteractiveElement::aria_label)
             .size_full()
-            .child(group)
+            .child(group))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Resizable {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

@@ -13,7 +13,7 @@ use super::Story;
 use crate::tokens::{Space, Typography, TypographyExt as _};
 use crate::{
     AlertDialog, AlertVariant, Button, ButtonVariant, Card, ContextMenu, Dialog, DropdownMenu, HoverCard, IconName,
-    ItemCard, ItemRef, Label, Menu, MenuItem, Notification, Popover, PopoverSide, Sheet, Suggestion, SuggestionList,
+    ItemCard, ItemChip, Label, Menu, MenuItem, Notification, Popover, PopoverSide, Sheet, Suggestion, SuggestionList,
     Switch,
 };
 
@@ -290,7 +290,7 @@ fn hover_card(_: &mut Window, cx: &mut App) -> AnyElement {
     super::live::install(cx);
     let key = super::live::key("acme/infra!88");
     let item = crate::live::snapshot(&key, cx).expect("a sample item");
-    HoverCard::new("hover", ItemRef::new("ref", key, "acme/infra!88"), move |_, _| {
+    HoverCard::new("hover", ItemChip::new("ref", key, "acme/infra!88"), move |_, _| {
         ItemCard::new("card", item.clone()).into_any_element()
     })
     .open(true)

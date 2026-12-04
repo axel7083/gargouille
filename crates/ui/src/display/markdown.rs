@@ -1,23 +1,26 @@
 use std::ops::Range;
 
 use gargouille_model::ItemKey;
+use gpui_kit::StyleRefinement;
 use gpui_kit::base::markdown_ast::Node;
 use gpui_kit::base::{InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin};
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
-use crate::ItemRef;
+use crate::ItemChip;
 use crate::live;
 
 /// Text written in Markdown: a description, a comment, what an agent says. The items it names
 /// (`#12`, `acme/widget!7`, `KEY-3`, a link to a pull request) show as they are now, as
-/// [`ItemRef`]s; code, and links the author named, stay as written.
+/// [`ItemChip`]s; code, and links the author named, stay as written.
 ///
 /// Every Markdown of the app is one, so a reference reads the same in a conversation and in a
 /// description.
 #[derive(Debug, IntoElement)]
 pub struct Markdown {
+    style: StyleRefinement,
     id: ElementId,
     text: SharedString,
     home: Option<ItemKey>,
@@ -27,6 +30,7 @@ impl Markdown {
     /// `text`, in Markdown.
     pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             text: text.into(),
             home: None,
@@ -43,7 +47,9 @@ impl Markdown {
 }
 
 impl RenderOnce for Markdown {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let home = self.home;
         // Marked once per text, home and resolver revision: not on every frame.
         let key = (self.text.clone(), home.clone(), live::references_revision(cx));
@@ -63,9 +69,16 @@ impl RenderOnce for Markdown {
             });
             text
         });
-        div().id(self.id.clone()).test_support().role(Role::Document).child(
+        (div().id(self.id.clone()).test_support().role(Role::Document).child(
             TextView::markdown((self.id.clone(), "text"), marked).plugin(ItemReferences(self.id.to_string().into())),
-        )
+        ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Markdown {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -179,7 +192,7 @@ fn escaped(source: &str, at: usize) -> bool {
     run % 2 == 1
 }
 
-/// Draws the links [`mark_references`] made as [`ItemRef`]s.
+/// Draws the links [`mark_references`] made as [`ItemChip`]s.
 /// Its chips' ids start with the [`Markdown`]'s own, so two texts naming one item do not share
 /// a chip's state.
 struct ItemReferences(SharedString);
@@ -223,7 +236,7 @@ impl MarkdownPlugin for ItemReferences {
             .shape_line(" ".into(), font_size, &[context.text_style().to_run(1)], None);
         let baseline = (line_height - space.ascent - space.descent) / 2. + space.ascent;
         Some(
-            InlineElement::new(ItemRef::new(id, key, node.as_text().to_owned()).line(font_size, line_height))
+            InlineElement::new(ItemChip::new(id, key, node.as_text().to_owned()).line(font_size, line_height))
                 .with_baseline(baseline),
         )
     }

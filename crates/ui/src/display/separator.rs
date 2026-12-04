@@ -1,5 +1,7 @@
 use std::panic::Location;
 
+use gpui_kit::StyleRefinement;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::separator::Separator as KitSeparator;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
@@ -9,6 +11,7 @@ use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, 
 /// Follows [shadcn-svelte's separator](https://www.shadcn-svelte.com/docs/components/separator).
 #[derive(Debug, IntoElement)]
 pub struct Separator {
+    style: StyleRefinement,
     id: ElementId,
     vertical: bool,
     label: Option<SharedString>,
@@ -20,6 +23,7 @@ impl Separator {
     #[must_use]
     pub fn horizontal() -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: ElementId::CodeLocation(*Location::caller()),
             vertical: false,
             label: None,
@@ -52,13 +56,15 @@ impl Separator {
 }
 
 impl RenderOnce for Separator {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let line = if self.vertical {
             KitSeparator::vertical()
         } else {
             KitSeparator::horizontal()
         };
-        div()
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::Splitter)
@@ -73,6 +79,13 @@ impl RenderOnce for Separator {
                 }
                 .when(self.vertical, |line| line.h_full())
                 .when(!self.vertical, |line| line.w_full()),
-            )
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Separator {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }

@@ -7,7 +7,9 @@ use std::rc::Rc;
 
 use gargouille_model::ItemKey;
 use gargouille_model::agent::{PermissionKind, PlanEntry, PlanStatus, ToolCall, ToolContent, ToolKind, ToolStatus};
+use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
@@ -159,6 +161,7 @@ impl RenderOnce for ToolDetail {
 /// A file a change touches, and how much: its name, lines added and removed.
 #[derive(Debug, IntoElement)]
 pub struct DiffStat {
+    style: StyleRefinement,
     id: ElementId,
     file: SharedString,
     added: usize,
@@ -175,6 +178,7 @@ impl DiffStat {
     /// A change of `file` already counted: `added` and `removed` lines.
     pub fn counted(id: impl Into<ElementId>, file: impl Into<SharedString>, added: usize, removed: usize) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             file: file.into(),
             added,
@@ -184,10 +188,12 @@ impl DiffStat {
 }
 
 impl RenderOnce for DiffStat {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         let (muted, success, danger) = (theme.muted_foreground, theme.success, theme.danger);
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Group)
@@ -212,7 +218,14 @@ impl RenderOnce for DiffStat {
                     .id((self.id, "removed"))
                     .typography(Typography::Sm)
                     .text_color(danger),
-            )
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for DiffStat {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -270,6 +283,7 @@ fn command_of(raw_input: &str) -> Option<String> {
 /// Follows the plan of [shadcn-svelte's AI elements](https://www.shadcn-svelte.com/docs/components).
 #[derive(Debug, IntoElement)]
 pub struct Plan {
+    style: StyleRefinement,
     id: ElementId,
     title: SharedString,
     entries: Vec<(SharedString, PlanStatus)>,
@@ -279,6 +293,7 @@ impl Plan {
     /// A plan titled `title` ("Plan").
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             title: title.into(),
             entries: Vec::new(),
@@ -302,7 +317,9 @@ impl Plan {
 }
 
 impl RenderOnce for Plan {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         let (muted, border, primary, success) = (theme.muted_foreground, theme.border, theme.primary, theme.success);
         let done = self
@@ -312,7 +329,7 @@ impl RenderOnce for Plan {
             .count();
         let total = self.entries.len();
         let id = self.id.clone();
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::List)
@@ -366,7 +383,14 @@ impl RenderOnce for Plan {
                                 label.font_weight(FontWeight::MEDIUM)
                             }),
                     )
-            }))
+            })))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Plan {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -378,6 +402,7 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// Follows the confirmation of [shadcn-svelte's AI elements](https://www.shadcn-svelte.com/docs/components).
 #[derive(IntoElement)]
 pub struct Confirmation {
+    style: StyleRefinement,
     id: ElementId,
     title: SharedString,
     tool: Option<TraceLine>,
@@ -389,6 +414,7 @@ impl Confirmation {
     /// Asks `title` ("Claude wants to run a command").
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             title: title.into(),
             tool: None,
@@ -425,12 +451,14 @@ impl Confirmation {
 }
 
 impl RenderOnce for Confirmation {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         let (warning, border, muted) = (theme.warning, theme.border, theme.muted_foreground);
         let waiting = self.answer.is_none();
         let id = self.id.clone();
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Group)
@@ -485,7 +513,14 @@ impl RenderOnce for Confirmation {
                                 }),
                         ),
                 ),
-            })
+            }))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Confirmation {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

@@ -1,5 +1,7 @@
 use std::rc::Rc;
 
+use gpui_kit::StyleRefinement;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
@@ -104,6 +106,7 @@ impl std::fmt::Debug for ListGroup {
 /// information), a task's status, what a change waits on, views in Work and Personal.
 #[derive(IntoElement)]
 pub struct GroupedList {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     groups: Vec<ListGroup>,
@@ -113,6 +116,7 @@ impl GroupedList {
     /// An empty list; `label` names it.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             groups: Vec::new(),
@@ -128,8 +132,9 @@ impl GroupedList {
 }
 
 impl RenderOnce for GroupedList {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div()
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::List)
@@ -138,7 +143,14 @@ impl RenderOnce for GroupedList {
             .flex_col()
             .gap(Space::Xs)
             .px(Space::Xs)
-            .children(self.groups.into_iter().map(ListGroup::into_collapsible))
+            .children(self.groups.into_iter().map(ListGroup::into_collapsible)))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for GroupedList {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

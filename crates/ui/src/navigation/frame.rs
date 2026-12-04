@@ -1,4 +1,6 @@
+use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Div, ElementId, EmptyView, Global, Pixels, Rems, Role, SharedString, TestSupportExt as _, Window,
@@ -52,6 +54,7 @@ struct RightEdge;
 /// collapsed, by leaving it out.
 #[derive(IntoElement)]
 pub struct AppFrame {
+    style: StyleRefinement,
     id: ElementId,
     label: Option<SharedString>,
     rail: Option<AnyElement>,
@@ -65,6 +68,7 @@ impl AppFrame {
     /// An empty frame.
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: None,
             rail: None,
@@ -131,7 +135,9 @@ fn edge<T: 'static>(id: (ElementId, &'static str), value: T) -> impl IntoElement
 }
 
 impl RenderOnce for AppFrame {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let width = SidePanelWidth::get(cx);
         let left = self.left.map(|panel| {
             div()
@@ -155,7 +161,7 @@ impl RenderOnce for AppFrame {
                 .child(edge((self.id.clone(), "right-edge"), RightEdge))
                 .child(div().w(width).h_full().child(panel))
         });
-        div()
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::Application)
@@ -176,7 +182,14 @@ impl RenderOnce for AppFrame {
                     .child(div().flex_1().min_w_0().h_full().flex().children(self.center))
                     .children(right),
             )
-            .children(self.status)
+            .children(self.status))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for AppFrame {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -189,6 +202,7 @@ impl std::fmt::Debug for AppFrame {
 /// A side panel: an [`Island`] under its [`PanelHeader`], whose actions show on hover.
 #[derive(IntoElement)]
 pub struct SidePanel {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     header: Option<PanelHeader>,
@@ -199,6 +213,7 @@ impl SidePanel {
     /// An empty panel; `label` names it.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             header: None,
@@ -221,9 +236,11 @@ impl ParentElement for SidePanel {
 }
 
 impl RenderOnce for SidePanel {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let content = (self.id.clone(), "content");
-        Island::new(self.id, self.label)
+        (Island::new(self.id, self.label)
             .size_full()
             .children(self.header)
             .child(
@@ -233,7 +250,14 @@ impl RenderOnce for SidePanel {
                     .min_h_0()
                     .overflow_y_scroll()
                     .children(self.children),
-            )
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for SidePanel {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -250,6 +274,7 @@ impl std::fmt::Debug for SidePanel {
 /// file's project and branch), then a rule: the content starts under it.
 #[derive(IntoElement)]
 pub struct DocumentHead {
+    style: StyleRefinement,
     id: ElementId,
     label: Option<SharedString>,
     tabs: TabBar,
@@ -262,6 +287,7 @@ impl DocumentHead {
     /// The head over `tabs`.
     pub fn new(id: impl Into<ElementId>, tabs: TabBar) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: None,
             tabs,
@@ -301,7 +327,9 @@ impl DocumentHead {
 }
 
 impl RenderOnce for DocumentHead {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let id = self.id.clone();
         let context: Div = div()
             .flex()
@@ -320,7 +348,7 @@ impl RenderOnce for DocumentHead {
             .child(div().flex_1())
             .children(self.status)
             .children(self.trailing);
-        div()
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::Banner)
@@ -331,7 +359,14 @@ impl RenderOnce for DocumentHead {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(self.tabs)
-            .child(context)
+            .child(context))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for DocumentHead {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

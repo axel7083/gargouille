@@ -1,4 +1,6 @@
+use gpui_kit::StyleRefinement;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::tag::Tag as KitTag;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
@@ -31,6 +33,7 @@ pub enum TagVariant {
 /// calls it a tag, and its `Badge` is a count on top of something ([`Badge`](crate::Badge)).
 #[derive(Debug, IntoElement)]
 pub struct Tag {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     variant: TagVariant,
@@ -41,6 +44,7 @@ impl Tag {
     /// A tag showing `label`.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             variant: TagVariant::default(),
@@ -64,7 +68,9 @@ impl Tag {
 }
 
 impl RenderOnce for Tag {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let size = self.size.unwrap_or_else(|| cx.density().size());
         let tag = match self.variant {
             TagVariant::Primary => KitTag::primary(),
@@ -75,12 +81,19 @@ impl RenderOnce for Tag {
             TagVariant::Warning => KitTag::warning(),
             TagVariant::Info => KitTag::info(),
         };
-        div()
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::Label)
             .aria_label(self.label.clone())
             .flex()
-            .child(tag.with_size(size).child(self.label))
+            .child(tag.with_size(size).child(self.label)))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Tag {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }

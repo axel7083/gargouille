@@ -21,9 +21,9 @@ use crate::tokens::{ControlSize, Space, Width};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, Card, CheckRow, CheckState, Comment, Composer,
     ComposerState, ComposerStatus, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation, DiffStat,
-    DropdownMenu, IconName, InputState, ItemCard, ItemIcon, ItemMark, ItemRef, ItemRow, Label, LabelTag, LineStatus,
+    DropdownMenu, IconName, InputState, ItemCard, ItemChip, ItemIcon, ItemMark, ItemRow, Label, LabelTag, LineStatus,
     LinkedItem, Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Plan, Questionnaire, RelativeTime,
-    Segment, SessionRow, SourceMark, StateTag, TimelineEvent, Trace, TraceLine, WorkspaceSwitcher,
+    Segment, SessionRow, SourceMark, StateTag, TimelineEvent, Trace, TraceLine,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -38,10 +38,10 @@ pub(super) fn stories() -> Vec<Story> {
 fn item_stories() -> Vec<Story> {
     vec![
         Story {
-            component: "ItemRef",
-            name: "item-refs",
+            component: "ItemChip",
+            name: "item-chips",
             size: size(rems(36.), rems(5.)),
-            render: item_refs,
+            render: item_chips,
         },
         Story {
             component: "ItemCard",
@@ -96,12 +96,6 @@ fn item_stories() -> Vec<Story> {
             name: "timeline-events",
             size: size(rems(36.), rems(6.)),
             render: timeline_events,
-        },
-        Story {
-            component: "WorkspaceSwitcher",
-            name: "workspace-switcher",
-            size: size(rems(18.), rems(4.)),
-            render: workspace_switcher,
         },
     ]
 }
@@ -377,18 +371,6 @@ fn timeline_events(_: &mut Window, _: &mut App) -> AnyElement {
                 .time(RelativeTime::new("approved-time", "5d", "27 November 2026, 10:12")),
         )
         .into_any_element()
-}
-
-fn workspace_switcher(_: &mut Window, _: &mut App) -> AnyElement {
-    WorkspaceSwitcher::new("workspace", "Work", |_, _| {
-        Menu::new()
-            .item(MenuItem::new("Work").checked(true))
-            .item(MenuItem::new("Personal").checked(false))
-            .separator()
-            .item(MenuItem::new("Add a workspace").icon(IconName::Plus))
-    })
-    .detail("3 connections")
-    .into_any_element()
 }
 
 fn card(_: &mut Window, _: &mut App) -> AnyElement {
@@ -1133,15 +1115,15 @@ const REFERENCES: [&str; 6] = [
     "KEY-1288",
 ];
 
-fn item_refs(_: &mut Window, cx: &mut App) -> AnyElement {
+fn item_chips(_: &mut Window, cx: &mut App) -> AnyElement {
     super::live::install(cx);
     div()
         .flex()
         .flex_wrap()
         .items_center()
         .gap(Space::Sm)
-        .children(REFERENCES.map(|reference| ItemRef::new(reference, super::live::key(reference), reference)))
-        .child(ItemRef::new(
+        .children(REFERENCES.map(|reference| ItemChip::new(reference, super::live::key(reference), reference)))
+        .child(ItemChip::new(
             "unknown",
             gargouille_model::ItemKey::issue("github", "github.com", "acme/other", 1),
             "acme/other#1",

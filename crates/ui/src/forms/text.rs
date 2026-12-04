@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
+use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::input::{
     InlineTokenContext, Input as KitInput, InputState, Textarea as KitTextarea, TextareaState,
 };
@@ -17,6 +19,7 @@ use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 /// element after). Its text, placeholder and events live in an [`InputState`].
 #[derive(IntoElement)]
 pub struct Input {
+    style: StyleRefinement,
     state: Entity<InputState>,
     id: ElementId,
     label: SharedString,
@@ -33,6 +36,7 @@ impl Input {
     /// it).
     pub fn new(id: impl Into<ElementId>, state: &Entity<InputState>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             state: state.clone(),
             id: id.into(),
             label: label.into(),
@@ -89,7 +93,9 @@ impl Input {
 }
 
 impl RenderOnce for Input {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let size = self.size.unwrap_or_else(|| cx.density().size());
         let mut input = KitInput::new(&self.state)
             .id(self.id)
@@ -106,7 +112,13 @@ impl RenderOnce for Input {
         if let Some(trailing) = self.trailing {
             input = input.suffix(trailing);
         }
-        input
+        (input).refine_style(&style)
+    }
+}
+
+impl Styled for Input {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -115,6 +127,7 @@ impl RenderOnce for Input {
 /// Follows [shadcn-svelte's textarea](https://www.shadcn-svelte.com/docs/components/textarea).
 #[derive(IntoElement)]
 pub struct Textarea {
+    style: StyleRefinement,
     state: Entity<TextareaState>,
     id: ElementId,
     label: SharedString,
@@ -130,6 +143,7 @@ impl Textarea {
     /// A text area showing `state`; `label` is its accessible name.
     pub fn new(id: impl Into<ElementId>, state: &Entity<TextareaState>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             state: state.clone(),
             id: id.into(),
             label: label.into(),
@@ -176,7 +190,9 @@ impl Textarea {
 }
 
 impl RenderOnce for Textarea {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let size = self.size.unwrap_or_else(|| cx.density().size());
         let textarea = KitTextarea::new(&self.state)
             .accessibility_id(self.id.to_string())
@@ -185,10 +201,17 @@ impl RenderOnce for Textarea {
             .appearance(!self.bare)
             .with_size(size.content())
             .typography(size.typography());
-        match self.token {
+        (match self.token {
             Some(render) => textarea.token(move |token, window, cx| render(token, window, cx)),
             None => textarea,
-        }
+        })
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Textarea {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

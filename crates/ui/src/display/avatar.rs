@@ -1,4 +1,6 @@
+use gpui_kit::StyleRefinement;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::avatar::{Avatar as KitAvatar, AvatarGroup as KitAvatarGroup};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
@@ -11,6 +13,7 @@ use crate::tokens::{ActiveDensity as _, ControlSize};
 /// name is its accessible name.
 #[derive(Debug, IntoElement)]
 pub struct Avatar {
+    style: StyleRefinement,
     id: ElementId,
     name: SharedString,
     src: Option<SharedString>,
@@ -21,6 +24,7 @@ impl Avatar {
     /// The avatar of `name`, with initials until given a picture.
     pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             name: name.into(),
             src: None,
@@ -52,15 +56,24 @@ impl Avatar {
 }
 
 impl RenderOnce for Avatar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let size = self.size.unwrap_or_else(|| cx.density().size());
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Image)
             .aria_label(self.name.clone())
             .flex()
-            .child(self.into_kit(size))
+            .child(self.into_kit(size)))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Avatar {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -69,6 +82,7 @@ impl RenderOnce for Avatar {
 /// Follows [shadcn-svelte's avatar group](https://www.shadcn-svelte.com/docs/components/avatar).
 #[derive(Debug, IntoElement)]
 pub struct AvatarGroup {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     avatars: Vec<Avatar>,
@@ -80,6 +94,7 @@ impl AvatarGroup {
     /// An empty group; `label` says who they are ("Reviewers").
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             avatars: Vec::new(),
@@ -111,9 +126,11 @@ impl AvatarGroup {
 }
 
 impl RenderOnce for AvatarGroup {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let size = self.size.unwrap_or_else(|| cx.density().size());
-        div()
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::Group)
@@ -125,6 +142,13 @@ impl RenderOnce for AvatarGroup {
                     .limit(self.limit)
                     .ellipsis()
                     .children(self.avatars.into_iter().map(|avatar| avatar.into_kit(size))),
-            )
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for AvatarGroup {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }

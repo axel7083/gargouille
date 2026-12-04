@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
+use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ClickEvent, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
@@ -15,6 +17,7 @@ type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 /// what it said last.
 #[derive(IntoElement)]
 pub struct SessionRow {
+    style: StyleRefinement,
     id: ElementId,
     about: Option<AnyElement>,
     title: SharedString,
@@ -35,6 +38,7 @@ impl SessionRow {
         state_label: impl Into<SharedString>,
     ) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             about: None,
             title: title.into(),
@@ -85,7 +89,9 @@ impl SessionRow {
 }
 
 impl RenderOnce for SessionRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let height = cx.density().row_height(Row::TwoLines);
         let theme = cx.theme();
         let (active, hover) = (theme.list_active, theme.list_hover);
@@ -140,12 +146,19 @@ impl RenderOnce for SessionRow {
                             .map(|last| Label::secondary(last).id((id.clone(), "last")).truncate()),
                     ),
             );
+        let row = row.refine_style(&style);
         match self.menu {
             Some(menu) => {
                 ContextMenu::new((id, "menu"), name, row, move |window, cx| menu(window, cx)).into_any_element()
             }
             None => row.into_any_element(),
         }
+    }
+}
+
+impl Styled for SessionRow {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

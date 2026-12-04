@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
+use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::tab::{Tab as KitTab, TabBar as KitTabBar, TabVariant as KitVariant};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
@@ -98,6 +100,7 @@ impl std::fmt::Debug for Tab {
 /// gpui-kit's tab bar.
 #[derive(IntoElement)]
 pub struct TabBar {
+    style: StyleRefinement,
     id: ElementId,
     label: Option<SharedString>,
     tabs: Vec<Tab>,
@@ -111,6 +114,7 @@ impl TabBar {
     /// A bar without tabs.
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: None,
             tabs: Vec::new(),
@@ -170,9 +174,11 @@ fn tab_id(bar: &ElementId, part: &str, index: usize) -> ElementId {
 }
 
 impl RenderOnce for TabBar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         if self.variant == TabVariant::Editor {
-            return editor_tabs(self, cx).into_any_element();
+            return editor_tabs(self, &style, cx).into_any_element();
         }
         let size: ControlSize = cx.density().size();
         let variant = match self.variant {
@@ -229,13 +235,19 @@ impl RenderOnce for TabBar {
         if let Some(handler) = self.on_select {
             bar = bar.on_click(move |index, window, cx| handler(index, window, cx));
         }
-        bar.into_any_element()
+        bar.refine_style(&style).into_any_element()
+    }
+}
+
+impl Styled for TabBar {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
 /// Editor tabs, as the Islands look draws them: rounded, the chosen one outlined on a quiet
 /// fill, the others plain until hovered. Drawn here: gpui-kit's tabs are square.
-fn editor_tabs(bar: TabBar, cx: &App) -> impl IntoElement {
+fn editor_tabs(bar: TabBar, style: &StyleRefinement, cx: &App) -> impl IntoElement {
     let size: ControlSize = cx.density().size();
     let theme = cx.theme();
     let (fg, muted, border, hover) = (theme.foreground, theme.muted_foreground, theme.input, theme.list_hover);
@@ -317,6 +329,7 @@ fn editor_tabs(bar: TabBar, cx: &App) -> impl IntoElement {
         .children(tabs)
         .child(div().flex_1())
         .children(bar.trailing)
+        .refine_style(style)
 }
 
 /// A tab's suffix, built when drawn.

@@ -3,7 +3,9 @@
 use std::rc::Rc;
 
 use gargouille_model::agent::{ConfigChoice, ConfigChoices, ConfigKind, ConfigOption, ConfigValue};
+use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
@@ -16,6 +18,7 @@ type ConfigHandler = Rc<dyn Fn(&ConfigValue, &mut Window, &mut App)>;
 /// of the agent's values showing the current one, or a toggle for one that is on or off.
 #[derive(IntoElement)]
 pub struct ConfigPicker {
+    style: StyleRefinement,
     id: ElementId,
     option: ConfigOption,
     on_set: ConfigHandler,
@@ -29,6 +32,7 @@ impl ConfigPicker {
         on_set: impl Fn(&ConfigValue, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             option,
             on_set: Rc::new(on_set),
@@ -37,9 +41,11 @@ impl ConfigPicker {
 }
 
 impl RenderOnce for ConfigPicker {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let on_set = self.on_set;
-        match self.option.kind {
+        div().flex().refine_style(&style).child(match self.option.kind {
             ConfigKind::Boolean { current } => Toggle::new(self.id, self.option.name)
                 .checked(current)
                 .size(ControlSize::Sm)
@@ -81,7 +87,13 @@ impl RenderOnce for ConfigPicker {
                 )
                 .into_any_element()
             }
-        }
+        })
+    }
+}
+
+impl Styled for ConfigPicker {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -97,6 +109,7 @@ impl std::fmt::Debug for ConfigPicker {
 /// How full a session's context is: a small bar and its share, and what the session cost.
 #[derive(Debug, IntoElement)]
 pub struct ContextUsage {
+    style: StyleRefinement,
     id: ElementId,
     used: u64,
     size: u64,
@@ -109,6 +122,7 @@ impl ContextUsage {
     /// `used` tokens of `size`; `label` says it in words ("62% of the context used").
     pub fn new(id: impl Into<ElementId>, used: u64, size: u64, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             used,
             size,
@@ -147,7 +161,9 @@ fn share(used: u64, size: u64) -> u8 {
 }
 
 impl RenderOnce for ContextUsage {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let share = share(self.used, self.size);
         let warning = share >= self.warn_at;
         let warning_color = cx.theme().warning;
@@ -155,7 +171,7 @@ impl RenderOnce for ContextUsage {
             Some(cost) => format!("{share}% · {cost}"),
             None => format!("{share}%"),
         };
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Status)
@@ -174,7 +190,14 @@ impl RenderOnce for ContextUsage {
                 Label::secondary(text)
                     .id((self.id, "text"))
                     .when(warning, |text| text.text_color(warning_color)),
-            )
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for ContextUsage {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

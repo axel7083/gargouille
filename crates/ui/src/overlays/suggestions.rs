@@ -48,6 +48,9 @@ impl Suggestion {
     }
 }
 
+/// How many choices show before the list scrolls.
+const MAX_ROWS: u16 = 8;
+
 type PickHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 
 /// Choices offered for what is being typed elsewhere: items after `@`, commands after `/`. The
@@ -60,6 +63,7 @@ pub struct SuggestionList {
     selected: Option<usize>,
     on_pick: Option<PickHandler>,
     hint: Option<SharedString>,
+    label: Option<SharedString>,
 }
 
 impl SuggestionList {
@@ -71,6 +75,7 @@ impl SuggestionList {
             selected: None,
             on_pick: None,
             hint: None,
+            label: None,
         }
     }
 
@@ -92,6 +97,13 @@ impl SuggestionList {
     #[must_use]
     pub fn on_pick(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_pick = Some(Rc::new(handler));
+        self
+    }
+
+    /// What the choices are, for assistive technology ("Items").
+    #[must_use]
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
         self
     }
 
@@ -149,11 +161,21 @@ impl RenderOnce for SuggestionList {
             .id(id.clone())
             .test_support()
             .role(Role::ListBox)
+            .when_some(self.label, StatefulInteractiveElement::aria_label)
             .w(Width::Dialog)
             .max_w_full()
             .flex()
             .flex_col()
-            .children(rows)
+            .child(
+                // Past a few choices, they scroll.
+                div()
+                    .id((id.clone(), "choices"))
+                    .flex()
+                    .flex_col()
+                    .max_h(cx.density().rows_height(Row::OneLine, MAX_ROWS))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
             .children(self.hint.map(|hint| {
                 div()
                     .mt(Space::Xs)

@@ -2,16 +2,14 @@
 //! the agent, send or stop.
 
 use std::ops::Range;
-use std::rc::Rc;
 
 use gargouille_model::ItemKey;
-use gargouille_model::agent::{Command, ConfigChoice, ConfigChoices, ConfigKind, ConfigOption, ConfigValue};
+use gargouille_model::agent::Command;
 use gpui_kit::Focusable as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::input::Position;
 use gpui_kit::component::input::{
-    Enter, Escape, InlineToken, InlineTokenContext, InputEvent, MoveDown, MoveUp, Textarea as KitTextarea,
-    TextareaState,
+    Enter, Escape, InlineToken, InlineTokenContext, InputEvent, MoveDown, MoveUp, TextareaState,
 };
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
@@ -24,14 +22,14 @@ use super::{ItemMark, ItemRef};
 use crate::forms::typeahead::{Trigger, Typeahead};
 use crate::live;
 use crate::theme::ActiveSurfaces as _;
-use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _};
-use crate::{
-    Button, ButtonVariant, DropdownMenu, Label, Menu, MenuItem, Popover, PopoverSide, Progress, Suggestion,
-    SuggestionList, Toggle,
-};
+use crate::tokens::{ControlSize, Radius, Space, Typography};
+use crate::{Button, ButtonVariant, Label, Popover, PopoverSide, Suggestion, SuggestionList, Textarea};
 
 /// The most lines the composer grows to before it scrolls.
 const MAX_LINES: usize = 12;
+
+/// How many messages sent Up can write again: the last one today, more later.
+const HISTORY: usize = 50;
 
 /// The most items the `@` list offers.
 const MAX_SUGGESTIONS: usize = 6;
@@ -163,6 +161,9 @@ impl ComposerState {
             return;
         }
         self.sent.push(text.clone());
+        if self.sent.len() > HISTORY {
+            self.sent.remove(0);
+        }
         self.mention = None;
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
         cx.emit(ComposerEvent::Send(Prompt {
@@ -253,7 +254,8 @@ impl ComposerState {
                 if let Some(command) = commands.get(index) {
                     let rest = self.input.read(cx).value()[range.end..].to_string();
                     let written = format!("/{} ", command.name);
-                    let end = u32::try_from(written.len()).unwrap_or_default();
+                    // The field counts a line's characters in UTF-16 units.
+                    let end = u32::try_from(written.encode_utf16().count()).unwrap_or_default();
                     self.input.update(cx, |input, cx| {
                         input.set_value(format!("{written}{}", rest.trim_start()), window, cx);
                         input.set_cursor_position(Position::new(0, end), window, cx);
@@ -431,14 +433,14 @@ impl Composer {
         self
     }
 
-    /// The agent: a [`DropdownMenu`] of the configured ones.
+    /// The agent: a [`DropdownMenu`](crate::DropdownMenu) of the configured ones.
     #[must_use]
     pub fn agent(mut self, agent: impl IntoElement) -> Self {
         self.agent = Some(agent.into_any_element());
         self
     }
 
-    /// Adds a setting of the session after the agent: a [`ConfigPicker`], in the agent's order.
+    /// Adds a setting of the session after the agent: a [`ConfigPicker`](crate::ConfigPicker), in the agent's order.
     #[must_use]
     pub fn setting(mut self, setting: impl IntoElement) -> Self {
         self.settings.push(setting.into_any_element());
@@ -452,7 +454,7 @@ impl Composer {
         self
     }
 
-    /// How full the context is, before send: a [`ContextUsage`].
+    /// How full the context is, before send: a [`ContextUsage`](crate::ContextUsage).
     #[must_use]
     pub fn usage(mut self, usage: impl IntoElement) -> Self {
         self.usage = Some(usage.into_any_element());
@@ -490,19 +492,22 @@ impl RenderOnce for Composer {
         let working = matches!(self.status, ComposerStatus::Working);
 
         let focus = input.read(cx).focus_handle(cx);
-        // Not laid out yet (the text was just set): place the list on the next frame.
-        if suggestions.as_ref().is_some_and(|(_, _, at)| at.is_none()) {
+        // The field never laid out yet (its text was just set): place the list on the next frame.
+        // Once laid out, a trigger out of view leaves the list at the field's start: no loop.
+        if !unavailable
+            && input.read(cx).text_bounds().is_none()
+            && suggestions.as_ref().is_some_and(|(_, _, at)| at.is_none())
+        {
             window.refresh();
         }
         let list = suggestions.map(|(suggestions, selected, at)| {
             suggestion_popover(&id, &state, suggestions, selected, at, self.hint.clone(), &focus)
         });
 
-        let field = KitTextarea::new(&input)
-            .appearance(false)
+        let field = Textarea::new((id.clone(), "field"), &input, self.label.clone())
+            .bare(true)
+            .size(ControlSize::Md)
             .disabled(unavailable)
-            .aria_label(self.label.clone())
-            .typography(Typography::Md)
             .token(move |token, _, _| token_chip(token, font, line));
 
         let button = action_button(
@@ -735,184 +740,9 @@ fn suggestion_list(
     }
 }
 
-type ConfigHandler = Rc<dyn Fn(&ConfigValue, &mut Window, &mut App)>;
-
-/// One of a session's config options (model, mode, effort…), in the composer's toolbar: a menu
-/// of the agent's values showing the current one, or a toggle for one that is on or off.
-#[derive(IntoElement)]
-pub struct ConfigPicker {
-    id: ElementId,
-    option: ConfigOption,
-    on_set: ConfigHandler,
-}
-
-impl ConfigPicker {
-    /// `option`, as the agent offers it; `on_set` sets a value.
-    pub fn new(
-        id: impl Into<ElementId>,
-        option: ConfigOption,
-        on_set: impl Fn(&ConfigValue, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            option,
-            on_set: Rc::new(on_set),
-        }
-    }
-}
-
-impl RenderOnce for ConfigPicker {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let on_set = self.on_set;
-        match self.option.kind {
-            ConfigKind::Boolean { current } => Toggle::new(self.id, self.option.name)
-                .checked(current)
-                .size(ControlSize::Sm)
-                .on_click(move |checked, window, cx| on_set(&ConfigValue::Boolean(*checked), window, cx))
-                .into_any_element(),
-            ConfigKind::Select { current, options } => {
-                let all: Vec<&ConfigChoice> = match &options {
-                    ConfigChoices::Flat(choices) => choices.iter().collect(),
-                    ConfigChoices::Grouped(groups) => groups.iter().flat_map(|group| &group.options).collect(),
-                };
-                let label = all
-                    .iter()
-                    .find(|choice| choice.value == current)
-                    .map_or_else(|| self.option.name.clone(), |choice| choice.name.clone());
-                DropdownMenu::new(
-                    Button::new(self.id, label)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Sm),
-                    move |_, _| {
-                        let item = |choice: &ConfigChoice| {
-                            let on_set = on_set.clone();
-                            let value = ConfigValue::Id(choice.value.clone());
-                            MenuItem::new(choice.name.clone())
-                                .checked(choice.value == current)
-                                .on_click(move |_, window, cx| on_set(&value, window, cx))
-                        };
-                        match &options {
-                            ConfigChoices::Flat(choices) => {
-                                choices.iter().fold(Menu::new(), |menu, choice| menu.item(item(choice)))
-                            }
-                            ConfigChoices::Grouped(groups) => groups.iter().fold(Menu::new(), |menu, group| {
-                                group
-                                    .options
-                                    .iter()
-                                    .fold(menu.header(group.name.clone()), |menu, choice| menu.item(item(choice)))
-                            }),
-                        }
-                    },
-                )
-                .into_any_element()
-            }
-        }
-    }
-}
-
-impl std::fmt::Debug for ConfigPicker {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConfigPicker")
-            .field("id", &self.id)
-            .field("option", &self.option.id)
-            .finish_non_exhaustive()
-    }
-}
-
-/// How full a session's context is: a small bar and its share, and what the session cost.
-#[derive(Debug, IntoElement)]
-pub struct ContextUsage {
-    id: ElementId,
-    used: u64,
-    size: u64,
-    label: SharedString,
-    cost: Option<SharedString>,
-    warn_at: u8,
-}
-
-impl ContextUsage {
-    /// `used` tokens of `size`; `label` says it in words ("62% of the context used").
-    pub fn new(id: impl Into<ElementId>, used: u64, size: u64, label: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            used,
-            size,
-            label: label.into(),
-            cost: None,
-            warn_at: WARN_AT,
-        }
-    }
-
-    /// From which share of the context, in percent, it shows in the warning colour; 80 by
-    /// default, 101 never.
-    #[must_use]
-    pub fn warn_at(mut self, percent: u8) -> Self {
-        self.warn_at = percent;
-        self
-    }
-
-    /// What the session cost so far, written for the user ("$0.42").
-    #[must_use]
-    pub fn cost(mut self, cost: impl Into<SharedString>) -> Self {
-        self.cost = Some(cost.into());
-        self
-    }
-}
-
-/// From which share of the context, in percent, a [`ContextUsage`] warns by default: an agent
-/// compacts or stops near the end.
-const WARN_AT: u8 = 80;
-
-/// The share of `size` that `used` is, in percent, kept between 0 and 100.
-fn share(used: u64, size: u64) -> u8 {
-    if size == 0 {
-        return 0;
-    }
-    u8::try_from((used.min(size) * 100) / size).unwrap_or(100)
-}
-
-impl RenderOnce for ContextUsage {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let share = share(self.used, self.size);
-        let warning = share >= self.warn_at;
-        let warning_color = cx.theme().warning;
-        let text = match &self.cost {
-            Some(cost) => format!("{share}% · {cost}"),
-            None => format!("{share}%"),
-        };
-        div()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::Status)
-            .aria_label(self.label.clone())
-            .flex()
-            .items_center()
-            .gap(Space::Xs)
-            .child(
-                div().w(Space::Xl).child(
-                    Progress::new((self.id.clone(), "bar"), self.label)
-                        .value(f32::from(share))
-                        .warning(warning),
-                ),
-            )
-            .child(
-                Label::secondary(text)
-                    .id((self.id, "text"))
-                    .when(warning, |text| text.text_color(warning_color)),
-            )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_share_of_the_context_stays_in_bounds() {
-        assert_eq!(share(62, 100), 62);
-        assert_eq!(share(150, 100), 100);
-        assert_eq!(share(1, 0), 0);
-    }
 
     #[test]
     fn a_reference_is_finished_once_a_space_follows_and_not_an_item_yet() {

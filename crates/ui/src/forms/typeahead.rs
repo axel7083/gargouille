@@ -58,7 +58,11 @@ impl Typeahead {
                 before.rfind(trigger.character)?
             };
             let query = &before[at + trigger.character.len_utf8()..];
-            let starts_word = before[..at].chars().next_back().is_none_or(char::is_whitespace);
+            // A word starts after a space or an opening bracket or quote: `(@alice)`.
+            let starts_word = before[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|before| before.is_whitespace() || matches!(before, '(' | '[' | '{' | '"' | '\''));
             (starts_word && !query.chars().any(char::is_whitespace)).then(|| {
                 let typeahead = Self {
                     trigger: *trigger,
@@ -119,6 +123,7 @@ mod tests {
         assert_eq!(find("ask @wid", 8), Some(('@', 4..8, "wid")));
         assert_eq!(find("@", 1), Some(('@', 0..1, "")));
         assert_eq!(find("mail a@b.c", 10), None);
+        assert_eq!(find("(@ali", 5), Some(('@', 1..5, "ali")));
         assert_eq!(find("@widget then", 12), None);
         assert_eq!(find("no mention", 10), None);
     }

@@ -484,7 +484,7 @@ fn composer_with(key: &'static str, text: &'static str, window: &mut Window, cx:
                 input.set_value(text, window, cx);
                 // Set while drawing, the caret stays at the start: put it after the text, where
                 // typing leaves it.
-                let end = u32::try_from(text.len()).unwrap_or_default();
+                let end = u32::try_from(text.encode_utf16().count()).unwrap_or_default();
                 input.set_cursor_position(Position::new(0, end), window, cx);
             });
             state.changed(window, cx);

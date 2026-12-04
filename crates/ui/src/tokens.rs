@@ -399,6 +399,12 @@ impl Density {
             (Self::Comfortable, Row::TwoLines) => 52.,
         })
     }
+
+    /// The height of `count` rows of `row`: a list that scrolls past it.
+    #[must_use]
+    pub fn rows_height(self, row: Row, count: u16) -> Rems {
+        rems(self.row_height(row).0 * f32::from(count))
+    }
 }
 
 /// The density in use.

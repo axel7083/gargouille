@@ -111,7 +111,8 @@ impl RenderOnce for ItemRef {
         let chip = div()
             .id((self.id.clone(), "chip"))
             .test_support()
-            .role(Role::Link)
+            // Plain, it is a picture of the item in a text being written: not a link.
+            .role(if self.plain { Role::Label } else { Role::Link })
             .aria_label(item.summary())
             .when(!self.plain, |chip| chip.cursor_pointer())
             .flex()
@@ -120,7 +121,7 @@ impl RenderOnce for ItemRef {
             .px(Space::Xxs)
             .rounded(radius)
             .bg(surface)
-            .hover(move |chip| chip.bg(hover))
+            .when(!self.plain, |chip| chip.hover(move |chip| chip.bg(hover)))
             .when(!self.plain, |chip| {
                 chip.on_click(move |_, window, cx| live::open(&open, window, cx))
             })

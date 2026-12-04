@@ -709,7 +709,8 @@ fn a_session_streams_its_updates_and_ends_its_turn() {
     assert_eq!(
         *received.last().unwrap().update,
         Update::State(SessionState::Idle {
-            stop_reason: StopReason::EndTurn
+            stop_reason: StopReason::EndTurn,
+            error: None,
         })
     );
 
@@ -809,7 +810,7 @@ fn a_permission_request_waits_for_the_users_answer_through_the_engine() {
     let states: Vec<_> = seen
         .iter()
         .filter_map(|update| match update {
-            Update::State(state) => Some(*state),
+            Update::State(state) => Some(state.clone()),
             _ => None,
         })
         .collect();
@@ -820,7 +821,8 @@ fn a_permission_request_waits_for_the_users_answer_through_the_engine() {
             SessionState::RequiresAction,
             SessionState::Running,
             SessionState::Idle {
-                stop_reason: StopReason::EndTurn
+                stop_reason: StopReason::EndTurn,
+                error: None,
             }
         ]
     );
@@ -903,46 +905,6 @@ fn cancelling_or_stopping_through_the_engine_answers_what_waits_cancelled() {
     assert_eq!(closed(&seen), [CloseReason::Stopped]);
 }
 
-/// A question asked while the agent initialises, before the engine has its connection: answered
-/// once it has.
-#[test]
-fn a_question_asked_while_the_agent_initialises_is_answered_through_the_engine() {
-    use gargouille_model::agent::{CloseReason, QuestionAnswer, Update, Value};
-
-    let dir = TempDir::new();
-    let engine = start_with_fake_agent(&dir, &["--ask-at-initialize"]);
-    let mut events = engine.agent_events();
-
-    let session = start_session(&engine, &dir).unwrap();
-    let Update::QuestionAsked(question) = asked(&mut events, &mut Vec::new()) else {
-        panic!("not a question");
-    };
-    assert_eq!(question.session, None);
-    futures::executor::block_on(engine.answer_question(
-        question.id,
-        QuestionAnswer::Accept(vec![("name".into(), Value::Text("Ada".into()))]),
-    ))
-    .unwrap();
-
-    let mut seen = Vec::new();
-    let mut answer = String::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while answer == "not answered" || answer.is_empty() {
-        assert!(std::time::Instant::now() < deadline, "the agent got no answer");
-        futures::executor::block_on(engine.prompt_text(session, "early-answer".into())).unwrap();
-        let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
-        answer = said(&received);
-        seen.extend(
-            received
-                .into_iter()
-                .map(|event| std::sync::Arc::unwrap_or_clone(event.update)),
-        );
-    }
-    assert_eq!(answer, r#"accepted {"name":"Ada"}"#);
-    assert_eq!(closed(&seen), [CloseReason::Answered]);
-    futures::executor::block_on(engine.close_session(session)).unwrap();
-}
-
 /// A question about the new session asked as `session/new` is answered, before the engine knows
 /// the session: published all the same, and answered.
 #[test]
@@ -982,33 +944,21 @@ fn a_question_about_a_new_session_asked_at_once_is_published_and_answered() {
     futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
-/// An agent asking, then failing to initialise: what it asked is closed, nothing left waiting.
+/// An agent asking a question before it answers `initialize` (ACP v1 allowed it; v2, which
+/// Gargouille asks for, does not): it does not start, and nothing is left waiting.
 #[test]
-fn a_question_asked_by_an_agent_that_fails_to_initialise_is_closed() {
-    use gargouille_model::agent::{CloseReason, PermissionAnswer, Update};
+fn an_agent_asking_before_it_initialises_does_not_start_and_nothing_waits() {
+    for flag in ["--ask-at-initialize", "--fail-initialize"] {
+        let dir = TempDir::new();
+        let engine = start_with_fake_agent(&dir, &[flag]);
+        let mut events = engine.agent_events();
 
-    let dir = TempDir::new();
-    let engine = start_with_fake_agent(&dir, &["--fail-initialize"]);
-    let mut events = engine.agent_events();
+        let failed = start_session(&engine, &dir);
 
-    let failed = start_session(&engine, &dir);
-
-    assert!(matches!(failed, Err(Error::Agent(_))), "{failed:?}");
-    let mut seen = Vec::new();
-    let Update::QuestionAsked(question) = asked(&mut events, &mut seen) else {
-        panic!("not a question");
-    };
-    seen.extend(std::iter::from_fn(|| {
-        events
-            .try_recv()
-            .ok()
-            .map(|event| std::sync::Arc::unwrap_or_clone(event.update))
-    }));
-    assert_eq!(closed(&seen), [CloseReason::Stopped]);
-    assert!(matches!(
-        futures::executor::block_on(engine.answer_permission(question.id, PermissionAnswer::Cancelled)),
-        Err(Error::UnknownRequest(_))
-    ));
+        assert!(matches!(failed, Err(Error::Agent(_))), "{flag}: {failed:?}");
+        let seen: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(seen.is_empty(), "{flag}: {seen:?}");
+    }
 }
 
 /// The app quitting without stopping its sessions leaves no agent running.
@@ -1340,6 +1290,50 @@ fn what_an_agent_tells_about_its_session_is_published() {
     assert!(has(|update| matches!(update, Update::Compaction { .. })));
     assert!(has(|update| matches!(update, Update::CompactionSummary { .. })));
     assert!(has(|update| matches!(update, Update::SessionInfo { .. })));
+    futures::executor::block_on(engine.close_session(session)).unwrap();
+}
+
+/// v2 patches: a field left out is unchanged, `null` clears it; stored so.
+#[test]
+fn patches_keep_what_they_leave_out_and_clear_what_they_null() {
+    use gargouille_model::agent::{CompactionStatus, Entry, SummaryContent};
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--protocol", "2"]);
+    let session = start_session(&engine, &dir).unwrap();
+
+    futures::executor::block_on(engine.prompt_text(session, "patches".into())).unwrap();
+
+    let transcript = futures::executor::block_on(engine.session(session)).unwrap().unwrap();
+    let usage = transcript.usage.unwrap();
+    // The usage without a cost keeps the one told before.
+    assert_eq!(usage.used, 20);
+    assert_eq!(usage.cost.map(|cost| cost.amount), Some(0.5));
+    let compaction = transcript
+        .entries
+        .iter()
+        .find_map(|entry| match &entry.entry {
+            Entry::Compaction { status, summary, .. } => Some((status.clone(), summary.clone())),
+            _ => None,
+        })
+        .unwrap();
+    // The summary alone: still completed.
+    assert_eq!(
+        compaction,
+        (
+            CompactionStatus::Completed,
+            vec![SummaryContent::Text("kept, again".into())]
+        )
+    );
+
+    futures::executor::block_on(engine.prompt_text(session, "patches-clear".into())).unwrap();
+
+    let usage = futures::executor::block_on(engine.session(session))
+        .unwrap()
+        .unwrap()
+        .usage
+        .unwrap();
+    assert_eq!((usage.used, usage.cost), (30, None));
     futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 

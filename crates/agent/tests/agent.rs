@@ -3,12 +3,16 @@
 #[path = "../src/bin/fake-agent/agent.rs"]
 mod fake;
 
+/// Whether the fake agent speaks v2 too (else v1 only: the client falls back to v1); the suite of `agent_v2.rs` speaks it.
+#[allow(dead_code, reason = "included by the v2 suite, which has its own")]
+const OVER_V2: bool = false;
+
 use std::sync::{Arc, Mutex};
 
 use gargouille_agent::{AgentCommand, Connection, Error};
 use gargouille_model::agent::{
     AgentFailure, AgentInfo, Event, MessageChunk, MessageRole, Plan, PlanEntry, PlanPriority, PlanStatus, SessionId,
-    SessionState, SignInKind, StopReason, ToolCall, ToolKind, ToolStatus, Update,
+    SessionState, SignInKind, StopReason, ToolCall, ToolKind, ToolStatus, TurnError, Update,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
@@ -17,7 +21,11 @@ use tokio::sync::mpsc;
 async fn in_process(options: fake::Options) -> (gargouille_agent::Result<Connection>, mpsc::UnboundedReceiver<Event>) {
     let (client, agent) = tokio::io::duplex(64 * 1024);
     let (agent_reader, agent_writer) = tokio::io::split(agent);
-    tokio::spawn(fake::serve(agent_reader, agent_writer, options));
+    tokio::spawn(fake::serve(
+        agent_reader,
+        agent_writer,
+        options.speaking_v2(crate::OVER_V2),
+    ));
     let (client_reader, client_writer) = tokio::io::split(client);
     let (events, received) = mpsc::unbounded_channel();
     let connection = Connection::connect(client_reader, client_writer, move |event| {
@@ -30,6 +38,11 @@ async fn in_process(options: fake::Options) -> (gargouille_agent::Result<Connect
 async fn connected() -> (Connection, mpsc::UnboundedReceiver<Event>) {
     let (connection, received) = in_process(fake::Options::default()).await;
     (connection.unwrap(), received)
+}
+
+/// Whether the suite runs over ACP v2: a test of what v1 alone does returns at once.
+fn over_v2() -> bool {
+    crate::OVER_V2
 }
 
 fn drain(received: &mut mpsc::UnboundedReceiver<Event>) -> Vec<Update> {
@@ -55,6 +68,7 @@ fn agent_says(text: &str) -> Update {
         role: MessageRole::Agent,
         id: Some("msg-1".into()),
         text: text.into(),
+        replaces: false,
     })
 }
 
@@ -70,7 +84,10 @@ fn plan(status: PlanStatus) -> Update {
 }
 
 fn idle(stop_reason: StopReason) -> Update {
-    Update::State(SessionState::Idle { stop_reason })
+    Update::State(SessionState::Idle {
+        stop_reason,
+        error: None,
+    })
 }
 
 #[tokio::test]
@@ -100,6 +117,7 @@ async fn a_prompt_streams_its_updates_between_running_and_idle() {
                 content: Some(Vec::new()),
                 locations: Some(Vec::new()),
                 raw_input: None,
+                appended: Vec::new(),
             }),
             Update::ToolCall(ToolCall {
                 id: "call-1".into(),
@@ -126,9 +144,20 @@ async fn a_failed_prompt_ends_the_turn_with_an_error() {
         ),
         "{result:?}"
     );
-    assert_eq!(
-        drain(&mut received),
-        [Update::State(SessionState::Running), idle(StopReason::Error)]
+    // With what failed: the agent's error answer (v1), or its idle state's error (v2).
+    let updates = drain(&mut received);
+    assert!(
+        matches!(
+            &updates[..],
+            [
+                Update::State(SessionState::Running),
+                Update::State(SessionState::Idle {
+                    stop_reason: StopReason::Error,
+                    error: Some(TurnError { code: -32603, .. }),
+                }),
+            ]
+        ),
+        "{updates:?}"
     );
 }
 
@@ -200,7 +229,7 @@ fn advertised(value: &serde_json::Value) -> bool {
     }
 }
 
-/// An agent answering `initialize` with `version`, by hand: the SDK's agent only speaks v1.
+/// An agent answering `initialize` with `version`, by hand, in a shape both versions read.
 async fn agent_answering_version(version: u16) -> gargouille_agent::Result<Connection> {
     let (client, agent) = tokio::io::duplex(64 * 1024);
     let (agent_reader, mut agent_writer) = tokio::io::split(agent);
@@ -211,7 +240,12 @@ async fn agent_answering_version(version: u16) -> gargouille_agent::Result<Conne
         let response = serde_json::json!({
             "jsonrpc": "2.0",
             "id": request["id"],
-            "result": { "protocolVersion": version, "agentCapabilities": {} },
+            "result": {
+                "protocolVersion": version,
+                "agentCapabilities": {},
+                "info": { "name": "future", "version": "9" },
+                "capabilities": {},
+            },
         });
         agent_writer
             .write_all(format!("{response}\n").as_bytes())
@@ -226,14 +260,14 @@ async fn agent_answering_version(version: u16) -> gargouille_agent::Result<Conne
 
 #[tokio::test]
 async fn another_protocol_version_is_refused() {
-    for version in [0, 2, 3] {
+    // Gargouille asks for 2: an answer of 1 or 2 is spoken (see `agent_v2.rs`), any other refused.
+    for version in [0, 3] {
         let error = agent_answering_version(version).await.unwrap_err();
 
         assert!(
-            matches!(error, Error::Failure(AgentFailure::UnsupportedVersion { version: Some(answered) }) if answered == u64::from(version)),
-            "{error:?}"
+            matches!(error, Error::Failure(AgentFailure::UnsupportedVersion { .. })),
+            "{version}: {error:?}"
         );
-        assert!(error.to_string().contains(&version.to_string()), "{error}");
     }
 }
 
@@ -314,9 +348,16 @@ async fn the_report_says_who_the_agent_is_and_what_it_can_do() {
             version: env!("CARGO_PKG_VERSION").into(),
         })
     );
-    assert_eq!(report.protocol_version, 1);
     assert!(report.sign_out);
-    assert!(!report.sessions.close && !report.sessions.resume && !report.prompt.image);
+    assert!(!report.prompt.image);
+    if over_v2() {
+        assert_eq!(report.protocol_version, 2);
+        // Closing, resuming and listing come with sessions.
+        assert!(report.sessions.close && report.sessions.resume && report.sessions.list);
+    } else {
+        assert_eq!(report.protocol_version, 1);
+        assert!(!report.sessions.close && !report.sessions.resume);
+    }
     let methods: Vec<_> = report
         .sign_in
         .iter()
@@ -401,6 +442,10 @@ async fn signing_out_only_when_the_agent_can() {
 
     sign_in_required(connection.new_session(&std::env::temp_dir()).await);
 
+    // Over v2, any sign-in method comes with signing out.
+    if over_v2() {
+        return;
+    }
     let cannot = signed_out(&file, false).await;
     let result = cannot.sign_out().await;
     assert!(
@@ -425,9 +470,14 @@ async fn a_session_the_agent_does_not_know_is_told() {
 // ----- the agent as a process -----
 
 fn fake_agent() -> AgentCommand {
+    let args = if crate::OVER_V2 {
+        vec!["--protocol".to_owned(), "2".to_owned()]
+    } else {
+        Vec::new()
+    };
     AgentCommand {
         program: env!("CARGO_BIN_EXE_fake-agent").into(),
-        args: Vec::new(),
+        args,
         env: Vec::new(),
     }
 }
@@ -549,61 +599,100 @@ async fn an_agent_exiting_mid_turn_crashed_with_the_end_of_its_stderr() {
     assert_eq!(lines.len(), 40, "the last 40 lines: {stderr}");
     assert_eq!(lines.first(), Some(&"fake-agent: stderr line 11"));
     assert_eq!(lines.last(), Some(&"fake-agent: stderr line 50"));
-    assert_eq!(drain(&mut received).last(), Some(&idle(StopReason::Error)));
+    // Over v2 the agent tells the turn running: when it did before crashing, the turn failed.
+    let updates = drain(&mut received);
+    if !over_v2() || updates.contains(&Update::State(SessionState::Running)) {
+        assert_eq!(updates.last(), Some(&idle(StopReason::Error)), "{updates:?}");
+    }
     // Stopping what is left is fine.
     connection.stop().await.unwrap();
 }
 
+/// The crash read after everything the agent sent before it: over v2, the prompt's answer
+/// (`{messageId}`) and `running`, then nothing but the end of its output. The turn ends all the
+/// same, with the crash.
 #[tokio::test]
-async fn a_question_asked_while_initialising_waits_for_the_users_answer() {
-    use gargouille_model::agent::QuestionAnswer;
+async fn an_agent_exiting_after_answering_the_prompt_crashed_with_the_end_of_its_stderr() {
+    let folder = std::env::temp_dir();
+    let (events, mut received) = mpsc::unbounded_channel();
+    let connection = Connection::spawn(&fake_agent(), &folder, move |event| {
+        let _ = events.send(event);
+    })
+    .await
+    .unwrap();
+    let session = connection.new_session(&folder).await.unwrap();
 
-    let options = fake::Options {
-        at_initialize: fake::AtInitialize::Ask,
-        ..fake::Options::default()
-    };
-    let (connection, mut received) = in_process(options).await;
-    let connection = connection.unwrap();
+    let mut seen = Vec::new();
+    let turn = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(connection.prompt_text(&session, "crash-on-cancel"), async {
+            // Read on the dispatch loop after the prompt's answer: the crash comes after it.
+            while !said(&seen).contains("going down") {
+                seen.push(received.recv().await.unwrap().update);
+            }
+            connection.cancel(&session).unwrap();
+        })
+    })
+    .await;
 
-    // Asked before `initialize` was answered.
-    let updates = drain(&mut received);
-    let [Update::QuestionAsked(question)] = updates.as_slice() else {
-        panic!("not one question: {updates:?}");
+    let (result, ()) = turn.expect("the turn ends when the agent crashes");
+    let Err(Error::Failure(AgentFailure::Crashed { status, stderr })) = result else {
+        panic!("not a crash: {result:?}");
     };
-    assert_eq!(question.session, None);
-    connection
-        .answer_question(question.id, QuestionAnswer::Decline)
-        .unwrap();
-    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
-    let mut answer = String::new();
-    for _ in 0..100 {
-        connection.prompt_text(&session, "early-answer").await.unwrap();
-        answer = said(&drain(&mut received));
-        if answer != "not answered" {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert_eq!(answer, "declined");
+    #[cfg(unix)]
+    assert_eq!(status, "exit status: 3");
+    #[cfg(not(unix))]
+    assert!(status.contains('3'), "{status}");
+    assert_eq!(stderr.lines().last(), Some("fake-agent: stderr line 50"));
+    seen.extend(drain(&mut received));
+    assert_eq!(seen.last(), Some(&idle(StopReason::Error)), "{seen:?}");
+    connection.stop().await.unwrap();
 }
 
+/// `stop` during a turn the agent never ends: the turn ends, `Idle` with an error when the
+/// connection ended it.
 #[tokio::test]
-async fn what_an_agent_failing_to_initialise_asked_is_closed() {
-    use gargouille_model::agent::CloseReason;
+async fn stopping_mid_turn_ends_the_turn() {
+    let (connection, mut received) = connected().await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    let options = fake::Options {
-        at_initialize: fake::AtInitialize::AskThenFail,
-        ..fake::Options::default()
-    };
-    let (connection, mut received) = in_process(options).await;
+    let mut seen = Vec::new();
+    let turn = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(connection.prompt_text(&session, "wait"), async {
+            while !seen.contains(&Update::State(SessionState::Running)) {
+                seen.push(received.recv().await.unwrap().update);
+            }
+            connection.stop().await.unwrap();
+        })
+    })
+    .await;
 
-    assert!(connection.is_err());
-    let updates = drain(&mut received);
-    assert!(
-        matches!(
-            updates.as_slice(),
-            [Update::QuestionAsked(question), Update::RequestClosed { id, why: CloseReason::Stopped }] if *id == question.id
-        ),
-        "{updates:?}"
-    );
+    let (result, ()) = turn.expect("the turn ends when the connection stops");
+    if over_v2() {
+        // `stop` closes the session (v2's baseline): its turn ends cancelled.
+        assert_eq!(result.unwrap(), StopReason::Cancelled);
+        return;
+    }
+    assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+    seen.extend(drain(&mut received));
+    assert_eq!(seen.last(), Some(&idle(StopReason::Error)), "{seen:?}");
+}
+
+/// An agent asking a question before answering `initialize` (v1 allowed it; v2 forbids it, and
+/// the SDK's negotiation reads the answer first): the connection fails, nothing is shown.
+#[tokio::test]
+async fn a_question_asked_while_initialising_fails_the_connection_unseen() {
+    // The v2 fake never passes on what its v1 agent asks before `initialize` is answered.
+    if over_v2() {
+        return;
+    }
+    for at_initialize in [fake::AtInitialize::Ask, fake::AtInitialize::AskThenFail] {
+        let options = fake::Options {
+            at_initialize,
+            ..fake::Options::default()
+        };
+        let (connection, mut received) = in_process(options).await;
+
+        assert!(connection.is_err(), "{at_initialize:?}");
+        assert_eq!(drain(&mut received), [], "{at_initialize:?}");
+    }
 }

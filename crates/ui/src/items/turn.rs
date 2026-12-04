@@ -1,7 +1,7 @@
 //! The parts of an agent's turn, from the agent model: tool calls as [`TraceLine`]s, a plan, a
 //! permission to give. One place where a tool's kind becomes an icon and its status a line's.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gargouille_model::ItemKey;
@@ -71,25 +71,40 @@ impl TraceLine {
         if !files.is_empty() {
             line = line.description(files.join(", "));
         }
-        // What it gave, reduced once to what is shown: its words, and each change's counts.
+        // What it gave, as shown: its words, and each file it changed; a patch is read only once
+        // shown (`ToolDetail`).
         let parts: Vec<Part> = call
             .content
             .iter()
             .flatten()
-            .filter_map(|content| match content {
-                ToolContent::Text(text) => Some(Part::Text(text.clone().into())),
+            .enumerate()
+            .flat_map(|(content_index, content)| match content {
+                ToolContent::Text(text) => vec![Part::Text(text.clone().into())],
                 ToolContent::Diff {
                     path,
                     old_text,
                     new_text,
-                } => Some(Part::Diff {
+                } => vec![Part::Diff {
                     file: file_name(path).into(),
                     path: path.display().to_string().into(),
                     old: old_text.clone().unwrap_or_default().into(),
                     new: new_text.clone().into(),
-                }),
+                }],
+                // ACP v2: the files changed and one patch for them all; each file shows its part.
+                ToolContent::Changes { changes, patch } => {
+                    let patch: Option<SharedString> = patch.as_ref().map(|patch| patch.text.clone().into());
+                    changes
+                        .iter()
+                        .map(|change| Part::Patch {
+                            file: file_name(&change.path).into(),
+                            path: change.path.clone(),
+                            content: content_index,
+                            patch: patch.clone(),
+                        })
+                        .collect()
+                }
                 // A sub-agent's session is shown through the sub-agent, not inside the call.
-                ToolContent::Session(_) | ToolContent::Other => None,
+                ToolContent::Session(_) | ToolContent::Other => Vec::new(),
             })
             .collect();
         if command.is_some() || !parts.is_empty() {
@@ -124,6 +139,14 @@ enum Part {
         old: SharedString,
         new: SharedString,
     },
+    /// A file it changed, as the agent's patch says (ACP v2): the patch of every file of
+    /// content `content`, split and counted once when first shown.
+    Patch {
+        file: SharedString,
+        path: PathBuf,
+        content: usize,
+        patch: Option<SharedString>,
+    },
 }
 
 impl RenderOnce for ToolDetail {
@@ -151,6 +174,27 @@ impl RenderOnce for ToolDetail {
                         DiffStat::counted(diff_id, file, change.added, change.removed)
                             .patch(change.patch)
                             .into_any_element()
+                    }
+                    Part::Patch {
+                        file,
+                        path,
+                        content,
+                        patch,
+                    } => {
+                        let sections = patch.map(|patch| {
+                            let key = ElementId::Name(format!("{id}-patch-{content}").into());
+                            let cache = window.use_keyed_state((key, "sections"), cx, |_, _| None);
+                            cache.update(cx, |cache, _| cached_sections(cache, &patch, Sections::split))
+                        });
+                        let section = sections.as_ref().and_then(|sections| sections.find(&path));
+                        DiffStat::counted(
+                            ElementId::Name(format!("{id}-diff-{index}").into()),
+                            file,
+                            section.map_or(0, |section| section.added),
+                            section.map_or(0, |section| section.removed),
+                        )
+                        .patch(section.map_or_default(|section| section.text.clone()))
+                        .into_any_element()
                     }
                 }
             }))
@@ -180,6 +224,235 @@ fn diffed(
     let change = change(path, old, new);
     cache.update(cx, |cache, _| *cache = Some((old.clone(), new.clone(), change.clone())));
     change
+}
+
+/// The sections of `text` kept in `cache`: split by `split` only when the cache holds another
+/// patch's (or none), so a patch shown is read once, not on every frame.
+fn cached_sections(
+    cache: &mut Option<(SharedString, Rc<Sections>)>,
+    text: &SharedString,
+    split: impl FnOnce(&str) -> Sections,
+) -> Rc<Sections> {
+    match cache {
+        Some((cached, sections)) if cached == text => Rc::clone(sections),
+        _ => {
+            let sections = Rc::new(split(text));
+            *cache = Some((text.clone(), Rc::clone(&sections)));
+            sections
+        }
+    }
+}
+
+/// One file's part of a patch: its text from its header on, and its lines added and removed
+/// (inside its hunks only).
+#[derive(Debug, Default)]
+struct Section {
+    /// The paths it names, in its `diff --git` header (`a/` and `b/` dropped) and its `---` and
+    /// `+++` lines; never `/dev/null`.
+    paths: Vec<PathBuf>,
+    text: SharedString,
+    added: usize,
+    removed: usize,
+}
+
+/// A patch (`git diff`, or a unified diff of several files), split into its files' sections.
+#[derive(Debug, Default)]
+struct Sections(Vec<Section>);
+
+/// Where a line of a patch stands.
+enum Hunk {
+    /// Inside a hunk, with the lines it still has, as its `@@` header says.
+    Counted { old: usize, new: usize },
+    /// Inside a hunk whose header does not say: until a line that is not one of a hunk.
+    Open,
+}
+
+/// A line of a hunk.
+enum HunkLine {
+    Added,
+    Removed,
+    Other,
+}
+
+impl Hunk {
+    /// `rest`, a hunk header after `@@ ` (`-1,3 +1,4 @@`).
+    fn parse(rest: &str) -> Self {
+        let count = |range: Option<&str>, sign: char| {
+            let range = range?.strip_prefix(sign)?;
+            match range.split_once(',') {
+                Some((_, count)) => count.parse::<usize>().ok(),
+                None => range.parse::<usize>().ok().map(|_| 1),
+            }
+        };
+        let mut ranges = rest.split_whitespace();
+        match (count(ranges.next(), '-'), count(ranges.next(), '+')) {
+            (Some(old), Some(new)) => Self::Counted { old, new },
+            _ => Self::Open,
+        }
+    }
+
+    /// `line` as a line of this hunk; `None` once the hunk ended.
+    fn line(&mut self, line: &str) -> Option<HunkLine> {
+        let first = line.bytes().next();
+        // `\ No newline at end of file`: about the line before.
+        if first == Some(b'\\') {
+            return Some(HunkLine::Other);
+        }
+        match self {
+            Self::Counted { old, new } => match first {
+                Some(b'+') if *new > 0 => {
+                    *new -= 1;
+                    Some(HunkLine::Added)
+                }
+                Some(b'-') if *old > 0 => {
+                    *old -= 1;
+                    Some(HunkLine::Removed)
+                }
+                // An empty line: context whose space was trimmed.
+                Some(b' ') | None if *old > 0 && *new > 0 => {
+                    *old -= 1;
+                    *new -= 1;
+                    Some(HunkLine::Other)
+                }
+                _ => None,
+            },
+            Self::Open => match first {
+                Some(b'+') => Some(HunkLine::Added),
+                Some(b'-') => Some(HunkLine::Removed),
+                Some(b' ') | None => Some(HunkLine::Other),
+                _ => None,
+            },
+        }
+    }
+}
+
+impl Sections {
+    /// Splits `text` at each file's header: `diff --git`, or `---` then `+++` outside a hunk.
+    fn split(text: &str) -> Self {
+        /// A section being read: its text, whether it began with `diff --git` and whether its
+        /// `---`/`+++` header was read.
+        struct Reading {
+            section: Section,
+            text: String,
+            git: bool,
+            headed: bool,
+        }
+        let mut sections = Vec::new();
+        let finish = |sections: &mut Vec<Section>, reading: Option<Reading>| {
+            if let Some(Reading { mut section, text, .. }) = reading {
+                section.text = text.into();
+                sections.push(section);
+            }
+        };
+        let start = |git: bool| Reading {
+            section: Section::default(),
+            text: String::new(),
+            git,
+            headed: false,
+        };
+        let mut reading: Option<Reading> = None;
+        let mut hunk: Option<Hunk> = None;
+        let mut lines = text.split_inclusive('\n').peekable();
+        while let Some(raw) = lines.next() {
+            let line = raw.trim_end_matches(['\n', '\r']);
+            if let Some(kind) = hunk.as_mut().and_then(|hunk| hunk.line(line)) {
+                if let Some(reading) = reading.as_mut() {
+                    reading.text.push_str(raw);
+                    match kind {
+                        HunkLine::Added => reading.section.added += 1,
+                        HunkLine::Removed => reading.section.removed += 1,
+                        HunkLine::Other => {}
+                    }
+                }
+                continue;
+            }
+            hunk = None;
+            if let Some(header) = line.strip_prefix("diff --git ") {
+                finish(&mut sections, reading.take());
+                let mut git = start(true);
+                git.section.paths.extend(git_paths(header));
+                git.text.push_str(raw);
+                reading = Some(git);
+                continue;
+            }
+            if let Some(old) = line.strip_prefix("--- ")
+                && let Some(new_raw) = lines.next_if(|next| next.starts_with("+++ "))
+            {
+                // The header of the `diff --git` just begun, or a file of its own.
+                if !reading.as_ref().is_some_and(|reading| reading.git && !reading.headed) {
+                    finish(&mut sections, reading.take());
+                    reading = Some(start(false));
+                }
+                let file = reading.get_or_insert_with(|| start(false));
+                file.headed = true;
+                let new = new_raw.trim_end_matches(['\n', '\r']).trim_start_matches("+++ ");
+                file.section
+                    .paths
+                    .extend([header_path(old, "a/"), header_path(new, "b/")].into_iter().flatten());
+                file.text.push_str(raw);
+                file.text.push_str(new_raw);
+                continue;
+            }
+            if let Some(header) = line.strip_prefix("@@ ") {
+                hunk = Some(Hunk::parse(header));
+            }
+            if let Some(reading) = reading.as_mut() {
+                reading.text.push_str(raw);
+            }
+        }
+        finish(&mut sections, reading);
+        Self(sections)
+    }
+
+    /// The section about `file`: the one naming the longest end of its path, on whole
+    /// components (`src/lib.rs` is the end of `/home/me/repo/src/lib.rs`; `a.rs` is not the end
+    /// of `/r/a.rs.bak` or of `/r/xa.rs`).
+    fn find(&self, file: &Path) -> Option<&Section> {
+        self.0
+            .iter()
+            .filter_map(|section| {
+                section
+                    .paths
+                    .iter()
+                    .filter(|path| !path.as_os_str().is_empty() && file.ends_with(path))
+                    .map(|path| path.components().count())
+                    .max()
+                    .map(|length| (length, section))
+            })
+            .max_by_key(|(length, _)| *length)
+            .map(|(_, section)| section)
+    }
+}
+
+/// The paths of a `diff --git` header after `diff --git `: `a/<old> b/<new>`, or the same path
+/// twice without prefixes.
+fn git_paths(header: &str) -> Vec<PathBuf> {
+    let header = header.replace('"', "");
+    if let Some(rest) = header.strip_prefix("a/")
+        && let Some((old, new)) = rest.split_once(" b/")
+    {
+        return vec![old.into(), new.into()];
+    }
+    // The same path twice, around the space in the middle.
+    let middle = header.len() / 2;
+    if header.len() % 2 == 1
+        && header.is_char_boundary(middle)
+        && header.as_bytes()[middle] == b' '
+        && header[..middle] == header[middle + 1..]
+    {
+        return vec![header[..middle].into()];
+    }
+    header.split_whitespace().map(PathBuf::from).collect()
+}
+
+/// The path of a `---` or `+++` line after its marker, without `prefix` (`a/`, `b/`), a
+/// timestamp or quotes; `None` for `/dev/null`.
+fn header_path(path: &str, prefix: &str) -> Option<PathBuf> {
+    let path = path.split('\t').next().unwrap_or_default().trim().trim_matches('"');
+    if path == "/dev/null" || path.is_empty() {
+        return None;
+    }
+    Some(path.strip_prefix(prefix).unwrap_or(path).into())
 }
 
 fn file_name(path: &Path) -> String {
@@ -501,5 +774,116 @@ mod tests {
     fn a_command_with_backticks_keeps_its_fence() {
         assert_eq!(fenced("ls"), "```\nls\n```");
         assert_eq!(fenced("echo ```"), "````\necho ```\n````");
+    }
+
+    /// The section of `patch` about `file`: its text and counts.
+    fn section(patch: &str, file: &str) -> Option<(String, usize, usize)> {
+        let sections = Sections::split(patch);
+        sections
+            .find(Path::new(file))
+            .map(|section| (section.text.to_string(), section.added, section.removed))
+    }
+
+    #[test]
+    fn a_patch_gives_each_file_its_section_and_counts() {
+        let patch = "diff --git /w/a.rs /w/a.rs\n--- /w/a.rs\n+++ /w/a.rs\n@@ -1,2 +1,3 @@\n a\n-b\n+B\n+c\n\
+                     diff --git /w/b.rs /w/b.rs\ndeleted file mode 100644\n--- /w/b.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n";
+        let (a, added, removed) = section(patch, "/w/a.rs").unwrap();
+        assert!(a.starts_with("diff --git /w/a.rs") && !a.contains("/w/b.rs"), "{a}");
+        assert_eq!((added, removed), (2, 1));
+        let (_, added, removed) = section(patch, "/w/b.rs").unwrap();
+        assert_eq!((added, removed), (0, 1));
+        assert_eq!(section(patch, "/w/c.rs"), None);
+    }
+
+    /// `git diff` as it is: paths relative to the repository, the change's path absolute.
+    const GIT_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n\
+                            index 1111111..2222222 100644\n\
+                            --- a/src/lib.rs\n\
+                            +++ b/src/lib.rs\n\
+                            @@ -1,3 +1,3 @@\n\
+                            \x20fn a() {}\n\
+                            --- an SQL comment, removed\n\
+                            +++ a counter, added\n\
+                            \x20fn b() {}\n\
+                            diff --git a/src/main.rs b/src/main.rs\n\
+                            --- a/src/main.rs\n\
+                            +++ b/src/main.rs\n\
+                            @@ -1 +1,2 @@\n\
+                            \x20fn main() {}\n\
+                            +// more\n";
+
+    #[test]
+    fn a_git_diff_section_is_found_by_the_end_of_an_absolute_path() {
+        let (lib, ..) = section(GIT_DIFF, "/home/user/repo/src/lib.rs").unwrap();
+        assert!(
+            lib.starts_with("diff --git a/src/lib.rs") && !lib.contains("main.rs"),
+            "{lib}"
+        );
+        let (main, added, removed) = section(GIT_DIFF, "/home/user/repo/src/main.rs").unwrap();
+        assert!(main.starts_with("diff --git a/src/main.rs"), "{main}");
+        assert_eq!((added, removed), (1, 0));
+        // Not another file of the same name.
+        assert_eq!(section(GIT_DIFF, "/home/user/repo/tests/lib.rs"), None);
+    }
+
+    #[test]
+    fn lines_are_counted_inside_hunks_only() {
+        // `--- …` and `+++ …` inside a hunk are a line removed and a line added.
+        let (lib, added, removed) = section(GIT_DIFF, "/home/user/repo/src/lib.rs").unwrap();
+        assert_eq!((added, removed), (1, 1), "{lib}");
+        // A unified diff without `diff --git`: its `---`/`+++` headers split it.
+        let plain = "--- a/x.sql\n+++ b/x.sql\n@@ -1,2 +1 @@\n--- a comment\n keep\n\
+                     --- a/y.sql\n+++ b/y.sql\n@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\n";
+        assert_eq!(
+            section(plain, "/r/x.sql").map(|(_, added, removed)| (added, removed)),
+            Some((0, 1))
+        );
+        let (y, added, removed) = section(plain, "/r/y.sql").unwrap();
+        assert!(y.starts_with("--- a/y.sql") && y.ends_with("file\n"), "{y}");
+        assert_eq!((added, removed), (1, 1));
+    }
+
+    #[test]
+    fn a_path_matches_whole_components_only() {
+        let patch = "diff --git a/a.rs.bak b/a.rs.bak\n--- a/a.rs.bak\n+++ b/a.rs.bak\n@@ -1 +1 @@\n-x\n+y\n\
+                     diff --git a/xa.rs b/xa.rs\n--- a/xa.rs\n+++ b/xa.rs\n@@ -1 +1 @@\n-x\n+y\n\
+                     diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1,3 @@\n x\n+y\n+z\n";
+        let (a, added, removed) = section(patch, "/r/a.rs").unwrap();
+        assert!(a.starts_with("diff --git a/a.rs b/a.rs"), "{a}");
+        assert_eq!((added, removed), (2, 0));
+        assert_eq!(section(patch, "/r/s.rs"), None);
+    }
+
+    #[test]
+    fn a_file_created_or_deleted_is_found_by_its_other_side() {
+        let patch = "diff --git a/new.rs b/new.rs\nnew file mode 100644\n--- /dev/null\n+++ b/new.rs\n\
+                     @@ -0,0 +1,2 @@\n+a\n+b\n\
+                     diff --git a/old.rs b/old.rs\ndeleted file mode 100644\n--- a/old.rs\n+++ /dev/null\n\
+                     @@ -1 +0,0 @@\n-a\n";
+        let (_, added, removed) = section(patch, "/r/new.rs").unwrap();
+        assert_eq!((added, removed), (2, 0));
+        let (_, added, removed) = section(patch, "/r/old.rs").unwrap();
+        assert_eq!((added, removed), (0, 1));
+        assert_eq!(section(patch, "/dev/null"), None);
+    }
+
+    #[test]
+    fn a_patch_is_split_once_while_it_stays_the_same() {
+        let mut cache = None;
+        let splits = std::cell::Cell::new(0);
+        let split = |text: &str| {
+            splits.set(splits.get() + 1);
+            Sections::split(text)
+        };
+        // A new `SharedString` each frame, as the tool call is drawn again.
+        for _ in 0..3 {
+            let patch = SharedString::from(GIT_DIFF.to_owned());
+            let sections = cached_sections(&mut cache, &patch, split);
+            assert!(sections.find(Path::new("/r/src/lib.rs")).is_some());
+        }
+        assert_eq!(splits.get(), 1);
+        cached_sections(&mut cache, &SharedString::from("diff --git a/b b/b\n"), split);
+        assert_eq!(splits.get(), 2);
     }
 }

@@ -21,6 +21,7 @@ use serde_json::Value as Json;
 const LEGACY_PLAN_ID: &str = "plan";
 
 /// A v1 session update; one this crate does not show yet is `Other`.
+#[allow(clippy::too_many_lines, reason = "one arm per kind of update")]
 pub(super) fn update(update: acp::SessionUpdate) -> Update {
     match update {
         acp::SessionUpdate::UserMessageChunk(chunk) => message(MessageRole::User, chunk),
@@ -34,6 +35,7 @@ pub(super) fn update(update: acp::SessionUpdate) -> Update {
             content: Some(call.content.into_iter().map(tool_content).collect()),
             locations: Some(call.locations.into_iter().map(location).collect()),
             raw_input: call.raw_input.as_ref().map(Json::to_string),
+            appended: Vec::new(),
         }),
         acp::SessionUpdate::ToolCallUpdate(update) => Update::ToolCall(tool_call_update(update)),
         acp::SessionUpdate::Plan(plan) => Update::Plan {
@@ -65,9 +67,12 @@ pub(super) fn update(update: acp::SessionUpdate) -> Update {
         acp::SessionUpdate::UsageUpdate(usage) => Update::Usage {
             used: usage.used,
             size: usage.size,
-            cost: usage.cost.map(|cost| Cost {
-                amount: cost.amount,
-                currency: cost.currency,
+            // v1 tells the whole usage: no cost is none any more.
+            cost: usage.cost.map_or(Patch::Cleared, |cost| {
+                Patch::Set(Cost {
+                    amount: cost.amount,
+                    currency: cost.currency,
+                })
             }),
         },
         acp::SessionUpdate::Notice(notice) => Update::Notice {
@@ -84,14 +89,14 @@ pub(super) fn update(update: acp::SessionUpdate) -> Update {
         },
         acp::SessionUpdate::CompactionUpdate(update) => Update::Compaction {
             id: update.compaction_id.0.to_string(),
-            status: match update.status {
+            status: Some(match update.status {
                 acp::CompactionStatus::InProgress => CompactionStatus::InProgress,
                 acp::CompactionStatus::Completed => CompactionStatus::Completed,
                 acp::CompactionStatus::Failed => CompactionStatus::Failed,
                 acp::CompactionStatus::Cancelled => CompactionStatus::Cancelled,
                 acp::CompactionStatus::Other(other) => CompactionStatus::Other(other),
                 other => CompactionStatus::Other(wire_name(serde_json::to_value(&other))),
-            },
+            }),
             // `[]` clears it too.
             summary: match patch(update.summary) {
                 Patch::Set(summary) if summary.is_empty() => Patch::Cleared,
@@ -336,6 +341,7 @@ pub(super) fn tool_call_update(update: acp::ToolCallUpdate) -> ToolCall {
             .locations
             .map(|locations| locations.into_iter().map(location).collect()),
         raw_input: update.fields.raw_input.as_ref().map(Json::to_string),
+        appended: Vec::new(),
     }
 }
 
@@ -358,6 +364,7 @@ fn message(role: MessageRole, chunk: acp::ContentChunk) -> Update {
             role,
             id: chunk.message_id.map(|id| id.0.to_string()),
             text: text.text,
+            replaces: false,
         }),
         _ => Update::Other,
     }

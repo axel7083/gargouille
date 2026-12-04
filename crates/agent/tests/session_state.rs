@@ -6,6 +6,10 @@
 #[allow(dead_code, reason = "the fake agent's other options are for other tests")]
 mod fake;
 
+/// Whether the fake agent speaks v2 too (else v1 only: the client falls back to v1); the suite of `session_state_v2.rs` speaks it.
+#[allow(dead_code, reason = "included by the v2 suite, which has its own")]
+const OVER_V2: bool = false;
+
 use gargouille_agent::{Connection, Error};
 use gargouille_model::agent::{
     Command, CompactionStatus, ConfigCategory, ConfigChoice, ConfigChoices, ConfigError, ConfigGroup, ConfigKind,
@@ -17,7 +21,11 @@ use tokio::sync::mpsc;
 async fn connected(options: fake::Options) -> (Connection, mpsc::UnboundedReceiver<Event>) {
     let (client, agent) = tokio::io::duplex(64 * 1024);
     let (agent_reader, agent_writer) = tokio::io::split(agent);
-    tokio::spawn(fake::serve(agent_reader, agent_writer, options));
+    tokio::spawn(fake::serve(
+        agent_reader,
+        agent_writer,
+        options.speaking_v2(crate::OVER_V2),
+    ));
     let (client_reader, client_writer) = tokio::io::split(client);
     let (events, received) = mpsc::unbounded_channel();
     let connection = Connection::connect(client_reader, client_writer, move |event| {
@@ -64,7 +72,8 @@ async fn told_in(
     assert_eq!(
         updates.last(),
         Some(&Update::State(SessionState::Idle {
-            stop_reason: StopReason::EndTurn
+            stop_reason: StopReason::EndTurn,
+            error: None,
         }))
     );
     updates[1..updates.len() - 1].to_vec()
@@ -387,15 +396,16 @@ async fn usage_is_told_with_its_cost_when_the_agent_gives_one() {
             Update::Usage {
                 used: 53_000,
                 size: 200_000,
-                cost: Some(Cost {
+                cost: Patch::Set(Cost {
                     amount: 0.045,
                     currency: "USD".into()
                 }),
             },
+            // Without a cost: none any more (v1 tells the whole usage; the v2 fake `null`).
             Update::Usage {
                 used: 54_000,
                 size: 200_000,
-                cost: None,
+                cost: Patch::Cleared,
             },
         ]
     );
@@ -445,7 +455,7 @@ async fn compactions_are_patches_and_keep_a_status_this_version_does_not_know() 
         [
             Update::Compaction {
                 id: "cmp-1".into(),
-                status: CompactionStatus::InProgress,
+                status: Some(CompactionStatus::InProgress),
                 summary: Patch::Unchanged,
                 error: Patch::Unchanged,
             },
@@ -459,20 +469,20 @@ async fn compactions_are_patches_and_keep_a_status_this_version_does_not_know() 
             },
             Update::Compaction {
                 id: "cmp-1".into(),
-                status: CompactionStatus::Completed,
+                status: Some(CompactionStatus::Completed),
                 summary: Patch::Unchanged,
                 error: Patch::Unchanged,
             },
             Update::Compaction {
                 id: "cmp-2".into(),
-                status: CompactionStatus::Other("_paused".into()),
+                status: Some(CompactionStatus::Other("_paused".into())),
                 summary: Patch::Set(vec![text("Partial")]),
                 error: Patch::Set("Out of tokens".into()),
             },
             // `summary: []` and `error: null` both clear.
             Update::Compaction {
                 id: "cmp-2".into(),
-                status: CompactionStatus::Cancelled,
+                status: Some(CompactionStatus::Cancelled),
                 summary: Patch::Cleared,
                 error: Patch::Cleared,
             },
@@ -540,7 +550,8 @@ async fn cancelling_a_turn_reports_its_unfinished_tool_calls_cancelled_and_takes
             // The agent's own word afterwards still arrives.
             status("tool-1", ToolStatus::Completed),
             Update::State(SessionState::Idle {
-                stop_reason: StopReason::Cancelled
+                stop_reason: StopReason::Cancelled,
+                error: None,
             }),
         ]
     );

@@ -11,7 +11,9 @@
 //! - [`ROOT`](crate::recording::ROOT) is the live session folder, `session/new`'s (or
 //!   `session/resume`'s) `cwd`, both ways;
 //! - `initialize` is compared on its `protocolVersion` only: capabilities and client info differ
-//!   between the recorder and the app.
+//!   between the recorder and the app. A client asking for v2 where the recording asked for v1
+//!   (a v1 agent, recorded before Gargouille asked for v2) is answered as recorded, as the v1
+//!   agent does; the client then repeats `initialize` in v1, answered as recorded again.
 //!
 //! Everything else (method, params, result, error, notifications) must be equal.
 
@@ -171,15 +173,26 @@ impl Replay {
                         tokio::time::sleep_until(clock.0 + wait).await;
                     }
                     let message = normaliser.outgoing(&line.message, number)?;
+                    normaliser.answered(&line.message, &message);
                     writer.write_all(format!("{message}\n").as_bytes()).await?;
                     writer.flush().await?;
                 }
                 Side::Client => {
-                    let Some(actual) = next_message(&mut incoming).await? else {
-                        return Err(ReplayError::HungUp {
-                            line: number,
-                            expected: pretty(&normaliser.expected(&line.message)),
-                        });
+                    let actual = loop {
+                        let Some(actual) = next_message(&mut incoming).await? else {
+                            return Err(ReplayError::HungUp {
+                                line: number,
+                                expected: pretty(&normaliser.expected(&line.message)),
+                            });
+                        };
+                        // The v1 `initialize` repeated after a v2 one a v1 recording answered.
+                        match normaliser.repeated_initialize(&actual) {
+                            Some(answer) => {
+                                writer.write_all(format!("{answer}\n").as_bytes()).await?;
+                                writer.flush().await?;
+                            }
+                            None => break actual,
+                        }
                     };
                     normaliser.compare(&line.message, actual, number)?;
                     clock = (tokio::time::Instant::now(), line.ms);
@@ -216,6 +229,11 @@ struct Normaliser {
     root: Option<String>,
     /// The client's request ids: recorded (as JSON) → live.
     ids: HashMap<String, Value>,
+    /// The recorded `initialize`'s id when a client asked for v2 where v1 was recorded: its
+    /// answer is given again to the client's repeat in v1.
+    upgraded: Option<Value>,
+    /// That answer, once sent.
+    initialized: Option<Value>,
 }
 
 impl Normaliser {
@@ -224,7 +242,33 @@ impl Normaliser {
             placeholder: placeholder.to_owned(),
             root: None,
             ids: HashMap::new(),
+            upgraded: None,
+            initialized: None,
         }
+    }
+
+    /// Keeps the answer to an upgraded `initialize` (recorded `message`, `sent` live).
+    fn answered(&mut self, message: &Value, sent: &Value) {
+        if self.upgraded.is_some()
+            && self.initialized.is_none()
+            && recording::kind(message) == Kind::Response
+            && message.get("id") == self.upgraded.as_ref()
+        {
+            self.initialized = Some(sent.clone());
+        }
+    }
+
+    /// The answer to `actual` when it is the client's v1 `initialize` repeated after an upgraded
+    /// one: the recorded answer again, under its id.
+    fn repeated_initialize(&mut self, actual: &Value) -> Option<Value> {
+        if actual.get("method").and_then(Value::as_str) != Some("initialize")
+            || actual.pointer("/params/protocolVersion") != Some(&serde_json::json!(1))
+        {
+            return None;
+        }
+        let mut answer = self.initialized.take()?;
+        answer["id"] = actual.get("id").cloned().unwrap_or(Value::Null);
+        Some(answer)
     }
 
     /// A recorded message with the live session folder.
@@ -268,6 +312,11 @@ impl Normaliser {
             let live_id = std::mem::replace(&mut actual["id"], recorded_id.clone());
             self.ids.insert(recorded_id.to_string(), live_id);
             if expected.get("method").and_then(Value::as_str) == Some("initialize") {
+                let version = |message: &Value| message.pointer("/params/protocolVersion").cloned();
+                if version(&expected) == Some(serde_json::json!(1)) && version(&actual) == Some(serde_json::json!(2)) {
+                    self.upgraded = Some(recorded_id.clone());
+                    actual["params"]["protocolVersion"] = serde_json::json!(1);
+                }
                 for message in [&mut expected, &mut actual] {
                     let version = message.pointer("/params/protocolVersion").cloned();
                     message["params"] = serde_json::json!({ "protocolVersion": version });
@@ -369,8 +418,32 @@ mod tests {
             json!({ "id": 0, "method": "initialize", "params": { "protocolVersion": 1, "clientCapabilities": {} } });
         normaliser.compare(&recorded, actual, 2).unwrap();
 
-        let other_version = json!({ "id": 1, "method": "initialize", "params": { "protocolVersion": 2 } });
+        let other_version = json!({ "id": 1, "method": "initialize", "params": { "protocolVersion": 3 } });
         assert!(normaliser.compare(&recorded, other_version, 2).is_err());
+        let recorded_v2 = json!({ "id": 0, "method": "initialize", "params": { "protocolVersion": 2 } });
+        let v1 = json!({ "id": 1, "method": "initialize", "params": { "protocolVersion": 1 } });
+        assert!(normaliser.compare(&recorded_v2, v1, 2).is_err());
+    }
+
+    /// A v1 recording, a client asking for v2: answered as recorded, then its repeat in v1 too.
+    #[test]
+    fn a_v2_initialize_of_a_v1_recording_is_answered_as_recorded_and_its_v1_repeat_again() {
+        let mut normaliser = Normaliser::new("{root}");
+        let recorded = json!({ "id": 0, "method": "initialize", "params": { "protocolVersion": 1 } });
+        let asked = json!({ "id": "a", "method": "initialize", "params": { "protocolVersion": 2, "info": {} } });
+        normaliser.compare(&recorded, asked, 2).unwrap();
+        let answer = json!({ "id": 0, "result": { "protocolVersion": 1 } });
+        let sent = normaliser.outgoing(&answer, 3).unwrap();
+        normaliser.answered(&answer, &sent);
+        assert_eq!(sent, json!({ "id": "a", "result": { "protocolVersion": 1 } }));
+
+        let repeat = json!({ "id": "b", "method": "initialize", "params": { "protocolVersion": 1 } });
+        assert_eq!(
+            normaliser.repeated_initialize(&repeat),
+            Some(json!({ "id": "b", "result": { "protocolVersion": 1 } }))
+        );
+        // Once only.
+        assert_eq!(normaliser.repeated_initialize(&repeat), None);
     }
 
     #[test]

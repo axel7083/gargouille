@@ -21,6 +21,12 @@
 //! is answered "cancelled" unseen. Its work cancelled, here or by the agent (its parent tells it
 //! idle, `cancelled`), what it asks is answered "cancelled" and its tool calls not yet ended are
 //! told cancelled; idle, they are forgotten.
+//!
+//! Over ACP v2 the agent tells its sessions' states and withdraws what it no longer needs
+//! ([`Requests::told_by_the_agent`]): no state is inferred, and cancelling a turn (or a child's
+//! work) answers nothing for the user: only the tool calls not yet ended are told cancelled, as a
+//! hint the agent's own updates replace. A turn failing without the agent saying it ended (it
+//! stopped, crashed) is told idle, `error`, when the agent last told it running.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,7 +35,7 @@ use std::sync::{Arc, Mutex};
 use gargouille_model::agent::{
     AgentFailure, AnswerError, CloseReason, ConfigOption, Event, MAX_SUBAGENTS, Patch, PermissionAnswer,
     PermissionRequest, Question, QuestionAnswer, RequestId, SessionId, SessionState, StopReason, SubagentState,
-    SubagentStop, ToolCall, ToolStatus, Update,
+    SubagentStop, ToolCall, ToolStatus, TurnError, Update,
 };
 use tokio::sync::oneshot;
 
@@ -76,6 +82,10 @@ struct Inner {
     roots: HashSet<SessionId>,
     /// Each child announced, as last told.
     children: HashMap<SessionId, Child>,
+    /// The agent tells the sessions' states and withdraws its requests (ACP v2): nothing inferred.
+    told: bool,
+    /// Over ACP v2, the sessions the agent last told running or requiring action.
+    active: HashSet<SessionId>,
 }
 
 /// A child session, as its parent last told.
@@ -178,10 +188,25 @@ impl Requests {
         })
     }
 
+    /// The agent tells the sessions' states and withdraws its requests (ACP v2): from now on,
+    /// nothing is inferred.
+    pub(crate) fn told_by_the_agent(&self) {
+        lock(&self.inner).told = true;
+    }
+
     /// Gives `event` on, in order with the states; follows the config options and tool calls it
     /// tells. An announcement refused is not given on.
     pub(crate) fn emit(&self, event: Event) {
         let mut inner = lock(&self.inner);
+        if let (Some(session), Update::State(state)) = (&event.session, &event.update)
+            && inner.told
+        {
+            if matches!(state, SessionState::Running | SessionState::RequiresAction) {
+                inner.active.insert(session.clone());
+            } else {
+                inner.active.remove(session);
+            }
+        }
         // What a child's state ends, once the event is given on.
         let mut ended = None;
         if let Some(session) = &event.session {
@@ -243,6 +268,8 @@ impl Requests {
         }
         (self.on_event)(event);
         match ended {
+            // Over v2 the agent withdraws what it asked: its tool calls only.
+            Some((child, true)) if inner.told => self.cancel_tool_calls(&mut inner, &child),
             // As if cancelled here: what it asks answered "cancelled", its tool calls cancelled.
             Some((child, true)) => {
                 self.close_where(
@@ -317,6 +344,11 @@ impl Requests {
         session: &SessionId,
         send_cancel: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        if inner.told {
+            let sent = send_cancel();
+            self.cancel_tool_calls(inner, session);
+            return sent;
+        }
         if inner.running.contains(session) || inner.children.contains_key(session) {
             inner.cancelling.insert(session.clone());
         }
@@ -361,27 +393,39 @@ impl Requests {
             inner.unfinished.remove(session);
             inner.cancelling.remove(session);
             inner.children.remove(session);
+            inner.active.remove(session);
         }
         inner.roots.remove(session);
     }
 
-    /// A turn of `session` starts: `Running`.
+    /// A turn of `session` starts: `Running` (over v2, when the agent says).
     pub(crate) fn turn_started(&self, session: &SessionId) {
         let mut inner = lock(&self.inner);
+        if inner.told {
+            inner.unfinished.remove(session);
+            return;
+        }
         inner.running.insert(session.clone());
         inner.cancelling.remove(session);
         inner.unfinished.remove(session);
         self.state(session, SessionState::Running);
     }
 
-    /// The turn of `session` ended: `Idle`. A tool call it left unfinished is not the next
-    /// turn's.
-    pub(crate) fn turn_ended(&self, session: &SessionId, stop_reason: StopReason) {
+    /// The turn of `session` ended: `Idle`, with what failed when it failed. A tool call it left
+    /// unfinished is not the next turn's. Over v2 the agent told it, unless the turn failed while
+    /// the agent last told it running (it stopped or crashed).
+    pub(crate) fn turn_ended(&self, session: &SessionId, stop_reason: StopReason, error: Option<TurnError>) {
         let mut inner = lock(&self.inner);
+        inner.unfinished.remove(session);
+        if inner.told {
+            if stop_reason == StopReason::Error && inner.active.remove(session) {
+                self.state(session, SessionState::Idle { stop_reason, error });
+            }
+            return;
+        }
         inner.running.remove(session);
         inner.cancelling.remove(session);
-        inner.unfinished.remove(session);
-        self.state(session, SessionState::Idle { stop_reason });
+        self.state(session, SessionState::Idle { stop_reason, error });
     }
 
     /// Shows `asked` to the user, and its session `RequiresAction` during a turn; `reply` sends
@@ -418,7 +462,8 @@ impl Requests {
             update,
         });
         if let Some(session) = session.filter(|session| {
-            inner.running.contains(session)
+            !inner.told
+                && inner.running.contains(session)
                 && !inner
                     .pending
                     .values()
@@ -510,6 +555,7 @@ impl Requests {
         });
         if let Some(session) = session
             && why != CloseReason::Stopped
+            && !inner.told
             && inner.running.contains(&session)
             && !inner
                 .pending

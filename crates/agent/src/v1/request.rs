@@ -20,7 +20,7 @@ pub(super) fn permission(id: RequestId, request: acp::RequestPermissionRequest) 
     PermissionRequest {
         id,
         session: SessionId(request.session_id.0.to_string()),
-        tool_call: update::tool_call_update(request.tool_call),
+        tool_call: Some(update::tool_call_update(request.tool_call)),
         options: request
             .options
             .into_iter()
@@ -37,6 +37,9 @@ pub(super) fn permission(id: RequestId, request: acp::RequestPermissionRequest) 
                 },
             })
             .collect(),
+        title: None,
+        description: None,
+        command: None,
     }
 }
 
@@ -52,7 +55,7 @@ pub(super) fn permission_answer(answer: PermissionAnswer) -> acp::RequestPermiss
 /// An `elicitation/create` in form mode, as a question; why it is refused (`-32602`) otherwise:
 /// URL mode is not advertised, nor any other. Its scope is a `sessionId` (a string) or a
 /// `requestId` (a string or a number), exactly one; `null` is absent.
-pub(super) fn question(id: RequestId, params: &Json) -> Result<Question, String> {
+pub(crate) fn question(id: RequestId, params: &Json) -> Result<Question, String> {
     match params.get("mode").and_then(Json::as_str) {
         Some("form") => {}
         Some(mode) => return Err(format!("elicitation mode {mode:?} is not supported: form only")),

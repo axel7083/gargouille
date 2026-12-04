@@ -22,6 +22,8 @@
 //! - `fail`: answers the prompt with an error;
 //! - `crash`: writes 50 lines to its standard error and exits with status 3, as a process only
 //!   ([`Options::exits`]); answers with an error otherwise;
+//! - `crash-on-cancel`: the same, once it said `going down` and the turn is cancelled: a crash
+//!   the client reads after everything the agent sent before it (over v2, the prompt's answer);
 //! - `future`: sends an update of a kind no version of ACP has, then says `still here`;
 //! - `question`: asks a form with a field of every kind ([`question_schema`]) when the client
 //!   advertised forms, then says the answer (`accepted {…}`, `declined`, `cancelled`);
@@ -108,7 +110,7 @@ use agent_client_protocol::v1::schema::{
     SetSessionConfigOptionResponse, StopReason, SystemPrompt, ToolCall, ToolCallContent, ToolCallLocation,
     ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, UnstructuredCommandInput, UsageUpdate,
 };
-use agent_client_protocol::{ByteStreams, Client, UntypedMessage};
+use agent_client_protocol::{ByteStreams, Client, ConnectTo, UntypedMessage};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
@@ -118,6 +120,8 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 #[path = "subagents.rs"]
 mod subagents;
+#[path = "v2.rs"]
+mod v2;
 
 pub use subagents::Subagents;
 
@@ -154,6 +158,36 @@ pub struct Options {
     /// Resuming a session announces its sub-agents again (`--subagents-at-resume`): see
     /// `subagents`.
     pub subagents_at_resume: bool,
+    /// The ACP versions it speaks.
+    pub speaks: Speaks,
+}
+
+#[cfg(test)]
+impl Options {
+    /// These options, speaking v1 and v2 when `v2`, else v1 only.
+    #[must_use]
+    #[allow(dead_code, reason = "for the integration tests, which include this file")]
+    pub fn speaking_v2(self, v2: bool) -> Self {
+        Self {
+            speaks: if v2 { Speaks::V1AndV2 } else { Speaks::V1 },
+            ..self
+        }
+    }
+}
+
+/// The ACP versions the fake agent speaks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Speaks {
+    /// Version 1 only: a client asking for 2 is answered 1 (the SDK's v1 agent).
+    #[default]
+    V1,
+    /// Both (`--protocol 2`): the SDK's protocol router picks the version the client asks for; v2
+    /// translates the v1 agent (`v2.rs`).
+    V1AndV2,
+    /// Nothing but this answer to `initialize` (`--initialize-answer <json>`): another version, or
+    /// an error.
+    #[allow(dead_code, reason = "the tests including this file do not all use it")]
+    Answers(serde_json::Value),
 }
 
 /// What the fake agent advertises a prompt may hold beyond text and resource links
@@ -221,13 +255,34 @@ pub const SIGN_IN_AGENT: &str = "fake-login";
 /// The sign-in method run in a terminal.
 pub const SIGN_IN_TERMINAL: &str = "fake-terminal";
 
-/// Answers the client writing to `reader` and reading from `writer` until it hangs up.
-#[allow(clippy::too_many_lines, reason = "one handler per method, in one builder")]
+/// Answers the client writing to `reader` and reading from `writer` until it hangs up, in the
+/// versions [`Options::speaks`] says.
 pub async fn serve<R, W>(reader: R, writer: W, options: Options) -> agent_client_protocol::Result<()>
 where
     R: AsyncRead + Send + 'static,
     W: AsyncWrite + Send + 'static,
 {
+    match options.speaks.clone() {
+        Speaks::V1 => {
+            v1_agent(options)
+                .connect_to(ByteStreams::new(writer.compat_write(), reader.compat()))
+                .await
+        }
+        Speaks::V1AndV2 => {
+            agent_client_protocol::Agent
+                .protocol_router()
+                .with_v1(v1_agent(options.clone()))
+                .with_v2(v2::agent(options))
+                .connect_to(ByteStreams::new(writer.compat_write(), reader.compat()))
+                .await
+        }
+        Speaks::Answers(answer) => v2::answer_initialize(reader, writer, answer).await,
+    }
+}
+
+/// The fake agent, ACP v1: what [`serve`] runs, and what the v2 agent translates.
+#[allow(clippy::too_many_lines, reason = "one handler per method, in one builder")]
+pub(crate) fn v1_agent(options: Options) -> impl ConnectTo<Client> {
     let advertised = options.sessions;
     let takes = options.prompt;
     let opened = Arc::new(Opened::new(
@@ -402,8 +457,6 @@ where
             },
             agent_client_protocol::on_receive_request!(),
         )
-        .connect_to(ByteStreams::new(writer.compat_write(), reader.compat()))
-        .await
 }
 
 /// Asks a question scoped by `scope` outside a turn, without waiting: its answer goes to
@@ -870,7 +923,7 @@ fn agent_capabilities(can_close: bool, advertised: Advertised, logout: bool, tak
 }
 
 /// Why `blocks` are refused, if they are: a kind not advertised, data that is not base64.
-fn refuse_content(blocks: &[ContentBlock], takes: Takes) -> Result<(), String> {
+pub(crate) fn refuse_content(blocks: &[ContentBlock], takes: Takes) -> Result<(), String> {
     for block in blocks {
         let (advertised, data) = match block {
             ContentBlock::Image(image) => (takes.image, Some(&image.data)),
@@ -983,6 +1036,14 @@ struct Asked {
     subagents: Arc<Subagents>,
 }
 
+/// Writes 50 lines to the standard error and exits with status 3.
+fn crash() -> ! {
+    for number in 1..=50 {
+        eprintln!("fake-agent: stderr line {number}");
+    }
+    std::process::exit(3);
+}
+
 /// A turn: how it ends, `None` for an error.
 async fn turn(
     cx: &ConnectionTo<Client>,
@@ -1003,14 +1064,14 @@ async fn turn(
             say(message("late", "msg-late"))?;
             return Ok(Some(StopReason::Cancelled));
         }
-        "crash" if exits => {
+        "crash" | "crash-on-cancel" if exits => {
             say(message("going down", "msg-1"))?;
-            for number in 1..=50 {
-                eprintln!("fake-agent: stderr line {number}");
+            if prompt == "crash-on-cancel" {
+                cancelled.notified().await;
             }
-            std::process::exit(3);
+            crash();
         }
-        "fail" | "crash" => return Ok(None),
+        "fail" | "crash" | "crash-on-cancel" => return Ok(None),
         "future" => {
             let update = serde_json::json!({
                 "sessionId": session.0,

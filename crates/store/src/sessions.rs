@@ -35,11 +35,11 @@ use std::path::{Path, PathBuf};
 
 use gargouille_model::agent::{
     CloseReason, Command, CompactionStatus, ConfigOption, Cost, Entry, Location, MAX_BLOCK_BYTES, MAX_PROMPT_BYTES,
-    MessageRole, Patch, PermissionAnswer, PermissionOption, PermissionRequest, Plan, PromptBlock, PromptContent,
-    Question, QuestionAnswer, RequestId, ResourceBody, SessionAbout, SessionContent, SessionId, SessionKey,
-    SessionMessage, SessionState, SessionStatus, SessionSummary, Subagent, SubagentCapabilities, SubagentState,
-    SubagentUpdate, SummaryContent, SystemPromptSent, ToolCall, ToolCallContent, ToolContent, ToolKind, ToolStatus,
-    Transcript, TranscriptEntry, Update, Usage, Window,
+    MessageRole, Patch, PermissionAnswer, PermissionCommand, PermissionOption, PermissionRequest, Plan, PromptBlock,
+    PromptContent, Question, QuestionAnswer, RequestId, ResourceBody, SessionAbout, SessionContent, SessionId,
+    SessionKey, SessionMessage, SessionState, SessionStatus, SessionSummary, Subagent, SubagentCapabilities,
+    SubagentState, SubagentUpdate, SummaryContent, SystemPromptSent, ToolCall, ToolCallContent, ToolContent, ToolKind,
+    ToolStatus, Transcript, TranscriptEntry, Update, Usage, Window,
 };
 use gargouille_model::{ItemKey, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -140,6 +140,9 @@ pub(crate) mod sql {
     pub(crate) const LAST_MESSAGE: &str =
         "SELECT seq, role, ref FROM session_entries WHERE session = ?1 AND kind = 'message'
          ORDER BY seq DESC LIMIT 1";
+    /// The session's latest message with this id and role.
+    pub(crate) const MESSAGE: &str = "SELECT seq FROM session_entries
+         WHERE session = ?1 AND kind = 'message' AND ref = ?2 AND role = ?3 ORDER BY seq DESC LIMIT 1";
     /// The session's last entry.
     pub(crate) const LAST_ENTRY: &str =
         "SELECT seq, role, ref, kind FROM session_entries WHERE session = ?1 ORDER BY seq DESC LIMIT 1";
@@ -243,8 +246,14 @@ struct StoredCall<'a> {
 struct StoredRequest<'a> {
     id: RequestId,
     session: &'a SessionId,
-    tool_call: StoredCall<'a>,
+    tool_call: Option<StoredCall<'a>>,
     options: &'a [PermissionOption],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<&'a PermissionCommand>,
 }
 
 /// `asked`, unless `stored` is the same.
@@ -1074,6 +1083,9 @@ impl Writer<'_> {
             return Ok(());
         }
         match update {
+            Update::Message(chunk) if chunk.replaces => {
+                self.replace_message(key, chunk.role, chunk.id.as_deref(), &chunk.text, now)
+            }
             Update::Message(chunk) => self.add_chunk(key, chunk.role, chunk.id.as_deref(), &chunk.text, now),
             Update::ToolCall(call) => self.tool_call_patched(key, &[call], now),
             Update::Plan { id, plan } => {
@@ -1140,8 +1152,9 @@ impl Writer<'_> {
     }
 
     /// Appends `text`, chunks of one message of session `key` (its `role` and `id`) folded
-    /// together, as [`Update::Message`] would each in turn. Nothing happens when the session is
-    /// not stored.
+    /// together, as [`Update::Message`] would each in turn; when `replaces`, `text` replaces the
+    /// message's (a whole-message update, then the chunks after it). Nothing happens when the
+    /// session is not stored.
     ///
     /// # Errors
     ///
@@ -1152,12 +1165,49 @@ impl Writer<'_> {
         role: MessageRole,
         id: Option<&str>,
         text: &str,
+        replaces: bool,
         now: Timestamp,
     ) -> Result<()> {
         if self.has_session(key)? {
-            self.add_chunk(key, role, id, text, now)?;
+            if replaces {
+                self.replace_message(key, role, id, text, now)?;
+            } else {
+                self.add_chunk(key, role, id, text, now)?;
+            }
         }
         Ok(())
+    }
+
+    /// A whole message: it replaces the text of the session's latest message with this id and
+    /// role, where it is; else a new one. Without an id, as a chunk.
+    fn replace_message(
+        &mut self,
+        key: SessionKey,
+        role: MessageRole,
+        id: Option<&str>,
+        text: &str,
+        now: Timestamp,
+    ) -> Result<()> {
+        let Some(id) = id else {
+            return self.add_chunk(key, role, None, text, now);
+        };
+        let seq: Option<i64> = self
+            .transaction
+            .prepare_cached(sql::MESSAGE)?
+            .query_row(params![key.0, id, role_str(role)], |row| row.get(0))
+            .optional()?;
+        match seq {
+            Some(seq) => {
+                self.transaction
+                    .prepare_cached(
+                        "UPDATE session_entries SET text = ?3, updated_at = ?4 WHERE session = ?1 AND seq = ?2",
+                    )?
+                    .execute(params![key.0, seq, text, now.0])?;
+                self.entry_changed(key, seq, now, true);
+                Ok(())
+            }
+            None => self.insert_message(key, role, Some(id), text, now),
+        }
     }
 
     /// Patches a tool call of session `key` with `patches`, in order, all with the same id: as
@@ -1293,10 +1343,20 @@ impl Writer<'_> {
                     i64::try_from(*used).unwrap_or(i64::MAX),
                     i64::try_from(*size).unwrap_or(i64::MAX),
                 );
-                let (amount, currency) = (
-                    cost.as_ref().map(|cost| cost.amount),
-                    cost.as_ref().map(|cost| &cost.currency),
-                );
+                let cost = match cost {
+                    // The cost told before stays.
+                    Patch::Unchanged => {
+                        return self.latest_state(
+                            key,
+                            "usage_used = ?2, usage_size = ?3",
+                            "(usage_used, usage_size) IS NOT (?2, ?3)",
+                            &[&used, &size],
+                        );
+                    }
+                    Patch::Cleared => None,
+                    Patch::Set(cost) => Some(cost),
+                };
+                let (amount, currency) = (cost.map(|cost| cost.amount), cost.map(|cost| &cost.currency));
                 self.latest_state(
                     key,
                     "usage_used = ?2, usage_size = ?3, cost_amount = ?4, cost_currency = ?5",
@@ -1310,7 +1370,9 @@ impl Writer<'_> {
                 summary,
                 error,
             } => self.patch_compaction(key, id, now, |stored_status, stored_summary, stored_error| {
-                *stored_status = status.clone();
+                if let Some(status) = status {
+                    stored_status.clone_from(status);
+                }
                 apply_patch(stored_summary, summary, Vec::new);
                 apply_patch_option(stored_error, error);
             }),
@@ -1559,12 +1621,32 @@ impl Writer<'_> {
             }
             None => self.insert_content(key, "tool_call", Some(id), &light, false, now)?,
         };
-        let content = given(|patch| patch.content.is_some()).and_then(|patch| patch.content.as_deref());
+        let replaced = given(|patch| patch.content.is_some()).and_then(|patch| patch.content.as_deref());
+        // What is appended after the last content given (or the stored one): read and written
+        // whole, as content given is.
+        let appending = patches
+            .iter()
+            .rposition(|patch| patch.content.is_some())
+            .map_or(patches, |at| &patches[at..]);
+        let content = if appending.iter().all(|patch| patch.appended.is_empty()) {
+            replaced
+                .map(|content| to_json(&content, "session_tool_bodies.content"))
+                .transpose()?
+        } else {
+            let mut content = match replaced {
+                Some(content) => content.to_vec(),
+                None => match &stored {
+                    Some((seq, _)) => tool_body(self.transaction, key, *seq)?
+                        .and_then(|body| body.content)
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                },
+            };
+            content.extend(appending.iter().flat_map(|patch| patch.appended.iter().cloned()));
+            Some(to_json(&content, "session_tool_bodies.content")?)
+        };
         let raw_input = given(|patch| patch.raw_input.is_some()).and_then(|patch| patch.raw_input.as_deref());
         if content.is_some() || raw_input.is_some() {
-            let content = content
-                .map(|content| to_json(&content, "session_tool_bodies.content"))
-                .transpose()?;
             self.transaction
                 .prepare_cached(
                     "INSERT INTO session_tool_bodies (session, seq, content, raw_input) VALUES (?1, ?2, ?3, ?4)
@@ -1579,10 +1661,34 @@ impl Writer<'_> {
     /// A permission request as stored: its tool call's id, and only what it says that the tool
     /// call's entry does not (all of it when the session has no such entry).
     fn permission_content(&self, key: SessionKey, request: &PermissionRequest) -> Result<String> {
-        let asked = &request.tool_call;
+        let tool_call = match &request.tool_call {
+            Some(asked) => Some(self.permission_call(key, asked)?),
+            None => None,
+        };
+        to_json(
+            &StoredEntry::Permission {
+                request: StoredRequest {
+                    id: request.id,
+                    session: &request.session,
+                    tool_call,
+                    options: &request.options,
+                    title: request.title.as_deref(),
+                    description: request.description.as_deref(),
+                    command: request.command.as_deref(),
+                },
+                answer: None,
+                closed: None,
+            },
+            "session_entries.content",
+        )
+    }
+
+    /// A permission's tool call as stored: its id, and only what it says that the tool call's
+    /// entry does not.
+    fn permission_call<'a>(&self, key: SessionKey, asked: &'a ToolCall) -> Result<StoredCall<'a>> {
         let stored = whole_tool_call(self.transaction, key, &asked.id)?;
         let stored = stored.as_ref();
-        let tool_call = StoredCall {
+        Ok(StoredCall {
             id: &asked.id,
             title: unless_same(asked.title.as_deref(), stored.and_then(|call| call.title.as_deref())),
             kind: unless_same(asked.kind.as_ref(), stored.and_then(|call| call.kind.as_ref())).copied(),
@@ -1599,20 +1705,7 @@ impl Writer<'_> {
                 asked.raw_input.as_deref(),
                 stored.and_then(|call| call.raw_input.as_deref()),
             ),
-        };
-        to_json(
-            &StoredEntry::Permission {
-                request: StoredRequest {
-                    id: request.id,
-                    session: &request.session,
-                    tool_call,
-                    options: &request.options,
-                },
-                answer: None,
-                closed: None,
-            },
-            "session_entries.content",
-        )
+        })
     }
 
     fn patch_compaction(
@@ -1724,10 +1817,11 @@ fn whole_tool_call(connection: &Connection, key: SessionKey, id: &str) -> Result
 /// the request said beyond it.
 fn join_permission(connection: &Connection, key: SessionKey, entry: &mut Entry) -> Result<()> {
     if let Entry::Permission { request, .. } = entry
-        && let Some(mut call) = whole_tool_call(connection, key, &request.tool_call.id)?
+        && let Some(asked) = &mut request.tool_call
+        && let Some(mut call) = whole_tool_call(connection, key, &asked.id)?
     {
-        merge_tool_call(&mut call, std::mem::take(&mut request.tool_call));
-        request.tool_call = call;
+        merge_tool_call(&mut call, std::mem::take(asked));
+        *asked = call;
     }
     Ok(())
 }
@@ -1753,11 +1847,15 @@ fn merge_tool_call(stored: &mut ToolCall, patch: ToolCall) {
         content,
         locations,
         raw_input,
+        appended,
     } = patch;
     stored.title = title.or(stored.title.take());
     stored.kind = kind.or(stored.kind);
     stored.status = status.or(stored.status);
     stored.content = content.or(stored.content.take());
+    if !appended.is_empty() {
+        stored.content.get_or_insert_default().extend(appended);
+    }
     stored.locations = locations.or(stored.locations.take());
     stored.raw_input = raw_input.or(stored.raw_input.take());
 }

@@ -15,7 +15,9 @@ test-support = ["dep:serde"]
 recorder = ["dep:regex", "dep:serde"]
 
 [dependencies]
-agent-client-protocol.workspace = true
+# `unstable_protocol_v2`: the v2 adapter (`v2`); v2 is always asked for while in Preview, v1 the
+# deprecated fallback.
+agent-client-protocol = { workspace = true, features = ["unstable_protocol_v2"] }
 # Images, audio and binary resources in prompts, as ACP sends them.
 base64.workspace = true
 gargouille-model.workspace = true

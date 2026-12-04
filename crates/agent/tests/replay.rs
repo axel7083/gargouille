@@ -220,7 +220,7 @@ async fn the_session_state_recording_replays_through_a_connection() {
     assert!(drain(&mut received).contains(&Update::Usage {
         used: 53_000,
         size: 200_000,
-        cost: Some(Cost {
+        cost: Patch::Set(Cost {
             amount: 0.045,
             currency: "USD".into()
         }),
@@ -278,7 +278,7 @@ async fn a_recorded_permission_replays_when_answered_as_recorded() {
         };
         assert_eq!(request.options.len(), 4);
         assert_eq!(
-            request.tool_call.raw_input.as_deref(),
+            request.tool_call.as_ref().unwrap().raw_input.as_deref(),
             Some(r#"{"path":"/project/README.md"}"#)
         );
         connection
@@ -365,7 +365,8 @@ async fn the_cancel_recording_replays_through_a_connection() {
     assert_eq!(
         updates.last(),
         Some(&Update::State(SessionState::Idle {
-            stop_reason: StopReason::Cancelled
+            stop_reason: StopReason::Cancelled,
+            error: None,
         }))
     );
     connection.stop().await.unwrap();
@@ -524,6 +525,59 @@ async fn a_recorded_session_with_sub_agents_replays_each_session_apart() {
         said(&drain(&mut received)),
         "child permission selected allow, question declined"
     );
+    connection.stop().await.unwrap();
+    played.await.unwrap().unwrap();
+}
+
+/// A session recorded with the fake agent speaking v2: messages, a tool call created and patched,
+/// a plan, a permission allowed, the agent's states. The client asks for v2 and is answered 2.
+#[tokio::test]
+async fn a_v2_recording_replays_through_the_v2_adapter() {
+    let (connection, mut received, played) = replayed(Replay::from_file(&recording("v2.jsonl")).unwrap()).await;
+    assert_eq!(connection.report().protocol_version, 2);
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    assert_eq!(
+        connection.prompt_text(&session, "hello").await.unwrap(),
+        StopReason::EndTurn
+    );
+    let updates = drain(&mut received);
+    assert_eq!(said(&updates), "Hello, world");
+    assert_eq!(updates.first(), Some(&Update::State(SessionState::Running)));
+    assert_eq!(
+        updates.last(),
+        Some(&Update::State(SessionState::Idle {
+            stop_reason: StopReason::EndTurn,
+            error: None,
+        }))
+    );
+    // The echo of the prompt is the client's own: not given on.
+    assert!(!updates.iter().any(|update| matches!(
+        update,
+        Update::Message(MessageChunk {
+            role: MessageRole::User,
+            ..
+        })
+    )));
+    assert_eq!(
+        updates
+            .iter()
+            .filter(|update| matches!(update, Update::ToolCall(_)))
+            .count(),
+        2
+    );
+
+    let (stop, ()) = tokio::join!(connection.prompt_text(&session, "permission"), async {
+        let Update::PermissionRequested(request) = asked(&mut received).await else {
+            panic!("not a permission request");
+        };
+        assert_eq!(request.title.as_deref(), Some("Edit README.md"));
+        connection
+            .answer_permission(request.id, PermissionAnswer::Selected("allow".into()))
+            .unwrap();
+    });
+    assert_eq!(stop.unwrap(), StopReason::EndTurn);
+    assert_eq!(said(&drain(&mut received)), "selected allow");
     connection.stop().await.unwrap();
     played.await.unwrap().unwrap();
 }

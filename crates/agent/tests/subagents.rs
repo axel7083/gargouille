@@ -8,6 +8,10 @@
 #[allow(dead_code, reason = "the fake agent's other options are for other tests")]
 mod fake;
 
+/// Whether the fake agent speaks v2 too (else v1 only: the client falls back to v1); the suite of `subagents_v2.rs` speaks it.
+#[allow(dead_code, reason = "included by the v2 suite, which has its own")]
+const OVER_V2: bool = false;
+
 use std::path::PathBuf;
 
 use gargouille_agent::{Connection, Error, SessionSetup};
@@ -21,7 +25,11 @@ use tokio::sync::mpsc;
 async fn connected(options: fake::Options) -> (Connection, mpsc::UnboundedReceiver<Event>) {
     let (client, agent) = tokio::io::duplex(64 * 1024);
     let (agent_reader, agent_writer) = tokio::io::split(agent);
-    tokio::spawn(fake::serve(agent_reader, agent_writer, options));
+    tokio::spawn(fake::serve(
+        agent_reader,
+        agent_writer,
+        options.speaking_v2(crate::OVER_V2),
+    ));
     let (client_reader, client_writer) = tokio::io::split(client);
     let (events, received) = mpsc::unbounded_channel();
     let connection = Connection::connect(client_reader, client_writer, move |event| {
@@ -278,7 +286,9 @@ async fn sessions_tell_each_other_and_each_has_its_own_usage() {
     // Usage is each session's own: never summed.
     let usage = |session: &SessionId| {
         about(&events, session).into_iter().find_map(|update| match update {
-            Update::Usage { cost, .. } => cost.clone(),
+            Update::Usage {
+                cost: Patch::Set(cost), ..
+            } => Some(cost.clone()),
             _ => None,
         })
     };
@@ -338,7 +348,8 @@ async fn requests_of_a_child_go_to_the_user_attributed_to_it() {
     assert_eq!(
         states,
         [&Update::State(SessionState::Idle {
-            stop_reason: StopReason::EndTurn
+            stop_reason: StopReason::EndTurn,
+            error: None,
         })]
     );
     assert!(subagent_updates(&events, &parent).contains(&state(&child.0, ended(StopReason::EndTurn))));
@@ -405,7 +416,7 @@ async fn a_child_is_cancelled_only_while_it_allows_it_and_nothing_else_is_sent_f
     assert!(about(&events, &child).iter().any(|update| matches!(
         update,
         Update::RequestClosed {
-            why: CloseReason::TurnCancelled,
+            why: CloseReason::TurnCancelled | CloseReason::Withdrawn,
             ..
         }
     )));
@@ -444,7 +455,7 @@ async fn cancelling_the_parents_turn_leaves_its_children_to_the_agent() {
     let position = |found: &dyn Fn(&Update) -> bool| events.iter().position(|event| found(&event.update)).unwrap();
     let idle = position(&|update| update == &Update::Subagent(state(&child.0, ended(StopReason::Cancelled))));
     let closed = position(
-        &|update| matches!(update, Update::RequestClosed { id, why: CloseReason::TurnCancelled } if *id == request.id),
+        &|update| matches!(update, Update::RequestClosed { id, why: CloseReason::TurnCancelled | CloseReason::Withdrawn } if *id == request.id),
     );
     assert!(idle < closed, "{events:#?}");
 }
@@ -545,13 +556,18 @@ async fn a_child_being_cancelled_has_late_requests_answered_unseen() {
             .any(|update| matches!(update, Update::PermissionRequested(_))),
         "{child_updates:#?}"
     );
-    assert!(child_updates.iter().any(|update| matches!(
-        update,
-        Update::RequestClosed {
-            why: CloseReason::TurnCancelled,
-            ..
-        }
-    )));
+    // Over v1 the client answers it unseen, and tells it closed; over v2 the agent does, and the
+    // client never hears of it.
+    assert_eq!(
+        child_updates.iter().any(|update| matches!(
+            update,
+            Update::RequestClosed {
+                why: CloseReason::TurnCancelled,
+                ..
+            }
+        )),
+        !crate::OVER_V2
+    );
     assert_eq!(
         subagent_updates(&seen, &parent).last(),
         Some(&state(&child.0, ended(StopReason::Cancelled)))

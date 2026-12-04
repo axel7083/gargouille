@@ -27,11 +27,35 @@ pub struct PermissionRequest {
     pub id: RequestId,
     /// The session.
     pub session: SessionId,
-    /// The tool call, as the agent describes it here: its title is the agent's words; its kind,
-    /// locations and content say what it does.
-    pub tool_call: ToolCall,
+    /// The tool call it is about, as the agent describes it here: its title is the agent's words;
+    /// its kind, locations and content say what it does. Always over ACP v1; over ACP v2, when the
+    /// request's subject is a tool call.
+    pub tool_call: Option<ToolCall>,
     /// The options, in the agent's order.
     pub options: Vec<PermissionOption>,
+    /// What the agent asks, its words (ACP v2 `title`; over ACP v1 the tool call's title says).
+    #[serde(default)]
+    pub title: Option<String>,
+    /// More of its words (ACP v2 `description`).
+    #[serde(default)]
+    pub description: Option<String>,
+    /// The command it asks to run itself (ACP v2's `command` subject): approving never runs it
+    /// here.
+    #[serde(default)]
+    pub command: Option<Box<PermissionCommand>>,
+}
+
+/// A command an agent asks to run, in full.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PermissionCommand {
+    /// The command line, as the agent will run it.
+    pub command: String,
+    /// Where, absolute.
+    pub cwd: std::path::PathBuf,
+    /// The tool call that shows it, when the agent said.
+    pub tool_call: Option<String>,
+    /// The agent's terminal that shows it, when the agent said.
+    pub terminal: Option<String>,
 }
 
 /// An option of a permission request.
@@ -642,12 +666,15 @@ mod tests {
         let request = PermissionRequest {
             id: RequestId(1),
             session: SessionId("s".into()),
-            tool_call: ToolCall::default(),
+            tool_call: Some(ToolCall::default()),
             options: vec![PermissionOption {
                 id: "allow".into(),
                 name: "Allow".into(),
                 kind: PermissionKind::AllowOnce,
             }],
+            title: None,
+            description: None,
+            command: None,
         };
         assert_eq!(request.check(&PermissionAnswer::Selected("allow".into())), Ok(()));
         assert_eq!(request.check(&PermissionAnswer::Cancelled), Ok(()));

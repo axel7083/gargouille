@@ -1243,6 +1243,7 @@ mod tests {
             role: gargouille_model::agent::MessageRole::Agent,
             id: None,
             text: text.into(),
+            replaces: false,
         })
     }
 
@@ -1326,8 +1327,11 @@ mod tests {
         let request = Update::PermissionRequested(gargouille_model::agent::PermissionRequest {
             id: RequestId(7),
             session: SessionId("g".into()),
-            tool_call: ToolCall::default(),
+            tool_call: Some(ToolCall::default()),
             options: Vec::new(),
+            title: None,
+            description: None,
+            command: None,
         });
 
         publish.event(on("s", announces("c")));

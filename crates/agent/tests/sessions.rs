@@ -7,6 +7,10 @@
 #[allow(dead_code, reason = "the fake agent's other options are for other tests")]
 mod fake;
 
+/// Whether the fake agent speaks v2 too (else v1 only: the client falls back to v1); the suite of `sessions_v2.rs` speaks it.
+#[allow(dead_code, reason = "included by the v2 suite, which has its own")]
+const OVER_V2: bool = false;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -71,7 +75,8 @@ async fn connected(
             state: Some(folder.state()),
             closed: close.then(|| Arc::new(Mutex::new(Vec::new()))),
             ..fake::Options::default()
-        },
+        }
+        .speaking_v2(crate::OVER_V2),
     ));
     let (client_reader, client_writer) = tokio::io::split(client);
     let (events, received) = mpsc::unbounded_channel();
@@ -180,6 +185,14 @@ async fn what_the_agent_does_not_take_is_refused_unsent() {
     );
     let session = connection.new_session(&folder.0).await.unwrap();
     assert_eq!(
+        unsupported(connection.delete_session(&session).await),
+        "deleting sessions"
+    );
+    // Over v2, resuming, closing and listing come with sessions: never refused here.
+    if crate::OVER_V2 {
+        return;
+    }
+    assert_eq!(
         unsupported(
             connection
                 .resume_session(&session, &folder.0, &SessionSetup::default())
@@ -190,10 +203,6 @@ async fn what_the_agent_does_not_take_is_refused_unsent() {
     assert_eq!(
         unsupported(connection.close_session(&session).await),
         "closing sessions"
-    );
-    assert_eq!(
-        unsupported(connection.delete_session(&session).await),
-        "deleting sessions"
     );
     assert_eq!(unsupported(connection.list_sessions(None).await), "listing sessions");
 }

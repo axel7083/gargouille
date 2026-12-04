@@ -20,8 +20,13 @@
 //! reads each field (empty: its default; `:decline`, `:cancel`); a URL question is refused
 //! (`-32602`), as Gargouille does. Other requests from the agent are answered "method not found".
 //!
-//! The client advertises what Gargouille will handle, so recordings cover it: plans, question
-//! forms, sub-agents, notices, compaction and boolean config options. No file system, no terminal,
+//! It asks for ACP v2, as Gargouille does: an agent answering 1 is asked again in v1 (the
+//! deprecated fallback), and recorded in v1 from then on. A v2 turn ends with the agent's `idle`
+//! state, not with the prompt's answer (its message's id).
+//!
+//! The client advertises what Gargouille will handle, so recordings cover it: over v1, plans,
+//! question forms, sub-agents, notices, compaction and boolean config options; over v2, question
+//! forms (v2 needs no capability for the rest). No file system, no terminal,
 //! no URL questions. Its requests and answers are built with the same SDK types as the
 //! [`Connection`](crate::Connection)'s, so they are the messages Gargouille sends: a recording
 //! replays through it when it is answered the same way.
@@ -233,6 +238,7 @@ async fn run_agent(options: &Options, folder: &Path, input: Input, show: Show<'_
         config: Vec::new(),
         prompt: PromptSupport::default(),
         attached: Vec::new(),
+        v2: false,
     };
     let result = client.converse(agent, folder, options.resume.as_deref()).await;
     // The agent's input closes; what it still sends is shown until it ends.
@@ -295,6 +301,8 @@ struct Client<'a> {
     prompt: PromptSupport,
     /// What goes with the next prompt, after its text.
     attached: Vec<PromptContent>,
+    /// The agent speaks v2.
+    v2: bool,
 }
 
 /// What the recorder takes, besides prompts.
@@ -361,17 +369,32 @@ impl Client<'_> {
                 _ => {
                     let mut content = vec![PromptContent::Text(line.to_owned())];
                     content.append(&mut self.attached);
-                    let blocks = match crate::v1::prompt_blocks(self.prompt, &content) {
-                        Ok(blocks) => blocks,
+                    // As Gargouille builds it, in the version spoken.
+                    let prompt = if self.v2 {
+                        crate::v2::prompt_blocks(self.prompt, &content).map(|blocks| {
+                            to_value(&agent_client_protocol::v2::schema::PromptRequest::new(
+                                self.session.clone(),
+                                blocks,
+                            ))
+                        })
+                    } else {
+                        crate::v1::prompt_blocks(self.prompt, &content)
+                            .map(|blocks| to_value(&PromptRequest::new(self.session.clone(), blocks)))
+                    };
+                    let prompt = match prompt {
+                        Ok(prompt) => prompt,
                         Err(refused) => {
                             self.show.line(&format!("[not sent] {refused}"))?;
                             continue;
                         }
                     };
-                    let prompt = PromptRequest::new(self.session.clone(), blocks);
-                    match self.call("session/prompt", to_value(&prompt), true).await? {
-                        Ok(answer) => self.show.line(&format!("[end] {}", answer["stopReason"]))?,
-                        Err(error) => self.show.line(&format!("[error] {error}"))?,
+                    if self.v2 {
+                        self.turn(prompt).await?;
+                    } else {
+                        match self.call("session/prompt", prompt, true).await? {
+                            Ok(answer) => self.show.line(&format!("[end] {}", answer["stopReason"]))?,
+                            Err(error) => self.show.line(&format!("[error] {error}"))?,
+                        }
                     }
                 }
             }
@@ -385,9 +408,24 @@ impl Client<'_> {
         Ok(info)
     }
 
-    /// `initialize`, advertising what Gargouille will handle: the agent, and whether it closes and
-    /// resumes sessions.
+    /// `initialize` asking for v2, as Gargouille does; again in v1 when the agent answers 1: the
+    /// agent, and whether it closes and resumes sessions.
     async fn initialize(&mut self, agent: &AgentCommand) -> io::Result<(AgentInfo, bool, bool)> {
+        let initialized = self
+            .call("initialize", to_value(&crate::v2::initialize()), false)
+            .await?
+            .map_err(|error| refused("initialize", &error))?;
+        if initialized["protocolVersion"] == json!(2) {
+            return self.initialized_v2(agent, &initialized);
+        }
+        if initialized["protocolVersion"] != json!(1) {
+            return Err(io::Error::other(format!(
+                "the agent answered ACP version {}: Gargouille speaks 2, and 1 as deprecated",
+                initialized["protocolVersion"]
+            )));
+        }
+        self.show
+            .line("[agent] speaks ACP v1 (deprecated): asked again in v1")?;
         let initialize = InitializeRequest::new(ProtocolVersion::V1)
             .client_info(Implementation::new("gargouille", env!("CARGO_PKG_VERSION")).title("Gargouille"))
             .client_capabilities(
@@ -448,10 +486,101 @@ impl Client<'_> {
         Ok((info, advertised("close"), advertised("resume")))
     }
 
+    /// The agent answered v2: listing, resuming and closing come with `session`.
+    fn initialized_v2(&mut self, agent: &AgentCommand, initialized: &Value) -> io::Result<(AgentInfo, bool, bool)> {
+        self.v2 = true;
+        let field = |pointer: &str| initialized.pointer(pointer).and_then(Value::as_str).map(str::to_owned);
+        let info = AgentInfo {
+            name: field("/info/name").unwrap_or_else(|| {
+                let program = agent.program.file_stem().unwrap_or_default();
+                program.to_string_lossy().into_owned()
+            }),
+            version: field("/info/version").unwrap_or_else(|| "unknown".to_owned()),
+        };
+        self.show.line(&format!(
+            "[agent] {} {}, protocol 2\n[capabilities] {}",
+            info.name,
+            info.version,
+            initialized.get("capabilities").unwrap_or(&Value::Null)
+        ))?;
+        if let Some(methods) = initialized.get("authMethods").filter(|methods| methods != &&json!([])) {
+            self.show.line(&format!("[auth methods] {methods}"))?;
+        }
+        let takes = |what: &str| {
+            initialized
+                .pointer(&format!("/capabilities/session/prompt/{what}"))
+                .is_some_and(|marker| !marker.is_null())
+        };
+        self.prompt = PromptSupport {
+            image: takes("image"),
+            audio: takes("audio"),
+            embedded_context: takes("embeddedContext"),
+        };
+        let sessions = initialized
+            .pointer("/capabilities/session")
+            .is_some_and(|session| !session.is_null());
+        Ok((info, sessions, sessions))
+    }
+
+    /// A v2 prompt: answered once inserted; the turn ends with the session's `idle` state (once
+    /// the agent told the work running, or answered). A `:cancel` line cancels it meanwhile.
+    async fn turn(&mut self, prompt: Value) -> io::Result<()> {
+        let id = json!(self.next_id);
+        self.next_id += 1;
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": prompt }))
+            .await?;
+        let (mut answered, mut started, mut watching) = (false, false, true);
+        loop {
+            tokio::select! {
+                line = self.incoming.next_line() => {
+                    let message = message(line?)?;
+                    if recording::kind(&message) == Kind::Response && message["id"] == id {
+                        if let Some(error) = message.get("error") {
+                            return self.show.line(&format!("[error] {error}"));
+                        }
+                        answered = true;
+                        continue;
+                    }
+                    let state = (message["method"] == "session/update"
+                        && message["params"]["sessionId"] == self.session.as_str()
+                        && message["params"]["update"]["sessionUpdate"] == "state_update")
+                        .then(|| message["params"]["update"].clone());
+                    if self.dispatch(message).await? {
+                        watching = true;
+                    }
+                    match state.as_ref().and_then(|state| state["state"].as_str()) {
+                        Some("running" | "requires_action") => started = true,
+                        Some("idle") if started || answered => {
+                            let state = state.unwrap_or_default();
+                            return self.show.line(&format!("[end] {}", state["stopReason"]));
+                        }
+                        _ => {}
+                    }
+                }
+                line = self.input.peek(), if watching => {
+                    if line.as_deref().map(str::trim) == Some(":cancel") {
+                        self.input.next().await;
+                        let cancel = CancelNotification::new(self.session.clone());
+                        self.send(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": to_value(&cancel) }))
+                            .await?;
+                        self.show.line("[cancel]")?;
+                    } else {
+                        watching = false;
+                    }
+                }
+            }
+        }
+    }
+
     /// `session/new` in `folder`.
     async fn open(&mut self, folder: &Path) -> io::Result<()> {
+        let request = if self.v2 {
+            to_value(&agent_client_protocol::v2::schema::NewSessionRequest::new(folder))
+        } else {
+            to_value(&NewSessionRequest::new(folder))
+        };
         let session = self
-            .call("session/new", to_value(&NewSessionRequest::new(folder)), false)
+            .call("session/new", request, false)
             .await?
             .map_err(|error| refused("session/new", &error))?;
         session["sessionId"]
@@ -469,9 +598,16 @@ impl Client<'_> {
     /// `session/resume` of `session` in `folder`, as Gargouille sends it without directories or a
     /// system prompt.
     async fn resume(&mut self, session: &str, folder: &Path) -> io::Result<()> {
-        let request = ResumeSessionRequest::new(session.to_owned(), folder);
+        let request = if self.v2 {
+            to_value(&agent_client_protocol::v2::schema::ResumeSessionRequest::new(
+                session.to_owned(),
+                folder,
+            ))
+        } else {
+            to_value(&ResumeSessionRequest::new(session.to_owned(), folder))
+        };
         let resumed = self
-            .call("session/resume", to_value(&request), false)
+            .call("session/resume", request, false)
             .await?
             .map_err(|error| refused("session/resume", &error))?;
         session.clone_into(&mut self.session);
@@ -546,7 +682,7 @@ impl Client<'_> {
         let boolean = self
             .config
             .iter()
-            .any(|option| option["id"] == id && option["type"] == "boolean");
+            .any(|option| (option["id"] == id || option["configId"] == id) && option["type"] == "boolean");
         let value = if boolean {
             match value {
                 "true" => SessionConfigOptionValue::boolean(true),
@@ -556,11 +692,26 @@ impl Client<'_> {
         } else {
             SessionConfigOptionValue::value_id(value.to_owned())
         };
-        let request = SetSessionConfigOptionRequest::new(self.session.clone(), id.to_owned(), value);
-        match self
-            .call("session/set_config_option", to_value(&request), false)
-            .await?
-        {
+        let request = if self.v2 {
+            use agent_client_protocol::v2::schema as v2;
+            let value = match (value.as_bool(), value.as_value_id()) {
+                (Some(value), _) => v2::SessionConfigOptionValue::boolean(value),
+                (None, Some(id)) => v2::SessionConfigOptionValue::id(id.0.to_string()),
+                (None, None) => return self.show.line(&format!("{id}: a value of an unknown type")),
+            };
+            to_value(&v2::SetSessionConfigOptionRequest::new(
+                self.session.clone(),
+                id.to_owned(),
+                value,
+            ))
+        } else {
+            to_value(&SetSessionConfigOptionRequest::new(
+                self.session.clone(),
+                id.to_owned(),
+                value,
+            ))
+        };
+        match self.call("session/set_config_option", request, false).await? {
             Ok(answer) => self.set_config(&answer),
             Err(error) => self.show.line(&format!("[error] {error}")),
         }
@@ -645,11 +796,17 @@ impl Client<'_> {
 
     /// `session/request_permission`: the developer picks an option, or `c`.
     async fn permission(&mut self, params: &Value) -> io::Result<Value> {
-        let call = &params["toolCall"];
-        let title = call
+        // v1: the tool call; v2: the request's own words, its subject.
+        let call = params
+            .get("toolCall")
+            .or_else(|| params.pointer("/subject/toolCall"))
+            .unwrap_or(&Value::Null);
+        let title = params
             .get("title")
             .and_then(Value::as_str)
+            .or_else(|| call.get("title").and_then(Value::as_str))
             .or_else(|| call.get("toolCallId").and_then(Value::as_str))
+            .or_else(|| params.pointer("/subject/command").and_then(Value::as_str))
             .unwrap_or_default();
         let options = params
             .get("options")
@@ -693,6 +850,7 @@ impl Client<'_> {
                 .as_deref()
                 .map_or("cancelled".to_owned(), |id| format!("selected {id}"))
         ))?;
+        // The same shape in v1 and v2.
         let outcome = match outcome {
             Some(id) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id)),
             None => RequestPermissionOutcome::Cancelled,

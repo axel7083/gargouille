@@ -117,22 +117,45 @@ pub fn find_references(kinds: &[Arc<dyn SourceKind>], text: &str, context: &Refe
     kept
 }
 
-/// The links (`https://…`) of `text`, with their ranges: what a kind's
+/// The links (`https://…`, `http://…`) of `text`, with their ranges: what a kind's
 /// [`SourceKind::parse_link`] is tried on.
 pub fn links(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
-    text.match_indices("https://").map(move |(start, _)| {
+    text.match_indices("http").filter_map(move |(start, _)| {
         let rest = &text[start..];
+        if !(rest.starts_with("https://") || rest.starts_with("http://")) {
+            return None;
+        }
         let end = rest
             .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`'))
             .unwrap_or(rest.len());
-        // A sentence's punctuation or a closing bracket is not part of the link.
-        let link = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']);
-        (start..start + link.len(), link)
+        Some((start..start + trimmed(&rest[..end]).len(), trimmed(&rest[..end])))
     })
 }
 
-/// Whether the byte before `start` in `text` lets a reference start there: the text's start, or
-/// not a letter, digit, `/` or `_` (so `acme/widget#12` is not read as `#12`).
+/// `link` without the sentence's punctuation after it, nor a closing bracket it did not open
+/// (`(see https://x)` ends at `x`; `https://w.org/a_(b)` keeps its own).
+fn trimmed(link: &str) -> &str {
+    let mut link = link;
+    loop {
+        let shorter = link.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        let unopened = |close: char, open: char| {
+            shorter.ends_with(close) && shorter.matches(close).count() > shorter.matches(open).count()
+        };
+        let shorter = if unopened(')', '(') || unopened(']', '[') {
+            &shorter[..shorter.len() - 1]
+        } else {
+            shorter
+        };
+        if shorter.len() == link.len() {
+            return link;
+        }
+        link = shorter;
+    }
+}
+
+/// Whether the character before `start` in `text` lets a reference start there: the text's
+/// start, or not a letter, digit, `/`, `_`, `-` or `.` (so `acme/widget#12` is not read as
+/// `#12`).
 #[must_use]
 pub fn starts_reference(text: &str, start: usize) -> bool {
     text[..start]
@@ -144,6 +167,19 @@ pub fn starts_reference(text: &str, start: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_are_http_or_https_and_end_before_what_closes_them() {
+        let found = |text: &'static str| links(text).map(|(_, link)| link).collect::<Vec<_>>();
+        assert_eq!(
+            found("see http://a.example/x and https://b.example/y."),
+            ["http://a.example/x", "https://b.example/y"]
+        );
+        assert_eq!(found("(see https://a.example/x)"), ["https://a.example/x"]);
+        assert_eq!(found("https://w.example/a_(b)"), ["https://w.example/a_(b)"]);
+        assert_eq!(found("[https://a.example/x]!"), ["https://a.example/x"]);
+        assert_eq!(found("an httpserver, not a link"), Vec::<&str>::new());
+    }
     use crate::{ConnectionConfig, Connector, FeedKind, Result, Secrets};
     use gargouille_model::SourceIdentity;
 

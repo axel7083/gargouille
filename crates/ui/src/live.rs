@@ -95,6 +95,12 @@ pub trait ReferenceResolver {
     /// The items `text` names, read about `home`: byte ranges in order, without overlap, each
     /// with the item it most likely is.
     fn find(&self, text: &str, home: Option<&ItemKey>) -> Vec<(Range<usize>, ItemKey)>;
+
+    /// Changes when what it finds may change (a project or a connection added): texts marked
+    /// with it are marked again. Constant by default.
+    fn revision(&self) -> u64 {
+        0
+    }
 }
 
 /// The resolver in use, set once by the app (or a story).
@@ -107,6 +113,13 @@ impl std::fmt::Debug for References {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("References")
     }
+}
+
+/// The revision of the resolver in use; 0 without one.
+#[must_use]
+pub fn references_revision(cx: &App) -> u64 {
+    cx.try_global::<References>()
+        .map_or(0, |references| references.0.revision())
 }
 
 /// The items `text` names, with the resolver in use; none without one.

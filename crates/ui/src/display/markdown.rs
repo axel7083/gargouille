@@ -43,15 +43,36 @@ impl Markdown {
 }
 
 impl RenderOnce for Markdown {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let home = self.home;
-        let marked = mark_references(&self.text, |text| live::find_references(text, home.as_ref(), cx));
-        div()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::Document)
-            .child(TextView::markdown((self.id, "text"), marked).plugin(ItemReferences))
+        // Marked once per text, home and resolver revision: not on every frame.
+        let key = (self.text.clone(), home.clone(), live::references_revision(cx));
+        let cache = window.use_keyed_state((self.id.clone(), "marked"), cx, |_, _| None::<Marked>);
+        let cached = cache
+            .read(cx)
+            .as_ref()
+            .filter(|marked| marked.key == key)
+            .map(|marked| marked.text.clone());
+        let marked = cached.unwrap_or_else(|| {
+            let text = mark_references(&self.text, |text| live::find_references(text, home.as_ref(), cx));
+            cache.update(cx, |cache, _| {
+                *cache = Some(Marked {
+                    key,
+                    text: text.clone(),
+                });
+            });
+            text
+        });
+        div().id(self.id.clone()).test_support().role(Role::Document).child(
+            TextView::markdown((self.id.clone(), "text"), marked).plugin(ItemReferences(self.id.to_string().into())),
+        )
     }
+}
+
+/// A text marked by [`mark_references`], and what it was marked from.
+struct Marked {
+    key: (SharedString, Option<ItemKey>, u64),
+    text: SharedString,
 }
 
 /// The scheme of the links [`mark_references`] makes: never a destination an author writes.
@@ -111,7 +132,7 @@ fn collect(
                 find(&source[span.clone()])
                     .into_iter()
                     // An escaped marker (`\#12`) is not a reference.
-                    .filter(|(range, _)| !source[..span.start + range.start].ends_with('\\'))
+                    .filter(|(range, _)| !escaped(source, span.start + range.start))
                     .map(|(range, key)| (span.start + range.start..span.start + range.end, key)),
             );
         }
@@ -151,8 +172,17 @@ fn key_of(url: &str) -> Option<ItemKey> {
     url.strip_prefix(SCHEME)?.parse().ok()
 }
 
+/// Whether the character at `at` is escaped: an odd run of backslashes before it (`\\#12` is a
+/// backslash, then `#12`).
+fn escaped(source: &str, at: usize) -> bool {
+    let run = source[..at].bytes().rev().take_while(|&byte| byte == b'\\').count();
+    run % 2 == 1
+}
+
 /// Draws the links [`mark_references`] made as [`ItemRef`]s.
-struct ItemReferences;
+/// Its chips' ids start with the [`Markdown`]'s own, so two texts naming one item do not share
+/// a chip's state.
+struct ItemReferences(SharedString);
 
 /// The name of the nodes [`ItemReferences`] makes.
 const NODE: &str = "item";
@@ -184,7 +214,7 @@ impl MarkdownPlugin for ItemReferences {
         _cx: &mut App,
     ) -> Option<InlineElement> {
         let key = node.data::<ItemKey>()?.clone();
-        let id = SharedString::from(format!("{key}@{:?}", node.source_range()));
+        let id = SharedString::from(format!("{}/{key}@{:?}", self.0, node.source_range()));
         let (font_size, line_height) = (context.font_size(), context.line_height());
         // The chip is a line tall with its text centred, as TextView sets a line: its baseline is
         // the line's.
@@ -247,6 +277,14 @@ mod tests {
         ] {
             assert_eq!(mark_references(text, find).as_ref(), text, "{text}");
         }
+    }
+
+    #[test]
+    fn an_even_run_of_backslashes_does_not_escape() {
+        assert!(escaped("\\#12", 1));
+        assert!(!escaped("\\\\#12", 2));
+        assert!(escaped("\\\\\\#12", 3));
+        assert!(!escaped("#12", 0));
     }
 
     #[test]

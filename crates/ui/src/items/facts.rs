@@ -1,4 +1,6 @@
+use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
@@ -11,6 +13,7 @@ use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, Typograp
 /// to sit on every row.
 #[derive(Debug, IntoElement)]
 pub struct LabelTag {
+    style: StyleRefinement,
     id: ElementId,
     name: SharedString,
     color: Hsla,
@@ -20,6 +23,7 @@ impl LabelTag {
     /// The label `name`, in `color` (the forge's, a value of the data).
     pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>, color: Hsla) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             name: name.into(),
             color,
@@ -28,10 +32,12 @@ impl LabelTag {
 }
 
 impl RenderOnce for LabelTag {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         let (border, fg) = (theme.border, theme.muted_foreground);
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Label)
@@ -50,13 +56,21 @@ impl RenderOnce for LabelTag {
                     .id((self.id, "name"))
                     .typography(Typography::Xs)
                     .text_color(fg),
-            )
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for LabelTag {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
 /// When something happened, short ("2h"), with the full date as tooltip.
 #[derive(Debug, IntoElement)]
 pub struct RelativeTime {
+    style: StyleRefinement,
     id: ElementId,
     short: SharedString,
     full: SharedString,
@@ -67,6 +81,7 @@ impl RelativeTime {
     /// accessible name; both already translated.
     pub fn new(id: impl Into<ElementId>, short: impl Into<SharedString>, full: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             short: short.into(),
             full: full.into(),
@@ -75,9 +90,11 @@ impl RelativeTime {
 }
 
 impl RenderOnce for RelativeTime {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let full = self.full.clone();
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Time)
@@ -89,7 +106,14 @@ impl RenderOnce for RelativeTime {
                     .id((self.id, "short"))
                     .typography(Typography::Sm)
                     .muted(true),
-            )
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for RelativeTime {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -109,6 +133,7 @@ pub enum CheckState {
 /// One check of a change: its state, its name, a detail ("2m 14s"), and what to do about it.
 #[derive(IntoElement)]
 pub struct CheckRow {
+    style: StyleRefinement,
     id: ElementId,
     state: CheckState,
     name: SharedString,
@@ -137,6 +162,7 @@ impl CheckRow {
     /// The check `name`, in `state`.
     pub fn new(id: impl Into<ElementId>, state: CheckState, name: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             state,
             name: name.into(),
@@ -178,7 +204,9 @@ impl CheckRow {
 }
 
 impl RenderOnce for CheckRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let height = cx.density().row_height(Row::OneLine);
         let theme = cx.theme();
         let (icon, color) = match self.state {
@@ -229,7 +257,7 @@ impl RenderOnce for CheckRow {
             }))
             .child(div().flex_1())
             .children(self.trailing);
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::ListItem)
@@ -237,7 +265,14 @@ impl RenderOnce for CheckRow {
             .flex()
             .flex_col()
             .child(row)
-            .children(bar)
+            .children(bar))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for CheckRow {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -247,6 +282,7 @@ impl RenderOnce for CheckRow {
 /// in the quiet layout of a forge's conversation.
 #[derive(IntoElement)]
 pub struct Comment {
+    style: StyleRefinement,
     id: ElementId,
     author: SharedString,
     avatar: Option<SharedString>,
@@ -259,6 +295,7 @@ impl Comment {
     /// A comment by `author`.
     pub fn new(id: impl Into<ElementId>, author: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             author: author.into(),
             avatar: None,
@@ -298,14 +335,16 @@ impl Comment {
 }
 
 impl RenderOnce for Comment {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let avatar =
             crate::Avatar::new((self.id.clone(), "avatar"), self.author.clone()).size(crate::tokens::ControlSize::Md);
         let avatar = match self.avatar {
             Some(src) => avatar.src(src),
             None => avatar,
         };
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Comment)
@@ -338,13 +377,21 @@ impl RenderOnce for Comment {
                             .children(self.time),
                     )
                     .children(self.body),
-            )
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Comment {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
 /// Something that happened to an item, on one line: an icon, who, what, when.
 #[derive(IntoElement)]
 pub struct TimelineEvent {
+    style: StyleRefinement,
     id: ElementId,
     icon: IconName,
     actor: SharedString,
@@ -361,6 +408,7 @@ impl TimelineEvent {
         action: impl Into<SharedString>,
     ) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             icon,
             actor: actor.into(),
@@ -378,11 +426,13 @@ impl TimelineEvent {
 }
 
 impl RenderOnce for TimelineEvent {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         let (muted, secondary) = (theme.muted_foreground, theme.secondary);
         let name: SharedString = format!("{} {}", self.actor, self.action).into();
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::ListItem)
@@ -413,7 +463,14 @@ impl RenderOnce for TimelineEvent {
                     .typography(Typography::Sm)
                     .muted(true),
             )
-            .children(self.time)
+            .children(self.time))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for TimelineEvent {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

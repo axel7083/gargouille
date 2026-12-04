@@ -1,4 +1,6 @@
+use gpui_kit::StyleRefinement;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::combobox::{Combobox as KitCombobox, ComboboxState};
 use gpui_kit::component::searchable_list::SearchableListDelegate;
 use gpui_kit::component::select::{Select as KitSelect, SelectState};
@@ -14,6 +16,7 @@ use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 /// they all look and behave the same.
 #[derive(IntoElement)]
 pub struct Select<D: SearchableListDelegate + 'static> {
+    style: StyleRefinement,
     state: Entity<SelectState<D>>,
     id: ElementId,
     label: SharedString,
@@ -26,6 +29,7 @@ impl<D: SearchableListDelegate + 'static> Select<D> {
     /// A select showing `state`; `label` is its accessible name.
     pub fn new(id: impl Into<ElementId>, state: &Entity<SelectState<D>>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             state: state.clone(),
             id: id.into(),
             label: label.into(),
@@ -60,6 +64,7 @@ impl<D: SearchableListDelegate + 'static> Select<D> {
 impl<D: SearchableListDelegate + 'static> RenderOnce for Select<D> {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = self.size.unwrap_or_else(|| cx.density().size());
+        let style = self.style;
         let mut select = KitSelect::new(&self.state)
             .id(self.id)
             .accessibility_label(self.label)
@@ -70,7 +75,7 @@ impl<D: SearchableListDelegate + 'static> RenderOnce for Select<D> {
         if let Some(placeholder) = self.placeholder {
             select = select.placeholder(placeholder);
         }
-        select
+        select.refine_style(&style)
     }
 }
 
@@ -80,6 +85,7 @@ impl<D: SearchableListDelegate + 'static> RenderOnce for Select<D> {
 /// Its items and choices live in a [`ComboboxState`].
 #[derive(IntoElement)]
 pub struct Combobox<D: SearchableListDelegate + 'static> {
+    style: StyleRefinement,
     state: Entity<ComboboxState<D>>,
     id: ElementId,
     label: SharedString,
@@ -92,6 +98,7 @@ impl<D: SearchableListDelegate + 'static> Combobox<D> {
     /// A combobox showing `state`; `label` is its accessible name.
     pub fn new(id: impl Into<ElementId>, state: &Entity<ComboboxState<D>>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             state: state.clone(),
             id: id.into(),
             label: label.into(),
@@ -126,6 +133,7 @@ impl<D: SearchableListDelegate + 'static> Combobox<D> {
 impl<D: SearchableListDelegate + 'static> RenderOnce for Combobox<D> {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = self.size.unwrap_or_else(|| cx.density().size());
+        let style = self.style;
         let mut combobox = KitCombobox::new(&self.state)
             .disabled(self.disabled)
             .with_size(size.content())
@@ -142,6 +150,7 @@ impl<D: SearchableListDelegate + 'static> RenderOnce for Combobox<D> {
             .aria_label(self.label)
             .w_full()
             .child(combobox)
+            .refine_style(&style)
     }
 }
 
@@ -160,5 +169,17 @@ impl<D: SearchableListDelegate + 'static> std::fmt::Debug for Combobox<D> {
             .field("id", &self.id)
             .field("label", &self.label)
             .finish_non_exhaustive()
+    }
+}
+
+impl<D: SearchableListDelegate + 'static> Styled for Select<D> {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl<D: SearchableListDelegate + 'static> Styled for Combobox<D> {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }

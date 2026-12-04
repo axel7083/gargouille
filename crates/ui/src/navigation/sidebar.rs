@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
+use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -15,6 +17,7 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// One entry of a [`SidebarGroup`]: where it leads, and how many things are there.
 #[derive(IntoElement)]
 pub struct SidebarItem {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     icon: Option<IconName>,
@@ -28,6 +31,7 @@ impl SidebarItem {
     /// An entry showing `label`.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             icon: None,
@@ -75,7 +79,9 @@ impl SidebarItem {
 }
 
 impl RenderOnce for SidebarItem {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let item = self;
         let height = cx.density().row_height(Row::OneLine);
         let radius = Radius::Md.get(cx);
@@ -87,7 +93,7 @@ impl RenderOnce for SidebarItem {
             theme.list_hover,
         );
         let on_click = item.on_click;
-        div()
+        (div()
             .id(item.id.clone())
             .test_support()
             .role(Role::Link)
@@ -126,7 +132,14 @@ impl RenderOnce for SidebarItem {
                     .id((item.id, "count"))
                     .typography(Typography::Sm)
                     .muted(true)
-            }))
+            })))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for SidebarItem {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

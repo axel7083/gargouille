@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
+use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
@@ -16,6 +18,7 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// panel at rest is its title and its content, nothing else.
 #[derive(IntoElement)]
 pub struct PanelHeader {
+    style: StyleRefinement,
     id: ElementId,
     title: SharedString,
     count: Option<usize>,
@@ -28,6 +31,7 @@ impl PanelHeader {
     /// The head of the panel `title`.
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             title: title.into(),
             count: None,
@@ -71,7 +75,9 @@ impl PanelHeader {
 }
 
 impl RenderOnce for PanelHeader {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let collapse = self.collapse.map(|(label, handler)| {
             Button::icon((self.id.clone(), "collapse"), IconName::Minus, label)
                 .variant(ButtonVariant::Ghost)
@@ -79,7 +85,7 @@ impl RenderOnce for PanelHeader {
                 .on_click(move |event, window, cx| handler(event, window, cx))
         });
         let show = self.show_actions;
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Toolbar)
@@ -112,7 +118,14 @@ impl RenderOnce for PanelHeader {
                     })
                     .children(self.actions)
                     .children(collapse),
-            )
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for PanelHeader {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

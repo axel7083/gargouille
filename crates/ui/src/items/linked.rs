@@ -1,4 +1,6 @@
 use gargouille_model::{ItemState, ItemType};
+use gpui_kit::StyleRefinement;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
@@ -72,6 +74,7 @@ impl RenderOnce for ItemMark {
 /// its mark, its reference, how it relates, its title.
 #[derive(IntoElement)]
 pub struct LinkedItem {
+    style: StyleRefinement,
     id: ElementId,
     mark: ItemMark,
     reference: SharedString,
@@ -91,6 +94,7 @@ impl LinkedItem {
         title: impl Into<SharedString>,
     ) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             mark,
             reference: reference.into(),
@@ -116,11 +120,13 @@ impl LinkedItem {
 }
 
 impl RenderOnce for LinkedItem {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let height = cx.density().row_height(Row::OneLine);
         let hover = cx.theme().list_hover;
         let radius = Radius::Md.get(cx);
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Link)
@@ -148,7 +154,14 @@ impl RenderOnce for LinkedItem {
                     .id((self.id.clone(), "relation"))
                     .flex_shrink_0()
             }))
-            .child(Label::secondary(self.title).id((self.id, "title")).flex_1().truncate())
+            .child(Label::secondary(self.title).id((self.id, "title")).flex_1().truncate()))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for LinkedItem {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

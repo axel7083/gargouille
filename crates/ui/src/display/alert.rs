@@ -1,7 +1,9 @@
 use std::rc::Rc;
 
+use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::alert::{Alert as KitAlert, AlertVariant as KitVariant};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, ElementId, SharedString, Window};
@@ -30,6 +32,7 @@ pub enum AlertVariant {
 /// `Alert`.
 #[derive(IntoElement)]
 pub struct Alert {
+    style: StyleRefinement,
     id: ElementId,
     variant: AlertVariant,
     title: Option<SharedString>,
@@ -43,6 +46,7 @@ impl Alert {
     /// An alert saying `message`.
     pub fn new(id: impl Into<ElementId>, variant: AlertVariant, message: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             variant,
             title: None,
@@ -83,7 +87,9 @@ impl Alert {
 }
 
 impl RenderOnce for Alert {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let size = self.size.unwrap_or_else(|| cx.density().size());
         let (variant, icon) = match self.variant {
             AlertVariant::Info => (KitVariant::Info, IconName::Info),
@@ -104,7 +110,13 @@ impl RenderOnce for Alert {
         if let Some(handler) = self.on_close {
             alert = alert.on_close(move |event, window, cx| handler(event, window, cx));
         }
-        alert
+        (alert).refine_style(&style)
+    }
+}
+
+impl Styled for Alert {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

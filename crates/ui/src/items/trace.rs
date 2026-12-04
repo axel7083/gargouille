@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
+use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::marker::{
     Marker as KitMarker, MarkerAlignment, MarkerContent, MarkerIcon, MarkerLoadingStyle, MarkerVariant,
 };
@@ -37,6 +39,7 @@ pub enum LineStatus {
 /// Follows [shadcn-svelte's trace](https://www.shadcn-svelte.com/docs/components/trace) line.
 #[derive(IntoElement)]
 pub struct TraceLine {
+    style: StyleRefinement,
     id: ElementId,
     title: SharedString,
     status: LineStatus,
@@ -50,6 +53,7 @@ impl TraceLine {
     /// A line saying `title` ("Ran git diff --stat"), in `status`.
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, status: LineStatus) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             title: title.into(),
             status,
@@ -90,7 +94,9 @@ impl TraceLine {
 }
 
 impl RenderOnce for TraceLine {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         let (muted, danger, warning, border, hover) = (
             theme.muted_foreground,
@@ -175,7 +181,7 @@ impl RenderOnce for TraceLine {
                         });
                     })
             });
-        div().id(self.id).flex().flex_col().child(row).when(is_open, |line| {
+        (div().id(self.id).flex().flex_col().child(row).when(is_open, |line| {
             line.children(self.detail.map(|detail| {
                 // Under the line's icon, a rule; the detail beside it.
                 div()
@@ -186,7 +192,14 @@ impl RenderOnce for TraceLine {
                     .border_color(border)
                     .child(detail)
             }))
-        })
+        }))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for TraceLine {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -357,6 +370,7 @@ impl std::fmt::Debug for Trace {
 /// gpui-kit's.
 #[derive(IntoElement)]
 pub struct Marker {
+    style: StyleRefinement,
     id: ElementId,
     text: SharedString,
     icon: Option<IconName>,
@@ -370,6 +384,7 @@ impl Marker {
     /// An event saying `text`, after `icon`.
     pub fn new(id: impl Into<ElementId>, icon: IconName, text: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             text: text.into(),
             icon: Some(icon),
@@ -383,6 +398,7 @@ impl Marker {
     /// A line across the conversation with `text` in its middle: a day, "Conversation compacted".
     pub fn divider(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             text: text.into(),
             icon: None,
@@ -397,6 +413,7 @@ impl Marker {
     /// as a status.
     pub fn working(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             text: text.into(),
             icon: None,
@@ -423,7 +440,9 @@ impl Marker {
 }
 
 impl RenderOnce for Marker {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let muted = cx.theme().muted_foreground;
         let marker = KitMarker::new()
             .id(self.id.clone())
@@ -444,12 +463,19 @@ impl RenderOnce for Marker {
             .when_some(self.time, |marker, time| {
                 marker.child(Label::secondary(time).id((self.id.clone(), "time")))
             });
-        div()
+        (div()
             .id((self.id, "marker"))
             .test_support()
             .role(Role::Group)
             .aria_label(self.text)
-            .child(marker)
+            .child(marker))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Marker {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -479,6 +505,7 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// Follows [shadcn-svelte's questionnaire](https://www.shadcn-svelte.com/docs/components/questionnaire).
 #[derive(IntoElement)]
 pub struct Questionnaire {
+    style: StyleRefinement,
     id: ElementId,
     question: SharedString,
     progress: Option<SharedString>,
@@ -494,6 +521,7 @@ impl Questionnaire {
     /// Asks `question`.
     pub fn new(id: impl Into<ElementId>, question: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             question: question.into(),
             progress: None,
@@ -561,7 +589,9 @@ impl Questionnaire {
 }
 
 impl RenderOnce for Questionnaire {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         let (border, accent, active, muted) = (theme.border, theme.primary, theme.list_active, theme.muted_foreground);
         let radius = Radius::Lg.get(cx);
@@ -620,7 +650,7 @@ impl RenderOnce for Questionnaire {
                         gpui_kit::Keystroke::parse(KEYS[index % KEYS.len()]).unwrap_or_default(),
                     ))
             });
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Form)
@@ -654,7 +684,14 @@ impl RenderOnce for Questionnaire {
                         .size(ControlSize::Md)
                         .on_click(move |event, window, cx| handler(event, window, cx)),
                 )
-            }))
+            })))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Questionnaire {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

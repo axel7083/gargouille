@@ -1,5 +1,7 @@
 use gargouille_model::ItemKey;
+use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, FontWeight, Pixels, Role, SharedString, TestSupportExt as _, Window, div};
 
@@ -13,6 +15,7 @@ use crate::{ContextMenu, HoverCard, Label};
 /// every item's [`HoverCard`].
 #[derive(Debug, IntoElement)]
 pub struct ItemCard {
+    style: StyleRefinement,
     id: ElementId,
     item: ItemSnapshot,
 }
@@ -20,14 +23,20 @@ pub struct ItemCard {
 impl ItemCard {
     /// The card of `item`.
     pub fn new(id: impl Into<ElementId>, item: ItemSnapshot) -> Self {
-        Self { id: id.into(), item }
+        Self {
+            id: id.into(),
+            item,
+            style: StyleRefinement::default(),
+        }
     }
 }
 
 impl RenderOnce for ItemCard {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let item = self.item;
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Group)
@@ -53,7 +62,14 @@ impl RenderOnce for ItemCard {
                 Label::new(item.title)
                     .id((self.id, "title"))
                     .font_weight(FontWeight::MEDIUM),
-            )
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for ItemCard {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -63,7 +79,8 @@ impl RenderOnce for ItemCard {
 ///
 /// An item the [directory](crate::live::ItemDirectory) does not know stays the text it was.
 #[derive(Debug, IntoElement)]
-pub struct ItemRef {
+pub struct ItemChip {
+    style: StyleRefinement,
     id: ElementId,
     key: ItemKey,
     text: SharedString,
@@ -71,10 +88,11 @@ pub struct ItemRef {
     plain: bool,
 }
 
-impl ItemRef {
+impl ItemChip {
     /// `key`, written `text` where it was found.
     pub fn new(id: impl Into<ElementId>, key: ItemKey, text: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             key,
             text: text.into(),
@@ -99,10 +117,12 @@ impl ItemRef {
     }
 }
 
-impl RenderOnce for ItemRef {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl RenderOnce for ItemChip {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let Some(item) = live::snapshot(&self.key, cx) else {
-            return div().child(self.text).into_any_element();
+            return div().child(self.text).refine_style(&style).into_any_element();
         };
         let hover = cx.theme().list_hover;
         let surface = cx.surfaces().inline;
@@ -130,6 +150,7 @@ impl RenderOnce for ItemRef {
                 chip.text_size(font_size).line_height(line_height)
             })
             .child(item.reference.clone());
+        let chip = chip.refine_style(&style);
         if self.plain {
             return chip.into_any_element();
         }
@@ -144,5 +165,11 @@ impl RenderOnce for ItemRef {
             move |_, _| ItemCard::new((card_id.clone(), "card"), card.clone()).into_any_element(),
         )
         .into_any_element()
+    }
+}
+
+impl Styled for ItemChip {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }

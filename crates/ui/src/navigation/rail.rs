@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
+use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ClickEvent, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
@@ -14,6 +16,7 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// waits for the user.
 #[derive(IntoElement)]
 pub struct RailItem {
+    style: StyleRefinement,
     id: ElementId,
     icon: IconName,
     label: SharedString,
@@ -26,6 +29,7 @@ impl RailItem {
     /// The place `label`, drawn as `icon`.
     pub fn new(id: impl Into<ElementId>, icon: IconName, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             icon,
             label: label.into(),
@@ -58,7 +62,9 @@ impl RailItem {
 }
 
 impl RenderOnce for RailItem {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         let (fg, muted, active, hover, accent) = (
             theme.foreground,
@@ -69,7 +75,7 @@ impl RenderOnce for RailItem {
         );
         let color = if self.active { fg } else { muted };
         let on_click = self.on_click;
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Link)
@@ -108,7 +114,14 @@ impl RenderOnce for RailItem {
                     .id((self.id, "label"))
                     .typography(Typography::Xs)
                     .text_color(color),
-            )
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for RailItem {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

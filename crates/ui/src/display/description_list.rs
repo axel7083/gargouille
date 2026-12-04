@@ -1,4 +1,6 @@
+use gpui_kit::StyleRefinement;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::description_list::DescriptionList as KitDescriptionList;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
@@ -10,6 +12,7 @@ use crate::tokens::{ActiveDensity as _, ControlSize};
 /// gpui-kit's description list; shadcn-svelte has none (its closest is a table of two columns).
 #[derive(Debug, IntoElement)]
 pub struct DescriptionList {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     items: Vec<(SharedString, SharedString)>,
@@ -23,6 +26,7 @@ impl DescriptionList {
     /// An empty list; `label` says what it describes ("Details").
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             items: Vec::new(),
@@ -70,7 +74,9 @@ impl DescriptionList {
 }
 
 impl RenderOnce for DescriptionList {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let size = self.size.unwrap_or_else(|| cx.density().size());
         let list = if self.vertical {
             KitDescriptionList::vertical()
@@ -84,12 +90,19 @@ impl RenderOnce for DescriptionList {
             .columns(self.columns)
             .bordered(self.bordered)
             .with_size(size);
-        div()
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::DescriptionList)
             .aria_label(self.label)
             .w_full()
-            .child(list)
+            .child(list))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for DescriptionList {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }

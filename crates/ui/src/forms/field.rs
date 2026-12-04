@@ -1,4 +1,6 @@
+use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
 
@@ -11,6 +13,7 @@ use crate::tokens::{Space, Typography, TypographyExt as _};
 /// here, so every form in the app labels and explains its controls the same way.
 #[derive(IntoElement)]
 pub struct Field {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     description: Option<SharedString>,
@@ -23,6 +26,7 @@ impl Field {
     /// A field labelled `label`.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             description: None,
@@ -62,7 +66,9 @@ impl Field {
 }
 
 impl RenderOnce for Field {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
         let under = match (self.error, self.description) {
@@ -80,7 +86,7 @@ impl RenderOnce for Field {
             ),
             (None, None) => None,
         };
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Group)
@@ -106,7 +112,14 @@ impl RenderOnce for Field {
                     })),
             )
             .children(self.control)
-            .children(under)
+            .children(under))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Field {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -115,6 +128,7 @@ impl RenderOnce for Field {
 /// Follows [shadcn-svelte's field set](https://www.shadcn-svelte.com/docs/components/field).
 #[derive(IntoElement)]
 pub struct Form {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     fields: Vec<Field>,
@@ -125,6 +139,7 @@ impl Form {
     /// An empty form; `label` says what it edits.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             fields: Vec::new(),
@@ -148,10 +163,12 @@ impl Form {
 }
 
 impl RenderOnce for Form {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let actions =
             (!self.actions.is_empty()).then(|| div().flex().justify_end().gap(Space::Sm).children(self.actions));
-        div()
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::Form)
@@ -160,7 +177,14 @@ impl RenderOnce for Form {
             .flex_col()
             .gap(Space::Lg)
             .children(self.fields)
-            .children(actions)
+            .children(actions))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Form {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

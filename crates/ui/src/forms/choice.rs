@@ -1,5 +1,7 @@
 use std::rc::Rc;
 
+use gpui_kit::StyleRefinement;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::checkbox::Checkbox as KitCheckbox;
 use gpui_kit::component::radio::{Radio, RadioGroup as KitRadioGroup};
 use gpui_kit::component::switch::Switch as KitSwitch;
@@ -16,6 +18,7 @@ type ChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 /// Follows [shadcn-svelte's checkbox](https://www.shadcn-svelte.com/docs/components/checkbox).
 #[derive(IntoElement)]
 pub struct Checkbox {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     checked: Option<bool>,
@@ -28,6 +31,7 @@ impl Checkbox {
     /// An unchecked checkbox labelled `label`.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             checked: Some(false),
@@ -74,7 +78,9 @@ impl Checkbox {
 }
 
 impl RenderOnce for Checkbox {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let size = self.size.unwrap_or_else(|| cx.density().size());
         let mut checkbox = KitCheckbox::new(self.id)
             .label(self.label.clone())
@@ -87,7 +93,13 @@ impl RenderOnce for Checkbox {
         if let Some(handler) = self.on_change {
             checkbox = checkbox.on_change(move |checked, window, cx| handler(checked, window, cx));
         }
-        checkbox
+        (checkbox).refine_style(&style)
+    }
+}
+
+impl Styled for Checkbox {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -96,6 +108,7 @@ impl RenderOnce for Checkbox {
 /// Follows [shadcn-svelte's switch](https://www.shadcn-svelte.com/docs/components/switch).
 #[derive(IntoElement)]
 pub struct Switch {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     checked: bool,
@@ -108,6 +121,7 @@ impl Switch {
     /// A switch, off, labelled `label`.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             checked: false,
@@ -147,7 +161,9 @@ impl Switch {
 }
 
 impl RenderOnce for Switch {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let size = self.size.unwrap_or_else(|| cx.density().size());
         let mut switch = KitSwitch::new(self.id)
             .label(self.label.clone())
@@ -160,7 +176,13 @@ impl RenderOnce for Switch {
             switch =
                 switch.on_change(move |checked: &bool, window: &mut Window, cx: &mut App| handler(checked, window, cx));
         }
-        switch
+        (switch).refine_style(&style)
+    }
+}
+
+impl Styled for Switch {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -171,6 +193,7 @@ type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 /// Follows [shadcn-svelte's radio group](https://www.shadcn-svelte.com/docs/components/radio-group).
 #[derive(IntoElement)]
 pub struct RadioGroup {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     options: Vec<SharedString>,
@@ -185,6 +208,7 @@ impl RadioGroup {
     /// A group with no option; `label` says what is chosen.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             options: Vec::new(),
@@ -240,7 +264,9 @@ impl RadioGroup {
 }
 
 impl RenderOnce for RadioGroup {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let size = self.size.unwrap_or_else(|| cx.density().size());
         let group = if self.horizontal {
             KitRadioGroup::horizontal((self.id.clone(), "radios"))
@@ -262,12 +288,19 @@ impl RenderOnce for RadioGroup {
         if let Some(handler) = self.on_change {
             group = group.on_change(move |index, window, cx| handler(index, window, cx));
         }
-        div()
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::RadioGroup)
             .aria_label(self.label)
-            .child(group)
+            .child(group))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for RadioGroup {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

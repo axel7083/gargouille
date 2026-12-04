@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -34,6 +35,7 @@ pub enum AgentState {
 /// An agent's state as a dot and a word: on a row, a tab, a session.
 #[derive(Debug, IntoElement)]
 pub struct AgentStatus {
+    style: StyleRefinement,
     id: ElementId,
     state: AgentState,
     label: SharedString,
@@ -43,6 +45,7 @@ impl AgentStatus {
     /// `state`, saying `label` (its translation: "Needs you", "Working"…).
     pub fn new(id: impl Into<ElementId>, state: AgentState, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             state,
             label: label.into(),
@@ -51,7 +54,9 @@ impl AgentStatus {
 }
 
 impl RenderOnce for AgentStatus {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         let color = match self.state {
             AgentState::NeedsYou => theme.warning,
@@ -59,7 +64,7 @@ impl RenderOnce for AgentStatus {
             AgentState::Done => theme.success,
             AgentState::Failed => theme.danger,
         };
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Status)
@@ -74,7 +79,14 @@ impl RenderOnce for AgentStatus {
                     .id((self.id, "label"))
                     .typography(Typography::Sm)
                     .text_color(color),
-            )
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for AgentStatus {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -84,6 +96,7 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// it suggests. Nothing it suggests runs until the user clicks.
 #[derive(IntoElement)]
 pub struct Brief {
+    style: StyleRefinement,
     id: ElementId,
     agent: SharedString,
     headline: SharedString,
@@ -107,6 +120,7 @@ impl Brief {
     /// A brief by `agent` ("Claude"), saying `headline`.
     pub fn new(id: impl Into<ElementId>, agent: impl Into<SharedString>, headline: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             agent: agent.into(),
             headline: headline.into(),
@@ -181,7 +195,9 @@ impl Brief {
 }
 
 impl RenderOnce for Brief {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let surfaces = cx.surfaces();
         let accent = surfaces.agent_border;
         let has_actions = !self.actions.is_empty();
@@ -202,7 +218,7 @@ impl RenderOnce for Brief {
                     None => button,
                 }
             });
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Article)
@@ -247,7 +263,14 @@ impl RenderOnce for Brief {
             })
             .when(self.provenance.is_some() || self.rating.is_some(), |brief| {
                 brief.child(footer(self.id.clone(), self.provenance, self.rating))
-            })
+            }))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Brief {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -318,6 +341,7 @@ const MESSAGE_GROUP: &str = "message";
 /// [bubble](https://www.shadcn-svelte.com/docs/components/bubble), on gpui-kit's.
 #[derive(IntoElement)]
 pub struct Message {
+    style: StyleRefinement,
     id: ElementId,
     author: Author,
     name: SharedString,
@@ -330,6 +354,7 @@ impl Message {
     /// A message by `author`, named `name` ("You", "Claude").
     pub fn new(id: impl Into<ElementId>, author: Author, name: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             author,
             name: name.into(),
@@ -363,7 +388,9 @@ impl Message {
 }
 
 impl RenderOnce for Message {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         // Its actions show on hover, and while the keyboard is on one of them: Tab reaches them.
         let focus = window.use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle());
         let focus = focus.read(cx).clone();
@@ -423,7 +450,7 @@ impl RenderOnce for Message {
                     ),
             )
         });
-        div()
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::Article)
@@ -441,7 +468,14 @@ impl RenderOnce for Message {
                     .when_some(header, KitMessage::header)
                     .content(content)
                     .when_some(footer, KitMessage::footer),
-            )
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Message {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -463,6 +497,7 @@ type RowRenderer = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement>;
 /// Follows [shadcn-svelte's message scroller](https://www.shadcn-svelte.com/docs/components/message-scroller), on gpui-kit's.
 #[derive(IntoElement)]
 pub struct Conversation {
+    style: StyleRefinement,
     id: ElementId,
     state: Entity<MessageScrollerState>,
     jump: SharedString,
@@ -479,6 +514,7 @@ impl Conversation {
         mut row: impl FnMut(usize, &mut Window, &mut App) -> E + 'static,
     ) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             state: state.clone(),
             jump: jump.into(),
@@ -488,10 +524,12 @@ impl Conversation {
 }
 
 impl RenderOnce for Conversation {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let mut row = self.row;
         let background = cx.surfaces().island;
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Log)
@@ -510,7 +548,14 @@ impl RenderOnce for Conversation {
                 .with_jump_button_label(self.jump)
                 .with_bottom_fade(background)
                 .size_full(),
-            )
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Conversation {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -526,6 +571,7 @@ impl std::fmt::Debug for Conversation {
 /// and name.
 #[derive(IntoElement)]
 pub struct ContextChip {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     leading: Option<AnyElement>,
@@ -536,6 +582,7 @@ impl ContextChip {
     /// A chip naming `label`.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             leading: None,
@@ -563,7 +610,9 @@ impl ContextChip {
 }
 
 impl RenderOnce for ContextChip {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         let (background, border, muted, hover, foreground) = (
             theme.background,
@@ -572,7 +621,7 @@ impl RenderOnce for ContextChip {
             theme.list_hover,
             theme.foreground,
         );
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Label)
@@ -605,7 +654,14 @@ impl RenderOnce for ContextChip {
                     .hover(move |button| button.bg(hover).text_color(foreground))
                     .on_click(move |event, window, cx| handler(event, window, cx))
                     .child(Icon::new(IconName::Close).size(Space::Md))
-            }))
+            })))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for ContextChip {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

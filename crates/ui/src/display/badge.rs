@@ -1,4 +1,6 @@
+use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, Window, div, relative};
 
@@ -13,6 +15,7 @@ const MAX: usize = 99;
 /// by gpui-kit, whose count is in fixed pixels and off centre.
 #[derive(IntoElement)]
 pub struct Badge {
+    style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     count: Option<usize>,
@@ -23,6 +26,7 @@ impl Badge {
     /// `count` on top of the child, hidden at zero; `label` says what it counts ("3 unread").
     pub fn count(id: impl Into<ElementId>, count: usize, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             count: Some(count),
@@ -33,6 +37,7 @@ impl Badge {
     /// A dot on top of the child; `label` says what it means ("New activity").
     pub fn dot(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
             count: None,
@@ -49,7 +54,9 @@ impl Badge {
 }
 
 impl RenderOnce for Badge {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         // A ring in the background colour keeps the badge apart from what it sits on.
         let mark = div()
@@ -90,7 +97,7 @@ impl RenderOnce for Badge {
                     .size(Space::Md),
             ),
         };
-        div()
+        (div()
             .id(self.id)
             .test_support()
             .role(Role::Status)
@@ -98,7 +105,14 @@ impl RenderOnce for Badge {
             .relative()
             .flex()
             .children(self.child)
-            .children(mark)
+            .children(mark))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Badge {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

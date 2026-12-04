@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
+use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
@@ -58,6 +60,7 @@ type PickHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 /// use them. Shown in a [`Popover`](crate::Popover) anchored to the field.
 #[derive(IntoElement)]
 pub struct SuggestionList {
+    style: StyleRefinement,
     id: ElementId,
     suggestions: Vec<Suggestion>,
     selected: Option<usize>,
@@ -70,6 +73,7 @@ impl SuggestionList {
     /// An empty list.
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             suggestions: Vec::new(),
             selected: None,
@@ -116,7 +120,9 @@ impl SuggestionList {
 }
 
 impl RenderOnce for SuggestionList {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         let (active, hover, border) = (theme.list_active, theme.list_hover, theme.border);
         let height = cx.density().row_height(Row::OneLine);
@@ -157,7 +163,7 @@ impl RenderOnce for SuggestionList {
                         .map(|detail| Label::secondary(detail).id((row, "detail")).flex_1().truncate()),
                 )
         });
-        div()
+        (div()
             .id(id.clone())
             .test_support()
             .role(Role::ListBox)
@@ -184,7 +190,14 @@ impl RenderOnce for SuggestionList {
                     .border_t_1()
                     .border_color(border)
                     .child(Label::secondary(hint).id((id, "hint")))
-            }))
+            })))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for SuggestionList {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

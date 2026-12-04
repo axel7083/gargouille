@@ -46,10 +46,9 @@ pub use gpui_kit::component::select::{SelectEvent, SelectState};
 pub use island::{ISLAND_GROUP, Island};
 pub use items::{
     AgentState, AgentStatus, Author, Brief, CheckRow, CheckState, Comment, Composer, ComposerEvent, ComposerState,
-    ComposerStatus, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation, DiffStat, ItemCard, ItemIcon,
-    ItemMark, ItemRef, ItemRow, LabelTag, LineStatus, LinkedItem, Marker, Message, Plan, Prompt, Questionnaire,
-    RelativeTime, Segment, SessionRow, SourceMark, StateTag, TimelineEvent, Trace, TraceLine, WorkspaceSwitcher,
-    tool_icon,
+    ComposerStatus, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation, DiffStat, ItemCard, ItemChip,
+    ItemIcon, ItemMark, ItemRow, LabelTag, LineStatus, LinkedItem, Marker, Message, Plan, Prompt, Questionnaire,
+    RelativeTime, Segment, SessionRow, SourceMark, StateTag, TimelineEvent, Trace, TraceLine, tool_icon,
 };
 pub use navigation::{
     AppFrame, Breadcrumb, Collapsible, DocumentHead, GroupedList, ListGroup, PanelHeader, Rail, RailItem, Resizable,

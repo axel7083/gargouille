@@ -6,8 +6,10 @@ use std::ops::Range;
 use gargouille_model::ItemKey;
 use gargouille_model::agent::Command;
 use gpui_kit::Focusable as _;
+use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::input::Position;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::input::{
     Enter, Escape, InlineToken, InlineTokenContext, InputEvent, MoveDown, MoveUp, TextareaState,
 };
@@ -18,7 +20,7 @@ use gpui_kit::{
     SharedString, Subscription, TestSupportExt as _, Window, div,
 };
 
-use super::{ItemMark, ItemRef};
+use super::{ItemChip, ItemMark};
 use crate::forms::typeahead::{Trigger, Typeahead};
 use crate::live;
 use crate::theme::ActiveSurfaces as _;
@@ -380,6 +382,7 @@ impl std::fmt::Debug for ComposerStatus {
 /// Follows the prompt input of [shadcn-svelte's AI elements](https://www.shadcn-svelte.com/docs/components).
 #[derive(IntoElement)]
 pub struct Composer {
+    style: StyleRefinement,
     id: ElementId,
     state: Entity<ComposerState>,
     label: SharedString,
@@ -404,6 +407,7 @@ impl Composer {
         stop: impl Into<SharedString>,
     ) -> Self {
         Self {
+            style: StyleRefinement::default(),
             id: id.into(),
             state: state.clone(),
             label: label.into(),
@@ -463,7 +467,9 @@ impl Composer {
 }
 
 impl RenderOnce for Composer {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
         let theme = cx.theme();
         let (border, muted, warning, foreground) =
             (theme.input, theme.muted_foreground, theme.warning, theme.foreground);
@@ -519,7 +525,7 @@ impl RenderOnce for Composer {
             self.stop,
         );
 
-        div()
+        (div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Form)
@@ -538,17 +544,9 @@ impl RenderOnce for Composer {
                 composer.child(div().flex().flex_wrap().gap(Space::Xs).children(self.attachments))
             })
             .map(|composer| match self.status {
-                ComposerStatus::Unavailable { reason, action } => composer.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(Space::Sm)
-                        .px(Space::Xs)
-                        .min_h(ControlSize::Lg.height())
-                        .child(Icon::new(IconName::CircleAlert).text_color(warning))
-                        .child(Label::new(reason).id((id.clone(), "reason")).flex_1())
-                        .children(action),
-                ),
+                ComposerStatus::Unavailable { reason, action } => {
+                    composer.child(unavailable_line(&id, reason, action, warning))
+                }
                 status => composer
                     .when_some(
                         match status {
@@ -570,7 +568,14 @@ impl RenderOnce for Composer {
                             .child(button),
                     ),
             })
-            .text_color(if unavailable { muted } else { foreground })
+            .text_color(if unavailable { muted } else { foreground }))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Composer {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 
@@ -612,6 +617,19 @@ fn suggestion_popover(
     )
 }
 
+/// Why the agent cannot be written to, and what fixes it.
+fn unavailable_line(id: &ElementId, reason: SharedString, action: Option<AnyElement>, color: Hsla) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(Space::Sm)
+        .px(Space::Xs)
+        .min_h(ControlSize::Lg.height())
+        .child(Icon::new(IconName::CircleAlert).text_color(color))
+        .child(Label::new(reason).id((id.clone(), "reason")).flex_1())
+        .children(action)
+}
+
 /// Why nothing can be sent now: the agent waits for an answer in the conversation.
 fn waiting_line(id: &ElementId, text: SharedString, color: Hsla) -> Div {
     div()
@@ -627,7 +645,7 @@ fn waiting_line(id: &ElementId, text: SharedString, color: Hsla) -> Div {
 fn token_chip(token: &InlineTokenContext, font: Pixels, line: Pixels) -> AnyElement {
     let text = token.token().text().clone();
     match token.token().id().parse::<ItemKey>() {
-        Ok(key) => ItemRef::new(
+        Ok(key) => ItemChip::new(
             ElementId::Name(format!("token-{}-{}", token.token().id(), token.range().start).into()),
             key,
             text,

@@ -1,0 +1,293 @@
+//! Stories of what a user reads.
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a story's canvas is a fixed size, not part of the interface"
+)]
+
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, Div, FontWeight, Window, div, rems, size};
+
+use super::Story;
+use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
+use crate::{
+    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Button, DescriptionList, Empty, IconName, Label, Progress,
+    Separator, Skeleton, Spinner, Tag, TagVariant,
+};
+
+pub(super) fn stories() -> Vec<Story> {
+    vec![
+        Story {
+            component: "Label",
+            name: "labels",
+            size: size(rems(24.), rems(9.)),
+            render: labels,
+        },
+        Story {
+            component: "Tag",
+            name: "tag-variants",
+            size: size(rems(40.), rems(3.)),
+            render: tag_variants,
+        },
+        Story {
+            component: "Tag",
+            name: "tag-sizes",
+            size: size(rems(20.), rems(3.)),
+            render: tag_sizes,
+        },
+        Story {
+            component: "Badge",
+            name: "badges",
+            size: size(rems(14.), rems(3.5)),
+            render: badges,
+        },
+        Story {
+            component: "Avatar",
+            name: "avatars",
+            size: size(rems(14.), rems(4.5)),
+            render: avatars,
+        },
+        Story {
+            component: "AvatarGroup",
+            name: "avatar-group",
+            size: size(rems(14.), rems(3.)),
+            render: avatar_group,
+        },
+        Story {
+            component: "Separator",
+            name: "separators",
+            size: size(rems(24.), rems(9.5)),
+            render: separators,
+        },
+        Story {
+            component: "Skeleton",
+            name: "skeleton",
+            size: size(rems(24.), rems(4.)),
+            render: skeleton,
+        },
+        Story {
+            component: "Spinner",
+            name: "spinners",
+            size: size(rems(10.), rems(3.)),
+            render: spinners,
+        },
+        Story {
+            component: "Progress",
+            name: "progress",
+            size: size(rems(24.), rems(5.)),
+            render: progress,
+        },
+        Story {
+            component: "Empty",
+            name: "empty",
+            size: size(rems(30.), rems(16.)),
+            render: empty,
+        },
+        Story {
+            component: "Alert",
+            name: "alerts",
+            size: size(rems(36.), rems(22.)),
+            render: alerts,
+        },
+        Story {
+            component: "DescriptionList",
+            name: "description-lists",
+            size: size(rems(36.), rems(17.)),
+            render: description_lists,
+        },
+    ]
+}
+
+/// Things side by side, centred on a line.
+fn row() -> Div {
+    div().flex().flex_wrap().items_center().gap(Space::Sm)
+}
+
+/// Things one under the other.
+fn column() -> Div {
+    div().flex().flex_col().gap(Space::Md)
+}
+
+fn labels(_: &mut Window, _: &mut App) -> AnyElement {
+    column()
+        .gap(Space::Xs)
+        .child(Label::new("A section title").font_weight(FontWeight::SEMIBOLD))
+        .child(Label::new("Body text, the default"))
+        .child(
+            Label::new("Secondary text, muted")
+                .typography(Typography::Sm)
+                .muted(true),
+        )
+        .child(
+            Label::new("A label above a field")
+                .typography(Typography::Sm)
+                .font_weight(FontWeight::MEDIUM),
+        )
+        .child(Label::new("acme/widget#42").typography(Typography::Mono))
+        .into_any_element()
+}
+
+fn tag_variants(_: &mut Window, _: &mut App) -> AnyElement {
+    let variants = [
+        (TagVariant::Primary, "Primary"),
+        (TagVariant::Secondary, "Secondary"),
+        (TagVariant::Outline, "Outline"),
+        (TagVariant::Destructive, "Destructive"),
+        (TagVariant::Success, "Success"),
+        (TagVariant::Warning, "Warning"),
+        (TagVariant::Info, "Info"),
+    ];
+    row()
+        .children(variants.map(|(variant, label)| Tag::new(label, label).variant(variant)))
+        .into_any_element()
+}
+
+fn tag_sizes(_: &mut Window, _: &mut App) -> AnyElement {
+    let sizes = [
+        (ControlSize::Sm, "sm"),
+        (ControlSize::Md, "md"),
+        (ControlSize::Lg, "lg"),
+    ];
+    row()
+        .children(sizes.map(|(size, name)| Tag::new(name, "bug").size(size)))
+        .into_any_element()
+}
+
+fn badges(_: &mut Window, _: &mut App) -> AnyElement {
+    row()
+        .gap(Space::Lg)
+        .child(Badge::count("count", 3, "3 unread").child(Button::icon("inbox", IconName::Inbox, "Inbox")))
+        .child(Badge::count("many", 120, "120 unread").child(Button::icon("bell", IconName::Bell, "Notifications")))
+        .child(Badge::dot("dot", "New activity").child(Button::icon("settings", IconName::Settings, "Settings")))
+        .into_any_element()
+}
+
+fn avatars(_: &mut Window, _: &mut App) -> AnyElement {
+    let sizes = [
+        (ControlSize::Sm, "sm"),
+        (ControlSize::Md, "md"),
+        (ControlSize::Lg, "lg"),
+    ];
+    row()
+        .children(sizes.map(|(size, name)| Avatar::new(name, "Ada Lovelace").size(size)))
+        .child(Avatar::new("other", "Grace Hopper"))
+        .into_any_element()
+}
+
+fn avatar_group(_: &mut Window, _: &mut App) -> AnyElement {
+    let names = [
+        "Ada Lovelace",
+        "Grace Hopper",
+        "Alan Turing",
+        "Edsger Dijkstra",
+        "Barbara Liskov",
+    ];
+    names
+        .into_iter()
+        .fold(AvatarGroup::new("reviewers", "Reviewers"), |group, name| {
+            group.child(Avatar::new(name, name))
+        })
+        .into_any_element()
+}
+
+fn separators(_: &mut Window, _: &mut App) -> AnyElement {
+    column()
+        .child(Label::new("Above"))
+        .child(Separator::horizontal())
+        .child(Separator::horizontal().label("or"))
+        .child(
+            row()
+                .h(Space::Xl)
+                .child(Label::new("Left"))
+                .child(Separator::vertical())
+                .child(Label::new("Right")),
+        )
+        .into_any_element()
+}
+
+fn skeleton(_: &mut Window, _: &mut App) -> AnyElement {
+    row()
+        .items_start()
+        .gap(Space::Md)
+        .child(div().size(Space::Xxl).flex_shrink_0().child(Skeleton::block()))
+        .child(
+            column()
+                .flex_1()
+                .gap(Space::Sm)
+                .child(Skeleton::text(Typography::Md))
+                .child(div().w_1_2().child(Skeleton::text(Typography::Sm))),
+        )
+        .into_any_element()
+}
+
+fn spinners(_: &mut Window, _: &mut App) -> AnyElement {
+    let sizes = [
+        (ControlSize::Sm, "sm"),
+        (ControlSize::Md, "md"),
+        (ControlSize::Lg, "lg"),
+    ];
+    row()
+        .gap(Space::Md)
+        .children(sizes.map(|(size, name)| Spinner::new(name, "Syncing").size(size)))
+        .into_any_element()
+}
+
+fn progress(_: &mut Window, _: &mut App) -> AnyElement {
+    column()
+        .child(Progress::new("none", "Downloading").value(0.))
+        .child(Progress::new("some", "Downloading").value(40.))
+        .child(Progress::new("all", "Downloading").value(100.))
+        .into_any_element()
+}
+
+fn empty(_: &mut Window, _: &mut App) -> AnyElement {
+    Empty::new("empty", IconName::Inbox, "Nothing needs you")
+        .description("New notifications show up here as they arrive.")
+        .action(Button::new("refresh", "Refresh").leading_icon(IconName::RefreshCw))
+        .into_any_element()
+}
+
+fn alerts(_: &mut Window, _: &mut App) -> AnyElement {
+    column()
+        .child(Alert::new(
+            "info",
+            AlertVariant::Info,
+            "Syncing runs every five minutes.",
+        ))
+        .child(Alert::new(
+            "success",
+            AlertVariant::Success,
+            "All feeds are up to date.",
+        ))
+        .child(
+            Alert::new("warning", AlertVariant::Warning, "The GitHub token expires in 3 days.")
+                .title("Token expiring")
+                .on_close(|_, _, _| {}),
+        )
+        .child(Alert::new("destructive", AlertVariant::Destructive, "Jira refused the token.").title("Sync failed"))
+        .child(Alert::new("banner", AlertVariant::Info, "A new version is ready.").banner(true))
+        .into_any_element()
+}
+
+fn description_lists(_: &mut Window, _: &mut App) -> AnyElement {
+    column()
+        .child(
+            DescriptionList::new("facts", "Details")
+                .item("Repository", "acme/widget")
+                .item("Author", "Ada Lovelace")
+                .item("Updated", "2 hours ago"),
+        )
+        .child(
+            div().w(Width::ListPane).child(
+                DescriptionList::new("facts-grid", "Details")
+                    .vertical(true)
+                    .bordered(true)
+                    .columns(2)
+                    .item("Status", "In review")
+                    .item("Priority", "High")
+                    .item("Sprint", "Sprint 12")
+                    .item("Points", "3"),
+            ),
+        )
+        .into_any_element()
+}

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use gargouille_model::{Care, ItemKey};
 use gargouille_ui::tokens::Width;
-use gargouille_ui::{EmptyState, ItemIcon, ListRow, StateBadge};
+use gargouille_ui::{Empty, ItemIcon, ListRow, StateBadge};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::prelude::*;
@@ -203,7 +203,7 @@ impl InboxView {
         } else {
             (text("inbox.loading"), SharedString::default())
         };
-        EmptyState::new("inbox-empty", IconName::Inbox, title)
+        Empty::new("inbox-empty", IconName::Inbox, title)
             .description(description)
             .into_any_element()
     }
@@ -215,7 +215,7 @@ impl Render for InboxView {
         let (border, background) = (theme.border, theme.background);
         let panel = match &self.panel {
             Some(panel) => panel.clone().into_any_element(),
-            None => EmptyState::new("item-none", IconName::Inbox, text("item.none")).into_any_element(),
+            None => Empty::new("item-none", IconName::Inbox, text("item.none")).into_any_element(),
         };
         div()
             .id("inbox")

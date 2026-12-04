@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gargouille_engine::Engine;
 use gargouille_platform::AppIdentity;
-use gargouille_ui::EmptyState;
+use gargouille_ui::Empty;
 use gargouille_ui::theme;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -274,7 +274,7 @@ impl Render for Workspace {
                 v_flex()
                     .size_full()
                     .child(
-                        EmptyState::new("engine-failed", IconName::CircleAlert, text("engine.failed"))
+                        Empty::new("engine-failed", IconName::CircleAlert, text("engine.failed"))
                             .description(error.clone()),
                     )
                     .child(

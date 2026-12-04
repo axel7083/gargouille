@@ -9,13 +9,16 @@
 )]
 
 use gargouille_model::{ItemState, ItemType};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, FontWeight, Rems, Size, Window, div, rems, size};
 
 use crate::tokens::{Radius, Space, Typography, TypographyExt as _};
-use crate::{Card, EmptyState, ItemIcon, ListRow, MetaLabel, StateBadge};
+use crate::{Card, ItemIcon, ListRow, MetaLabel, StateBadge};
+
+mod actions;
+mod display;
 
 /// One state of one component.
 #[derive(Debug, Clone, Copy)]
@@ -33,6 +36,15 @@ pub struct Story {
 /// All stories, in the order the gallery shows them.
 #[must_use]
 pub fn stories() -> Vec<Story> {
+    let mut stories = foundations();
+    stories.extend(actions::stories());
+    stories.extend(display::stories());
+    stories.extend(items());
+    stories
+}
+
+/// The tokens.
+fn foundations() -> Vec<Story> {
     vec![
         Story {
             component: "Space",
@@ -58,6 +70,12 @@ pub fn stories() -> Vec<Story> {
             size: size(rems(26.), rems(5.)),
             render: radius_scale,
         },
+    ]
+}
+
+/// The components shown before the catalogue, rebuilt later (#110).
+fn items() -> Vec<Story> {
+    vec![
         Story {
             component: "MetaLabel",
             name: "meta-label",
@@ -104,12 +122,6 @@ pub fn stories() -> Vec<Story> {
             name: "list-rows",
             size: size(rems(30.), rems(10.5)),
             render: list_rows,
-        },
-        Story {
-            component: "EmptyState",
-            name: "empty-state",
-            size: size(rems(24.), rems(12.)),
-            render: empty_state,
         },
     ]
 }
@@ -307,12 +319,6 @@ fn list_rows(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-fn empty_state(_: &mut Window, _: &mut App) -> AnyElement {
-    EmptyState::new("empty", IconName::Inbox, "Nothing needs you")
-        .description("New notifications show up here as they arrive.")
-        .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeSet, HashSet};
@@ -322,15 +328,22 @@ mod tests {
     /// The tokens that have stories, besides the components.
     const TOKENS: [&str; 3] = ["Space", "Typography", "Radius"];
 
-    /// The type names of the components: the structs deriving `IntoElement` in `src/`.
+    /// The type names of the components: the structs deriving `IntoElement` under `src/`.
     fn components() -> BTreeSet<String> {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut names = BTreeSet::new();
-        for entry in std::fs::read_dir(src).expect("src/ is readable") {
-            let path = entry.expect("src/ is readable").path();
-            if path.extension().is_none_or(|extension| extension != "rs") {
-                continue;
+        let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut files = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).expect("src/ is readable") {
+                let path = entry.expect("src/ is readable").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    files.push(path);
+                }
             }
+        }
+        for path in files {
             let text = std::fs::read_to_string(&path).expect("a source file is readable");
             let mut derives_element = false;
             for line in text.lines().map(str::trim) {

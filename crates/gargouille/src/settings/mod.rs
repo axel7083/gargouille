@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gargouille_engine::{NewConnection, SourcesConfig, SourcesFile, account};
 use gargouille_source::{Auth, ConnectionConfig, FeedConfig, TokenUse};
-use gargouille_ui::{Card, EmptyState, MetaLabel};
+use gargouille_ui::{Card, Empty, MetaLabel};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::form::{field, v_form};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -409,7 +409,7 @@ impl SettingsView {
         let sources = match &self.sources {
             Ok(sources) => sources,
             Err(error) => {
-                return EmptyState::new(
+                return Empty::new(
                     "settings-unreadable",
                     IconName::CircleAlert,
                     text("settings.unreadable"),
@@ -419,7 +419,7 @@ impl SettingsView {
             }
         };
         if sources.connections.is_empty() {
-            return EmptyState::new("settings-none", IconName::Inbox, text("settings.none"))
+            return Empty::new("settings-none", IconName::Inbox, text("settings.none"))
                 .description(text("settings.none.description"))
                 .into_any_element();
         }

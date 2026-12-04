@@ -1,0 +1,213 @@
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button as KitButton, ButtonVariant as KitVariant, ButtonVariants as _};
+use gpui_kit::component::{Disableable as _, IconName, Selectable as _, Sizable as _};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, ClickEvent, ElementId, SharedString, StyleRefinement, Window};
+
+use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
+
+pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Where a button or toggle shows an icon.
+pub(crate) enum Icon {
+    /// The label alone.
+    None,
+    /// An icon, then the label.
+    Leading(IconName),
+    /// The icon alone; the label is the accessible name and the tooltip.
+    Alone(IconName),
+}
+
+/// What a [`Button`] looks like, by how much it stands out.
+///
+/// Follows [shadcn-svelte's button](https://www.shadcn-svelte.com/docs/components/button).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ButtonVariant {
+    /// The one emphasised commitment of a place: Save, Merge.
+    Primary,
+    /// A second action beside a primary one.
+    Secondary,
+    /// The default: an action among others.
+    #[default]
+    Outline,
+    /// Low emphasis: toolbars, actions repeated on every row.
+    Ghost,
+    /// Destroys or removes something: Delete, Remove.
+    Destructive,
+    /// Leaves the app: a web page, documentation.
+    Link,
+}
+
+/// A button: a text, an icon and a text, or an icon alone.
+///
+/// Its label is its accessible name; an icon-only button shows it as a tooltip. Drawn at the
+/// density's [`ControlSize`] unless given one.
+///
+/// ```ignore
+/// Button::new("save", text("settings.save")).variant(ButtonVariant::Primary).on_click(|_, _, _| {})
+/// Button::icon("refresh", IconName::Redo, text("inbox.refresh")).variant(ButtonVariant::Ghost)
+/// ```
+#[derive(IntoElement)]
+pub struct Button {
+    id: ElementId,
+    label: SharedString,
+    icon: Icon,
+    variant: ButtonVariant,
+    size: Option<ControlSize>,
+    disabled: bool,
+    loading: bool,
+    selected: bool,
+    tooltip: Option<SharedString>,
+    on_click: Option<ClickHandler>,
+    style: StyleRefinement,
+}
+
+impl Button {
+    /// A button showing `label`.
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: Icon::None,
+            variant: ButtonVariant::default(),
+            size: None,
+            disabled: false,
+            loading: false,
+            selected: false,
+            tooltip: None,
+            on_click: None,
+            style: StyleRefinement::default(),
+        }
+    }
+
+    /// A button showing `icon` alone; `label` is its accessible name and its tooltip.
+    pub fn icon(id: impl Into<ElementId>, icon: IconName, label: impl Into<SharedString>) -> Self {
+        let mut button = Self::new(id, label);
+        button.icon = Icon::Alone(icon);
+        button
+    }
+
+    /// An icon before the label.
+    #[must_use]
+    pub fn leading_icon(mut self, icon: IconName) -> Self {
+        self.icon = Icon::Leading(icon);
+        self
+    }
+
+    /// How much it stands out.
+    #[must_use]
+    pub fn variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    /// Its size, instead of the density's.
+    #[must_use]
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    /// Whether it can be clicked.
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Whether its action is running: a spinner replaces the icon, and it cannot be clicked.
+    #[must_use]
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    /// Whether it is the selected one of a set.
+    #[must_use]
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// A tooltip; an icon-only button has its label as tooltip already.
+    #[must_use]
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    /// What a click does.
+    #[must_use]
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// gpui-kit's button at `size`, for this one and for [`ButtonGroup`](crate::ButtonGroup).
+    pub(crate) fn into_kit(self, size: ControlSize) -> KitButton {
+        let variant = match self.variant {
+            ButtonVariant::Primary => KitVariant::Primary,
+            ButtonVariant::Secondary => KitVariant::Secondary,
+            ButtonVariant::Outline => KitVariant::Default,
+            ButtonVariant::Ghost => KitVariant::Ghost,
+            ButtonVariant::Destructive => KitVariant::Danger,
+            ButtonVariant::Link => KitVariant::Link,
+        };
+        let icon_only = matches!(self.icon, Icon::Alone(_));
+        let tooltip = self.tooltip.or_else(|| icon_only.then(|| self.label.clone()));
+        let mut button = KitButton::new(self.id)
+            .with_variant(variant)
+            .with_size(size.content())
+            .accessibility_label(self.label.clone())
+            .disabled(self.disabled)
+            .loading(self.loading)
+            .selected(self.selected);
+        if self.variant == ButtonVariant::Outline {
+            button = button.outline();
+        }
+        match self.icon {
+            Icon::None => button = button.label(self.label),
+            Icon::Leading(icon) => button = button.icon(icon).label(self.label),
+            Icon::Alone(icon) => button = button.icon(icon),
+        }
+        if let Some(tooltip) = tooltip {
+            button = button.tooltip(tooltip);
+        }
+        if let Some(handler) = self.on_click {
+            button = button.on_click(move |event, window, cx| handler(event, window, cx));
+        }
+        // The control grows with its size, its icon does not (gpui-kit grows both).
+        button = button.h(size.height()).typography(size.typography());
+        button = if icon_only {
+            button.w(size.height()).px_0()
+        } else {
+            button.px(size.padding_x())
+        };
+        button.style().refine(&self.style);
+        button
+    }
+}
+
+impl Styled for Button {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let size = self.size.unwrap_or_else(|| cx.density().size());
+        self.into_kit(size)
+    }
+}
+
+impl std::fmt::Debug for Button {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Button")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("variant", &self.variant)
+            .finish_non_exhaustive()
+    }
+}

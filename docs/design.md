@@ -24,7 +24,8 @@ and stored in rems, so the whole interface scales with the base.
 | `Typography` | `Xs` 11/16, `Sm` 12/16, `Md` 14/20, `Lg` 16/24, `Xl` 20/28, `Mono` 13/20 (size/line height) | `.typography(Typography::Md)`; the weight is set where the text is used (below) |
 | `Radius` | `Sm` 3, `Md` 4, `Lg` 8, `Xl` 10, `Full` | `Sm` inside controls, `Md` controls, `Lg` cards, popovers and menus, `Xl` islands and dialogs, `Full` pills and circles only |
 | `Width` | `ListPane` 420 | Regions of the window |
-| `Density` | `Compact` (default), `Comfortable` | The components' default `Size` (`Medium`, `Large`) and row heights: `OneLine` 28 or 32, `TwoLines` 44 or 52 |
+| `ControlSize` | `Sm`, `Md`, `Lg` | A control's text, icon, padding and hit target together |
+| `Density` | `Compact` (default), `Comfortable` | The controls' default `ControlSize` (`Md`, `Lg`) and row heights: `OneLine` 28 or 32, `TwoLines` 44 or 52 |
 
 Text, by use:
 
@@ -68,8 +69,39 @@ notifications, dialogs, sheets.
 
 ## Components
 
-The components below come before the catalogue and are being rebuilt on the foundations
-([#110](https://github.com/axel7083/gargouille/issues/110)).
+Each component follows a shadcn-svelte page and builds on gpui-kit. A control takes the density's
+`ControlSize` unless given one; a component that has a name takes it as its accessible label.
+
+### Actions
+
+| Component | For | Follows | Variants and states |
+|---|---|---|---|
+| `Button` | An action: a label, an icon and a label, or an icon alone (its label becomes the tooltip) | [Button](https://www.shadcn-svelte.com/docs/components/button) | `Primary` (the one commitment of a place), `Secondary`, `Outline` (default), `Ghost`, `Destructive`, `Link`; `Sm`, `Md`, `Lg`; disabled, loading, selected |
+| `ButtonGroup` | Buttons joined into one control | [Button Group](https://www.shadcn-svelte.com/docs/components/button-group) | horizontal or vertical |
+| `Toggle` | A button that stays pressed: a filter, a view option | [Toggle](https://www.shadcn-svelte.com/docs/components/toggle) | ghost or outline; checked, disabled; icon alone |
+| `ToggleGroup` | Several filters, or one choice among a few | [Toggle Group](https://www.shadcn-svelte.com/docs/components/toggle-group) | single, segmented, outline |
+| `Kbd` | A keyboard shortcut, as the platform writes it | [Kbd](https://www.shadcn-svelte.com/docs/components/kbd) | |
+| `Link` | A way out of the app: a web page, documentation. Inside the app, a `Button` | [Button, link](https://www.shadcn-svelte.com/docs/components/button) | |
+
+### Display
+
+| Component | For | Follows | Variants and states |
+|---|---|---|---|
+| `Label` | Text, in a step of the type scale | [Typography](https://www.shadcn-svelte.com/docs/components/typography) | any `Typography` step and weight; muted |
+| `Tag` | A short fact in a pill: a state, a kind | [Badge](https://www.shadcn-svelte.com/docs/components/badge) | `Primary`, `Secondary` (default), `Outline`, `Destructive`, `Success`, `Warning`, `Info`; `Sm`, `Md`, `Lg` |
+| `Badge` | A count or a dot on top of something | gpui-kit's badge | count (99+ beyond), dot |
+| `Avatar`, `AvatarGroup` | A person, or several overlapping | [Avatar](https://www.shadcn-svelte.com/docs/components/avatar) | initials or a picture; `Sm`, `Md`, `Lg`; a limit before an ellipsis |
+| `Separator` | A line between groups | [Separator](https://www.shadcn-svelte.com/docs/components/separator) | horizontal, vertical, with a word |
+| `Skeleton` | The shape of something loading | [Skeleton](https://www.shadcn-svelte.com/docs/components/skeleton) | a line of text, a block |
+| `Spinner` | Something running for an unknown time | [Spinner](https://www.shadcn-svelte.com/docs/components/spinner) | `Sm`, `Md`, `Lg` |
+| `Progress` | How far something has got | [Progress](https://www.shadcn-svelte.com/docs/components/progress) | a value, or indeterminate |
+| `Empty` | A place with nothing in it, and what to do about it | [Empty](https://www.shadcn-svelte.com/docs/components/empty) | with a description, with an action |
+| `Alert` | A message that stays until it no longer applies | [Alert](https://www.shadcn-svelte.com/docs/components/alert) | `Info`, `Success`, `Warning`, `Destructive`; a title, a banner, closable |
+| `DescriptionList` | Facts as names and values | gpui-kit's description list | beside or above, columns, bordered |
+
+### Items
+
+Shown before the catalogue, rebuilt on it later ([#110](https://github.com/axel7083/gargouille/issues/110)).
 
 | Component | For | Notes |
 |---|---|---|
@@ -78,7 +110,6 @@ The components below come before the catalogue and are being rebuilt on the foun
 | `ListRow` | One row of a list: icon, title, a meta line, trailing badges | The density's `TwoLines` height, so virtual lists can draw only what is visible; role `ListItem`, selected state for assistive technology |
 | `ItemIcon` | What an item is, in the colour of its state | Pull request (open, draft, merged, closed), issue, ticket |
 | `StateBadge` | An item's state as a word | Role `Status` |
-| `EmptyState` | A place with nothing in it, and what to do about it | Role `Status` |
 
 ## Icons
 

@@ -1343,10 +1343,20 @@ impl Writer<'_> {
                     i64::try_from(*used).unwrap_or(i64::MAX),
                     i64::try_from(*size).unwrap_or(i64::MAX),
                 );
-                let (amount, currency) = (
-                    cost.as_ref().map(|cost| cost.amount),
-                    cost.as_ref().map(|cost| &cost.currency),
-                );
+                let cost = match cost {
+                    // The cost told before stays.
+                    Patch::Unchanged => {
+                        return self.latest_state(
+                            key,
+                            "usage_used = ?2, usage_size = ?3",
+                            "(usage_used, usage_size) IS NOT (?2, ?3)",
+                            &[&used, &size],
+                        );
+                    }
+                    Patch::Cleared => None,
+                    Patch::Set(cost) => Some(cost),
+                };
+                let (amount, currency) = (cost.map(|cost| cost.amount), cost.map(|cost| &cost.currency));
                 self.latest_state(
                     key,
                     "usage_used = ?2, usage_size = ?3, cost_amount = ?4, cost_currency = ?5",
@@ -1360,7 +1370,9 @@ impl Writer<'_> {
                 summary,
                 error,
             } => self.patch_compaction(key, id, now, |stored_status, stored_summary, stored_error| {
-                *stored_status = status.clone();
+                if let Some(status) = status {
+                    stored_status.clone_from(status);
+                }
                 apply_patch(stored_summary, summary, Vec::new);
                 apply_patch_option(stored_error, error);
             }),

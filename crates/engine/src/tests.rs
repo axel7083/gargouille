@@ -1293,6 +1293,50 @@ fn what_an_agent_tells_about_its_session_is_published() {
     futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
+/// v2 patches: a field left out is unchanged, `null` clears it; stored so.
+#[test]
+fn patches_keep_what_they_leave_out_and_clear_what_they_null() {
+    use gargouille_model::agent::{CompactionStatus, Entry, SummaryContent};
+
+    let dir = TempDir::new();
+    let engine = start_with_fake_agent(&dir, &["--protocol", "2"]);
+    let session = start_session(&engine, &dir).unwrap();
+
+    futures::executor::block_on(engine.prompt_text(session, "patches".into())).unwrap();
+
+    let transcript = futures::executor::block_on(engine.session(session)).unwrap().unwrap();
+    let usage = transcript.usage.unwrap();
+    // The usage without a cost keeps the one told before.
+    assert_eq!(usage.used, 20);
+    assert_eq!(usage.cost.map(|cost| cost.amount), Some(0.5));
+    let compaction = transcript
+        .entries
+        .iter()
+        .find_map(|entry| match &entry.entry {
+            Entry::Compaction { status, summary, .. } => Some((status.clone(), summary.clone())),
+            _ => None,
+        })
+        .unwrap();
+    // The summary alone: still completed.
+    assert_eq!(
+        compaction,
+        (
+            CompactionStatus::Completed,
+            vec![SummaryContent::Text("kept, again".into())]
+        )
+    );
+
+    futures::executor::block_on(engine.prompt_text(session, "patches-clear".into())).unwrap();
+
+    let usage = futures::executor::block_on(engine.session(session))
+        .unwrap()
+        .unwrap()
+        .usage
+        .unwrap();
+    assert_eq!((usage.used, usage.cost), (30, None));
+    futures::executor::block_on(engine.close_session(session)).unwrap();
+}
+
 #[test]
 fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_cancelled() {
     use gargouille_model::agent::{StopReason, ToolStatus, Update};

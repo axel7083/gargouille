@@ -286,7 +286,9 @@ async fn sessions_tell_each_other_and_each_has_its_own_usage() {
     // Usage is each session's own: never summed.
     let usage = |session: &SessionId| {
         about(&events, session).into_iter().find_map(|update| match update {
-            Update::Usage { cost, .. } => cost.clone(),
+            Update::Usage {
+                cost: Patch::Set(cost), ..
+            } => Some(cost.clone()),
             _ => None,
         })
     };

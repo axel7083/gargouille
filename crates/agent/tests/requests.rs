@@ -530,23 +530,41 @@ async fn cancelling_the_turn_answers_what_waits_cancelled() {
     ));
 }
 
+/// `stop` while a turn waits for the user: what waits is answered "cancelled", and the turn
+/// ends though the agent never ends it (`permission-wait` waits for a `session/cancel` `stop`
+/// does not send).
 #[tokio::test]
 async fn stopping_answers_what_waits_cancelled() {
     let (connection, session, mut events) = session().await;
 
-    let (_stop, id) = tokio::join!(connection.prompt_text(&session, "permission"), async {
-        let request = events.permission().await;
-        connection.stop().await.unwrap();
-        request.id
-    });
+    let turn = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(connection.prompt_text(&session, "permission-wait"), async {
+            let mut ids: Vec<RequestId> = Vec::new();
+            for _ in 0..2 {
+                ids.push(match events.asked().await.update {
+                    Update::PermissionRequested(request) => request.id,
+                    Update::QuestionAsked(question) => question.id,
+                    _ => unreachable!(),
+                });
+            }
+            connection.stop().await.unwrap();
+            ids.sort();
+            ids
+        })
+    })
+    .await;
 
-    assert_eq!(events.closed(), [(id, CloseReason::Stopped)]);
-    let states = events.states();
-    // Over v2 the agent tells the states: its turn goes on with the answer "cancelled".
+    let (stop, ids) = turn.expect("the turn ends when the connection stops");
+    let mut closed = events.closed();
+    closed.sort_by_key(|(id, _)| *id);
+    assert_eq!(closed, [(ids[0], CloseReason::Stopped), (ids[1], CloseReason::Stopped)]);
     if over_v2() {
-        assert!(matches!(states.last(), Some(SessionState::Idle { .. })), "{states:?}");
+        // `stop` closes the session (v2's baseline): its turn ends cancelled.
+        assert_eq!(stop.unwrap(), StopReason::Cancelled);
         return;
     }
+    assert!(matches!(stop, Err(Error::Stopped)), "{stop:?}");
+    let states = events.states();
     // Never `Running` again: the turn ends, however the agent ended it.
     assert_eq!(states[..2], [SessionState::Running, SessionState::RequiresAction]);
     assert!(matches!(states[2..], [SessionState::Idle { .. }]), "{states:?}");

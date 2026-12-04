@@ -5,7 +5,8 @@
 //!   an unknown session `-32002`, a block not advertised `-32602`), then echoed (`user_message`),
 //!   then `running`; the v1 answer ends the turn: `idle` with its stop reason, `error` with the
 //!   error for a v1 error (`cancelled` once cancelled);
-//! - `tool_call` is the first `tool_call_update`; a v1 diff is `changes` and a `git_patch`; a
+//! - `tool_call` is the first `tool_call_update`; a usage without a cost has it `null` (v1 tells
+//!   the whole usage, v2 a patch); a v1 diff is `changes` and a `git_patch`; a
 //!   permission request has a `title` (the tool call's) and the tool call as `subject`, its
 //!   session `requires_action` while it waits during a turn, `running` again once answered;
 //! - a question scoped to `initialize` names the v2 request; an answer of an action it does not
@@ -18,6 +19,8 @@
 //!   unasked;
 //! - `session/resume` sends the session's state before its answer; `replayFrom` is refused
 //!   `-32602` (no replay).
+//!
+//! The prompts `patches` and `patches-clear` are v2's own ([`patches`]): never passed on.
 //!
 //! Listing, resuming and closing are v2's baseline: advertised with `session`, refused by the v1
 //! agent when its options do not have them.
@@ -126,6 +129,26 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 fn invalid(what: impl Into<String>) -> agent_client_protocol::Error {
     agent_client_protocol::Error::invalid_params().data(what.into())
+}
+
+/// The updates of a prompt only v2 has words for, if `prompt` is one:
+/// - `patches`: usage with a cost, then without (unchanged); compaction `cmp-1` completed with a
+///   summary, then its summary alone (its status unchanged);
+/// - `patches-clear`: usage with its cost `null` (cleared).
+fn patches(prompt: &str) -> Option<Vec<Json>> {
+    let summary = |text: &str| json!([{ "type": "text", "text": text }]);
+    match prompt {
+        "patches" => Some(vec![
+            json!({ "sessionUpdate": "usage_update", "used": 10, "size": 100, "cost": { "amount": 0.5, "currency": "USD" } }),
+            json!({ "sessionUpdate": "usage_update", "used": 20, "size": 100 }),
+            json!({ "sessionUpdate": "compaction_update", "compactionId": "cmp-1", "status": "completed", "summary": summary("kept") }),
+            json!({ "sessionUpdate": "compaction_update", "compactionId": "cmp-1", "summary": summary("kept, again") }),
+        ]),
+        "patches-clear" => Some(vec![
+            json!({ "sessionUpdate": "usage_update", "used": 30, "size": 100, "cost": null }),
+        ]),
+        _ => None,
+    }
 }
 
 fn session_update(session: &str, update: Json) -> UntypedMessage {
@@ -533,6 +556,21 @@ impl Bridge {
             &session,
             json!({ "sessionUpdate": "state_update", "state": "running" }),
         ))?;
+        // What only v2 says: patches leaving a field unchanged, or clearing it.
+        let text = blocks.first().and_then(|block| match block {
+            v1::ContentBlock::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        });
+        if let Some(updates) = text.and_then(patches) {
+            for update in updates {
+                outer.send_notification(session_update(&session, update))?;
+            }
+            lock(&self.state).running.remove(&session);
+            return outer.send_notification(session_update(
+                &session,
+                json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }),
+            ));
+        }
         let turn = self.inner()?.send_request(UntypedMessage::new(
             "session/prompt",
             json!({ "sessionId": session, "prompt": blocks }),
@@ -762,6 +800,12 @@ fn update_v2(update: &Json) -> Option<Json> {
                         input["type"] = json!("text");
                     }
                 }
+            }
+        }
+        // v1 tells the whole usage; a v2 patch leaving the cost out would keep the one before.
+        "usage_update" => {
+            if update.get("cost").is_none() {
+                update["cost"] = Json::Null;
             }
         }
         "current_mode_update" => return None,

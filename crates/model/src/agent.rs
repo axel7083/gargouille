@@ -94,8 +94,9 @@ pub enum Update {
         used: u64,
         /// The context's size, in tokens.
         size: u64,
-        /// What the session has cost so far, when the agent says.
-        cost: Option<Cost>,
+        /// What the session has cost so far: a patch (unchanged when the agent leaves it out,
+        /// `Cleared` when it no longer says).
+        cost: Patch<Cost>,
     },
     /// Something for the user to see now, not part of the conversation: the agent never replays
     /// it, and nothing depends on it being seen. Gargouille's own transcript keeps it where it
@@ -114,8 +115,8 @@ pub enum Update {
     Compaction {
         /// Its id, unique in the session.
         id: String,
-        /// Where it stands.
-        status: CompactionStatus,
+        /// Where it stands; `None` leaves it (in progress for one first seen).
+        status: Option<CompactionStatus>,
         /// What the context keeps, replaced whole; `Cleared` empties it.
         summary: Patch<Vec<SummaryContent>>,
         /// What went wrong, for the user.

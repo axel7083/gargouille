@@ -608,6 +608,75 @@ async fn an_agent_exiting_mid_turn_crashed_with_the_end_of_its_stderr() {
     connection.stop().await.unwrap();
 }
 
+/// The crash read after everything the agent sent before it: over v2, the prompt's answer
+/// (`{messageId}`) and `running`, then nothing but the end of its output. The turn ends all the
+/// same, with the crash.
+#[tokio::test]
+async fn an_agent_exiting_after_answering_the_prompt_crashed_with_the_end_of_its_stderr() {
+    let folder = std::env::temp_dir();
+    let (events, mut received) = mpsc::unbounded_channel();
+    let connection = Connection::spawn(&fake_agent(), &folder, move |event| {
+        let _ = events.send(event);
+    })
+    .await
+    .unwrap();
+    let session = connection.new_session(&folder).await.unwrap();
+
+    let mut seen = Vec::new();
+    let turn = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(connection.prompt_text(&session, "crash-on-cancel"), async {
+            // Read on the dispatch loop after the prompt's answer: the crash comes after it.
+            while !said(&seen).contains("going down") {
+                seen.push(received.recv().await.unwrap().update);
+            }
+            connection.cancel(&session).unwrap();
+        })
+    })
+    .await;
+
+    let (result, ()) = turn.expect("the turn ends when the agent crashes");
+    let Err(Error::Failure(AgentFailure::Crashed { status, stderr })) = result else {
+        panic!("not a crash: {result:?}");
+    };
+    #[cfg(unix)]
+    assert_eq!(status, "exit status: 3");
+    #[cfg(not(unix))]
+    assert!(status.contains('3'), "{status}");
+    assert_eq!(stderr.lines().last(), Some("fake-agent: stderr line 50"));
+    seen.extend(drain(&mut received));
+    assert_eq!(seen.last(), Some(&idle(StopReason::Error)), "{seen:?}");
+    connection.stop().await.unwrap();
+}
+
+/// `stop` during a turn the agent never ends: the turn ends, `Idle` with an error when the
+/// connection ended it.
+#[tokio::test]
+async fn stopping_mid_turn_ends_the_turn() {
+    let (connection, mut received) = connected().await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    let mut seen = Vec::new();
+    let turn = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(connection.prompt_text(&session, "wait"), async {
+            while !seen.contains(&Update::State(SessionState::Running)) {
+                seen.push(received.recv().await.unwrap().update);
+            }
+            connection.stop().await.unwrap();
+        })
+    })
+    .await;
+
+    let (result, ()) = turn.expect("the turn ends when the connection stops");
+    if over_v2() {
+        // `stop` closes the session (v2's baseline): its turn ends cancelled.
+        assert_eq!(result.unwrap(), StopReason::Cancelled);
+        return;
+    }
+    assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+    seen.extend(drain(&mut received));
+    assert_eq!(seen.last(), Some(&idle(StopReason::Error)), "{seen:?}");
+}
+
 /// An agent asking a question before answering `initialize` (v1 allowed it; v2 forbids it, and
 /// the SDK's negotiation reads the answer first): the connection fails, nothing is shown.
 #[tokio::test]

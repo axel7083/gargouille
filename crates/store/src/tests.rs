@@ -1083,7 +1083,7 @@ mod sessions {
             &[
                 Update::Compaction {
                     id: "cmp-1".into(),
-                    status: CompactionStatus::InProgress,
+                    status: Some(CompactionStatus::InProgress),
                     summary: Patch::Unchanged,
                     error: Patch::Unchanged,
                 },
@@ -1097,7 +1097,7 @@ mod sessions {
                 },
                 Update::Compaction {
                     id: "cmp-1".into(),
-                    status: CompactionStatus::Completed,
+                    status: Some(CompactionStatus::Completed),
                     summary: Patch::Unchanged,
                     error: Patch::Set("late".into()),
                 },
@@ -1112,7 +1112,7 @@ mod sessions {
                 Update::Usage {
                     used: 10,
                     size: 100,
-                    cost: Some(Cost {
+                    cost: Patch::Set(Cost {
                         amount: 0.5,
                         currency: "USD".into(),
                     }),
@@ -1120,7 +1120,7 @@ mod sessions {
                 Update::Usage {
                     used: 20,
                     size: 100,
-                    cost: None,
+                    cost: Patch::Cleared,
                 },
                 Update::SessionInfo {
                     title: Patch::Set("Fix the bug".into()),
@@ -1161,6 +1161,54 @@ mod sessions {
         );
         assert_eq!(transcript.summary.agent_title.as_deref(), Some("Fix the bug"));
         assert_eq!(transcript.summary.shown_title(), Some("Fix the bug"));
+    }
+
+    /// Patches: a field left out stays (a usage's cost, a compaction's status), `null` clears.
+    #[test]
+    fn patches_keep_what_they_leave_out_and_clear_what_they_null() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let usage = |used, cost| Update::Usage { used, size: 100, cost };
+        let compaction = |status, summary: &str| Update::Compaction {
+            id: "cmp-1".into(),
+            status,
+            summary: Patch::Set(vec![SummaryContent::Text(summary.into())]),
+            error: Patch::Unchanged,
+        };
+        let usd = Cost {
+            amount: 0.5,
+            currency: "USD".into(),
+        };
+        let read = || store.read(|r| r.transcript(session)).unwrap().unwrap();
+        apply(
+            &store,
+            session,
+            &[
+                usage(10, Patch::Set(usd.clone())),
+                usage(20, Patch::Unchanged),
+                compaction(Some(CompactionStatus::Completed), "One"),
+                compaction(None, "Two"),
+            ],
+            5,
+        );
+        let transcript = read();
+        assert_eq!(transcript.usage.and_then(|usage| usage.cost), Some(usd));
+        assert!(matches!(
+            &transcript.entries[0].entry,
+            Entry::Compaction { status: CompactionStatus::Completed, summary, .. }
+                if summary == &[SummaryContent::Text("Two".into())]
+        ));
+
+        apply(&store, session, &[usage(30, Patch::Cleared)], 6);
+        assert_eq!(
+            read().usage,
+            Some(Usage {
+                used: 30,
+                size: 100,
+                cost: None,
+            })
+        );
     }
 
     #[test]

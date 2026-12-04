@@ -67,9 +67,12 @@ pub(super) fn update(update: acp::SessionUpdate) -> Update {
         acp::SessionUpdate::UsageUpdate(usage) => Update::Usage {
             used: usage.used,
             size: usage.size,
-            cost: usage.cost.map(|cost| Cost {
-                amount: cost.amount,
-                currency: cost.currency,
+            // v1 tells the whole usage: no cost is none any more.
+            cost: usage.cost.map_or(Patch::Cleared, |cost| {
+                Patch::Set(Cost {
+                    amount: cost.amount,
+                    currency: cost.currency,
+                })
             }),
         },
         acp::SessionUpdate::Notice(notice) => Update::Notice {
@@ -86,14 +89,14 @@ pub(super) fn update(update: acp::SessionUpdate) -> Update {
         },
         acp::SessionUpdate::CompactionUpdate(update) => Update::Compaction {
             id: update.compaction_id.0.to_string(),
-            status: match update.status {
+            status: Some(match update.status {
                 acp::CompactionStatus::InProgress => CompactionStatus::InProgress,
                 acp::CompactionStatus::Completed => CompactionStatus::Completed,
                 acp::CompactionStatus::Failed => CompactionStatus::Failed,
                 acp::CompactionStatus::Cancelled => CompactionStatus::Cancelled,
                 acp::CompactionStatus::Other(other) => CompactionStatus::Other(other),
                 other => CompactionStatus::Other(wire_name(serde_json::to_value(&other))),
-            },
+            }),
             // `[]` clears it too.
             summary: match patch(update.summary) {
                 Patch::Set(summary) if summary.is_empty() => Patch::Cleared,

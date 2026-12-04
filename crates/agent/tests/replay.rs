@@ -220,7 +220,7 @@ async fn the_session_state_recording_replays_through_a_connection() {
     assert!(drain(&mut received).contains(&Update::Usage {
         used: 53_000,
         size: 200_000,
-        cost: Some(Cost {
+        cost: Patch::Set(Cost {
             amount: 0.045,
             currency: "USD".into()
         }),

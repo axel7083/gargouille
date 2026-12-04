@@ -49,7 +49,8 @@ use std::time::Duration;
 
 use gargouille_model::Timestamp;
 use gargouille_model::agent::{
-    MessageRole, PermissionAnswer, PromptContent, QuestionAnswer, RequestId, SessionKey, SessionState, ToolCall, Update,
+    MessageRole, Patch, PermissionAnswer, PromptContent, QuestionAnswer, RequestId, SessionKey, SessionState, ToolCall,
+    Update,
 };
 use gargouille_store::{Commit, Store};
 use tokio::sync::{Notify, broadcast, oneshot};
@@ -237,7 +238,7 @@ impl Pending {
                     .is_some_and(|last| fold(last, update, *at)),
                 Update::ConfigOptions(_) => replace(records, index(places.config_options), &record),
                 Update::Commands(_) => replace(records, index(places.commands), &record),
-                Update::Usage { .. } => replace(records, index(places.usage), &record),
+                Update::Usage { .. } => replace_usage(records, index(places.usage), &record),
                 Update::Plan { id, .. } => replace(records, index(places.plans.get(id).copied()), &record),
                 Update::PlanRemoved { id } => {
                     places.plans.remove(id);
@@ -407,6 +408,40 @@ fn replace(records: &mut VecDeque<Queued>, index: Option<usize>, record: &Record
         return false;
     };
     queued.record = Record::Update(*session, Arc::clone(update), *at);
+    queued.updates += 1;
+    true
+}
+
+/// `record`, a usage, replaces the one queued at `index`, if any, where it is; a cost it leaves
+/// unchanged (a v2 patch) is the queued one's.
+fn replace_usage(records: &mut VecDeque<Queued>, index: Option<usize>, record: &Record) -> bool {
+    let Record::Update(session, update, at) = record else {
+        return false;
+    };
+    let Update::Usage {
+        used,
+        size,
+        cost: Patch::Unchanged,
+    } = &**update
+    else {
+        return replace(records, index, record);
+    };
+    let Some(queued) = index.and_then(|index| records.get_mut(index)) else {
+        return false;
+    };
+    let cost = match &queued.record {
+        Record::Update(_, queued, _) => match &**queued {
+            Update::Usage { cost, .. } => cost.clone(),
+            _ => Patch::Unchanged,
+        },
+        _ => Patch::Unchanged,
+    };
+    let merged = Update::Usage {
+        used: *used,
+        size: *size,
+        cost,
+    };
+    queued.record = Record::Update(*session, Arc::new(merged), *at);
     queued.updates += 1;
     true
 }
@@ -818,8 +853,8 @@ fn apply(
 #[cfg(test)]
 mod tests {
     use gargouille_model::agent::{
-        Entry, MessageChunk, Plan, PlanEntry, PlanPriority, PlanStatus, SessionId, SessionState, SessionStatus,
-        SummaryContent, ToolContent, ToolKind, ToolStatus, Update,
+        Cost, Entry, MessageChunk, Patch, Plan, PlanEntry, PlanPriority, PlanStatus, SessionId, SessionState,
+        SessionStatus, SummaryContent, ToolContent, ToolKind, ToolStatus, Update,
     };
     use gargouille_store::NewSession;
 
@@ -1123,13 +1158,8 @@ mod tests {
                 content: SummaryContent::Text(text.into()),
             })
         };
-        let usage = |used| {
-            Arc::new(Update::Usage {
-                used,
-                size: 100,
-                cost: None,
-            })
-        };
+        // The second usage leaves the first one's cost (a v2 patch): folded, it keeps it.
+        let usage = |used, cost| Arc::new(Update::Usage { used, size: 100, cost });
         let thought = Arc::new(Update::Message(MessageChunk {
             role: MessageRole::Thought,
             id: None,
@@ -1141,11 +1171,17 @@ mod tests {
             chunk("m-1", "day"),
             plan("plan-1", PlanStatus::Pending),
             plan("plan-2", PlanStatus::Pending),
-            usage(1),
+            usage(
+                1,
+                Patch::Set(Cost {
+                    amount: 0.5,
+                    currency: "USD".into(),
+                }),
+            ),
             call(ToolStatus::Pending, None),
             call(ToolStatus::InProgress, Some("out")),
             call(ToolStatus::Completed, Some("output")),
-            usage(2),
+            usage(2, Patch::Unchanged),
             plan("plan-1", PlanStatus::InProgress),
             Arc::new(Update::PlanRemoved { id: "plan-2".into() }),
             plan("plan-2", PlanStatus::Completed),
@@ -1185,6 +1221,10 @@ mod tests {
             one_by_one.entries.iter().map(|entry| &entry.entry).collect::<Vec<_>>()
         );
         assert_eq!(folded.usage, one_by_one.usage);
+        assert_eq!(
+            folded.usage.and_then(|usage| usage.cost).map(|cost| cost.amount),
+            Some(0.5)
+        );
     }
 
     /// ACP v2's whole messages and content appended to a tool call fold too, as written one by one.

@@ -22,6 +22,8 @@
 //! - `fail`: answers the prompt with an error;
 //! - `crash`: writes 50 lines to its standard error and exits with status 3, as a process only
 //!   ([`Options::exits`]); answers with an error otherwise;
+//! - `crash-on-cancel`: the same, once it said `going down` and the turn is cancelled: a crash
+//!   the client reads after everything the agent sent before it (over v2, the prompt's answer);
 //! - `future`: sends an update of a kind no version of ACP has, then says `still here`;
 //! - `question`: asks a form with a field of every kind ([`question_schema`]) when the client
 //!   advertised forms, then says the answer (`accepted {…}`, `declined`, `cancelled`);
@@ -1034,6 +1036,14 @@ struct Asked {
     subagents: Arc<Subagents>,
 }
 
+/// Writes 50 lines to the standard error and exits with status 3.
+fn crash() -> ! {
+    for number in 1..=50 {
+        eprintln!("fake-agent: stderr line {number}");
+    }
+    std::process::exit(3);
+}
+
 /// A turn: how it ends, `None` for an error.
 async fn turn(
     cx: &ConnectionTo<Client>,
@@ -1054,14 +1064,14 @@ async fn turn(
             say(message("late", "msg-late"))?;
             return Ok(Some(StopReason::Cancelled));
         }
-        "crash" if exits => {
+        "crash" | "crash-on-cancel" if exits => {
             say(message("going down", "msg-1"))?;
-            for number in 1..=50 {
-                eprintln!("fake-agent: stderr line {number}");
+            if prompt == "crash-on-cancel" {
+                cancelled.notified().await;
             }
-            std::process::exit(3);
+            crash();
         }
-        "fail" | "crash" => return Ok(None),
+        "fail" | "crash" | "crash-on-cancel" => return Ok(None),
         "future" => {
             let update = serde_json::json!({
                 "sessionId": session.0,

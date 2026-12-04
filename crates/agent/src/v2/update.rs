@@ -57,14 +57,11 @@ pub(super) fn update(update: acp::SessionUpdate) -> Update {
         acp::SessionUpdate::UsageUpdate(usage) => Update::Usage {
             used: usage.used,
             size: usage.size,
-            // The model's cost is the latest told: a patch leaving it is as absent.
-            cost: match usage.cost {
-                MaybeUndefined::Value(cost) => Some(Cost {
-                    amount: cost.amount,
-                    currency: cost.currency,
-                }),
-                MaybeUndefined::Null | MaybeUndefined::Undefined => None,
-            },
+            // A patch: left out, the cost told before stays; `null` clears it.
+            cost: map_patch(patch(usage.cost), |cost| Cost {
+                amount: cost.amount,
+                currency: cost.currency,
+            }),
         },
         acp::SessionUpdate::Notice(notice) => Update::Notice {
             severity: match notice.severity {
@@ -79,11 +76,9 @@ pub(super) fn update(update: acp::SessionUpdate) -> Update {
         },
         acp::SessionUpdate::CompactionUpdate(update) => Update::Compaction {
             id: update.compaction_id.0.to_string(),
-            // A patch: one first seen without a status is in progress, as the model says.
-            status: match update.status {
-                MaybeUndefined::Value(status) => compaction_status(status),
-                MaybeUndefined::Null | MaybeUndefined::Undefined => CompactionStatus::InProgress,
-            },
+            // A patch: left out (or `null`: a compaction always has one), the status stays; one
+            // first seen without it is in progress, as the model says.
+            status: given(update.status).map(compaction_status),
             // `[]` clears it too.
             summary: match patch(update.summary) {
                 Patch::Set(summary) if summary.is_empty() => Patch::Cleared,

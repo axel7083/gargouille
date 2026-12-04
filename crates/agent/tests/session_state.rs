@@ -396,15 +396,16 @@ async fn usage_is_told_with_its_cost_when_the_agent_gives_one() {
             Update::Usage {
                 used: 53_000,
                 size: 200_000,
-                cost: Some(Cost {
+                cost: Patch::Set(Cost {
                     amount: 0.045,
                     currency: "USD".into()
                 }),
             },
+            // Without a cost: none any more (v1 tells the whole usage; the v2 fake `null`).
             Update::Usage {
                 used: 54_000,
                 size: 200_000,
-                cost: None,
+                cost: Patch::Cleared,
             },
         ]
     );
@@ -454,7 +455,7 @@ async fn compactions_are_patches_and_keep_a_status_this_version_does_not_know() 
         [
             Update::Compaction {
                 id: "cmp-1".into(),
-                status: CompactionStatus::InProgress,
+                status: Some(CompactionStatus::InProgress),
                 summary: Patch::Unchanged,
                 error: Patch::Unchanged,
             },
@@ -468,20 +469,20 @@ async fn compactions_are_patches_and_keep_a_status_this_version_does_not_know() 
             },
             Update::Compaction {
                 id: "cmp-1".into(),
-                status: CompactionStatus::Completed,
+                status: Some(CompactionStatus::Completed),
                 summary: Patch::Unchanged,
                 error: Patch::Unchanged,
             },
             Update::Compaction {
                 id: "cmp-2".into(),
-                status: CompactionStatus::Other("_paused".into()),
+                status: Some(CompactionStatus::Other("_paused".into())),
                 summary: Patch::Set(vec![text("Partial")]),
                 error: Patch::Set("Out of tokens".into()),
             },
             // `summary: []` and `error: null` both clear.
             Update::Compaction {
                 id: "cmp-2".into(),
-                status: CompactionStatus::Cancelled,
+                status: Some(CompactionStatus::Cancelled),
                 summary: Patch::Cleared,
                 error: Patch::Cleared,
             },

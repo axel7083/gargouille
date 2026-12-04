@@ -1,12 +1,16 @@
 //! What only ACP v2 says, from a hand-written v2 agent: whole messages replacing and clearing,
 //! content appended to a tool call, `paused`, a permission about a command, the turn failing
 //! with its error in the idle state, the echo of the user's own prompt (before or after its
-//! answer), and the idle state arriving before the prompt's answer.
+//! answer), the idle state arriving before the prompt's answer; a turn the agent never ends,
+//! ended by `stop`, a close or a delete, or the end of its output; patches leaving a field
+//! unchanged or clearing it.
+
+use std::time::Duration;
 
 use gargouille_agent::{Connection, Error};
 use gargouille_model::agent::{
-    AgentFailure, Event, MessageChunk, MessageRole, PermissionAnswer, PermissionCommand, SessionState, StopReason,
-    ToolCall, ToolContent, ToolStatus, TurnError, Update,
+    AgentFailure, CompactionStatus, Cost, Event, MessageChunk, MessageRole, Patch, PermissionAnswer, PermissionCommand,
+    SessionState, StopReason, SummaryContent, ToolCall, ToolContent, ToolStatus, TurnError, Update,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -15,6 +19,14 @@ use tokio::sync::mpsc;
 /// A v2 agent: `initialize` and `session/new` answered; `session/prompt` plays `turn`, which gets
 /// the prompt's id and a way to write and to read the client's next message.
 async fn agent<F>(turn: F) -> (Connection, mpsc::UnboundedReceiver<Event>)
+where
+    F: Fn(Value, &mut Vec<Value>) + Send + 'static,
+{
+    advertising(json!({ "session": {} }), turn).await
+}
+
+/// As [`agent`], advertising `capabilities`; `session/close` and `session/delete` answered.
+async fn advertising<F>(capabilities: Value, turn: F) -> (Connection, mpsc::UnboundedReceiver<Event>)
 where
     F: Fn(Value, &mut Vec<Value>) + Send + 'static,
 {
@@ -30,10 +42,13 @@ where
                 Some("initialize") => out.push(json!({ "jsonrpc": "2.0", "id": id, "result": {
                     "protocolVersion": 2,
                     "info": { "name": "scripted", "version": "1" },
-                    "capabilities": { "session": {} },
+                    "capabilities": capabilities,
                 } })),
                 Some("session/new") => out.push(json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": "s" } })),
                 Some("session/prompt") => turn(id, &mut out),
+                Some("session/close" | "session/delete") => {
+                    out.push(json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+                }
                 _ => {}
             }
             for message in out {
@@ -41,6 +56,10 @@ where
                 if message.is_null() {
                     let _ = lines.next_line().await;
                     continue;
+                }
+                // `"hang up"`: its output ends.
+                if message == "hang up" {
+                    return;
                 }
                 agent_writer.write_all(format!("{message}\n").as_bytes()).await.unwrap();
             }
@@ -245,6 +264,142 @@ async fn a_turn_ending_before_its_prompts_answer_ends_then_and_its_echo_after_th
                 stop_reason: StopReason::Other,
                 error: None,
             }),
+        ]
+    );
+}
+
+/// A turn the agent answered and told running, then never ends.
+fn never_ending(id: Value, out: &mut Vec<Value>) {
+    let mut answer = json!({ "jsonrpc": "2.0", "result": { "messageId": "u-1" } });
+    answer["id"] = id;
+    out.push(answer);
+    out.push(update(json!({ "sessionUpdate": "state_update", "state": "running" })));
+}
+
+/// Waits for the turn of `prompt` to be told running, then does `then`; the prompt's result.
+async fn running_then<T>(
+    prompt: impl Future<Output = gargouille_agent::Result<StopReason>>,
+    received: &mut mpsc::UnboundedReceiver<Event>,
+    then: impl Future<Output = T>,
+) -> gargouille_agent::Result<StopReason> {
+    let turn = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(prompt, async {
+            while received.recv().await.unwrap().update != Update::State(SessionState::Running) {}
+            then.await
+        })
+    })
+    .await;
+    turn.expect("the turn ends").0
+}
+
+#[tokio::test]
+async fn stopping_ends_a_turn_the_agent_never_ends() {
+    // No `session`: nothing closed, the connection ends.
+    let (connection, mut received) = advertising(json!({}), never_ending).await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    let result = running_then(connection.prompt_text(&session, "hi"), &mut received, connection.stop()).await;
+
+    assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+    let updates: Vec<Update> = std::iter::from_fn(|| received.try_recv().ok().map(|event| event.update)).collect();
+    assert_eq!(
+        updates,
+        [Update::State(SessionState::Idle {
+            stop_reason: StopReason::Error,
+            error: None,
+        })]
+    );
+}
+
+#[tokio::test]
+async fn closing_or_deleting_a_session_ends_its_turn() {
+    for delete in [false, true] {
+        let (connection, mut received) = advertising(json!({ "session": { "delete": {} } }), never_ending).await;
+        let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+        let result = running_then(connection.prompt_text(&session, "hi"), &mut received, async {
+            if delete {
+                connection.delete_session(&session).await.unwrap();
+            } else {
+                connection.close_session(&session).await.unwrap();
+            }
+        })
+        .await;
+
+        assert_eq!(result.unwrap(), StopReason::Cancelled, "delete: {delete}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_ending_its_output_ends_the_turn() {
+    // The agent's output ends after `running`: the turn ends, the connection stopped.
+    let (connection, mut received) = agent(|id, out| {
+        never_ending(id, out);
+        out.push(json!("hang up"));
+    })
+    .await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    let result = tokio::time::timeout(Duration::from_secs(10), connection.prompt_text(&session, "hi"))
+        .await
+        .expect("the turn ends");
+
+    assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
+    let updates: Vec<Update> = std::iter::from_fn(|| received.try_recv().ok().map(|event| event.update)).collect();
+    assert_eq!(
+        updates.last(),
+        Some(&Update::State(SessionState::Idle {
+            stop_reason: StopReason::Error,
+            error: None,
+        }))
+    );
+}
+
+/// Patches: a field left out is unchanged, `null` clears it.
+#[tokio::test]
+async fn patches_leave_what_they_leave_out_and_clear_what_they_null() {
+    let (connection, mut received) = agent(|id, out| {
+        out.push(json!({ "jsonrpc": "2.0", "id": id, "result": { "messageId": "u-1" } }));
+        out.push(update(json!({ "sessionUpdate": "state_update", "state": "running" })));
+        out.push(update(json!({ "sessionUpdate": "compaction_update", "compactionId": "c", "status": "completed" })));
+        out.push(update(json!({ "sessionUpdate": "compaction_update", "compactionId": "c", "summary": [text("kept")] })));
+        out.push(update(json!({ "sessionUpdate": "compaction_update", "compactionId": "c", "status": null })));
+        out.push(update(json!({ "sessionUpdate": "usage_update", "used": 1, "size": 9, "cost": { "amount": 0.5, "currency": "USD" } })));
+        out.push(update(json!({ "sessionUpdate": "usage_update", "used": 2, "size": 9 })));
+        out.push(update(json!({ "sessionUpdate": "usage_update", "used": 3, "size": 9, "cost": null })));
+        out.push(update(json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" })));
+    })
+    .await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    connection.prompt_text(&session, "hi").await.unwrap();
+
+    let updates: Vec<Update> = std::iter::from_fn(|| received.try_recv().ok().map(|event| event.update))
+        .filter(|update| matches!(update, Update::Compaction { .. } | Update::Usage { .. }))
+        .collect();
+    let compaction = |status: Option<CompactionStatus>, summary: Patch<Vec<SummaryContent>>| Update::Compaction {
+        id: "c".into(),
+        status,
+        summary,
+        error: Patch::Unchanged,
+    };
+    let usage = |used: u64, cost: Patch<Cost>| Update::Usage { used, size: 9, cost };
+    assert_eq!(
+        updates,
+        [
+            compaction(Some(CompactionStatus::Completed), Patch::Unchanged),
+            compaction(None, Patch::Set(vec![SummaryContent::Text("kept".into())])),
+            // No status to clear: unchanged.
+            compaction(None, Patch::Unchanged),
+            usage(
+                1,
+                Patch::Set(Cost {
+                    amount: 0.5,
+                    currency: "USD".into()
+                })
+            ),
+            usage(2, Patch::Unchanged),
+            usage(3, Patch::Cleared),
         ]
     );
 }

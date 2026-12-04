@@ -1,7 +1,6 @@
 //! The ACP v2 adapter: the SDK's v2 connection and wire types, mapped to and from the model's. No
-//! wire type leaves this module. ACP v2 is in Preview: an agent speaks it only when configured to
-//! (`protocol = 2`), and the SDK's protocol connector falls back to the v1 adapter for an agent
-//! answering version 1.
+//! wire type leaves this module. ACP v2 is in Preview, and always asked for: the SDK's protocol
+//! connector falls back to the (deprecated) v1 adapter for an agent answering version 1.
 //!
 //! What differs from v1, besides the shapes:
 //! - **The agent tells its sessions' state** (`state_update`): nothing is inferred. A prompt's
@@ -10,6 +9,9 @@
 //!   `error` with its error. The agent's echo of the user's own prompt (`user_message` with that
 //!   id) is not given on: the app keeps the prompt as the user sent it. An echo arriving before
 //!   the answer is held until the answer says whose it is.
+//! - **A turn always ends:** at the agent's idle state; when its session is closed or deleted
+//!   (cancelled: the agent may never tell it idle); when the connection ends (the agent crashed
+//!   or stopped).
 //! - **Cancelling a turn answers nothing for the user:** the agent withdraws what it no longer
 //!   needs (`$/cancel_request`); a request answered `cancelled` declines that operation only.
 //! - Listing, resuming and closing sessions come with `session`; signing out with any sign-in
@@ -100,10 +102,12 @@ struct Watch {
     ended: oneshot::Sender<Ended>,
 }
 
-/// How a turn ended: the idle state's stop reason and error, or the prompt's error answer.
+/// How a turn ended: the idle state's stop reason and error, the prompt's error answer, or its
+/// session closed or deleted. A turn whose connection ended has its sender dropped.
 enum Ended {
     Idle(StopReason, Option<TurnError>),
     Refused(agent_client_protocol::Error),
+    Closed,
 }
 
 impl Turns {
@@ -220,11 +224,35 @@ impl Turns {
         }
     }
 
-    /// What is kept about `session` is forgotten: it is closed or deleted.
+    /// What is kept about `session` is forgotten: it is closed or deleted. Its turns end: the
+    /// agent may never tell them idle.
     fn forget(&self, session: &SessionId) {
         let mut inner = lock(&self.inner);
         inner.own.remove(session);
         inner.held.remove(session);
+        inner.unanswered.remove(session);
+        for watch in inner.waiting.remove(session).unwrap_or_default() {
+            let _ = watch.ended.send(Ended::Closed);
+        }
+    }
+
+    /// The connection ended: every turn waiting ends with it (its sender dropped: the agent
+    /// stopped), and nothing is held any more.
+    fn connection_ended(&self) {
+        let mut inner = lock(&self.inner);
+        inner.waiting.clear();
+        inner.unanswered.clear();
+        inner.held.clear();
+    }
+}
+
+/// Ends the turns waiting when the connection's driver ends, however it ends (returned or
+/// dropped).
+struct EndTurns(Arc<Turns>);
+
+impl Drop for EndTurns {
+    fn drop(&mut self) {
+        self.0.connection_ended();
     }
 }
 
@@ -238,6 +266,7 @@ async fn drive(
     stopped: CancellationToken,
 ) -> agent_client_protocol::Result<()> {
     let (on_permission, on_question) = (Arc::clone(&requests), Arc::clone(&requests));
+    let _end_turns = EndTurns(Arc::clone(&turns));
     Client
         .v2()
         .name("gargouille")
@@ -524,7 +553,8 @@ impl Wire {
 
     /// Sends `prompt`; resolves when its turn ends: the agent's first `idle` once it told the work
     /// started or answered the prompt. `error` is the agent's failure; a prompt not inserted is
-    /// its error answer.
+    /// its error answer. A turn whose session is closed or deleted ends cancelled; one whose
+    /// connection ends (the agent crashed or stopped) is [`Error::Stopped`].
     pub(crate) async fn prompt(&self, session: &SessionId, prompt: Prompt) -> Result<StopReason> {
         let (number, ended) = self.turns.sent(session);
         let (turns, requests, about) = (Arc::clone(&self.turns), Arc::clone(&self.requests), session.clone());
@@ -558,6 +588,7 @@ impl Wire {
             })),
             Ended::Idle(stop_reason, _) => Ok(stop_reason),
             Ended::Refused(error) => Err(self.error(&error, Some(session))),
+            Ended::Closed => Ok(StopReason::Cancelled),
         }
     }
 

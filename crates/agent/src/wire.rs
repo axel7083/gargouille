@@ -199,22 +199,37 @@ where
     let initialized = v2::Wire::initialize(acp.clone(), shutdown.clone(), Arc::clone(&requests), turns);
     tokio::pin!(initialized);
     let mut v1_acp = v1_acp;
+    // Set once the connector dropped the v1 adapter's slot without taking it: the connection
+    // ended, and how is `initialize`'s to say.
+    let mut v1_gone = false;
     // An agent answering 1: the connector hands the connection to the v1 adapter, which must
     // send its `initialize` before the v2 adapter's request ends.
-    let fallback = tokio::select! {
-        initialized = &mut initialized => match initialized {
-            Ok(v2::Initialized::V2(wire, report)) => return Ok((Wire::V2(wire), report)),
-            Ok(v2::Initialized::V1) => v1_acp.await,
-            Err(_) if v2::Wire::ended(&acp) => v1_acp.await,
-            Err(error) => {
-                shutdown.cancel();
-                return Err(error);
-            }
-        },
-        acp = &mut v1_acp => acp,
+    let handed = loop {
+        tokio::select! {
+            initialized = &mut initialized => match initialized {
+                Ok(v2::Initialized::V2(wire, report)) => return Ok((Wire::V2(wire), report)),
+                Ok(v2::Initialized::V1) => break None,
+                // The connector dropped the v2 connection for the v1 adapter. Any other failure
+                // (another version, the agent's error) is the agent's, kept.
+                Err(Error::Stopped) if v2::Wire::ended(&acp) => break None,
+                Err(error) => {
+                    shutdown.cancel();
+                    return Err(error);
+                }
+            },
+            acp = &mut v1_acp, if !v1_gone => match acp {
+                Ok(acp) => break Some(acp),
+                Err(_) => v1_gone = true,
+            },
+        }
+    };
+    let fallback = match handed {
+        Some(acp) => Some(acp),
+        None if v1_gone => None,
+        None => v1_acp.await.ok(),
     };
     // The connection ended before a v1 adapter took it.
-    let Ok(acp) = fallback else {
+    let Some(acp) = fallback else {
         shutdown.cancel();
         return Err(Error::Stopped);
     };

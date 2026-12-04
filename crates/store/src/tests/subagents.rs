@@ -278,7 +278,7 @@ fn a_child_has_its_own_transcript_usage_and_commands_never_added_to_its_parents(
     let usage = |amount| Update::Usage {
         used: 1_000,
         size: 200_000,
-        cost: Some(Cost {
+        cost: Patch::Set(Cost {
             amount,
             currency: "USD".into(),
         }),

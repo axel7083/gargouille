@@ -5,11 +5,12 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::checkbox::Checkbox as KitCheckbox;
 use gpui_kit::component::radio::{Radio, RadioGroup as KitRadioGroup};
 use gpui_kit::component::switch::Switch as KitSwitch;
-use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{App, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
 
-use crate::tokens::{ActiveDensity as _, ControlSize, Space, TypographyExt as _};
+use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, TypographyExt as _};
+use crate::{Kbd, Label};
 
 type ChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
@@ -327,6 +328,187 @@ impl std::fmt::Debug for RadioGroup {
         f.debug_struct("RadioGroup")
             .field("id", &self.id)
             .field("selected", &self.selected)
+            .finish_non_exhaustive()
+    }
+}
+
+type CardClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// One choice drawn as a card: its mark (a dot for one choice, a box for several), its label,
+/// what it means, and the key that picks it. For a question an agent asks, a plan to choose.
+/// A tab stop: Enter or Space picks it as a click does.
+///
+/// Follows the choices of [shadcn-svelte's questionnaire](https://www.shadcn-svelte.com/docs/components/questionnaire).
+#[derive(IntoElement)]
+pub struct ChoiceCard {
+    id: ElementId,
+    label: SharedString,
+    description: Option<SharedString>,
+    selected: bool,
+    multiple: bool,
+    key: Option<&'static str>,
+    on_click: Option<CardClickHandler>,
+    style: StyleRefinement,
+}
+
+impl ChoiceCard {
+    /// A choice labelled `label`, among others of which one is picked.
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            description: None,
+            selected: false,
+            multiple: false,
+            key: None,
+            on_click: None,
+            style: StyleRefinement::default(),
+        }
+    }
+
+    /// What it means, under its label.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Whether it is picked.
+    #[must_use]
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// One of several that may all be picked: a box instead of a dot.
+    #[must_use]
+    pub fn multiple(mut self, multiple: bool) -> Self {
+        self.multiple = multiple;
+        self
+    }
+
+    /// The key that picks it, shown at its end ("a").
+    #[must_use]
+    pub fn key(mut self, key: &'static str) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    /// What picking it does.
+    #[must_use]
+    pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl Styled for ChoiceCard {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for ChoiceCard {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (border, accent, active, muted, on_accent) = (
+            theme.border,
+            theme.primary,
+            theme.list_active,
+            theme.muted_foreground,
+            theme.primary_foreground,
+        );
+        let radius = Radius::Lg.get(cx);
+        let focus = window.use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle().tab_stop(true));
+        let focus = focus.read(cx).clone();
+        let focused = focus.is_focused(window);
+        let selected = self.selected;
+        let mark = if self.multiple {
+            div()
+                .mt(Space::Xxs)
+                .size(Space::Lg)
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(Radius::Sm.get(cx))
+                .border_1()
+                .border_color(if selected { accent } else { muted })
+                .when(selected, |mark| {
+                    mark.bg(accent)
+                        .child(Icon::new(IconName::Check).size(Space::Md).text_color(on_accent))
+                })
+        } else {
+            div()
+                .mt(Space::Xxs)
+                .size(Space::Lg)
+                .flex_shrink_0()
+                .rounded_full()
+                .border_1()
+                .border_color(if selected { accent } else { muted })
+                .when(selected, |dot| dot.border_4())
+        };
+        let (click, key_down) = (self.on_click.clone(), self.on_click);
+        div()
+            .id(self.id.clone())
+            .test_support()
+            .role(if self.multiple {
+                Role::CheckBox
+            } else {
+                Role::RadioButton
+            })
+            .aria_label(self.label.clone())
+            .aria_selected(selected)
+            .track_focus(&focus)
+            .flex()
+            .items_start()
+            .gap(Space::Md)
+            .p(Space::Md)
+            .rounded(radius)
+            .border_1()
+            .border_color(if selected || focused { accent } else { border })
+            .when(selected, |card| card.bg(active))
+            .when_some(click, |card, handler| {
+                card.cursor_pointer().on_click(move |_, window, cx| handler(window, cx))
+            })
+            .when_some(key_down, |card, handler| {
+                card.on_key_down(move |event, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        handler(window, cx);
+                    }
+                })
+            })
+            .child(mark)
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        Label::new(self.label)
+                            .id((self.id.clone(), "label"))
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .children(
+                        self.description
+                            .map(|description| Label::secondary(description).id((self.id.clone(), "description"))),
+                    ),
+            )
+            .children(
+                self.key
+                    .and_then(|key| gpui_kit::Keystroke::parse(key).ok())
+                    .map(|keystroke| Kbd::new((self.id.clone(), "key"), keystroke)),
+            )
+            .refine_style(&self.style)
+    }
+}
+
+impl std::fmt::Debug for ChoiceCard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChoiceCard")
+            .field("id", &self.id)
+            .field("label", &self.label)
             .finish_non_exhaustive()
     }
 }

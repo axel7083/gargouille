@@ -16,6 +16,8 @@ icon_assets!(
         CircleDashed,
         CirclePause,
         FilePen,
+        MessageCircle,
+        MessageCircleQuestionMark,
         Repeat,
         ShieldCheck,
         ShieldQuestionMark,

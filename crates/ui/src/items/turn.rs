@@ -1,7 +1,6 @@
 //! The parts of an agent's turn, from the agent model: tool calls as [`TraceLine`]s, a plan, a
 //! permission to give. One place where a tool's kind becomes an icon and its status a line's.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -16,7 +15,7 @@ use gpui_kit::{App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestS
 
 use super::{LineStatus, TraceLine};
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _};
-use crate::{Button, ButtonVariant, Label, Markdown};
+use crate::{Button, ButtonVariant, DiffStat, Label, Markdown, line_changes, unified_patch};
 
 /// The icon of a tool of `kind`.
 #[must_use]
@@ -84,11 +83,13 @@ impl TraceLine {
                     old_text,
                     new_text,
                 } => {
-                    let (added, removed) = line_changes(old_text.as_deref().unwrap_or_default(), new_text);
+                    let old = old_text.as_deref().unwrap_or_default();
+                    let (added, removed) = line_changes(old, new_text);
                     Some(Part::Diff {
                         file: file_name(path).into(),
                         added,
                         removed,
+                        patch: unified_patch(&path.display().to_string(), old, new_text).into(),
                     })
                 }
                 // A sub-agent's session is shown through the sub-agent, not inside the call.
@@ -120,11 +121,12 @@ struct ToolDetail {
 enum Part {
     /// Its words, in Markdown.
     Text(SharedString),
-    /// A file it changed, counted.
+    /// A file it changed: counted, and its patch.
     Diff {
         file: SharedString,
         added: usize,
         removed: usize,
+        patch: SharedString,
     },
 }
 
@@ -147,105 +149,22 @@ impl RenderOnce for ToolDetail {
                     Part::Text(text) => Markdown::new(ElementId::Name(format!("{id}-text-{index}").into()), text)
                         .when_some(self.home.clone(), Markdown::home)
                         .into_any_element(),
-                    Part::Diff { file, added, removed } => DiffStat::counted(
+                    Part::Diff {
+                        file,
+                        added,
+                        removed,
+                        patch,
+                    } => DiffStat::counted(
                         ElementId::Name(format!("{id}-diff-{index}").into()),
                         file,
                         added,
                         removed,
                     )
+                    .patch(patch)
                     .into_any_element(),
                 }
             }))
     }
-}
-
-/// A file a change touches, and how much: its name, lines added and removed.
-#[derive(Debug, IntoElement)]
-pub struct DiffStat {
-    style: StyleRefinement,
-    id: ElementId,
-    file: SharedString,
-    added: usize,
-    removed: usize,
-}
-
-impl DiffStat {
-    /// The change of `file` from `old` to `new`, counted now.
-    pub fn new(id: impl Into<ElementId>, file: impl Into<SharedString>, old: &str, new: &str) -> Self {
-        let (added, removed) = line_changes(old, new);
-        Self::counted(id, file, added, removed)
-    }
-
-    /// A change of `file` already counted: `added` and `removed` lines.
-    pub fn counted(id: impl Into<ElementId>, file: impl Into<SharedString>, added: usize, removed: usize) -> Self {
-        Self {
-            style: StyleRefinement::default(),
-            id: id.into(),
-            file: file.into(),
-            added,
-            removed,
-        }
-    }
-}
-
-impl RenderOnce for DiffStat {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let style = std::mem::take(&mut self.style);
-
-        let theme = cx.theme();
-        let (muted, success, danger) = (theme.muted_foreground, theme.success, theme.danger);
-        (div()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::Group)
-            .aria_label(format!("{} +{} −{}", self.file, self.added, self.removed))
-            .flex()
-            .items_center()
-            .gap(Space::Sm)
-            .child(Icon::new(IconName::File).text_color(muted))
-            .child(
-                Label::new(self.file)
-                    .id((self.id.clone(), "file"))
-                    .typography(Typography::Sm),
-            )
-            .child(
-                Label::new(format!("+{}", self.added))
-                    .id((self.id.clone(), "added"))
-                    .typography(Typography::Sm)
-                    .text_color(success),
-            )
-            .child(
-                Label::new(format!("−{}", self.removed))
-                    .id((self.id, "removed"))
-                    .typography(Typography::Sm)
-                    .text_color(danger),
-            ))
-        .refine_style(&style)
-    }
-}
-
-impl Styled for DiffStat {
-    fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.style
-    }
-}
-
-/// Lines added and removed from `old` to `new`: lines in one and not in the other, by count. A
-/// line moved within the file counts as neither.
-fn line_changes(old: &str, new: &str) -> (usize, usize) {
-    let mut counts: HashMap<&str, isize> = HashMap::new();
-    for line in old.lines() {
-        *counts.entry(line).or_default() -= 1;
-    }
-    for line in new.lines() {
-        *counts.entry(line).or_default() += 1;
-    }
-    counts.values().fold((0, 0), |(added, removed), &count| {
-        (
-            added + count.max(0).unsigned_abs(),
-            removed + count.min(0).unsigned_abs(),
-        )
-    })
 }
 
 fn file_name(path: &Path) -> String {
@@ -567,12 +486,5 @@ mod tests {
     fn a_command_with_backticks_keeps_its_fence() {
         assert_eq!(fenced("ls"), "```\nls\n```");
         assert_eq!(fenced("echo ```"), "````\necho ```\n````");
-    }
-
-    #[test]
-    fn a_change_counts_the_lines_added_and_removed() {
-        assert_eq!(line_changes("a\nb\nc\n", "a\nB\nc\nd\n"), (2, 1));
-        assert_eq!(line_changes("", "new\nfile\n"), (2, 0));
-        assert_eq!(line_changes("same\n", "same\n"), (0, 0));
     }
 }

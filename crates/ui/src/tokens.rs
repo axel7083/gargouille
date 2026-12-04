@@ -149,6 +149,12 @@ impl Typography {
             Self::Xl => 28.,
         })
     }
+
+    /// The height of `count` lines of this step: a text area, a diff.
+    #[must_use]
+    pub fn lines(self, count: u16) -> Rems {
+        rems(self.line_height().0 * f32::from(count))
+    }
 }
 
 /// Sets text in a step of the [`Typography`] scale.

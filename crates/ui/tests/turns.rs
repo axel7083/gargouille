@@ -137,3 +137,36 @@ fn a_turn_that_ends_folds_into_its_summary(cx: &mut TestAppContext) {
         assert!(window.try_find(step()).is_none(), "ended, it folds");
     });
 }
+
+struct Change;
+
+impl Render for Change {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let patch = gargouille_ui::unified_patch("lib.rs", "a\n", "b\n");
+        div()
+            .size_full()
+            .child(gargouille_ui::DiffStat::new("change", "lib.rs", "a\n", "b\n").patch(patch))
+    }
+}
+
+#[gpui_kit::test]
+fn a_change_shows_its_diff_on_a_click(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Change);
+    let row = || ElementId::from((ElementId::from("change"), "row"));
+    let diff = || ElementId::from((ElementId::from("change"), "diff"));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(row()).expanded(), Some(false));
+        assert!(window.try_find(diff()).is_none(), "folded at first");
+        window.click(row(), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(diff()).is_some(), "a click shows the change");
+        window.click(row(), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(diff()).is_none(), "a second click folds it");
+    });
+}

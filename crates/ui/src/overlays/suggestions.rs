@@ -4,10 +4,10 @@ use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{AnyElement, App, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
 
-use crate::Label;
-use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _, Width};
+use crate::tokens::{ActiveDensity as _, Row, Space, Typography, TypographyExt as _, Width};
+use crate::{Item, ItemSize, Label};
 
 /// One choice of a [`SuggestionList`]: a mark, a name, what it is.
 pub struct Suggestion {
@@ -123,45 +123,41 @@ impl RenderOnce for SuggestionList {
     fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
-        let theme = cx.theme();
-        let (active, hover, border) = (theme.list_active, theme.list_hover, theme.border);
-        let height = cx.density().row_height(Row::OneLine);
-        let radius = Radius::Md.get(cx);
+        let border = cx.theme().border;
         let id = self.id;
+        // Each choice an `Item` on one line, an option the field's arrows select.
         let rows = self.suggestions.into_iter().enumerate().map(|(index, suggestion)| {
-            let chosen = self.selected == Some(index);
             let row = ElementId::Name(format!("{id}-{index}").into());
             let on_pick = self.on_pick.clone();
-            div()
-                .id(row.clone())
-                .test_support()
-                .role(Role::ListBoxOption)
-                .aria_label(suggestion.label.unwrap_or_else(|| suggestion.name.clone()))
-                .aria_selected(chosen)
-                .h(height)
+            let title = div()
                 .flex()
                 .items_center()
                 .gap(Space::Sm)
-                .px(Space::Sm)
-                .rounded(radius)
-                .cursor_pointer()
-                .when(chosen, |row| row.bg(active))
-                .when(!chosen, |row| row.hover(move |row| row.bg(hover)))
-                .when_some(on_pick, |row, handler| {
-                    row.on_click(move |_, window, cx| handler(&index, window, cx))
-                })
-                .children(suggestion.leading)
+                .min_w_0()
                 .child(
-                    Label::new(suggestion.name)
+                    Label::new(suggestion.name.clone())
                         .id((row.clone(), "name"))
                         .typography(Typography::Sm)
+                        .font_weight(FontWeight::MEDIUM)
                         .flex_shrink_0(),
                 )
                 .children(
                     suggestion
                         .detail
-                        .map(|detail| Label::secondary(detail).id((row, "detail")).flex_1().truncate()),
-                )
+                        .map(|detail| Label::secondary(detail).id((row.clone(), "detail")).flex_1().truncate()),
+                );
+            Item::new(row)
+                .size(ItemSize::Xs)
+                .option()
+                .label(suggestion.label.unwrap_or(suggestion.name))
+                .selected(self.selected == Some(index))
+                .when_some(suggestion.leading, Item::media)
+                .title_element(title)
+                .on_click(move |_, window, cx| {
+                    if let Some(handler) = &on_pick {
+                        handler(&index, window, cx);
+                    }
+                })
         });
         (div()
             .id(id.clone())
@@ -186,7 +182,8 @@ impl RenderOnce for SuggestionList {
                 div()
                     .mt(Space::Xs)
                     .pt(Space::Xs)
-                    .px(Space::Sm)
+                    // In line with the choices' marks: an `Item`'s padding.
+                    .px(Space::Xs)
                     .border_t_1()
                     .border_color(border)
                     .child(Label::secondary(hint).id((id, "hint")))

@@ -76,12 +76,13 @@ pub struct Item {
     link: bool,
     selected: bool,
     menu: Option<MenuBuilder>,
-    /// Set by an [`ItemGroup`]: whether it is one of its options, not a tab stop of its own.
+    /// Set by an [`ItemGroup`] or [`Item::option`]: whether it is an option of a list, not a tab
+    /// stop of its own.
     place: Place,
 }
 
-/// Where an [`Item`] is: alone, or in an [`ItemGroup`] (the option the arrows are on when the
-/// group has the keyboard's focus, or another).
+/// Where an [`Item`] is: alone, or an option of a list, an [`ItemGroup`] or one whose keys are
+/// elsewhere (highlighted: the option the arrows are on when the group has the keyboard's focus).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     Alone,
@@ -226,6 +227,15 @@ impl Item {
         self
     }
 
+    /// Makes it an option of a list whose focus and keys are elsewhere: a field that keeps the
+    /// focus and moves the selection with its arrows ([`SuggestionList`](crate::SuggestionList)).
+    /// An option to assistive technology, selected or not; no tab stop and no keys of its own.
+    #[must_use]
+    pub fn option(mut self) -> Self {
+        self.place = Place::Grouped { highlighted: false };
+        self
+    }
+
     /// The menu of a right click (and Shift+F10).
     #[must_use]
     pub fn context_menu(mut self, menu: impl Fn(&mut Window, &mut App) -> Menu + 'static) -> Self {
@@ -269,8 +279,6 @@ impl Item {
             .children(description)
     }
 
-    /// What it is to assistive technology: an option of its group, a link or a button, or a
-    /// group of what it holds.
     /// Its tab stop and whether it shows its focus, if it is a button or link of its own (in a
     /// group, the group is the tab stop and moves among them); and the handle its actions show
     /// with, as on hover, when the focus is on it or on one of their controls.
@@ -292,6 +300,8 @@ impl Item {
         (stop, within)
     }
 
+    /// What it is to assistive technology: an option of its group, a link or a button, or a
+    /// group of what it holds.
     fn role(&self) -> Role {
         let grouped = matches!(self.place, Place::Grouped { .. });
         match (self.on_click.is_some(), grouped) {

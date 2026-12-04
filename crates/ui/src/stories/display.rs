@@ -11,12 +11,18 @@ use gpui_kit::{AnyElement, App, Div, FontWeight, Window, div, rems, size};
 use super::Story;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Button, DescriptionList, Empty, IconName, Label, Progress,
-    Separator, Skeleton, Spinner, Tag, TagVariant,
+    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Button, DescriptionList, Empty, IconName, Label, Markdown,
+    Progress, Separator, Skeleton, Spinner, Tag, TagVariant,
 };
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        Story {
+            component: "Markdown",
+            name: "markdown",
+            size: size(rems(44.), rems(30.)),
+            render: markdown,
+        },
         Story {
             component: "Label",
             name: "labels",
@@ -289,5 +295,31 @@ fn description_lists(_: &mut Window, _: &mut App) -> AnyElement {
                     .item("Points", "3"),
             ),
         )
+        .into_any_element()
+}
+
+/// A description of `acme/widget#42`: what Markdown shows, and the items it names.
+const DESCRIPTION: &str = "\
+### Read notifications through a cache
+
+Follows #40, which reads them in pages, and fixes #7: after a restart the reader no longer \
+reads every notification twice. The release waits for acme/infra!88 (KEY-1288).
+
+- **Cache**: one per account, emptied on sign-out
+- A bare link to an item becomes the item: https://gitlab.com/acme/infra/-/merge_requests/103
+- A link with words keeps them: [the design](https://example.com/design)
+
+```rust
+// Code keeps its text: #42 stays #42 here.
+let cache = Cache::new(account);
+```
+
+> Text in `#7` code, or escaped as \\#7, is not a reference.
+";
+
+fn markdown(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    Markdown::new("markdown", DESCRIPTION)
+        .home(super::live::key("acme/widget#42"))
         .into_any_element()
 }

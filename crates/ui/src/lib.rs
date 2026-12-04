@@ -13,6 +13,7 @@ mod display;
 mod forms;
 mod island;
 mod items;
+pub mod live;
 mod navigation;
 mod overlays;
 #[cfg(feature = "stories")]
@@ -28,8 +29,8 @@ pub use actions::{Button, ButtonGroup, ButtonVariant, Kbd, Link, Toggle, ToggleG
 pub use assets::Assets;
 pub use card::Card;
 pub use display::{
-    Alert, AlertVariant, Avatar, AvatarGroup, Badge, DescriptionList, Empty, Label, Progress, Separator, Skeleton,
-    Spinner, Tag, TagVariant,
+    Alert, AlertVariant, Avatar, AvatarGroup, Badge, DescriptionList, Empty, Label, Markdown, Progress, Separator,
+    Skeleton, Spinner, Tag, TagVariant,
 };
 pub use forms::{Checkbox, Combobox, Field, Form, Input, RadioGroup, Select, Switch, Textarea};
 /// The icons components take: Lucide's, those registered in [`Assets`].
@@ -42,15 +43,15 @@ pub use gpui_kit::component::searchable_list::{SearchableListDelegate, Searchabl
 pub use gpui_kit::component::select::{SelectEvent, SelectState};
 pub use island::{ISLAND_GROUP, Island};
 pub use items::{
-    AgentState, AgentStatus, Author, Brief, CheckRow, CheckState, Comment, Composer, ContextChip, ItemIcon, ItemMark,
-    ItemRow, LabelTag, LinkedItem, Marker, Message, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark,
-    StateTag, StepState, TimelineEvent, Trace, TraceStep, WorkspaceSwitcher,
+    AgentState, AgentStatus, Author, Brief, CheckRow, CheckState, Comment, Composer, ContextChip, ItemCard, ItemIcon,
+    ItemMark, ItemRef, ItemRow, LabelTag, LinkedItem, Marker, Message, Questionnaire, RelativeTime, Segment,
+    SessionRow, SourceMark, StateTag, StepState, TimelineEvent, Trace, TraceStep, WorkspaceSwitcher,
 };
 pub use navigation::{
     AppFrame, Breadcrumb, Collapsible, DocumentHead, GroupedList, ListGroup, PanelHeader, Rail, RailItem, Resizable,
     SidePanel, SidePanelWidth, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, Toolbar,
 };
 pub use overlays::{
-    AlertDialog, ContextMenu, Dialog, DropdownMenu, Menu, MenuItem, Notification, Popover, Sheet, close_dialog,
-    close_sheet, open_alert_dialog, open_dialog, open_sheet, push_notification,
+    AlertDialog, ContextMenu, Dialog, DropdownMenu, HoverCard, Menu, MenuItem, Notification, Popover, Sheet,
+    close_dialog, close_sheet, open_alert_dialog, open_dialog, open_sheet, push_notification,
 };

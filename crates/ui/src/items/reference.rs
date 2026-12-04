@@ -1,0 +1,132 @@
+use gargouille_model::ItemKey;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::prelude::*;
+use gpui_kit::{App, ElementId, FontWeight, Pixels, Role, SharedString, TestSupportExt as _, Window, div};
+
+use super::{ItemIcon, ItemMark, StateTag};
+use crate::live::{self, ItemSnapshot};
+use crate::theme::ActiveSurfaces as _;
+use crate::tokens::{Radius, Space};
+use crate::{ContextMenu, HoverCard, Label};
+
+/// What an item is, at a glance: its mark, reference and state over its title. The content of
+/// every item's [`HoverCard`].
+#[derive(Debug, IntoElement)]
+pub struct ItemCard {
+    id: ElementId,
+    item: ItemSnapshot,
+}
+
+impl ItemCard {
+    /// The card of `item`.
+    pub fn new(id: impl Into<ElementId>, item: ItemSnapshot) -> Self {
+        Self { id: id.into(), item }
+    }
+}
+
+impl RenderOnce for ItemCard {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let item = self.item;
+        div()
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::Group)
+            .aria_label(item.summary())
+            .flex()
+            .flex_col()
+            .gap(Space::Sm)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Sm)
+                    .child(ItemMark::new(item.item_type, item.state, item.source))
+                    .child(
+                        Label::secondary(item.reference)
+                            .id((self.id.clone(), "reference"))
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .child(StateTag::new((self.id.clone(), "state"), item.state, item.state_label)),
+            )
+            .child(
+                Label::new(item.title)
+                    .id((self.id, "title"))
+                    .font_weight(FontWeight::MEDIUM),
+            )
+    }
+}
+
+/// An item named in a text, as it is now: its icon in its state's colour and its reference. A
+/// pull request merged while the text is on screen turns purple there. Opens the item on click,
+/// shows its [`ItemCard`] on hover and its menu on right click, like every item of the app.
+///
+/// An item the [directory](crate::live::ItemDirectory) does not know stays the text it was.
+#[derive(Debug, IntoElement)]
+pub struct ItemRef {
+    id: ElementId,
+    key: ItemKey,
+    text: SharedString,
+    line: Option<(Pixels, Pixels)>,
+}
+
+impl ItemRef {
+    /// `key`, written `text` where it was found.
+    pub fn new(id: impl Into<ElementId>, key: ItemKey, text: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            key,
+            text: text.into(),
+            line: None,
+        }
+    }
+
+    /// Set in a line of text of `font_size` on `line_height`: as tall as the line, in its font.
+    #[must_use]
+    pub(crate) fn line(mut self, font_size: Pixels, line_height: Pixels) -> Self {
+        self.line = Some((font_size, line_height));
+        self
+    }
+}
+
+impl RenderOnce for ItemRef {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Some(item) = live::snapshot(&self.key, cx) else {
+            return div().child(self.text).into_any_element();
+        };
+        let hover = cx.theme().list_hover;
+        let surface = cx.surfaces().inline;
+        let radius = Radius::Sm.get(cx);
+        let open = self.key.clone();
+        let chip = div()
+            .id((self.id.clone(), "chip"))
+            .test_support()
+            .role(Role::Link)
+            .aria_label(item.summary())
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(Space::Xxs)
+            .px(Space::Xxs)
+            .rounded(radius)
+            .bg(surface)
+            .hover(move |chip| chip.bg(hover))
+            .on_click(move |_, window, cx| live::open(&open, window, cx))
+            .child(ItemIcon::new(item.item_type, item.state))
+            .when_some(self.line, |chip, (font_size, line_height)| {
+                chip.text_size(font_size).line_height(line_height)
+            })
+            .child(item.reference.clone());
+        let menu = self.key.clone();
+        let card = item.clone();
+        let card_id = self.id.clone();
+        HoverCard::new(
+            (self.id.clone(), "hover"),
+            ContextMenu::new((self.id, "menu"), item.reference, chip, move |window, cx| {
+                live::menu(&menu, window, cx)
+            }),
+            move |_, _| ItemCard::new((card_id.clone(), "card"), card.clone()).into_any_element(),
+        )
+        .into_any_element()
+    }
+}

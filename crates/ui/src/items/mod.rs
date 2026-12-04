@@ -5,6 +5,7 @@ mod agent;
 mod facts;
 mod icon;
 mod linked;
+mod reference;
 mod row;
 mod session;
 mod source;
@@ -15,6 +16,7 @@ pub use agent::{AgentState, AgentStatus, Author, Brief, Composer, ContextChip, M
 pub use facts::{CheckRow, CheckState, Comment, LabelTag, RelativeTime, Segment, TimelineEvent};
 pub use icon::{ItemIcon, StateTag};
 pub use linked::{ItemMark, LinkedItem};
+pub use reference::{ItemCard, ItemRef};
 pub use row::ItemRow;
 pub use session::SessionRow;
 pub use source::SourceMark;

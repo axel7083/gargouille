@@ -67,6 +67,9 @@ notifications, dialogs, sheets.
 | Components know no source by name: a source is data (`SourceIdentity`) given by its crate, so a new source needs no change here | review |
 | Every string a user sees comes from `locales/ui.yml` | interaction test `every_label_comes_from_the_translations` |
 | An item's kind and state become a picture in one place: `ItemIcon`; its state becomes a word in one place: `StateTag` | review |
+| A component showing an item takes its key and reads its entity from the `ItemDirectory` (`live::snapshot`) while it draws, so a change of the item redraws every view showing it and no other; items found in text come from the one `ReferenceResolver` | review, test `live` |
+| Every Markdown is a `Markdown`, so a reference reads the same in a conversation, a description and a comment | review |
+| Every hover is a `HoverCard`, and an item's is its `ItemCard` | review |
 
 ## Components
 
@@ -99,6 +102,7 @@ Each component follows a shadcn-svelte page and builds on gpui-kit. A control ta
 | `Empty` | A place with nothing in it, and what to do about it | [Empty](https://www.shadcn-svelte.com/docs/components/empty) | with a description, with an action |
 | `Alert` | A message that stays until it no longer applies | [Alert](https://www.shadcn-svelte.com/docs/components/alert) | `Info`, `Success`, `Warning`, `Destructive`; a title, a banner, closable |
 | `DescriptionList` | Facts as names and values | gpui-kit's description list | beside or above, columns, bordered |
+| `Markdown` | Text written in Markdown: a description, a comment, what an agent says. The items it names show as `ItemRef`s; code, escapes and links with words stay as written | [Typography](https://www.shadcn-svelte.com/docs/components/typography), on gpui-kit's `TextView` | `home`: the item bare references (`#12`, `!7`) are read against |
 
 ### Forms
 
@@ -128,6 +132,7 @@ and behave the same. Every link and card has a `ContextMenu`.
 | `DropdownMenu` | A `Button` opening a `Menu` (a caret unless it is an icon alone) | [Dropdown Menu](https://www.shadcn-svelte.com/docs/components/dropdown-menu) | |
 | `ContextMenu` | A `Menu` on right click, and on Shift+F10 when what it wraps has the focus | [Context Menu](https://www.shadcn-svelte.com/docs/components/context-menu) | |
 | `Popover` | Content floating by a `Button`: a small form, display options | [Popover](https://www.shadcn-svelte.com/docs/components/popover) | |
+| `HoverCard` | What something is, while the pointer rests on it: an item's `ItemCard` over its reference | [Hover Card](https://www.shadcn-svelte.com/docs/components/hover-card) | one open and close delay for the whole app |
 | `Dialog` (`open_dialog`) | A task that needs the window alone | [Dialog](https://www.shadcn-svelte.com/docs/components/dialog) | a description, a body, actions (the primary one last) |
 | `AlertDialog` (`open_alert_dialog`) | A question to answer before going on: a title, the consequence, Cancel and a verb | [Alert Dialog](https://www.shadcn-svelte.com/docs/components/alert-dialog) | destructive |
 | `Sheet` (`open_sheet`) | A panel over the side of the window | [Sheet](https://www.shadcn-svelte.com/docs/components/sheet) | |
@@ -174,6 +179,8 @@ Gargouille's own components, built from the catalogue only.
 | `ContextChip` | What the agent is given: an item, a task, a file | |
 | `ItemMark` | What an item is and where it comes from: its icon, its source's mark at the corner | On tabs, linked items |
 | `LinkedItem` | An item linked to the one on screen: mark, reference, relation, title | One line each; grouped, not behind a "+N" |
+| `ItemRef` | An item named in a text, as it is now: its icon in its state's colour and its reference | Live: reads the item from the `ItemDirectory`. Click opens it, hover shows its `ItemCard`, right click its menu (the directory's, the same everywhere); an unknown item stays text |
+| `ItemCard` | What an item is, at a glance: mark, reference, state over its title | The content of an item's `HoverCard` |
 | `Trace` | What an agent did in a turn, step by step; folded once over | [Trace](https://www.shadcn-svelte.com/docs/components/trace) |
 | `Marker` | Something that happened in a conversation, on a line; or a divider | [Marker](https://www.shadcn-svelte.com/docs/components/marker) |
 | `Questionnaire` | A question an agent asks: choices with keys, an answer of one's own | [Questionnaire](https://www.shadcn-svelte.com/docs/components/questionnaire) |

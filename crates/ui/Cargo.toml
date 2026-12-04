@@ -49,6 +49,11 @@ required-features = ["test-support"]
 name = "composer"
 required-features = ["test-support"]
 
+# An item's panel, clicked and typed into in a window.
+[[test]]
+name = "panel"
+required-features = ["test-support"]
+
 # The parts of an agent's turn, clicked in a window.
 [[test]]
 name = "turns"

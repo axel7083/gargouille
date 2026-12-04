@@ -1,0 +1,295 @@
+//! An item's panel in a window: a group of items is one tab stop the arrows move in, its sections
+//! fold by click and by keyboard, the merged or closed linked items start folded, and the comment
+//! editor mentions people and posts.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gargouille_model::{ItemState, ItemType};
+use gargouille_ui::{
+    Collapsible, CommentEditor, CommentEditorEvent, CommentEditorState, ItemGroup, ItemMark, Label, LinkedItem,
+    LinkedItems, Person, samples,
+};
+use gpui_kit::component::theme::ThemeMode;
+use gpui_kit::prelude::*;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{Context, ElementId, Entity, TestAppContext, Window, div};
+
+fn init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+}
+
+fn linked(index: usize, opened: &Rc<Cell<Option<usize>>>, state: ItemState) -> LinkedItem {
+    let opened = opened.clone();
+    LinkedItem::new(
+        ("linked", index),
+        ItemMark::new(ItemType::PullRequest, state, samples::GITHUB),
+        format!("acme/widget#{index}"),
+        "A change",
+    )
+    .on_click(move |_, _, _| opened.set(Some(index)))
+}
+
+struct Panel {
+    opened: Rc<Cell<Option<usize>>>,
+}
+
+impl Render for Panel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(
+                ItemGroup::new("group", "Linked items")
+                    .item(linked(0, &self.opened, ItemState::Open))
+                    .item(linked(1, &self.opened, ItemState::Open))
+                    .item(linked(2, &self.opened, ItemState::Open)),
+            )
+            .child(
+                Collapsible::new("section", "Checks")
+                    .open(true)
+                    .content(Label::new("lint passed").id("section-content")),
+            )
+            .child(
+                LinkedItems::new("links", "Linked")
+                    .item(linked(3, &self.opened, ItemState::Open))
+                    .done("Merged or closed", [linked(4, &self.opened, ItemState::Merged)]),
+            )
+    }
+}
+
+fn group_item(index: usize) -> ElementId {
+    ElementId::from(("linked", index))
+}
+
+#[gpui_kit::test]
+fn a_group_of_items_is_one_tab_stop_the_arrows_move_in(cx: &mut TestAppContext) {
+    init(cx);
+    let opened = Rc::new(Cell::new(None));
+    let (_, cx) = cx.add_window_view({
+        let opened = opened.clone();
+        move |_, _| Panel { opened }
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let group = window.find("group");
+        assert_eq!(group.role(), Some(gpui_kit::Role::ListBox));
+        assert_eq!(window.find(group_item(0)).role(), Some(gpui_kit::Role::ListBoxOption));
+        window.focus_next(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| assert_eq!(window.find("group").focused(), Some(true), "Tab reaches the group"));
+
+    cx.simulate_keystrokes("down down enter");
+    assert_eq!(opened.get(), Some(2), "Down twice, then Enter, opens the third");
+    cx.simulate_keystrokes("up space");
+    assert_eq!(opened.get(), Some(1), "Up, then Space, opens the second");
+    cx.simulate_keystrokes("home enter");
+    assert_eq!(opened.get(), Some(0), "Home goes to the first");
+
+    // The next Tab leaves the group: its items are not tab stops of their own.
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        assert_eq!(window.find("group").focused(), Some(false));
+        assert_ne!(window.find(group_item(1)).focused(), Some(true));
+    });
+
+    // A click opens its item too.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(group_item(1), cx);
+    });
+    assert_eq!(opened.get(), Some(1));
+}
+
+fn header(id: &'static str) -> ElementId {
+    (ElementId::from(id), "header").into()
+}
+
+#[gpui_kit::test]
+fn a_section_folds_on_a_click_and_on_the_keyboard(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Panel { opened: Rc::default() });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(header("section")).expanded(), Some(true));
+        assert!(window.try_find("section-content").is_some());
+        window.click(header("section"), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(header("section")).expanded(),
+            Some(false),
+            "a click folds it"
+        );
+        assert!(window.try_find("section-content").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn tab_reaches_a_section_and_enter_folds_it(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Panel { opened: Rc::default() });
+    cx.run_until_parked();
+    // Tab: the group of items, then the section's header.
+    for _ in 0..2 {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+    }
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find(header("section")).focused(),
+            Some(true),
+            "Tab reaches the header"
+        );
+    });
+    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(header("section")).expanded(), Some(false), "Enter folds it");
+    });
+    cx.simulate_keystrokes("space");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(header("section")).expanded(),
+            Some(true),
+            "Space unfolds it"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn merged_or_closed_linked_items_start_folded(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Panel { opened: Rc::default() });
+    cx.run_until_parked();
+    let done: ElementId = (ElementId::from("links"), "done").into();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(group_item(3)).is_some(), "open work shows");
+        assert!(window.try_find(group_item(4)).is_none(), "what is over is folded");
+        assert_eq!(window.find((done.clone(), "header")).expanded(), Some(false));
+        window.click((done.clone(), "header"), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(group_item(4)).is_some(), "a click shows what is over");
+    });
+}
+
+struct Discussion {
+    editor: Entity<CommentEditorState>,
+    posted: Vec<String>,
+}
+
+impl Render for Discussion {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .child(CommentEditor::new("editor", &self.editor, "Comment", "Comment"))
+    }
+}
+
+#[gpui_kit::test]
+fn the_comment_editor_mentions_people_and_posts(cx: &mut TestAppContext) {
+    init(cx);
+    let (discussion, cx) = cx.add_window_view(|window, cx| {
+        let editor = cx.new(|cx| {
+            CommentEditorState::new("Leave a comment", window, cx).people(vec![
+                Person::new("grace", "Grace Hopper"),
+                Person::new("ada", "Ada Lovelace"),
+            ])
+        });
+        cx.subscribe(
+            &editor,
+            |discussion: &mut Discussion, _, event: &CommentEditorEvent, _| {
+                let CommentEditorEvent::Submit(text) = event;
+                discussion.posted.push(text.clone());
+            },
+        )
+        .detach();
+        Discussion {
+            editor,
+            posted: Vec::new(),
+        }
+    });
+    cx.update(|window, cx| {
+        let input = discussion.read(cx).editor.read(cx).input().clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    cx.run_until_parked();
+
+    cx.simulate_input("Thanks @gr");
+    cx.run_until_parked();
+    cx.read(|cx| assert!(discussion.read(cx).editor.read(cx).is_choosing(), "@ lists people"));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let editor = discussion.read(cx).editor.read(cx);
+        assert!(!editor.is_choosing(), "Enter picks and closes the list");
+        assert_eq!(editor.input().read(cx).value().as_ref(), "Thanks @grace ");
+        assert!(discussion.read(cx).posted.is_empty(), "picking posts nothing");
+    });
+
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("done");
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(discussion.read(cx).posted, ["Thanks @grace \ndone"], "Ctrl+Enter posts");
+        assert!(discussion.read(cx).editor.read(cx).is_empty(cx));
+    });
+}
+
+struct Row;
+
+impl Render for Row {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(gargouille_ui::TextLink::new("plain-name", "Ada Lovelace"))
+            .child(
+                gargouille_ui::Item::new("row")
+                    .title("update-1.3.x-files")
+                    .on_click(|_, _, _| {})
+                    .actions_on_hover(true)
+                    .action(Label::new("Copy").id("row-action")),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn the_keyboard_shows_an_items_actions_and_skips_a_plain_name(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Row);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("plain-name").role(),
+            Some(gpui_kit::Role::Label),
+            "no click, no link"
+        );
+        assert!(!window.find("row-action").visible(), "hidden until hover or focus");
+        // The first tab stop is the item: the name without a click is not one.
+        window.focus_next(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("row").focused(), Some(true));
+        assert!(
+            window.find("row-action").visible(),
+            "the focus shows the actions, as hover does"
+        );
+    });
+}

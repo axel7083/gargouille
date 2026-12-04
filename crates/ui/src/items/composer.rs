@@ -1,8 +1,6 @@
 //! Where the user writes to an agent: several lines, items mentioned inline, what is attached,
 //! the agent, send or stop.
 
-use std::ops::Range;
-
 use gargouille_model::ItemKey;
 use gargouille_model::agent::Command;
 use gpui_kit::Focusable as _;
@@ -10,9 +8,7 @@ use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::input::Position;
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::input::{
-    Enter, Escape, InlineToken, InlineTokenContext, InputEvent, MoveDown, MoveUp, TextareaState,
-};
+use gpui_kit::component::input::{Enter, Escape, InlineTokenContext, InputEvent, MoveDown, MoveUp, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -20,12 +16,13 @@ use gpui_kit::{
     SharedString, Subscription, TestSupportExt as _, Window, div,
 };
 
-use super::{ItemChip, ItemMark};
+use super::ItemChip;
+use super::field_suggestions::{anchored_list, item_suggestion, token, tokenize_references, trigger_at};
 use crate::forms::typeahead::{Trigger, Typeahead};
 use crate::live;
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ControlSize, Radius, Space, Typography};
-use crate::{Button, ButtonVariant, Label, Popover, PopoverSide, Suggestion, SuggestionList, Textarea};
+use crate::{Button, ButtonVariant, Label, Suggestion, SuggestionList, Textarea};
 
 /// The most lines the composer grows to before it scrolls.
 const MAX_LINES: usize = 12;
@@ -202,19 +199,7 @@ impl ComposerState {
 
     /// After an edit: references typed in full become items, and an `@` opens the list.
     pub(crate) fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (text, tokens) = {
-            let input = self.input.read(cx);
-            let tokens = input.tokens().iter().map(|span| span.range()).collect::<Vec<_>>();
-            (input.value(), tokens)
-        };
-        let found = live::find_references(&text, self.home.as_ref(), cx);
-        // From the end, so the ranges before stay where they are.
-        for (range, key) in finished(&text, found, &tokens).into_iter().rev() {
-            let token = token(&key, &text[range.clone()]);
-            self.input.update(cx, |input, cx| {
-                let _ = input.replace_range_with_token(range, token, window, cx);
-            });
-        }
+        tokenize_references(&self.input, self.home.as_ref(), window, cx);
         let (text, cursor) = {
             let input = self.input.read(cx);
             (input.value(), input.cursor())
@@ -321,25 +306,6 @@ impl std::fmt::Debug for ComposerState {
             .field("mention", &self.mention)
             .finish_non_exhaustive()
     }
-}
-
-/// The token of `key`, written `text`.
-fn token(key: &ItemKey, text: &str) -> InlineToken {
-    InlineToken::new(key.to_string(), text.to_owned())
-}
-
-/// The references of `found` the user has finished typing (a space follows) and that are not
-/// already items.
-fn finished(text: &str, found: Vec<(Range<usize>, ItemKey)>, tokens: &[Range<usize>]) -> Vec<(Range<usize>, ItemKey)> {
-    found
-        .into_iter()
-        .filter(|(range, _)| text[range.end..].starts_with(char::is_whitespace))
-        .filter(|(range, _)| {
-            tokens
-                .iter()
-                .all(|token| token.end <= range.start || range.end <= token.start)
-        })
-        .collect()
 }
 
 /// Where the agent's session stands, as the composer shows it.
@@ -480,13 +446,7 @@ impl RenderOnce for Composer {
         let (input, empty, suggestions) = {
             let composer = self.state.read(cx);
             let suggestions = composer.mention.as_ref().map(|mention| {
-                // Where the trigger is drawn in the field: the list hangs from it.
-                let trigger = mention.typeahead.range.start;
-                let input = composer.input.read(cx);
-                let at = input
-                    .range_to_bounds(&(trigger..trigger + 1))
-                    .zip(input.text_bounds())
-                    .map(|(trigger, field)| trigger.origin - field.origin);
+                let at = trigger_at(composer.input.read(cx), &mention.typeahead);
                 (mention.suggestions.clone(), mention.typeahead.selected(), at)
             });
             (composer.input.clone(), composer.is_empty(cx), suggestions)
@@ -588,7 +548,7 @@ impl std::fmt::Debug for Composer {
     }
 }
 
-/// The `@` or `/` list in a [`Popover`] anchored at its trigger in the field: it opens above it,
+/// The `@` or `/` list in a [`Popover`](crate::Popover) anchored at its trigger in the field: it opens above it,
 /// over the conversation, and the field keeps the focus.
 fn suggestion_popover(
     id: &ElementId,
@@ -600,20 +560,16 @@ fn suggestion_popover(
     focus: &FocusHandle,
 ) -> Div {
     let (state, dismiss, list_id) = (state.clone(), state.clone(), id.clone());
-    // A mark of no size at the trigger: the list opens above it, over the conversation.
-    let at = at.unwrap_or_default();
-    div().absolute().left(at.x).top(at.y).w_0().child(
-        Popover::anchored((id.clone(), "suggestions"), move |_, cx| {
-            suggestion_list(&list_id, &state, &suggestions, selected, hint.clone(), cx).into_any_element()
-        })
-        .open(true)
-        .side(PopoverSide::Above)
-        .keep_focus(focus)
-        .on_dismiss(move |_, cx| {
+    anchored_list(
+        (id.clone(), "suggestions").into(),
+        at,
+        focus,
+        move |_, cx| suggestion_list(&list_id, &state, &suggestions, selected, hint.clone(), cx).into_any_element(),
+        move |_, cx| {
             dismiss.update(cx, |state, cx| {
                 state.close(cx);
             });
-        }),
+        },
     )
 }
 
@@ -642,7 +598,7 @@ fn waiting_line(id: &ElementId, text: SharedString, color: Hsla) -> Div {
 }
 
 /// An item mentioned in the field: its chip, without interaction (a click places the caret).
-fn token_chip(token: &InlineTokenContext, font: Pixels, line: Pixels) -> AnyElement {
+pub(super) fn token_chip(token: &InlineTokenContext, font: Pixels, line: Pixels) -> AnyElement {
     let text = token.token().text().clone();
     match token.token().id().parse::<ItemKey>() {
         Ok(key) => ItemChip::new(
@@ -735,15 +691,7 @@ fn suggestion_list(
     match suggestions {
         Suggestions::Items(items) => items
             .iter()
-            .filter_map(|key| live::snapshot(key, cx))
-            .fold(list, |list, item| {
-                list.suggestion(
-                    Suggestion::new(item.reference.clone())
-                        .detail(item.title.clone())
-                        .label(item.summary())
-                        .leading(ItemMark::new(item.item_type, item.state, item.source)),
-                )
-            }),
+            .fold(list, |list, key| list.suggestion(item_suggestion(key, cx))),
         Suggestions::Commands(commands) => commands.iter().fold(list, |list, command| {
             let detail = match &command.input_hint {
                 Some(hint) => format!("{} · {hint}", command.description),
@@ -755,20 +703,5 @@ fn suggestion_list(
                     .leading(Icon::new(IconName::SquareSlash).text_color(muted)),
             )
         }),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_reference_is_finished_once_a_space_follows_and_not_an_item_yet() {
-        let key: ItemKey = "github:github.com/acme/widget#7".parse().unwrap();
-        let text = "see #7 and #7";
-        let found = vec![(4..6, key.clone()), (11..13, key.clone())];
-        assert_eq!(finished(text, found.clone(), &[]), vec![(4..6, key.clone())]);
-        let typed = [4..6, 11..11];
-        assert_eq!(finished(text, found, &typed), vec![]);
     }
 }

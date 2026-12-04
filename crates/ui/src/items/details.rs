@@ -1,0 +1,706 @@
+//! The parts of an item's details (#114): its header, the items linked to it, its merge box and
+//! its reviewers. Each is generic: every word comes from the caller, sources are data.
+
+use std::rc::Rc;
+
+use gpui_kit::StyleRefinement;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
+};
+
+use super::facts::check_icon;
+use super::{CheckState, ItemMark, LinkedItem};
+use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _};
+use crate::{Avatar, Collapsible, Item, ItemGroup, ItemSize, Label, Menu, TextLink};
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
+
+/// The head of an item's details: its mark and reference, its state, then its title, who
+/// opened it and when, its labels, and what to do with it.
+///
+/// Its reference is a [`TextLink`]: a click opens the item, a right click its menu. The tools
+/// at the end of the first line (open in the browser, more) are the caller's ghost buttons.
+#[derive(IntoElement)]
+pub struct ItemHeader {
+    style: StyleRefinement,
+    id: ElementId,
+    mark: ItemMark,
+    reference: SharedString,
+    title: SharedString,
+    state: Option<AnyElement>,
+    byline: Option<AnyElement>,
+    labels: Vec<AnyElement>,
+    tools: Vec<AnyElement>,
+    actions: Vec<AnyElement>,
+    on_reference: Option<ClickHandler>,
+    menu: Option<MenuBuilder>,
+}
+
+impl ItemHeader {
+    /// The head of the item `reference` ("acme/infra!88"), titled `title`.
+    pub fn new(
+        id: impl Into<ElementId>,
+        mark: ItemMark,
+        reference: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            mark,
+            reference: reference.into(),
+            title: title.into(),
+            state: None,
+            byline: None,
+            labels: Vec::new(),
+            tools: Vec::new(),
+            actions: Vec::new(),
+            on_reference: None,
+            menu: None,
+        }
+    }
+
+    /// Its state in a word, after the reference: a [`StateTag`](crate::StateTag). Leave it out
+    /// where the mark's colour says it already.
+    #[must_use]
+    pub fn state(mut self, state: impl IntoElement) -> Self {
+        self.state = Some(state.into_any_element());
+        self
+    }
+
+    /// Who opened it, what it wants and when, under the title: text and [`TextLink`]s for the
+    /// names in it.
+    #[must_use]
+    pub fn byline(mut self, byline: impl IntoElement) -> Self {
+        self.byline = Some(byline.into_any_element());
+        self
+    }
+
+    /// Adds a label: a [`LabelTag`](crate::LabelTag); repeat for several.
+    #[must_use]
+    pub fn label_tag(mut self, label: impl IntoElement) -> Self {
+        self.labels.push(label.into_any_element());
+        self
+    }
+
+    /// Adds a tool at the end of the first line: a ghost icon [`Button`](crate::Button), a
+    /// [`DropdownMenu`](crate::DropdownMenu); repeat for several.
+    #[must_use]
+    pub fn tool(mut self, tool: impl IntoElement) -> Self {
+        self.tools.push(tool.into_any_element());
+        self
+    }
+
+    /// Adds an action under it: a [`Button`](crate::Button), the agent's suggestion first;
+    /// repeat for several.
+    #[must_use]
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+
+    /// What a click on its reference does: open the item.
+    #[must_use]
+    pub fn on_reference(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_reference = Some(Rc::new(handler));
+        self
+    }
+
+    /// The item's menu, on a right click of its reference and its title.
+    #[must_use]
+    pub fn context_menu(mut self, menu: impl Fn(&mut Window, &mut App) -> Menu + 'static) -> Self {
+        self.menu = Some(Rc::new(menu));
+        self
+    }
+}
+
+impl RenderOnce for ItemHeader {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
+        let id = self.id.clone();
+        let mut reference = TextLink::new((id.clone(), "reference"), self.reference);
+        if let Some(handler) = self.on_reference {
+            reference = reference.on_click(move |event, window, cx| handler(event, window, cx));
+        }
+        let title = Label::new(self.title.clone())
+            .id((id.clone(), "title"))
+            .typography(Typography::Lg)
+            .font_weight(FontWeight::SEMIBOLD)
+            .line_clamp(3);
+        let title = match self.menu.clone() {
+            Some(menu) => {
+                reference = reference.context_menu({
+                    let menu = menu.clone();
+                    move |window, cx| menu(window, cx)
+                });
+                crate::ContextMenu::new(
+                    (id.clone(), "title-menu"),
+                    self.title.clone(),
+                    title,
+                    move |window, cx| menu(window, cx),
+                )
+                .into_any_element()
+            }
+            None => title.into_any_element(),
+        };
+        (div()
+            .id(id.clone())
+            .test_support()
+            .role(Role::Group)
+            .aria_label(self.title)
+            .flex()
+            .flex_col()
+            .gap(Space::Xs)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Sm)
+                    .min_h(ControlSize::Sm.height())
+                    .child(self.mark)
+                    .child(reference)
+                    .children(self.state)
+                    .child(div().flex_1())
+                    .child(div().flex().items_center().gap(Space::Xxs).children(self.tools)),
+            )
+            .child(title)
+            .children(self.byline.map(|byline| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(Space::Xs)
+                    .typography(Typography::Sm)
+                    .child(byline)
+            }))
+            .when(!self.labels.is_empty(), |header| {
+                header.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(Space::Xs)
+                        .pt(Space::Xxs)
+                        .children(self.labels),
+                )
+            })
+            .when(!self.actions.is_empty(), |header| {
+                header.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(Space::Sm)
+                        .pt(Space::Xs)
+                        .children(self.actions),
+                )
+            }))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for ItemHeader {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl std::fmt::Debug for ItemHeader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ItemHeader")
+            .field("id", &self.id)
+            .field("reference", &self.reference)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The items linked to one: a list, never behind a "+N". Open ones first, in an
+/// [`ItemGroup`] (one tab stop, the arrows moving among them); the merged or closed ones folded
+/// under them, with their count. A section that folds, its count and actions (link an item) in
+/// its title.
+#[derive(IntoElement)]
+pub struct LinkedItems {
+    style: StyleRefinement,
+    id: ElementId,
+    title: SharedString,
+    items: Vec<LinkedItem>,
+    done: Option<(SharedString, Vec<LinkedItem>)>,
+    empty: Option<SharedString>,
+    actions: Vec<AnyElement>,
+}
+
+impl LinkedItems {
+    /// An empty list titled `title` ("Linked").
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            title: title.into(),
+            items: Vec::new(),
+            done: None,
+            empty: None,
+            actions: Vec::new(),
+        }
+    }
+
+    /// Adds an item still going on; repeat for several.
+    #[must_use]
+    pub fn item(mut self, item: LinkedItem) -> Self {
+        self.items.push(item);
+        self
+    }
+
+    /// The items over (merged, closed, done), folded under `title` ("Merged or closed").
+    #[must_use]
+    pub fn done(mut self, title: impl Into<SharedString>, items: impl IntoIterator<Item = LinkedItem>) -> Self {
+        self.done = Some((title.into(), items.into_iter().collect()));
+        self
+    }
+
+    /// What it says with nothing linked ("Nothing linked yet").
+    #[must_use]
+    pub fn empty(mut self, text: impl Into<SharedString>) -> Self {
+        self.empty = Some(text.into());
+        self
+    }
+
+    /// Adds an action in its title: a ghost icon [`Button`](crate::Button) linking an item;
+    /// repeat for several.
+    #[must_use]
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for LinkedItems {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
+        let id = self.id.clone();
+        let done_count = self.done.as_ref().map_or(0, |(_, items)| items.len());
+        let count = self.items.len() + done_count;
+        let open = (!self.items.is_empty())
+            .then(|| ItemGroup::new((id.clone(), "open"), self.title.clone()).items(self.items));
+        let done = self.done.filter(|(_, items)| !items.is_empty()).map(|(title, items)| {
+            Collapsible::new((id.clone(), "done"), title.clone())
+                .count(items.len())
+                .content(ItemGroup::new((id.clone(), "done-items"), title).items(items))
+        });
+        let empty = (count == 0)
+            .then_some(self.empty)
+            .flatten()
+            .map(|text| Label::secondary(text).id((id.clone(), "empty")).px(Space::Xs));
+        let mut section = Collapsible::new(id.clone(), self.title).open(true).content(
+            div()
+                .flex()
+                .flex_col()
+                .gap(Space::Xxs)
+                .children(open)
+                .children(done)
+                .children(empty),
+        );
+        if !self.actions.is_empty() {
+            section = section.trailing(div().flex().items_center().gap(Space::Xxs).children(self.actions));
+        }
+        if count > 0 {
+            section = section.count(count);
+        }
+        *section.style() = style;
+        section
+    }
+}
+
+impl Styled for LinkedItems {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl std::fmt::Debug for LinkedItems {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkedItems")
+            .field("id", &self.id)
+            .field("items", &self.items.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether a change can merge, what it waits on, and how to merge it: its state in a line,
+/// each requirement (checks, approvals, conflicts) with its own state, then the actions.
+///
+/// GitHub's merge box and GitLab's merge widget, in one shape. A requirement's state is a
+/// [`CheckState`], drawn as a check's.
+#[derive(IntoElement)]
+pub struct MergeBox {
+    style: StyleRefinement,
+    id: ElementId,
+    state: CheckState,
+    title: SharedString,
+    description: Option<SharedString>,
+    requirements: Vec<(CheckState, SharedString, Option<AnyElement>)>,
+    actions: Vec<AnyElement>,
+}
+
+impl MergeBox {
+    /// The box of a change whose merge is in `state`, saying `title` ("Blocked", "Ready to
+    /// merge").
+    pub fn new(id: impl Into<ElementId>, state: CheckState, title: impl Into<SharedString>) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            state,
+            title: title.into(),
+            description: None,
+            requirements: Vec::new(),
+            actions: Vec::new(),
+        }
+    }
+
+    /// Why, under the title: "1 approval needed; yours was reset".
+    #[must_use]
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Adds a requirement in `state`: "Checks passed", "No conflicts with 1.3.x"; repeat for
+    /// several.
+    #[must_use]
+    pub fn requirement(mut self, state: CheckState, text: impl Into<SharedString>) -> Self {
+        self.requirements.push((state, text.into(), None));
+        self
+    }
+
+    /// Adds a requirement with something at its end: a link to what blocks it.
+    #[must_use]
+    pub fn requirement_with(
+        mut self,
+        state: CheckState,
+        text: impl Into<SharedString>,
+        trailing: impl IntoElement,
+    ) -> Self {
+        self.requirements
+            .push((state, text.into(), Some(trailing.into_any_element())));
+        self
+    }
+
+    /// Adds an action: merge (the primary one), merge when ready; repeat for several.
+    #[must_use]
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for MergeBox {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
+        let border = cx.theme().border;
+        let (icon, color) = check_icon(self.state, cx);
+        let id = self.id.clone();
+        let requirements = self
+            .requirements
+            .into_iter()
+            .enumerate()
+            .map(|(index, (state, text, trailing))| {
+                let (icon, color) = check_icon(state, cx);
+                div()
+                    .id((id.clone(), SharedString::from(format!("requirement-{index}"))))
+                    .test_support()
+                    .role(Role::ListItem)
+                    .aria_label(text.clone())
+                    .min_h(ControlSize::Sm.height())
+                    .flex()
+                    .items_center()
+                    .gap(Space::Sm)
+                    .child(Icon::new(icon).small().text_color(color))
+                    .child(
+                        Label::new(text)
+                            .id((id.clone(), SharedString::from(format!("requirement-{index}-text"))))
+                            .typography(Typography::Sm)
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .children(trailing)
+            })
+            .collect::<Vec<_>>();
+        (div()
+            .id(id.clone())
+            .test_support()
+            .role(Role::Group)
+            .aria_label(self.title.clone())
+            .flex()
+            .flex_col()
+            .gap(Space::Sm)
+            .p(Space::Md)
+            .rounded(Radius::Lg.get(cx))
+            .border_1()
+            .border_color(border)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(Space::Sm)
+                    .child(div().pt(Space::Xxs).child(Icon::new(icon).text_color(color)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                Label::new(self.title)
+                                    .id((id.clone(), "title"))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .children(
+                                self.description
+                                    .map(|description| Label::secondary(description).id((id.clone(), "description"))),
+                            ),
+                    ),
+            )
+            .when(!requirements.is_empty(), |merge| {
+                merge.child(
+                    div()
+                        .id((id.clone(), "requirements"))
+                        .test_support()
+                        .role(Role::List)
+                        .flex()
+                        .flex_col()
+                        .pt(Space::Xs)
+                        .border_t_1()
+                        .border_color(border)
+                        .children(requirements),
+                )
+            })
+            .when(!self.actions.is_empty(), |merge| {
+                merge.child(div().flex().flex_wrap().gap(Space::Sm).children(self.actions))
+            }))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for MergeBox {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl std::fmt::Debug for MergeBox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MergeBox")
+            .field("id", &self.id)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where a reviewer stands on a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewState {
+    /// Approved.
+    Approved,
+    /// Asked for changes.
+    ChangesRequested,
+    /// Commented without a verdict.
+    Commented,
+    /// Asked to review, has not yet.
+    Pending,
+    /// Their review no longer counts: dismissed, or reset by a push.
+    Dismissed,
+}
+
+impl ReviewState {
+    /// Its icon and colour: the one place a review's state becomes a picture.
+    fn icon(self, cx: &App) -> (IconName, gpui_kit::Hsla) {
+        let theme = cx.theme();
+        match self {
+            Self::Approved => (IconName::CircleCheck, theme.success),
+            Self::ChangesRequested => (IconName::FileDiff, theme.danger),
+            Self::Commented => (IconName::MessageCircle, theme.muted_foreground),
+            Self::Pending => (IconName::CircleDot, theme.warning),
+            Self::Dismissed => (IconName::CircleDashed, theme.muted_foreground),
+        }
+    }
+}
+
+/// A reviewer of a change: their avatar and name, where they stand, in a word and an icon; at
+/// its end, what can be done (approve again, request again). An [`Item`] of size
+/// [`ItemSize::Xs`]: in an [`ItemGroup`], reviewers are one tab stop.
+#[derive(IntoElement)]
+pub struct Reviewer {
+    style: StyleRefinement,
+    id: ElementId,
+    name: SharedString,
+    state: ReviewState,
+    state_label: SharedString,
+    avatar: Option<SharedString>,
+    note: Option<SharedString>,
+    actions: Vec<AnyElement>,
+    on_click: Option<ClickHandler>,
+    menu: Option<MenuBuilder>,
+}
+
+impl Reviewer {
+    /// `name`, whose review is in `state`, said `state_label` ("approved").
+    pub fn new(
+        id: impl Into<ElementId>,
+        name: impl Into<SharedString>,
+        state: ReviewState,
+        state_label: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            name: name.into(),
+            state,
+            state_label: state_label.into(),
+            avatar: None,
+            note: None,
+            actions: Vec::new(),
+            on_click: None,
+            menu: None,
+        }
+    }
+
+    /// Their picture's URL.
+    #[must_use]
+    pub fn avatar(mut self, src: impl Into<SharedString>) -> Self {
+        self.avatar = Some(src.into());
+        self
+    }
+
+    /// A note after the name, quieter: "code owner", "you".
+    #[must_use]
+    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
+    /// Adds an action at its end: approve again, request a review again; repeat for several.
+    #[must_use]
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+
+    /// What a click does: show the person.
+    #[must_use]
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// The person's menu, on a right click.
+    #[must_use]
+    pub fn context_menu(mut self, menu: impl Fn(&mut Window, &mut App) -> Menu + 'static) -> Self {
+        self.menu = Some(Rc::new(menu));
+        self
+    }
+}
+
+/// The state of a review, as its icon and word.
+#[derive(IntoElement)]
+struct ReviewMark {
+    id: ElementId,
+    state: ReviewState,
+    label: SharedString,
+}
+
+impl RenderOnce for ReviewMark {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (icon, color) = self.state.icon(cx);
+        div()
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::Status)
+            .aria_label(self.label.clone())
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
+            .child(Label::secondary(self.label).id((self.id, "label")))
+            .child(Icon::new(icon).small().text_color(color))
+    }
+}
+
+impl From<Reviewer> for Item {
+    fn from(mut reviewer: Reviewer) -> Self {
+        let style = std::mem::take(&mut reviewer.style);
+        let id = reviewer.id.clone();
+        let avatar = Avatar::new((id.clone(), "avatar"), reviewer.name.clone()).size(ControlSize::Sm);
+        let avatar = match reviewer.avatar {
+            Some(src) => avatar.src(src),
+            None => avatar,
+        };
+        let name: SharedString = format!("{}, {}", reviewer.name, reviewer.state_label).into();
+        let title = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(Space::Sm)
+            .child(
+                Label::new(reviewer.name)
+                    .id((id.clone(), "name"))
+                    .typography(Typography::Sm)
+                    .font_weight(FontWeight::MEDIUM)
+                    .flex_shrink_0(),
+            )
+            .children(
+                reviewer
+                    .note
+                    .map(|note| Label::secondary(note).id((id.clone(), "note")).truncate()),
+            )
+            .child(div().flex_1())
+            .child(ReviewMark {
+                id: (id.clone(), "state").into(),
+                state: reviewer.state,
+                label: reviewer.state_label,
+            });
+        let mut item = Item::new(id)
+            .size(ItemSize::Xs)
+            .label(name)
+            .media(avatar)
+            .title_element(title);
+        for action in reviewer.actions {
+            item = item.action(action);
+        }
+        if let Some(handler) = reviewer.on_click {
+            item = item
+                .link(true)
+                .on_click(move |event, window, cx| handler(event, window, cx));
+        }
+        if let Some(menu) = reviewer.menu {
+            item = item.context_menu(move |window, cx| menu(window, cx));
+        }
+        *item.style() = style;
+        item
+    }
+}
+
+impl RenderOnce for Reviewer {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        Item::from(self)
+    }
+}
+
+impl Styled for Reviewer {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl std::fmt::Debug for Reviewer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reviewer")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}

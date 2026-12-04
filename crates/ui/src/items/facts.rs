@@ -130,6 +130,18 @@ pub enum CheckState {
     Skipped,
 }
 
+/// The icon of a check in `state`, in its colour: the one place a check's state becomes a
+/// picture.
+pub(crate) fn check_icon(state: CheckState, cx: &App) -> (IconName, Hsla) {
+    let theme = cx.theme();
+    match state {
+        CheckState::Success => (IconName::CircleCheck, theme.success),
+        CheckState::Failure => (IconName::CircleX, theme.danger),
+        CheckState::Pending => (IconName::LoaderCircle, theme.warning),
+        CheckState::Skipped => (IconName::CircleSlash, theme.muted_foreground),
+    }
+}
+
 /// One check of a change: its state, its name, a detail ("2m 14s"), and what to do about it.
 #[derive(IntoElement)]
 pub struct CheckRow {
@@ -141,7 +153,12 @@ pub struct CheckRow {
     detail: Option<SharedString>,
     trailing: Option<AnyElement>,
     steps: Vec<Segment>,
+    on_click: Option<ClickHandler>,
+    menu: Option<MenuBuilder>,
 }
+
+type ClickHandler = std::rc::Rc<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut App)>;
+type MenuBuilder = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> crate::Menu>;
 
 /// One step of a check's job, as a segment of its bar.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -170,7 +187,23 @@ impl CheckRow {
             detail: None,
             trailing: None,
             steps: Vec::new(),
+            on_click: None,
+            menu: None,
         }
+    }
+
+    /// What a click, Enter or Space does: open its job's log. It becomes a link, a tab stop.
+    #[must_use]
+    pub fn on_click(mut self, handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(std::rc::Rc::new(handler));
+        self
+    }
+
+    /// The menu of a right click: open the log, run it again, copy its link.
+    #[must_use]
+    pub fn context_menu(mut self, menu: impl Fn(&mut Window, &mut App) -> crate::Menu + 'static) -> Self {
+        self.menu = Some(std::rc::Rc::new(menu));
+        self
     }
 
     /// Its state in words ("failed"), added to its accessible name.
@@ -180,7 +213,8 @@ impl CheckRow {
         self
     }
 
-    /// A detail after the name: how long it ran, why it was skipped.
+    /// A detail at the end of its line: how long it ran, how long it has left, why it was
+    /// skipped.
     #[must_use]
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
@@ -204,25 +238,22 @@ impl CheckRow {
 }
 
 impl RenderOnce for CheckRow {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
         let height = cx.density().row_height(Row::OneLine);
         let theme = cx.theme();
-        let (icon, color) = match self.state {
-            CheckState::Success => (IconName::CircleCheck, theme.success),
-            CheckState::Failure => (IconName::CircleX, theme.danger),
-            CheckState::Pending => (IconName::LoaderCircle, theme.warning),
-            CheckState::Skipped => (IconName::CircleSlash, theme.muted_foreground),
-        };
+        let (icon, color) = check_icon(self.state, cx);
         let (passed, failed, skipped, running) = (theme.success, theme.danger, theme.border, theme.primary);
+        let hover = theme.list_hover;
+        let small = Radius::Sm.get(cx);
         let bar = (!self.steps.is_empty()).then(|| {
             div()
                 .flex()
                 .gap(Space::Xxs)
                 .pb(Space::Xs)
                 .children(self.steps.iter().map(move |segment| {
-                    let segment_bar = div().flex_1().h(Space::Xs).rounded(Radius::Sm.get(cx));
+                    let segment_bar = div().flex_1().h(Space::Xs).rounded(small);
                     match *segment {
                         Segment::Passed => segment_bar.bg(passed),
                         Segment::Failed => segment_bar.bg(failed),
@@ -231,7 +262,7 @@ impl RenderOnce for CheckRow {
                             div()
                                 .h_full()
                                 .w(gpui_kit::relative(done.clamp(0., 1.)))
-                                .rounded(Radius::Sm.get(cx))
+                                .rounded(small)
                                 .bg(running),
                         ),
                     }
@@ -248,25 +279,60 @@ impl RenderOnce for CheckRow {
             .items_center()
             .gap(Space::Sm)
             .child(Icon::new(icon).text_color(color))
-            .child(Label::new(self.name).id((self.id.clone(), "name")).truncate())
+            .child(
+                Label::new(self.name)
+                    .id((self.id.clone(), "name"))
+                    .typography(Typography::Sm)
+                    .font_weight(FontWeight::MEDIUM)
+                    .flex_1()
+                    .truncate(),
+            )
             .children(self.detail.map(|detail| {
                 Label::new(detail)
                     .id((id.clone(), "detail"))
+                    .flex_shrink_0()
                     .typography(Typography::Sm)
                     .muted(true)
             }))
-            .child(div().flex_1())
             .children(self.trailing);
-        (div()
+        let on_click = self.on_click;
+        let stop = on_click
+            .as_ref()
+            .map(|_| crate::keyboard::tab_stop(&self.id, window, cx));
+        let check = div()
             .id(self.id.clone())
             .test_support()
-            .role(Role::ListItem)
-            .aria_label(name)
+            .role(if on_click.is_some() { Role::Link } else { Role::ListItem })
+            .aria_label(name.clone())
             .flex()
             .flex_col()
+            .px(Space::Xs)
+            .rounded(Radius::Md.get(cx))
             .child(row)
-            .children(bar))
-        .refine_style(&style)
+            .children(bar)
+            .when_some(on_click.zip(stop), |check, (handler, (focus, ring))| {
+                let key = handler.clone();
+                check
+                    .cursor_pointer()
+                    .hover(move |check| check.bg(hover))
+                    .track_focus(&focus)
+                    .on_click(move |event, window, cx| handler(event, window, cx))
+                    .on_key_down(move |event, window, cx| {
+                        if crate::keyboard::follows(event) {
+                            cx.stop_propagation();
+                            key(&gpui_kit::ClickEvent::default(), window, cx);
+                        }
+                    })
+                    .when(ring, |check| {
+                        gpui_kit::component::ThemeStyled::focus_ring_style(check, window, cx)
+                    })
+            })
+            .refine_style(&style);
+        match self.menu {
+            Some(menu) => crate::ContextMenu::new((id, "menu"), name, check, move |window, cx| menu(window, cx))
+                .into_any_element(),
+            None => check.into_any_element(),
+        }
     }
 }
 
@@ -289,6 +355,8 @@ pub struct Comment {
     role: Option<SharedString>,
     time: Option<AnyElement>,
     body: Option<AnyElement>,
+    actions: Vec<AnyElement>,
+    size: crate::tokens::ControlSize,
 }
 
 impl Comment {
@@ -302,7 +370,25 @@ impl Comment {
             role: None,
             time: None,
             body: None,
+            actions: Vec::new(),
+            size: crate::tokens::ControlSize::Md,
         }
+    }
+
+    /// Adds an action at the end of its first line (reply, react, its menu), shown while the
+    /// pointer is over it or the focus is in it; repeat for several.
+    #[must_use]
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+
+    /// The size of its avatar: [`ControlSize::Sm`](crate::tokens::ControlSize::Sm) in a narrow
+    /// panel, `Md` unless set.
+    #[must_use]
+    pub fn size(mut self, size: crate::tokens::ControlSize) -> Self {
+        self.size = size;
+        self
     }
 
     /// The author's picture's URL.
@@ -335,11 +421,30 @@ impl Comment {
 }
 
 impl RenderOnce for Comment {
-    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
-        let avatar =
-            crate::Avatar::new((self.id.clone(), "avatar"), self.author.clone()).size(crate::tokens::ControlSize::Md);
+        let small = self.size == crate::tokens::ControlSize::Sm;
+        let avatar = crate::Avatar::new((self.id.clone(), "avatar"), self.author.clone()).size(self.size);
+        // Its actions show on hover, and while the focus is in it.
+        let within = (!self.actions.is_empty()).then(|| {
+            let within = window.use_keyed_state((self.id.clone(), "within"), cx, |_, cx| cx.focus_handle());
+            within.read(cx).clone()
+        });
+        let focused = within
+            .as_ref()
+            .is_some_and(|within| within.contains_focused(window, cx));
+        let group: SharedString = format!("comment-{}", self.id).into();
+        let actions = (!self.actions.is_empty()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Xxs)
+                .when(!focused, |actions| {
+                    actions.invisible().group_hover(group.clone(), |style| style.visible())
+                })
+                .children(self.actions)
+        });
         let avatar = match self.avatar {
             Some(src) => avatar.src(src),
             None => avatar,
@@ -349,9 +454,17 @@ impl RenderOnce for Comment {
             .test_support()
             .role(Role::Comment)
             .aria_label(self.author.clone())
+            .group(group)
+            .when_some(within, |comment, within| comment.track_focus(&within))
             .flex()
-            .gap(Space::Md)
-            .child(avatar)
+            .gap(if small { Space::Sm } else { Space::Md })
+            // A small avatar sits on the first line of the name, not above it.
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .when(small, |slot| slot.pt(Space::Xxs))
+                    .child(avatar),
+            )
             .child(
                 div()
                     .flex_1()
@@ -367,6 +480,7 @@ impl RenderOnce for Comment {
                             .child(
                                 Label::new(self.author)
                                     .id((self.id.clone(), "author"))
+                                    .when(small, |author| author.typography(Typography::Sm))
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
                             .children(self.role.map(|role| {
@@ -374,7 +488,9 @@ impl RenderOnce for Comment {
                                     .variant(crate::TagVariant::Outline)
                                     .size(crate::tokens::ControlSize::Sm)
                             }))
-                            .children(self.time),
+                            .children(self.time)
+                            .child(div().flex_1())
+                            .children(actions),
                     )
                     .children(self.body),
             ))
@@ -397,6 +513,7 @@ pub struct TimelineEvent {
     actor: SharedString,
     action: SharedString,
     time: Option<AnyElement>,
+    size: crate::tokens::ControlSize,
 }
 
 impl TimelineEvent {
@@ -414,7 +531,16 @@ impl TimelineEvent {
             actor: actor.into(),
             action: action.into(),
             time: None,
+            size: crate::tokens::ControlSize::Md,
         }
+    }
+
+    /// Its size: [`ControlSize::Sm`](crate::tokens::ControlSize::Sm) lines its icon up with a
+    /// small [`Comment`]'s avatar; `Md` unless set.
+    #[must_use]
+    pub fn size(mut self, size: crate::tokens::ControlSize) -> Self {
+        self.size = size;
+        self
     }
 
     /// When: a [`RelativeTime`].
@@ -431,6 +557,7 @@ impl RenderOnce for TimelineEvent {
 
         let theme = cx.theme();
         let (muted, secondary) = (theme.muted_foreground, theme.secondary);
+        let small = self.size == crate::tokens::ControlSize::Sm;
         let name: SharedString = format!("{} {}", self.actor, self.action).into();
         (div()
             .id(self.id.clone())
@@ -442,13 +569,13 @@ impl RenderOnce for TimelineEvent {
             .gap(Space::Sm)
             .child(
                 div()
-                    .size(Space::Xl)
+                    .size(if small { Space::Lg } else { Space::Xl })
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .bg(secondary)
+                    .when(!small, |icon| icon.bg(secondary))
                     .child(Icon::new(self.icon).text_color(muted)),
             )
             .child(

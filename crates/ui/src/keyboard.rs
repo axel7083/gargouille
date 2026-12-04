@@ -7,7 +7,7 @@
 
 use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Entity, FocusHandle, KeyDownEvent, Window};
+use gpui_kit::{App, ElementId, Entity, FocusHandle, KeyDownEvent, Role, Window};
 
 /// A tab stop of the control `id`: its focus handle, kept with it, and whether the keyboard
 /// focused it (a ring shows then, not after a click).
@@ -28,6 +28,40 @@ pub(crate) fn activates(event: &KeyDownEvent) -> bool {
 /// scrolls).
 pub(crate) fn follows(event: &KeyDownEvent) -> bool {
     pressed(event, &["enter"])
+}
+
+/// Whether a key down acts on an element of `role`: a link follows on Enter only, anything else
+/// activates on Enter or Space.
+pub(crate) fn acts(role: Role, event: &KeyDownEvent) -> bool {
+    if role == Role::Link {
+        follows(event)
+    } else {
+        activates(event)
+    }
+}
+
+/// A move in a list: Up, Down, Home, End.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Move {
+    Previous,
+    Next,
+    First,
+    Last,
+}
+
+/// The move a key down asks of a list, if it is one; a modified key (Ctrl+Home, Cmd+Up) is left
+/// to the shortcuts.
+pub(crate) fn moves(event: &KeyDownEvent) -> Option<Move> {
+    if event.keystroke.modifiers.modified() {
+        return None;
+    }
+    match event.keystroke.key.as_str() {
+        "up" => Some(Move::Previous),
+        "down" => Some(Move::Next),
+        "home" => Some(Move::First),
+        "end" => Some(Move::Last),
+        _ => None,
+    }
 }
 
 fn pressed(event: &KeyDownEvent, keys: &[&str]) -> bool {
@@ -111,5 +145,11 @@ mod tests {
         assert!(follows(&key("enter", false)));
         assert!(!follows(&key("space", false)), "a link takes no Space");
         assert!(!follows(&key("enter", true)));
+        assert!(acts(Role::Link, &key("enter", false)));
+        assert!(!acts(Role::Link, &key("space", false)));
+        assert!(acts(Role::Button, &key("space", false)));
+        assert_eq!(moves(&key("down", false)), Some(Move::Next));
+        assert_eq!(moves(&key("home", false)), Some(Move::First));
+        assert_eq!(moves(&key("ctrl-home", false)), None, "a shortcut, not a move");
     }
 }

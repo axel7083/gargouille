@@ -26,12 +26,13 @@ pub mod test_support;
 pub mod theme;
 pub mod tokens;
 
-pub use actions::{Button, ButtonGroup, ButtonVariant, Kbd, Link, Toggle, ToggleGroup};
+pub use actions::{Button, ButtonGroup, ButtonVariant, Kbd, Link, TextLink, Toggle, ToggleGroup};
 pub use assets::Assets;
 pub use card::Card;
 pub use display::{
-    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Change, DescriptionList, Diff, DiffStat, Empty, Label, Markdown,
-    Progress, Separator, Skeleton, Spinner, Tag, TagVariant, change, line_changes, patch_rows, unified_patch,
+    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Change, DescriptionList, Diff, DiffStat, Empty, Item, ItemGroup,
+    ItemSize, ItemVariant, Label, Markdown, Progress, Separator, Skeleton, Spinner, Tag, TagVariant, change,
+    line_changes, patch_rows, unified_patch,
 };
 pub use forms::typeahead;
 pub use forms::{Checkbox, ChoiceCard, Combobox, Field, Form, Input, RadioGroup, Select, Switch, Textarea};
@@ -46,11 +47,12 @@ pub use gpui_kit::component::searchable_list::{SearchableListDelegate, Searchabl
 pub use gpui_kit::component::select::{SelectEvent, SelectState};
 pub use island::{ISLAND_GROUP, Island};
 pub use items::{
-    AgentState, AgentStatus, Author, Brief, CheckRow, CheckState, Comment, Composer, ComposerEvent, ComposerState,
-    ComposerStatus, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation, ItemCard, ItemChip, ItemIcon,
-    ItemMark, ItemRow, LabelTag, LineStatus, LinkedItem, Marker, Message, Plan, Prompt, QuestionEvent, QuestionForm,
-    QuestionFormState, QuestionLabels, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark, StateTag,
-    TimelineEvent, Trace, TraceLine, tool_icon,
+    AgentState, AgentStatus, Author, Brief, CheckRow, CheckState, Comment, CommentEditor, CommentEditorEvent,
+    CommentEditorState, Composer, ComposerEvent, ComposerState, ComposerStatus, ConfigPicker, Confirmation,
+    ContextChip, ContextUsage, Conversation, ItemCard, ItemChip, ItemHeader, ItemIcon, ItemMark, ItemRow, LabelTag,
+    LineStatus, LinkedItem, LinkedItems, Marker, MergeBox, Message, Person, Plan, Prompt, QuestionEvent, QuestionForm,
+    QuestionFormState, QuestionLabels, Questionnaire, RelativeTime, ReviewState, Reviewer, Segment, SessionRow,
+    SourceMark, StateTag, TimelineEvent, Trace, TraceLine, tool_icon,
 };
 pub use navigation::{
     AppFrame, Breadcrumb, Collapsible, DocumentHead, GroupedList, ListGroup, PanelHeader, Rail, RailItem, Resizable,

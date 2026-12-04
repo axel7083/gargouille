@@ -5,13 +5,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::breadcrumb::{Breadcrumb as KitBreadcrumb, BreadcrumbItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
-use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::component::{ActiveTheme as _, Icon, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
 };
 
 use crate::Label;
+use crate::keyboard;
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _, Width};
 
@@ -98,6 +99,7 @@ pub struct Collapsible {
     id: ElementId,
     title: SharedString,
     count: Option<usize>,
+    description: Option<SharedString>,
     open: bool,
     trailing: Option<AnyElement>,
     content: Option<AnyElement>,
@@ -112,6 +114,7 @@ impl Collapsible {
             id: id.into(),
             title: title.into(),
             count: None,
+            description: None,
             open: false,
             trailing: None,
             content: None,
@@ -126,7 +129,15 @@ impl Collapsible {
         self
     }
 
-    /// Whether it is open.
+    /// What it holds in a few words, after the count, quieter: "1 running, 11 passed".
+    #[must_use]
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Whether it is open: with [`on_toggle`](Self::on_toggle), its owner's state; without, how
+    /// it starts, then it keeps its own.
     #[must_use]
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
@@ -156,32 +167,37 @@ impl Collapsible {
 }
 
 impl RenderOnce for Collapsible {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
         let height = cx.density().row_height(Row::OneLine);
         let theme = cx.theme();
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
-        let open = self.open;
         let on_toggle = self.on_toggle;
+        // Its owner's state when it gives a handler; its own otherwise, from `open`.
+        let own = on_toggle.is_none().then(|| {
+            let default = self.open;
+            window.use_keyed_state((self.id.clone(), "open"), cx, move |_, _| default)
+        });
+        let open = own.as_ref().map_or(self.open, |own| *own.read(cx));
+        let header_id = ElementId::from((self.id.clone(), "header"));
         // Only the chevron, the title and the count toggle: the trailing actions do not.
         let toggle = div()
-            .id((self.id.clone(), "header"))
+            .id(header_id.clone())
             .test_support()
             .role(Role::Button)
             .aria_label(self.title.clone())
             .aria_expanded(open)
             .h_full()
             .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(Space::Xs)
             .px(Space::Xs)
             .rounded(Radius::Md.get(cx))
+            .cursor_pointer()
             .hover(move |row| row.bg(hover))
-            .when_some(on_toggle, |row, handler| {
-                row.on_click(move |_, window, cx| handler(&!open, window, cx))
-            })
             .child(
                 Icon::new(if open {
                     IconName::ChevronDown
@@ -193,15 +209,42 @@ impl RenderOnce for Collapsible {
             .child(
                 Label::new(self.title)
                     .id((self.id.clone(), "title"))
+                    .flex_shrink_0()
                     .typography(Typography::Sm)
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .children(self.count.map(|count| {
                 Label::new(count.to_string())
                     .id((self.id.clone(), "count"))
+                    .flex_shrink_0()
                     .typography(Typography::Sm)
                     .muted(true)
+            }))
+            .children(self.description.map(|description| {
+                Label::secondary(description)
+                    .id((self.id.clone(), "description"))
+                    .truncate()
             }));
+        // A disclosure: a click, a tab stop, Enter or Space opens or closes it.
+        let toggle = match (own, on_toggle) {
+            (Some(own), _) => keyboard::disclosure(toggle, &own, &header_id, window, cx).into_any_element(),
+            (None, Some(handler)) => {
+                let (focus, ring) = keyboard::tab_stop(&header_id, window, cx);
+                let key = handler.clone();
+                toggle
+                    .track_focus(&focus)
+                    .on_click(move |_, window, cx| handler(&!open, window, cx))
+                    .on_key_down(move |event, window, cx| {
+                        if keyboard::activates(event) {
+                            cx.stop_propagation();
+                            key(&!open, window, cx);
+                        }
+                    })
+                    .when(ring, |toggle| toggle.focus_ring_style(window, cx))
+                    .into_any_element()
+            }
+            (None, None) => toggle.into_any_element(),
+        };
         let header = div()
             .h(height)
             .flex()

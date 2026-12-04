@@ -2,8 +2,11 @@
 //! catalogue only.
 
 mod agent;
+mod comment_editor;
 mod composer;
+mod details;
 mod facts;
+mod field_suggestions;
 mod icon;
 mod linked;
 mod question;
@@ -16,7 +19,9 @@ mod trace;
 mod turn;
 
 pub use agent::{AgentState, AgentStatus, Author, Brief, ContextChip, Conversation, Message};
+pub use comment_editor::{CommentEditor, CommentEditorEvent, CommentEditorState, Person};
 pub use composer::{Composer, ComposerEvent, ComposerState, ComposerStatus, Prompt};
+pub use details::{ItemHeader, LinkedItems, MergeBox, ReviewState, Reviewer};
 pub use facts::{CheckRow, CheckState, Comment, LabelTag, RelativeTime, Segment, TimelineEvent};
 pub use icon::{ItemIcon, StateTag};
 pub use linked::{ItemMark, LinkedItem};

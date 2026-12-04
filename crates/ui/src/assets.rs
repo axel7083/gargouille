@@ -19,6 +19,7 @@ icon_assets!(
         MessageCircle,
         MessageCircleQuestionMark,
         Repeat,
+        Reply,
         ShieldCheck,
         ShieldQuestionMark,
         SquareSlash,

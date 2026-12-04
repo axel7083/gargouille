@@ -10,9 +10,9 @@ use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Composer, ComposerState,
-    Conversation, DescriptionList, DropdownMenu, GroupedList, IconName, ItemMark, ItemRow, Label, LineStatus,
-    ListGroup, Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Questionnaire, RelativeTime, Segment,
-    SourceMark, StatusBar, Trace, TraceLine,
+    Conversation, DescriptionList, DropdownMenu, GroupedList, IconName, ItemHeader, ItemMark, ItemRow, Label,
+    LineStatus, ListGroup, Markdown, Marker, Menu, MenuItem, MergeBox, Message, MessageScrollerState, Questionnaire,
+    RelativeTime, Segment, SourceMark, StatusBar, TextLink, Trace, TraceLine,
 };
 
 /// How the agent sorted an item.
@@ -221,48 +221,41 @@ pub(super) fn triage(select: bool) -> GroupedList {
 
 /// The heading of the open item: its mark, reference, title, state and what to do with it.
 pub(super) fn item_heading() -> Div {
-    column()
-        .flex_shrink_0()
-        .gap(Space::Xs)
-        .px(Space::Md)
-        .pt(Space::Md)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(Space::Sm)
-                .child(ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB))
-                .child(Label::secondary("acme/infra!88"))
-                .child(div().flex_1())
-                .child(DropdownMenu::new(
-                    tool("heading-more", IconName::Ellipsis, "More"),
-                    item_menu,
-                )),
+    column().flex_shrink_0().px(Space::Md).pt(Space::Md).child(
+        ItemHeader::new(
+            "heading",
+            ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB),
+            "acme/infra!88",
+            "Add the 1.3 release files",
         )
-        .child(
-            Label::new("Add the 1.3 release files")
-                .typography(Typography::Lg)
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .child(Label::secondary(
-            "Ada Lovelace wants to merge 2 commits into 1.3.x · review requested 20 minutes ago",
+        .on_reference(|_, _, _| {})
+        .context_menu(item_menu)
+        .tool(DropdownMenu::new(
+            tool("heading-more", IconName::Ellipsis, "More"),
+            item_menu,
         ))
-        .child(
+        .byline(
             div()
                 .flex()
-                .gap(Space::Sm)
-                .pt(Space::Xs)
-                .child(
-                    Button::new("done", "Done")
-                        .leading_icon(IconName::Check)
-                        .size(ControlSize::Sm),
-                )
-                .child(
-                    Button::new("review", "Review code")
-                        .leading_icon(IconName::FileDiff)
-                        .size(ControlSize::Sm),
-                ),
+                .flex_wrap()
+                .items_center()
+                .gap_x(Space::Xs)
+                .child(TextLink::new("heading-author", "Ada Lovelace").on_click(|_, _, _| {}))
+                .child(Label::secondary("wants to merge 2 commits into"))
+                .child(TextLink::new("heading-base", "1.3.x").mono(true).on_click(|_, _, _| {}))
+                .child(Label::secondary("· review requested 20 minutes ago")),
         )
+        .action(
+            Button::new("done", "Done")
+                .leading_icon(IconName::Check)
+                .size(ControlSize::Sm),
+        )
+        .action(
+            Button::new("review", "Review code")
+                .leading_icon(IconName::FileDiff)
+                .size(ControlSize::Sm),
+        ),
+    )
 }
 
 /// The open item's conversation: what happened, the agent's brief and turns, its question, the
@@ -418,28 +411,18 @@ pub(super) fn checks() -> Div {
 }
 
 /// The merge box: can it merge, and how.
-pub(super) fn merge() -> Div {
-    column()
-        .gap(Space::Sm)
-        .child(
-            Label::new("Merge")
-                .typography(Typography::Sm)
-                .font_weight(FontWeight::MEDIUM)
-                .muted(true),
+pub(super) fn merge() -> MergeBox {
+    MergeBox::new("merge", CheckState::Failure, "Merging is blocked")
+        .description("1 approval needed: yours was reset")
+        .requirement(CheckState::Failure, "1 of 2 approvals")
+        .requirement(CheckState::Pending, "Checks running: 1 of 12")
+        .action(
+            Button::new("merge-button", "Merge")
+                .variant(ButtonVariant::Primary)
+                .disabled(true)
+                .size(ControlSize::Sm),
         )
-        .child(Label::new("Blocked: 1 approval needed (yours was reset)"))
-        .child(
-            div()
-                .flex()
-                .gap(Space::Sm)
-                .child(
-                    Button::new("merge", "Merge")
-                        .variant(ButtonVariant::Primary)
-                        .disabled(true)
-                        .size(ControlSize::Sm),
-                )
-                .child(Button::new("auto-merge", "Merge when ready").size(ControlSize::Sm)),
-        )
+        .action(Button::new("auto-merge", "Merge when ready").size(ControlSize::Sm))
 }
 
 /// The facts of the item.

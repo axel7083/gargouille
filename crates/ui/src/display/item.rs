@@ -1,0 +1,586 @@
+use std::rc::Rc;
+
+use gpui_kit::StyleRefinement;
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, ThemeStyled as _};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, FontWeight, Role, SharedString, TestSupportExt as _,
+    Window, div,
+};
+
+use crate::keyboard;
+use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _};
+use crate::{ContextMenu, Label, Menu};
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
+
+/// How an [`Item`] stands out from what is around it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ItemVariant {
+    /// No border, no fill: a row of a list.
+    #[default]
+    Default,
+    /// A border around it: a card among others.
+    Outline,
+    /// A muted fill: something set apart, quieter than a card.
+    Muted,
+}
+
+/// How much room an [`Item`] takes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ItemSize {
+    /// Room around a title and a description of a few lines.
+    #[default]
+    Default,
+    /// Tighter: a title and a line under it.
+    Sm,
+    /// A row of a list on one line, the density's [`Row::OneLine`] high at least.
+    Xs,
+}
+
+impl ItemSize {
+    /// Its padding across and down, the gap between its parts, and its corners.
+    fn room(self) -> (Space, Space, Space, Radius) {
+        match self {
+            Self::Default => (Space::Md, Space::Md, Space::Md, Radius::Lg),
+            Self::Sm => (Space::Sm, Space::Sm, Space::Sm, Radius::Md),
+            Self::Xs => (Space::Xs, Space::Xxs, Space::Sm, Radius::Md),
+        }
+    }
+}
+
+/// A row of content: a mark, a title and a description, actions at its end; a header above and a
+/// footer under it. A list's row, a card, a link: what it is comes from what it holds.
+///
+/// Follows [shadcn-svelte's item](https://www.shadcn-svelte.com/docs/components/item): its
+/// slots (`media`, `title`, `description`, `actions`, `header`, `footer`), variants and sizes.
+/// With a click handler it is a button (or a link, [`Item::link`]): a tab stop that Enter and
+/// Space activate, unless an [`ItemGroup`] holds it, the group being the one tab stop.
+#[derive(IntoElement)]
+pub struct Item {
+    style: StyleRefinement,
+    id: ElementId,
+    label: Option<SharedString>,
+    variant: ItemVariant,
+    size: ItemSize,
+    media: Option<AnyElement>,
+    title: Option<AnyElement>,
+    title_text: Option<SharedString>,
+    description: Option<AnyElement>,
+    actions: Vec<AnyElement>,
+    actions_on_hover: bool,
+    header: Option<AnyElement>,
+    footer: Option<AnyElement>,
+    on_click: Option<ClickHandler>,
+    link: bool,
+    selected: bool,
+    menu: Option<MenuBuilder>,
+    /// Set by an [`ItemGroup`]: whether it is one of its options, not a tab stop of its own.
+    place: Place,
+}
+
+/// Where an [`Item`] is: alone, or in an [`ItemGroup`] (the option the arrows are on when the
+/// group has the keyboard's focus, or another).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Alone,
+    Grouped { highlighted: bool },
+}
+
+impl Item {
+    /// An empty item.
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            label: None,
+            variant: ItemVariant::default(),
+            size: ItemSize::default(),
+            media: None,
+            title: None,
+            title_text: None,
+            description: None,
+            actions: Vec::new(),
+            actions_on_hover: false,
+            header: None,
+            footer: None,
+            on_click: None,
+            link: false,
+            selected: false,
+            menu: None,
+            place: Place::Alone,
+        }
+    }
+
+    /// Its variant: [`ItemVariant::Default`] unless set.
+    #[must_use]
+    pub fn variant(mut self, variant: ItemVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    /// Its size: [`ItemSize::Default`] unless set.
+    #[must_use]
+    pub fn size(mut self, size: ItemSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Its accessible name; its title's text unless set.
+    #[must_use]
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// What it is, at its start: an icon, an [`ItemMark`](crate::ItemMark), an
+    /// [`Avatar`](crate::Avatar), an image.
+    #[must_use]
+    pub fn media(mut self, media: impl IntoElement) -> Self {
+        self.media = Some(media.into_any_element());
+        self
+    }
+
+    /// Its title, on one line.
+    #[must_use]
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title_text = Some(title.into());
+        self.title = None;
+        self
+    }
+
+    /// Its title, made of several parts on one line: a reference, a tag, then a text. Give it
+    /// a [`label`](Self::label).
+    #[must_use]
+    pub fn title_element(mut self, title: impl IntoElement) -> Self {
+        self.title = Some(title.into_any_element());
+        self.title_text = None;
+        self
+    }
+
+    /// What it is in a sentence, under the title, quieter: two lines at most.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        let id = (self.id.clone(), "description");
+        self.description = Some(Label::secondary(description).id(id).line_clamp(2).into_any_element());
+        self
+    }
+
+    /// What it is under the title, made of several parts.
+    #[must_use]
+    pub fn description_element(mut self, description: impl IntoElement) -> Self {
+        self.description = Some(description.into_any_element());
+        self
+    }
+
+    /// Adds an action at its end: a [`Button`](crate::Button), a [`Tag`](crate::Tag), a count;
+    /// repeat for several.
+    #[must_use]
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+
+    /// Shows the actions only while the pointer is over it or the focus is in it, the place they
+    /// take kept so nothing moves.
+    #[must_use]
+    pub fn actions_on_hover(mut self, on_hover: bool) -> Self {
+        self.actions_on_hover = on_hover;
+        self
+    }
+
+    /// Something above its row, the full width: a caption, a picture.
+    #[must_use]
+    pub fn header(mut self, header: impl IntoElement) -> Self {
+        self.header = Some(header.into_any_element());
+        self
+    }
+
+    /// Something under its row, the full width: a bar, facts.
+    #[must_use]
+    pub fn footer(mut self, footer: impl IntoElement) -> Self {
+        self.footer = Some(footer.into_any_element());
+        self
+    }
+
+    /// What a click, Enter or Space does: it becomes a button.
+    #[must_use]
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// With a click handler, a link rather than a button: it goes to something (an item, a page)
+    /// rather than doing something.
+    #[must_use]
+    pub fn link(mut self, link: bool) -> Self {
+        self.link = link;
+        self
+    }
+
+    /// Whether it is the chosen one of its list.
+    #[must_use]
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// The menu of a right click (and Shift+F10).
+    #[must_use]
+    pub fn context_menu(mut self, menu: impl Fn(&mut Window, &mut App) -> Menu + 'static) -> Self {
+        self.menu = Some(Rc::new(menu));
+        self
+    }
+
+    /// Its title over its description.
+    fn content(
+        id: &ElementId,
+        size: ItemSize,
+        title: Option<AnyElement>,
+        title_text: Option<SharedString>,
+        description: Option<AnyElement>,
+    ) -> gpui_kit::Div {
+        let title = title.or_else(|| {
+            title_text.map(|text| {
+                Label::new(text)
+                    .id((id.clone(), "title"))
+                    .typography(if size == ItemSize::Xs {
+                        Typography::Sm
+                    } else {
+                        Typography::Md
+                    })
+                    .font_weight(FontWeight::MEDIUM)
+                    .truncate()
+                    .into_any_element()
+            })
+        });
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(if size == ItemSize::Default {
+                Space::Xs
+            } else {
+                Space::Xxs
+            })
+            .children(title.map(|title| div().flex().items_center().gap(Space::Xs).min_w_0().child(title)))
+            .children(description)
+    }
+
+    /// What it is to assistive technology: an option of its group, a link or a button, or a
+    /// group of what it holds.
+    /// Its tab stop and whether it shows its focus, if it is a button or link of its own (in a
+    /// group, the group is the tab stop and moves among them); and the handle its actions show
+    /// with, as on hover, when the focus is on it or on one of their controls.
+    fn focus(
+        &self,
+        id: &ElementId,
+        grouped: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (Option<(FocusHandle, bool)>, Option<FocusHandle>) {
+        let stop = (self.on_click.is_some() && !grouped).then(|| keyboard::tab_stop(id, window, cx));
+        let within = match &stop {
+            Some((focus, _)) => Some(focus.clone()),
+            None => (self.actions_on_hover && !self.actions.is_empty()).then(|| {
+                let within = window.use_keyed_state((id.clone(), "within"), cx, |_, cx| cx.focus_handle());
+                within.read(cx).clone()
+            }),
+        };
+        (stop, within)
+    }
+
+    fn role(&self) -> Role {
+        let grouped = matches!(self.place, Place::Grouped { .. });
+        match (self.on_click.is_some(), grouped) {
+            (true, true) => Role::ListBoxOption,
+            (false, true) => Role::ListItem,
+            (true, false) if self.link => Role::Link,
+            (true, false) => Role::Button,
+            (false, false) => Role::Group,
+        }
+    }
+
+    fn name(&self) -> SharedString {
+        self.label
+            .clone()
+            .or_else(|| self.title_text.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl RenderOnce for Item {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
+        let name = self.name();
+        let theme = cx.theme();
+        let (border, muted_bg, hover, active) = (theme.border, theme.muted, theme.list_hover, theme.list_active);
+        let id = self.id.clone();
+        let (padding_x, padding_y, gap, radius) = self.size.room();
+        let radius = radius.get(cx);
+        let has_description = self.description.is_some();
+        let grouped = matches!(self.place, Place::Grouped { .. });
+        let role = self.role();
+
+        let (stop, within) = self.focus(&id, grouped, window, cx);
+        let content = Self::content(&id, self.size, self.title, self.title_text, self.description);
+        let show_actions = !self.actions_on_hover
+            || within
+                .as_ref()
+                .is_some_and(|within| within.contains_focused(window, cx));
+        let group: SharedString = format!("item-{id}").into();
+        let actions = (!self.actions.is_empty()).then(|| {
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(Space::Xs)
+                .when(!show_actions, |actions| {
+                    actions.invisible().group_hover(group.clone(), |style| style.visible())
+                })
+                .children(self.actions)
+        });
+
+        let row = div()
+            .flex()
+            .gap(gap)
+            .when(has_description && self.size == ItemSize::Default, |row| {
+                row.items_start()
+            })
+            .when(!(has_description && self.size == ItemSize::Default), |row| {
+                row.items_center()
+            })
+            .children(self.media.map(|media| {
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(media)
+            }))
+            .child(content)
+            .children(actions);
+
+        let on_click = self.on_click;
+        let ring =
+            matches!(self.place, Place::Grouped { highlighted: true }) || stop.as_ref().is_some_and(|(_, ring)| *ring);
+        let item = div()
+            .id(id.clone())
+            .test_support()
+            .role(role)
+            .aria_label(name.clone())
+            .when(grouped || self.selected, |item| item.aria_selected(self.selected))
+            .group(group)
+            .when_some(within, |item, within| item.track_focus(&within))
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .px(padding_x)
+            .py(padding_y)
+            .when(self.size == ItemSize::Xs, |item| {
+                item.min_h(cx.density().row_height(Row::OneLine)).justify_center()
+            })
+            .rounded(radius)
+            .border_1()
+            .border_color(if self.variant == ItemVariant::Outline {
+                border
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .when(self.variant == ItemVariant::Muted, |item| item.bg(muted_bg))
+            .when(self.selected, |item| item.bg(active))
+            .when_some(on_click.clone(), |item, handler| {
+                item.cursor_pointer()
+                    .when(!self.selected, |item| item.hover(move |item| item.bg(hover)))
+                    .on_click(move |event, window, cx| handler(event, window, cx))
+            })
+            .when_some(stop.and(on_click), |item, handler| {
+                item.on_key_down(move |event, window, cx| {
+                    if keyboard::acts(role, event) {
+                        cx.stop_propagation();
+                        handler(&ClickEvent::default(), window, cx);
+                    }
+                })
+            })
+            .when(ring, |item| item.focus_ring_style(window, cx))
+            .children(self.header)
+            .child(row)
+            .children(self.footer)
+            .refine_style(&style);
+        match self.menu {
+            Some(menu) => {
+                ContextMenu::new((id, "menu"), name, item, move |window, cx| menu(window, cx)).into_any_element()
+            }
+            None => item.into_any_element(),
+        }
+    }
+}
+
+impl Styled for Item {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl std::fmt::Debug for Item {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Item")
+            .field("id", &self.id)
+            .field("label", &self.name())
+            .field("variant", &self.variant)
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Items one under the other: a list of [`Item`]s.
+///
+/// Follows shadcn-svelte's item group. When its items can be clicked it is a list box (WAI-ARIA):
+/// one tab stop, Up and Down (Home, End) move among them, Enter or Space activates the one the
+/// arrows are on.
+#[derive(IntoElement)]
+pub struct ItemGroup {
+    style: StyleRefinement,
+    id: ElementId,
+    label: SharedString,
+    items: Vec<Item>,
+}
+
+impl ItemGroup {
+    /// An empty group; `label` names it ("Linked items").
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            label: label.into(),
+            items: Vec::new(),
+        }
+    }
+
+    /// Adds an item; repeat for several.
+    #[must_use]
+    pub fn item(mut self, item: impl Into<Item>) -> Self {
+        self.items.push(item.into());
+        self
+    }
+
+    /// Adds items.
+    #[must_use]
+    pub fn items(mut self, items: impl IntoIterator<Item = impl Into<Item>>) -> Self {
+        self.items.extend(items.into_iter().map(Into::into));
+        self
+    }
+}
+
+impl RenderOnce for ItemGroup {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
+        let id = self.id.clone();
+        let handlers: Vec<Option<ClickHandler>> = self.items.iter().map(|item| item.on_click.clone()).collect();
+        let interactive = handlers.iter().any(Option::is_some);
+        // The arrows move among the items a click or a key does something on.
+        let clickable: Vec<usize> = (0..handlers.len()).filter(|&at| handlers[at].is_some()).collect();
+        let count = self.items.len();
+        let first = self
+            .items
+            .iter()
+            .position(|item| item.selected && item.on_click.is_some())
+            .or_else(|| clickable.first().copied())
+            .unwrap_or_default();
+        let active: Entity<usize> = window.use_keyed_state((id.clone(), "active"), cx, move |_, _| first);
+        let current = (*active.read(cx)).min(count.saturating_sub(1));
+        let (focus, ring) = keyboard::tab_stop(&id, window, cx);
+        let focused = interactive && focus.is_focused(window) && ring;
+
+        let items = self.items.into_iter().enumerate().map(|(index, mut item)| {
+            item.place = Place::Grouped {
+                highlighted: focused && index == current,
+            };
+            let pointer = active.clone();
+            // A click moves the arrows' place there too.
+            div()
+                .on_mouse_down(gpui_kit::MouseButton::Left, move |_, _, cx| {
+                    pointer.update(cx, |active, cx| {
+                        *active = index;
+                        cx.notify();
+                    });
+                })
+                .child(item)
+        });
+        let keys = active.clone();
+        (div()
+            .id(id)
+            .test_support()
+            .role(if interactive { Role::ListBox } else { Role::List })
+            .aria_label(self.label)
+            .flex()
+            .flex_col()
+            .gap(Space::Xxs)
+            .when(interactive, |group| {
+                group.track_focus(&focus).on_key_down(move |event, window, cx| {
+                    let at = (*keys.read(cx)).min(count.saturating_sub(1));
+                    let next = keyboard::moves(event).map(|to| step(&clickable, at, to));
+                    if let Some(next) = next {
+                        cx.stop_propagation();
+                        keys.update(cx, |active, cx| {
+                            *active = next;
+                            cx.notify();
+                        });
+                    } else if keyboard::activates(event)
+                        && let Some(Some(handler)) = handlers.get(at)
+                    {
+                        cx.stop_propagation();
+                        handler(&ClickEvent::default(), window, cx);
+                    }
+                })
+            })
+            .children(items))
+        .refine_style(&style)
+    }
+}
+
+/// Where a move `to` from `at` lands among the `clickable` places; at an end, it stays.
+fn step(clickable: &[usize], at: usize, to: keyboard::Move) -> usize {
+    let next = match to {
+        keyboard::Move::Previous => clickable.iter().rev().find(|&&place| place < at),
+        keyboard::Move::Next => clickable.iter().find(|&&place| place > at),
+        keyboard::Move::First => clickable.first(),
+        keyboard::Move::Last => clickable.last(),
+    };
+    next.copied().unwrap_or(at)
+}
+
+impl Styled for ItemGroup {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl std::fmt::Debug for ItemGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ItemGroup")
+            .field("id", &self.id)
+            .field("items", &self.items.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_arrows_skip_the_items_nothing_happens_on() {
+        let clickable = [0, 2, 3];
+        assert_eq!(step(&clickable, 0, keyboard::Move::Next), 2, "item 1 does nothing");
+        assert_eq!(step(&clickable, 2, keyboard::Move::Previous), 0);
+        assert_eq!(step(&clickable, 3, keyboard::Move::Next), 3, "the last stays");
+        assert_eq!(step(&clickable, 0, keyboard::Move::Previous), 0, "the first stays");
+        assert_eq!(step(&clickable, 2, keyboard::Move::First), 0);
+        assert_eq!(step(&clickable, 0, keyboard::Move::Last), 3);
+    }
+}

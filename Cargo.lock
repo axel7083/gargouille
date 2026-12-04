@@ -2497,6 +2497,7 @@ dependencies = [
 name = "gargouille-engine"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "futures",
  "gargouille-agent",
  "gargouille-model",

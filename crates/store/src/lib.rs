@@ -15,6 +15,7 @@
 
 mod read;
 mod sessions;
+mod worktrees;
 mod write;
 
 use std::path::Path;
@@ -48,6 +49,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../sql/user/0004.sql"),
     include_str!("../sql/user/0005.sql"),
     include_str!("../sql/user/0006.sql"),
+    include_str!("../sql/user/0007.sql"),
 ];
 const READERS: usize = 3;
 

@@ -1,0 +1,617 @@
+//! Sessions working in git: a session's worktree, created from a clone (at a pull or merge
+//! request's head, at the repository's default branch, or the clone itself), snapshotted at the
+//! end of each turn, removed with its session when Gargouille created it (never the clone);
+//! pushing its branch and opening a pull or merge request on the user's click, logged like every
+//! write; the pull or merge requests a turn opened or pushed offered for linking.
+//!
+//! Git runs as a subprocess (`process`): no git library. Gargouille's own git operations that talk
+//! to a forge (a clone, a fetch, a push) get the connection's token in their environment only,
+//! never the agent (whose environment is Gargouille's, which holds no token: the tokens are read
+//! from the keychain into memory). Clones and worktrees live under a root of their own
+//! ([`GitOptions::root`]): `clones/<connection>/<repository>` and `worktrees/<name>`.
+//!
+//! - `process`: running git, the token in its environment, what it says redacted;
+//! - `repo`: worktrees, fetching, pushing, cloning, remote-tracking refs;
+//! - `snapshot`: snapshots under `refs/gargouille/<session>/<n>` and diffs between them;
+//! - `links`: what a turn opened or pushed, found.
+//!
+//! Each session's git work is one at a time (a lock per session): a turn's end (its snapshot, its
+//! links) is done before the next turn starts, and before its snapshots or links are read.
+
+mod links;
+mod process;
+mod repo;
+mod snapshot;
+#[cfg(test)]
+pub(crate) mod tests;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+
+use gargouille_model::agent::{
+    LinkFound, LinkState, OpenChange, PushOptions, Pushed, SessionKey, SessionLink, Snapshot, SnapshotPoint, Worktree,
+    WorktreeAt, WorktreeRequest,
+};
+use gargouille_model::{ItemKey, Timestamp};
+use gargouille_source::{Auth, ChangeRequest, ConnectionConfig, GitAccess, Secrets as _, SourceKind, TokenUse};
+use gargouille_store::Origin;
+
+use self::process::{Credentials, Git};
+use crate::tokens::Tokens;
+use crate::{Engine, Error, Handle, Result, Shared};
+
+/// How Gargouille runs git, and where its clones and worktrees go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitOptions {
+    /// Where Gargouille's clones (`clones/`) and sessions' worktrees (`worktrees/`) go: the app's
+    /// data directory.
+    pub root: PathBuf,
+    /// The git program; `None`: `git`, found on `PATH`.
+    pub program: Option<PathBuf>,
+    /// Added to the environment of every git process Gargouille runs: tests keep the user's
+    /// configuration out with it. Never a token.
+    pub environment: Vec<(String, String)>,
+}
+
+impl GitOptions {
+    /// Clones and worktrees under `root`, `git` found on `PATH`.
+    #[must_use]
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            program: None,
+            environment: Vec::new(),
+        }
+    }
+}
+
+/// The engine's git: how it runs, the tokens of the connections it reaches, and a lock per
+/// session.
+pub(crate) struct Worktrees {
+    git: Git,
+    /// Absolute.
+    root: PathBuf,
+    /// The tokens of the connections whose kind Gargouille's git reaches, read once when
+    /// connecting.
+    tokens: RwLock<HashMap<String, Arc<Tokens>>>,
+    /// One git work at a time per session.
+    locks: Mutex<HashMap<SessionKey, Arc<tokio::sync::Mutex<()>>>>,
+    /// One clone at a time.
+    cloning: tokio::sync::Mutex<()>,
+    /// Names worktrees apart.
+    next: AtomicU64,
+}
+
+impl std::fmt::Debug for Worktrees {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Worktrees")
+            .field("root", &self.root)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Worktrees {
+    pub(crate) fn new(options: GitOptions) -> Self {
+        let root = std::path::absolute(&options.root).unwrap_or(options.root);
+        Self {
+            git: Git::new(options.program, options.environment, root.join("hooks-off")),
+            root,
+            tokens: RwLock::default(),
+            locks: Mutex::default(),
+            cloning: tokio::sync::Mutex::const_new(()),
+            next: AtomicU64::new(0),
+        }
+    }
+
+    /// `connection` connected with `tokens`: kept when `kind` reaches its repositories with git.
+    pub(crate) fn connected(&self, kind: &dyn SourceKind, connection: &ConnectionConfig, tokens: Tokens) {
+        if connection.auth == Auth::Token && kind.git_access(connection).is_some() {
+            self.tokens
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(connection.id.clone(), Arc::new(tokens));
+        }
+    }
+
+    fn lock(&self, session: SessionKey) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(
+            self.locks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(session)
+                .or_default(),
+        )
+    }
+
+    fn forget(&self, session: SessionKey) {
+        self.locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&session);
+    }
+
+    fn worktrees(&self) -> PathBuf {
+        self.root.join("worktrees")
+    }
+
+    /// A name no other worktree has.
+    fn name(&self) -> String {
+        format!("{}-{}", Timestamp::now().0, self.next.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// A forge's repository, as Gargouille's git reaches it.
+struct Forge {
+    /// The kind's and the connection's: `github:github.com/acme/widget`, what writes are logged
+    /// about.
+    logged_as: String,
+    /// Its URL.
+    url: String,
+    access: GitAccess,
+    credentials: Option<Credentials>,
+}
+
+/// `repository` of `connection`, with its token for `usage` when it has one.
+fn forge(shared: &Shared, connection: &str, repository: &str, usage: TokenUse) -> Result<Forge> {
+    if !valid_repository(repository) {
+        return Err(Error::Config(format!("{repository:?} is not a repository path")));
+    }
+    let config = shared
+        .sources
+        .connections
+        .iter()
+        .find(|config| config.id == connection)
+        .ok_or_else(|| Error::NotConnected(connection.to_owned()))?;
+    let kind = shared
+        .kinds
+        .iter()
+        .find(|kind| kind.id() == config.kind)
+        .ok_or_else(|| Error::NotConnected(connection.to_owned()))?;
+    let access = kind
+        .git_access(config)
+        .ok_or_else(|| Error::Config(format!("Gargouille's git does not reach {connection:?}'s repositories")))?;
+    let token = shared
+        .git
+        .tokens
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(connection)
+        .and_then(|tokens| tokens.token(connection, usage));
+    Ok(Forge {
+        logged_as: format!(
+            "{}:{}/{repository}",
+            config.kind,
+            crate::connection_host(&config.url).unwrap_or_default()
+        ),
+        url: access.clone_url(repository),
+        credentials: token.map(|token| Credentials::new(&access, &token)),
+        access,
+    })
+}
+
+/// A repository's path at a source: `acme/widget`, `group/sub/app`; nothing that leaves a folder.
+fn valid_repository(path: &str) -> bool {
+    !path.is_empty()
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+}
+
+/// Where a new session works, as `request` asks, `folder` being the clone: a new worktree under
+/// the root at a pull or merge request's head or at the default branch (its fetch with the
+/// connection's read token), or the clone itself. Nothing is stored yet; a start that fails
+/// [`discard`]s it.
+pub(crate) async fn prepare(shared: &Shared, folder: &Path, request: &WorktreeRequest) -> Result<Worktree> {
+    let git = &shared.git.git;
+    let clone = repo::top_level(git, folder).await?;
+    let worktree = |path: PathBuf, branch: Option<String>, created: bool| Worktree {
+        path,
+        clone: clone.clone(),
+        branch,
+        created,
+        connection: request.connection.clone(),
+        repository: request.repository.clone(),
+    };
+    if request.at == WorktreeAt::Clone {
+        // Checked as a forge's repository all the same: pushing and linking go through it.
+        forge(shared, &request.connection, &request.repository, TokenUse::Read)?;
+        return Ok(worktree(clone.clone(), None, false));
+    }
+    crate::ready(shared).await?;
+    let forge = forge(shared, &request.connection, &request.repository, TokenUse::Read)?;
+    let source = match request.at {
+        WorktreeAt::Change(number) => forge.access.change_ref(number),
+        WorktreeAt::DefaultBranch | WorktreeAt::Clone => {
+            repo::default_branch(git, &clone, &forge.url, forge.credentials.as_ref()).await?
+        }
+    };
+    let name = shared.git.name();
+    let fetched = format!("refs/gargouille/fetch/{name}");
+    let path = shared.git.worktrees().join(&name);
+    let branch = format!("gargouille/{name}");
+    tokio::fs::create_dir_all(shared.git.worktrees())
+        .await
+        .map_err(|error| Error::Git(format!("cannot create {}: {error}", shared.git.worktrees().display())))?;
+    repo::fetch(git, &clone, &forge.url, &source, &fetched, forge.credentials.as_ref()).await?;
+    let added = repo::add_worktree(git, &clone, &path, &branch, &fetched).await;
+    // The branch holds it now: the fetch's ref is not left behind, whatever happened.
+    if let Err(error) = repo::delete_refs(git, &clone, &fetched).await {
+        tracing::warn!("cannot delete {fetched}: {error}");
+    }
+    let worktree = worktree(path, Some(branch), true);
+    if let Err(error) = added {
+        discard(shared, &worktree).await;
+        return Err(error);
+    }
+    Ok(worktree)
+}
+
+/// A worktree [`prepare`]d for a session that did not start: removed, with its branch, when
+/// Gargouille created it.
+pub(crate) async fn discard(shared: &Shared, worktree: &Worktree) {
+    if !worktree.created {
+        return;
+    }
+    if let Err(error) = repo::remove_worktree(
+        &shared.git.git,
+        &shared.git.worktrees(),
+        &worktree.clone,
+        &worktree.path,
+        worktree.branch.as_deref(),
+    )
+    .await
+    {
+        tracing::warn!(path = %worktree.path.display(), "cannot remove a worktree: {error}");
+    }
+}
+
+/// What a turn's end compares with: the session's worktree when it has one, and its
+/// remote-tracking refs before the turn.
+pub(crate) struct Turn {
+    worktree: Option<Worktree>,
+    remote_refs: Option<BTreeMap<String, String>>,
+}
+
+/// Session `key` starts a turn: once the previous turn's end is done, what its end compares with.
+pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
+    let lock = shared.git.lock(key);
+    let _held = lock.lock().await;
+    let worktree = match shared.store(move |store| store.read(|r| r.session_worktree(key))).await {
+        Ok(worktree) => worktree,
+        Err(error) => {
+            tracing::warn!(%key, "cannot read the session's worktree: {error}");
+            None
+        }
+    };
+    let remote_refs = match &worktree {
+        Some(worktree) => match repo::remote_refs(&shared.git.git, &worktree.path).await {
+            Ok(refs) => Some(refs),
+            Err(error) => {
+                tracing::warn!(%key, "cannot read the worktree's remote-tracking refs: {error}");
+                None
+            }
+        },
+        None => None,
+    };
+    Turn { worktree, remote_refs }
+}
+
+/// Session `key`'s turn ended (its agent idle; what it told written): its worktree snapshotted,
+/// the pull or merge requests it opened or pushed offered for linking. Done in the background,
+/// before anything else of the session's git work: this returns once it holds the session's lock.
+pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn) {
+    let held = shared.git.lock(key).lock_owned().await;
+    let shared = Arc::clone(shared);
+    tokio::spawn(async move {
+        let _held = held;
+        // Still its worktree: a session deleted meanwhile is left alone (its clone too).
+        let worktree = match &turn.worktree {
+            Some(worktree) => worktree_of(&shared, key).await.filter(|stored| stored == worktree),
+            None => None,
+        };
+        if let Some(worktree) = &worktree {
+            // A follow-up of #131 (background work, #165), not done yet: an ACP v2 session's
+            // background work ending while idle (its list emptying) is to be snapshotted the same
+            // way, `snapshot_locked` with the session's lock held.
+            if let Err(error) = snapshot_locked(&shared, key, worktree).await {
+                tracing::warn!(%key, "cannot snapshot the worktree: {error}");
+            }
+        }
+        let mut found: Vec<(ItemKey, LinkFound)> = links::in_tool_calls(&shared, key)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%key, "cannot read the turn's tool calls: {error}");
+                Vec::new()
+            })
+            .into_iter()
+            .map(|item| (item, LinkFound::ToolCall))
+            .collect();
+        if let (Some(worktree), Some(before)) = (&worktree, &turn.remote_refs) {
+            for item in links::pushed(&shared, worktree, before).await {
+                if !found.iter().any(|(known, _)| *known == item) {
+                    found.push((item, LinkFound::Pushed));
+                }
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        let now = Timestamp::now();
+        if let Err(error) = crate::agents::written(&shared, move |w| w.suggest_links(key, &found, now)).await {
+            tracing::warn!(%key, "cannot offer what the turn opened or pushed: {error}");
+        }
+    });
+}
+
+/// Snapshots `worktree`, session `key`'s, its lock held.
+async fn snapshot_locked(shared: &Shared, key: SessionKey, worktree: &Worktree) -> Result<Option<Snapshot>> {
+    snapshot::take(&shared.git.git, &worktree.path, key).await
+}
+
+/// Session `key`'s worktree, when it has one (it is about to be deleted).
+pub(crate) async fn worktree_of(shared: &Shared, key: SessionKey) -> Option<Worktree> {
+    shared
+        .store(move |store| store.read(|r| r.session_worktree(key)))
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%key, "cannot read the session's worktree: {error}");
+            None
+        })
+}
+
+/// Session `key` was deleted: its snapshots go, and its worktree with its branch when Gargouille
+/// created it (never the clone). A failure is logged.
+pub(crate) async fn session_deleted(shared: &Shared, key: SessionKey, worktree: Option<Worktree>) {
+    let lock = shared.git.lock(key);
+    let held = lock.lock().await;
+    if let Some(worktree) = worktree {
+        let git = &shared.git.git;
+        if let Err(error) = repo::delete_refs(git, &worktree.clone, &snapshot::prefix(key)).await {
+            tracing::warn!(%key, "cannot delete the session's snapshots: {error}");
+        }
+        discard(shared, &worktree).await;
+    }
+    drop(held);
+    shared.git.forget(key);
+}
+
+/// Session `key`'s worktree: [`Error::NoWorktree`] without one.
+async fn required(shared: &Shared, key: SessionKey) -> Result<Worktree> {
+    shared
+        .store(move |store| store.read(|r| r.session_worktree(key)))
+        .await?
+        .ok_or(Error::NoWorktree(key))
+}
+
+/// Pushes session `key`'s worktree to `options.branch` with the connection's write token, then
+/// opens a pull or merge request when asked, each logged; the one opened linked to the session.
+async fn push(shared: Arc<Shared>, key: SessionKey, options: PushOptions) -> Result<Pushed> {
+    let lock = shared.git.lock(key);
+    let _held = lock.lock().await;
+    let worktree = required(&shared, key).await?;
+    let git = &shared.git.git;
+    let branch = options.branch;
+    if !repo::valid_branch(git, &worktree.path, &branch).await? {
+        return Err(Error::Git(format!("{branch:?} is not a branch name")));
+    }
+    crate::ready(&shared).await?;
+    let forge = forge(&shared, &worktree.connection, &worktree.repository, TokenUse::Write)?;
+    let connector = shared.connector(&worktree.connection)?;
+    let id = logged(
+        &shared,
+        &forge,
+        &worktree.connection,
+        "push",
+        serde_json::json!({ "branch": branch }),
+        None,
+    )
+    .await?;
+    let outcome = repo::push(git, &worktree.path, &forge.url, &branch, forge.credentials.as_ref()).await;
+    finished(&shared, id, outcome.as_ref().err().map(ToString::to_string), None).await?;
+    outcome?;
+    let mut pushed = Pushed {
+        branch: branch.clone(),
+        change: None,
+        url: None,
+    };
+    let Some(OpenChange { title, body, base }) = options.open_change else {
+        return Ok(pushed);
+    };
+    let request = ChangeRequest {
+        head: branch,
+        base,
+        title,
+        body,
+    };
+    let opening = logged(
+        &shared,
+        &forge,
+        &worktree.connection,
+        "open_change",
+        serde_json::json!({ "head": request.head, "base": request.base, "title": request.title, "body": request.body }),
+        Some(id),
+    )
+    .await?;
+    let outcome = connector.open_change(&worktree.repository, &request).await;
+    let error = outcome.as_ref().err().map(ToString::to_string);
+    let link = outcome.as_ref().ok().map(|item| item.url.clone());
+    finished(&shared, opening, error, link).await?;
+    let item = outcome?;
+    // The user asked for it from this session: theirs, linked.
+    let (linked, now) = (item.key.clone(), Timestamp::now());
+    crate::agents::written(&shared, move |w| {
+        w.set_link(key, &linked, LinkState::Linked, LinkFound::Opened, now)
+    })
+    .await?;
+    pushed.change = Some(item.key);
+    pushed.url = Some(item.url);
+    Ok(pushed)
+}
+
+/// Logs a write about `forge`'s repository, before it is sent: its id.
+async fn logged(
+    shared: &Shared,
+    forge: &Forge,
+    connection: &str,
+    action: &'static str,
+    payload: serde_json::Value,
+    parent: Option<i64>,
+) -> Result<i64> {
+    let (about, connection) = (forge.logged_as.clone(), connection.to_owned());
+    let origin = if parent.is_some() {
+        Origin::FollowUp
+    } else {
+        Origin::Click
+    };
+    crate::agents::written(shared, move |w| {
+        w.start_write_about(
+            &about,
+            &connection,
+            action,
+            Some(&payload),
+            origin,
+            parent,
+            Timestamp::now(),
+        )
+    })
+    .await
+}
+
+/// Logs how write `id` ended.
+async fn finished(shared: &Shared, id: i64, error: Option<String>, link: Option<String>) -> Result<()> {
+    crate::agents::written(shared, move |w| w.finish_write(id, error.as_deref(), link.as_deref())).await
+}
+
+/// Clones `repository` of `connection` under the root (`clones/<connection>/<repository>`) with
+/// the connection's read token, unless it is there already: its path.
+async fn clone_repository(shared: &Shared, connection: &str, repository: &str) -> Result<PathBuf> {
+    if !valid_repository(connection) || connection.contains('/') {
+        return Err(Error::NotConnected(connection.to_owned()));
+    }
+    crate::ready(shared).await?;
+    let forge = forge(shared, connection, repository, TokenUse::Read)?;
+    let path = shared.git.root.join("clones").join(connection).join(repository);
+    let _cloning = shared.git.cloning.lock().await;
+    if !path.join(".git").exists() {
+        repo::clone(&shared.git.git, &forge.url, &path, forge.credentials.as_ref()).await?;
+    }
+    Ok(path)
+}
+
+impl Engine {
+    /// Clones `repository` (`acme/widget`) of `connection` into Gargouille's own clones, with
+    /// the connection's read token (never written anywhere), unless it is there already: its
+    /// path, to start a session in ([`WorktreeRequest`]).
+    pub fn clone_repository(&self, connection: String, repository: String) -> Handle<PathBuf> {
+        self.spawn(move |shared| Box::pin(async move { clone_repository(&shared, &connection, &repository).await }))
+    }
+
+    /// Where `session` works in git; `None` when it was started without a worktree.
+    pub fn worktree(&self, session: SessionKey) -> Handle<Option<Worktree>> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                shared
+                    .store(move |store| store.read(|r| r.session_worktree(session)))
+                    .await
+            })
+        })
+    }
+
+    /// `session`'s snapshots, one per turn that changed its worktree, in order; once the last
+    /// turn's end is done. [`Error::NoWorktree`] for a session not working in git.
+    pub fn snapshots(&self, session: SessionKey) -> Handle<Vec<Snapshot>> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let lock = shared.git.lock(session);
+                let _held = lock.lock().await;
+                let worktree = required(&shared, session).await?;
+                snapshot::list(&shared.git.git, &worktree.path, session).await
+            })
+        })
+    }
+
+    /// Snapshots `session`'s worktree now, as at the end of a turn: `None` when nothing changed
+    /// since the last snapshot.
+    pub fn snapshot(&self, session: SessionKey) -> Handle<Option<Snapshot>> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let lock = shared.git.lock(session);
+                let _held = lock.lock().await;
+                let worktree = required(&shared, session).await?;
+                snapshot_locked(&shared, session, &worktree).await
+            })
+        })
+    }
+
+    /// The changes of `session`'s worktree from `from` to `to`, as a patch (32 MiB at most):
+    /// between two snapshots, since the last one ([`SnapshotPoint::Now`]), from before the first
+    /// ([`SnapshotPoint::Base`]).
+    pub fn snapshot_diff(&self, session: SessionKey, from: SnapshotPoint, to: SnapshotPoint) -> Handle<String> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let lock = shared.git.lock(session);
+                let _held = lock.lock().await;
+                let worktree = required(&shared, session).await?;
+                snapshot::diff(&shared.git.git, &worktree.path, session, from, to).await
+            })
+        })
+    }
+
+    /// On the user's click: pushes `session`'s worktree (its `HEAD`) to `options.branch` at the
+    /// source, with the connection's write token in git's environment only (never forced, no
+    /// hook run), then opens a pull or merge request from it when asked, through the source.
+    /// Both are logged like every write; the one opened is linked to the session.
+    pub fn push(&self, session: SessionKey, options: PushOptions) -> Handle<Pushed> {
+        self.spawn(move |shared| Box::pin(push(shared, session, options)))
+    }
+
+    /// The pull and merge requests linked to `session`, offered for linking at the end of its
+    /// turns (found in its tool calls, or as the change of a branch pushed from its worktree), or
+    /// dismissed; once the last turn's end is done. A new offer is published as a
+    /// [`Changed::Session`](crate::Changed::Session).
+    pub fn session_links(&self, session: SessionKey) -> Handle<Vec<SessionLink>> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let lock = shared.git.lock(session);
+                let _held = lock.lock().await;
+                shared
+                    .store(move |store| store.read(|r| r.session_links(session)))
+                    .await
+            })
+        })
+    }
+
+    /// The user links `item` to `session` (one offered, or any).
+    pub fn link_item(&self, session: SessionKey, item: ItemKey) -> Handle<()> {
+        self.set_link(session, item, LinkState::Linked)
+    }
+
+    /// The user dismisses `item` for `session`: it is not offered again.
+    pub fn dismiss_link(&self, session: SessionKey, item: ItemKey) -> Handle<()> {
+        self.set_link(session, item, LinkState::Dismissed)
+    }
+
+    fn set_link(&self, session: SessionKey, item: ItemKey, state: LinkState) -> Handle<()> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let now = Timestamp::now();
+                let stored = crate::agents::written(&shared, move |w| {
+                    w.set_link(session, &item, state, LinkFound::User, now)
+                })
+                .await?;
+                if stored {
+                    Ok(())
+                } else {
+                    Err(Error::UnknownSession(session))
+                }
+            })
+        })
+    }
+}

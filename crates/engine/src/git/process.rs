@@ -1,0 +1,284 @@
+//! Running `git`, a subprocess: the program found on `PATH` (or the one configured), what it is
+//! given, what it answers, bounded.
+//!
+//! **Credentials.** A process that talks to a forge gets the connection's token in its
+//! environment only, for that one process:
+//!
+//! ```text
+//! GIT_CONFIG_COUNT=1
+//! GIT_CONFIG_KEY_0=http.<the forge's base URL>.extraHeader
+//! GIT_CONFIG_VALUE_0=Authorization: Basic <base64 of user:token>
+//! GIT_TERMINAL_PROMPT=0
+//! ```
+//!
+//! The header is scoped to the forge's URL (git's `http.<url>.*`): a remote or a redirect to
+//! another host never gets it. The token is never in an argument, a remote URL, `.git/config` or
+//! a credential store (git keeps a header to itself), and never in an error: what git says is
+//! redacted before it is told. Gargouille's git runs no repository hooks (`core.hooksPath` to an
+//! empty directory, `--no-verify` on a push): a hook inheriting the environment could show the
+//! token to anything it runs.
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use base64::Engine as _;
+use gargouille_source::GitAccess;
+use tokio::io::{AsyncRead, AsyncReadExt as _};
+
+use crate::{Error, Result};
+
+/// How much of what git writes on its standard error is kept for an error.
+const STDERR_BYTES: u64 = 16 * 1024;
+
+/// How much a git process may answer by default: refs, ids, a few lines.
+pub(crate) const ANSWER_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Variables of Gargouille's own environment that would point git elsewhere: never given on.
+const POINTING_ELSEWHERE: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+];
+
+/// How Gargouille runs git.
+#[derive(Debug, Clone)]
+pub(crate) struct Git {
+    /// The program; `None`: `git`, found on `PATH` when it runs.
+    program: Option<PathBuf>,
+    /// Added to every process's environment (tests keep the user's configuration out).
+    environment: Vec<(String, String)>,
+    /// An empty directory: the hooks of Gargouille's git, none.
+    no_hooks: PathBuf,
+}
+
+/// A connection's token, for the git processes that talk to its forge: in their environment only.
+/// Never printed.
+pub(crate) struct Credentials {
+    /// `http.<base URL>.extraHeader`.
+    key: String,
+    /// `Authorization: Basic …`.
+    header: String,
+    /// What is redacted from anything git says: the token, the header's value.
+    secrets: Vec<String>,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Credentials {
+    /// `token`, as the forge `access` describes takes it: the password of its user name, sent
+    /// only to its base URL.
+    pub(crate) fn new(access: &GitAccess, token: &str) -> Self {
+        let basic = base64::engine::general_purpose::STANDARD.encode(format!("{}:{token}", access.username));
+        Self {
+            key: format!("http.{}.extraHeader", access.base_url),
+            header: format!("Authorization: Basic {basic}"),
+            secrets: vec![token.to_owned(), basic],
+        }
+    }
+
+    /// `text`, without the token in any form.
+    pub(crate) fn redact(&self, text: &str) -> String {
+        self.secrets
+            .iter()
+            .filter(|secret| !secret.is_empty())
+            .fold(text.to_owned(), |text, secret| {
+                text.replace(secret.as_str(), "{redacted}")
+            })
+    }
+}
+
+/// One git process: where, what, with which token, and what more in its environment.
+pub(crate) struct Run<'a> {
+    /// Its working directory.
+    pub dir: &'a Path,
+    /// Its arguments, after the options Gargouille always gives.
+    pub args: Vec<OsString>,
+    /// The token, for a process talking to a forge.
+    pub credentials: Option<&'a Credentials>,
+    /// More variables (a temporary index, an author).
+    pub env: Vec<(&'static str, OsString)>,
+    /// How much it may answer; beyond, it is ended and fails.
+    pub limit: u64,
+}
+
+impl<'a> Run<'a> {
+    /// `args` in `dir`, without a token.
+    pub(crate) fn new<I, S>(dir: &'a Path, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        Self {
+            dir,
+            args: args.into_iter().map(|arg| arg.as_ref().to_owned()).collect(),
+            credentials: None,
+            env: Vec::new(),
+            limit: ANSWER_BYTES,
+        }
+    }
+
+    /// With `credentials`, for a process talking to a forge.
+    pub(crate) fn credentials(mut self, credentials: Option<&'a Credentials>) -> Self {
+        self.credentials = credentials;
+        self
+    }
+
+    /// With `name` set to `value` in its environment.
+    pub(crate) fn env(mut self, name: &'static str, value: impl Into<OsString>) -> Self {
+        self.env.push((name, value.into()));
+        self
+    }
+
+    /// Answering `limit` bytes at most.
+    pub(crate) fn limit(mut self, limit: u64) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// What it runs, for an error: its arguments, redacted.
+    fn described(&self) -> String {
+        let args: Vec<String> = self.args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let text = format!("git {}", args.join(" "));
+        self.credentials
+            .map_or(text.clone(), |credentials| credentials.redact(&text))
+    }
+}
+
+impl Git {
+    /// Git as `program` (`None`: found on `PATH`), with `environment` added to each process; its
+    /// hooks off through `no_hooks`, an empty directory created when needed.
+    pub(crate) fn new(program: Option<PathBuf>, environment: Vec<(String, String)>, no_hooks: PathBuf) -> Self {
+        Self {
+            program,
+            environment,
+            no_hooks,
+        }
+    }
+
+    /// The process `run` describes, not started: its program, arguments and environment.
+    pub(crate) fn command(&self, run: &Run<'_>) -> Result<tokio::process::Command> {
+        let program = match &self.program {
+            Some(program) => program.clone(),
+            None => gargouille_platform::find_program("git")
+                .ok_or_else(|| Error::Git("git is not installed (not found on PATH)".into()))?,
+        };
+        let mut command = tokio::process::Command::new(program);
+        let mut hooks = OsString::from("core.hooksPath=");
+        hooks.push(&self.no_hooks);
+        command
+            .arg("-c")
+            .arg(hooks)
+            .args(&run.args)
+            .current_dir(run.dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        for name in POINTING_ELSEWHERE {
+            command.env_remove(name);
+        }
+        command.envs(self.environment.iter().map(|(name, value)| (name, value)));
+        command.env("GIT_TERMINAL_PROMPT", "0");
+        if let Some(credentials) = run.credentials {
+            command
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", &credentials.key)
+                .env("GIT_CONFIG_VALUE_0", &credentials.header);
+        }
+        command.envs(run.env.iter().map(|(name, value)| (name, value)));
+        Ok(command)
+    }
+
+    /// Runs `run`: its standard output, trimmed of a final newline. A failure says what git said,
+    /// redacted.
+    pub(crate) async fn output(&self, run: Run<'_>) -> Result<String> {
+        let bytes = self.bytes(run).await?;
+        let mut text = String::from_utf8_lossy(&bytes).into_owned();
+        while text.ends_with(['\n', '\r']) {
+            text.pop();
+        }
+        Ok(text)
+    }
+
+    /// Runs `run`: whether it succeeded, and what it said on its standard error (redacted), for a
+    /// question git answers by its status.
+    pub(crate) async fn status(&self, run: Run<'_>) -> Result<bool> {
+        match self.bytes(run).await {
+            Ok(_) => Ok(true),
+            Err(Error::Git(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Runs `run`: its standard output, whole up to its limit.
+    pub(crate) async fn bytes(&self, run: Run<'_>) -> Result<Vec<u8>> {
+        if !self.no_hooks.is_dir() {
+            tokio::fs::create_dir_all(&self.no_hooks)
+                .await
+                .map_err(|error| Error::Git(format!("cannot create {}: {error}", self.no_hooks.display())))?;
+        }
+        let redact = |text: &str| run.credentials.map_or(text.to_owned(), |c| c.redact(text));
+        let mut child = self
+            .command(&run)?
+            .spawn()
+            .map_err(|error| Error::Git(format!("cannot run {}: {error}", run.described())))?;
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let (out, err) = tokio::join!(bounded(stdout, run.limit, false), bounded(stderr, STDERR_BYTES, true));
+        let (out, out_whole) = out.map_err(|error| Error::Git(format!("{}: {error}", run.described())))?;
+        if !out_whole {
+            // Ended at once: what it would still say is not read.
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(Error::Git(format!(
+                "{} answered more than {} bytes",
+                run.described(),
+                run.limit
+            )));
+        }
+        let status = child
+            .wait()
+            .await
+            .map_err(|error| Error::Git(format!("{}: {error}", run.described())))?;
+        if status.success() {
+            return Ok(out);
+        }
+        let said = err.map_or_else(
+            |_| String::new(),
+            |(err, _)| String::from_utf8_lossy(&err).trim().to_owned(),
+        );
+        Err(Error::Git(format!(
+            "{} failed ({status}): {}",
+            run.described(),
+            redact(&said)
+        )))
+    }
+}
+
+/// What `stream` says, `limit` bytes at most, and whether that was all. With `drain`, the rest is
+/// read and dropped, so the process never blocks writing it; without, the caller ends it.
+async fn bounded(stream: Option<impl AsyncRead + Unpin>, limit: u64, drain: bool) -> std::io::Result<(Vec<u8>, bool)> {
+    let Some(mut stream) = stream else {
+        return Ok((Vec::new(), true));
+    };
+    let mut kept = Vec::new();
+    (&mut stream).take(limit).read_to_end(&mut kept).await?;
+    let mut probe = [0_u8; 1];
+    if stream.read(&mut probe).await? == 0 {
+        return Ok((kept, true));
+    }
+    if drain {
+        tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
+    }
+    Ok((kept, false))
+}

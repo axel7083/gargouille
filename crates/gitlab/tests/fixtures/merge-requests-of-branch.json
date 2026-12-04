@@ -1,0 +1,10 @@
+[
+  {
+    "iid": 41, "title": "Fix the cache key", "state": "merged", "draft": false,
+    "web_url": "https://gitlab.example.com/acme/tools/cli/-/merge_requests/41",
+    "author": { "username": "me" },
+    "created_at": "2026-12-01T09:00:00Z",
+    "updated_at": "2026-12-01T09:30:00Z", "labels": ["bug"],
+    "references": { "full": "acme/tools/cli!41" }
+  }
+]

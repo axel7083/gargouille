@@ -105,6 +105,8 @@ Each component follows a shadcn-svelte page and builds on gpui-kit. A control ta
 | `Empty` | A place with nothing in it, and what to do about it | [Empty](https://www.shadcn-svelte.com/docs/components/empty) | with a description, with an action |
 | `Alert` | A message that stays until it no longer applies | [Alert](https://www.shadcn-svelte.com/docs/components/alert) | `Info`, `Success`, `Warning`, `Destructive`; a title, a banner, closable |
 | `DescriptionList` | Facts as names and values | gpui-kit's description list | beside or above, columns, bordered |
+| `Diff` (`unified_patch`, `line_changes`) | A change to files, line by line | gpui-kit's diff, in the tokens | one column or side by side; scrolls past 16 lines; its patch from the old and new text |
+| `DiffStat` | A file a change touches: its name, lines added and removed | | given its patch, a click or Enter shows the `Diff` under it; `default_open` |
 | `Markdown` | Text written in Markdown: a description, a comment, what an agent says. The items it names show as `ItemChip`s; code, escapes and links with words stay as written | [Typography](https://www.shadcn-svelte.com/docs/components/typography), on gpui-kit's `TextView` | `home`: the item bare references (`#12`, `!7`) are read against |
 
 ### Forms
@@ -123,6 +125,7 @@ in the view that owns the form; `gargouille-ui` re-exports those types.
 | `Checkbox` | Options that can all be on | [Checkbox](https://www.shadcn-svelte.com/docs/components/checkbox) | checked, indeterminate, disabled |
 | `Switch` | An on or off that takes effect at once | [Switch](https://www.shadcn-svelte.com/docs/components/switch) | checked, disabled |
 | `RadioGroup` | One choice among a few, all visible | [Radio Group](https://www.shadcn-svelte.com/docs/components/radio-group) | vertical, horizontal |
+| `ChoiceCard` | One choice as a card: its mark, label, what it means, the key that picks it | The choices of [Questionnaire](https://www.shadcn-svelte.com/docs/components/questionnaire) | one (a dot) or several (a box); selected; a tab stop, Enter or Space picks it |
 
 ### Overlays
 
@@ -188,11 +191,11 @@ Gargouille's own components, built from the catalogue only.
 | `ItemCard` | What an item is, at a glance: mark, reference, state over its title | The content of an item's `HoverCard` |
 | `Trace` | What an agent did in a turn, line by line | [Trace](https://www.shadcn-svelte.com/docs/components/trace). Running: its summary shimmers and its lines show; over: folded into its summary, a click opens it |
 | `TraceLine` | One line of a turn: a thought, a tool call, a step; what it gave folds under it | Pending, running (shimmering), paused, done, failed, cancelled. `TraceLine::tool_call` draws the agent's tool call: its kind's icon (`tool_icon`, the one place a tool kind becomes a picture), its files, its command and words as `Markdown`, its changes as `DiffStat`s |
-| `DiffStat` | A file a change touches: its name, lines added and removed | |
 | `Plan` | What the agent plans to do, step by step, and how far it is | The plan of shadcn-svelte's AI elements: pending, in progress, done |
 | `Confirmation` | The agent asks to run something and waits: the tool call, the agent's options | The confirmation of shadcn-svelte's AI elements. Allowing once is the primary option; answered, it says what was chosen |
 | `Marker` | Something that happened in a conversation, on a line; a divider; what the agent is doing | [Marker](https://www.shadcn-svelte.com/docs/components/marker), on gpui-kit's: an icon or an avatar, the text, when; `divider`; `working` (a spinner, a status) |
 | `Questionnaire` | A question an agent asks: choices with keys, an answer of one's own | [Questionnaire](https://www.shadcn-svelte.com/docs/components/questionnaire) |
+| `QuestionForm`, `QuestionFormState` | A question an agent asks, as a form, from the agent model: text, numbers, yes or no, choices; the agent's own check of the answer | Each field with its catalogue control (`Input`, `Switch`, `ChoiceCard`s); errors under their fields; send, decline, dismiss; a field this version cannot show leaves only declining; answered, what was sent |
 | `Card` | A bordered group of related content | Role `Group`, labelled |
 
 ## Icons

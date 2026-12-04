@@ -29,11 +29,11 @@ pub use actions::{Button, ButtonGroup, ButtonVariant, Kbd, Link, Toggle, ToggleG
 pub use assets::Assets;
 pub use card::Card;
 pub use display::{
-    Alert, AlertVariant, Avatar, AvatarGroup, Badge, DescriptionList, Empty, Label, Markdown, Progress, Separator,
-    Skeleton, Spinner, Tag, TagVariant,
+    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Change, DescriptionList, Diff, DiffStat, Empty, Label, Markdown,
+    Progress, Separator, Skeleton, Spinner, Tag, TagVariant, change, line_changes, patch_rows, unified_patch,
 };
 pub use forms::typeahead;
-pub use forms::{Checkbox, Combobox, Field, Form, Input, RadioGroup, Select, Switch, Textarea};
+pub use forms::{Checkbox, ChoiceCard, Combobox, Field, Form, Input, RadioGroup, Select, Switch, Textarea};
 /// The icons components take: Lucide's, those registered in [`Assets`].
 pub use gpui_kit::assets::IconName;
 pub use gpui_kit::component::IndexPath;
@@ -46,9 +46,10 @@ pub use gpui_kit::component::select::{SelectEvent, SelectState};
 pub use island::{ISLAND_GROUP, Island};
 pub use items::{
     AgentState, AgentStatus, Author, Brief, CheckRow, CheckState, Comment, Composer, ComposerEvent, ComposerState,
-    ComposerStatus, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation, DiffStat, ItemCard, ItemChip,
-    ItemIcon, ItemMark, ItemRow, LabelTag, LineStatus, LinkedItem, Marker, Message, Plan, Prompt, Questionnaire,
-    RelativeTime, Segment, SessionRow, SourceMark, StateTag, TimelineEvent, Trace, TraceLine, tool_icon,
+    ComposerStatus, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation, ItemCard, ItemChip, ItemIcon,
+    ItemMark, ItemRow, LabelTag, LineStatus, LinkedItem, Marker, Message, Plan, Prompt, QuestionEvent, QuestionForm,
+    QuestionFormState, QuestionLabels, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark, StateTag,
+    TimelineEvent, Trace, TraceLine, tool_icon,
 };
 pub use navigation::{
     AppFrame, Breadcrumb, Collapsible, DocumentHead, GroupedList, ListGroup, PanelHeader, Rail, RailItem, Resizable,

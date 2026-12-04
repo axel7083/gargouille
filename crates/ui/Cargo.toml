@@ -21,6 +21,7 @@ gpui-kit.workspace = true
 image = { workspace = true, optional = true }
 markdown.workspace = true
 serde_json.workspace = true
+similar.workspace = true
 
 [[bin]]
 name = "gallery"
@@ -36,6 +37,11 @@ required-features = ["test-support"]
 # Components following live items, in a window.
 [[test]]
 name = "live"
+required-features = ["test-support"]
+
+# A question an agent asks, answered in a window.
+[[test]]
+name = "question"
 required-features = ["test-support"]
 
 # The composer, typed into and clicked in a window.

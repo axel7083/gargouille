@@ -18,6 +18,18 @@ use crate::{
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            component: "Diff",
+            name: "diff",
+            size: size(rems(56.), rems(32.)),
+            render: diff,
+        },
+        Story {
+            component: "DiffStat",
+            name: "diff-stats",
+            size: size(rems(48.), rems(20.)),
+            render: diff_stats,
+        },
+        Story {
             component: "Markdown",
             name: "markdown",
             size: size(rems(44.), rems(30.)),
@@ -322,5 +334,44 @@ fn markdown(_: &mut Window, cx: &mut App) -> AnyElement {
     super::live::install(cx);
     Markdown::new("markdown", DESCRIPTION)
         .home(super::live::key("acme/widget#42"))
+        .into_any_element()
+}
+
+const READER_OLD: &str =
+    "pub fn read(account: &Account) -> Vec<Notification> {\n    let page = fetch(account, 1);\n    page.items\n}\n";
+const READER_NEW: &str = "pub fn read(account: &Account, cache: &Cache) -> Vec<Notification> {\n    cache.get_or(account, || {\n        let page = fetch(account, 1);\n        page.items\n    })\n}\n";
+
+/// A change to a file, in one column and side by side.
+fn diff(window: &mut Window, cx: &mut App) -> AnyElement {
+    let patch = crate::unified_patch("crates/reader/src/lib.rs", READER_OLD, READER_NEW);
+    let (unified_rows, split_rows) = (crate::patch_rows(&patch, false), crate::patch_rows(&patch, true));
+    let unified = window.use_keyed_state("diff-unified", cx, |_, cx| {
+        gpui_kit::component::diff::DiffState::new(
+            gpui_kit::component::diff::DiffFile::parse(&patch).unwrap_or_default(),
+            cx,
+        )
+    });
+    let patch = crate::unified_patch("crates/reader/src/lib.rs", READER_OLD, READER_NEW);
+    let split = window.use_keyed_state("diff-split", cx, |_, cx| {
+        gpui_kit::component::diff::DiffState::new(
+            gpui_kit::component::diff::DiffFile::parse(&patch).unwrap_or_default(),
+            cx,
+        )
+    });
+    column()
+        .child(crate::Diff::new("unified", &unified).lines(unified_rows))
+        .child(crate::Diff::new("split", &split).split(true).lines(split_rows))
+        .into_any_element()
+}
+
+/// Changes counted, one shown.
+fn diff_stats(_: &mut Window, _: &mut App) -> AnyElement {
+    column()
+        .child(
+            crate::DiffStat::new("reader", "lib.rs", READER_OLD, READER_NEW)
+                .patch(crate::unified_patch("crates/reader/src/lib.rs", READER_OLD, READER_NEW))
+                .default_open(true),
+        )
+        .child(crate::DiffStat::new("cache", "cache.rs", "", "pub struct Cache;\n"))
         .into_any_element()
 }

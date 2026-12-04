@@ -6,8 +6,9 @@
 )]
 
 use gargouille_model::agent::{
-    Command, ConfigCategory, ConfigChoice, ConfigChoices, ConfigGroup, ConfigKind, ConfigOption, Location,
-    PermissionKind, PlanStatus, ToolCall, ToolContent, ToolKind, ToolStatus,
+    ChoiceOption, Command, ConfigCategory, ConfigChoice, ConfigChoices, ConfigGroup, ConfigKind, ConfigOption,
+    Field as QuestionField, FieldKind, Location, PermissionKind, PlanStatus, Question, RequestId, TextFormat, ToolCall,
+    ToolContent, ToolKind, ToolStatus,
 };
 use gargouille_model::{ItemState, ItemType};
 use gpui_kit::base::input::Position;
@@ -19,11 +20,12 @@ use super::Story;
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Width};
 use crate::{
-    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, Card, CheckRow, CheckState, Comment, Composer,
-    ComposerState, ComposerStatus, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation, DiffStat,
+    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, Card, CheckRow, CheckState, ChoiceCard, Comment,
+    Composer, ComposerState, ComposerStatus, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation,
     DropdownMenu, IconName, InputState, ItemCard, ItemChip, ItemIcon, ItemMark, ItemRow, Label, LabelTag, LineStatus,
-    LinkedItem, Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Plan, Questionnaire, RelativeTime,
-    Segment, SessionRow, SourceMark, StateTag, TimelineEvent, Trace, TraceLine,
+    LinkedItem, Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Plan, QuestionForm, QuestionFormState,
+    QuestionLabels, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark, StateTag, TimelineEvent, Trace,
+    TraceLine,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -794,6 +796,24 @@ fn composer_stories() -> Vec<Story> {
 fn turn_stories() -> Vec<Story> {
     vec![
         Story {
+            component: "QuestionForm",
+            name: "question-form",
+            size: size(rems(40.), rems(44.)),
+            render: question_form,
+        },
+        Story {
+            component: "QuestionForm",
+            name: "question-forms",
+            size: size(rems(40.), rems(48.)),
+            render: question_forms,
+        },
+        Story {
+            component: "ChoiceCard",
+            name: "choice-cards",
+            size: size(rems(32.), rems(19.)),
+            render: choice_cards,
+        },
+        Story {
             component: "Conversation",
             name: "conversation",
             size: size(rems(48.), rems(42.)),
@@ -816,12 +836,6 @@ fn turn_stories() -> Vec<Story> {
             name: "confirmations",
             size: size(rems(40.), rems(18.)),
             render: confirmations,
-        },
-        Story {
-            component: "DiffStat",
-            name: "diff-stats",
-            size: size(rems(24.), rems(4.)),
-            render: diff_stats,
         },
     ]
 }
@@ -1002,6 +1016,225 @@ fn plan_of_the_turn() -> Plan {
         .entry("Backport it to 1.3", PlanStatus::Pending)
 }
 
+/// The words of the question forms.
+fn question_labels() -> QuestionLabels {
+    QuestionLabels {
+        submit: "Send".into(),
+        decline: "Decline".into(),
+        dismiss: "Not now".into(),
+        required: "required".into(),
+        unknown: "This field can't be shown here".into(),
+    }
+}
+
+fn field(key: &str, title: &str, description: Option<&str>, required: bool, kind: FieldKind) -> QuestionField {
+    QuestionField {
+        key: key.into(),
+        title: Some(title.into()),
+        description: description.map(Into::into),
+        required,
+        kind,
+    }
+}
+
+fn option(value: &str, title: &str, description: Option<&str>) -> ChoiceOption {
+    ChoiceOption {
+        value: value.into(),
+        title: Some(title.into()),
+        description: description.map(Into::into),
+    }
+}
+
+fn question(id: u64, message: &str, fields: Vec<QuestionField>) -> Question {
+    Question {
+        id: RequestId(id),
+        session: None,
+        tool_call: None,
+        message: message.into(),
+        fields,
+    }
+}
+
+/// A question of every kind of field.
+fn question_form(window: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    let state = window.use_keyed_state("question-form-state", cx, |window, cx| {
+        QuestionFormState::new(
+            question(
+                1,
+                "Before I open the backport of acme/widget#42, a few details:",
+                vec![
+                    field(
+                        "branch",
+                        "Target branch",
+                        Some("The release branch to backport to."),
+                        true,
+                        FieldKind::Text {
+                            format: None,
+                            min_length: Some(1),
+                            max_length: None,
+                            default: Some("release-1.3".into()),
+                        },
+                    ),
+                    field(
+                        "reviewers",
+                        "Reviewers",
+                        None,
+                        false,
+                        FieldKind::Number {
+                            integer: true,
+                            minimum: Some(1.),
+                            maximum: Some(3.),
+                            default: Some(1.),
+                        },
+                    ),
+                    field(
+                        "draft",
+                        "Open it as a draft",
+                        None,
+                        false,
+                        FieldKind::Boolean { default: Some(true) },
+                    ),
+                    field(
+                        "checks",
+                        "Checks to wait for",
+                        Some("Pick the ones the backport must pass before merging."),
+                        false,
+                        FieldKind::Choice {
+                            options: vec![
+                                option("unit", "Unit tests", None),
+                                option("e2e", "End-to-end tests", Some("Slow: about 20 minutes.")),
+                                option("lint", "Lint", None),
+                            ],
+                            multiple: true,
+                            min_items: None,
+                            max_items: None,
+                            default: vec!["unit".into(), "lint".into()],
+                        },
+                    ),
+                ],
+            ),
+            window,
+            cx,
+        )
+    });
+    QuestionForm::new("question-form", &state, question_labels()).into_any_element()
+}
+
+/// A question of one choice, with keys; one whose answer was refused; one answered; one this
+/// version cannot show in full.
+fn question_forms(window: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    let choice = window.use_keyed_state("question-choice", cx, |window, cx| {
+        QuestionFormState::new(
+            question(
+                2,
+                "Shall I fix acme/infra!103?",
+                vec![field(
+                    "how",
+                    "How",
+                    None,
+                    true,
+                    FieldKind::Choice {
+                        options: vec![
+                            option("push", "Push the fix to its branch", Some("It is your merge request.")),
+                            option(
+                                "comment",
+                                "Comment with the fix",
+                                Some("For Grace, its author, to apply."),
+                            ),
+                        ],
+                        multiple: false,
+                        min_items: None,
+                        max_items: None,
+                        default: vec!["push".into()],
+                    },
+                )],
+            ),
+            window,
+            cx,
+        )
+    });
+    let refused = window.use_keyed_state("question-refused", cx, |window, cx| {
+        QuestionFormState::new(
+            question(
+                3,
+                "Where should I send the summary?",
+                vec![field(
+                    "email",
+                    "E-mail",
+                    None,
+                    true,
+                    FieldKind::Text {
+                        format: Some(TextFormat::Email),
+                        min_length: None,
+                        max_length: None,
+                        default: None,
+                    },
+                )],
+            ),
+            window,
+            cx,
+        )
+    });
+    // Submitted empty, once: the question's check says what is missing.
+    let submitted = window.use_keyed_state("question-refused-submitted", cx, |_, _| false);
+    if !*submitted.read(cx) {
+        submitted.update(cx, |submitted, _| *submitted = true);
+        refused.update(cx, |state, cx| state.submit(cx));
+    }
+    let unknown = window.use_keyed_state("question-unknown", cx, |window, cx| {
+        QuestionFormState::new(
+            question(
+                4,
+                "Pick a colour for the label.",
+                vec![field(
+                    "colour",
+                    "Colour",
+                    None,
+                    true,
+                    FieldKind::Other { raw: "{}".into() },
+                )],
+            ),
+            window,
+            cx,
+        )
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Md)
+        .child(QuestionForm::new("question-choice", &choice, question_labels()))
+        .child(QuestionForm::new("question-refused", &refused, question_labels()))
+        .child(
+            QuestionForm::new("question-answered", &choice, question_labels())
+                .answer("Sent · Push the fix to its branch · 2m"),
+        )
+        .child(QuestionForm::new("question-unknown", &unknown, question_labels()))
+        .into_any_element()
+}
+
+fn choice_cards(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Sm)
+        .child(
+            ChoiceCard::new("one", "Push the fix to its branch")
+                .description("It is your merge request.")
+                .selected(true)
+                .key("a"),
+        )
+        .child(ChoiceCard::new("two", "Comment with the fix").key("b"))
+        .child(ChoiceCard::new("three", "Unit tests").multiple(true).selected(true))
+        .child(
+            ChoiceCard::new("four", "End-to-end tests")
+                .description("Slow: about 20 minutes.")
+                .multiple(true),
+        )
+        .into_any_element()
+}
+
 fn plan(_: &mut Window, _: &mut App) -> AnyElement {
     Plan::new("plan", "Plan")
         .entry("Read how the reader fetches notifications", PlanStatus::Completed)
@@ -1031,16 +1264,6 @@ fn confirmations(_: &mut Window, _: &mut App) -> AnyElement {
                 .option("Reject", PermissionKind::RejectOnce, |_, _, _| {}),
         )
         .child(Confirmation::new("answered", "Claude wanted to edit 2 files").answer("Allowed once · 2m"))
-        .into_any_element()
-}
-
-fn diff_stats(_: &mut Window, _: &mut App) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(Space::Xs)
-        .child(DiffStat::new("reader", "reader.rs", "a\nb\n", "a\nB\nc\n"))
-        .child(DiffStat::new("cache", "cache.rs", "", "one\ntwo\nthree\n"))
         .into_any_element()
 }
 

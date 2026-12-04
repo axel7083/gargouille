@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _};
-use crate::{Button, ButtonVariant, Input, InputState, Kbd, Label};
+use crate::{Button, ButtonVariant, ChoiceCard, Input, InputState, Label};
 
 /// Where a line of a [`Trace`] stands: a tool call, a thought, a step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -589,66 +589,23 @@ impl Questionnaire {
 }
 
 impl RenderOnce for Questionnaire {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
-        let theme = cx.theme();
-        let (border, accent, active, muted) = (theme.border, theme.primary, theme.list_active, theme.muted_foreground);
-        let radius = Radius::Lg.get(cx);
         let id = self.id.clone();
         let choices = self
             .choices
             .into_iter()
             .enumerate()
             .map(|(index, (label, description))| {
-                let selected = self.selected == Some(index);
                 let on_choose = self.on_choose.clone();
-                div()
-                    .id(child_id(&id, index))
-                    .test_support()
-                    .role(Role::RadioButton)
-                    .aria_label(label.clone())
-                    .aria_selected(selected)
-                    .flex()
-                    .items_start()
-                    .gap(Space::Md)
-                    .p(Space::Md)
-                    .rounded(radius)
-                    .border_1()
-                    .border_color(if selected { accent } else { border })
-                    .when(selected, |choice| choice.bg(active))
-                    .when_some(on_choose, |choice, handler| {
-                        choice.on_click(move |_, window, cx| handler(&index, window, cx))
+                ChoiceCard::new(child_id(&id, index), label)
+                    .when_some(description, ChoiceCard::description)
+                    .selected(self.selected == Some(index))
+                    .key(KEYS[index % KEYS.len()])
+                    .when_some(on_choose, |card, handler| {
+                        card.on_click(move |window, cx| handler(&index, window, cx))
                     })
-                    .child(
-                        div()
-                            .mt(Space::Xxs)
-                            .size(Space::Lg)
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(if selected { accent } else { muted })
-                            .when(selected, |dot| dot.border_4()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                Label::new(label)
-                                    .id(child_id(&id, index + 100))
-                                    .font_weight(FontWeight::MEDIUM),
-                            )
-                            .children(
-                                description
-                                    .map(|description| Label::secondary(description).id(child_id(&id, index + 200))),
-                            ),
-                    )
-                    .child(Kbd::new(
-                        child_id(&id, index + 300),
-                        gpui_kit::Keystroke::parse(KEYS[index % KEYS.len()]).unwrap_or_default(),
-                    ))
             });
         (div()
             .id(self.id.clone())

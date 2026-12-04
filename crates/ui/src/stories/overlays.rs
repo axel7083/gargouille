@@ -1,0 +1,216 @@
+//! Stories of what floats over the window, drawn open in place.
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a story's canvas is a fixed size, not part of the interface"
+)]
+
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, Window, div, rems, size};
+
+use super::Story;
+use crate::tokens::{Space, Typography, TypographyExt as _};
+use crate::{
+    AlertDialog, AlertVariant, Button, ButtonVariant, Card, ContextMenu, Dialog, DropdownMenu, IconName, Label, Menu,
+    MenuItem, Notification, Popover, Sheet, Switch,
+};
+
+pub(super) fn stories() -> Vec<Story> {
+    vec![
+        Story {
+            component: "Menu",
+            name: "menu",
+            size: size(rems(20.), rems(19.)),
+            render: menu,
+        },
+        Story {
+            component: "DropdownMenu",
+            name: "dropdown-menu",
+            size: size(rems(24.), rems(3.)),
+            render: dropdown_menu,
+        },
+        Story {
+            component: "ContextMenu",
+            name: "context-menu",
+            size: size(rems(30.), rems(23.)),
+            render: context_menu,
+        },
+        Story {
+            component: "Popover",
+            name: "popover",
+            size: size(rems(24.), rems(12.)),
+            render: popover,
+        },
+        Story {
+            component: "Dialog",
+            name: "dialog",
+            size: size(rems(44.), rems(22.)),
+            render: dialog,
+        },
+        Story {
+            component: "AlertDialog",
+            name: "alert-dialog",
+            size: size(rems(44.), rems(20.)),
+            render: alert_dialog,
+        },
+        Story {
+            component: "Sheet",
+            name: "sheet",
+            size: size(rems(56.), rems(24.)),
+            render: sheet,
+        },
+        Story {
+            component: "Notification",
+            name: "notifications",
+            size: size(rems(30.), rems(26.)),
+            render: notifications,
+        },
+    ]
+}
+
+/// The menu of an item of the inbox.
+fn item_menu() -> Menu {
+    Menu::new()
+        .header("acme/widget#42")
+        .item(MenuItem::new("Open").icon(IconName::ArrowRight))
+        .link("Open in browser", "https://github.com/acme/widget/pull/42")
+        .item(MenuItem::new("Copy link").icon(IconName::Copy))
+        .separator()
+        .item(MenuItem::new("Unread only").checked(true))
+        .submenu(
+            "Snooze",
+            Some(IconName::Calendar),
+            Menu::new()
+                .item(MenuItem::new("Until tomorrow"))
+                .item(MenuItem::new("Until next week")),
+        )
+        .separator()
+        .item(MenuItem::new("Mark as done").icon(IconName::CircleCheck))
+        .item(MenuItem::new("Dismiss").icon(IconName::Close).destructive())
+}
+
+fn menu(window: &mut Window, cx: &mut App) -> AnyElement {
+    div()
+        .w(rems(16.))
+        .child(item_menu().preview(window, cx))
+        .into_any_element()
+}
+
+fn dropdown_menu(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .gap(Space::Sm)
+        .child(DropdownMenu::new(
+            Button::new("sort", "Updated").leading_icon(IconName::ArrowDown),
+            |_, _| {
+                Menu::new()
+                    .item(MenuItem::new("Updated").checked(true))
+                    .item(MenuItem::new("Created").checked(false))
+            },
+        ))
+        .child(DropdownMenu::new(
+            Button::icon("more", IconName::Ellipsis, "More").variant(ButtonVariant::Ghost),
+            |_, _| item_menu(),
+        ))
+        .into_any_element()
+}
+
+fn context_menu(window: &mut Window, cx: &mut App) -> AnyElement {
+    let card = Card::new("pr")
+        .label("acme/widget#42")
+        .child(Label::new("Add a cache in front of the notifications reader"))
+        .child(
+            Label::new("Right click for its menu")
+                .typography(Typography::Sm)
+                .muted(true),
+        );
+    div()
+        .relative()
+        .size_full()
+        .child(
+            div()
+                .w(rems(22.))
+                .child(ContextMenu::new("card-menu", "acme/widget#42", card, |_, _| {
+                    item_menu()
+                })),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(rems(4.))
+                .left(rems(12.))
+                .w(rems(16.))
+                .child(item_menu().preview(window, cx)),
+        )
+        .into_any_element()
+}
+
+fn popover(_: &mut Window, _: &mut App) -> AnyElement {
+    let display = Popover::new(
+        "display",
+        Button::new("display-trigger", "Display").leading_icon(IconName::Settings2),
+        |_, _| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(Space::Sm)
+                .child(Label::new("Display").font_weight(gpui_kit::FontWeight::SEMIBOLD))
+                .child(Switch::new("show-done", "Show done items").checked(true))
+                .child(Switch::new("show-bots", "Show bots"))
+                .into_any_element()
+        },
+    )
+    .default_open(true);
+    div().flex().child(display).into_any_element()
+}
+
+fn dialog(window: &mut Window, cx: &mut App) -> AnyElement {
+    Dialog::new("Add a workspace")
+        .description("A workspace groups the connections and feeds of one part of your life.")
+        .body(|_, _| {
+            Label::new("Personal, Work, an open-source project…")
+                .muted(true)
+                .into_any_element()
+        })
+        .action("Cancel", false, |_, _, _| {})
+        .action("Add", true, |_, _, _| {})
+        .preview(window, cx)
+}
+
+fn alert_dialog(_: &mut Window, cx: &mut App) -> AnyElement {
+    AlertDialog::new(
+        "Remove this connection?",
+        "Its feeds and their items are removed from Gargouille. The token stays in your keyring.",
+        "Remove",
+        "Cancel",
+    )
+    .destructive()
+    .preview(cx)
+}
+
+fn sheet(window: &mut Window, cx: &mut App) -> AnyElement {
+    Sheet::new("acme/widget#42")
+        .description("Add a cache in front of the notifications reader")
+        .body(|_, _| Label::new("The item's details, without leaving the list.").into_any_element())
+        .preview(window, cx)
+}
+
+fn notifications(_: &mut Window, cx: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Sm)
+        .child(Notification::new(AlertVariant::Success, "Marked as done").preview(cx))
+        .child(Notification::new(AlertVariant::Info, "3 new items in Work").preview(cx))
+        .child(
+            Notification::new(AlertVariant::Warning, "The GitHub token expires in 3 days.")
+                .title("Token expiring")
+                .preview(cx),
+        )
+        .child(
+            Notification::new(AlertVariant::Destructive, "Jira refused the token.")
+                .title("Sync failed")
+                .preview(cx),
+        )
+        .into_any_element()
+}

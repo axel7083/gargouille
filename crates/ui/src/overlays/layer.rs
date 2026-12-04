@@ -1,0 +1,455 @@
+use std::rc::Rc;
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::dialog::{AlertDialog as KitAlertDialog, Dialog as KitDialog};
+use gpui_kit::component::notification::Notification as KitNotification;
+use gpui_kit::component::popover::Popover as KitPopover;
+use gpui_kit::component::sheet::Sheet as KitSheet;
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, ClickEvent, ElementId, FontWeight, SharedString, Window, div};
+
+use crate::tokens::{ActiveDensity as _, Space, Typography, TypographyExt as _, Width};
+use crate::{AlertVariant, Button, Label};
+
+type ContentBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+/// What an action does; `true` closes the dialog after.
+type ActionHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool>;
+type ConfirmHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The title of a dialog or sheet.
+fn title(title: SharedString) -> impl IntoElement {
+    Label::new(title)
+        .typography(Typography::Lg)
+        .font_weight(FontWeight::SEMIBOLD)
+}
+
+/// The sentence under a title. Outside gpui-kit's title, which makes all it holds semibold.
+fn description(description: Option<SharedString>) -> Option<impl IntoElement> {
+    description.map(|description| Label::new(description).typography(Typography::Sm).muted(true))
+}
+
+/// Content floating by a [`Button`], opened by clicking it: a small form, details.
+///
+/// Follows [shadcn-svelte's popover](https://www.shadcn-svelte.com/docs/components/popover).
+#[derive(IntoElement)]
+pub struct Popover {
+    id: ElementId,
+    trigger: Button,
+    content: ContentBuilder,
+    open: bool,
+}
+
+impl Popover {
+    /// `trigger` opens what `content` draws.
+    pub fn new(
+        id: impl Into<ElementId>,
+        trigger: Button,
+        content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            trigger,
+            content: Rc::new(content),
+            open: false,
+        }
+    }
+
+    /// Opens it when first drawn.
+    #[must_use]
+    pub fn default_open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+}
+
+impl RenderOnce for Popover {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let size = self.trigger.size_or(cx.density().size());
+        let content = self.content;
+        KitPopover::new(self.id)
+            .trigger(self.trigger.into_kit(size))
+            .default_open(self.open)
+            .content(move |_, window, cx| content(window, cx))
+    }
+}
+
+impl std::fmt::Debug for Popover {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Popover").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+/// A window over the window, for a task that needs it alone: a form, a choice.
+///
+/// Follows [shadcn-svelte's dialog](https://www.shadcn-svelte.com/docs/components/dialog). Opened
+/// with [`open_dialog`]; Escape and the close button close it.
+#[derive(Clone)]
+pub struct Dialog {
+    title: SharedString,
+    description: Option<SharedString>,
+    body: Option<ContentBuilder>,
+    actions: Vec<(SharedString, bool, ActionHandler)>,
+    width: Width,
+}
+
+impl Dialog {
+    /// A dialog titled `title`.
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self {
+            title: title.into(),
+            description: None,
+            body: None,
+            actions: Vec::new(),
+            width: Width::Dialog,
+        }
+    }
+
+    /// A sentence under the title.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// What it holds: a [`Form`](crate::Form), a list.
+    #[must_use]
+    pub fn body(mut self, body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        self.body = Some(Rc::new(body));
+        self
+    }
+
+    /// Adds an action at the end; `primary` for the one it is for, added last. It closes the
+    /// dialog after `on_click`.
+    #[must_use]
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        primary: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.actions.push((
+            label.into(),
+            primary,
+            Rc::new(move |event, window, cx| {
+                on_click(event, window, cx);
+                true
+            }),
+        ));
+        self
+    }
+
+    /// Adds an action that closes the dialog only when `on_click` returns `true`: a form that
+    /// checks its fields first and stays open to show what is wrong.
+    #[must_use]
+    pub fn checked_action(
+        mut self,
+        label: impl Into<SharedString>,
+        primary: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.actions.push((label.into(), primary, Rc::new(on_click)));
+        self
+    }
+
+    /// Its width, instead of [`Width::Dialog`].
+    #[must_use]
+    pub fn width(mut self, width: Width) -> Self {
+        self.width = width;
+        self
+    }
+
+    fn into_kit(self, dialog: KitDialog, window: &mut Window, cx: &mut App) -> KitDialog {
+        let width = self.width.rems().to_pixels(window.rem_size());
+        let actions = self
+            .actions
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, primary, handler))| {
+                let button = Button::new(("dialog-action", index), label).variant(if primary {
+                    crate::ButtonVariant::Primary
+                } else {
+                    crate::ButtonVariant::Outline
+                });
+                // An action ends the dialog's task, as shadcn-svelte's dialog close does, unless it
+                // says the task is not done.
+                button.on_click(move |event, window, cx| {
+                    if handler(event, window, cx) {
+                        window.close_dialog(cx);
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        dialog
+            .w(width)
+            .title(title(self.title))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Space::Md)
+                    .children(description(self.description))
+                    .children(self.body.map(|body| body(window, cx))),
+            )
+            .when(!actions.is_empty(), |dialog| {
+                dialog.footer(div().flex().justify_end().gap(Space::Sm).children(actions))
+            })
+    }
+}
+
+impl Dialog {
+    /// Drawn open in place, over a dimmed backdrop: for the stories.
+    #[cfg(feature = "stories")]
+    pub(crate) fn preview(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let dialog = KitDialog::new(cx);
+        self.into_kit(dialog, window, cx).into_any_element()
+    }
+}
+
+impl std::fmt::Debug for Dialog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Dialog")
+            .field("title", &self.title)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Opens the dialog `build` makes; it may run again while the dialog is open.
+pub fn open_dialog(window: &mut Window, cx: &mut App, build: impl Fn(&mut Window, &mut App) -> Dialog + 'static) {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        build(window, cx).into_kit(dialog, window, cx)
+    });
+}
+
+/// Closes the dialog on top.
+pub fn close_dialog(window: &mut Window, cx: &mut App) {
+    window.close_dialog(cx);
+}
+
+/// Closes the open sheet.
+pub fn close_sheet(window: &mut Window, cx: &mut App) {
+    window.close_sheet(cx);
+}
+
+/// A question that must be answered before going on: "Delete this connection?".
+///
+/// Follows [shadcn-svelte's alert dialog](https://www.shadcn-svelte.com/docs/components/alert-dialog):
+/// a title, the consequence, Cancel and a verb.
+#[derive(Clone)]
+pub struct AlertDialog {
+    title: SharedString,
+    description: SharedString,
+    confirm: SharedString,
+    cancel: SharedString,
+    destructive: bool,
+    on_confirm: Option<ConfirmHandler>,
+}
+
+impl AlertDialog {
+    /// Asks `title`, explaining `description`; `confirm` is the verb, `cancel` leaves.
+    pub fn new(
+        title: impl Into<SharedString>,
+        description: impl Into<SharedString>,
+        confirm: impl Into<SharedString>,
+        cancel: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            description: description.into(),
+            confirm: confirm.into(),
+            cancel: cancel.into(),
+            destructive: false,
+            on_confirm: None,
+        }
+    }
+
+    /// The verb destroys something: drawn as a destructive button.
+    #[must_use]
+    pub fn destructive(mut self) -> Self {
+        self.destructive = true;
+        self
+    }
+
+    /// What confirming does.
+    #[must_use]
+    pub fn on_confirm(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_confirm = Some(Rc::new(handler));
+        self
+    }
+
+    fn into_kit(self, dialog: KitAlertDialog) -> KitAlertDialog {
+        use gpui_kit::component::button::ButtonVariant as KitVariant;
+        let dialog = dialog
+            .title(
+                Label::new(self.title)
+                    .typography(Typography::Lg)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .when_some(description(Some(self.description)), KitAlertDialog::description)
+            .ok_text(self.confirm)
+            .cancel_text(self.cancel)
+            .show_cancel(true)
+            .ok_variant(if self.destructive {
+                KitVariant::Danger
+            } else {
+                KitVariant::Primary
+            });
+        match self.on_confirm {
+            Some(handler) => dialog.on_ok(move |_, window, cx| {
+                handler(window, cx);
+                true
+            }),
+            None => dialog,
+        }
+    }
+}
+
+impl AlertDialog {
+    /// Drawn open in place: for the stories.
+    #[cfg(feature = "stories")]
+    pub(crate) fn preview(self, cx: &mut App) -> AnyElement {
+        self.into_kit(KitAlertDialog::new(cx)).into_any_element()
+    }
+}
+
+impl std::fmt::Debug for AlertDialog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AlertDialog")
+            .field("title", &self.title)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Opens the question `build` makes.
+pub fn open_alert_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(&mut Window, &mut App) -> AlertDialog + 'static,
+) {
+    window.open_alert_dialog(cx, move |dialog, window, cx| build(window, cx).into_kit(dialog));
+}
+
+/// A panel sliding over the side of the window: an item's details without leaving the list.
+///
+/// Follows [shadcn-svelte's sheet](https://www.shadcn-svelte.com/docs/components/sheet).
+#[derive(Clone)]
+pub struct Sheet {
+    title: SharedString,
+    description: Option<SharedString>,
+    body: Option<ContentBuilder>,
+}
+
+impl Sheet {
+    /// A sheet titled `title`.
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self {
+            title: title.into(),
+            description: None,
+            body: None,
+        }
+    }
+
+    /// A sentence under the title.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// What it holds.
+    #[must_use]
+    pub fn body(mut self, body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        self.body = Some(Rc::new(body));
+        self
+    }
+
+    fn into_kit(self, sheet: KitSheet, window: &mut Window, cx: &mut App) -> KitSheet {
+        sheet.size(Width::Sheet).title(title(self.title)).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(Space::Md)
+                .children(description(self.description))
+                .children(self.body.map(|body| body(window, cx))),
+        )
+    }
+}
+
+impl Sheet {
+    /// Drawn open in place: for the stories.
+    #[cfg(feature = "stories")]
+    pub(crate) fn preview(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let sheet = KitSheet::new(window, cx);
+        self.into_kit(sheet, window, cx).into_any_element()
+    }
+}
+
+impl std::fmt::Debug for Sheet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sheet")
+            .field("title", &self.title)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Opens the sheet `build` makes, on the right side.
+pub fn open_sheet(window: &mut Window, cx: &mut App, build: impl Fn(&mut Window, &mut App) -> Sheet + 'static) {
+    window.open_sheet(cx, move |sheet, window, cx| {
+        build(window, cx).into_kit(sheet, window, cx)
+    });
+}
+
+/// A message that comes and goes, in a corner: "Marked as done".
+///
+/// Follows [shadcn-svelte's sonner](https://www.shadcn-svelte.com/docs/components/sonner); gpui-kit
+/// calls it a notification. Shown with [`push_notification`]. A message that must stay is an
+/// [`Alert`](crate::Alert).
+#[derive(Debug, Clone)]
+pub struct Notification {
+    variant: AlertVariant,
+    title: Option<SharedString>,
+    message: SharedString,
+}
+
+impl Notification {
+    /// A notification saying `message`.
+    pub fn new(variant: AlertVariant, message: impl Into<SharedString>) -> Self {
+        Self {
+            variant,
+            title: None,
+            message: message.into(),
+        }
+    }
+
+    /// A title above the message.
+    #[must_use]
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    fn into_kit(self) -> KitNotification {
+        let notification = match self.variant {
+            AlertVariant::Info => KitNotification::info(self.message),
+            AlertVariant::Success => KitNotification::success(self.message),
+            AlertVariant::Warning => KitNotification::warning(self.message),
+            AlertVariant::Destructive => KitNotification::error(self.message),
+        };
+        match self.title {
+            Some(title) => notification.title(title),
+            None => notification,
+        }
+    }
+}
+
+impl Notification {
+    /// Drawn in place: for the stories.
+    #[cfg(feature = "stories")]
+    pub(crate) fn preview(self, cx: &mut App) -> AnyElement {
+        cx.new(|_| self.into_kit()).into_any_element()
+    }
+}
+
+/// Shows `notification` in the window's corner.
+pub fn push_notification(window: &mut Window, cx: &mut App, notification: Notification) {
+    window.push_notification(notification.into_kit(), cx);
+}

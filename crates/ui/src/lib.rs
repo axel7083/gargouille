@@ -15,6 +15,7 @@ mod island;
 mod item;
 mod list_row;
 mod meta_label;
+mod overlays;
 #[cfg(feature = "stories")]
 pub mod stories;
 #[cfg(feature = "test-support")]
@@ -42,3 +43,7 @@ pub use island::{ISLAND_GROUP, Island};
 pub use item::{ItemIcon, StateBadge};
 pub use list_row::ListRow;
 pub use meta_label::MetaLabel;
+pub use overlays::{
+    AlertDialog, ContextMenu, Dialog, DropdownMenu, Menu, MenuItem, Notification, Popover, Sheet, close_dialog,
+    close_sheet, open_alert_dialog, open_dialog, open_sheet, push_notification,
+};

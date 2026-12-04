@@ -23,7 +23,7 @@ and stored in rems, so the whole interface scales with the base.
 | `Space` | `Xxs` 2, `Xs` 4, `Sm` 8, `Md` 12, `Lg` 16, `Xl` 24, `Xxl` 32 | Padding, gaps, margins: `.p(Space::Lg).gap(Space::Sm)` |
 | `Typography` | `Xs` 11/16, `Sm` 12/16, `Md` 14/20, `Lg` 16/24, `Xl` 20/28, `Mono` 13/20 (size/line height) | `.typography(Typography::Md)`; the weight is set where the text is used (below) |
 | `Radius` | `Sm` 3, `Md` 4, `Lg` 8, `Xl` 10, `Full` | `Sm` inside controls, `Md` controls, `Lg` cards, popovers and menus, `Xl` islands and dialogs, `Full` pills and circles only |
-| `Width` | `ListPane` 420 | Regions of the window |
+| `Width` | `ListPane` 420, `Dialog` 480, `Sheet` 560 | Regions of the window, dialogs and sheets |
 | `ControlSize` | `Sm`, `Md`, `Lg` | A control's text, icon, padding and hit target together |
 | `Density` | `Compact` (default), `Comfortable` | The controls' default `ControlSize` (`Md`, `Lg`) and row heights: `OneLine` 28 or 32, `TwoLines` 44 or 52 |
 
@@ -115,6 +115,22 @@ in the view that owns the form; `gargouille-ui` re-exports those types.
 | `Checkbox` | Options that can all be on | [Checkbox](https://www.shadcn-svelte.com/docs/components/checkbox) | checked, indeterminate, disabled |
 | `Switch` | An on or off that takes effect at once | [Switch](https://www.shadcn-svelte.com/docs/components/switch) | checked, disabled |
 | `RadioGroup` | One choice among a few, all visible | [Radio Group](https://www.shadcn-svelte.com/docs/components/radio-group) | vertical, horizontal |
+
+### Overlays
+
+Every menu of the app is a `Menu`, shown by a `DropdownMenu` or a `ContextMenu`, so they all look
+and behave the same. Every link and card has a `ContextMenu`.
+
+| Component | For | Follows | Variants and states |
+|---|---|---|---|
+| `Menu`, `MenuItem` | The entries of a menu: an icon, a label, its key binding | [Dropdown Menu](https://www.shadcn-svelte.com/docs/components/dropdown-menu) | header, separator, checked, disabled, destructive, link, submenu |
+| `DropdownMenu` | A `Button` opening a `Menu` (a caret unless it is an icon alone) | [Dropdown Menu](https://www.shadcn-svelte.com/docs/components/dropdown-menu) | |
+| `ContextMenu` | A `Menu` on right click and Shift+F10 | [Context Menu](https://www.shadcn-svelte.com/docs/components/context-menu) | |
+| `Popover` | Content floating by a `Button`: a small form, display options | [Popover](https://www.shadcn-svelte.com/docs/components/popover) | |
+| `Dialog` (`open_dialog`) | A task that needs the window alone | [Dialog](https://www.shadcn-svelte.com/docs/components/dialog) | a description, a body, actions (the primary one last) |
+| `AlertDialog` (`open_alert_dialog`) | A question to answer before going on: a title, the consequence, Cancel and a verb | [Alert Dialog](https://www.shadcn-svelte.com/docs/components/alert-dialog) | destructive |
+| `Sheet` (`open_sheet`) | A panel over the side of the window | [Sheet](https://www.shadcn-svelte.com/docs/components/sheet) | |
+| `Notification` (`push_notification`) | A message that comes and goes; one that must stay is an `Alert` | [Sonner](https://www.shadcn-svelte.com/docs/components/sonner) | `Info`, `Success`, `Warning`, `Destructive`; a title |
 
 ### Items
 

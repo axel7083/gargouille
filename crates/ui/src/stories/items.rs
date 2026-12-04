@@ -15,7 +15,7 @@ use crate::tokens::{ControlSize, Space, Width};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Card, CheckRow, CheckState, Comment, Composer, ContextChip, IconName,
     InputState, ItemIcon, ItemMark, ItemRow, Label, LabelTag, LinkedItem, Marker, Menu, MenuItem, Message,
-    Questionnaire, RelativeTime, Segment, SourceMark, StateTag, StepState, TimelineEvent, Trace, TraceStep,
+    Questionnaire, RelativeTime, Segment, SessionRow, SourceMark, StateTag, StepState, TimelineEvent, Trace, TraceStep,
     WorkspaceSwitcher,
 };
 
@@ -93,6 +93,12 @@ fn agent_stories() -> Vec<Story> {
             name: "source-marks",
             size: size(rems(20.), rems(3.5)),
             render: source_marks,
+        },
+        Story {
+            component: "SessionRow",
+            name: "session-rows",
+            size: size(rems(32.), rems(14.)),
+            render: session_rows,
         },
         Story {
             component: "AgentStatus",
@@ -561,5 +567,34 @@ fn questionnaire(window: &mut Window, cx: &mut App) -> AnyElement {
         .selected(Some(1))
         .other(&other, "Something else…")
         .next("Next", |_, _, _| {})
+        .into_any_element()
+}
+
+fn session_rows(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .w(Width::ListPane)
+        .flex()
+        .flex_col()
+        .gap(Space::Xxs)
+        .child(
+            SessionRow::new("needs", "acme/infra!88", AgentState::NeedsYou, "Needs you")
+                .about(ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB))
+                .last("Shall I fix acme/infra!103?")
+                .selected(true),
+        )
+        .child(
+            SessionRow::new("working", "Cache for the reader", AgentState::Working, "Working")
+                .about(gpui_kit::component::Icon::new(IconName::Bot))
+                .last("Checks running on acme/widget#42"),
+        )
+        .child(
+            SessionRow::new("done", "KEY-1288", AgentState::Done, "Ready")
+                .about(ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA))
+                .last("Release notes drafted"),
+        )
+        .child(
+            SessionRow::new("failed", "Mirror's e2e tests", AgentState::Failed, "Failed")
+                .last("The worktree could not be created"),
+        )
         .into_any_element()
 }

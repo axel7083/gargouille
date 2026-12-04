@@ -26,9 +26,9 @@ use crate::samples;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{
     AgentState, AgentStatus, AppFrame, Author, Avatar, Button, ButtonVariant, Card, Collapsible, Composer,
-    DocumentHead, DropdownMenu, IconName, InputState, Island, ItemMark, ItemRow, Label, LinkedItem, Marker, Menu,
-    MenuItem, Message, PanelHeader, Rail, RailItem, SidePanel, SourceMark, StepState, Tab, TabBar, TabVariant, Trace,
-    TraceStep,
+    DocumentHead, DropdownMenu, GroupedList, IconName, InputState, Island, ItemMark, ItemRow, Label, LinkedItem,
+    ListGroup, Marker, Menu, MenuItem, Message, PanelHeader, Rail, RailItem, SessionRow, SidePanel, SourceMark,
+    StepState, Tab, TabBar, TabVariant, Trace, TraceStep,
 };
 
 /// A whole window, maximized on a 2560 × 1440 screen at 100 % scale under GNOME's top bar:
@@ -125,7 +125,7 @@ fn views_list(selected: &'static str) -> SidePanel {
             .active(id == selected)
     };
     SidePanel::new("views", "Views")
-        .child(panel(
+        .header(panel(
             "views-header",
             "Views",
             None,
@@ -133,25 +133,21 @@ fn views_list(selected: &'static str) -> SidePanel {
             false,
         ))
         .child(
-            column()
-                .gap(Space::Md)
-                .px(Space::Xs)
-                .child(
-                    Collapsible::new("g-work", "Work").open(true).content(
-                        column()
-                            .child(view("v-tasks", IconName::ListChecks, "My tasks", 7))
-                            .child(view("v-authored", IconName::GitPullRequest, "Authored by me", 4))
-                            .child(view("v-reviews", IconName::Eye, "Review requests", 5))
-                            .child(view("v-sprint", IconName::LayoutDashboard, "Sprint 12", 15))
-                            .child(view("v-release", IconName::ListChecks, "Release 1.3", 6)),
-                    ),
+            GroupedList::new("views-list", "Views")
+                .group(
+                    ListGroup::new("g-work", "Work")
+                        .open(true)
+                        .row(view("v-tasks", IconName::ListChecks, "My tasks", 7))
+                        .row(view("v-authored", IconName::GitPullRequest, "Authored by me", 4))
+                        .row(view("v-reviews", IconName::Eye, "Review requests", 5))
+                        .row(view("v-sprint", IconName::LayoutDashboard, "Sprint 12", 15))
+                        .row(view("v-release", IconName::ListChecks, "Release 1.3", 6)),
                 )
-                .child(
-                    Collapsible::new("g-personal", "Personal").open(true).content(
-                        column()
-                            .child(view("v-gargouille", IconName::FolderGit2, "gargouille", 7))
-                            .child(view("v-dotfiles", IconName::FolderGit2, "dotfiles", 0)),
-                    ),
+                .group(
+                    ListGroup::new("g-personal", "Personal")
+                        .open(true)
+                        .row(view("v-gargouille", IconName::FolderGit2, "gargouille", 7))
+                        .row(view("v-dotfiles", IconName::FolderGit2, "dotfiles", 0)),
                 ),
         )
 }
@@ -507,117 +503,85 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     )
 }
 
-/// One agent session in the Agents list: what it is about, its state, what it said last.
-fn session_row(
-    id: &'static str,
-    about: AnyElement,
-    title: &'static str,
-    state: (AgentState, &'static str),
-    last: &'static str,
-    selected: bool,
-    cx: &App,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    let (active, hover) = (theme.list_active, theme.list_hover);
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(Space::Sm)
-        .px(Space::Xs)
-        .h(rems(3.2))
-        .rounded(Radius::Md.get(cx))
-        .when(selected, |row| row.bg(active))
-        .when(!selected, |row| row.hover(move |row| row.bg(hover)))
-        .child(about)
-        .child(
-            column()
-                .flex_1()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(Space::Sm)
-                        .child(Label::new(title).flex_1().truncate())
-                        .child(AgentStatus::new((id, 1usize), state.0, state.1)),
-                )
-                .child(Label::secondary(last).truncate()),
-        )
-}
-
 /// The Agents place: every session, by what it needs.
 fn sessions_list(selected: usize) -> SidePanel {
-    let island = SidePanel::new("agents", "Agents").header(panel(
-        "agents-header",
-        "Agents",
-        Some(6),
-        &[("new-session", IconName::Plus, "New session")],
-        false,
-    ));
-    island.child(SessionList { selected })
-}
-
-#[derive(IntoElement)]
-struct SessionList {
-    selected: usize,
-}
-
-impl RenderOnce for SessionList {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let bot = || Icon::new(IconName::Bot).into_any_element();
-        let mark = |item_type, source| ItemMark::new(item_type, ItemState::Open, source).into_any_element();
-        let pick = |n: usize| n == self.selected;
-        column()
-            .gap(Space::Xs)
-            .px(Space::Xs)
-            .child(
-                Collapsible::new("s-needs", "Needs you").count(2).open(true).content(
-                    column()
-                        .child(session_row(
-                            "s-103",
-                            mark(ItemType::MergeRequest, samples::GITLAB),
-                            "acme/infra!103",
-                            (AgentState::NeedsYou, "Needs you"),
-                            "A fix is ready: push it to the branch?",
-                            false,
-                            cx,
-                        ))
-                        .child(session_row(
-                            "s-88",
-                            mark(ItemType::MergeRequest, samples::GITLAB),
-                            "acme/infra!88",
-                            (AgentState::NeedsYou, "Needs you"),
-                            "Shall I fix acme/infra!103?",
-                            pick(0),
-                            cx,
-                        )),
-                ),
-            )
-            .child(
-                Collapsible::new("s-working", "Working").count(2).open(true).content(
-                    column()
-                        .child(session_row(
-                            "s-cache",
-                            bot(),
-                            "Cache for the reader",
-                            (AgentState::Working, "Working"),
-                            "Checks running on acme/widget#42",
-                            pick(1),
-                            cx,
-                        ))
-                        .child(session_row(
-                            "s-1288",
-                            mark(ItemType::Ticket, samples::JIRA),
-                            "KEY-1288",
-                            (AgentState::Working, "Working"),
-                            "Drafting the release notes",
-                            false,
-                            cx,
-                        )),
-                ),
-            )
-            .child(Collapsible::new("s-done", "Done").count(2))
-    }
+    let mark = |item_type, source| ItemMark::new(item_type, ItemState::Open, source);
+    let session = |id: &'static str,
+                   title: &'static str,
+                   state: AgentState,
+                   label: &'static str,
+                   last: &'static str,
+                   n: usize| {
+        SessionRow::new(id, title, state, label)
+            .last(last)
+            .selected(n == selected)
+    };
+    SidePanel::new("agents", "Agents")
+        .header(panel(
+            "agents-header",
+            "Agents",
+            Some(6),
+            &[("new-session", IconName::Plus, "New session")],
+            false,
+        ))
+        .child(
+            GroupedList::new("sessions", "Agents")
+                .group(
+                    ListGroup::new("s-needs", "Needs you")
+                        .count(2)
+                        .open(true)
+                        .row(
+                            session(
+                                "s-103",
+                                "acme/infra!103",
+                                AgentState::NeedsYou,
+                                "Needs you",
+                                "A fix is ready: push it to the branch?",
+                                9,
+                            )
+                            .about(mark(ItemType::MergeRequest, samples::GITLAB)),
+                        )
+                        .row(
+                            session(
+                                "s-88",
+                                "acme/infra!88",
+                                AgentState::NeedsYou,
+                                "Needs you",
+                                "Shall I fix acme/infra!103?",
+                                0,
+                            )
+                            .about(mark(ItemType::MergeRequest, samples::GITLAB)),
+                        ),
+                )
+                .group(
+                    ListGroup::new("s-working", "Working")
+                        .count(2)
+                        .open(true)
+                        .row(
+                            session(
+                                "s-cache",
+                                "Cache for the reader",
+                                AgentState::Working,
+                                "Working",
+                                "Checks running on acme/widget#42",
+                                1,
+                            )
+                            .about(Icon::new(IconName::Bot)),
+                        )
+                        .row(
+                            session(
+                                "s-1288",
+                                "KEY-1288",
+                                AgentState::Working,
+                                "Working",
+                                "Drafting the release notes",
+                                9,
+                            )
+                            .about(mark(ItemType::Ticket, samples::JIRA)),
+                        ),
+                )
+                .group(ListGroup::new("s-done", "Done").count(2)),
+        )
 }
 
 /// The Agents place: the sessions, one open, its linked work beside it.
@@ -816,7 +780,7 @@ fn ticket_details(cx: &App) -> SidePanel {
 }
 
 /// The tasks of "My tasks", by status: from boards and queries, GitHub and Jira alike.
-fn task_rows() -> Div {
+fn task_rows() -> GroupedList {
     let task = |id: &'static str,
                 source: SourceIdentity,
                 title: &'static str,
@@ -834,63 +798,58 @@ fn task_rows() -> Div {
             .brief(brief)
             .selected(selected)
     };
-    column()
-        .gap(Space::Xs)
-        .p(Space::Xs)
-        .child(
-            Collapsible::new("t-progress", "In progress")
+    GroupedList::new("tasks", "My tasks")
+        .group(
+            ListGroup::new("t-progress", "In progress")
                 .count(2)
                 .open(true)
-                .content(
-                    column()
-                        .child(task(
-                            "t-1288",
-                            samples::JIRA,
-                            "Release the extension for 1.3",
-                            "KEY-1288",
-                            "2 of 5 steps · 2 need you",
-                            true,
-                        ))
-                        .child(task(
-                            "t-600",
-                            samples::JIRA,
-                            "Repair the mirror's e2e tests",
-                            "KEY-600",
-                            "Claude is reading the logs",
-                            false,
-                        )),
-                ),
+                .row(task(
+                    "t-1288",
+                    samples::JIRA,
+                    "Release the extension for 1.3",
+                    "KEY-1288",
+                    "2 of 5 steps · 2 need you",
+                    true,
+                ))
+                .row(task(
+                    "t-600",
+                    samples::JIRA,
+                    "Repair the mirror's e2e tests",
+                    "KEY-600",
+                    "Claude is reading the logs",
+                    false,
+                )),
         )
-        .child(
-            Collapsible::new("t-todo", "To do").count(3).open(true).content(
-                column()
-                    .child(task(
-                        "t-31",
-                        samples::GITHUB,
-                        "Support boards from GitHub Projects",
-                        "acme/widget#31",
-                        "No plan yet",
-                        false,
-                    ))
-                    .child(task(
-                        "t-7",
-                        samples::GITHUB,
-                        "Crash on start when the keychain is locked",
-                        "acme/widget#7",
-                        "No plan yet",
-                        false,
-                    ))
-                    .child(task(
-                        "t-610",
-                        samples::JIRA,
-                        "Sign the macOS build",
-                        "KEY-610",
-                        "No plan yet",
-                        false,
-                    )),
-            ),
+        .group(
+            ListGroup::new("t-todo", "To do")
+                .count(3)
+                .open(true)
+                .row(task(
+                    "t-31",
+                    samples::GITHUB,
+                    "Support boards from GitHub Projects",
+                    "acme/widget#31",
+                    "No plan yet",
+                    false,
+                ))
+                .row(task(
+                    "t-7",
+                    samples::GITHUB,
+                    "Crash on start when the keychain is locked",
+                    "acme/widget#7",
+                    "No plan yet",
+                    false,
+                ))
+                .row(task(
+                    "t-610",
+                    samples::JIRA,
+                    "Sign the macOS build",
+                    "KEY-610",
+                    "No plan yet",
+                    false,
+                )),
         )
-        .child(Collapsible::new("t-done", "Done").count(2))
+        .group(ListGroup::new("t-done", "Done").count(2))
 }
 
 /// A card of a board.
@@ -1079,40 +1038,35 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
             .brief(brief)
             .selected(selected)
     };
-    let rows = column()
-        .gap(Space::Xs)
-        .p(Space::Xs)
-        .child(
-            Collapsible::new("a-action", "Needs your action")
+    let rows = GroupedList::new("authored", "Authored by me")
+        .group(
+            ListGroup::new("a-action", "Needs your action")
                 .count(2)
                 .open(true)
-                .content(
-                    column()
-                        .child(change(
-                            "a-42",
-                            ItemType::PullRequest,
-                            samples::GITHUB,
-                            "Add a cache in front of the notifications reader",
-                            "acme/widget#42",
-                            "Grace asked to drop the cache on sync",
-                            true,
-                        ))
-                        .child(change(
-                            "a-12",
-                            ItemType::MergeRequest,
-                            samples::GITLAB,
-                            "Pin the release tag",
-                            "acme/infra!112",
-                            "Checks failed: lint",
-                            false,
-                        )),
-                ),
+                .row(change(
+                    "a-42",
+                    ItemType::PullRequest,
+                    samples::GITHUB,
+                    "Add a cache in front of the notifications reader",
+                    "acme/widget#42",
+                    "Grace asked to drop the cache on sync",
+                    true,
+                ))
+                .row(change(
+                    "a-12",
+                    ItemType::MergeRequest,
+                    samples::GITLAB,
+                    "Pin the release tag",
+                    "acme/infra!112",
+                    "Checks failed: lint",
+                    false,
+                )),
         )
-        .child(
-            Collapsible::new("a-waiting", "Waiting on reviewers")
+        .group(
+            ListGroup::new("a-waiting", "Waiting on reviewers")
                 .count(1)
                 .open(true)
-                .content(column().child(change(
+                .row(change(
                     "a-45",
                     ItemType::PullRequest,
                     samples::GITHUB,
@@ -1120,13 +1074,13 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                     "acme/widget#45",
                     "Review requested from Ada 2 days ago",
                     false,
-                ))),
+                )),
         )
-        .child(
-            Collapsible::new("a-approved", "Approved, ready to merge")
+        .group(
+            ListGroup::new("a-approved", "Approved, ready to merge")
                 .count(1)
                 .open(true)
-                .content(column().child(change(
+                .row(change(
                     "a-90",
                     ItemType::MergeRequest,
                     samples::GITLAB,
@@ -1134,7 +1088,7 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                     "acme/infra!90",
                     "Approved by Grace; checks green",
                     false,
-                ))),
+                )),
         );
     let context = context(
         vec![

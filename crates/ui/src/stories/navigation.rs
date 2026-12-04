@@ -11,8 +11,9 @@ use gpui_kit::{AnyElement, App, Window, div, rems, size};
 use super::Story;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
-    AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, IconName, Island, Label, PanelHeader, Rail,
-    RailItem, Resizable, SidePanel, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, Toolbar,
+    AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, GroupedList, IconName, Island, Label,
+    ListGroup, PanelHeader, Rail, RailItem, Resizable, SidePanel, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab,
+    TabBar, TabVariant, Toolbar,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -46,6 +47,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "document-head",
             size: size(rems(52.), rems(6.)),
             render: document_head,
+        },
+        Story {
+            component: "GroupedList",
+            name: "grouped-list",
+            size: size(rems(30.), rems(14.)),
+            render: grouped_list,
         },
         Story {
             component: "PanelHeader",
@@ -436,5 +443,26 @@ fn document_head(_: &mut Window, _: &mut App) -> AnyElement {
                         .size(ControlSize::Sm),
                 ),
         )
+        .into_any_element()
+}
+
+fn grouped_list(_: &mut Window, _: &mut App) -> AnyElement {
+    let entry = |id: &'static str, label: &'static str, count: usize| {
+        SidebarItem::new(id, label).icon(IconName::Inbox).count(count)
+    };
+    GroupedList::new("grouped", "Inbox")
+        .group(
+            ListGroup::new("open-group", "Needs you")
+                .count(2)
+                .open(true)
+                .row(entry("g-1", "Add the 1.3 release files", 0))
+                .row(entry("g-2", "Update the pipeline references", 0)),
+        )
+        .group(
+            ListGroup::new("closed-group", "Handled by the agent")
+                .count(2)
+                .trailing(Label::new("rules: 1").muted(true)),
+        )
+        .group(ListGroup::new("empty-group", "For your information").count(0))
         .into_any_element()
 }

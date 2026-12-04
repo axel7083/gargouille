@@ -99,6 +99,23 @@ Each component follows a shadcn-svelte page and builds on gpui-kit. A control ta
 | `Alert` | A message that stays until it no longer applies | [Alert](https://www.shadcn-svelte.com/docs/components/alert) | `Info`, `Success`, `Warning`, `Destructive`; a title, a banner, closable |
 | `DescriptionList` | Facts as names and values | gpui-kit's description list | beside or above, columns, bordered |
 
+### Forms
+
+The state of an input, a select or a combobox (`InputState`, `SelectState`, `ComboboxState`) lives
+in the view that owns the form; `gargouille-ui` re-exports those types.
+
+| Component | For | Follows | Variants and states |
+|---|---|---|---|
+| `Field` | A control with a label above, a description or an error under it | [Field](https://www.shadcn-svelte.com/docs/components/field) | required, error |
+| `Form` | Fields one under the other, and the actions that submit them (the primary one last) | [Field](https://www.shadcn-svelte.com/docs/components/field) | |
+| `Input` | One line of text; an icon before, an element after | [Input](https://www.shadcn-svelte.com/docs/components/input), [Input Group](https://www.shadcn-svelte.com/docs/components/input-group) | placeholder, filled, disabled, cleanable; `Sm`, `Md`, `Lg` |
+| `Textarea` | Several lines of text | [Textarea](https://www.shadcn-svelte.com/docs/components/textarea) | disabled |
+| `Select` | One choice among many, in a menu: every such choice in the app | [Select](https://www.shadcn-svelte.com/docs/components/select) | placeholder, chosen, disabled |
+| `Combobox` | One or several choices found by typing | [Combobox](https://www.shadcn-svelte.com/docs/components/combobox) | single, multiple |
+| `Checkbox` | Options that can all be on | [Checkbox](https://www.shadcn-svelte.com/docs/components/checkbox) | checked, indeterminate, disabled |
+| `Switch` | An on or off that takes effect at once | [Switch](https://www.shadcn-svelte.com/docs/components/switch) | checked, disabled |
+| `RadioGroup` | One choice among a few, all visible | [Radio Group](https://www.shadcn-svelte.com/docs/components/radio-group) | vertical, horizontal |
+
 ### Items
 
 Shown before the catalogue, rebuilt on it later ([#110](https://github.com/axel7083/gargouille/issues/110)).

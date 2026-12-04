@@ -1,0 +1,260 @@
+//! Stories of what a user fills in.
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a story's canvas is a fixed size, not part of the interface"
+)]
+
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, Div, Window, div, rems, size};
+
+use super::Story;
+use crate::tokens::{ControlSize, Space, Width};
+use crate::{
+    Button, ButtonVariant, Checkbox, Combobox, ComboboxState, Field, Form, IconName, IndexPath, Input, InputState,
+    RadioGroup, SearchableVec, Select, SelectState, Switch, Textarea, TextareaState,
+};
+
+pub(super) fn stories() -> Vec<Story> {
+    vec![
+        Story {
+            component: "Checkbox",
+            name: "checkboxes",
+            size: size(rems(30.), rems(5.)),
+            render: checkboxes,
+        },
+        Story {
+            component: "Switch",
+            name: "switches",
+            size: size(rems(30.), rems(5.)),
+            render: switches,
+        },
+        Story {
+            component: "RadioGroup",
+            name: "radio-groups",
+            size: size(rems(30.), rems(8.5)),
+            render: radio_groups,
+        },
+        Story {
+            component: "Input",
+            name: "inputs",
+            size: size(rems(32.), rems(13.)),
+            render: inputs,
+        },
+        Story {
+            component: "Textarea",
+            name: "textarea",
+            size: size(rems(32.), rems(8.)),
+            render: textarea,
+        },
+        Story {
+            component: "Select",
+            name: "selects",
+            size: size(rems(32.), rems(9.)),
+            render: selects,
+        },
+        Story {
+            component: "Combobox",
+            name: "combobox",
+            size: size(rems(32.), rems(4.)),
+            render: combobox,
+        },
+        Story {
+            component: "Field",
+            name: "fields",
+            size: size(rems(32.), rems(13.)),
+            render: fields,
+        },
+        Story {
+            component: "Form",
+            name: "form",
+            size: size(rems(32.), rems(18.5)),
+            render: form,
+        },
+    ]
+}
+
+fn row() -> Div {
+    div().flex().flex_wrap().items_center().gap(Space::Lg)
+}
+
+fn column() -> Div {
+    div().flex().flex_col().gap(Space::Md)
+}
+
+fn checkboxes(_: &mut Window, _: &mut App) -> AnyElement {
+    column()
+        .child(
+            row()
+                .child(Checkbox::new("off", "Unread only"))
+                .child(Checkbox::new("on", "Unread only").checked(true))
+                .child(Checkbox::new("some", "All repositories").indeterminate()),
+        )
+        .child(
+            row()
+                .child(Checkbox::new("disabled", "Disabled"))
+                .child(Checkbox::new("disabled-on", "Disabled").checked(true).disabled(true))
+                .child(Checkbox::new("small", "Small").checked(true).size(ControlSize::Sm)),
+        )
+        .into_any_element()
+}
+
+fn switches(_: &mut Window, _: &mut App) -> AnyElement {
+    column()
+        .child(
+            row()
+                .child(Switch::new("off", "Notifications"))
+                .child(Switch::new("on", "Notifications").checked(true)),
+        )
+        .child(
+            row()
+                .child(Switch::new("disabled", "Disabled").checked(true).disabled(true))
+                .child(Switch::new("small", "Small").checked(true).size(ControlSize::Sm)),
+        )
+        .into_any_element()
+}
+
+fn radio_groups(_: &mut Window, _: &mut App) -> AnyElement {
+    column()
+        .child(
+            RadioGroup::new("theme", "Theme")
+                .option("System")
+                .option("Light")
+                .option("Dark")
+                .selected(Some(0)),
+        )
+        .child(
+            RadioGroup::new("density", "Density")
+                .horizontal(true)
+                .option("Compact")
+                .option("Comfortable")
+                .selected(Some(0)),
+        )
+        .into_any_element()
+}
+
+fn inputs(window: &mut Window, cx: &mut App) -> AnyElement {
+    let empty = window.use_keyed_state("empty-state", cx, |window, cx| {
+        InputState::new(window, cx).placeholder("https://github.com")
+    });
+    let filled = window.use_keyed_state("filled-state", cx, |window, cx| {
+        InputState::new(window, cx).default_value("acme/widget")
+    });
+    let search = window.use_keyed_state("search-state", cx, |window, cx| {
+        InputState::new(window, cx).placeholder("Search items")
+    });
+    let disabled = window.use_keyed_state("disabled-state", cx, |window, cx| {
+        InputState::new(window, cx).default_value("Read only")
+    });
+    column()
+        .w(Width::ListPane)
+        .child(Input::new("empty", &empty, "URL"))
+        .child(Input::new("filled", &filled, "Repository"))
+        .child(
+            Input::new("search", &search, "Search")
+                .leading_icon(IconName::Search)
+                .trailing(
+                    Button::icon("filter", IconName::Settings2, "Filters")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm),
+                ),
+        )
+        .child(Input::new("disabled", &disabled, "Disabled").disabled(true))
+        .into_any_element()
+}
+
+fn textarea(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = window.use_keyed_state("comment-state", cx, |window, cx| {
+        TextareaState::new(window, cx).placeholder("Leave a comment").rows(4)
+    });
+    div()
+        .w(Width::ListPane)
+        .child(Textarea::new("comment", &state, "Comment"))
+        .into_any_element()
+}
+
+fn selects(window: &mut Window, cx: &mut App) -> AnyElement {
+    let kinds = || SearchableVec::new(vec!["GitHub", "GitLab", "Jira"]);
+    let empty = window.use_keyed_state("kind-empty", cx, |window, cx| {
+        SelectState::new(kinds(), None, window, cx)
+    });
+    let chosen = window.use_keyed_state("kind-chosen", cx, |window, cx| {
+        SelectState::new(kinds(), Some(IndexPath::default().row(1)), window, cx)
+    });
+    column()
+        .w(Width::ListPane)
+        .child(Select::new("kind", &empty, "Kind").placeholder("Choose a kind"))
+        .child(Select::new("kind-chosen", &chosen, "Kind"))
+        .child(Select::new("kind-disabled", &chosen, "Kind").disabled(true))
+        .into_any_element()
+}
+
+fn combobox(window: &mut Window, cx: &mut App) -> AnyElement {
+    let labels = window.use_keyed_state("labels", cx, |window, cx| {
+        ComboboxState::new(
+            SearchableVec::new(vec!["bug", "enhancement", "documentation", "good first issue"]),
+            vec![IndexPath::default(), IndexPath::default().row(2)],
+            window,
+            cx,
+        )
+        .multiple(true)
+    });
+    div()
+        .w(Width::ListPane)
+        .child(Combobox::new("labels", &labels, "Labels").placeholder("Labels"))
+        .into_any_element()
+}
+
+fn fields(window: &mut Window, cx: &mut App) -> AnyElement {
+    let url = window.use_keyed_state("field-url", cx, |window, cx| {
+        InputState::new(window, cx).default_value("https://gitlab.example.com")
+    });
+    let token = window.use_keyed_state("field-token", cx, InputState::new);
+    column()
+        .w(Width::ListPane)
+        .gap(Space::Lg)
+        .child(
+            Field::new("url", "Server")
+                .description("The address of your GitLab.")
+                .control(Input::new("url-input", &url, "Server")),
+        )
+        .child(
+            Field::new("token", "Token")
+                .required("required")
+                .error(Some("A token is needed to read your merge requests.".into()))
+                .control(Input::new("token-input", &token, "Token")),
+        )
+        .into_any_element()
+}
+
+fn form(window: &mut Window, cx: &mut App) -> AnyElement {
+    let name = window.use_keyed_state("form-name", cx, |window, cx| {
+        InputState::new(window, cx).default_value("Work")
+    });
+    let kinds = window.use_keyed_state("form-kind", cx, |window, cx| {
+        SelectState::new(
+            SearchableVec::new(vec!["GitHub", "GitLab", "Jira"]),
+            Some(IndexPath::default()),
+            window,
+            cx,
+        )
+    });
+    div()
+        .w(Width::ListPane)
+        .child(
+            Form::new("connection", "Connection")
+                .field(Field::new("name", "Name").control(Input::new("name-input", &name, "Name")))
+                .field(
+                    Field::new("kind", "Kind")
+                        .description("Where the items come from.")
+                        .control(Select::new("kind-select", &kinds, "Kind")),
+                )
+                .field(
+                    Field::new("notify", "Notifications")
+                        .control(Switch::new("notify-switch", "Notify me").checked(true)),
+                )
+                .action(Button::new("cancel", "Cancel"))
+                .action(Button::new("save", "Save").variant(ButtonVariant::Primary)),
+        )
+        .into_any_element()
+}

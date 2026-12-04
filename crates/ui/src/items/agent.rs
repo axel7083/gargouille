@@ -16,7 +16,7 @@ use gpui_kit::component::message::{
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
-use crate::{Button, ButtonVariant, Input, InputState, Label};
+use crate::{Button, ButtonVariant, Label};
 
 /// What an agent is doing about something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -522,100 +522,6 @@ impl std::fmt::Debug for Conversation {
     }
 }
 
-/// Where the user writes to the agent: the context it is given (chips), the message, the agent
-/// and send.
-#[derive(IntoElement)]
-pub struct Composer {
-    id: ElementId,
-    state: Entity<InputState>,
-    label: SharedString,
-    context: Vec<AnyElement>,
-    agent: Option<AnyElement>,
-    send: SharedString,
-}
-
-impl Composer {
-    /// A composer over `state`; `label` names it ("Message to Claude"), `send` names the send
-    /// button.
-    pub fn new(
-        id: impl Into<ElementId>,
-        state: &Entity<InputState>,
-        label: impl Into<SharedString>,
-        send: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            state: state.clone(),
-            label: label.into(),
-            context: Vec::new(),
-            agent: None,
-            send: send.into(),
-        }
-    }
-
-    /// Adds what the agent is given: a [`ContextChip`]; repeat for several.
-    #[must_use]
-    pub fn context(mut self, chip: impl IntoElement) -> Self {
-        self.context.push(chip.into_any_element());
-        self
-    }
-
-    /// The agent and its settings: a [`DropdownMenu`](crate::DropdownMenu).
-    #[must_use]
-    pub fn agent(mut self, agent: impl IntoElement) -> Self {
-        self.agent = Some(agent.into_any_element());
-        self
-    }
-}
-
-impl RenderOnce for Composer {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        let border = theme.input;
-        let surfaces = cx.surfaces();
-        div()
-            .id(self.id.clone())
-            .test_support()
-            .role(Role::Form)
-            .aria_label(self.label.clone())
-            .flex()
-            .flex_col()
-            .gap(Space::Xs)
-            .p(Space::Sm)
-            .rounded(Radius::Lg.get(cx))
-            .bg(surfaces.inline)
-            .border_1()
-            .border_color(border)
-            .when(!self.context.is_empty(), |composer| {
-                composer.child(div().flex().flex_wrap().gap(Space::Xs).children(self.context))
-            })
-            .child(
-                Input::new((self.id.clone(), "input"), &self.state, self.label)
-                    .bare(true)
-                    .size(ControlSize::Md),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Space::Xs)
-                    .children(self.agent)
-                    .child(div().flex_1())
-                    .child(
-                        Button::icon((self.id, "send"), IconName::ArrowUp, self.send)
-                            .variant(ButtonVariant::Primary)
-                            .size(ControlSize::Sm),
-                    ),
-            )
-    }
-}
-
-impl std::fmt::Debug for Composer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Composer").field("id", &self.id).finish_non_exhaustive()
-    }
-}
-
 /// Something given to the agent as context: an item, a task, a file. A small pill with its mark
 /// and name.
 #[derive(IntoElement)]
@@ -623,6 +529,7 @@ pub struct ContextChip {
     id: ElementId,
     label: SharedString,
     leading: Option<AnyElement>,
+    remove: Option<(SharedString, ClickHandler)>,
 }
 
 impl ContextChip {
@@ -632,7 +539,19 @@ impl ContextChip {
             id: id.into(),
             label: label.into(),
             leading: None,
+            remove: None,
         }
+    }
+
+    /// A button that removes it, named `label` ("Remove release.yaml"), and what it does.
+    #[must_use]
+    pub fn on_remove(
+        mut self,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.remove = Some((label.into(), Rc::new(handler)));
+        self
     }
 
     /// Its mark: a [`SourceMark`](crate::SourceMark), an [`ItemIcon`](crate::ItemIcon).
@@ -646,7 +565,13 @@ impl ContextChip {
 impl RenderOnce for ContextChip {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (background, border) = (theme.background, theme.border);
+        let (background, border, muted, hover, foreground) = (
+            theme.background,
+            theme.border,
+            theme.muted_foreground,
+            theme.list_hover,
+            theme.foreground,
+        );
         div()
             .id(self.id.clone())
             .test_support()
@@ -662,7 +587,25 @@ impl RenderOnce for ContextChip {
             .border_1()
             .border_color(border)
             .children(self.leading)
-            .child(Label::new(self.label).id((self.id, "label")).typography(Typography::Sm))
+            .child(
+                Label::new(self.label)
+                    .id((self.id.clone(), "label"))
+                    .typography(Typography::Sm),
+            )
+            .when(self.remove.is_some(), |chip| chip.pr(Space::Xs))
+            .children(self.remove.map(|(label, handler)| {
+                div()
+                    .id((self.id, "remove"))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .cursor_pointer()
+                    .rounded(Radius::Sm.get(cx))
+                    .text_color(muted)
+                    .hover(move |button| button.bg(hover).text_color(foreground))
+                    .on_click(move |event, window, cx| handler(event, window, cx))
+                    .child(Icon::new(IconName::Close).size(Space::Md))
+            }))
     }
 }
 

@@ -5,6 +5,7 @@
     reason = "a story's canvas is a fixed size, not part of the interface"
 )]
 
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Window, div, rems, size};
 
@@ -12,7 +13,8 @@ use super::Story;
 use crate::tokens::{Space, Typography, TypographyExt as _};
 use crate::{
     AlertDialog, AlertVariant, Button, ButtonVariant, Card, ContextMenu, Dialog, DropdownMenu, HoverCard, IconName,
-    ItemCard, ItemRef, Label, Menu, MenuItem, Notification, Popover, Sheet, Switch,
+    ItemCard, ItemRef, Label, Menu, MenuItem, Notification, Popover, PopoverSide, Sheet, Suggestion, SuggestionList,
+    Switch,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -46,6 +48,18 @@ pub(super) fn stories() -> Vec<Story> {
             name: "popover",
             size: size(rems(24.), rems(12.)),
             render: popover,
+        },
+        Story {
+            component: "Popover",
+            name: "popover-anchored",
+            size: size(rems(40.), rems(16.)),
+            render: popover_anchored,
+        },
+        Story {
+            component: "SuggestionList",
+            name: "suggestion-list",
+            size: size(rems(36.), rems(11.)),
+            render: suggestion_list,
         },
         Story {
             component: "Dialog",
@@ -168,6 +182,57 @@ fn popover(_: &mut Window, _: &mut App) -> AnyElement {
     )
     .default_open(true);
     div().flex().child(display).into_any_element()
+}
+
+/// Choices for what is being typed: generic marks, names and details.
+fn choices() -> SuggestionList {
+    SuggestionList::new("choices")
+        .suggestion(
+            Suggestion::new("release.yaml")
+                .detail("ci/release.yaml")
+                .leading(Icon::new(IconName::File)),
+        )
+        .suggestion(
+            Suggestion::new("reader.rs")
+                .detail("crates/reader/src")
+                .leading(Icon::new(IconName::File)),
+        )
+        .suggestion(
+            Suggestion::new("cache.rs")
+                .detail("crates/reader/src")
+                .leading(Icon::new(IconName::File)),
+        )
+        .selected(Some(1))
+        .hint("Enter to insert · Esc to close")
+}
+
+fn suggestion_list(_: &mut Window, _: &mut App) -> AnyElement {
+    choices().into_any_element()
+}
+
+/// A popover its owner opens over a field at the bottom, anchored along the field's top edge.
+fn popover_anchored(window: &mut Window, cx: &mut App) -> AnyElement {
+    let field = window.use_keyed_state("anchored-field", cx, |window, cx| {
+        crate::InputState::new(window, cx).default_value("Open @rea")
+    });
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(
+            div()
+                .relative()
+                .child(
+                    div().absolute().top_0().left_0().w_full().child(
+                        Popover::anchored("anchored", |_, _| choices().into_any_element())
+                            .open(true)
+                            .side(PopoverSide::Above),
+                    ),
+                )
+                .child(crate::Input::new("anchored-input", &field, "Message")),
+        )
+        .into_any_element()
 }
 
 fn dialog(window: &mut Window, cx: &mut App) -> AnyElement {

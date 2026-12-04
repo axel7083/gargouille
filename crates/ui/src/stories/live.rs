@@ -120,6 +120,17 @@ impl ItemDirectory for SampleDirectory {
 
     fn open(&self, _key: &ItemKey, _window: &mut Window, _cx: &mut App) {}
 
+    fn suggest(&self, query: &str, _cx: &mut App) -> Vec<ItemKey> {
+        let query = query.to_lowercase();
+        SAMPLES
+            .iter()
+            .filter(|sample| {
+                sample.reference.to_lowercase().contains(&query) || sample.title.to_lowercase().contains(&query)
+            })
+            .map(|sample| (sample.key)())
+            .collect()
+    }
+
     fn menu(&self, _key: &ItemKey, _window: &mut Window, _cx: &mut App) -> Menu {
         Menu::new()
             .item(MenuItem::new("Open"))

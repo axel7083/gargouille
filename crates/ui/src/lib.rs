@@ -32,6 +32,7 @@ pub use display::{
     Alert, AlertVariant, Avatar, AvatarGroup, Badge, DescriptionList, Empty, Label, Markdown, Progress, Separator,
     Skeleton, Spinner, Tag, TagVariant,
 };
+pub use forms::typeahead;
 pub use forms::{Checkbox, Combobox, Field, Form, Input, RadioGroup, Select, Switch, Textarea};
 /// The icons components take: Lucide's, those registered in [`Assets`].
 pub use gpui_kit::assets::IconName;
@@ -44,16 +45,18 @@ pub use gpui_kit::component::searchable_list::{SearchableListDelegate, Searchabl
 pub use gpui_kit::component::select::{SelectEvent, SelectState};
 pub use island::{ISLAND_GROUP, Island};
 pub use items::{
-    AgentState, AgentStatus, Author, Brief, CheckRow, CheckState, Comment, Composer, Confirmation, ContextChip,
-    Conversation, DiffStat, ItemCard, ItemIcon, ItemMark, ItemRef, ItemRow, LabelTag, LineStatus, LinkedItem, Marker,
-    Message, Plan, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark, StateTag, TimelineEvent, Trace,
-    TraceLine, WorkspaceSwitcher, tool_icon,
+    AgentState, AgentStatus, Author, Brief, CheckRow, CheckState, Comment, Composer, ComposerEvent, ComposerState,
+    ComposerStatus, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation, DiffStat, ItemCard, ItemIcon,
+    ItemMark, ItemRef, ItemRow, LabelTag, LineStatus, LinkedItem, Marker, Message, Plan, Prompt, Questionnaire,
+    RelativeTime, Segment, SessionRow, SourceMark, StateTag, TimelineEvent, Trace, TraceLine, WorkspaceSwitcher,
+    tool_icon,
 };
 pub use navigation::{
     AppFrame, Breadcrumb, Collapsible, DocumentHead, GroupedList, ListGroup, PanelHeader, Rail, RailItem, Resizable,
     SidePanel, SidePanelWidth, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, Toolbar,
 };
 pub use overlays::{
-    AlertDialog, ContextMenu, Dialog, DropdownMenu, HoverCard, Menu, MenuItem, Notification, Popover, Sheet,
-    close_dialog, close_sheet, open_alert_dialog, open_dialog, open_sheet, push_notification,
+    AlertDialog, ContextMenu, Dialog, DropdownMenu, HoverCard, Menu, MenuItem, Notification, Popover, PopoverSide,
+    Sheet, Suggestion, SuggestionList, close_dialog, close_sheet, open_alert_dialog, open_dialog, open_sheet,
+    push_notification,
 };

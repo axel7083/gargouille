@@ -2,6 +2,7 @@
 //! catalogue only.
 
 mod agent;
+mod composer;
 mod facts;
 mod icon;
 mod linked;
@@ -13,7 +14,8 @@ mod trace;
 mod turn;
 mod workspace;
 
-pub use agent::{AgentState, AgentStatus, Author, Brief, Composer, ContextChip, Conversation, Message};
+pub use agent::{AgentState, AgentStatus, Author, Brief, ContextChip, Conversation, Message};
+pub use composer::{Composer, ComposerEvent, ComposerState, ComposerStatus, ConfigPicker, ContextUsage, Prompt};
 pub use facts::{CheckRow, CheckState, Comment, LabelTag, RelativeTime, Segment, TimelineEvent};
 pub use icon::{ItemIcon, StateTag};
 pub use linked::{ItemMark, LinkedItem};

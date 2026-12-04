@@ -68,6 +68,7 @@ pub struct ItemRef {
     key: ItemKey,
     text: SharedString,
     line: Option<(Pixels, Pixels)>,
+    plain: bool,
 }
 
 impl ItemRef {
@@ -78,7 +79,16 @@ impl ItemRef {
             key,
             text: text.into(),
             line: None,
+            plain: false,
         }
+    }
+
+    /// Only the chip: no click, hover card or menu. Inside a text being written, where a click
+    /// places the caret.
+    #[must_use]
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
+        self
     }
 
     /// Set in a line of text of `font_size` on `line_height`: as tall as the line, in its font.
@@ -103,7 +113,7 @@ impl RenderOnce for ItemRef {
             .test_support()
             .role(Role::Link)
             .aria_label(item.summary())
-            .cursor_pointer()
+            .when(!self.plain, |chip| chip.cursor_pointer())
             .flex()
             .items_center()
             .gap(Space::Xxs)
@@ -111,12 +121,17 @@ impl RenderOnce for ItemRef {
             .rounded(radius)
             .bg(surface)
             .hover(move |chip| chip.bg(hover))
-            .on_click(move |_, window, cx| live::open(&open, window, cx))
+            .when(!self.plain, |chip| {
+                chip.on_click(move |_, window, cx| live::open(&open, window, cx))
+            })
             .child(ItemIcon::new(item.item_type, item.state))
             .when_some(self.line, |chip, (font_size, line_height)| {
                 chip.text_size(font_size).line_height(line_height)
             })
             .child(item.reference.clone());
+        if self.plain {
+            return chip.into_any_element();
+        }
         let menu = self.key.clone();
         let card = item.clone();
         let card_id = self.id.clone();

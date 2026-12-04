@@ -393,11 +393,10 @@ fn a_new_item_that_needs_me_is_told_and_a_click_opens_it(cx: &mut TestAppContext
     wait_until(cx, window, |window, _| {
         window.try_find("notification").is_some_and(|note| note.visible())
     });
-    cx.update_window(window, |_, window, cx| {
-        assert!(window.try_find(row_id(4)).is_some(), "and in the inbox");
-        window.click("notification", cx);
-    })
-    .unwrap();
+    // The row comes through the inbox's own update, which may land a frame after the notification.
+    wait_until(cx, window, |window, _| window.try_find(row_id(4)).is_some());
+    cx.update_window(window, |_, window, cx| window.click("notification", cx))
+        .unwrap();
 
     wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
     cx.update_window(window, |_, window, _| {

@@ -173,12 +173,13 @@ impl Tree {
     }
 }
 
-/// Whether a signal reached the group: `false` when nothing is left in it.
+/// Whether a signal reached the group: `false` when nothing is left in it. macOS answers `EPERM`
+/// for a group of zombies only; the group is our own child's, so that means nothing to stop.
 #[cfg(unix)]
 fn signal(result: rustix::io::Result<()>) -> io::Result<bool> {
     match result {
         Ok(()) => Ok(true),
-        Err(rustix::io::Errno::SRCH) => Ok(false),
+        Err(rustix::io::Errno::SRCH | rustix::io::Errno::PERM) => Ok(false),
         Err(error) => Err(error.into()),
     }
 }

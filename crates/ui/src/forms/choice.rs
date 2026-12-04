@@ -243,9 +243,9 @@ impl RenderOnce for RadioGroup {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = self.size.unwrap_or_else(|| cx.density().size());
         let group = if self.horizontal {
-            KitRadioGroup::horizontal(self.id.clone())
+            KitRadioGroup::horizontal((self.id.clone(), "radios"))
         } else {
-            KitRadioGroup::vertical(self.id.clone())
+            KitRadioGroup::vertical((self.id.clone(), "radios"))
         };
         let group_id = self.id.clone();
         let options = self.options.into_iter().enumerate().map(|(index, label)| {
@@ -263,7 +263,7 @@ impl RenderOnce for RadioGroup {
             group = group.on_change(move |index, window, cx| handler(index, window, cx));
         }
         div()
-            .id((self.id, "group"))
+            .id(self.id)
             .test_support()
             .role(Role::RadioGroup)
             .aria_label(self.label)

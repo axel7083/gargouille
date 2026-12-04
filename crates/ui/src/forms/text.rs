@@ -1,4 +1,8 @@
-use gpui_kit::component::input::{Input as KitInput, InputState, Textarea as KitTextarea, TextareaState};
+use std::rc::Rc;
+
+use gpui_kit::component::input::{
+    InlineTokenContext, Input as KitInput, InputState, Textarea as KitTextarea, TextareaState,
+};
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window};
@@ -101,20 +105,55 @@ impl RenderOnce for Input {
 #[derive(IntoElement)]
 pub struct Textarea {
     state: Entity<TextareaState>,
-    id: SharedString,
+    id: ElementId,
     label: SharedString,
     disabled: bool,
+    bare: bool,
+    size: Option<ControlSize>,
+    token: Option<TokenRenderer>,
 }
+
+type TokenRenderer = Rc<dyn Fn(&InlineTokenContext, &mut Window, &mut App) -> AnyElement>;
 
 impl Textarea {
     /// A text area showing `state`; `label` is its accessible name.
-    pub fn new(id: impl Into<SharedString>, state: &Entity<TextareaState>, label: impl Into<SharedString>) -> Self {
+    pub fn new(id: impl Into<ElementId>, state: &Entity<TextareaState>, label: impl Into<SharedString>) -> Self {
         Self {
             state: state.clone(),
             id: id.into(),
             label: label.into(),
             disabled: false,
+            bare: false,
+            size: None,
+            token: None,
         }
+    }
+
+    /// Without its border and background: inside something that draws them, a composer.
+    #[must_use]
+    pub fn bare(mut self, bare: bool) -> Self {
+        self.bare = bare;
+        self
+    }
+
+    /// Its size, instead of the density's: its text and padding.
+    #[must_use]
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    /// How a token of its state (an item, a person written inline) is drawn: one unit the caret
+    /// steps over.
+    #[must_use]
+    pub fn token<E: IntoElement>(
+        mut self,
+        render: impl Fn(&InlineTokenContext, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.token = Some(Rc::new(move |token, window, cx| {
+            render(token, window, cx).into_any_element()
+        }));
+        self
     }
 
     /// Whether it can be typed into.
@@ -127,13 +166,18 @@ impl Textarea {
 
 impl RenderOnce for Textarea {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let size = cx.density().size();
-        KitTextarea::new(&self.state)
-            .accessibility_id(self.id)
+        let size = self.size.unwrap_or_else(|| cx.density().size());
+        let textarea = KitTextarea::new(&self.state)
+            .accessibility_id(self.id.to_string())
             .aria_label(self.label)
             .disabled(self.disabled)
+            .appearance(!self.bare)
             .with_size(size.content())
-            .typography(size.typography())
+            .typography(size.typography());
+        match self.token {
+            Some(render) => textarea.token(move |token, window, cx| render(token, window, cx)),
+            None => textarea,
+        }
     }
 }
 

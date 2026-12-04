@@ -137,7 +137,7 @@ impl RenderOnce for GroupedList {
         (div()
             .id(self.id)
             .test_support()
-            .role(Role::List)
+            .role(Role::ListBox)
             .aria_label(self.label)
             .flex()
             .flex_col()

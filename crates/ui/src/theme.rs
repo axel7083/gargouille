@@ -54,6 +54,10 @@ pub struct Surfaces {
     pub island: Hsla,
     /// Something set into an island: a code block, a quiet field.
     pub inline: Hsla,
+    /// What an agent wrote: a brief, a draft.
+    pub agent: Hsla,
+    /// The border of what an agent wrote.
+    pub agent_border: Hsla,
 }
 
 impl Global for Surfaces {}
@@ -81,6 +85,8 @@ impl Surfaces {
             canvas: pick(0x26_28_2C, 0xE9_EA_EE),
             island: pick(0x19_1A_1C, 0xFF_FF_FF),
             inline: pick(0x21_23_26, 0xF7_F8_F9),
+            agent: pick(0x26_1E_3C, 0xED_E8_FD),
+            agent_border: pick(0x4A_38_7B, 0xA8_94_F6),
         }
     }
 }
@@ -154,4 +160,16 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
         c.scrollbar_thumb = pick_alpha(0xFF_FF_FF_29, 0x00_00_00_29);
         c.skeleton = surfaces.inline;
     });
+}
+
+/// The colour of `source`'s mark in the current theme mode.
+#[must_use]
+pub fn source_color(source: &gargouille_model::SourceIdentity, cx: &App) -> Hsla {
+    use gpui_kit::component::ActiveTheme as _;
+    let value = if cx.theme().mode.is_dark() {
+        source.color_dark
+    } else {
+        source.color_light
+    };
+    Hsla::from(rgb(value))
 }

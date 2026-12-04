@@ -32,7 +32,7 @@ Text, by use:
 | Use | Step | Weight |
 |---|---|---|
 | Body text | `Md` | normal |
-| Secondary text: who, when, where from | `Sm` | normal, muted foreground |
+| Secondary text: who, when, where from (`Label::secondary`) | `Sm` | normal, muted foreground |
 | A label above a field, a column header | `Sm` | medium |
 | A section title | `Md` | semibold |
 | A panel or dialog title | `Lg` | semibold |
@@ -64,8 +64,9 @@ notifications, dialogs, sheets.
 | The app uses gpui-kit's components only through `gargouille-ui` | `cargo xtask check-ui`; the app's files not moved yet are listed in `xtask/src/ui_check.rs`, exempt from this rule and the one above until they move |
 | Every component renders with an element id, an accessibility role and, when it has a name, a label: the interaction tests find elements by them | review, interaction tests |
 | Every component has stories for its variants, sizes and states; the visual tests compare each with a reviewed image, light and dark | test `every_component_has_a_story`, `cargo xtask visual` (a missing or orphan image fails) |
+| Components know no source by name: a source is data (`SourceIdentity`) given by its crate, so a new source needs no change here | review |
 | Every string a user sees comes from `locales/ui.yml` | interaction test `every_label_comes_from_the_translations` |
-| An item's kind and state become a picture in one place: `ItemIcon`; its state becomes a word in one place: `StateBadge` | review |
+| An item's kind and state become a picture in one place: `ItemIcon`; its state becomes a word in one place: `StateTag` | review |
 
 ## Components
 
@@ -125,7 +126,7 @@ and behave the same. Every link and card has a `ContextMenu`.
 |---|---|---|---|
 | `Menu`, `MenuItem` | The entries of a menu: an icon, a label, its key binding | [Dropdown Menu](https://www.shadcn-svelte.com/docs/components/dropdown-menu) | header, separator, checked, disabled, destructive, link, submenu |
 | `DropdownMenu` | A `Button` opening a `Menu` (a caret unless it is an icon alone) | [Dropdown Menu](https://www.shadcn-svelte.com/docs/components/dropdown-menu) | |
-| `ContextMenu` | A `Menu` on right click and Shift+F10 | [Context Menu](https://www.shadcn-svelte.com/docs/components/context-menu) | |
+| `ContextMenu` | A `Menu` on right click, and on Shift+F10 when what it wraps has the focus | [Context Menu](https://www.shadcn-svelte.com/docs/components/context-menu) | |
 | `Popover` | Content floating by a `Button`: a small form, display options | [Popover](https://www.shadcn-svelte.com/docs/components/popover) | |
 | `Dialog` (`open_dialog`) | A task that needs the window alone | [Dialog](https://www.shadcn-svelte.com/docs/components/dialog) | a description, a body, actions (the primary one last) |
 | `AlertDialog` (`open_alert_dialog`) | A question to answer before going on: a title, the consequence, Cancel and a verb | [Alert Dialog](https://www.shadcn-svelte.com/docs/components/alert-dialog) | destructive |
@@ -147,15 +148,31 @@ and behave the same. Every link and card has a `ContextMenu`.
 
 ### Items
 
-Shown before the catalogue, rebuilt on it later ([#110](https://github.com/axel7083/gargouille/issues/110)).
+Gargouille's own components, built from the catalogue only.
 
 | Component | For | Notes |
 |---|---|---|
-| `Card` | A bordered group of related content: an item's sections | Role `Group`, labelled |
-| `MetaLabel` | Secondary text: who, when, where from | `Typography::Sm`, muted |
-| `ListRow` | One row of a list: icon, title, a meta line, trailing badges | The density's `TwoLines` height, so virtual lists can draw only what is visible; role `ListItem`, selected state for assistive technology |
-| `ItemIcon` | What an item is, in the colour of its state | Pull request (open, draft, merged, closed), issue, ticket |
-| `StateBadge` | An item's state as a word | Role `Status` |
+| `ItemIcon` | What an item is, in the colour of its state: the one place an item's kind and state become a picture | Pull request or merge request (open, draft, merged, closed), issue (open, done, closed), ticket; with a `label`, an image of that name |
+| `StateTag` | An item's state as a word: the one place a state becomes a word | Outlined, in the forges' colours; role `Status` |
+| `ItemRow` | One item in a list: its `ItemMark` (kind and source), title, reference and why it is there (or the agent's headline); when it changed and its labels at the end | The density's `TwoLines` height, so virtual lists can draw only what is visible; unread (a bold title), selected, done (dimmed); a context menu; its kind and state in words (`state_label`) join its accessible name. Rows do not take the focus yet: keyboard navigation of lists comes with the lists (#113) |
+| `LabelTag` | A label of an item: a dot of the forge's colour and its name | The colour is a value of the data |
+| `RelativeTime` | When: short, with the full date as tooltip | Role `Time` |
+| `CheckRow` | One check of a change: its state, name, a detail, an action; its job's steps as a bar | Success, failure, pending (with the usual duration), skipped |
+| `Comment` | What someone wrote: avatar, name, role, when, the text | |
+| `TimelineEvent` | Something that happened, on one line: icon, who, what, when | |
+| `WorkspaceSwitcher` | Which workspace the window shows, and the menu to change it | |
+| `SourceMark` | Where an item comes from, at a glance: a source's mark in its colour | The source is data (`SourceIdentity`: name, mark, colours), given by its crate; no component knows a source by name |
+| `AgentStatus` | What an agent is doing: a dot and a word | Needs you, working, done, failed |
+| `Brief` | What the agent made of an item, written onto it: headline, summary, why, suggested actions, who wrote it, 👍/👎 | In the agent's colours; nothing it suggests runs before a click |
+| `Message` | A turn of a conversation with an agent | The user's in a quiet box, the agent's as plain text under its name |
+| `Composer` | Where the user writes to the agent: context chips, the message, the agent, send | |
+| `ContextChip` | What the agent is given: an item, a task, a file | |
+| `ItemMark` | What an item is and where it comes from: its icon, its source's mark at the corner | On tabs, linked items |
+| `LinkedItem` | An item linked to the one on screen: mark, reference, relation, title | One line each; grouped, not behind a "+N" |
+| `Trace` | What an agent did in a turn, step by step; folded once over | [Trace](https://www.shadcn-svelte.com/docs/components/trace) |
+| `Marker` | Something that happened in a conversation, on a line; or a divider | [Marker](https://www.shadcn-svelte.com/docs/components/marker) |
+| `Questionnaire` | A question an agent asks: choices with keys, an answer of one's own | [Questionnaire](https://www.shadcn-svelte.com/docs/components/questionnaire) |
+| `Card` | A bordered group of related content | Role `Group`, labelled |
 
 ## Icons
 

@@ -10,7 +10,7 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Window, WindowOptions};
 
-use gargouille_ui::MetaLabel;
+use gargouille_ui::Label;
 use gargouille_ui::stories::{Story, stories};
 use gargouille_ui::tokens::Space;
 
@@ -32,7 +32,7 @@ impl Render for Gallery {
             .children(self.stories.iter().map(|story| {
                 v_flex()
                     .gap(Space::Sm)
-                    .child(MetaLabel::new(story.name).id(story.name))
+                    .child(Label::secondary(story.name).id(story.name))
                     .child(
                         h_flex()
                             .w(story.size.width)

@@ -12,11 +12,11 @@ mod card;
 mod display;
 mod forms;
 mod island;
-mod item;
-mod list_row;
-mod meta_label;
+mod items;
 mod navigation;
 mod overlays;
+#[cfg(feature = "stories")]
+pub mod samples;
 #[cfg(feature = "stories")]
 pub mod stories;
 #[cfg(feature = "test-support")]
@@ -41,9 +41,11 @@ pub use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 pub use gpui_kit::component::searchable_list::{SearchableListDelegate, SearchableListItem, SearchableVec};
 pub use gpui_kit::component::select::{SelectEvent, SelectState};
 pub use island::{ISLAND_GROUP, Island};
-pub use item::{ItemIcon, StateBadge};
-pub use list_row::ListRow;
-pub use meta_label::MetaLabel;
+pub use items::{
+    AgentState, AgentStatus, Author, Brief, CheckRow, CheckState, Comment, Composer, ContextChip, ItemIcon, ItemMark,
+    ItemRow, LabelTag, LinkedItem, Marker, Message, Questionnaire, RelativeTime, Segment, SourceMark, StateTag,
+    StepState, TimelineEvent, Trace, TraceStep, WorkspaceSwitcher,
+};
 pub use navigation::{
     Breadcrumb, Collapsible, PanelHeader, Rail, RailItem, Resizable, Sidebar, SidebarGroup, SidebarItem, StatusBar,
     Tab, TabBar, TabVariant, Toolbar,

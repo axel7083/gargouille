@@ -27,6 +27,16 @@ pub const KIND: &str = "gitlab";
 /// How often a running pipeline is re-read while a panel shows it.
 const LIVE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How GitLab's items are shown: its mark ([Simple Icons](https://simpleicons.org) 15.22.0, CC0,
+/// `assets/mark.svg`) and its colours.
+pub const IDENTITY: gargouille_model::SourceIdentity = gargouille_model::SourceIdentity {
+    id: "gitlab",
+    name: "GitLab",
+    mark: include_bytes!("../assets/mark.svg"),
+    color_light: 0xE2_43_29,
+    color_dark: 0xFC_6D_26,
+};
+
 /// The GitLab source kind.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GitLab;

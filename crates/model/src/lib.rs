@@ -10,6 +10,7 @@ mod feed;
 mod item;
 mod key;
 mod section;
+mod source;
 mod time;
 mod untrusted;
 
@@ -21,5 +22,6 @@ pub use section::{
     Check, CheckConclusion, CheckStatus, Comment, Fact, Link, MergeStatus, Mergeability, Relation, Review, ReviewState,
     Section,
 };
+pub use source::SourceIdentity;
 pub use time::{Quota, Revision, Timestamp};
 pub use untrusted::{defang, fence};

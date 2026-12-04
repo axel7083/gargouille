@@ -151,7 +151,7 @@ impl RenderOnce for TextLink {
                 link.on_click(move |event, window, cx| handler(event, window, cx))
             })
             .on_key_down(move |event, window, cx| {
-                if keyboard::activates(event)
+                if keyboard::follows(event)
                     && let Some(handler) = &key
                 {
                     cx.stop_propagation();

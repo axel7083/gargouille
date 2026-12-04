@@ -156,6 +156,12 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
         c.warning = pick(0xD5_96_37, 0xA5_69_06);
         c.danger = pick(0xF5_7E_84, 0xC5_4E_58);
         c.info = c.link;
+        // Text on a status colour: the dark mode's are light, white or the colour itself does not read.
+        let on_status = pick(0x19_1A_1C, 0xFF_FF_FF);
+        c.danger_foreground = on_status;
+        c.success_foreground = on_status;
+        c.warning_foreground = on_status;
+        c.info_foreground = on_status;
         c.blue = accent;
         c.scrollbar_thumb = pick_alpha(0xFF_FF_FF_29, 0x00_00_00_29);
         c.skeleton = surfaces.inline;

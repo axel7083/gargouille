@@ -380,7 +380,7 @@ impl RenderOnce for Item {
             })
             .when_some(stop.zip(on_click), |item, ((focus, _), handler)| {
                 item.track_focus(&focus).on_key_down(move |event, window, cx| {
-                    if keyboard::activates(event) {
+                    if keyboard::acts(role, event) {
                         cx.stop_propagation();
                         handler(&ClickEvent::default(), window, cx);
                     }

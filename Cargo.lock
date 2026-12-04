@@ -1033,7 +1033,7 @@ dependencies = [
 [[package]]
 name = "cargo-packager-updater"
 version = "0.2.3"
-source = "git+https://github.com/crabnebula-dev/cargo-packager?rev=a028a9e9d38d24be9f56cdd5f60e78f5a6ca8558#a028a9e9d38d24be9f56cdd5f60e78f5a6ca8558"
+source = "git+https://github.com/crabnebula-dev/cargo-packager?rev=e2c8d5fb284b3eb14ccd41b6b076ca3b91f4a521#e2c8d5fb284b3eb14ccd41b6b076ca3b91f4a521"
 dependencies = [
  "base64 0.23.1",
  "cargo-packager-utils",
@@ -1058,7 +1058,7 @@ dependencies = [
 [[package]]
 name = "cargo-packager-utils"
 version = "0.1.1"
-source = "git+https://github.com/crabnebula-dev/cargo-packager?rev=a028a9e9d38d24be9f56cdd5f60e78f5a6ca8558#a028a9e9d38d24be9f56cdd5f60e78f5a6ca8558"
+source = "git+https://github.com/crabnebula-dev/cargo-packager?rev=e2c8d5fb284b3eb14ccd41b6b076ca3b91f4a521#e2c8d5fb284b3eb14ccd41b6b076ca3b91f4a521"
 dependencies = [
  "ctor",
 ]

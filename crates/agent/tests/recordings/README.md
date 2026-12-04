@@ -5,7 +5,9 @@ Sessions with coding agents, recorded by hand and replayed in the tests by
 agent; `fake/` holds recordings of the fake agent itself, which exercise the format and the
 replay: `hello` and `cancel`, `permission` (allowed once), `question` (a form with a field of
 every kind, accepted) and `session-state` (`fake-agent --config-options`: a plan, commands, usage,
-three config options set with `:set`, and a command sent as a prompt).
+three config options set with `:set`, and a command sent as a prompt) and `resume` (`fake-agent
+--state <file> --resume --close`: a session opened in an earlier recording, resumed with
+`--resume <session id>`, two prompts, closed).
 
 ## Format
 
@@ -32,8 +34,11 @@ By hand, with your own login, never in CI:
 
 ```
 cargo xtask record-agent --out crates/agent/tests/recordings/<agent>/<scenario>.jsonl \
-  --scenario <scenario> [--folder <dir>] -- <agent command> [args]
+  --scenario <scenario> [--folder <dir>] [--resume <session id>] -- <agent command> [args]
 ```
+
+With `--resume`, the session is not new: the agent resumes one opened before in the same folder
+(`session/resume`, never `session/load`).
 
 A line is a prompt; `:cancel` cancels the turn, `:set <config id> <value>` sets a config option,
 `:quit` stops. A permission request takes an option's number, or `c`; a question form takes each

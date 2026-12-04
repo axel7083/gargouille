@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use gargouille_model::agent::ConfigValue;
 use gargouille_model::{Care, FeedEntry, Item, ItemKey, Quota, Revision, Section, Timestamp};
@@ -11,9 +11,12 @@ use crate::{Change, Entity, Result};
 /// Writes, inside one transaction ([`crate::Store::write`]). Each records what it touched.
 #[derive(Debug)]
 pub struct Writer<'a> {
-    transaction: &'a Transaction<'a>,
-    revision: Revision,
-    touched: BTreeSet<Change>,
+    pub(crate) transaction: &'a Transaction<'a>,
+    pub(crate) revision: Revision,
+    /// What was touched, and for a transcript the first entry changed.
+    touched: BTreeMap<(Entity, String), Option<i64>>,
+    /// Sessions whose entries changed: their row is updated once, when the transaction ends.
+    pub(crate) session_rows: BTreeMap<i64, crate::sessions::SessionRow>,
 }
 
 /// Where a write came from. (The first migration also allows `cli`, from a command-line client
@@ -58,19 +61,26 @@ impl<'a> Writer<'a> {
         Self {
             transaction,
             revision,
-            touched: BTreeSet::new(),
+            touched: BTreeMap::new(),
+            session_rows: BTreeMap::new(),
         }
     }
 
     pub(crate) fn into_changes(self) -> Vec<Change> {
-        self.touched.into_iter().collect()
+        self.touched
+            .into_iter()
+            .map(|((entity, key), from_seq)| Change { entity, key, from_seq })
+            .collect()
     }
 
-    fn touch(&mut self, entity: Entity, key: impl Into<String>) {
-        self.touched.insert(Change {
-            entity,
-            key: key.into(),
-        });
+    pub(crate) fn touch(&mut self, entity: Entity, key: impl Into<String>) {
+        self.touched.entry((entity, key.into())).or_insert(None);
+    }
+
+    /// Touches `key`'s transcript from entry `seq` on (the first one changed is kept).
+    pub(crate) fn touch_from(&mut self, entity: Entity, key: impl Into<String>, seq: i64) {
+        let from = self.touched.entry((entity, key.into())).or_insert(None);
+        *from = Some(from.map_or(seq, |from| from.min(seq)));
     }
 
     /// Stores what a poll of `feed` (read through `connection`) returned. With `complete`, entries

@@ -7,10 +7,10 @@ use anyhow::{Context as _, Result, bail};
 use gargouille_agent::AgentCommand;
 use gargouille_agent::recorder::{self, Machine, Options};
 
-const USAGE: &str =
-    "cargo xtask record-agent --out <file> --scenario <name> [--folder <dir>] -- <agent command> [args]";
+const USAGE: &str = "cargo xtask record-agent --out <file> --scenario <name> [--folder <dir>] [--resume <session id>] -- <agent command> [args]";
 
-/// Parses `--out <file> --scenario <name> [--folder <dir>] -- <command> [args]`, records the
+/// Parses `--out <file> --scenario <name> [--folder <dir>] [--resume <session id>] -- <command>
+/// [args]`, records the
 /// session and writes it, scrubbed.
 pub fn record_agent(args: &[&str]) -> Result<()> {
     let (options, command) = args
@@ -21,7 +21,7 @@ pub fn record_agent(args: &[&str]) -> Result<()> {
     let Some((program, agent_args)) = command.split_first() else {
         bail!("no agent command: {USAGE}");
     };
-    let (mut out, mut scenario, mut folder) = (None, None, None);
+    let (mut out, mut scenario, mut folder, mut resume) = (None, None, None, None);
     let mut options = options.iter();
     while let Some(option) = options.next() {
         let value = options
@@ -31,6 +31,7 @@ pub fn record_agent(args: &[&str]) -> Result<()> {
             "--out" => out = Some(PathBuf::from(value)),
             "--scenario" => scenario = Some((*value).to_owned()),
             "--folder" => folder = Some(PathBuf::from(value)),
+            "--resume" => resume = Some((*value).to_owned()),
             other => bail!("unknown option {other}: {USAGE}"),
         }
     }
@@ -43,6 +44,7 @@ pub fn record_agent(args: &[&str]) -> Result<()> {
         },
         scenario: scenario.with_context(|| format!("no --scenario: {USAGE}"))?,
         folder,
+        resume,
     };
     recorder::run(&options, &out, &this_machine()).with_context(|| format!("recording {}", out.display()))
 }

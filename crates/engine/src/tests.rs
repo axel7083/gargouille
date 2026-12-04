@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
+use gargouille_model::agent::StartOptions;
 use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Timestamp};
 use gargouille_source::{
     Account, ConnectionConfig, Connector, Error as SourceError, FeedConfig, FeedKind, FeedState, Poll, Receipt,
@@ -181,10 +182,10 @@ impl TokenStore for FakeTokens {
     }
 }
 
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(pub(crate) PathBuf);
 
 impl TempDir {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
             "gargouille-engine-{}-{}-{}",
@@ -648,17 +649,21 @@ fn start_with_fake_agent(dir: &TempDir, args: &[&str]) -> Engine {
     engine
 }
 
-fn start_session(engine: &Engine, dir: &TempDir) -> crate::Result<gargouille_model::agent::SessionId> {
-    futures::executor::block_on(engine.start_session("fake".into(), dir.0.clone()))
+fn start_session(engine: &Engine, dir: &TempDir) -> crate::Result<gargouille_model::agent::SessionKey> {
+    futures::executor::block_on(engine.start_session(
+        "fake".into(),
+        dir.0.clone(),
+        gargouille_model::agent::StartOptions::default(),
+    ))
 }
 
 /// The agent's words, in order.
-fn said(events: &[gargouille_model::agent::Event]) -> String {
+fn said(events: &[gargouille_model::agent::SessionEvent]) -> String {
     use gargouille_model::agent::{MessageChunk, MessageRole, Update};
 
     events
         .iter()
-        .filter_map(|event| match &event.update {
+        .filter_map(|event| match &*event.update {
             Update::Message(MessageChunk {
                 role: MessageRole::Agent,
                 text,
@@ -678,7 +683,7 @@ fn a_session_streams_its_updates_and_ends_its_turn() {
     let mut events = engine.agent_events();
 
     let session = start_session(&engine, &dir).unwrap();
-    let stop = futures::executor::block_on(engine.prompt(session.clone(), "hello".into())).unwrap();
+    let stop = futures::executor::block_on(engine.prompt(session, "hello".into())).unwrap();
 
     assert_eq!(stop, StopReason::EndTurn);
     // Published before the turn ended.
@@ -688,20 +693,20 @@ fn a_session_streams_its_updates_and_ends_its_turn() {
     assert!(
         received
             .iter()
-            .any(|event| matches!(&event.update, Update::ToolCall(call) if call.id == "call-1"))
+            .any(|event| matches!(&*event.update, Update::ToolCall(call) if call.id == "call-1"))
     );
-    assert_eq!(received.first().unwrap().update, Update::State(SessionState::Running));
+    assert_eq!(*received.first().unwrap().update, Update::State(SessionState::Running));
     assert_eq!(
-        received.last().unwrap().update,
+        *received.last().unwrap().update,
         Update::State(SessionState::Idle {
             stop_reason: StopReason::EndTurn
         })
     );
 
-    futures::executor::block_on(engine.stop_session(session.clone())).unwrap();
+    futures::executor::block_on(engine.close_session(session)).unwrap();
     assert!(matches!(
         futures::executor::block_on(engine.prompt(session, "hello".into())),
-        Err(Error::UnknownSession(_))
+        Err(Error::NotRunning(_))
     ));
 }
 
@@ -713,22 +718,22 @@ fn a_turn_is_cancelled_through_the_engine() {
     let engine = start_with_fake_agent(&dir, &[]);
     let session = start_session(&engine, &dir).unwrap();
 
-    let turn = engine.prompt(session.clone(), "wait".into());
-    futures::executor::block_on(engine.cancel_turn(session.clone())).unwrap();
+    let turn = engine.prompt(session, "wait".into());
+    futures::executor::block_on(engine.cancel_turn(session)).unwrap();
 
     assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::Cancelled);
-    futures::executor::block_on(engine.stop_session(session)).unwrap();
+    futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
 /// The next request `events` tell, and every update until it.
 fn asked(
-    events: &mut tokio::sync::broadcast::Receiver<gargouille_model::agent::Event>,
+    events: &mut tokio::sync::broadcast::Receiver<gargouille_model::agent::SessionEvent>,
     seen: &mut Vec<gargouille_model::agent::Update>,
 ) -> gargouille_model::agent::Update {
     use gargouille_model::agent::Update;
 
     loop {
-        let update = events.blocking_recv().unwrap().update;
+        let update = std::sync::Arc::unwrap_or_clone(events.blocking_recv().unwrap().update);
         seen.push(update.clone());
         if matches!(update, Update::PermissionRequested(_) | Update::QuestionAsked(_)) {
             return update;
@@ -755,7 +760,7 @@ fn a_permission_request_waits_for_the_users_answer_through_the_engine() {
     let mut events = engine.agent_events();
     let session = start_session(&engine, &dir).unwrap();
 
-    let turn = engine.prompt(session.clone(), "permission".into());
+    let turn = engine.prompt(session, "permission".into());
     let mut seen = Vec::new();
     let Update::PermissionRequested(request) = asked(&mut events, &mut seen) else {
         panic!("not a permission request");
@@ -776,7 +781,12 @@ fn a_permission_request_waits_for_the_users_answer_through_the_engine() {
     .unwrap();
 
     assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::EndTurn);
-    seen.extend(std::iter::from_fn(|| events.try_recv().ok().map(|event| event.update)));
+    seen.extend(std::iter::from_fn(|| {
+        events
+            .try_recv()
+            .ok()
+            .map(|event| std::sync::Arc::unwrap_or_clone(event.update))
+    }));
     let words: Vec<_> = seen
         .iter()
         .filter_map(|update| match update {
@@ -808,7 +818,7 @@ fn a_permission_request_waits_for_the_users_answer_through_the_engine() {
         futures::executor::block_on(engine.answer_permission(request.id, PermissionAnswer::Cancelled)),
         Err(Error::UnknownRequest(_))
     ));
-    futures::executor::block_on(engine.stop_session(session)).unwrap();
+    futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
 #[test]
@@ -820,7 +830,7 @@ fn a_question_is_answered_through_the_engine_once_it_fits() {
     let mut events = engine.agent_events();
     let session = start_session(&engine, &dir).unwrap();
 
-    let turn = engine.prompt(session.clone(), "question".into());
+    let turn = engine.prompt(session, "question".into());
     let Update::QuestionAsked(question) = asked(&mut events, &mut Vec::new()) else {
         panic!("not a question");
     };
@@ -842,7 +852,7 @@ fn a_question_is_answered_through_the_engine_once_it_fits() {
     assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::EndTurn);
     let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
     assert_eq!(said(&received), r#"accepted {"name":"Ada"}"#);
-    futures::executor::block_on(engine.stop_session(session)).unwrap();
+    futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
 #[test]
@@ -854,23 +864,32 @@ fn cancelling_or_stopping_through_the_engine_answers_what_waits_cancelled() {
     let mut events = engine.agent_events();
     let session = start_session(&engine, &dir).unwrap();
 
-    let turn = engine.prompt(session.clone(), "permission-wait".into());
+    let turn = engine.prompt(session, "permission-wait".into());
     let mut seen = Vec::new();
     asked(&mut events, &mut seen);
     asked(&mut events, &mut seen);
-    futures::executor::block_on(engine.cancel_turn(session.clone())).unwrap();
+    futures::executor::block_on(engine.cancel_turn(session)).unwrap();
     assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::Cancelled);
     let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
     assert_eq!(said(&received), "permission cancelled, question cancelled");
-    seen.extend(received.into_iter().map(|event| event.update));
+    seen.extend(
+        received
+            .into_iter()
+            .map(|event| std::sync::Arc::unwrap_or_clone(event.update)),
+    );
     assert_eq!(closed(&seen), [CloseReason::TurnCancelled, CloseReason::TurnCancelled]);
 
-    let turn = engine.prompt(session.clone(), "permission".into());
+    let turn = engine.prompt(session, "permission".into());
     let mut seen = Vec::new();
     asked(&mut events, &mut seen);
-    futures::executor::block_on(engine.stop_session(session)).unwrap();
+    futures::executor::block_on(engine.close_session(session)).unwrap();
     let _ = futures::executor::block_on(turn);
-    seen.extend(std::iter::from_fn(|| events.try_recv().ok().map(|event| event.update)));
+    seen.extend(std::iter::from_fn(|| {
+        events
+            .try_recv()
+            .ok()
+            .map(|event| std::sync::Arc::unwrap_or_clone(event.update))
+    }));
     assert_eq!(closed(&seen), [CloseReason::Stopped]);
 }
 
@@ -900,14 +919,18 @@ fn a_question_asked_while_the_agent_initialises_is_answered_through_the_engine()
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while answer == "not answered" || answer.is_empty() {
         assert!(std::time::Instant::now() < deadline, "the agent got no answer");
-        futures::executor::block_on(engine.prompt(session.clone(), "early-answer".into())).unwrap();
+        futures::executor::block_on(engine.prompt(session, "early-answer".into())).unwrap();
         let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
         answer = said(&received);
-        seen.extend(received.into_iter().map(|event| event.update));
+        seen.extend(
+            received
+                .into_iter()
+                .map(|event| std::sync::Arc::unwrap_or_clone(event.update)),
+        );
     }
     assert_eq!(answer, r#"accepted {"name":"Ada"}"#);
     assert_eq!(closed(&seen), [CloseReason::Answered]);
-    futures::executor::block_on(engine.stop_session(session)).unwrap();
+    futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
 /// A question about the new session asked as `session/new` is answered, before the engine knows
@@ -929,7 +952,8 @@ fn a_question_about_a_new_session_asked_at_once_is_published_and_answered() {
     let Ok(Update::QuestionAsked(question)) = rx.recv_timeout(Duration::from_secs(5)) else {
         panic!("no question published");
     };
-    assert_eq!(question.session.as_ref(), Some(&session));
+    let stored = futures::executor::block_on(engine.session(session)).unwrap().unwrap();
+    assert_eq!(question.session.as_ref(), Some(&stored.summary.agent_session));
     futures::executor::block_on(engine.answer_question(
         question.id,
         QuestionAnswer::Accept(vec![("name".into(), Value::Text("Ada".into()))]),
@@ -941,11 +965,11 @@ fn a_question_about_a_new_session_asked_at_once_is_published_and_answered() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while answer == "not answered" || answer.is_empty() {
         assert!(std::time::Instant::now() < deadline, "the agent got no answer");
-        futures::executor::block_on(engine.prompt(session.clone(), "early-answer".into())).unwrap();
+        futures::executor::block_on(engine.prompt(session, "early-answer".into())).unwrap();
         answer = said(&std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>());
     }
     assert_eq!(answer, r#"accepted {"name":"Ada"}"#);
-    futures::executor::block_on(engine.stop_session(session)).unwrap();
+    futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
 /// An agent asking, then failing to initialise: what it asked is closed, nothing left waiting.
@@ -964,7 +988,12 @@ fn a_question_asked_by_an_agent_that_fails_to_initialise_is_closed() {
     let Update::QuestionAsked(question) = asked(&mut events, &mut seen) else {
         panic!("not a question");
     };
-    seen.extend(std::iter::from_fn(|| events.try_recv().ok().map(|event| event.update)));
+    seen.extend(std::iter::from_fn(|| {
+        events
+            .try_recv()
+            .ok()
+            .map(|event| std::sync::Arc::unwrap_or_clone(event.update))
+    }));
     assert_eq!(closed(&seen), [CloseReason::Stopped]);
     assert!(matches!(
         futures::executor::block_on(engine.answer_permission(question.id, PermissionAnswer::Cancelled)),
@@ -980,7 +1009,7 @@ fn dropping_the_engine_ends_its_agents_and_their_processes() {
     let engine = start_with_fake_agent(&dir, &[]);
     let mut events = engine.agent_events();
     let session = start_session(&engine, &dir).unwrap();
-    futures::executor::block_on(engine.prompt(session.clone(), "pid".into())).unwrap();
+    futures::executor::block_on(engine.prompt(session, "pid".into())).unwrap();
     let pid = said(&std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>());
     futures::executor::block_on(engine.prompt(session, "spawn".into())).unwrap();
     let child = said(&std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>());
@@ -1026,7 +1055,8 @@ fn an_agent_not_installed_or_unknown_is_told() {
     let dir = TempDir::new();
     let engine = start_with_fake_agent(&dir, &[]);
 
-    let missing = futures::executor::block_on(engine.start_session("missing".into(), dir.0.clone()));
+    let missing =
+        futures::executor::block_on(engine.start_session("missing".into(), dir.0.clone(), StartOptions::default()));
     assert!(
         matches!(&missing, Err(Error::Agent(crate::AgentFailure::NotInstalled { command })) if command == "gargouille-no-such-agent"),
         "{missing:?}"
@@ -1036,7 +1066,7 @@ fn an_agent_not_installed_or_unknown_is_told() {
         Err(Error::Agent(crate::AgentFailure::NotInstalled { .. }))
     ));
     assert!(matches!(
-        futures::executor::block_on(engine.start_session("nobody".into(), dir.0.clone())),
+        futures::executor::block_on(engine.start_session("nobody".into(), dir.0.clone(), StartOptions::default())),
         Err(Error::UnknownAgent(id)) if id == "nobody"
     ));
 }
@@ -1082,10 +1112,10 @@ fn signing_in_through_the_engine_makes_the_next_session_work() {
     futures::executor::block_on(engine.sign_in("fake".into(), "fake-login".into())).unwrap();
     let session = start_session(&engine, &dir).unwrap();
     assert_eq!(
-        futures::executor::block_on(engine.prompt(session.clone(), "hello".into())).unwrap(),
+        futures::executor::block_on(engine.prompt(session, "hello".into())).unwrap(),
         StopReason::EndTurn
     );
-    futures::executor::block_on(engine.stop_session(session)).unwrap();
+    futures::executor::block_on(engine.close_session(session)).unwrap();
 
     futures::executor::block_on(engine.sign_out("fake".into())).unwrap();
     assert!(matches!(
@@ -1113,27 +1143,27 @@ fn an_agent_crashing_mid_turn_is_told_with_the_end_of_its_stderr() {
     let engine = start_with_fake_agent(&dir, &[]);
     let session = start_session(&engine, &dir).unwrap();
 
-    let result = futures::executor::block_on(engine.prompt(session.clone(), "crash".into()));
+    let result = futures::executor::block_on(engine.prompt(session, "crash".into()));
 
     let Err(Error::Agent(crate::AgentFailure::Crashed { stderr, .. })) = result else {
         panic!("not a crash: {result:?}");
     };
     assert!(stderr.ends_with("fake-agent: stderr line 50"), "{stderr}");
-    futures::executor::block_on(engine.stop_session(session)).unwrap();
+    futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
 // ----- session state -----
 
 /// The config options `events` told about `session`, in order.
 fn config_told(
-    events: &mut tokio::sync::broadcast::Receiver<gargouille_model::agent::Event>,
-    session: &gargouille_model::agent::SessionId,
+    events: &mut tokio::sync::broadcast::Receiver<gargouille_model::agent::SessionEvent>,
+    session: gargouille_model::agent::SessionKey,
 ) -> Vec<Vec<(String, gargouille_model::agent::ConfigValue)>> {
     use gargouille_model::agent::Update;
 
     std::iter::from_fn(|| events.try_recv().ok())
-        .filter(|event| event.session.as_ref() == Some(session))
-        .filter_map(|event| match event.update {
+        .filter(|event| event.session == Some(session))
+        .filter_map(|event| match std::sync::Arc::unwrap_or_clone(event.update) {
             Update::ConfigOptions(options) => Some(
                 options
                     .iter()
@@ -1163,11 +1193,11 @@ fn the_config_options_set_are_set_again_on_the_agents_next_session() {
     let dir = TempDir::new();
     let engine = start_with_fake_agent(&dir, &["--config-options"]);
     let first = start_session(&engine, &dir).unwrap();
-    let set = |id: &str, value| futures::executor::block_on(engine.set_config_option(first.clone(), id.into(), value));
+    let set = |id: &str, value| futures::executor::block_on(engine.set_config_option(first, id.into(), value));
     set("model", ConfigValue::Id("smart".into())).unwrap();
     set("effort", ConfigValue::Id("high".into())).unwrap();
     set("fast", ConfigValue::Boolean(true)).unwrap();
-    futures::executor::block_on(engine.stop_session(first)).unwrap();
+    futures::executor::block_on(engine.close_session(first)).unwrap();
 
     let mut events = engine.agent_events();
     let second = start_session(&engine, &dir).unwrap();
@@ -1175,7 +1205,7 @@ fn the_config_options_set_are_set_again_on_the_agents_next_session() {
     // Published before the session is returned: as the agent opened it, then each choice set, in
     // the agent's order. `high` is offered once the model is `smart` only.
     assert_eq!(
-        config_told(&mut events, &second),
+        config_told(&mut events, second),
         [
             config("fast", "low", false),
             config("smart", "low", false),
@@ -1183,7 +1213,7 @@ fn the_config_options_set_are_set_again_on_the_agents_next_session() {
             config("smart", "high", true),
         ]
     );
-    futures::executor::block_on(engine.stop_session(second)).unwrap();
+    futures::executor::block_on(engine.close_session(second)).unwrap();
 }
 
 #[test]
@@ -1208,7 +1238,7 @@ fn a_choice_no_longer_offered_is_skipped_and_kept_and_an_equal_one_not_sent() {
     let session = start_session(&engine, &dir).unwrap();
 
     assert_eq!(
-        config_told(&mut events, &session),
+        config_told(&mut events, session),
         [config("fast", "low", false), config("fast", "low", true)]
     );
     assert!(
@@ -1219,7 +1249,7 @@ fn a_choice_no_longer_offered_is_skipped_and_kept_and_an_equal_one_not_sent() {
             .unwrap()
             .contains(&("model".to_owned(), ConfigValue::Id("retired".into())))
     );
-    futures::executor::block_on(engine.stop_session(session)).unwrap();
+    futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
 #[test]
@@ -1254,11 +1284,8 @@ fn a_config_value_not_offered_is_refused_and_not_remembered() {
     let engine = start_with_fake_agent(&dir, &["--config-options"]);
     let session = start_session(&engine, &dir).unwrap();
 
-    let result = futures::executor::block_on(engine.set_config_option(
-        session.clone(),
-        "effort".into(),
-        ConfigValue::Id("high".into()),
-    ));
+    let result =
+        futures::executor::block_on(engine.set_config_option(session, "effort".into(), ConfigValue::Id("high".into())));
 
     assert!(
         matches!(&result, Err(Error::InvalidConfigValue(ConfigError::NotOffered { .. }))),
@@ -1267,13 +1294,13 @@ fn a_config_value_not_offered_is_refused_and_not_remembered() {
     assert_eq!(engine.shared.store.read(|r| r.agent_choices("fake")).unwrap(), []);
     assert!(matches!(
         futures::executor::block_on(engine.set_config_option(
-            gargouille_model::agent::SessionId("nope".into()),
+            gargouille_model::agent::SessionKey(i64::MAX),
             "fast".into(),
             ConfigValue::Boolean(true)
         )),
         Err(Error::UnknownSession(_))
     ));
-    futures::executor::block_on(engine.stop_session(session)).unwrap();
+    futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
 #[test]
@@ -1286,12 +1313,12 @@ fn what_an_agent_tells_about_its_session_is_published() {
     let mut events = engine.agent_events();
 
     for prompt in ["plans", "commands", "usage", "notice", "compaction", "info"] {
-        futures::executor::block_on(engine.prompt(session.clone(), prompt.into())).unwrap();
+        futures::executor::block_on(engine.prompt(session, prompt.into())).unwrap();
     }
 
     let updates: Vec<Update> = std::iter::from_fn(|| events.try_recv().ok())
         .inspect(|event| assert_eq!(event.session.as_ref(), Some(&session)))
-        .map(|event| event.update)
+        .map(|event| std::sync::Arc::unwrap_or_clone(event.update))
         .collect();
     let has = |which: fn(&Update) -> bool| updates.iter().any(which);
     assert!(has(|update| matches!(update, Update::Plan { .. })));
@@ -1303,7 +1330,7 @@ fn what_an_agent_tells_about_its_session_is_published() {
     assert!(has(|update| matches!(update, Update::Compaction { .. })));
     assert!(has(|update| matches!(update, Update::CompactionSummary { .. })));
     assert!(has(|update| matches!(update, Update::SessionInfo { .. })));
-    futures::executor::block_on(engine.stop_session(session)).unwrap();
+    futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
 #[test]
@@ -1315,19 +1342,19 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
     let session = start_session(&engine, &dir).unwrap();
     let mut events = engine.agent_events();
 
-    let turn = engine.prompt(session.clone(), "tools-wait".into());
+    let turn = engine.prompt(session, "tools-wait".into());
     loop {
-        if let Update::ToolCall(call) = events.blocking_recv().unwrap().update
+        if let Update::ToolCall(call) = std::sync::Arc::unwrap_or_clone(events.blocking_recv().unwrap().update)
             && call.id == "tool-3"
         {
             break;
         }
     }
-    futures::executor::block_on(engine.cancel_turn(session.clone())).unwrap();
+    futures::executor::block_on(engine.cancel_turn(session)).unwrap();
 
     assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::Cancelled);
     let statuses: Vec<(String, Option<ToolStatus>)> = std::iter::from_fn(|| events.try_recv().ok())
-        .filter_map(|event| match event.update {
+        .filter_map(|event| match std::sync::Arc::unwrap_or_clone(event.update) {
             Update::ToolCall(call) => Some((call.id, call.status)),
             _ => None,
         })
@@ -1340,5 +1367,7 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
             ("tool-1".to_owned(), Some(ToolStatus::Completed)),
         ]
     );
-    futures::executor::block_on(engine.stop_session(session)).unwrap();
+    futures::executor::block_on(engine.close_session(session)).unwrap();
 }
+
+mod sessions;

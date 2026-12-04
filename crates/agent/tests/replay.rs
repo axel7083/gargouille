@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use gargouille_agent::recording::Recording;
 use gargouille_agent::replay::{Pace, Replay, ReplayError};
-use gargouille_agent::{AgentCommand, Connection, Error};
+use gargouille_agent::{AgentCommand, Connection, Error, SessionSetup};
 use gargouille_model::agent::{
     AgentFailure, Command, ConfigValue, Cost, Event, MessageChunk, MessageRole, PermissionAnswer, QuestionAnswer,
-    SessionState, StopReason, Update, Value,
+    SessionId, SessionState, StopReason, Update, Value,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -94,6 +94,30 @@ async fn the_hello_recording_replays_through_a_connection() {
     assert_eq!(stop.unwrap(), StopReason::EndTurn);
     assert_eq!(said(&drain(&mut received)), "cancelled");
 
+    connection.stop().await.unwrap();
+    played.await.unwrap().unwrap();
+}
+
+/// A session opened by another process, resumed: `session/resume` as recorded, never
+/// `session/load`, and the session goes on; stopping closes it.
+#[tokio::test]
+async fn the_resume_recording_replays_through_a_connection() {
+    let (connection, mut received, played) = replayed(Replay::from_file(&recording("resume.jsonl")).unwrap()).await;
+    assert!(connection.report().sessions.resume && !connection.report().sessions.load);
+    let session = SessionId("fake-1526903-0".into());
+
+    connection
+        .resume_session(&session, &std::env::temp_dir(), &SessionSetup::default())
+        .await
+        .unwrap();
+
+    assert_eq!(connection.prompt(&session, "setup").await.unwrap(), StopReason::EndTurn);
+    assert_eq!(
+        said(&drain(&mut received)),
+        "system prompt: none; directories: []; resumes: 1"
+    );
+    assert_eq!(connection.prompt(&session, "hello").await.unwrap(), StopReason::EndTurn);
+    assert_eq!(said(&drain(&mut received)), "Hello, world");
     connection.stop().await.unwrap();
     played.await.unwrap().unwrap();
 }

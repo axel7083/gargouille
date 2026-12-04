@@ -10,7 +10,8 @@ use std::collections::HashSet;
 use super::{SessionId, ToolCall};
 
 /// A permission request or a question, unique in the app; not the agent's JSON-RPC id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct RequestId(pub u64);
 
 impl std::fmt::Display for RequestId {
@@ -20,7 +21,7 @@ impl std::fmt::Display for RequestId {
 }
 
 /// The agent asks to run a tool call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PermissionRequest {
     /// What the answer names.
     pub id: RequestId,
@@ -34,7 +35,7 @@ pub struct PermissionRequest {
 }
 
 /// An option of a permission request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PermissionOption {
     /// Its id, as the agent named it.
     pub id: String,
@@ -45,7 +46,8 @@ pub struct PermissionOption {
 }
 
 /// What an option of a permission request does. The agent remembers decisions, not the app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PermissionKind {
     /// Allows this once.
     AllowOnce,
@@ -60,7 +62,8 @@ pub enum PermissionKind {
 }
 
 /// The user's answer to a permission request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PermissionAnswer {
     /// The option with this id.
     Selected(String),
@@ -69,7 +72,7 @@ pub enum PermissionAnswer {
 }
 
 /// The agent asks the user a question: a form of flat fields.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Question {
     /// What the answer names.
     pub id: RequestId,
@@ -84,7 +87,7 @@ pub struct Question {
 }
 
 /// A field of a question.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Field {
     /// Its key in the answer.
     pub key: String,
@@ -99,7 +102,8 @@ pub struct Field {
 }
 
 /// What a field takes, and its default.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FieldKind {
     /// Text ([`Value::Text`]).
     Text {
@@ -150,7 +154,8 @@ pub enum FieldKind {
 }
 
 /// What a text field must be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TextFormat {
     /// An e-mail address.
     Email,
@@ -163,7 +168,7 @@ pub enum TextFormat {
 }
 
 /// An option of a choice.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ChoiceOption {
     /// What the answer holds.
     pub value: String,
@@ -174,7 +179,8 @@ pub struct ChoiceOption {
 }
 
 /// The user's answer to a question.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum QuestionAnswer {
     /// Submitted: a value per field answered, by key.
     Accept(Vec<(String, Value)>),
@@ -185,7 +191,8 @@ pub enum QuestionAnswer {
 }
 
 /// The value of a field in an answer.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Value {
     /// For a text field, or a choice of one.
     Text(String),
@@ -200,7 +207,8 @@ pub enum Value {
 }
 
 /// Why a request stopped waiting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CloseReason {
     /// The user answered it.
     Answered,

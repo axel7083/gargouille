@@ -171,6 +171,19 @@ impl Requests {
         sent
     }
 
+    /// `session` is closed or deleted: what it still asks is answered "cancelled" and closed
+    /// ([`CloseReason::Stopped`]), and what is followed about it forgotten.
+    pub(crate) fn session_ended(&self, session: &SessionId) {
+        let mut inner = lock(&self.inner);
+        self.close_where(
+            &mut inner,
+            |asked| asked.session() == Some(session),
+            CloseReason::Stopped,
+        );
+        inner.config.remove(session);
+        inner.unfinished.remove(session);
+    }
+
     /// A turn of `session` starts: `Running`.
     pub(crate) fn turn_started(&self, session: &SessionId) {
         let mut inner = lock(&self.inner);

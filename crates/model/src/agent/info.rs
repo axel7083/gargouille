@@ -18,7 +18,7 @@ pub enum Patch<T> {
 
 /// A slash command the agent offers. The user runs it by sending `/name` and its input as an
 /// ordinary prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Command {
     /// Its name, without the `/`.
     pub name: String,
@@ -29,7 +29,7 @@ pub struct Command {
 }
 
 /// What a session has cost so far, its sub-sessions' included.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Cost {
     /// How much.
     pub amount: f64,
@@ -38,7 +38,8 @@ pub struct Cost {
 }
 
 /// How a notice presents itself; a hint only: even `Error` fails nothing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NoticeSeverity {
     /// Information.
     Info,
@@ -51,7 +52,8 @@ pub enum NoticeSeverity {
 }
 
 /// Where a context compaction stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CompactionStatus {
     /// Started; also the status of a compaction first seen through a summary chunk.
     InProgress,
@@ -67,7 +69,8 @@ pub enum CompactionStatus {
 }
 
 /// A piece of a compaction's summary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SummaryContent {
     /// Text, Markdown.
     Text(String),

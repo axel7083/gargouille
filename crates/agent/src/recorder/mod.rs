@@ -9,6 +9,9 @@
 //! - `:set <config id> <value>` sets a config option;
 //! - `:quit` (or the end of the input) closes the session, when the agent can, and stops.
 //!
+//! The session is new (`session/new`), or one opened before resumed (`session/resume`, with
+//! [`Options::resume`]; never `session/load`).
+//!
 //! A permission request lists its options and reads a number (`c`: cancelled); a question form
 //! reads each field (empty: its default; `:decline`, `:cancel`); a URL question is refused
 //! (`-32602`), as Gargouille does. Other requests from the agent are answered "method not found".
@@ -36,8 +39,9 @@ use agent_client_protocol::v1::schema::{
     CloseSessionRequest, CompactionCapabilities, ContentBlock, CreateElicitationResponse, ElicitationAcceptAction,
     ElicitationAction, ElicitationCapabilities, ElicitationContentValue, ElicitationFormCapabilities, Implementation,
     InitializeRequest, NewSessionRequest, NoticeCapabilities, PlanCapabilities, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigOptionValue,
-    SessionConfigOptionsCapabilities, SetSessionConfigOptionRequest, SubagentCapabilities, TextContent,
+    RequestPermissionOutcome, RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome,
+    SessionConfigOptionValue, SessionConfigOptionsCapabilities, SetSessionConfigOptionRequest, SubagentCapabilities,
+    TextContent,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf};
@@ -59,6 +63,9 @@ pub struct Options {
     pub scenario: String,
     /// Where the session runs; a throwaway folder when `None`.
     pub folder: Option<PathBuf>,
+    /// The agent's id of a session to resume (`session/resume`, when the agent advertises it)
+    /// instead of opening a new one; it must have been opened in `folder`.
+    pub resume: Option<String>,
 }
 
 /// The developer's lines.
@@ -220,7 +227,7 @@ async fn run_agent(options: &Options, folder: &Path, input: Input, show: Show<'_
         session: String::new(),
         config: Vec::new(),
     };
-    let result = client.converse(agent, folder).await;
+    let result = client.converse(agent, folder, options.resume.as_deref()).await;
     // The agent's input closes; what it still sends is shown until it ends.
     let _ = client.writer.shutdown().await;
     let ((), stopped) = tokio::join!(client.drain(), process.stop());
@@ -283,10 +290,14 @@ struct Client<'a> {
 type Answer = Result<Value, Value>;
 
 impl Client<'_> {
-    /// Initialises, opens a session in `folder`, then follows the input until `:quit` or its end.
-    async fn converse(&mut self, agent: &AgentCommand, folder: &Path) -> io::Result<AgentInfo> {
-        let (info, can_close) = self.initialize(agent).await?;
-        self.open(folder).await?;
+    /// Initialises, opens a session in `folder` (or resumes `resume`), then follows the input until `:quit` or its end.
+    async fn converse(&mut self, agent: &AgentCommand, folder: &Path, resume: Option<&str>) -> io::Result<AgentInfo> {
+        let (info, can_close, can_resume) = self.initialize(agent).await?;
+        match resume {
+            Some(session) if can_resume => self.resume(session, folder).await?,
+            Some(_) => return Err(io::Error::other("the agent does not resume sessions")),
+            None => self.open(folder).await?,
+        }
         while let Some(line) = self.idle().await? {
             let line = line.trim_end_matches(['\r', '\n']);
             match line.trim() {
@@ -318,9 +329,9 @@ impl Client<'_> {
         Ok(info)
     }
 
-    /// `initialize`, advertising what Gargouille will handle: the agent, and whether it closes
-    /// sessions.
-    async fn initialize(&mut self, agent: &AgentCommand) -> io::Result<(AgentInfo, bool)> {
+    /// `initialize`, advertising what Gargouille will handle: the agent, and whether it closes and
+    /// resumes sessions.
+    async fn initialize(&mut self, agent: &AgentCommand) -> io::Result<(AgentInfo, bool, bool)> {
         let initialize = InitializeRequest::new(ProtocolVersion::V1)
             .client_info(Implementation::new("gargouille", env!("CARGO_PKG_VERSION")).title("Gargouille"))
             .client_capabilities(
@@ -362,10 +373,12 @@ impl Client<'_> {
         if initialized["protocolVersion"] != json!(1) {
             return Err(io::Error::other("the agent does not speak ACP version 1"));
         }
-        let can_close = initialized
-            .pointer("/agentCapabilities/sessionCapabilities/close")
-            .is_some_and(|close| !close.is_null());
-        Ok((info, can_close))
+        let advertised = |what: &str| {
+            initialized
+                .pointer(&format!("/agentCapabilities/sessionCapabilities/{what}"))
+                .is_some_and(|capability| !capability.is_null())
+        };
+        Ok((info, advertised("close"), advertised("resume")))
     }
 
     /// `session/new` in `folder`.
@@ -383,6 +396,21 @@ impl Client<'_> {
         if let Some(modes) = session.get("modes").filter(|modes| !modes.is_null()) {
             self.show.line(&format!("[modes] {modes}"))?;
         }
+        self.show
+            .line("a line is a prompt; :cancel, :set <config id> <value>, :quit")
+    }
+
+    /// `session/resume` of `session` in `folder`, as Gargouille sends it without directories or a
+    /// system prompt.
+    async fn resume(&mut self, session: &str, folder: &Path) -> io::Result<()> {
+        let request = ResumeSessionRequest::new(session.to_owned(), folder);
+        let resumed = self
+            .call("session/resume", to_value(&request), false)
+            .await?
+            .map_err(|error| refused("session/resume", &error))?;
+        session.clone_into(&mut self.session);
+        self.show.line(&format!("[session] {} (resumed)", self.session))?;
+        self.set_config(&resumed)?;
         self.show
             .line("a line is a prompt; :cancel, :set <config id> <value>, :quit")
     }

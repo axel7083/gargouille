@@ -14,6 +14,7 @@
 //! thread.
 
 mod read;
+mod sessions;
 mod write;
 
 use std::path::Path;
@@ -23,6 +24,7 @@ use gargouille_model::Revision;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior};
 
 pub use read::{ConnectionRow, Details, EntryRow, FeedRow, Reader, Tier, UserState, WriteRow};
+pub use sessions::NewSession;
 pub use write::{FeedCursor, Origin, Writer};
 
 /// The cache's schema version: bump it with any change to `sql/cache.sql`.
@@ -42,6 +44,7 @@ const CACHE_TABLES: &[&str] = &[
 const MIGRATIONS: &[&str] = &[
     include_str!("../sql/user/0001.sql"),
     include_str!("../sql/user/0002.sql"),
+    include_str!("../sql/user/0003.sql"),
 ];
 const READERS: usize = 3;
 
@@ -69,6 +72,12 @@ pub struct Change {
     pub entity: Entity,
     /// Which one: an item key, a feed id…
     pub key: String,
+    /// For a [`Entity::Transcript`]: the first of its entries that changed (their `seq`), so that
+    /// an open transcript reads only the entries from it on again
+    /// ([`Window::From`](gargouille_model::agent::Window::From)); `None` when none did (its
+    /// latest config options, commands or usage did, or the session is gone), and for any other
+    /// entity.
+    pub from_seq: Option<i64>,
 }
 
 /// The kinds of things a change can touch.
@@ -84,6 +93,15 @@ pub enum Entity {
     Details,
     /// A connection's state.
     Connection,
+    /// A stored agent session: what lists show of it (key: its [`SessionKey`] number).
+    ///
+    /// [`SessionKey`]: gargouille_model::agent::SessionKey
+    Session,
+    /// A stored agent session's transcript, its config options, commands or usage (key: its
+    /// [`SessionKey`] number).
+    ///
+    /// [`SessionKey`]: gargouille_model::agent::SessionKey
+    Transcript,
 }
 
 impl Entity {
@@ -94,13 +112,23 @@ impl Entity {
             Self::Feed => "feed",
             Self::Details => "details",
             Self::Connection => "connection",
+            Self::Session => "session",
+            Self::Transcript => "transcript",
         }
     }
 
     fn parse(text: &str) -> Option<Self> {
-        [Self::Item, Self::ItemState, Self::Feed, Self::Details, Self::Connection]
-            .into_iter()
-            .find(|entity| entity.as_str() == text)
+        [
+            Self::Item,
+            Self::ItemState,
+            Self::Feed,
+            Self::Details,
+            Self::Connection,
+            Self::Session,
+            Self::Transcript,
+        ]
+        .into_iter()
+        .find(|entity| entity.as_str() == text)
     }
 }
 
@@ -113,6 +141,14 @@ pub enum Error {
     /// A stored value could not be read back.
     #[error("corrupt value in {column}: {reason}")]
     Corrupt {
+        /// Where.
+        column: &'static str,
+        /// What was wrong.
+        reason: String,
+    },
+    /// A value cannot be stored as is (a path that is not UTF-8): nothing was written.
+    #[error("cannot store {column}: {reason}")]
+    Unstorable {
         /// Where.
         column: &'static str,
         /// What was wrong.
@@ -180,6 +216,7 @@ impl Store {
         let current = read::revision(&transaction)?;
         let mut writer = Writer::new(&transaction, Revision(current.0 + 1));
         let value = write(&mut writer)?;
+        writer.finish()?;
         let changes = writer.into_changes();
         let revision = if changes.is_empty() {
             current
@@ -189,9 +226,15 @@ impl Store {
                 "UPDATE meta SET value = ?1 WHERE name = 'revision'",
                 [next.0.to_string()],
             )?;
-            let mut insert = transaction.prepare("INSERT INTO changes (rev, entity, key) VALUES (?1, ?2, ?3)")?;
+            let mut insert =
+                transaction.prepare("INSERT INTO changes (rev, entity, key, from_seq) VALUES (?1, ?2, ?3, ?4)")?;
             for change in &changes {
-                insert.execute(rusqlite::params![next.0, change.entity.as_str(), change.key])?;
+                insert.execute(rusqlite::params![
+                    next.0,
+                    change.entity.as_str(),
+                    change.key,
+                    change.from_seq
+                ])?;
             }
             drop(insert);
             next

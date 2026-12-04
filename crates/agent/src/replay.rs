@@ -8,8 +8,8 @@
 //! Before comparing:
 //! - the client's request ids are mapped: the recorded responses go back under the live ids; the
 //!   agent's own request ids are sent as recorded;
-//! - [`ROOT`](crate::recording::ROOT) is the live session folder, `session/new`'s `cwd`, both
-//!   ways;
+//! - [`ROOT`](crate::recording::ROOT) is the live session folder, `session/new`'s (or
+//!   `session/resume`'s) `cwd`, both ways;
 //! - `initialize` is compared on its `protocolVersion` only: capabilities and client info differ
 //!   between the recorder and the app.
 //!
@@ -212,7 +212,7 @@ where
 struct Normaliser {
     /// How the recording writes the session folder.
     placeholder: String,
-    /// The live session folder, once `session/new` named it.
+    /// The live session folder, once `session/new` or `session/resume` named it.
     root: Option<String>,
     /// The client's request ids: recorded (as JSON) → live.
     ids: HashMap<String, Value>,
@@ -250,12 +250,12 @@ impl Normaliser {
     }
 
     /// Compares the client's message with the recorded one; learns its request id and, from
-    /// `session/new`, the session folder.
+    /// `session/new` or `session/resume`, the session folder.
     fn compare(&mut self, recorded: &Value, mut actual: Value, line: usize) -> Result<(), ReplayError> {
         let both_requests = recording::kind(recorded) == Kind::Request && recording::kind(&actual) == Kind::Request;
         if both_requests {
             let method = recorded.get("method").and_then(Value::as_str);
-            if method == Some("session/new")
+            if matches!(method, Some("session/new" | "session/resume"))
                 && recorded.pointer("/params/cwd").and_then(Value::as_str) == Some(self.placeholder.as_str())
                 && let Some(cwd) = actual.pointer("/params/cwd").and_then(Value::as_str)
             {

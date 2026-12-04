@@ -11,6 +11,12 @@
 //! options; `--update-after-config` changes one right after answering `session/new` or
 //! `session/set_config_option`; `--crash-on-set-config` exits at `session/set_config_option`.
 //!
+//! `[--state <file>] [--resume] [--list] [--close] [--delete] [--system-prompt]
+//! [--additional-directories] [--pid-file <file>]`: its sessions are kept in `file`, so another
+//! process resumes, lists and deletes them; it advertises `session/resume`, `session/list` (two
+//! per page), `session/close`, `session/delete`, `systemPrompt` and `additionalDirectories`;
+//! `--pid-file` appends its process id to `file` when it starts.
+//!
 //! `fake-agent --replay <recording> [--pace recorded]` plays a recorded agent instead
 //! (`gargouille_agent::replay`, built with the `test-support` feature, as the tests are): a client
 //! sending something else than recorded ends it, with the difference on its standard error and a
@@ -37,12 +43,24 @@ async fn main() -> ExitCode {
             ExitCode::from(2)
         }
         flags => {
-            let Some(options) = options(flags) else {
+            let Some((options, pid_file)) = options(flags) else {
                 eprintln!(
-                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize] [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config]]"
+                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize] [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config] [--state <file>] [--resume] [--list] [--close] [--delete] [--system-prompt] [--additional-directories] [--pid-file <file>]]"
                 );
                 return ExitCode::from(2);
             };
+            if let Some(file) = pid_file {
+                use std::io::Write as _;
+                let written = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&file)
+                    .and_then(|mut file| writeln!(file, "{}", std::process::id()));
+                if let Err(error) = written {
+                    eprintln!("fake-agent: cannot write {}: {error}", file.display());
+                    return ExitCode::FAILURE;
+                }
+            }
             match agent::serve(tokio::io::stdin(), tokio::io::stdout(), options).await {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
@@ -55,16 +73,51 @@ async fn main() -> ExitCode {
 }
 
 /// `[--sign-in <file>] [--logout] [--ask-at-initialize] [--fail-initialize]
-/// [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config]`;
-/// `None` for anything else.
-fn options(mut flags: &[&str]) -> Option<agent::Options> {
+/// [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config]
+/// [--state <file>] [--resume] [--list] [--close] [--delete] [--system-prompt]
+/// [--additional-directories] [--pid-file <file>]`, with the pid file apart; `None` for anything
+/// else.
+fn options(mut flags: &[&str]) -> Option<(agent::Options, Option<std::path::PathBuf>)> {
     let mut options = agent::Options {
         exits: true,
         ..agent::Options::default()
     };
+    let mut pid_file = None;
     loop {
         flags = match flags {
-            [] => return Some(options),
+            [] => return Some((options, pid_file)),
+            ["--state", file, rest @ ..] => {
+                options.state = Some((*file).into());
+                rest
+            }
+            ["--pid-file", file, rest @ ..] => {
+                pid_file = Some((*file).into());
+                rest
+            }
+            ["--resume", rest @ ..] => {
+                options.sessions.resume = true;
+                rest
+            }
+            ["--list", rest @ ..] => {
+                options.sessions.list = true;
+                rest
+            }
+            ["--close", rest @ ..] => {
+                options.closed = Some(std::sync::Arc::default());
+                rest
+            }
+            ["--delete", rest @ ..] => {
+                options.sessions.delete = true;
+                rest
+            }
+            ["--system-prompt", rest @ ..] => {
+                options.sessions.system_prompt = true;
+                rest
+            }
+            ["--additional-directories", rest @ ..] => {
+                options.sessions.additional_directories = true;
+                rest
+            }
             ["--sign-in", file, rest @ ..] => {
                 options.sign_in = Some((*file).into());
                 rest

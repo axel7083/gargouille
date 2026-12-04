@@ -30,6 +30,12 @@
 //! no URL questions, no file system, no terminal: a sign-in method run in a terminal is reported,
 //! never run (`auth.terminal` is not advertised).
 //!
+//! A session is opened with directories besides its folder and a system prompt when the agent
+//! takes them ([`SessionSetup`]); reattached with `session/resume` (never `session/load`, which
+//! ACP v2 removes), closed with `session/close` (`-32002` counts as closed), deleted with
+//! `session/delete`, and the agent's sessions listed with `session/list` (every page; cursors are
+//! never kept), each only when the agent advertised it.
+//!
 //! A session's config options come with it and with each change the agent tells
 //! ([`Update::ConfigOptions`](gargouille_model::agent::Update::ConfigOptions));
 //! [`Connection::set_config_option`] sets one, checked against what is offered first. Session
@@ -65,6 +71,18 @@ pub struct AgentCommand {
     pub args: Vec<String>,
     /// Environment variables added to the app's.
     pub env: Vec<(String, String)>,
+}
+
+/// What a session is opened or resumed with besides its folder. Only what the agent takes may be
+/// given: [`AgentReport::sessions`](gargouille_model::agent::AgentReport::sessions) says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionSetup {
+    /// Directories the agent may work in besides the folder (ACP `additionalDirectories`), in
+    /// order: on a resume, the whole list again.
+    pub additional_directories: Vec<PathBuf>,
+    /// Instructions for the session (ACP `systemPrompt`, `append`, one text block); blank is
+    /// none. Only text the app trusts.
+    pub system_prompt: Option<String>,
 }
 
 /// What can go wrong.

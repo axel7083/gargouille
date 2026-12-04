@@ -13,6 +13,9 @@
 //! - `pid`: says its process id;
 //! - `spawn`: starts itself as a child that sleeps (`fake-agent sleep`), says the child's id;
 //! - `client`: says the client's name, version and title, then its capabilities as JSON;
+//! - `setup`: says what the session was last opened or resumed with
+//!   (`system prompt: <text or none>; directories: [...]; resumes: <n>`);
+//! - `prompts`: says the text of every prompt the session received, this one included (JSON);
 //! - `fail`: answers the prompt with an error;
 //! - `crash`: writes 50 lines to its standard error and exits with status 3, as a process only
 //!   ([`Options::exits`]); answers with an error otherwise;
@@ -60,8 +63,13 @@
 //! model, and a boolean `fast`; `session/set_config_option` changes them. [`Options::at_config`]
 //! can change the model right after answering `session/new` or `session/set_config_option`, or
 //! crash at `session/set_config_option`.
+//!
+//! [`Options::sessions`] advertises resuming, listing and deleting sessions, a system prompt and
+//! additional directories ([`Advertised`]); a request using what it did not advertise is refused.
+//! With [`Options::state`], what it knows of its sessions (what they were opened with, their
+//! prompts) is kept in a file: another process resumes, lists and deletes them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -73,15 +81,18 @@ use agent_client_protocol::v1::schema::{
     AgentAuthCapabilities, AgentCapabilities, AuthMethod, AuthMethodAgent, AuthMethodTerminal, AuthenticateRequest,
     AuthenticateResponse, AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, CancelNotification,
     CloseSessionRequest, CloseSessionResponse, CompactionStatus, CompactionSummaryChunk, CompactionUpdate,
-    ContentBlock, ContentChunk, Cost, Diff, Implementation, InitializeRequest, InitializeResponse, LogoutCapabilities,
+    ContentBlock, ContentChunk, Cost, DeleteSessionRequest, DeleteSessionResponse, Diff, Implementation,
+    InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse, LogoutCapabilities,
     LogoutRequest, LogoutResponse, MessageId, NewSessionRequest, NewSessionResponse, Notice, NoticeSeverity,
     PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanRemoved,
     PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
-    SessionCapabilities, SessionCloseCapabilities, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigOptionValue, SessionConfigSelectGroup, SessionConfigSelectOption, SessionId, SessionInfoUpdate,
-    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
-    ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
-    UnstructuredCommandInput, UsageUpdate,
+    ResumeSessionRequest, ResumeSessionResponse, SessionAdditionalDirectoriesCapabilities, SessionCapabilities,
+    SessionCloseCapabilities, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
+    SessionConfigSelectGroup, SessionConfigSelectOption, SessionDeleteCapabilities, SessionId, SessionInfo,
+    SessionInfoUpdate, SessionListCapabilities, SessionNotification, SessionResumeCapabilities,
+    SessionSystemPromptCapabilities, SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
+    StopReason, SystemPrompt, ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate,
+    ToolCallUpdateFields, ToolKind, UnstructuredCommandInput, UsageUpdate,
 };
 use agent_client_protocol::{ByteStreams, Client, UntypedMessage};
 use serde_json::json;
@@ -111,6 +122,31 @@ pub struct Options {
     pub session_config: Option<FakeConfig>,
     /// What it does at `session/new` and `session/set_config_option` besides answering them.
     pub at_config: AtConfig,
+    /// What it does with sessions beyond opening and closing them.
+    pub sessions: Advertised,
+    /// Where it keeps the sessions it opened, so that another process resumes, lists and deletes
+    /// them (`--state <file>`); in memory only when `None`.
+    pub state: Option<PathBuf>,
+}
+
+/// What the fake agent advertises and does with sessions beyond opening and closing them. A
+/// request using what it did not advertise is refused: `method not found` for a method,
+/// `-32602` for a field.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "one flag per capability, as advertised")]
+pub struct Advertised {
+    /// `session/resume` (`--resume`): a session it knows (opened here, or in its state file) is
+    /// active again; one it does not know is `-32002`.
+    pub resume: bool,
+    /// `session/list` (`--list`): the sessions it knows, by id, two per page.
+    pub list: bool,
+    /// `session/delete` (`--delete`): forgets a session; one it does not know is `-32002`, which a
+    /// client counts as deleted.
+    pub delete: bool,
+    /// `systemPrompt` (`--system-prompt`), `append` only.
+    pub system_prompt: bool,
+    /// `additionalDirectories` (`--additional-directories`).
+    pub additional_directories: bool,
 }
 
 /// What the fake agent does at `session/new` and `session/set_config_option` besides answering
@@ -146,13 +182,22 @@ pub const SIGN_IN_AGENT: &str = "fake-login";
 pub const SIGN_IN_TERMINAL: &str = "fake-terminal";
 
 /// Answers the client writing to `reader` and reading from `writer` until it hangs up.
+#[allow(clippy::too_many_lines, reason = "one handler per method, in one builder")]
 pub async fn serve<R, W>(reader: R, writer: W, options: Options) -> agent_client_protocol::Result<()>
 where
     R: AsyncRead + Send + 'static,
     W: AsyncWrite + Send + 'static,
 {
-    let opened = Arc::new(Opened::new(options.session_config, options.at_config, options.exits));
+    let advertised = options.sessions;
+    let opened = Arc::new(Opened::new(
+        options.session_config,
+        options.at_config,
+        options.exits,
+        advertised,
+        options.state,
+    ));
     let (on_new, on_close, on_config) = (Arc::clone(&opened), Arc::clone(&opened), Arc::clone(&opened));
+    let (on_resume, on_list, on_delete) = (Arc::clone(&opened), Arc::clone(&opened), Arc::clone(&opened));
     let sign_in = options.sign_in;
     let (on_new_sign_in, on_authenticate, on_logout) = (sign_in.clone(), sign_in.clone(), sign_in.clone());
     let (logout, exits) = (options.logout, options.exits);
@@ -174,18 +219,29 @@ where
                 if at_initialize == AtInitialize::AskThenFail {
                     return responder.respond_with_error(agent_client_protocol::Error::internal_error());
                 }
-                let response = initialized(request.protocol_version, can_close, sign_in.is_some(), logout);
+                let response = initialized(
+                    request.protocol_version,
+                    can_close,
+                    advertised,
+                    sign_in.is_some(),
+                    logout,
+                );
                 *on_initialize.lock().unwrap_or_else(PoisonError::into_inner) = Some(request);
                 responder.respond(response)
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |_request: NewSessionRequest, responder, cx: ConnectionTo<Client>| {
+            async move |request: NewSessionRequest, responder, cx: ConnectionTo<Client>| {
                 if on_new_sign_in.as_ref().is_some_and(|file| !file.exists()) {
                     return responder.respond_with_error(agent_client_protocol::Error::auth_required());
                 }
-                let (session, options) = on_new.open();
+                if let Err(refused) =
+                    on_new.check_setup(&request.additional_directories, request.system_prompt.as_ref())
+                {
+                    return responder.respond_with_error(refused);
+                }
+                let (session, options) = on_new.open(&request);
                 if ask_at_new_session {
                     ask_early(&cx, &json!({ "sessionId": session }), Arc::clone(&on_new_answer))?;
                 }
@@ -219,6 +275,24 @@ where
             },
             agent_client_protocol::on_receive_request!(),
         )
+        .on_receive_request(
+            async move |request: ResumeSessionRequest, responder, _cx| {
+                responder.respond_with_result(on_resume.resume(&request))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: ListSessionsRequest, responder, _cx| {
+                responder.respond_with_result(on_list.list(&request))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: DeleteSessionRequest, responder, _cx| {
+                responder.respond_with_result(on_delete.delete(request.session_id))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
         .on_receive_notification(
             async move |_cancel: CancelNotification, _cx| {
                 on_cancel.notify_one();
@@ -232,6 +306,7 @@ where
                 if !opened.has(&request.session_id.0) {
                     return responder.respond_with_error(SchemaError::session_not_found(request.session_id).into());
                 }
+                opened.prompted(&request);
                 let asked = Asked {
                     cancelled: Arc::clone(&cancelled),
                     client: lock(&client).clone(),
@@ -302,34 +377,262 @@ fn close_session(
     Ok(CloseSessionResponse::new())
 }
 
-/// The sessions it opened, with their config options.
+/// The sessions it opened (active, with their config options), and the ones it knows: opened
+/// here or, with a state file, by another process.
 struct Opened {
     next: AtomicU32,
     ids: Mutex<HashMap<String, Option<FakeConfig>>>,
+    known: Mutex<BTreeMap<String, Known>>,
     /// The config options a new session starts with.
     start: Option<FakeConfig>,
     at_config: AtConfig,
     /// It runs as a process ([`Options::exits`]).
     exits: bool,
+    advertised: Advertised,
+    state: Option<PathBuf>,
 }
 
-impl Opened {
-    fn new(start: Option<FakeConfig>, at_config: AtConfig, exits: bool) -> Self {
+/// What the fake agent knows of a session: what it was opened or resumed with, and its prompts.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Known {
+    cwd: String,
+    /// The additional directories it was last opened or resumed with.
+    directories: Vec<String>,
+    /// The system prompt it was last opened or resumed with.
+    system_prompt: Option<String>,
+    /// How many times it was resumed.
+    resumes: u64,
+    /// The text of each prompt, in order.
+    prompts: Vec<String>,
+}
+
+/// How many sessions a page of `session/list` holds.
+const PAGE: usize = 2;
+
+impl Known {
+    fn to_json(&self) -> serde_json::Value {
+        json!({
+            "cwd": self.cwd,
+            "directories": self.directories,
+            "systemPrompt": self.system_prompt,
+            "resumes": self.resumes,
+            "prompts": self.prompts,
+        })
+    }
+
+    fn from_json(value: &serde_json::Value) -> Self {
+        let strings = |key: &str| -> Vec<String> {
+            value[key].as_array().map_or_else(Vec::new, |items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect()
+            })
+        };
         Self {
-            next: AtomicU32::new(0),
-            ids: Mutex::default(),
-            start,
-            at_config,
-            exits,
+            cwd: value["cwd"].as_str().unwrap_or_default().to_owned(),
+            directories: strings("directories"),
+            system_prompt: value["systemPrompt"].as_str().map(str::to_owned),
+            resumes: value["resumes"].as_u64().unwrap_or_default(),
+            prompts: strings("prompts"),
         }
     }
 
+    /// What it was opened or resumed with, as the prompt `setup` says it.
+    fn setup_said(&self) -> String {
+        format!(
+            "system prompt: {}; directories: {}; resumes: {}",
+            self.system_prompt.as_deref().unwrap_or("none"),
+            serde_json::to_string(&self.directories).unwrap_or_default(),
+            self.resumes
+        )
+    }
+}
+
+impl Opened {
+    fn new(
+        start: Option<FakeConfig>,
+        at_config: AtConfig,
+        exits: bool,
+        advertised: Advertised,
+        state: Option<PathBuf>,
+    ) -> Self {
+        let known = state
+            .as_deref()
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|state| {
+                state["sessions"].as_object().map(|sessions| {
+                    sessions
+                        .iter()
+                        .map(|(id, known)| (id.clone(), Known::from_json(known)))
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        Self {
+            next: AtomicU32::new(0),
+            ids: Mutex::default(),
+            known: Mutex::new(known),
+            start,
+            at_config,
+            exits,
+            advertised,
+            state,
+        }
+    }
+
+    /// Writes what it knows to its state file, if it has one.
+    fn save(&self, known: &BTreeMap<String, Known>) {
+        if let Some(file) = &self.state {
+            let sessions: serde_json::Map<String, serde_json::Value> =
+                known.iter().map(|(id, known)| (id.clone(), known.to_json())).collect();
+            if let Err(error) = std::fs::write(file, json!({ "sessions": sessions }).to_string()) {
+                eprintln!("fake-agent: cannot write {}: {error}", file.display());
+            }
+        }
+    }
+
+    /// `-32602` for directories or a system prompt it did not advertise, or a system prompt it
+    /// cannot apply (empty, not text only, not `append`).
+    fn check_setup(
+        &self,
+        directories: &[PathBuf],
+        system_prompt: Option<&SystemPrompt>,
+    ) -> Result<(), agent_client_protocol::Error> {
+        let refused = |why: &str| Err(agent_client_protocol::Error::invalid_params().data(why.to_owned()));
+        if !directories.is_empty() && !self.advertised.additional_directories {
+            return refused("additionalDirectories is not advertised");
+        }
+        if directories.iter().any(|directory| !directory.is_absolute()) {
+            return refused("a directory is not absolute");
+        }
+        if let Some(prompt) = system_prompt {
+            if !self.advertised.system_prompt {
+                return refused("systemPrompt is not advertised");
+            }
+            if prompt.mode != agent_client_protocol::v1::schema::SystemPromptMode::Append
+                || prompt.content.is_empty()
+                || prompt
+                    .content
+                    .iter()
+                    .any(|block| !matches!(block, ContentBlock::Text(_)))
+            {
+                return refused("only a non-empty append of text blocks");
+            }
+        }
+        Ok(())
+    }
+
     /// A new session: its id, and its config options if it has some.
-    fn open(&self) -> (String, Option<Vec<SessionConfigOption>>) {
+    fn open(&self, request: &NewSessionRequest) -> (String, Option<Vec<SessionConfigOption>>) {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         let id = format!("fake-{}-{number}", std::process::id());
         lock(&self.ids).insert(id.clone(), self.start.clone());
+        let mut known = lock(&self.known);
+        known.insert(
+            id.clone(),
+            Known {
+                cwd: request.cwd.display().to_string(),
+                directories: paths(&request.additional_directories),
+                system_prompt: request.system_prompt.as_ref().map(prompt_text),
+                ..Known::default()
+            },
+        );
+        self.save(&known);
         (id, self.start.as_ref().map(FakeConfig::options))
+    }
+
+    /// `session/resume`: a session it knows is active again, with what the request gives.
+    fn resume(&self, request: &ResumeSessionRequest) -> agent_client_protocol::Result<ResumeSessionResponse> {
+        if !self.advertised.resume {
+            return Err(agent_client_protocol::Error::method_not_found());
+        }
+        self.check_setup(&request.additional_directories, request.system_prompt.as_ref())?;
+        let id = request.session_id.0.to_string();
+        let mut known = lock(&self.known);
+        let Some(session) = known.get_mut(&id) else {
+            return Err(SchemaError::session_not_found(request.session_id.clone()).into());
+        };
+        if session.cwd != request.cwd.display().to_string() {
+            return Err(agent_client_protocol::Error::invalid_params().data("another cwd".to_owned()));
+        }
+        session.directories = paths(&request.additional_directories);
+        session.system_prompt = request.system_prompt.as_ref().map(prompt_text);
+        session.resumes += 1;
+        self.save(&known);
+        let config = lock(&self.ids).entry(id).or_insert_with(|| self.start.clone()).clone();
+        Ok(ResumeSessionResponse::new().config_options(config.as_ref().map(FakeConfig::options)))
+    }
+
+    /// `session/list`: the sessions it knows, in the request's `cwd` when given, a page at a time.
+    fn list(&self, request: &ListSessionsRequest) -> agent_client_protocol::Result<ListSessionsResponse> {
+        if !self.advertised.list {
+            return Err(agent_client_protocol::Error::method_not_found());
+        }
+        let start = match &request.cursor {
+            None => 0,
+            Some(cursor) => cursor
+                .strip_prefix("fake-page:")
+                .and_then(|start| start.parse().ok())
+                .ok_or_else(|| agent_client_protocol::Error::invalid_params().data("unknown cursor".to_owned()))?,
+        };
+        let cwd = request.cwd.as_ref().map(|cwd| cwd.display().to_string());
+        let known = lock(&self.known);
+        let matching: Vec<(&String, &Known)> = known
+            .iter()
+            .filter(|(_, session)| cwd.as_ref().is_none_or(|cwd| *cwd == session.cwd))
+            .collect();
+        let sessions = matching
+            .iter()
+            .skip(start)
+            .take(PAGE)
+            .map(|(id, session)| {
+                let info = SessionInfo::new((*id).clone(), PathBuf::from(&session.cwd))
+                    .title(session.prompts.first().cloned())
+                    .updated_at("2026-12-03T10:00:00Z".to_owned());
+                if self.advertised.additional_directories {
+                    info.additional_directories(session.directories.iter().map(PathBuf::from).collect())
+                } else {
+                    info
+                }
+            })
+            .collect();
+        let next = (start + PAGE < matching.len()).then(|| format!("fake-page:{}", start + PAGE));
+        Ok(ListSessionsResponse::new(sessions).next_cursor(next))
+    }
+
+    /// `session/delete`: forgets a session it knows.
+    fn delete(&self, id: SessionId) -> agent_client_protocol::Result<DeleteSessionResponse> {
+        if !self.advertised.delete {
+            return Err(agent_client_protocol::Error::method_not_found());
+        }
+        lock(&self.ids).remove(&*id.0);
+        let mut known = lock(&self.known);
+        if known.remove(&*id.0).is_none() {
+            return Err(SchemaError::session_not_found(id).into());
+        }
+        self.save(&known);
+        Ok(DeleteSessionResponse::new())
+    }
+
+    /// A prompt for one of its sessions: its text is remembered.
+    fn prompted(&self, request: &PromptRequest) {
+        let mut known = lock(&self.known);
+        if let Some(session) = known.get_mut(&*request.session_id.0) {
+            session.prompts.push(prompt_said(&request.prompt));
+            self.save(&known);
+        }
+    }
+
+    /// What it says to `prompt` about `session`: `setup`, what it was last opened or resumed
+    /// with; `prompts`, the text of every prompt it received (JSON).
+    fn said(&self, session: &str, prompt: &str) -> String {
+        let known = lock(&self.known).get(session).cloned().unwrap_or_default();
+        match prompt {
+            "setup" => known.setup_said(),
+            _ => serde_json::to_string(&known.prompts).unwrap_or_default(),
+        }
     }
 
     fn has(&self, id: &str) -> bool {
@@ -393,6 +696,26 @@ impl Opened {
     }
 }
 
+fn paths(paths: &[PathBuf]) -> Vec<String> {
+    paths.iter().map(|path| path.display().to_string()).collect()
+}
+
+/// A system prompt's text, its blocks joined.
+fn prompt_text(prompt: &SystemPrompt) -> String {
+    prompt_said(&prompt.content)
+}
+
+/// The text of `blocks`, joined.
+fn prompt_said(blocks: &[ContentBlock]) -> String {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Signs in with `method`, either of the two, by writing `file`.
 fn authenticate(file: Option<&std::path::Path>, method: &str) -> agent_client_protocol::Result<AuthenticateResponse> {
     match file {
@@ -405,10 +728,31 @@ fn authenticate(file: Option<&std::path::Path>, method: &str) -> agent_client_pr
 }
 
 /// The answer to `initialize`: what it can do, how to sign in.
-fn initialized(version: ProtocolVersion, can_close: bool, sign_in: bool, logout: bool) -> InitializeResponse {
+fn initialized(
+    version: ProtocolVersion,
+    can_close: bool,
+    advertised: Advertised,
+    sign_in: bool,
+    logout: bool,
+) -> InitializeResponse {
     let mut session = SessionCapabilities::new();
     if can_close {
         session = session.close(SessionCloseCapabilities::new());
+    }
+    if advertised.resume {
+        session = session.resume(SessionResumeCapabilities::new());
+    }
+    if advertised.list {
+        session = session.list(SessionListCapabilities::new());
+    }
+    if advertised.delete {
+        session = session.delete(SessionDeleteCapabilities::new());
+    }
+    if advertised.system_prompt {
+        session = session.system_prompt(SessionSystemPromptCapabilities::new());
+    }
+    if advertised.additional_directories {
+        session = session.additional_directories(SessionAdditionalDirectoriesCapabilities::new());
     }
     let mut auth = AgentAuthCapabilities::new();
     if logout {
@@ -532,6 +876,7 @@ async fn turn(
             std::thread::spawn(move || child.wait());
         }
         "client" => say(message(&client_said(client), "msg-1"))?,
+        "setup" | "prompts" => say(message(&asked.opened.said(&session.0, &prompt), "msg-1"))?,
         _ => {
             let advertised = client.is_some_and(|client| client.client_capabilities.plan.is_some());
             say(message("Hello, ", "msg-1"))?;

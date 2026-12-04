@@ -5,11 +5,12 @@
 //!
 //! What an agent asks the user (a permission, a question) is in `requests`: never answered for
 //! them. A session's config options are in `config`; its commands, usage, notices and
-//! compactions in `info`.
+//! compactions in `info`. A session as Gargouille stores it, with its transcript, is in `stored`.
 
 mod config;
 mod info;
 mod requests;
+mod stored;
 
 use std::path::PathBuf;
 
@@ -21,9 +22,14 @@ pub use requests::{
     AnswerError, ChoiceOption, CloseReason, Field, FieldKind, PermissionAnswer, PermissionKind, PermissionOption,
     PermissionRequest, Question, QuestionAnswer, RequestId, TextFormat, Value,
 };
+pub use stored::{
+    AgentDeletion, AgentSession, Entry, SessionAbout, SessionEvent, SessionKey, SessionStatus, SessionSummary,
+    StartOptions, SystemPromptSent, ToolCallContent, Transcript, TranscriptEntry, Usage, Window,
+};
 
 /// A session, as the agent named it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct SessionId(pub String);
 
 impl std::fmt::Display for SessionId {
@@ -76,8 +82,9 @@ pub enum Update {
         /// What the session has cost so far, when the agent says.
         cost: Option<Cost>,
     },
-    /// Something for the user to see now, not part of the conversation: never stored or
-    /// replayed, and nothing depends on it being seen.
+    /// Something for the user to see now, not part of the conversation: the agent never replays
+    /// it, and nothing depends on it being seen. Gargouille's own transcript keeps it where it
+    /// arrived.
     Notice {
         /// How it presents itself.
         severity: NoticeSeverity,
@@ -143,7 +150,8 @@ pub struct MessageChunk {
 }
 
 /// Who a message is from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MessageRole {
     /// The user, as the agent replays it.
     User,
@@ -154,7 +162,7 @@ pub enum MessageRole {
 }
 
 /// A tool call, created or patched: a field left `None` is unchanged.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ToolCall {
     /// Its id, unique in the session.
     pub id: String,
@@ -174,7 +182,8 @@ pub struct ToolCall {
 }
 
 /// Something a tool call shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolContent {
     /// Text, the agent's words.
     Text(String),
@@ -192,7 +201,7 @@ pub enum ToolContent {
 }
 
 /// A file a tool call touches.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Location {
     /// The file, absolute.
     pub path: PathBuf,
@@ -201,7 +210,8 @@ pub struct Location {
 }
 
 /// What kind of tool a call uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolKind {
     /// Reads files or data.
     Read,
@@ -226,7 +236,8 @@ pub enum ToolKind {
 }
 
 /// Where a tool call stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolStatus {
     /// Not started.
     Pending,
@@ -252,7 +263,8 @@ impl ToolStatus {
 }
 
 /// A plan of the agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Plan {
     /// A checklist.
     Items(Vec<PlanEntry>),
@@ -266,7 +278,7 @@ pub enum Plan {
 }
 
 /// One step of a checklist.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlanEntry {
     /// What the step is.
     pub content: String,
@@ -277,7 +289,8 @@ pub struct PlanEntry {
 }
 
 /// How much a plan step matters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PlanPriority {
     /// High.
     High,
@@ -288,7 +301,8 @@ pub enum PlanPriority {
 }
 
 /// Where a plan step stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PlanStatus {
     /// Not started.
     Pending,
@@ -403,8 +417,10 @@ pub struct SessionSupport {
     pub close: bool,
     /// Deletes a session on request.
     pub delete: bool,
-    /// Takes a system prompt for a new session.
+    /// Takes a system prompt (`append`) when a session is opened or resumed.
     pub system_prompt: bool,
+    /// Takes directories beyond the session's folder when a session is opened or resumed.
+    pub additional_directories: bool,
 }
 
 /// A way to sign in to an agent.

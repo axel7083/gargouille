@@ -29,17 +29,26 @@
 //! allowed) when its root is resumed, detached or closed ([`Writer::forget_subagent_activity`]).
 //! A message to or from another session is one entry, patched by id, its chunks appended.
 //!
+//! Background work (`sql/user/0006.sql`, ACP v2): a session keeps the latest list its agent gave
+//! (`sessions.background`; NULL when not reported, or forgotten with its activity, never "nothing
+//! runs"), a tool call its capabilities, and each terminal is one entry, patched, its output kept
+//! apart (`session_terminal_output`) and bounded: its last [`TERMINAL_OUTPUT_KEPT`] bytes, the
+//! oldest dropped (the entry counts both), read on demand ([`Reader::terminal_output`]), never
+//! with a transcript or a window. Bytes appended are written as one piece per write; a snapshot
+//! replaces them all.
+//!
 //! Updates about a session that is no longer stored (deleted meanwhile) are dropped.
 
 use std::path::{Path, PathBuf};
 
 use gargouille_model::agent::{
-    CloseReason, Command, CompactionStatus, ConfigOption, Cost, Entry, Location, MAX_BLOCK_BYTES, MAX_PROMPT_BYTES,
-    MessageRole, Patch, PermissionAnswer, PermissionCommand, PermissionOption, PermissionRequest, Plan, PromptBlock,
-    PromptContent, Question, QuestionAnswer, RequestId, ResourceBody, SessionAbout, SessionContent, SessionId,
-    SessionKey, SessionMessage, SessionState, SessionStatus, SessionSummary, Subagent, SubagentCapabilities,
-    SubagentState, SubagentUpdate, SummaryContent, SystemPromptSent, ToolCall, ToolCallContent, ToolContent, ToolKind,
-    ToolStatus, Transcript, TranscriptEntry, Update, Usage, Window,
+    BackgroundWork, CloseReason, Command, CompactionStatus, ConfigOption, Cost, Entry, Location, MAX_BLOCK_BYTES,
+    MAX_PROMPT_BYTES, MessageRole, Patch, PermissionAnswer, PermissionCommand, PermissionOption, PermissionRequest,
+    Plan, PromptBlock, PromptContent, Question, QuestionAnswer, RequestId, ResourceBody, SessionAbout, SessionContent,
+    SessionId, SessionKey, SessionMessage, SessionState, SessionStatus, SessionSummary, Subagent, SubagentCapabilities,
+    SubagentState, SubagentUpdate, SummaryContent, SystemPromptSent, Terminal, TerminalCapabilities, TerminalUpdate,
+    ToolCall, ToolCallContent, ToolCapabilities, ToolContent, ToolKind, ToolStatus, Transcript, TranscriptEntry,
+    Update, Usage, Window,
 };
 use gargouille_model::{ItemKey, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -48,6 +57,10 @@ use sha2::{Digest as _, Sha256};
 
 use crate::read::parse;
 use crate::{Entity, Error, Reader, Result, Writer};
+
+/// How many bytes of a terminal's output are kept: its last ones. A process writing more (a dev
+/// server running for hours) has its oldest bytes dropped.
+pub const TERMINAL_OUTPUT_KEPT: usize = 256 * 1024;
 
 /// A session to store.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +94,7 @@ macro_rules! summary_columns {
     () => {
         "id, agent, agent_session, folder, additional_directories, about_kind, about, title, agent_title, created_at,
          updated_at, last_message_at, done_at, unread, system_prompt_sent, status, parent, subagent_title,
-         subagent_description, subagent_cancel, subagent_state"
+         subagent_description, subagent_cancel, subagent_state, background"
     };
 }
 
@@ -178,6 +191,15 @@ pub(crate) mod sql {
          LEFT JOIN session_tool_bodies b ON b.session = e.session AND b.seq = e.seq
          WHERE e.session = ?1 ORDER BY e.seq DESC LIMIT ?2"
     );
+    /// A terminal's output kept, in order.
+    pub(crate) const TERMINAL_OUTPUT: &str =
+        "SELECT data FROM session_terminal_output WHERE session = ?1 AND seq = ?2 ORDER BY idx";
+    /// A terminal's pieces of output, oldest first, with their sizes (not their bytes).
+    pub(crate) const TERMINAL_OUTPUT_ROWS: &str =
+        "SELECT idx, length(data) FROM session_terminal_output WHERE session = ?1 AND seq = ?2 ORDER BY idx";
+    /// The place of a terminal's next piece of output.
+    pub(crate) const TERMINAL_OUTPUT_NEXT: &str =
+        "SELECT coalesce(max(idx) + 1, 0) FROM session_terminal_output WHERE session = ?1 AND seq = ?2";
     /// The `?3` entries before `?2`, last first, without bodies.
     pub(crate) const ENTRIES_BEFORE: &str = concat!(
         "SELECT ",
@@ -239,6 +261,8 @@ struct StoredCall<'a> {
     content: Option<&'a [ToolContent]>,
     locations: Option<&'a [Location]>,
     raw_input: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capabilities: Option<ToolCapabilities>,
 }
 
 /// A permission request as stored: like [`PermissionRequest`].
@@ -279,6 +303,7 @@ fn kind_of(entry: &Entry) -> &'static str {
         Entry::Notice { .. } => "notice",
         Entry::Compaction { .. } => "compaction",
         Entry::SessionMessage { .. } => "session_message",
+        Entry::Terminal(_) => "terminal",
     }
 }
 
@@ -560,7 +585,9 @@ impl Writer<'_> {
 
     /// What session `key`'s sub-agents (all its descendants) may do and what their work does is
     /// no longer known: its agent is resumed, detached or closed. Their state becomes
-    /// [`SubagentState::Unknown`] and nothing is allowed, until their parent tells again.
+    /// [`SubagentState::Unknown`] and nothing is allowed, until their parent tells again; what
+    /// the session and its descendants run in the background is not known either (NULL), until
+    /// their agent lists it again.
     ///
     /// # Errors
     ///
@@ -580,6 +607,22 @@ impl Writer<'_> {
             .collect::<rusqlite::Result<_>>()?;
         for id in changed {
             self.touch(Entity::Session, id.to_string());
+        }
+        // What the tree runs in the background: not known either (the agent lists it again).
+        let forgotten: Vec<i64> = self
+            .transaction
+            .prepare_cached(
+                "WITH RECURSIVE down (id) AS (
+                   SELECT ?1
+                   UNION SELECT s.id FROM sessions s JOIN down ON s.parent = down.id)
+                 UPDATE sessions SET background = NULL, rev = ?2
+                 WHERE id IN down AND background IS NOT NULL RETURNING id",
+            )?
+            .query_map(params![key.0, self.revision.0], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in forgotten {
+            self.touch(Entity::Session, id.to_string());
+            self.touch(Entity::Transcript, id.to_string());
         }
         Ok(())
     }
@@ -1140,6 +1183,9 @@ impl Writer<'_> {
             Update::SessionMessage(SessionMessage { id, .. }) | Update::SessionMessageChunk { id, .. } => {
                 self.patched_session_message(key, id, &[update], now)
             }
+            Update::Background(listed) => self.background_listed(key, listed.as_deref()),
+            Update::Terminal(update) => self.terminal_patched(key, update, now),
+            Update::TerminalOutput { id, data } => self.terminal_appended(key, id, 0, &[data.as_bytes()], now),
             Update::RequestClosed { id, why } => {
                 // A permission request or a question: never both.
                 if !self.patch_request(key, "permission", *id, now, |entry| close_request(entry, *why))? {
@@ -1413,7 +1459,10 @@ impl Writer<'_> {
             | Update::RequestClosed { .. }
             | Update::Subagent(_)
             | Update::SessionMessage(_)
-            | Update::SessionMessageChunk { .. } => Ok(()),
+            | Update::SessionMessageChunk { .. }
+            | Update::Background(_)
+            | Update::Terminal(_)
+            | Update::TerminalOutput { .. } => Ok(()),
         }
     }
 
@@ -1612,6 +1661,9 @@ impl Writer<'_> {
                 .and_then(|patch| patch.locations.as_deref())
                 .or_else(|| stored_call.and_then(|call| call.locations.as_deref())),
             raw_input: None,
+            capabilities: given(|patch| patch.capabilities.is_some())
+                .and_then(|patch| patch.capabilities)
+                .or_else(|| stored_call.and_then(|call| call.capabilities)),
         };
         let light = to_json(&StoredEntry::ToolCall(light), "session_entries.content")?;
         let seq = match &stored {
@@ -1705,6 +1757,11 @@ impl Writer<'_> {
                 asked.raw_input.as_deref(),
                 stored.and_then(|call| call.raw_input.as_deref()),
             ),
+            capabilities: unless_same(
+                asked.capabilities.as_ref(),
+                stored.and_then(|call| call.capabilities.as_ref()),
+            )
+            .copied(),
         })
     }
 
@@ -1739,6 +1796,205 @@ impl Writer<'_> {
             Some(seq) => self.put_entry(key, seq, &entry, now),
             None => self.insert_entry(key, Some(id), &entry, now).map(drop),
         }
+    }
+
+    /// The latest background list of session `key` (`None`: not reported): its row, when it
+    /// changes.
+    fn background_listed(&mut self, key: SessionKey, listed: Option<&[BackgroundWork]>) -> Result<()> {
+        let listed = listed
+            .map(|listed| to_json(&listed, "sessions.background"))
+            .transpose()?;
+        let changed = self
+            .transaction
+            .prepare_cached("UPDATE sessions SET background = ?2, rev = ?3 WHERE id = ?1 AND background IS NOT ?2")?
+            .execute(params![key.0, listed, self.revision.0])?;
+        if changed > 0 {
+            self.touch(Entity::Session, key.0.to_string());
+            self.touch(Entity::Transcript, key.0.to_string());
+        }
+        Ok(())
+    }
+
+    /// Terminal `id` of session `key`: its place and entry, as stored; one first seen has no
+    /// place yet and nothing known.
+    fn terminal_entry(&self, key: SessionKey, id: &str) -> Result<(Option<i64>, Terminal)> {
+        match self.latest(key, "terminal", id)? {
+            Some((seq, content)) => match from_json(&content, "session_entries.content")? {
+                Entry::Terminal(terminal) => Ok((Some(seq), terminal)),
+                _ => Err(Error::Corrupt {
+                    column: "session_entries.content",
+                    reason: "a terminal entry that is not a terminal".into(),
+                }),
+            },
+            None => Ok((
+                None,
+                Terminal {
+                    id: id.to_owned(),
+                    ..Terminal::default()
+                },
+            )),
+        }
+    }
+
+    /// Writes `terminal`'s entry at `seq`, or a new one; its place.
+    fn put_terminal(&mut self, key: SessionKey, seq: Option<i64>, terminal: Terminal, now: Timestamp) -> Result<i64> {
+        let id = terminal.id.clone();
+        let entry = Entry::Terminal(terminal);
+        match seq {
+            Some(seq) => self.put_entry(key, seq, &entry, now).map(|()| seq),
+            None => self.insert_entry(key, Some(&id), &entry, now),
+        }
+    }
+
+    /// A terminal patched: its entry; its output replaced when the patch gives one (its last
+    /// bytes kept).
+    fn terminal_patched(&mut self, key: SessionKey, update: &TerminalUpdate, now: Timestamp) -> Result<()> {
+        let (seq, mut terminal) = self.terminal_entry(key, &update.id)?;
+        apply_patch_option(&mut terminal.command, &update.command);
+        apply_patch_option(&mut terminal.cwd, &update.cwd);
+        apply_patch_option(&mut terminal.size, &update.size);
+        apply_patch_option(&mut terminal.exit, &update.exit);
+        apply_patch(
+            &mut terminal.capabilities,
+            &update.capabilities,
+            TerminalCapabilities::default,
+        );
+        let output = match &update.output {
+            Patch::Unchanged => None,
+            Patch::Cleared => Some(&[][..]),
+            Patch::Set(data) => Some(data.as_bytes()),
+        };
+        let kept = output.map(|output| &output[output.len().saturating_sub(TERMINAL_OUTPUT_KEPT)..]);
+        if let (Some(output), Some(kept)) = (output, kept) {
+            terminal.output_bytes = kept.len() as u64;
+            terminal.output_dropped = (output.len() - kept.len()) as u64;
+        }
+        let seq = self.put_terminal(key, seq, terminal, now)?;
+        if let Some(kept) = kept {
+            self.transaction
+                .prepare_cached("DELETE FROM session_terminal_output WHERE session = ?1 AND seq = ?2")?
+                .execute(params![key.0, seq])?;
+            if !kept.is_empty() {
+                self.transaction
+                    .prepare_cached(
+                        "INSERT INTO session_terminal_output (session, seq, idx, data) VALUES (?1, ?2, 0, ?3)",
+                    )?
+                    .execute(params![key.0, seq, kept])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Appends `pieces`, bytes terminal `id` of session `key` wrote, in order, as one piece (see
+    /// the module), after `skipped` bytes it wrote before them that are already dropped (the
+    /// caller kept only the last ones): a terminal first seen is created. Only its last
+    /// [`TERMINAL_OUTPUT_KEPT`] bytes are kept: the oldest are dropped, and counted. After such a
+    /// gap (`skipped` > 0), or with as many bytes as are kept, what was kept is all dropped first
+    /// (counted): new bytes are never stitched after older ones across a gap. Nothing happens
+    /// when the session is not stored.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails or the stored entry is corrupt.
+    pub fn append_terminal_output(
+        &mut self,
+        key: SessionKey,
+        id: &str,
+        skipped: u64,
+        pieces: &[&[u8]],
+        now: Timestamp,
+    ) -> Result<()> {
+        if self.has_session(key)? {
+            self.terminal_appended(key, id, skipped, pieces, now)?;
+        }
+        Ok(())
+    }
+
+    fn terminal_appended(
+        &mut self,
+        key: SessionKey,
+        id: &str,
+        skipped: u64,
+        pieces: &[&[u8]],
+        now: Timestamp,
+    ) -> Result<()> {
+        let (seq, mut terminal) = self.terminal_entry(key, id)?;
+        let total: usize = pieces.iter().map(|piece| piece.len()).sum();
+        // Of these, only the last bytes can be kept.
+        let mut skip = total.saturating_sub(TERMINAL_OUTPUT_KEPT);
+        let mut data = Vec::with_capacity(total - skip);
+        for piece in pieces {
+            let from = skip.min(piece.len());
+            skip -= from;
+            data.extend_from_slice(&piece[from..]);
+        }
+        let mut dropped = terminal.output_dropped + skipped + (total - data.len()) as u64;
+        // After a gap (bytes already dropped), or as many as are kept: what was kept goes, all of
+        // it, never stitched before these.
+        let replaced = skipped > 0 || data.len() >= TERMINAL_OUTPUT_KEPT;
+        if replaced {
+            dropped += terminal.output_bytes;
+            terminal.output_bytes = 0;
+        }
+        // Room made: the oldest pieces deleted, the last one dropped from trimmed.
+        let mut kept = usize::try_from(terminal.output_bytes).unwrap_or(usize::MAX) + data.len();
+        let (mut deleted, mut trimmed) = (Vec::new(), None);
+        if let Some(seq) = seq
+            && !replaced
+            && kept > TERMINAL_OUTPUT_KEPT
+        {
+            let mut statement = self.transaction.prepare_cached(sql::TERMINAL_OUTPUT_ROWS)?;
+            let mut rows = statement.query(params![key.0, seq])?;
+            while kept > TERMINAL_OUTPUT_KEPT {
+                let Some(row) = rows.next()? else { break };
+                let (idx, len): (i64, i64) = (row.get(0)?, row.get(1)?);
+                let len = usize::try_from(len).unwrap_or(0);
+                if kept - len >= TERMINAL_OUTPUT_KEPT {
+                    deleted.push(idx);
+                    kept -= len;
+                    dropped += len as u64;
+                } else {
+                    let cut = kept - TERMINAL_OUTPUT_KEPT;
+                    trimmed = Some((idx, cut));
+                    kept -= cut;
+                    dropped += cut as u64;
+                }
+            }
+        }
+        terminal.output_bytes = kept as u64;
+        terminal.output_dropped = dropped;
+        let known = seq.is_some();
+        let seq = self.put_terminal(key, seq, terminal, now)?;
+        if replaced && known {
+            self.transaction
+                .prepare_cached("DELETE FROM session_terminal_output WHERE session = ?1 AND seq = ?2")?
+                .execute(params![key.0, seq])?;
+        }
+        for idx in deleted {
+            self.transaction
+                .prepare_cached("DELETE FROM session_terminal_output WHERE session = ?1 AND seq = ?2 AND idx = ?3")?
+                .execute(params![key.0, seq, idx])?;
+        }
+        if let Some((idx, cut)) = trimmed {
+            self.transaction
+                .prepare_cached(
+                    "UPDATE session_terminal_output SET data = substr(data, ?4 + 1)
+                     WHERE session = ?1 AND seq = ?2 AND idx = ?3",
+                )?
+                .execute(params![key.0, seq, idx, i64::try_from(cut).unwrap_or(i64::MAX)])?;
+        }
+        if !data.is_empty() {
+            let next: i64 = self
+                .transaction
+                .prepare_cached(sql::TERMINAL_OUTPUT_NEXT)?
+                .query_row(params![key.0, seq], |row| row.get(0))?;
+            self.transaction
+                .prepare_cached(
+                    "INSERT INTO session_terminal_output (session, seq, idx, data) VALUES (?1, ?2, ?3, ?4)",
+                )?
+                .execute(params![key.0, seq, next, data])?;
+        }
+        Ok(())
     }
 
     /// Patches the latest request entry of `kind` with id `id` in session `key`, when there is one:
@@ -1847,9 +2103,11 @@ fn merge_tool_call(stored: &mut ToolCall, patch: ToolCall) {
         content,
         locations,
         raw_input,
+        capabilities,
         appended,
     } = patch;
     stored.title = title.or(stored.title.take());
+    stored.capabilities = capabilities.or(stored.capabilities);
     stored.kind = kind.or(stored.kind);
     stored.status = status.or(stored.status);
     stored.content = content.or(stored.content.take());
@@ -2020,6 +2278,32 @@ impl Reader<'_> {
     /// When the query fails or a stored value is corrupt.
     pub fn tool_call_content(&self, key: SessionKey, seq: i64) -> Result<Option<ToolCallContent>> {
         tool_body(self.connection, key, seq)
+    }
+
+    /// The output kept of terminal `seq` of session `key`: its last bytes (see
+    /// [`TERMINAL_OUTPUT_KEPT`]; the entry says how many were dropped). `None` when there is no
+    /// such terminal.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn terminal_output(&self, key: SessionKey, seq: i64) -> Result<Option<Vec<u8>>> {
+        let terminal: Option<i64> = self
+            .connection
+            .prepare_cached("SELECT 1 FROM session_entries WHERE session = ?1 AND seq = ?2 AND kind = 'terminal'")?
+            .query_row(params![key.0, seq], |row| row.get(0))
+            .optional()?;
+        if terminal.is_none() {
+            return Ok(None);
+        }
+        let mut statement = self.connection.prepare_cached(sql::TERMINAL_OUTPUT)?;
+        let mut rows = statement.query(params![key.0, seq])?;
+        let mut output = Vec::new();
+        while let Some(row) = rows.next()? {
+            let piece: Vec<u8> = row.get(0)?;
+            output.extend_from_slice(&piece);
+        }
+        Ok(Some(output))
     }
 
     fn read_transcript(&self, key: SessionKey, window: Option<Window>) -> Result<Option<Transcript>> {
@@ -2364,11 +2648,11 @@ struct Head {
 /// (`sql::TRANSCRIPT_SESSION`).
 fn head_from(row: &Row<'_>) -> Result<Head> {
     let summary = summary_from(row)?;
-    let system_prompt: Option<String> = row.get(21)?;
-    let config_options: Option<String> = row.get(22)?;
-    let commands: Option<String> = row.get(23)?;
-    let (used, size): (Option<i64>, Option<i64>) = (row.get(24)?, row.get(25)?);
-    let (amount, currency): (Option<f64>, Option<String>) = (row.get(26)?, row.get(27)?);
+    let system_prompt: Option<String> = row.get(22)?;
+    let config_options: Option<String> = row.get(23)?;
+    let commands: Option<String> = row.get(24)?;
+    let (used, size): (Option<i64>, Option<i64>) = (row.get(25)?, row.get(26)?);
+    let (amount, currency): (Option<f64>, Option<String>) = (row.get(27)?, row.get(28)?);
     Ok(Head {
         summary,
         system_prompt,
@@ -2425,6 +2709,10 @@ fn summary_from(row: &Row<'_>) -> Result<SessionSummary> {
         status: parse::<SessionStatus>(&status, "sessions.status")?,
         parent: row.get::<_, Option<i64>>(16)?.map(SessionKey),
         subagent: subagent_from(row)?,
+        background: row
+            .get::<_, Option<String>>(21)?
+            .map(|listed| from_json(&listed, "sessions.background"))
+            .transpose()?,
     })
 }
 

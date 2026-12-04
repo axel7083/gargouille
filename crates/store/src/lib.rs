@@ -24,7 +24,7 @@ use gargouille_model::Revision;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior};
 
 pub use read::{ConnectionRow, Details, EntryRow, FeedRow, Reader, Tier, UserState, WriteRow};
-pub use sessions::NewSession;
+pub use sessions::{NewSession, TERMINAL_OUTPUT_KEPT};
 pub use write::{FeedCursor, Origin, Writer};
 
 /// The cache's schema version: bump it with any change to `sql/cache.sql`.
@@ -47,6 +47,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../sql/user/0003.sql"),
     include_str!("../sql/user/0004.sql"),
     include_str!("../sql/user/0005.sql"),
+    include_str!("../sql/user/0006.sql"),
 ];
 const READERS: usize = 3;
 

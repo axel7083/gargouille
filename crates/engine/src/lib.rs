@@ -625,6 +625,40 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { agents::cancel_subagent(&shared, child).await }))
     }
 
+    /// Cancels tool call `id` of `session` (or of a sub-agent's session, through its tree's
+    /// agent) on its own, without cancelling the rest of its work: ACP v2 only, and only while the
+    /// tool call allows it
+    /// ([`ToolCapabilities::cancel`](gargouille_model::agent::ToolCapabilities::cancel)).
+    /// Resolves once the agent accepted: its final status, published and stored as it comes,
+    /// says the work stopped (cancelled, or completed or failed when it finished first).
+    /// [`Error::Agent`] with [`AgentFailure::Unsupported`] when it does not allow it now, has
+    /// ended, or its agent speaks ACP v1 (nothing is sent); the agent's refusal otherwise;
+    /// [`Error::NotRunning`] when no agent runs it.
+    pub fn cancel_tool_call(&self, session: SessionKey, id: String) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(async move { agents::cancel_tool_call(&shared, session, id).await }))
+    }
+
+    /// Stops the process of terminal `id` of `session` (or of a sub-agent's session), as
+    /// [`Engine::cancel_tool_call`]: while the terminal allows it
+    /// ([`TerminalCapabilities::cancel`](gargouille_model::agent::TerminalCapabilities::cancel));
+    /// its exit status confirms; its output stays.
+    pub fn cancel_terminal(&self, session: SessionKey, id: String) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(async move { agents::cancel_terminal(&shared, session, id).await }))
+    }
+
+    /// The output kept of the terminal that is entry `seq` of `session`'s transcript: its last
+    /// bytes, as the process wrote them (the entry says how many more were dropped); read when the
+    /// user opens it, never with a transcript. `None` when there is no such terminal.
+    pub fn terminal_output(&self, session: SessionKey, seq: i64) -> Handle<Option<Vec<u8>>> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                shared
+                    .store(move |store| store.read(|r| r.terminal_output(session, seq)))
+                    .await
+            })
+        })
+    }
+
     /// Stored session `session` with its whole transcript (tool calls with their body); `None`
     /// when it is not stored. An open transcript reads a window of it instead
     /// ([`Engine::session_window`]).

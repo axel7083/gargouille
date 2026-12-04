@@ -35,6 +35,8 @@ pub(super) fn update(update: acp::SessionUpdate) -> Update {
             content: Some(call.content.into_iter().map(tool_content).collect()),
             locations: Some(call.locations.into_iter().map(location).collect()),
             raw_input: call.raw_input.as_ref().map(Json::to_string),
+            // v1 has none.
+            capabilities: None,
             appended: Vec::new(),
         }),
         acp::SessionUpdate::ToolCallUpdate(update) => Update::ToolCall(tool_call_update(update)),
@@ -151,6 +153,8 @@ fn subagent(update: acp::SubagentUpdate) -> SubagentUpdate {
             cancel: capabilities.cancel.is_some(),
         }),
         state: map_patch(patch(update.state), subagent_state),
+        // Background work is ACP v2 only.
+        background: None,
     }
 }
 
@@ -341,6 +345,8 @@ pub(super) fn tool_call_update(update: acp::ToolCallUpdate) -> ToolCall {
             .locations
             .map(|locations| locations.into_iter().map(location).collect()),
         raw_input: update.fields.raw_input.as_ref().map(Json::to_string),
+        // v1 has none.
+        capabilities: None,
         appended: Vec::new(),
     }
 }

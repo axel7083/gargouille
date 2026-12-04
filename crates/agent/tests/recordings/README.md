@@ -12,7 +12,9 @@ prompt with a PNG of one pixel attached with `:image` and a resource link with `
 `subagents` (the prompts `subagents` and `subagent-ask`: children and a grandchild, messages between
 sessions, the child's permission allowed and its question declined), and `v2` (`fake-agent
 --protocol 2`, in ACP v2: messages, a tool call created and patched, a plan, a permission allowed,
-the agent's states). The others were recorded in v1, before the client asked for v2: they replay
+the agent's states), and `background` (`fake-agent --protocol 2 --close`, in ACP v2: a tool call and a
+terminal listed as background work, each cancelled on its own with `:cancel-tool` and
+`:cancel-terminal`, a turn cancelled while work is listed, the session closed with work listed). The others were recorded in v1, before the client asked for v2: they replay
 as a v1 agent answers a client asking for v2.
 
 ## Format
@@ -48,7 +50,8 @@ With `--resume`, the session is not new: the agent resumes one opened before in 
 
 A line is a prompt; `:cancel` cancels the turn, `:set <config id> <value>` sets a config option,
 `:image <file> [MIME type]` and `:link <uri> <name>` attach an image and a resource link to the
-next prompt (sent only when the agent takes them, as Gargouille sends them), `:quit` stops. A permission request takes an option's number, or `c`; a question form takes each
+next prompt (sent only when the agent takes them, as Gargouille sends them), `:cancel-tool <id>` and
+`:cancel-terminal <id>` cancel a tool call or a terminal on its own (ACP v2), `:quit` stops. A permission request takes an option's number, or `c`; a question form takes each
 field (empty: its default; `:decline`, `:cancel`). One recording per path through a conversation.
 
 A recording replayed through Gargouille's connection must contain what Gargouille sends: the

@@ -27,19 +27,42 @@
 //! work) answers nothing for the user: only the tool calls not yet ended are told cancelled, as a
 //! hint the agent's own updates replace. A turn failing without the agent saying it ended (it
 //! stopped, crashed) is told idle, `error`, when the agent last told it running.
+//!
+//! Background work (ACP v2 only) is followed per session ([`Work`]): the latest list the agent
+//! gave, whether it ever gave one, the tool calls not ended that may be cancelled or show a
+//! terminal, the terminals not exited that may be stopped, and what of the list ended since. A
+//! child's list its parent mirrors in an announcement ([`SubagentUpdate::background`]) counts
+//! only once the announcement is accepted: refused, it is not given on, its list with it (a
+//! session never writes the list of another than its own child). A list is given on only once
+//! the agent reported one, and only when it changes (a mirrored one the same as before is dropped
+//! from the announcement); an agent that reported one and then leaves it out (ACP says it must
+//! not) is told not reporting ([`Update::Background`] `None`), logged: what runs is not known
+//! until it lists again.
+//! Cancelling a turn (or a child's work) skips the tool calls in the session's latest list and
+//! those showing a listed terminal, which keep running; while the list is not known after having
+//! been reported, none is told cancelled (foreground and background cannot be told apart). A
+//! session closed (the agent answered) has what its tree listed and did not end told stopped:
+//! tool calls cancelled, terminals exited with nothing known of how, the list emptied. Work not
+//! listed is never told abandoned: the agent says what ends.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gargouille_model::agent::{
-    AgentFailure, AnswerError, CloseReason, ConfigOption, Event, MAX_SUBAGENTS, Patch, PermissionAnswer,
-    PermissionRequest, Question, QuestionAnswer, RequestId, SessionId, SessionState, StopReason, SubagentState,
-    SubagentStop, ToolCall, ToolStatus, TurnError, Update,
+    AgentFailure, AnswerError, BackgroundWork, CloseReason, ConfigOption, Event, ExitStatus, MAX_SUBAGENTS, Patch,
+    PermissionAnswer, PermissionRequest, Question, QuestionAnswer, RequestId, SessionId, SessionState, StopReason,
+    SubagentState, SubagentStop, SubagentUpdate, TerminalCapabilities, TerminalUpdate, ToolCall, ToolCapabilities,
+    ToolContent, ToolStatus, TurnError, Update,
 };
 use tokio::sync::oneshot;
 
 use crate::{Error, Result, lock};
+
+/// How many tool calls (or terminals) of a session are followed at most for what they allow and
+/// show: a runaway agent does not fill the memory. Beyond, a new one is not followed (it cannot
+/// be cancelled here).
+const MAX_FOLLOWED: usize = 4096;
 
 /// Where what an agent streams goes.
 pub(crate) type OnEvent = Arc<dyn Fn(Event) + Send + Sync>;
@@ -86,6 +109,196 @@ struct Inner {
     told: bool,
     /// Over ACP v2, the sessions the agent last told running or requiring action.
     active: HashSet<SessionId>,
+    /// Each session's background work, and what of its own it allows (ACP v2).
+    work: HashMap<SessionId, Work>,
+}
+
+/// A session's background work as the agent tells it, and what its tool calls and terminals
+/// allow.
+#[derive(Default)]
+struct Work {
+    /// The agent gave a list for the session, once at least: from then on it must give one on
+    /// every state.
+    reported: bool,
+    /// The latest list; `None`: not reported (now).
+    listed: Option<Vec<BackgroundWork>>,
+    /// What of `listed` ended since it was given: a tool call's final status, a terminal's exit.
+    ended: HashSet<BackgroundWork>,
+    /// The tool calls not ended that may be cancelled or show terminals.
+    calls: HashMap<String, Call>,
+    /// The terminals not exited that may be stopped.
+    terminals: HashSet<String>,
+}
+
+/// A tool call not ended, as last told.
+#[derive(Default)]
+struct Call {
+    cancel: bool,
+    /// The terminals it shows.
+    terminals: Vec<String>,
+}
+
+impl Work {
+    fn lists(&self, item: &BackgroundWork) -> bool {
+        self.listed.as_ref().is_some_and(|listed| listed.contains(item))
+    }
+
+    /// Whether tool call `id` is background work: listed, or showing a listed terminal.
+    fn in_background(&self, id: &str) -> bool {
+        self.lists(&BackgroundWork::ToolCall(id.to_owned()))
+            || self.calls.get(id).is_some_and(|call| {
+                call.terminals
+                    .iter()
+                    .any(|terminal| self.lists(&BackgroundWork::Terminal(terminal.clone())))
+            })
+    }
+
+    /// A new list, or none: whether it is given on (it changes what was told).
+    fn list(&mut self, session: &SessionId, listed: Option<&Vec<BackgroundWork>>) -> bool {
+        match (self.reported, listed) {
+            // Never reported: nothing to tell.
+            (false, None) => return false,
+            (true, listed) if self.listed.as_ref() == listed => return false,
+            (true, None) => {
+                tracing::warn!(%session, "the agent no longer lists its background work: not known until it does");
+            }
+            _ => {}
+        }
+        self.reported = true;
+        self.listed = listed.cloned();
+        match &self.listed {
+            Some(listed) => self.ended.retain(|item| listed.contains(item)),
+            None => self.ended.clear(),
+        }
+        true
+    }
+
+    /// Follows tool call `call`: what it allows and shows while not ended.
+    fn tool_call(&mut self, call: &ToolCall) {
+        if call.status.is_some_and(ToolStatus::is_final) {
+            self.calls.remove(&call.id);
+            let item = BackgroundWork::ToolCall(call.id.clone());
+            if self.lists(&item) {
+                self.ended.insert(item);
+            }
+            return;
+        }
+        let shows = |content: &[ToolContent]| -> Vec<String> {
+            content
+                .iter()
+                .filter_map(|content| match content {
+                    ToolContent::Terminal(id) => Some(id.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        if call.capabilities.is_none() && call.content.is_none() && call.appended.is_empty() {
+            return;
+        }
+        let followed = self.calls.len();
+        let entry = self.calls.entry(call.id.clone());
+        let known = matches!(entry, std::collections::hash_map::Entry::Occupied(_));
+        if !known && followed >= MAX_FOLLOWED {
+            tracing::warn!(id = %call.id, "too many tool calls followed: this one cannot be cancelled here");
+            return;
+        }
+        let followed = entry.or_default();
+        if let Some(ToolCapabilities { cancel }) = call.capabilities {
+            followed.cancel = cancel;
+        }
+        if let Some(content) = &call.content {
+            followed.terminals = shows(content);
+        }
+        followed.terminals.extend(shows(&call.appended));
+        if !followed.cancel && followed.terminals.is_empty() {
+            self.calls.remove(&call.id);
+        }
+    }
+
+    /// Follows terminal `terminal`: whether it may be stopped while it runs.
+    fn terminal(&mut self, terminal: &TerminalUpdate) {
+        let item = BackgroundWork::Terminal(terminal.id.clone());
+        match &terminal.exit {
+            Patch::Set(_) => {
+                self.terminals.remove(&terminal.id);
+                if self.lists(&item) {
+                    self.ended.insert(item);
+                }
+                return;
+            }
+            Patch::Cleared => {
+                self.ended.remove(&item);
+            }
+            Patch::Unchanged => {}
+        }
+        match &terminal.capabilities {
+            Patch::Set(TerminalCapabilities { cancel: true }) => {
+                if self.terminals.len() < MAX_FOLLOWED {
+                    self.terminals.insert(terminal.id.clone());
+                } else {
+                    tracing::warn!(id = %terminal.id, "too many terminals followed: this one cannot be stopped here");
+                }
+            }
+            Patch::Set(_) | Patch::Cleared => {
+                self.terminals.remove(&terminal.id);
+            }
+            Patch::Unchanged => {}
+        }
+    }
+
+    /// What the session listed and did not end, told stopped (its session closed): tool calls
+    /// cancelled (those showing a listed terminal too), each once, terminals exited, nothing known
+    /// of how; then the list emptied, when it was not.
+    fn stopped<'a>(&'a self, session: &SessionId) -> Vec<Event> {
+        let Some(listed) = &self.listed else {
+            return Vec::new();
+        };
+        let on = |update| Event {
+            session: Some(session.clone()),
+            update,
+        };
+        // Each tool call told once: listed and showing a listed terminal, or showing several.
+        let mut told: HashSet<&str> = HashSet::new();
+        let mut cancelled = |id: &'a str| {
+            told.insert(id).then(|| {
+                on(Update::ToolCall(ToolCall {
+                    id: id.to_owned(),
+                    status: Some(ToolStatus::Cancelled),
+                    capabilities: Some(ToolCapabilities::default()),
+                    ..ToolCall::default()
+                }))
+            })
+        };
+        let mut events = Vec::new();
+        for item in listed.iter().filter(|item| !self.ended.contains(*item)) {
+            match item {
+                BackgroundWork::ToolCall(id) => events.extend(cancelled(id)),
+                BackgroundWork::Terminal(id) => {
+                    events.push(on(Update::Terminal(TerminalUpdate {
+                        id: id.clone(),
+                        exit: Patch::Set(ExitStatus::default()),
+                        capabilities: Patch::Set(TerminalCapabilities::default()),
+                        ..TerminalUpdate::default()
+                    })));
+                    let mut showing: Vec<&String> = self
+                        .calls
+                        .iter()
+                        .filter(|(_, call)| call.terminals.contains(id))
+                        .map(|(call, _)| call)
+                        .collect();
+                    showing.sort();
+                    events.extend(showing.into_iter().filter_map(|call| cancelled(call)));
+                }
+                // A child stops with its parent: its own list says what it ran.
+                BackgroundWork::Subagent(_) | BackgroundWork::Other { .. } => {}
+            }
+        }
+        // Already empty: not told again.
+        if !listed.is_empty() {
+            events.push(on(Update::Background(Some(Vec::new()))));
+        }
+        events
+    }
 }
 
 /// A child session, as its parent last told.
@@ -120,6 +333,45 @@ impl Inner {
             at = parent;
         }
         true
+    }
+
+    /// `outer` announced `update`, accepted: what is followed of the child. Gives the child and
+    /// whether its work was cancelled when its state ends it, and whether the list it mirrors is
+    /// the same as before (not given on again).
+    fn announced(&mut self, outer: &SessionId, update: &SubagentUpdate) -> (Option<(SessionId, bool)>, bool) {
+        let child = self.children.entry(update.child.clone()).or_insert_with(|| Child {
+            parent: outer.clone(),
+            cancel: false,
+        });
+        match &update.capabilities {
+            Patch::Set(capabilities) => child.cancel = capabilities.cancel,
+            Patch::Cleared => child.cancel = false,
+            Patch::Unchanged => {}
+        }
+        // Being cancelled until its work is done: a `running` or `requires_action` told meanwhile
+        // was on its way before the cancel was read.
+        let mut ended = None;
+        match &update.state {
+            Patch::Set(SubagentState::Idle { stop_reason }) => {
+                self.cancelling.remove(&update.child);
+                let cancelled = stop_reason == &Some(SubagentStop::Reason(StopReason::Cancelled));
+                ended = Some((update.child.clone(), cancelled));
+            }
+            Patch::Set(SubagentState::Unknown) => {
+                self.cancelling.remove(&update.child);
+            }
+            _ => {}
+        }
+        // Its list, mirrored: followed only now the announcement is accepted, and given on only
+        // when it changes.
+        let mirrored_again = update.background.as_ref().is_some_and(|listed| {
+            !self
+                .work
+                .entry(update.child.clone())
+                .or_default()
+                .list(&update.child, Some(listed))
+        });
+        (ended, mirrored_again)
     }
 
     /// `session`'s descendants, children first.
@@ -196,7 +448,7 @@ impl Requests {
 
     /// Gives `event` on, in order with the states; follows the config options and tool calls it
     /// tells. An announcement refused is not given on.
-    pub(crate) fn emit(&self, event: Event) {
+    pub(crate) fn emit(&self, mut event: Event) {
         let mut inner = lock(&self.inner);
         if let (Some(session), Update::State(state)) = (&event.session, &event.update)
             && inner.told
@@ -207,8 +459,28 @@ impl Requests {
                 inner.active.remove(session);
             }
         }
+        // Background work: a list given on only when it changes.
+        if let Some(session) = &event.session {
+            match &event.update {
+                Update::Background(listed) => {
+                    if !inner
+                        .work
+                        .entry(session.clone())
+                        .or_default()
+                        .list(session, listed.as_ref())
+                    {
+                        return;
+                    }
+                }
+                Update::ToolCall(call) => inner.work.entry(session.clone()).or_default().tool_call(call),
+                Update::Terminal(terminal) => inner.work.entry(session.clone()).or_default().terminal(terminal),
+                _ => {}
+            }
+        }
         // What a child's state ends, once the event is given on.
         let mut ended = None;
+        // The child's list mirrored in an accepted announcement is the same as before.
+        let mut mirrored_again = false;
         if let Some(session) = &event.session {
             let known = inner.roots.contains(session) || inner.children.contains_key(session);
             match &event.update {
@@ -221,30 +493,7 @@ impl Requests {
                     tracing::warn!(%session, child = %update.child, "a sub-agent announcement refused");
                     return;
                 }
-                Update::Subagent(update) => {
-                    let child = inner.children.entry(update.child.clone()).or_insert_with(|| Child {
-                        parent: session.clone(),
-                        cancel: false,
-                    });
-                    match &update.capabilities {
-                        Patch::Set(capabilities) => child.cancel = capabilities.cancel,
-                        Patch::Cleared => child.cancel = false,
-                        Patch::Unchanged => {}
-                    }
-                    // Being cancelled until its work is done: a `running` or `requires_action` told
-                    // meanwhile was on its way before the cancel was read.
-                    match &update.state {
-                        Patch::Set(SubagentState::Idle { stop_reason }) => {
-                            inner.cancelling.remove(&update.child);
-                            let cancelled = stop_reason == &Some(SubagentStop::Reason(StopReason::Cancelled));
-                            ended = Some((update.child.clone(), cancelled));
-                        }
-                        Patch::Set(SubagentState::Unknown) => {
-                            inner.cancelling.remove(&update.child);
-                        }
-                        _ => {}
-                    }
-                }
+                Update::Subagent(update) => (ended, mirrored_again) = inner.announced(session, update),
                 Update::ConfigOptions(options) => {
                     inner.config.insert(session.clone(), options.clone());
                 }
@@ -265,6 +514,9 @@ impl Requests {
                 }
                 _ => {}
             }
+        }
+        if mirrored_again && let Update::Subagent(update) = &mut event.update {
+            update.background = None;
         }
         (self.on_event)(event);
         match ended {
@@ -362,9 +614,25 @@ impl Requests {
         sent
     }
 
-    /// Each tool call of `session` not yet ended is told [`ToolStatus::Cancelled`].
+    /// Each tool call of `session`'s turn not yet ended is told [`ToolStatus::Cancelled`], but its
+    /// background work (ACP v2): listed, or showing a listed terminal, it keeps running. While the
+    /// agent's list is not known (it stopped giving it), none is.
     fn cancel_tool_calls(&self, inner: &mut Inner, session: &SessionId) {
-        for id in inner.unfinished.remove(session).unwrap_or_default() {
+        if inner
+            .work
+            .get(session)
+            .is_some_and(|work| work.reported && work.listed.is_none())
+        {
+            // Still not ended: a cancel once the list is known again marks them.
+            tracing::debug!(%session, "background work not known: no tool call told cancelled");
+            return;
+        }
+        let unfinished = inner.unfinished.remove(session).unwrap_or_default();
+        let work = inner.work.get(session);
+        for id in unfinished {
+            if work.is_some_and(|work| work.in_background(&id)) {
+                continue;
+            }
             (self.on_event)(Event {
                 session: Some(session.clone()),
                 update: Update::ToolCall(ToolCall {
@@ -378,8 +646,9 @@ impl Requests {
 
     /// `session` is closed or deleted, and its descendants with it: what they still ask is
     /// answered "cancelled" and closed ([`CloseReason::Stopped`]), and what is followed about them
-    /// forgotten.
-    pub(crate) fn session_ended(&self, session: &SessionId) {
+    /// forgotten, but their background work: until the agent answered ([`Requests::work_stopped`],
+    /// [`Requests::forget_work`]). The sessions of the tree, the session last.
+    pub(crate) fn session_ended(&self, session: &SessionId) -> Vec<SessionId> {
         let mut inner = lock(&self.inner);
         let mut ended = inner.descendants(session);
         ended.push(session.clone());
@@ -396,6 +665,53 @@ impl Requests {
             inner.active.remove(session);
         }
         inner.roots.remove(session);
+        ended
+    }
+
+    /// The sessions of `session`'s tree, `session` last.
+    pub(crate) fn tree(&self, session: &SessionId) -> Vec<SessionId> {
+        let inner = lock(&self.inner);
+        let mut tree = inner.descendants(session);
+        tree.push(session.clone());
+        tree
+    }
+
+    /// `sessions` were closed (the agent answered): what they listed and did not end is told
+    /// stopped (see [`Work::stopped`]), and their background work forgotten.
+    pub(crate) fn work_stopped(&self, sessions: &[SessionId]) {
+        let mut inner = lock(&self.inner);
+        for session in sessions {
+            if let Some(work) = inner.work.remove(session) {
+                for event in work.stopped(session) {
+                    (self.on_event)(event);
+                }
+            }
+        }
+    }
+
+    /// What is followed of `sessions`' background work is forgotten (deleted, or not closed).
+    pub(crate) fn forget_work(&self, sessions: &[SessionId]) {
+        let mut inner = lock(&self.inner);
+        for session in sessions {
+            inner.work.remove(session);
+        }
+    }
+
+    /// Whether tool call `id` of `session` may be cancelled on its own now (it allows it and has
+    /// not ended).
+    pub(crate) fn may_cancel_tool_call(&self, session: &SessionId, id: &str) -> bool {
+        lock(&self.inner)
+            .work
+            .get(session)
+            .is_some_and(|work| work.calls.get(id).is_some_and(|call| call.cancel))
+    }
+
+    /// Whether terminal `id` of `session` may be stopped now (it allows it and has not exited).
+    pub(crate) fn may_cancel_terminal(&self, session: &SessionId, id: &str) -> bool {
+        lock(&self.inner)
+            .work
+            .get(session)
+            .is_some_and(|work| work.terminals.contains(id))
     }
 
     /// A turn of `session` starts: `Running` (over v2, when the agent says).

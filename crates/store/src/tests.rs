@@ -1605,6 +1605,7 @@ mod sessions {
             }]),
             locations: None,
             raw_input: Some(r#"{"path":"src/lib.rs"}"#.into()),
+            capabilities: None,
             appended: Vec::new(),
         }
     }
@@ -2155,4 +2156,5 @@ mod sessions {
     }
 }
 
+mod background;
 mod subagents;

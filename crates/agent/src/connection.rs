@@ -282,9 +282,12 @@ impl Connection {
         Ok((directories, system_prompt))
     }
 
-    /// Closes `session` (`session/close`): the agent ends its work on it and frees it. What it
-    /// still asks is answered "cancelled" first ([`CloseReason::Stopped`]). A session the agent
-    /// does not know (`-32002`) counts as closed. The agent keeps running.
+    /// Closes `session` (`session/close`): the agent ends its work on it and frees it, its
+    /// background work included. What it still asks is answered "cancelled" first
+    /// ([`CloseReason::Stopped`]). A session the agent does not know (`-32002`) counts as closed.
+    /// Once closed, what it and its sub-agents last listed as background work and did not end is
+    /// told stopped (ACP v2): tool calls cancelled, terminals exited (nothing known of how), the
+    /// list emptied; the agent need not tell it. The agent keeps running.
     ///
     /// # Errors
     ///
@@ -297,11 +300,24 @@ impl Connection {
         }
         lock(&self.sessions).retain(|open| open != session);
         // Its work ends: nothing it asked can be answered any more.
-        self.requests.session_ended(session);
+        let tree = self.requests.session_ended(session);
         let closed = self.wire.close_session(session).await;
-        match self.explain(closed).await {
+        let closed = match self.explain(closed).await {
             Err(Error::Failure(AgentFailure::UnknownSession { .. })) => Ok(()),
             closed => closed,
+        };
+        self.closed(&tree, closed.is_ok());
+        closed
+    }
+
+    /// The sessions of a tree were closed (`closed`: the agent answered), or not: what they
+    /// listed as background work and did not end is told stopped, as ACP asks after a close (the
+    /// agent need not tell it); then forgotten.
+    fn closed(&self, tree: &[SessionId], closed: bool) {
+        if closed {
+            self.requests.work_stopped(tree);
+        } else {
+            self.requests.forget_work(tree);
         }
     }
 
@@ -318,7 +334,8 @@ impl Connection {
             return Err(unsupported("deleting sessions"));
         }
         lock(&self.sessions).retain(|open| open != session);
-        self.requests.session_ended(session);
+        let tree = self.requests.session_ended(session);
+        self.requests.forget_work(&tree);
         let deleted = self.wire.delete_session(session).await;
         match self.explain(deleted).await {
             Err(Error::Failure(AgentFailure::UnknownSession { .. })) => Ok(()),
@@ -458,8 +475,10 @@ impl Connection {
     ///
     /// Over ACP v2, `session/cancel` is sent and each tool call of the turn not yet ended is told
     /// [`ToolStatus::Cancelled`] (a hint: what the agent tells about it afterwards still
-    /// arrives); the agent withdraws what it no longer needs ([`CloseReason::Withdrawn`]) and
-    /// tells the turn idle, `cancelled`. Over ACP v1 (deprecated), as v1 asks: `session/cancel`
+    /// arrives), but background work: a tool call in the session's latest background list, or
+    /// showing a listed terminal, keeps running (and while the list is not known, after the agent
+    /// stopped giving it, none is told cancelled); the agent withdraws what it no longer needs
+    /// ([`CloseReason::Withdrawn`]) and tells the turn idle, `cancelled`. Over ACP v1 (deprecated), as v1 asks: `session/cancel`
     /// is sent, then every request of the session still waiting for the user is answered
     /// "cancelled" (a question `cancel`) and closed ([`CloseReason::TurnCancelled`]), and its tool
     /// calls told cancelled likewise; a request arriving meanwhile or later in the turn is
@@ -490,6 +509,49 @@ impl Connection {
     /// nothing is sent. When the agent stopped.
     pub fn cancel_subagent(&self, child: &SessionId) -> Result<()> {
         self.requests.cancel_child(child, || self.wire.cancel(child))
+    }
+
+    /// Cancels tool call `id` of `session` (one opened here, or a sub-agent's) on its own, without
+    /// cancelling the rest of its work (ACP v2 `tool_call/cancel`), only while the tool call
+    /// allows it ([`ToolCapabilities::cancel`]) and has not ended. Resolves once the agent
+    /// accepted: the tool call's final status, when the agent tells it, says it stopped (usually
+    /// cancelled; completed or failed when it finished first). Nothing is marked here.
+    ///
+    /// [`ToolCapabilities::cancel`]: gargouille_model::agent::ToolCapabilities::cancel
+    ///
+    /// # Errors
+    ///
+    /// [`AgentFailure::Unsupported`] when the tool call does not allow it (now), has ended, is not
+    /// known, or the agent speaks ACP v1 (deprecated: no background work): nothing is sent. The
+    /// agent's refusal (`-32602`: it ended meanwhile, say), or when it stopped.
+    pub async fn cancel_tool_call(&self, session: &SessionId, id: &str) -> Result<()> {
+        if !self.requests.may_cancel_tool_call(session, id) {
+            return Err(unsupported(format!(
+                "cancelling tool call {id:?} of {session}: it does not allow it now"
+            )));
+        }
+        let cancelled = self.wire.cancel_tool_call(session, id).await;
+        self.explain(cancelled).await
+    }
+
+    /// Stops the process of terminal `id` of `session` (one opened here, or a sub-agent's): ACP v2
+    /// `terminal/cancel`, only while the terminal allows it ([`TerminalCapabilities::cancel`])
+    /// and has not exited. Resolves once the agent accepted: the terminal's exit status, when the
+    /// agent tells it, says it stopped. Its output stays.
+    ///
+    /// [`TerminalCapabilities::cancel`]: gargouille_model::agent::TerminalCapabilities::cancel
+    ///
+    /// # Errors
+    ///
+    /// As [`Connection::cancel_tool_call`].
+    pub async fn cancel_terminal(&self, session: &SessionId, id: &str) -> Result<()> {
+        if !self.requests.may_cancel_terminal(session, id) {
+            return Err(unsupported(format!(
+                "stopping terminal {id:?} of {session}: it does not allow it now"
+            )));
+        }
+        let cancelled = self.wire.cancel_terminal(session, id).await;
+        self.explain(cancelled).await
     }
 
     /// Refuses what may not be sent for a sub-agent's session: only its parent's agent drives
@@ -543,10 +605,18 @@ impl Connection {
         if self.report.sessions.close {
             let sessions = std::mem::take(&mut *lock(&self.sessions));
             for session in sessions {
+                let tree = self.requests.tree(&session);
                 let closed = tokio::time::timeout(CLOSE_WAIT, self.wire.close_session(&session)).await;
-                if !matches!(closed, Ok(Ok(()))) {
+                // A session the agent does not know (`-32002`) counts as closed, as in
+                // `close_session`.
+                let closed = matches!(
+                    closed,
+                    Ok(Ok(()) | Err(Error::Failure(AgentFailure::UnknownSession { .. })))
+                );
+                if !closed {
                     tracing::debug!(%session, "the agent did not close the session");
                 }
+                self.closed(&tree, closed);
             }
         }
         self.wire.end();

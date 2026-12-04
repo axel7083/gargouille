@@ -17,7 +17,7 @@
 
 use std::path::PathBuf;
 
-use super::{Patch, SessionId, StopReason};
+use super::{BackgroundWork, Patch, SessionId, StopReason};
 
 /// How many sub-agents one agent may announce, all told: each is followed, and stored as a
 /// session, so a runaway agent fills neither the memory nor the database. Beyond, announcements of
@@ -44,6 +44,11 @@ pub struct SubagentUpdate {
     pub capabilities: Patch<SubagentCapabilities>,
     /// What its work is doing; cleared or never told, it is not known.
     pub state: Patch<SubagentState>,
+    /// The child's background list, as its parent mirrors it with its state (ACP v2): the child's
+    /// own [`Update::Background`](super::Update::Background), applied only when this announcement
+    /// is accepted, so that a session can never write the list of another than its own child.
+    /// `None`: the parent says nothing of it (never that nothing runs).
+    pub background: Option<Vec<BackgroundWork>>,
 }
 
 /// What the user may do with a child, as its parent last told: nothing else is ever sent for it.

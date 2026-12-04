@@ -1,5 +1,6 @@
 //! A question an agent asks, as a form: its fields from the agent model, checked by it.
 
+use gargouille_model::ItemKey;
 use gargouille_model::agent::{
     AnswerError, ChoiceOption, Field as QuestionField, FieldKind, Question, QuestionAnswer, TextFormat, Value,
 };
@@ -84,7 +85,13 @@ impl QuestionFormState {
     /// Whether it can be submitted: every field is one this version shows.
     #[must_use]
     pub fn answerable(&self) -> bool {
-        !self.entries.iter().any(|entry| matches!(entry, Entry::Unknown))
+        // An optional field this version cannot show is left out, as the question's check allows.
+        !self
+            .question
+            .fields
+            .iter()
+            .zip(&self.entries)
+            .any(|(field, entry)| field.required && matches!(entry, Entry::Unknown))
     }
 
     /// Checks the answer against the question; sends it if it fits, shows what is wrong if not.
@@ -127,6 +134,10 @@ impl QuestionFormState {
                         typed(&text, kind)
                     }
                     (Entry::Boolean(value), _) => Value::Boolean(*value),
+                    // Nothing chosen is no value, as an empty text: an optional choice may stay so.
+                    (Entry::Choice(chosen), FieldKind::Choice { multiple: true, .. }) if chosen.is_empty() => {
+                        return None;
+                    }
                     (Entry::Choice(chosen), FieldKind::Choice { multiple: true, .. }) => Value::Choices(chosen.clone()),
                     (Entry::Choice(chosen), _) => Value::Text(chosen.first()?.clone()),
                     (Entry::Unknown, _) => return None,
@@ -141,6 +152,24 @@ impl QuestionFormState {
             *current = value;
             cx.notify();
         }
+    }
+
+    /// Picks the choice of `key` (`a` for the first) when the question is one choice field: the
+    /// keys its cards show. `false` when the key picks nothing.
+    pub fn choose_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(position) = KEYS.iter().position(|candidate| *candidate == key) else {
+            return false;
+        };
+        let value = match self.question.fields.as_slice() {
+            [field] => match &field.kind {
+                FieldKind::Choice { options, .. } => options.get(position).map(|option| option.value.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(value) = value else { return false };
+        self.choose(0, &value, cx);
+        true
     }
 
     fn choose(&mut self, index: usize, value: &str, cx: &mut Context<Self>) {
@@ -220,6 +249,7 @@ pub struct QuestionForm {
     state: Entity<QuestionFormState>,
     labels: QuestionLabels,
     answer: Option<SharedString>,
+    home: Option<ItemKey>,
     style: StyleRefinement,
 }
 
@@ -231,8 +261,17 @@ impl QuestionForm {
             state: state.clone(),
             labels,
             answer: None,
+            home: None,
             style: StyleRefinement::default(),
         }
+    }
+
+    /// The item the conversation is about, which references in the agent's message are read
+    /// against: `#12` in a question about `acme/widget#40` is `acme/widget#12`.
+    #[must_use]
+    pub fn home(mut self, home: ItemKey) -> Self {
+        self.home = Some(home);
+        self
     }
 
     /// Answered: shows what was answered ("Sent · 2m") instead of the fields.
@@ -292,11 +331,24 @@ impl RenderOnce for QuestionForm {
             .map(|error| SharedString::from(error.problem.clone()))
             .collect::<Vec<_>>();
         let state = self.state.clone();
+        let keys = (waiting && single).then(|| self.state.clone());
         div()
             .id(self.id.clone())
             .test_support()
             .role(Role::Form)
             .aria_label(message.clone())
+            // The keys its choices show pick them, while it waits for an answer.
+            .when_some(keys, |form, state| {
+                form.on_key_down(move |event, _, cx| {
+                    let keystroke = &event.keystroke;
+                    if keystroke.modifiers.modified() {
+                        return;
+                    }
+                    if state.update(cx, |state, cx| state.choose_key(&keystroke.key, cx)) {
+                        cx.stop_propagation();
+                    }
+                })
+            })
             .flex()
             .flex_col()
             .gap(Space::Md)
@@ -318,10 +370,9 @@ impl RenderOnce for QuestionForm {
                         .text_color(if waiting { warning } else { muted }),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Markdown::new((id.clone(), "message"), message)),
+                        div().flex_1().min_w_0().child(
+                            Markdown::new((id.clone(), "message"), message).when_some(self.home, Markdown::home),
+                        ),
                     ),
             )
             .map(|card| match self.answer {

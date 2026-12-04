@@ -29,8 +29,8 @@ pub use actions::{Button, ButtonGroup, ButtonVariant, Kbd, Link, Toggle, ToggleG
 pub use assets::Assets;
 pub use card::Card;
 pub use display::{
-    Alert, AlertVariant, Avatar, AvatarGroup, Badge, DescriptionList, Diff, DiffStat, Empty, Label, Markdown, Progress,
-    Separator, Skeleton, Spinner, Tag, TagVariant, line_changes, patch_rows, unified_patch,
+    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Change, DescriptionList, Diff, DiffStat, Empty, Label, Markdown,
+    Progress, Separator, Skeleton, Spinner, Tag, TagVariant, change, line_changes, patch_rows, unified_patch,
 };
 pub use forms::typeahead;
 pub use forms::{Checkbox, ChoiceCard, Combobox, Field, Form, Input, RadioGroup, Select, Switch, Textarea};

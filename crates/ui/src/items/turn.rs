@@ -15,7 +15,7 @@ use gpui_kit::{App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestS
 
 use super::{LineStatus, TraceLine};
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _};
-use crate::{Button, ButtonVariant, DiffStat, Label, Markdown, line_changes, unified_patch};
+use crate::{Button, ButtonVariant, Change, DiffStat, Label, Markdown, change};
 
 /// The icon of a tool of `kind`.
 #[must_use]
@@ -82,16 +82,12 @@ impl TraceLine {
                     path,
                     old_text,
                     new_text,
-                } => {
-                    let old = old_text.as_deref().unwrap_or_default();
-                    let (added, removed) = line_changes(old, new_text);
-                    Some(Part::Diff {
-                        file: file_name(path).into(),
-                        added,
-                        removed,
-                        patch: unified_patch(&path.display().to_string(), old, new_text).into(),
-                    })
-                }
+                } => Some(Part::Diff {
+                    file: file_name(path).into(),
+                    path: path.display().to_string().into(),
+                    old: old_text.clone().unwrap_or_default().into(),
+                    new: new_text.clone().into(),
+                }),
                 // A sub-agent's session is shown through the sub-agent, not inside the call.
                 ToolContent::Session(_) | ToolContent::Other => None,
             })
@@ -121,17 +117,17 @@ struct ToolDetail {
 enum Part {
     /// Its words, in Markdown.
     Text(SharedString),
-    /// A file it changed: counted, and its patch.
+    /// A file it changed: its texts before and after, diffed only when shown.
     Diff {
         file: SharedString,
-        added: usize,
-        removed: usize,
-        patch: SharedString,
+        path: SharedString,
+        old: SharedString,
+        new: SharedString,
     },
 }
 
 impl RenderOnce for ToolDetail {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
         div()
             .flex()
@@ -149,22 +145,41 @@ impl RenderOnce for ToolDetail {
                     Part::Text(text) => Markdown::new(ElementId::Name(format!("{id}-text-{index}").into()), text)
                         .when_some(self.home.clone(), Markdown::home)
                         .into_any_element(),
-                    Part::Diff {
-                        file,
-                        added,
-                        removed,
-                        patch,
-                    } => DiffStat::counted(
-                        ElementId::Name(format!("{id}-diff-{index}").into()),
-                        file,
-                        added,
-                        removed,
-                    )
-                    .patch(patch)
-                    .into_any_element(),
+                    Part::Diff { file, path, old, new } => {
+                        let diff_id = ElementId::Name(format!("{id}-diff-{index}").into());
+                        let change = diffed(&diff_id, &path, &old, &new, window, cx);
+                        DiffStat::counted(diff_id, file, change.added, change.removed)
+                            .patch(change.patch)
+                            .into_any_element()
+                    }
                 }
             }))
     }
+}
+
+/// The change from `old` to `new`, diffed once and kept under `id` until the texts change: not
+/// on every frame of a long conversation.
+fn diffed(
+    id: &ElementId,
+    path: &str,
+    old: &SharedString,
+    new: &SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) -> Change {
+    let cache = window.use_keyed_state((id.clone(), "change"), cx, |_, _| {
+        None::<(SharedString, SharedString, Change)>
+    });
+    if let Some((_, _, change)) = cache
+        .read(cx)
+        .as_ref()
+        .filter(|(cached_old, cached_new, _)| cached_old == old && cached_new == new)
+    {
+        return change.clone();
+    }
+    let change = change(path, old, new);
+    cache.update(cx, |cache, _| *cache = Some((old.clone(), new.clone(), change.clone())));
+    change
 }
 
 fn file_name(path: &Path) -> String {

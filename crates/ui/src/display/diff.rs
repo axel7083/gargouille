@@ -13,24 +13,51 @@ use crate::tokens::{Radius, Space, Typography, TypographyExt as _};
 /// The most lines a [`Diff`] shows before it scrolls.
 const MAX_LINES: u16 = 16;
 
-/// The unified patch of `path` from `old` to `new`, as `git diff` writes it: what a [`Diff`]
-/// shows.
+/// A change of a file: its lines added and removed, and its patch, from one diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// Lines added.
+    pub added: usize,
+    /// Lines removed.
+    pub removed: usize,
+    /// Its unified patch, as `git diff` writes it: what a [`Diff`] shows.
+    pub patch: String,
+}
+
+/// The change of `path` from `old` to `new`, diffed once for its counts and its patch.
 #[must_use]
-pub fn unified_patch(path: &str, old: &str, new: &str) -> String {
+pub fn change(path: &str, old: &str, new: &str) -> Change {
     let diff = TextDiff::from_lines(old, new);
-    format!(
+    let (added, removed) = counts(&diff);
+    // An absolute path (`/project/README.md`, as agents give them) without a doubled slash.
+    let path = path.trim_start_matches('/');
+    let unified = format!(
         "diff --git a/{path} b/{path}\n{}",
         diff.unified_diff()
             .context_radius(3)
             .header(&format!("a/{path}"), &format!("b/{path}"))
-    )
+    );
+    Change {
+        added,
+        removed,
+        patch: unified,
+    }
+}
+
+/// The unified patch of `path` from `old` to `new`: [`change`]'s, when only the patch is needed.
+#[must_use]
+pub fn unified_patch(path: &str, old: &str, new: &str) -> String {
+    change(path, old, new).patch
 }
 
 /// Lines added and removed from `old` to `new`, as a diff counts them.
 #[must_use]
 pub fn line_changes(old: &str, new: &str) -> (usize, usize) {
-    TextDiff::from_lines(old, new)
-        .iter_all_changes()
+    counts(&TextDiff::from_lines(old, new))
+}
+
+fn counts<'text>(diff: &TextDiff<'text, 'text, 'text, str>) -> (usize, usize) {
+    diff.iter_all_changes()
         .fold((0, 0), |(added, removed), change| match change.tag() {
             ChangeTag::Insert => (added + 1, removed),
             ChangeTag::Delete => (added, removed + 1),
@@ -51,8 +78,17 @@ pub fn patch_rows(patch: &str, split: bool) -> usize {
         };
         (*removed, *added) = (0, 0);
     };
+    // A file's header lines come before its first hunk; after it, `--- x` is a removed line.
+    let mut header = false;
     for line in patch.lines() {
-        if line.starts_with("diff --git") || line.starts_with("--- ") || line.starts_with("+++ ") {
+        if line.starts_with("diff --git") {
+            header = true;
+            continue;
+        }
+        if line.starts_with("@@") {
+            header = false;
+        }
+        if header {
             continue;
         }
         match line.chars().next() {
@@ -277,10 +313,21 @@ impl RenderOnce for DiffStat {
             });
         let diff = self.patch.filter(|_| is_open).map(|patch| {
             let lines = patch_rows(&patch, false);
+            let parsed = patch.clone();
             let state = window.use_keyed_state((self.id.clone(), "diff"), cx, move |_, cx| {
-                let files = DiffFile::parse(&patch).unwrap_or_default();
+                let files = DiffFile::parse(&parsed).unwrap_or_default();
                 DiffState::new(files, cx)
             });
+            // A change revised while shown (the agent updated its tool call) is parsed again.
+            let shown = window.use_keyed_state((self.id.clone(), "shown"), cx, {
+                let patch = patch.clone();
+                move |_, _| patch
+            });
+            if *shown.read(cx) != patch {
+                let files = DiffFile::parse(&patch).unwrap_or_default();
+                state.update(cx, |state, cx| state.set_files(files, cx));
+                shown.update(cx, |shown, _| *shown = patch);
+            }
             Diff::new((self.id.clone(), "diff"), &state).lines(lines)
         });
         div()
@@ -313,6 +360,19 @@ mod tests {
         // The hunk header, `a`, `b` removed and 3 added (3 rows side by side), `c`; the bar.
         assert_eq!(patch_rows(&patch, false), 1 + 1 + 4 + 1 + 2);
         assert_eq!(patch_rows(&patch, true), 1 + 1 + 3 + 1 + 2);
+    }
+
+    #[test]
+    fn an_absolute_path_has_one_slash_and_a_removed_sql_comment_is_a_row() {
+        let change = change("/project/schema.sql", "-- old\nselect 1;\n", "select 1;\n");
+        assert!(
+            change
+                .patch
+                .starts_with("diff --git a/project/schema.sql b/project/schema.sql\n")
+        );
+        assert_eq!((change.added, change.removed), (0, 1));
+        // The removed `-- old` line is a row, not a header.
+        assert_eq!(patch_rows(&change.patch, false), 1 + 1 + 1 + 2);
     }
 
     #[test]

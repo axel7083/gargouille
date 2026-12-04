@@ -7,7 +7,8 @@ replay: `hello` and `cancel`, `permission` (allowed once), `question` (a form wi
 every kind, accepted) and `session-state` (`fake-agent --config-options`: a plan, commands, usage,
 three config options set with `:set`, and a command sent as a prompt) and `resume` (`fake-agent
 --state <file> --resume --close`: a session opened in an earlier recording, resumed with
-`--resume <session id>`, two prompts, closed).
+`--resume <session id>`, two prompts, closed) and `prompt-content` (`fake-agent --image`: a
+prompt with a PNG of one pixel attached with `:image` and a resource link with `:link`).
 
 ## Format
 
@@ -41,7 +42,8 @@ With `--resume`, the session is not new: the agent resumes one opened before in 
 (`session/resume`, never `session/load`).
 
 A line is a prompt; `:cancel` cancels the turn, `:set <config id> <value>` sets a config option,
-`:quit` stops. A permission request takes an option's number, or `c`; a question form takes each
+`:image <file> [MIME type]` and `:link <uri> <name>` attach an image and a resource link to the
+next prompt (sent only when the agent takes them, as Gargouille sends them), `:quit` stops. A permission request takes an option's number, or `c`; a question form takes each
 field (empty: its default; `:decline`, `:cancel`). One recording per path through a conversation.
 
 A recording replayed through Gargouille's connection must contain what Gargouille sends: the

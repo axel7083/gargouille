@@ -7,6 +7,10 @@
 //! - `:cancel` cancels the turn (the line right after a prompt, or later while it runs; other
 //!   lines wait for the turn to end);
 //! - `:set <config id> <value>` sets a config option;
+//! - `:image <file> [MIME type]` attaches an image to the next prompt (its MIME type from the
+//!   file's extension when not given: PNG, JPEG, GIF, WebP), `:link <uri> <name>` a resource
+//!   link; the next prompt is its text, then what was attached, in order, sent only when the
+//!   agent takes it all, as Gargouille sends it;
 //! - `:quit` (or the end of the input) closes the session, when the agent can, and stops.
 //!
 //! The session is new (`session/new`), or one opened before resumed (`session/resume`, with
@@ -36,18 +40,19 @@ use std::path::{Path, PathBuf};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     BooleanConfigOptionCapabilities, CancelNotification, ClientCapabilities, ClientSessionCapabilities,
-    CloseSessionRequest, CompactionCapabilities, ContentBlock, CreateElicitationResponse, ElicitationAcceptAction,
-    ElicitationAction, ElicitationCapabilities, ElicitationContentValue, ElicitationFormCapabilities, Implementation,
-    InitializeRequest, NewSessionRequest, NoticeCapabilities, PlanCapabilities, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome,
-    SessionConfigOptionValue, SessionConfigOptionsCapabilities, SetSessionConfigOptionRequest, SubagentCapabilities,
-    TextContent,
+    CloseSessionRequest, CompactionCapabilities, CreateElicitationResponse, ElicitationAcceptAction, ElicitationAction,
+    ElicitationCapabilities, ElicitationContentValue, ElicitationFormCapabilities, Implementation, InitializeRequest,
+    NewSessionRequest, NoticeCapabilities, PlanCapabilities, PromptRequest, RequestPermissionOutcome,
+    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigOptionValue,
+    SessionConfigOptionsCapabilities, SetSessionConfigOptionRequest, SubagentCapabilities,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
 
 pub use scrub::{HOME, HOST, Machine, SECRET, Scrubber, Summary, USER};
+
+use gargouille_model::agent::{PromptContent, PromptSupport};
 
 use crate::AgentCommand;
 use crate::process::Process;
@@ -226,6 +231,8 @@ async fn run_agent(options: &Options, folder: &Path, input: Input, show: Show<'_
         input,
         session: String::new(),
         config: Vec::new(),
+        prompt: PromptSupport::default(),
+        attached: Vec::new(),
     };
     let result = client.converse(agent, folder, options.resume.as_deref()).await;
     // The agent's input closes; what it still sends is shown until it ends.
@@ -284,6 +291,47 @@ struct Client<'a> {
     session: String,
     /// Its config options, as last sent.
     config: Vec<Value>,
+    /// What the agent takes in a prompt beyond text and resource links.
+    prompt: PromptSupport,
+    /// What goes with the next prompt, after its text.
+    attached: Vec<PromptContent>,
+}
+
+/// What the recorder takes, besides prompts.
+const COMMANDS: &str = ":cancel, :set <config id> <value>, :image <file> [MIME type], :link <uri> <name>, :quit";
+
+/// An image's MIME type, from its file's extension.
+fn image_type(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return None,
+    })
+}
+
+/// `:image`'s arguments: the file, and the MIME type given after it, if any. The last word is a
+/// MIME type only when it is an image's (`image/<subtype>`, token characters only): else it is
+/// part of the file's path, which may hold spaces.
+fn image_arguments(arguments: &str) -> (&str, Option<&str>) {
+    let arguments = arguments.trim();
+    match arguments.rsplit_once(' ') {
+        Some((path, mime)) if is_image_type(mime) => (path.trim(), Some(mime)),
+        _ => (arguments, None),
+    }
+}
+
+/// `mime` is `image/<subtype>`, its subtype of token characters only (no further `/`).
+fn is_image_type(mime: &str) -> bool {
+    mime.split_once('/').is_some_and(|(kind, subtype)| {
+        kind.eq_ignore_ascii_case("image")
+            && !subtype.is_empty()
+            && subtype
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "!#$&-^_.+".contains(c))
+    })
 }
 
 /// A response: its result, or its error.
@@ -305,14 +353,22 @@ impl Client<'_> {
                 ":quit" => break,
                 ":cancel" => self.show.line("no turn to cancel")?,
                 command if command.starts_with(":set ") => self.set_config_option(&command[":set ".len()..]).await?,
+                command if command.starts_with(":image ") => self.attach_image(&command[":image ".len()..])?,
+                command if command.starts_with(":link ") => self.attach_link(&command[":link ".len()..])?,
                 command if command.starts_with(':') => {
-                    self.show.line("commands: :cancel, :set <config id> <value>, :quit")?;
+                    self.show.line(COMMANDS)?;
                 }
                 _ => {
-                    let prompt = PromptRequest::new(
-                        self.session.clone(),
-                        vec![ContentBlock::Text(TextContent::new(line.to_owned()))],
-                    );
+                    let mut content = vec![PromptContent::Text(line.to_owned())];
+                    content.append(&mut self.attached);
+                    let blocks = match crate::v1::prompt_blocks(self.prompt, &content) {
+                        Ok(blocks) => blocks,
+                        Err(refused) => {
+                            self.show.line(&format!("[not sent] {refused}"))?;
+                            continue;
+                        }
+                    };
+                    let prompt = PromptRequest::new(self.session.clone(), blocks);
                     match self.call("session/prompt", to_value(&prompt), true).await? {
                         Ok(answer) => self.show.line(&format!("[end] {}", answer["stopReason"]))?,
                         Err(error) => self.show.line(&format!("[error] {error}"))?,
@@ -378,6 +434,17 @@ impl Client<'_> {
                 .pointer(&format!("/agentCapabilities/sessionCapabilities/{what}"))
                 .is_some_and(|capability| !capability.is_null())
         };
+        let takes = |what: &str| {
+            initialized
+                .pointer(&format!("/agentCapabilities/promptCapabilities/{what}"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        self.prompt = PromptSupport {
+            image: takes("image"),
+            audio: takes("audio"),
+            embedded_context: takes("embeddedContext"),
+        };
         Ok((info, advertised("close"), advertised("resume")))
     }
 
@@ -396,8 +463,7 @@ impl Client<'_> {
         if let Some(modes) = session.get("modes").filter(|modes| !modes.is_null()) {
             self.show.line(&format!("[modes] {modes}"))?;
         }
-        self.show
-            .line("a line is a prompt; :cancel, :set <config id> <value>, :quit")
+        self.show.line(&format!("a line is a prompt; {COMMANDS}"))
     }
 
     /// `session/resume` of `session` in `folder`, as Gargouille sends it without directories or a
@@ -411,8 +477,7 @@ impl Client<'_> {
         session.clone_into(&mut self.session);
         self.show.line(&format!("[session] {} (resumed)", self.session))?;
         self.set_config(&resumed)?;
-        self.show
-            .line("a line is a prompt; :cancel, :set <config id> <value>, :quit")
+        self.show.line(&format!("a line is a prompt; {COMMANDS}"))
     }
 
     /// Waits for the next line, showing what the agent sends meanwhile; `None` at the end.
@@ -429,6 +494,47 @@ impl Client<'_> {
                 line = self.input.next() => return Ok(line),
             }
         }
+    }
+
+    /// `:image <file> [MIME type]`: the image goes with the next prompt.
+    fn attach_image(&mut self, arguments: &str) -> io::Result<()> {
+        let (path, given) = image_arguments(arguments);
+        let Some(mime_type) = given
+            .map(str::to_owned)
+            .or_else(|| image_type(Path::new(path)).map(str::to_owned))
+        else {
+            return self.show.line(":image <file> <MIME type>: which type of image is it?");
+        };
+        match std::fs::read(path) {
+            Ok(data) => {
+                self.show
+                    .line(&format!("[attached] {path}: {mime_type}, {} bytes", data.len()))?;
+                self.attached.push(PromptContent::Image {
+                    data: data.into(),
+                    mime_type,
+                    uri: None,
+                });
+                Ok(())
+            }
+            Err(error) => self.show.line(&format!("cannot read {path}: {error}")),
+        }
+    }
+
+    /// `:link <uri> <name>`: the resource link goes with the next prompt.
+    fn attach_link(&mut self, arguments: &str) -> io::Result<()> {
+        let Some((uri, name)) = arguments.trim().split_once(' ') else {
+            return self.show.line(":link <uri> <name>");
+        };
+        self.show.line(&format!("[attached] {uri}"))?;
+        self.attached.push(PromptContent::ResourceLink {
+            uri: uri.to_owned(),
+            name: name.trim().to_owned(),
+            mime_type: None,
+            title: None,
+            description: None,
+            size: None,
+        });
+        Ok(())
     }
 
     /// `:set <config id> <value>`: a boolean option takes `true` or `false`.
@@ -754,5 +860,28 @@ fn parse(kind: &str, answer: &str, choices: &[String]) -> Result<Value, String> 
         }
         _ if chosen(answer) => Ok(json!(answer)),
         _ => Err(format!("one of: {}", choices.join(", "))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::image_arguments;
+
+    #[test]
+    fn an_image_is_a_path_with_spaces_or_not_then_maybe_its_mime_type() {
+        assert_eq!(image_arguments(" /tmp/pic.png "), ("/tmp/pic.png", None));
+        assert_eq!(image_arguments("/tmp/pic image/png"), ("/tmp/pic", Some("image/png")));
+        assert_eq!(
+            image_arguments("/tmp/my folder/pic.png"),
+            ("/tmp/my folder/pic.png", None)
+        );
+        assert_eq!(
+            image_arguments("/tmp/my folder/pic  image/svg+xml"),
+            ("/tmp/my folder/pic", Some("image/svg+xml"))
+        );
+        // Not an image's MIME type: part of the path.
+        assert_eq!(image_arguments("/tmp/a text/plain"), ("/tmp/a text/plain", None));
+        assert_eq!(image_arguments("/tmp/a image/png/x"), ("/tmp/a image/png/x", None));
+        assert_eq!(image_arguments("/tmp/a image/"), ("/tmp/a image/", None));
     }
 }

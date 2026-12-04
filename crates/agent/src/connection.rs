@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gargouille_model::agent::{
     AgentFailure, AgentReport, AgentSession, CloseReason, ConfigError, ConfigOption, ConfigValue, Event,
-    PermissionAnswer, QuestionAnswer, RequestId, SessionId, SignInKind, StopReason,
+    PermissionAnswer, PromptContent, QuestionAnswer, RequestId, SessionId, SignInKind, StopReason,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -374,23 +374,31 @@ impl Connection {
         self.explain(options).await
     }
 
-    /// Sends `text` to `session`; resolves when the turn ends, after its updates were given to
+    /// Sends `prompt` to `session`; resolves when the turn ends, after its updates were given to
     /// `on_event`. The session's state is given too: [`SessionState::Running`] first,
     /// [`SessionState::RequiresAction`] while a request of the session waits for the user, then
     /// [`SessionState::Idle`] with the stop reason, [`StopReason::Error`] when the turn failed.
     ///
+    /// The prompt is checked first, whole ([`PromptSupport::accepts`] with what the agent
+    /// advertised): one holding a block the agent does not take (an image, audio, an embedded
+    /// resource it did not advertise), a block ACP does not allow, or more than Gargouille's
+    /// limits is refused before anything is sent, and the turn does not start (no state given).
+    ///
     /// [`SessionState::Running`]: gargouille_model::agent::SessionState::Running
     /// [`SessionState::RequiresAction`]: gargouille_model::agent::SessionState::RequiresAction
     /// [`SessionState::Idle`]: gargouille_model::agent::SessionState::Idle
+    /// [`PromptSupport::accepts`]: gargouille_model::agent::PromptSupport::accepts
     ///
     /// # Errors
     ///
-    /// When the agent fails the turn ([`AgentFailure::Crashed`] when its process ended), or
-    /// stopped. A cancelled turn is not an error.
-    pub async fn prompt(&self, session: &SessionId, text: &str) -> Result<StopReason> {
+    /// [`Error::Prompt`] for a prompt refused (nothing is sent); when the agent fails the turn
+    /// ([`AgentFailure::Crashed`] when its process ended), or stopped. A cancelled turn is not an
+    /// error.
+    pub async fn prompt(&self, session: &SessionId, prompt: &[PromptContent]) -> Result<StopReason> {
+        let prompt = self.wire.prompt_request(session, prompt)?;
         lock(&self.cancelled).remove(session);
         self.requests.turn_started(session);
-        let result = self.wire.prompt(session, text).await;
+        let result = self.wire.prompt(session, prompt).await;
         let result = self.explain(result).await;
         let cancelled = lock(&self.cancelled).remove(session);
         let stop_reason = match &result {
@@ -404,6 +412,15 @@ impl Connection {
             Err(error) if stop_reason == StopReason::Error => Err(error),
             _ => Ok(stop_reason),
         }
+    }
+
+    /// Sends `text`, one text block, to `session`: as [`Connection::prompt`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Connection::prompt`].
+    pub async fn prompt_text(&self, session: &SessionId, text: &str) -> Result<StopReason> {
+        self.prompt(session, &[PromptContent::Text(text.to_owned())]).await
     }
 
     /// Asks the agent to end `session`'s current turn: its prompt resolves with

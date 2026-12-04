@@ -16,6 +16,8 @@ recorder = ["dep:regex", "dep:serde"]
 
 [dependencies]
 agent-client-protocol.workspace = true
+# Images, audio and binary resources in prompts, as ACP sends them.
+base64.workspace = true
 gargouille-model.workspace = true
 regex = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }

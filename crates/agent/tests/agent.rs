@@ -78,7 +78,7 @@ async fn a_prompt_streams_its_updates_between_running_and_idle() {
     let (connection, mut received) = connected().await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    let stop = connection.prompt(&session, "hello").await.unwrap();
+    let stop = connection.prompt_text(&session, "hello").await.unwrap();
 
     assert_eq!(stop, StopReason::EndTurn);
     // Every update arrived before the turn ended.
@@ -117,7 +117,7 @@ async fn a_failed_prompt_ends_the_turn_with_an_error() {
     let (connection, mut received) = connected().await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    let result = connection.prompt(&session, "fail").await;
+    let result = connection.prompt_text(&session, "fail").await;
 
     assert!(
         matches!(
@@ -137,7 +137,7 @@ async fn cancelling_a_turn_ends_it_as_cancelled() {
     let (connection, mut received) = connected().await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    let (stop, ()) = tokio::join!(connection.prompt(&session, "wait"), async {
+    let (stop, ()) = tokio::join!(connection.prompt_text(&session, "wait"), async {
         // After the prompt went out: the agent may or may not be waiting yet, either is a turn.
         tokio::task::yield_now().await;
         connection.cancel(&session).unwrap();
@@ -155,7 +155,7 @@ async fn an_unknown_update_is_other_and_the_session_goes_on() {
     let (connection, mut received) = connected().await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    connection.prompt(&session, "future").await.unwrap();
+    connection.prompt_text(&session, "future").await.unwrap();
 
     let updates = drain(&mut received);
     assert_eq!(updates[1], Update::Other);
@@ -167,7 +167,7 @@ async fn the_agent_learns_who_the_client_is_and_what_it_takes_only() {
     let (connection, mut received) = connected().await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    connection.prompt(&session, "client").await.unwrap();
+    connection.prompt_text(&session, "client").await.unwrap();
 
     let said = said(&drain(&mut received));
     let (info, capabilities) = said.split_once('\n').unwrap();
@@ -252,7 +252,7 @@ async fn stopping_closes_the_sessions_of_an_agent_that_can() {
 
     assert_eq!(*closed.lock().unwrap(), std::slice::from_ref(&session.0));
     assert!(matches!(
-        connection.prompt(&session, "hello").await,
+        connection.prompt_text(&session, "hello").await,
         Err(Error::Stopped)
     ));
 }
@@ -363,7 +363,10 @@ async fn a_session_needs_signing_in_then_works() {
     connection.sign_in(fake::SIGN_IN_AGENT).await.unwrap();
 
     let session = connection.new_session(&folder).await.unwrap();
-    assert_eq!(connection.prompt(&session, "hello").await.unwrap(), StopReason::EndTurn);
+    assert_eq!(
+        connection.prompt_text(&session, "hello").await.unwrap(),
+        StopReason::EndTurn
+    );
 }
 
 #[tokio::test]
@@ -410,7 +413,7 @@ async fn a_session_the_agent_does_not_know_is_told() {
     let (connection, _received) = connected().await;
     let session = SessionId("nobody-opened-this".into());
 
-    let result = connection.prompt(&session, "hello").await;
+    let result = connection.prompt_text(&session, "hello").await;
 
     assert!(
         matches!(&result, Err(Error::Failure(AgentFailure::UnknownSession { session: unknown })) if *unknown == session),
@@ -438,11 +441,14 @@ async fn agent_with_a_child() -> (Connection, String, String) {
     .await
     .unwrap();
     let session = connection.new_session(&folder).await.unwrap();
-    assert_eq!(connection.prompt(&session, "hello").await.unwrap(), StopReason::EndTurn);
+    assert_eq!(
+        connection.prompt_text(&session, "hello").await.unwrap(),
+        StopReason::EndTurn
+    );
     assert_eq!(said(&drain(&mut received)), "Hello, world");
-    connection.prompt(&session, "pid").await.unwrap();
+    connection.prompt_text(&session, "pid").await.unwrap();
     let pid = said(&drain(&mut received));
-    connection.prompt(&session, "spawn").await.unwrap();
+    connection.prompt_text(&session, "spawn").await.unwrap();
     let child = said(&drain(&mut received));
     #[cfg(target_os = "linux")]
     assert!(!ended(&child), "the child runs");
@@ -529,7 +535,7 @@ async fn an_agent_exiting_mid_turn_crashed_with_the_end_of_its_stderr() {
     .unwrap();
     let session = connection.new_session(&folder).await.unwrap();
 
-    let result = connection.prompt(&session, "crash").await;
+    let result = connection.prompt_text(&session, "crash").await;
 
     let Err(Error::Failure(AgentFailure::Crashed { status, stderr })) = result else {
         panic!("not a crash: {result:?}");
@@ -570,7 +576,7 @@ async fn a_question_asked_while_initialising_waits_for_the_users_answer() {
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
     let mut answer = String::new();
     for _ in 0..100 {
-        connection.prompt(&session, "early-answer").await.unwrap();
+        connection.prompt_text(&session, "early-answer").await.unwrap();
         answer = said(&drain(&mut received));
         if answer != "not answered" {
             break;

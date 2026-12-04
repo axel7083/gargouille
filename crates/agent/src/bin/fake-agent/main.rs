@@ -17,6 +17,9 @@
 //! per page), `session/close`, `session/delete`, `systemPrompt` and `additionalDirectories`;
 //! `--pid-file` appends its process id to `file` when it starts.
 //!
+//! `[--image] [--audio] [--embedded-context]`: it advertises them in prompts
+//! (`promptCapabilities`); a prompt holding what it did not advertise is refused `-32602`.
+//!
 //! `fake-agent --replay <recording> [--pace recorded]` plays a recorded agent instead
 //! (`gargouille_agent::replay`, built with the `test-support` feature, as the tests are): a client
 //! sending something else than recorded ends it, with the difference on its standard error and a
@@ -45,7 +48,7 @@ async fn main() -> ExitCode {
         flags => {
             let Some((options, pid_file)) = options(flags) else {
                 eprintln!(
-                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize] [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config] [--state <file>] [--resume] [--list] [--close] [--delete] [--system-prompt] [--additional-directories] [--pid-file <file>]]"
+                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize] [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config] [--state <file>] [--resume] [--list] [--close] [--delete] [--system-prompt] [--additional-directories] [--image] [--audio] [--embedded-context] [--pid-file <file>]]"
                 );
                 return ExitCode::from(2);
             };
@@ -75,7 +78,8 @@ async fn main() -> ExitCode {
 /// `[--sign-in <file>] [--logout] [--ask-at-initialize] [--fail-initialize]
 /// [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config]
 /// [--state <file>] [--resume] [--list] [--close] [--delete] [--system-prompt]
-/// [--additional-directories] [--pid-file <file>]`, with the pid file apart; `None` for anything
+/// [--additional-directories] [--image] [--audio] [--embedded-context] [--pid-file <file>]`, with
+/// the pid file apart; `None` for anything
 /// else.
 fn options(mut flags: &[&str]) -> Option<(agent::Options, Option<std::path::PathBuf>)> {
     let mut options = agent::Options {
@@ -112,6 +116,18 @@ fn options(mut flags: &[&str]) -> Option<(agent::Options, Option<std::path::Path
             }
             ["--system-prompt", rest @ ..] => {
                 options.sessions.system_prompt = true;
+                rest
+            }
+            ["--image", rest @ ..] => {
+                options.prompt.image = true;
+                rest
+            }
+            ["--audio", rest @ ..] => {
+                options.prompt.audio = true;
+                rest
+            }
+            ["--embedded-context", rest @ ..] => {
+                options.prompt.embedded_context = true;
                 rest
             }
             ["--additional-directories", rest @ ..] => {

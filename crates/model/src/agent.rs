@@ -6,9 +6,11 @@
 //! What an agent asks the user (a permission, a question) is in `requests`: never answered for
 //! them. A session's config options are in `config`; its commands, usage, notices and
 //! compactions in `info`. A session as Gargouille stores it, with its transcript, is in `stored`.
+//! What a prompt holds (text, resource links, images, audio, embedded resources) is in `prompt`.
 
 mod config;
 mod info;
+mod prompt;
 mod requests;
 mod stored;
 
@@ -18,6 +20,10 @@ pub use config::{
     ConfigCategory, ConfigChoice, ConfigChoices, ConfigError, ConfigGroup, ConfigKind, ConfigOption, ConfigValue,
 };
 pub use info::{Command, CompactionStatus, Cost, NoticeSeverity, Patch, SummaryContent};
+pub use prompt::{
+    Data, MAX_BLOCK_BYTES, MAX_PROMPT_BYTES, PromptBlock, PromptContent, PromptError, PromptKind, ResourceBody,
+    Unsupported,
+};
 pub use requests::{
     AnswerError, ChoiceOption, CloseReason, Field, FieldKind, PermissionAnswer, PermissionKind, PermissionOption,
     PermissionRequest, Question, QuestionAnswer, RequestId, TextFormat, Value,

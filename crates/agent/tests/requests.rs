@@ -123,7 +123,7 @@ async fn a_permission_request_shows_the_tool_call_and_waits_for_the_users_choice
     for option in ["allow", "allow-always", "reject", "reject-always"] {
         let (connection, session, mut events) = session().await;
 
-        let (stop, request) = tokio::join!(connection.prompt(&session, "permission"), async {
+        let (stop, request) = tokio::join!(connection.prompt_text(&session, "permission"), async {
             let request = events.permission().await;
             // Nothing is answered meanwhile.
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -183,7 +183,7 @@ async fn a_permission_request_shows_the_tool_call_and_waits_for_the_users_choice
 async fn the_session_requires_action_while_a_request_waits() {
     let (connection, session, mut events) = session().await;
 
-    let (stop, ()) = tokio::join!(connection.prompt(&session, "permission"), async {
+    let (stop, ()) = tokio::join!(connection.prompt_text(&session, "permission"), async {
         let request = events.permission().await;
         connection
             .answer_permission(request.id, PermissionAnswer::Cancelled)
@@ -221,7 +221,7 @@ async fn the_session_requires_action_while_a_request_waits() {
 async fn an_answer_not_offered_or_to_no_request_is_refused_and_nothing_is_sent() {
     let (connection, session, mut events) = session().await;
 
-    let (stop, ()) = tokio::join!(connection.prompt(&session, "permission"), async {
+    let (stop, ()) = tokio::join!(connection.prompt_text(&session, "permission"), async {
         let request = events.permission().await;
         let refused = connection.answer_permission(request.id, PermissionAnswer::Selected("yolo".into()));
         assert!(
@@ -255,7 +255,7 @@ async fn an_answer_not_offered_or_to_no_request_is_refused_and_nothing_is_sent()
 async fn a_question_has_a_field_of_every_kind() {
     let (connection, session, mut events) = session().await;
 
-    let (stop, question) = tokio::join!(connection.prompt(&session, "question"), async {
+    let (stop, question) = tokio::join!(connection.prompt_text(&session, "question"), async {
         let question = events.question().await;
         connection.answer_question(question.id, QuestionAnswer::Cancel).unwrap();
         question
@@ -396,7 +396,7 @@ async fn a_question_is_accepted_declined_or_cancelled() {
     for (given, said) in cases {
         let (connection, session, mut events) = session().await;
 
-        let (stop, id) = tokio::join!(connection.prompt(&session, "question"), async {
+        let (stop, id) = tokio::join!(connection.prompt_text(&session, "question"), async {
             let question = events.question().await;
             connection.answer_question(question.id, given.clone()).unwrap();
             question.id
@@ -412,7 +412,7 @@ async fn a_question_is_accepted_declined_or_cancelled() {
 async fn an_answer_that_does_not_fit_the_form_is_refused_by_field_and_nothing_is_sent() {
     let (connection, session, mut events) = session().await;
 
-    let (stop, ()) = tokio::join!(connection.prompt(&session, "question"), async {
+    let (stop, ()) = tokio::join!(connection.prompt_text(&session, "question"), async {
         let question = events.question().await;
         let refused = connection.answer_question(
             question.id,
@@ -456,7 +456,7 @@ async fn an_answer_that_does_not_fit_the_form_is_refused_by_field_and_nothing_is
 async fn cancelling_the_turn_answers_what_waits_cancelled() {
     let (connection, session, mut events) = session().await;
 
-    let (stop, ids) = tokio::join!(connection.prompt(&session, "permission-wait"), async {
+    let (stop, ids) = tokio::join!(connection.prompt_text(&session, "permission-wait"), async {
         let mut ids = vec![events.asked().await, events.asked().await];
         ids.sort_by_key(|event| matches!(event.update, Update::QuestionAsked(_)));
         assert_eq!(events.states().last(), Some(&SessionState::RequiresAction));
@@ -492,7 +492,7 @@ async fn cancelling_the_turn_answers_what_waits_cancelled() {
 async fn stopping_answers_what_waits_cancelled() {
     let (connection, session, mut events) = session().await;
 
-    let (_stop, id) = tokio::join!(connection.prompt(&session, "permission"), async {
+    let (_stop, id) = tokio::join!(connection.prompt_text(&session, "permission"), async {
         let request = events.permission().await;
         connection.stop().await.unwrap();
         request.id
@@ -512,7 +512,7 @@ async fn a_request_arriving_once_the_turn_is_cancelled_is_answered_cancelled_uns
     let (connection, session, mut events) = session().await;
 
     let turn = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        tokio::join!(connection.prompt(&session, "permission-late"), async {
+        tokio::join!(connection.prompt_text(&session, "permission-late"), async {
             loop {
                 let event = events.received.recv().await.unwrap();
                 events.seen.push(event.clone());
@@ -545,7 +545,7 @@ async fn a_question_in_url_mode_is_refused_with_invalid_params() {
     let (connection, session, mut events) = session().await;
 
     assert_eq!(
-        connection.prompt(&session, "url-question").await.unwrap(),
+        connection.prompt_text(&session, "url-question").await.unwrap(),
         StopReason::EndTurn
     );
 
@@ -563,7 +563,7 @@ async fn a_request_the_agent_withdraws_closes() {
     let (connection, session, mut events) = session().await;
 
     assert_eq!(
-        connection.prompt(&session, "withdraw").await.unwrap(),
+        connection.prompt_text(&session, "withdraw").await.unwrap(),
         StopReason::EndTurn
     );
 
@@ -579,7 +579,7 @@ async fn a_request_the_agent_withdraws_closes() {
 async fn a_question_scoped_to_a_request_belongs_to_no_session() {
     let (connection, session, mut events) = session().await;
 
-    let (stop, asked) = tokio::join!(connection.prompt(&session, "request-question"), async {
+    let (stop, asked) = tokio::join!(connection.prompt_text(&session, "request-question"), async {
         let asked = events.asked().await;
         let Update::QuestionAsked(question) = &asked.update else {
             panic!("not a question: {asked:?}");
@@ -655,7 +655,7 @@ async fn a_cancelled_turn_sends_session_cancel_then_answers_the_permission_reque
     .unwrap();
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    let (stop, ()) = tokio::join!(connection.prompt(&session, "go"), async {
+    let (stop, ()) = tokio::join!(connection.prompt_text(&session, "go"), async {
         loop {
             let event: Event = received.recv().await.unwrap();
             if matches!(event.update, Update::PermissionRequested(_)) {
@@ -779,7 +779,7 @@ async fn a_request_racing_the_cancel_is_never_shown_once_the_cancel_began() {
         let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
         let turn = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            tokio::join!(connection.prompt(&session, "go"), async {
+            tokio::join!(connection.prompt_text(&session, "go"), async {
                 loop {
                     if let Update::ToolCall(_) = received.recv().await.unwrap() {
                         break;

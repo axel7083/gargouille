@@ -1,8 +1,11 @@
 //! The ACP v1 adapter: the SDK's v1 connection and wire types, mapped to and from the model's.
 //! No wire type leaves this module.
 
+mod prompt;
 mod request;
 mod update;
+
+pub(crate) use prompt::blocks as prompt_blocks;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -23,8 +26,8 @@ use agent_client_protocol::{
 };
 use gargouille_model::Timestamp;
 use gargouille_model::agent::{
-    AgentFailure, AgentInfo, AgentReport, AgentSession, ConfigOption, ConfigValue, Event, PromptSupport, SessionId,
-    SessionSupport, SignInKind, SignInMethod, StopReason, Update,
+    AgentFailure, AgentInfo, AgentReport, AgentSession, ConfigOption, ConfigValue, Event, PromptContent, PromptSupport,
+    SessionId, SessionSupport, SignInKind, SignInMethod, StopReason, Update,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
@@ -40,6 +43,8 @@ pub(crate) struct Wire {
     shutdown: Mutex<Option<oneshot::Sender<()>>>,
     /// How to sign in, told with a `-32000`.
     sign_in: Vec<SignInMethod>,
+    /// What a prompt may hold beyond text and resource links, as the agent advertised.
+    prompt: PromptSupport,
     /// Where what the agent answers about a session goes, in wire order.
     requests: Arc<Requests>,
 }
@@ -124,22 +129,14 @@ impl Wire {
             acp,
             shutdown: Mutex::new(Some(shutdown)),
             sign_in: Vec::new(),
+            prompt: PromptSupport::default(),
             requests,
         };
         let initialized = match wire.acp.send_request(initialize()).block_task().await {
             Ok(initialized) => initialized,
             Err(error) => {
                 wire.end();
-                // The SDK refuses an answer in another version before it reaches us.
-                let detail = error.data.as_ref().and_then(|data| data.as_str()).unwrap_or_default();
-                return Err(if detail.contains("protocol version") {
-                    AgentFailure::UnsupportedVersion {
-                        version: answered_version(detail),
-                    }
-                    .into()
-                } else {
-                    wire.error(&error, None)
-                });
+                return Err(wire.initialize_error(&error));
             }
         };
         if initialized.protocol_version != ProtocolVersion::V1 {
@@ -151,7 +148,22 @@ impl Wire {
         }
         let report = report(initialized);
         wire.sign_in.clone_from(&report.sign_in);
+        wire.prompt = report.prompt;
         Ok((wire, report))
+    }
+
+    /// `initialize` failed: another protocol version (the SDK refuses an answer in another
+    /// version before it reaches us), or the agent's error.
+    fn initialize_error(&self, error: &agent_client_protocol::Error) -> Error {
+        let detail = error.data.as_ref().and_then(|data| data.as_str()).unwrap_or_default();
+        if detail.contains("protocol version") {
+            AgentFailure::UnsupportedVersion {
+                version: answered_version(detail),
+            }
+            .into()
+        } else {
+            self.error(error, None)
+        }
     }
 
     /// Signs in with `method`, which the agent runs itself.
@@ -275,14 +287,19 @@ impl Wire {
         .await
     }
 
-    /// Sends `text`; resolves with the agent's answer.
-    pub(crate) async fn prompt(&self, session: &SessionId, text: &str) -> Result<StopReason> {
-        let request = PromptRequest::new(
+    /// `prompt` for `session`, ready to send, when the agent takes it all (see [`prompt_blocks`]):
+    /// nothing is sent yet.
+    pub(crate) fn prompt_request(&self, session: &SessionId, prompt: &[PromptContent]) -> Result<Prompt> {
+        Ok(Prompt(PromptRequest::new(
             wire_session(session),
-            vec![ContentBlock::Text(TextContent::new(text.to_owned()))],
-        );
+            prompt_blocks(self.prompt, prompt)?,
+        )))
+    }
+
+    /// Sends `prompt`, made by [`Wire::prompt_request`]; resolves with the agent's answer.
+    pub(crate) async fn prompt(&self, session: &SessionId, prompt: Prompt) -> Result<StopReason> {
         Ok(update::stop_reason(
-            self.request(request, Some(session)).await?.stop_reason,
+            self.request(prompt.0, Some(session)).await?.stop_reason,
         ))
     }
 
@@ -376,6 +393,10 @@ impl Wire {
         })
     }
 }
+
+/// A prompt checked and ready to send: what the agent takes, as wire content blocks (which do not
+/// leave this module).
+pub(crate) struct Prompt(PromptRequest);
 
 /// `initialize`: who the client is, and only what this crate handles: plans, question forms,
 /// notices, compactions and boolean config options. No URL questions, file system, terminal or

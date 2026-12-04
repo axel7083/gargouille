@@ -83,9 +83,9 @@ async fn steps(agent: &AgentCommand, folder: &Path) -> Vec<Update> {
     .unwrap();
     let session = connection.new_session(folder).await.unwrap();
     let mut streamed = Vec::new();
-    connection.prompt(&session, "hello").await.unwrap();
+    connection.prompt_text(&session, "hello").await.unwrap();
     for prompt in ["permission", "question"] {
-        let (stop, ()) = tokio::join!(connection.prompt(&session, prompt), async {
+        let (stop, ()) = tokio::join!(connection.prompt_text(&session, prompt), async {
             loop {
                 let update = received.recv().await.unwrap().update;
                 streamed.push(update.clone());
@@ -103,7 +103,7 @@ async fn steps(agent: &AgentCommand, folder: &Path) -> Vec<Update> {
         });
         stop.unwrap();
     }
-    let (stop, ()) = tokio::join!(connection.prompt(&session, "wait"), async {
+    let (stop, ()) = tokio::join!(connection.prompt_text(&session, "wait"), async {
         tokio::task::yield_now().await;
         connection.cancel(&session).unwrap();
     });

@@ -39,8 +39,8 @@ use std::time::Duration;
 use gargouille_model::SourceIdentity;
 use gargouille_model::agent::{
     AgentDeletion, AgentReport, AgentSession, AnswerError, ConfigError, ConfigOption, ConfigValue, ConfiguredAgent,
-    PermissionAnswer, QuestionAnswer, RequestId, SessionEvent, SessionKey, SessionSummary, StartOptions, StopReason,
-    ToolCallContent, Transcript, Window,
+    PermissionAnswer, PromptContent, PromptError, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionKey,
+    SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, Window,
 };
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
 use gargouille_source::{Account, Connector, Fetched, Quota, Receipt, SourceKind};
@@ -148,6 +148,11 @@ pub enum Error {
     /// The session does not offer this config option, or this value for it: nothing was sent.
     #[error(transparent)]
     InvalidConfigValue(ConfigError),
+    /// The prompt is refused: it holds what the session's agent does not take (the blocks are
+    /// named), a block ACP does not allow, or more than a prompt may hold. Nothing was sent, nor
+    /// stored.
+    #[error(transparent)]
+    Prompt(#[from] PromptError),
 }
 
 impl From<gargouille_agent::Error> for Error {
@@ -162,6 +167,7 @@ impl From<gargouille_agent::Error> for Error {
             gargouille_agent::Error::UnknownRequest(id) => Self::UnknownRequest(id),
             gargouille_agent::Error::Answer(problems) => Self::InvalidAnswer(problems),
             gargouille_agent::Error::Config(error) => Self::InvalidConfigValue(error),
+            gargouille_agent::Error::Prompt(error) => Self::Prompt(error),
         }
     }
 }
@@ -631,11 +637,48 @@ impl Engine {
         })
     }
 
-    /// Sends `text` to `session`; resolves when the turn ends, after its updates were published
+    /// Sends `prompt` to `session`; resolves when the turn ends, after its updates were published
     /// (`SessionState::Running` first, `SessionState::Idle` last) and written to its transcript,
-    /// with `text` before them. [`Error::NotRunning`] for a session without an agent.
-    pub fn prompt(&self, session: SessionKey, text: String) -> Handle<StopReason> {
-        self.spawn(move |shared| Box::pin(async move { agents::prompt(&shared, session, text).await }))
+    /// with `prompt` before them (its images, audio and embedded resources stored apart:
+    /// [`Engine::prompt_content`]). [`Error::NotRunning`] for a session without an agent.
+    ///
+    /// The prompt is checked first, whole: [`Error::Prompt`] when it holds what the agent does not
+    /// take (the blocks named; [`Engine::prompt_support`] tells before sending), a block ACP does
+    /// not allow, or more than [`MAX_BLOCK_BYTES`] in a block or [`MAX_PROMPT_BYTES`] in all;
+    /// then nothing is sent, nor stored.
+    ///
+    /// [`MAX_BLOCK_BYTES`]: gargouille_model::agent::MAX_BLOCK_BYTES
+    /// [`MAX_PROMPT_BYTES`]: gargouille_model::agent::MAX_PROMPT_BYTES
+    pub fn prompt(&self, session: SessionKey, prompt: Vec<PromptContent>) -> Handle<StopReason> {
+        self.spawn(move |shared| Box::pin(async move { agents::prompt(&shared, session, prompt).await }))
+    }
+
+    /// Sends `text`, one text block (a slash command too), to `session`: as [`Engine::prompt`].
+    pub fn prompt_text(&self, session: SessionKey, text: String) -> Handle<StopReason> {
+        self.prompt(session, vec![PromptContent::Text(text)])
+    }
+
+    /// What `session`'s agent takes in a prompt beyond text and resource links: images, audio,
+    /// embedded resources. The app tells the user before sending what it does not take
+    /// ([`PromptSupport::check`]). [`Error::NotRunning`] for a session without an agent.
+    pub fn prompt_support(&self, session: SessionKey) -> Handle<PromptSupport> {
+        self.spawn(move |shared| Box::pin(async move { agents::prompt_support(&shared, session).await }))
+    }
+
+    /// Block `index` (from 0) of the user's prompt that is entry `seq` of `session`'s transcript,
+    /// whole, with its payload (an image's, audio's or embedded resource's bytes): a transcript
+    /// describes such blocks without it ([`Entry::Message`]'s `content`). `None` when there is no
+    /// such block.
+    ///
+    /// [`Entry::Message`]: gargouille_model::agent::Entry::Message
+    pub fn prompt_content(&self, session: SessionKey, seq: i64, index: usize) -> Handle<Option<PromptContent>> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                shared
+                    .store(move |store| store.read(|r| r.prompt_content(session, seq, index)))
+                    .await
+            })
+        })
     }
 
     /// Sets config option `id` of `session` (its model, effort…) to `value`, one it offers

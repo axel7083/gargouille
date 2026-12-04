@@ -41,7 +41,7 @@ use std::time::Duration;
 
 use gargouille_model::Timestamp;
 use gargouille_model::agent::{
-    MessageRole, PermissionAnswer, QuestionAnswer, RequestId, SessionKey, SessionState, ToolCall, Update,
+    MessageRole, PermissionAnswer, PromptContent, QuestionAnswer, RequestId, SessionKey, SessionState, ToolCall, Update,
 };
 use gargouille_store::{Commit, Store};
 use tokio::sync::{Notify, broadcast, oneshot};
@@ -70,8 +70,8 @@ enum Record {
     ToolCall(SessionKey, Vec<Arc<Update>>, Timestamp),
     /// Pieces of one compaction's summary ([`Update::CompactionSummary`]), folded: in order.
     CompactionSummary(SessionKey, Vec<Arc<Update>>, Timestamp),
-    /// The user's prompt.
-    UserMessage(SessionKey, String, Timestamp),
+    /// The user's prompt, shared with what is sent to the agent.
+    UserMessage(SessionKey, Arc<[PromptContent]>, Timestamp),
     /// The user's answer to a permission request.
     PermissionAnswer(SessionKey, RequestId, PermissionAnswer, Timestamp),
     /// The user's answer to a question.
@@ -426,8 +426,8 @@ impl Queue {
         self.send(Record::Update(session, update, Timestamp::now()));
     }
 
-    pub(crate) fn user_message(&self, session: SessionKey, text: String) {
-        self.send(Record::UserMessage(session, text, Timestamp::now()));
+    pub(crate) fn user_message(&self, session: SessionKey, prompt: Arc<[PromptContent]>) {
+        self.send(Record::UserMessage(session, prompt, Timestamp::now()));
     }
 
     pub(crate) fn permission_answer(&self, session: SessionKey, request: RequestId, answer: PermissionAnswer) {
@@ -622,7 +622,7 @@ fn apply(writer: &mut gargouille_store::Writer<'_>, records: &[Record]) -> gargo
                 });
                 writer.append_compaction_summary(*session, id, pieces, *at)?;
             }
-            Record::UserMessage(session, text, at) => writer.add_user_message(*session, text, *at)?,
+            Record::UserMessage(session, prompt, at) => writer.add_user_prompt(*session, prompt, *at)?,
             Record::PermissionAnswer(session, request, answer, at) => {
                 writer.record_permission_answer(*session, *request, answer, *at)?;
             }
@@ -763,7 +763,8 @@ mod tests {
             [Entry::Message {
                 role: MessageRole::Agent,
                 id: Some("m".into()),
-                text: "Good day".into()
+                text: "Good day".into(),
+                content: Vec::new(),
             }]
         );
     }
@@ -856,7 +857,8 @@ mod tests {
             [Entry::Message {
                 role: MessageRole::Agent,
                 id: Some("m".into()),
-                text
+                text,
+                content: Vec::new(),
             }]
         );
     }

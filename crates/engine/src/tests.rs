@@ -693,7 +693,7 @@ fn a_session_streams_its_updates_and_ends_its_turn() {
     let mut events = engine.agent_events();
 
     let session = start_session(&engine, &dir).unwrap();
-    let stop = futures::executor::block_on(engine.prompt(session, "hello".into())).unwrap();
+    let stop = futures::executor::block_on(engine.prompt_text(session, "hello".into())).unwrap();
 
     assert_eq!(stop, StopReason::EndTurn);
     // Published before the turn ended.
@@ -715,7 +715,7 @@ fn a_session_streams_its_updates_and_ends_its_turn() {
 
     futures::executor::block_on(engine.close_session(session)).unwrap();
     assert!(matches!(
-        futures::executor::block_on(engine.prompt(session, "hello".into())),
+        futures::executor::block_on(engine.prompt_text(session, "hello".into())),
         Err(Error::NotRunning(_))
     ));
 }
@@ -728,7 +728,7 @@ fn a_turn_is_cancelled_through_the_engine() {
     let engine = start_with_fake_agent(&dir, &[]);
     let session = start_session(&engine, &dir).unwrap();
 
-    let turn = engine.prompt(session, "wait".into());
+    let turn = engine.prompt_text(session, "wait".into());
     futures::executor::block_on(engine.cancel_turn(session)).unwrap();
 
     assert_eq!(futures::executor::block_on(turn).unwrap(), StopReason::Cancelled);
@@ -770,7 +770,7 @@ fn a_permission_request_waits_for_the_users_answer_through_the_engine() {
     let mut events = engine.agent_events();
     let session = start_session(&engine, &dir).unwrap();
 
-    let turn = engine.prompt(session, "permission".into());
+    let turn = engine.prompt_text(session, "permission".into());
     let mut seen = Vec::new();
     let Update::PermissionRequested(request) = asked(&mut events, &mut seen) else {
         panic!("not a permission request");
@@ -840,7 +840,7 @@ fn a_question_is_answered_through_the_engine_once_it_fits() {
     let mut events = engine.agent_events();
     let session = start_session(&engine, &dir).unwrap();
 
-    let turn = engine.prompt(session, "question".into());
+    let turn = engine.prompt_text(session, "question".into());
     let Update::QuestionAsked(question) = asked(&mut events, &mut Vec::new()) else {
         panic!("not a question");
     };
@@ -874,7 +874,7 @@ fn cancelling_or_stopping_through_the_engine_answers_what_waits_cancelled() {
     let mut events = engine.agent_events();
     let session = start_session(&engine, &dir).unwrap();
 
-    let turn = engine.prompt(session, "permission-wait".into());
+    let turn = engine.prompt_text(session, "permission-wait".into());
     let mut seen = Vec::new();
     asked(&mut events, &mut seen);
     asked(&mut events, &mut seen);
@@ -889,7 +889,7 @@ fn cancelling_or_stopping_through_the_engine_answers_what_waits_cancelled() {
     );
     assert_eq!(closed(&seen), [CloseReason::TurnCancelled, CloseReason::TurnCancelled]);
 
-    let turn = engine.prompt(session, "permission".into());
+    let turn = engine.prompt_text(session, "permission".into());
     let mut seen = Vec::new();
     asked(&mut events, &mut seen);
     futures::executor::block_on(engine.close_session(session)).unwrap();
@@ -929,7 +929,7 @@ fn a_question_asked_while_the_agent_initialises_is_answered_through_the_engine()
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while answer == "not answered" || answer.is_empty() {
         assert!(std::time::Instant::now() < deadline, "the agent got no answer");
-        futures::executor::block_on(engine.prompt(session, "early-answer".into())).unwrap();
+        futures::executor::block_on(engine.prompt_text(session, "early-answer".into())).unwrap();
         let received: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
         answer = said(&received);
         seen.extend(
@@ -975,7 +975,7 @@ fn a_question_about_a_new_session_asked_at_once_is_published_and_answered() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while answer == "not answered" || answer.is_empty() {
         assert!(std::time::Instant::now() < deadline, "the agent got no answer");
-        futures::executor::block_on(engine.prompt(session, "early-answer".into())).unwrap();
+        futures::executor::block_on(engine.prompt_text(session, "early-answer".into())).unwrap();
         answer = said(&std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>());
     }
     assert_eq!(answer, r#"accepted {"name":"Ada"}"#);
@@ -1019,9 +1019,9 @@ fn dropping_the_engine_ends_its_agents_and_their_processes() {
     let engine = start_with_fake_agent(&dir, &[]);
     let mut events = engine.agent_events();
     let session = start_session(&engine, &dir).unwrap();
-    futures::executor::block_on(engine.prompt(session, "pid".into())).unwrap();
+    futures::executor::block_on(engine.prompt_text(session, "pid".into())).unwrap();
     let pid = said(&std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>());
-    futures::executor::block_on(engine.prompt(session, "spawn".into())).unwrap();
+    futures::executor::block_on(engine.prompt_text(session, "spawn".into())).unwrap();
     let child = said(&std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>());
 
     drop(engine);
@@ -1122,7 +1122,7 @@ fn signing_in_through_the_engine_makes_the_next_session_work() {
     futures::executor::block_on(engine.sign_in("fake".into(), "fake-login".into())).unwrap();
     let session = start_session(&engine, &dir).unwrap();
     assert_eq!(
-        futures::executor::block_on(engine.prompt(session, "hello".into())).unwrap(),
+        futures::executor::block_on(engine.prompt_text(session, "hello".into())).unwrap(),
         StopReason::EndTurn
     );
     futures::executor::block_on(engine.close_session(session)).unwrap();
@@ -1153,7 +1153,7 @@ fn an_agent_crashing_mid_turn_is_told_with_the_end_of_its_stderr() {
     let engine = start_with_fake_agent(&dir, &[]);
     let session = start_session(&engine, &dir).unwrap();
 
-    let result = futures::executor::block_on(engine.prompt(session, "crash".into()));
+    let result = futures::executor::block_on(engine.prompt_text(session, "crash".into()));
 
     let Err(Error::Agent(crate::AgentFailure::Crashed { stderr, .. })) = result else {
         panic!("not a crash: {result:?}");
@@ -1323,7 +1323,7 @@ fn what_an_agent_tells_about_its_session_is_published() {
     let mut events = engine.agent_events();
 
     for prompt in ["plans", "commands", "usage", "notice", "compaction", "info"] {
-        futures::executor::block_on(engine.prompt(session, prompt.into())).unwrap();
+        futures::executor::block_on(engine.prompt_text(session, prompt.into())).unwrap();
     }
 
     let updates: Vec<Update> = std::iter::from_fn(|| events.try_recv().ok())
@@ -1352,7 +1352,7 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
     let session = start_session(&engine, &dir).unwrap();
     let mut events = engine.agent_events();
 
-    let turn = engine.prompt(session, "tools-wait".into());
+    let turn = engine.prompt_text(session, "tools-wait".into());
     loop {
         if let Update::ToolCall(call) = std::sync::Arc::unwrap_or_clone(events.blocking_recv().unwrap().update)
             && call.id == "tool-3"
@@ -1380,4 +1380,5 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
     futures::executor::block_on(engine.close_session(session)).unwrap();
 }
 
+mod prompt;
 mod sessions;

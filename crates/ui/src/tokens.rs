@@ -10,7 +10,7 @@
     reason = "the tokens are the one place raw sizes are written"
 )]
 
-use gpui_kit::component::Size;
+use gpui_kit::component::{ActiveTheme as _, Size};
 use gpui_kit::{AbsoluteLength, App, DefiniteLength, Global, Length, Pixels, Rems, Styled, px, rems};
 
 use crate::theme;
@@ -197,10 +197,10 @@ impl Radius {
         self.rems().to_pixels(base_font_size())
     }
 
-    /// The radius in pixels: what `rounded` takes.
+    /// The radius in pixels at the window's rem, as [`Space`] scales: what `rounded` takes.
     #[must_use]
-    pub fn get(self, _cx: &App) -> Pixels {
-        self.pixels()
+    pub fn get(self, cx: &App) -> Pixels {
+        self.rems().to_pixels(cx.theme().font_size)
     }
 }
 

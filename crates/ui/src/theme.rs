@@ -13,6 +13,7 @@
 
 use std::borrow::Cow;
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, Global, Hsla, rgb, rgba};
 
@@ -65,7 +66,22 @@ pub trait ActiveSurfaces {
 
 impl ActiveSurfaces for App {
     fn surfaces(&self) -> Surfaces {
-        *self.global::<Surfaces>()
+        // Before `set_mode`, the surfaces of the theme's mode: like the density, never a panic.
+        self.try_global::<Surfaces>()
+            .copied()
+            .unwrap_or_else(|| Surfaces::of(self.theme().mode.is_dark()))
+    }
+}
+
+impl Surfaces {
+    /// The surfaces of the dark or the light mode.
+    fn of(dark: bool) -> Self {
+        let pick = |dark_color: u32, light_color: u32| Hsla::from(rgb(if dark { dark_color } else { light_color }));
+        Self {
+            canvas: pick(0x26_28_2C, 0xE9_EA_EE),
+            island: pick(0x19_1A_1C, 0xFF_FF_FF),
+            inline: pick(0x21_23_26, 0xF7_F8_F9),
+        }
     }
 }
 
@@ -76,11 +92,7 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
     let dark = mode.is_dark();
     let pick = |dark_color: u32, light_color: u32| Hsla::from(rgb(if dark { dark_color } else { light_color }));
     let pick_alpha = |dark_color: u32, light_color: u32| Hsla::from(rgba(if dark { dark_color } else { light_color }));
-    let surfaces = Surfaces {
-        canvas: pick(0x26_28_2C, 0xE9_EA_EE),
-        island: pick(0x19_1A_1C, 0xFF_FF_FF),
-        inline: pick(0x21_23_26, 0xF7_F8_F9),
-    };
+    let surfaces = Surfaces::of(dark);
     cx.set_global(surfaces);
     let base = tokens::base_font_size();
     Theme::update(cx, |theme| {

@@ -49,7 +49,7 @@ impl Rules {
         Self {
             // gpui's numbered helpers (`_0` is no size, `_full` and fractions are relative).
             size_helper: Regex::new(
-                r"\.(p|px|py|pt|pb|pl|pr|m|mx|my|mt|mb|ml|gap|gap_x|gap_y|w|h|size|min_w|min_h|max_w|max_h|min_size|max_size|inset|top|bottom|left|right)_(neg_)?(0p5|1p5|2p5|3p5|[1-9][0-9]*|px)\(|\.text_(xs|sm|base|lg|xl|[2-9]xl)\(|\.rounded_((t|b|l|r|tl|tr|bl|br)_)?(xs|sm|md|lg|xl|[2-9]xl)\(",
+                r"\.(p|px|py|pt|pb|pl|pr|m|mx|my|mt|mb|ml|mr|gap|gap_x|gap_y|w|h|size|min_w|min_h|max_w|max_h|min_size|max_size|inset|top|bottom|left|right)_(neg_)?(0p5|1p5|2p5|3p5|[1-9][0-9]*|px)\(|\.text_(xs|sm|base|lg|xl|[2-9]xl)\(|\.rounded_((t|b|l|r|tl|tr|bl|br)_)?(xs|sm|md|lg|xl|[2-9]xl)\(",
             )
             .expect("the pattern is valid"),
             kit_component: Regex::new(r"\bgpui_kit::component\b|\bgpui_component\b").expect("the pattern is valid"),
@@ -230,6 +230,7 @@ mod tests {
             ".gap_x_3()",
             ".w_64()",
             ".mt_neg_1()",
+            ".mr_2()",
             ".px_1p5()",
             ".text_sm()",
             ".text_2xl()",

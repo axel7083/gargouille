@@ -153,10 +153,8 @@ impl RenderOnce for SuggestionList {
                 .selected(self.selected == Some(index))
                 .when_some(suggestion.leading, Item::media)
                 .title_element(title)
-                .on_click(move |_, window, cx| {
-                    if let Some(handler) = &on_pick {
-                        handler(&index, window, cx);
-                    }
+                .when_some(on_pick, |row, handler| {
+                    row.on_click(move |_, window, cx| handler(&index, window, cx))
                 })
         });
         (div()

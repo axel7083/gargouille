@@ -81,12 +81,13 @@ pub struct Item {
     place: Place,
 }
 
-/// Where an [`Item`] is: alone, or an option of a list, an [`ItemGroup`] or one whose keys are
-/// elsewhere (highlighted: the option the arrows are on when the group has the keyboard's focus).
+/// Where an [`Item`] is: alone; in an [`ItemGroup`] (highlighted: the one the arrows are on
+/// when the group has the keyboard's focus); or an option of a list whose keys are elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     Alone,
     Grouped { highlighted: bool },
+    Option,
 }
 
 impl Item {
@@ -232,7 +233,7 @@ impl Item {
     /// An option to assistive technology, selected or not; no tab stop and no keys of its own.
     #[must_use]
     pub fn option(mut self) -> Self {
-        self.place = Place::Grouped { highlighted: false };
+        self.place = Place::Option;
         self
     }
 
@@ -303,13 +304,12 @@ impl Item {
     /// What it is to assistive technology: an option of its group, a link or a button, or a
     /// group of what it holds.
     fn role(&self) -> Role {
-        let grouped = matches!(self.place, Place::Grouped { .. });
-        match (self.on_click.is_some(), grouped) {
-            (true, true) => Role::ListBoxOption,
-            (false, true) => Role::ListItem,
-            (true, false) if self.link => Role::Link,
-            (true, false) => Role::Button,
-            (false, false) => Role::Group,
+        match (self.place, self.on_click.is_some()) {
+            (Place::Option, _) | (Place::Grouped { .. }, true) => Role::ListBoxOption,
+            (Place::Grouped { .. }, false) => Role::ListItem,
+            (Place::Alone, true) if self.link => Role::Link,
+            (Place::Alone, true) => Role::Button,
+            (Place::Alone, false) => Role::Group,
         }
     }
 
@@ -332,7 +332,8 @@ impl RenderOnce for Item {
         let (padding_x, padding_y, gap, radius) = self.size.room();
         let radius = radius.get(cx);
         let has_description = self.description.is_some();
-        let grouped = matches!(self.place, Place::Grouped { .. });
+        // In a list, the list is the tab stop (or the field its keys are in).
+        let grouped = self.place != Place::Alone;
         let role = self.role();
 
         let (stop, within) = self.focus(&id, grouped, window, cx);

@@ -3,19 +3,19 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::description_list::DescriptionList as KitDescriptionList;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
-use crate::tokens::{ActiveDensity as _, ControlSize};
+use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 
 /// Facts as names and values: an item's repository, author, dates.
 ///
 /// gpui-kit's description list; shadcn-svelte has none (its closest is a table of two columns).
-#[derive(Debug, IntoElement)]
+#[derive(IntoElement)]
 pub struct DescriptionList {
     style: StyleRefinement,
     id: ElementId,
     label: SharedString,
-    items: Vec<(SharedString, SharedString)>,
+    items: Vec<(SharedString, AnyElement)>,
     vertical: bool,
     columns: usize,
     bordered: bool,
@@ -37,10 +37,19 @@ impl DescriptionList {
         }
     }
 
-    /// Adds a fact; repeat for several.
+    /// Adds a fact, its value in the names' step; repeat for several.
     #[must_use]
     pub fn item(mut self, name: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
-        self.items.push((name.into(), value.into()));
+        let value = crate::Label::new(value).typography(crate::tokens::Typography::Sm);
+        self.items.push((name.into(), value.into_any_element()));
+        self
+    }
+
+    /// Adds a fact whose value is more than a text: people, labels, a link, a reference;
+    /// repeat for several.
+    #[must_use]
+    pub fn entry(mut self, name: impl Into<SharedString>, value: impl IntoElement) -> Self {
+        self.items.push((name.into(), value.into_any_element()));
         self
     }
 
@@ -83,10 +92,28 @@ impl RenderOnce for DescriptionList {
         } else {
             KitDescriptionList::horizontal()
         };
+        // Beside each other, a name and its value share one height, whatever the value holds
+        // (text, avatars, tags), so the facts line up.
+        let vertical = self.vertical;
+        let line = |element: AnyElement| -> AnyElement {
+            if vertical {
+                element
+            } else {
+                div()
+                    .min_h(ControlSize::Sm.height())
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .child(element)
+                    .into_any_element()
+            }
+        };
         let list = self
             .items
             .into_iter()
-            .fold(list, |list, (name, value)| list.item(name, value, 1))
+            .fold(list, |list, (name, value)| {
+                list.item(line(name.into_any_element()), line(value), 1)
+            })
             .columns(self.columns)
             .bordered(self.bordered)
             .with_size(size);
@@ -104,5 +131,15 @@ impl RenderOnce for DescriptionList {
 impl Styled for DescriptionList {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
+    }
+}
+
+impl std::fmt::Debug for DescriptionList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DescriptionList")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("items", &self.items.len())
+            .finish_non_exhaustive()
     }
 }

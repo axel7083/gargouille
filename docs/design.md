@@ -90,6 +90,7 @@ Each component follows a shadcn-svelte page and builds on gpui-kit. A control ta
 | `ToggleGroup` | Several filters, or one choice among a few | [Toggle Group](https://www.shadcn-svelte.com/docs/components/toggle-group) | single, segmented, outline |
 | `Kbd` | A keyboard shortcut, as the platform writes it | [Kbd](https://www.shadcn-svelte.com/docs/components/kbd) | |
 | `Link` | A way out of the app: a web page, documentation. Inside the app, a `Button` | [Button, link](https://www.shadcn-svelte.com/docs/components/button) | |
+| `TextLink` | Something named in a line of text, leading to it inside the app: a person, a branch, a reference | The inline anchor of [Typography](https://www.shadcn-svelte.com/docs/components/typography) | the text's step, a step heavier; `mono` for identifiers; underlined on hover and keyboard focus; a tab stop, Enter or Space opens it; its `context_menu` on right click |
 
 ### Display
 
@@ -105,7 +106,8 @@ Each component follows a shadcn-svelte page and builds on gpui-kit. A control ta
 | `Progress` | How far something has got | [Progress](https://www.shadcn-svelte.com/docs/components/progress) | a value, or indeterminate; warning |
 | `Empty` | A place with nothing in it, and what to do about it | [Empty](https://www.shadcn-svelte.com/docs/components/empty) | with a description, with an action |
 | `Alert` | A message that stays until it no longer applies | [Alert](https://www.shadcn-svelte.com/docs/components/alert) | `Info`, `Success`, `Warning`, `Destructive`; a title, a banner, closable |
-| `DescriptionList` | Facts as names and values | gpui-kit's description list | beside or above, columns, bordered |
+| `DescriptionList` | Facts as names and values | gpui-kit's description list | beside or above, columns, bordered; a value is a text (`item`) or an element (`entry`: people, labels, links); beside, a name and its value share one height |
+| `Item`, `ItemGroup` | A row of content: media, a title and a description, actions at its end, a header above, a footer under it. A list's row, a card, a link | [Item](https://www.shadcn-svelte.com/docs/components/item) | `Default`, `Outline`, `Muted`; `Default`, `Sm`, `Xs` (one line, the row height); clickable (a button, or a link), selected, a context menu, actions on hover and focus. Alone and clickable, a tab stop; in an `ItemGroup`, the group is a list box: one tab stop, Up, Down, Home, End move, Enter or Space activates |
 | `Diff` (`unified_patch`, `line_changes`) | A change to files, line by line | gpui-kit's diff, in the tokens | one column or side by side; scrolls past 16 lines; its patch from the old and new text |
 | `DiffStat` | A file a change touches: its name, lines added and removed | | given its patch, a click or Enter shows the `Diff` under it; `default_open` |
 | `Markdown` | Text written in Markdown: a description, a comment, what an agent says. The items it names show as `ItemChip`s; code, escapes and links with words stay as written | [Typography](https://www.shadcn-svelte.com/docs/components/typography), on gpui-kit's `TextView` | `home`: the item bare references (`#12`, `!7`) are read against |
@@ -152,7 +154,7 @@ and behave the same. Every link and card has a `ContextMenu`.
 | `TabBar`, `Tab` | The open things of a window, or the views of a panel; a tab has an icon, a suffix (a count) and a close button | [Tabs](https://www.shadcn-svelte.com/docs/components/tabs) | `Editor`, `Underline`, `Segmented` |
 | `Sidebar`, `SidebarGroup`, `SidebarItem` | The navigation of a window: a header, groups of entries with counts, a footer | [Sidebar](https://www.shadcn-svelte.com/docs/components/sidebar) | active, a count, a group's trailing action |
 | `Breadcrumb` | Where the user is, as a path | [Breadcrumb](https://www.shadcn-svelte.com/docs/components/breadcrumb) | |
-| `Collapsible` | A titled part that opens and closes, the chevron before the title | [Collapsible](https://www.shadcn-svelte.com/docs/components/collapsible) | open, a count, trailing actions |
+| `Collapsible` | A titled part that opens and closes, the chevron before the title: a group of a list, a section of an item's details | [Collapsible](https://www.shadcn-svelte.com/docs/components/collapsible) | open, a count, a description ("1 failed · 10 passed"), trailing actions. Without `on_toggle` it keeps its own state, starting from `open`. Its header is a disclosure: a tab stop, Enter or Space folds it |
 | `Toolbar` | Controls at the top of a panel, at its start and end | gpui-kit's toolbar | |
 | `PanelHeader` | A panel's title and count; its actions and collapse button show only while the pointer is over the panel | JetBrains' tool windows | forced visible with the focus |
 | `GroupedList`, `ListGroup` | A list in groups that fold, each with its count and a trailing note: the agent's groups, a task's status, what a change waits on, views by group | | open, closed, empty |
@@ -174,9 +176,9 @@ Gargouille's own components, built from the catalogue only.
 | `SessionRow` | One session with an agent: what it is about, its name, the agent's state, what it said last | Selected; a context menu |
 | `LabelTag` | A label of an item: a dot of the forge's colour and its name | The colour is a value of the data |
 | `RelativeTime` | When: short, with the full date as tooltip | Role `Time` |
-| `CheckRow` | One check of a change: its state, name, a detail, an action; its job's steps as a bar | Success, failure, pending (with the usual duration), skipped |
-| `Comment` | What someone wrote: avatar, name, role, when, the text | |
-| `TimelineEvent` | Something that happened, on one line: icon, who, what, when | |
+| `CheckRow` | One check of a change: its state, name, a detail at the end (how long, how long left), an action; its job's steps as a bar | Success, failure, pending (with the usual duration), skipped; with `on_click` a link to its log (a tab stop), its `context_menu` on right click |
+| `Comment` | What someone wrote: avatar, name, role, when, the text (a `Markdown`) | Actions at the end of its first line on hover and focus (reply, its menu); `Sm` in a narrow panel |
+| `TimelineEvent` | Something that happened, on one line: icon, who, what, when | `Sm` lines up with a small `Comment` |
 | `SourceMark` | Where an item comes from, at a glance: a source's mark in its colour | The source is data (`SourceIdentity`: name, mark, colours), given by its crate; no component knows a source by name |
 | `AgentStatus` | What an agent is doing: a dot and a word | Needs you, working, done, failed |
 | `Brief` | What the agent made of an item, written onto it: headline, summary, why, suggested actions, who wrote it, 👍/👎 | In the agent's colours; nothing it suggests runs before a click |
@@ -187,7 +189,12 @@ Gargouille's own components, built from the catalogue only.
 | `ContextUsage` | How full a session's context is, and what it cost | A small bar, the share, the cost; in the warning colour from a share in percent (`warn_at`, 80 by default) |
 | `ContextChip` | Something attached to a message: a file, an image | Its mark and name; a remove button |
 | `ItemMark` | What an item is and where it comes from: its icon, its source's mark at the corner | On tabs, linked items |
-| `LinkedItem` | An item linked to the one on screen: mark, reference, relation, title | One line each; grouped, not behind a "+N" |
+| `LinkedItem` | An item linked to the one on screen: mark, reference, relation, title; what to know now at its end | An `Item` of size `Xs`, a link: selected, its context menu; one line each, not behind a "+N" |
+| `LinkedItems` | The items linked to one, at the top of its details: the one shown under it selected | A `Collapsible` with its count and actions (link an item): the open ones in an `ItemGroup`, the merged or closed ones folded under them; empty, a sentence |
+| `ItemHeader` | The head of an item's details: mark, reference (a `TextLink` with the item's menu), state, tools; the title; who and when (`TextLink`s); labels; actions | Its state only where the mark's colour does not say it |
+| `MergeBox` | Whether a change can merge: its state and why, each requirement (approvals, checks, conflicts) with its state, the merge actions | GitHub's merge box and GitLab's merge widget in one shape; states are `CheckState`s |
+| `Reviewer` | A reviewer: avatar, name, a note, where they stand in a word and an icon, actions | Approved, changes requested, commented, pending, dismissed (`ReviewState`, the one place a review becomes a picture). An `Item` of size `Xs`: in an `ItemGroup`, one tab stop |
+| `CommentEditor`, `CommentEditorState` | Where the user writes a comment on an item, in Markdown | The composer's blocks: `@` lists people (`Person`, given by the owner), `#` issues and pull requests, `!` merge requests, in a `SuggestionList` anchored at the trigger; Enter picks, Escape closes, Ctrl+Enter posts; a reference typed in full becomes an `ItemChip`; buttons before the submit one (a draft by the agent) |
 | `ItemChip` | An item named in a text, as it is now: its icon in its state's colour and its reference | Live: reads the item from the `ItemDirectory`. Click opens it, hover shows its `ItemCard`, right click its menu (the directory's, the same everywhere); an unknown item stays text. A link in a text: a tab stop, Enter opens it; plain, out of the tab order. |
 | `ItemCard` | What an item is, at a glance: mark, reference, state over its title | The content of an item's `HoverCard` |
 | `Trace` | What an agent did in a turn, line by line | [Trace](https://www.shadcn-svelte.com/docs/components/trace). Running: its summary shimmers and its lines show; over: folded into its summary, a click opens it. Its header is a disclosure: a tab stop, Enter or Space folds it. |

@@ -23,11 +23,11 @@ use gpui_kit::{AnyElement, App, Div, FontWeight, SharedString, Window, div, rems
 use super::Story;
 use super::fake::{self, column, tool};
 use crate::samples;
-use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
+use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    AgentState, AgentStatus, AppFrame, Author, Avatar, Button, ButtonVariant, Card, Collapsible, Composer,
-    ComposerState, DocumentHead, DropdownMenu, GroupedList, IconName, Island, ItemMark, ItemRow, Label, LineStatus,
-    LinkedItem, ListGroup, Marker, Menu, MenuItem, Message, PanelHeader, Rail, RailItem, SessionRow, SidePanel,
+    AgentState, AgentStatus, AppFrame, Author, Avatar, Button, ButtonVariant, Card, Composer, ComposerState,
+    DocumentHead, DropdownMenu, GroupedList, IconName, Island, ItemMark, ItemRow, Label, LineStatus, LinkedItem,
+    LinkedItems, ListGroup, Marker, Menu, MenuItem, Message, PanelHeader, Rail, RailItem, SessionRow, SidePanel,
     SourceMark, Tab, TabBar, TabVariant, Trace, TraceLine,
 };
 
@@ -58,7 +58,7 @@ pub(super) fn stories() -> Vec<Story> {
 
 /// The window: an [`AppFrame`] with the rail of `place`, the left panel, the centre, the right
 /// panel and the status bar.
-fn frame(
+pub(super) fn frame(
     place: &'static str,
     left: Option<AnyElement>,
     center: impl IntoElement,
@@ -86,7 +86,7 @@ fn center(id: &'static str, label: &'static str) -> Island {
 
 /// A panel's header: its actions and collapse button show on hover; `show` draws them as when
 /// the pointer is over the panel.
-fn panel(
+pub(super) fn panel(
     id: &'static str,
     title: &'static str,
     count: Option<usize>,
@@ -106,7 +106,7 @@ fn panel(
 }
 
 /// The details on the right: its header, then what the frame puts in it.
-fn details_island() -> SidePanel {
+pub(super) fn details_island() -> SidePanel {
     SidePanel::new("details", "Details").header(panel(
         "details-header",
         "Details",
@@ -255,42 +255,33 @@ fn links() -> Vec<Link> {
 }
 
 /// The linked items as a list at the top of the details, the chosen one highlighted.
-fn linked_list(links: Vec<Link>, selected: usize, cx: &App) -> Div {
-    let active = cx.theme().list_active;
-    let radius = Radius::Md.get(cx);
-    column()
-        .flex_shrink_0()
-        .gap(Space::Xxs)
-        .p(Space::Sm)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .px(Space::Xs)
-                .pb(Space::Xs)
-                .child(
-                    Label::new("Linked")
-                        .typography(Typography::Sm)
-                        .font_weight(FontWeight::MEDIUM)
-                        .muted(true),
-                )
-                .child(Label::secondary(format!(" {}", links.len())))
-                .child(div().flex_1())
-                .child(tool("link-add", IconName::Plus, "Link an item")),
-        )
-        .children(links.into_iter().enumerate().map(move |(index, link)| {
-            div()
-                .rounded(radius)
-                .when(index == selected, |row| row.bg(active))
-                .child(
-                    LinkedItem::new(("linked", index), link.mark, link.reference, link.title).relation(link.relation),
-                )
-        }))
-        .child(
-            div()
-                .px(Space::Xs)
-                .child(Collapsible::new("linked-done", "Merged or closed").count(3)),
-        )
+fn linked_list(links: Vec<Link>, selected: usize, _cx: &App) -> Div {
+    let list = links
+        .into_iter()
+        .enumerate()
+        .fold(LinkedItems::new("linked", "Linked"), |list, (index, link)| {
+            let item = LinkedItem::new(("linked", index), link.mark, link.reference, link.title)
+                .selected(index == selected)
+                .on_click(|_, _, _| {})
+                .context_menu(fake::item_menu);
+            list.item(if link.relation.is_empty() {
+                item
+            } else {
+                item.relation(link.relation)
+            })
+        })
+        .action(tool("link-add", IconName::Plus, "Link an item"))
+        .done(
+            "Merged or closed",
+            [LinkedItem::new(
+                "linked-done-40",
+                ItemMark::new(ItemType::PullRequest, ItemState::Merged, samples::GITHUB),
+                "acme/widget#40",
+                "Read notifications in pages",
+            )
+            .on_click(|_, _, _| {})],
+        );
+    column().flex_shrink_0().p(Space::Xs).child(list)
 }
 
 /// The details of the chosen linked item: its heading, merge box, checks and facts.
@@ -306,7 +297,7 @@ fn details_of_item() -> Div {
 }
 
 /// The inbox, in the agent's groups.
-fn inbox_list(show: bool) -> SidePanel {
+pub(super) fn inbox_list(show: bool) -> SidePanel {
     SidePanel::new("inbox", "Inbox")
         .header(panel(
             "inbox-header",
@@ -321,7 +312,7 @@ fn inbox_list(show: bool) -> SidePanel {
         .child(fake::triage(true))
 }
 
-fn item_chat(window: &mut Window, cx: &mut App) -> Island {
+pub(super) fn item_chat(window: &mut Window, cx: &mut App) -> Island {
     center("chat", "Conversation")
         .child(chat_head(open_tabs(0), item_context(), cx))
         .child(fake::conversation(window, cx))

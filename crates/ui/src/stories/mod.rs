@@ -20,10 +20,12 @@ mod display;
 mod fake;
 mod forms;
 mod frame;
+mod item_panel;
 mod items;
 mod live;
 mod navigation;
 mod overlays;
+mod panel;
 
 /// One state of one component.
 #[derive(Debug, Clone, Copy)]
@@ -48,7 +50,9 @@ pub fn stories() -> Vec<Story> {
     stories.extend(overlays::stories());
     stories.extend(navigation::stories());
     stories.extend(items::stories());
+    stories.extend(panel::stories());
     stories.extend(frame::stories());
+    stories.extend(item_panel::stories());
     stories
 }
 

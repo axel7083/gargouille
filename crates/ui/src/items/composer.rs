@@ -324,7 +324,7 @@ impl std::fmt::Debug for ComposerState {
 }
 
 /// The token of `key`, written `text`.
-fn token(key: &ItemKey, text: &str) -> InlineToken {
+pub(super) fn token(key: &ItemKey, text: &str) -> InlineToken {
     InlineToken::new(key.to_string(), text.to_owned())
 }
 
@@ -642,7 +642,7 @@ fn waiting_line(id: &ElementId, text: SharedString, color: Hsla) -> Div {
 }
 
 /// An item mentioned in the field: its chip, without interaction (a click places the caret).
-fn token_chip(token: &InlineTokenContext, font: Pixels, line: Pixels) -> AnyElement {
+pub(super) fn token_chip(token: &InlineTokenContext, font: Pixels, line: Pixels) -> AnyElement {
     let text = token.token().text().clone();
     match token.token().id().parse::<ItemKey>() {
         Ok(key) => ItemChip::new(

@@ -170,3 +170,32 @@ fn a_change_shows_its_diff_on_a_click(cx: &mut TestAppContext) {
         assert!(window.try_find(diff()).is_none(), "a second click folds it");
     });
 }
+
+#[gpui_kit::test]
+fn the_keyboard_unfolds_a_turn_and_its_lines(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Turn);
+    cx.run_until_parked();
+    // Tab reaches the folded turn's header: Enter unfolds it.
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(header()).expanded(), Some(true), "Enter unfolds the turn");
+        assert_eq!(window.find(line()).expanded(), Some(false));
+    });
+    // Tab reaches its line: Space shows what it gave.
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("space");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(line()).expanded(),
+            Some(true),
+            "Space shows the line's detail"
+        );
+    });
+}

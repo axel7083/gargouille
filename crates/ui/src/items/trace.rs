@@ -7,12 +7,13 @@ use gpui_kit::component::marker::{
     Marker as KitMarker, MarkerAlignment, MarkerContent, MarkerIcon, MarkerLoadingStyle, MarkerVariant,
 };
 use gpui_kit::component::shimmer::ShimmerText;
-use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::component::{ActiveTheme as _, Icon, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
 };
 
+use crate::keyboard;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _};
 use crate::{Button, ButtonVariant, ChoiceCard, Input, InputState, Label};
 
@@ -140,8 +141,9 @@ impl RenderOnce for TraceLine {
                 .truncate()
                 .into_any_element()
         };
+        let row_id = ElementId::from((self.id.clone(), "row"));
         let row = div()
-            .id((self.id.clone(), "row"))
+            .id(row_id.clone())
             .test_support()
             .role(if open.is_some() { Role::Button } else { Role::Status })
             .aria_label(self.title)
@@ -164,7 +166,9 @@ impl RenderOnce for TraceLine {
             }))
             .children(badge.map(|(icon, color)| Icon::new(icon).text_color(color)))
             .when_some(open.clone(), |row, open| {
-                row.cursor_pointer()
+                // A disclosure: a click, a tab stop, Enter or Space shows or hides what it gave.
+                keyboard::disclosure(row, &open, &row_id, window, cx)
+                    .cursor_pointer()
                     .hover(move |row| row.bg(hover))
                     .child(
                         Icon::new(if is_open {
@@ -174,12 +178,6 @@ impl RenderOnce for TraceLine {
                         })
                         .text_color(muted),
                     )
-                    .on_click(move |_, _, cx| {
-                        open.update(cx, |open, cx| {
-                            *open = !*open;
-                            cx.notify();
-                        });
-                    })
             });
         (div().id(self.id).flex().flex_col().child(row).when(is_open, |line| {
             line.children(self.detail.map(|detail| {
@@ -297,8 +295,11 @@ impl RenderOnce for Trace {
                 .text_color(muted)
                 .into_any_element()
         };
+        let header_id = ElementId::from((self.id.clone(), "header"));
+        let (focus, ring) = keyboard::tab_stop(&header_id, window, cx);
+        let key_fold = fold.clone();
         let header = div()
-            .id((self.id.clone(), "header"))
+            .id(header_id)
             .test_support()
             // Running, it cannot be folded: a status, not a button.
             .role(if running { Role::Status } else { Role::Button })
@@ -311,7 +312,21 @@ impl RenderOnce for Trace {
             .px(Space::Xs)
             .rounded(Radius::Md.get(cx))
             .when(!running, |header| {
-                header.cursor_pointer().hover(move |row| row.bg(hover))
+                header
+                    .cursor_pointer()
+                    .hover(move |row| row.bg(hover))
+                    // A disclosure: a tab stop, Enter or Space folds or unfolds it.
+                    .track_focus(&focus)
+                    .on_key_down(move |event, _, cx| {
+                        if keyboard::activates(event) {
+                            cx.stop_propagation();
+                            key_fold.update(cx, |fold, cx| {
+                                fold.open = !fold.open;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .when(ring, |header| header.focus_ring_style(window, cx))
             })
             .child(summary)
             .child(

@@ -293,3 +293,42 @@ fn the_keyboard_shows_an_items_actions_and_skips_a_plain_name(cx: &mut TestAppCo
         );
     });
 }
+
+struct Options;
+
+impl Render for Options {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(
+                gargouille_ui::Item::new("option")
+                    .title("reader.rs")
+                    .option()
+                    .selected(true),
+            )
+            .child(gargouille_ui::Item::new("button").title("Open").on_click(|_, _, _| {}))
+    }
+}
+
+#[gpui_kit::test]
+fn an_option_is_one_without_a_click_and_never_a_tab_stop(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Options);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let option = window.find("option");
+        assert_eq!(
+            option.role(),
+            Some(gpui_kit::Role::ListBoxOption),
+            "an option, with or without a click"
+        );
+        assert_eq!(option.selected(), Some(true));
+        window.focus_next(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("button").focused(), Some(true), "Tab passes the option by");
+    });
+}

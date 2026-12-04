@@ -9,14 +9,23 @@
 //!
 //! What goes by is followed too: each session's config options, as last told, and the tool calls
 //! of its turn not yet ended, which cancelling the turn reports cancelled.
+//!
+//! So are sub-agents: each child a session announced (`Update::Subagent`), with its parent (the
+//! first announcement's session, for good) and whether it may be cancelled, as last told. An
+//! announcement on a session that is neither opened here nor a child, or naming its own session, a
+//! session opened here, an ancestor, or a child of another parent is not followed. A child is never prompted: its requests never make a turn
+//! `RequiresAction` (its parent tells its state). Its work cancelled, here or by the agent (its
+//! parent tells it idle, `cancelled`), what it asks is answered "cancelled" and its tool calls not
+//! yet ended are told cancelled; idle, they are forgotten.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gargouille_model::agent::{
-    AnswerError, CloseReason, ConfigOption, Event, PermissionAnswer, PermissionRequest, Question, QuestionAnswer,
-    RequestId, SessionId, SessionState, StopReason, ToolCall, ToolStatus, Update,
+    AgentFailure, AnswerError, CloseReason, ConfigOption, Event, Patch, PermissionAnswer, PermissionRequest, Question,
+    QuestionAnswer, RequestId, SessionId, SessionState, StopReason, SubagentState, SubagentStop, ToolCall, ToolStatus,
+    Update,
 };
 use tokio::sync::oneshot;
 
@@ -57,8 +66,67 @@ struct Inner {
     /// Each session's config options, as last told.
     config: HashMap<SessionId, Vec<ConfigOption>>,
     /// The tool calls of each session's turn not yet ended, in the order they started; forgotten
-    /// when a turn starts or ends.
+    /// when a turn starts or ends (a child's: when it is told idle).
     unfinished: HashMap<SessionId, Vec<String>>,
+    /// The sessions opened or resumed here: never anyone's child.
+    roots: HashSet<SessionId>,
+    /// Each child announced, as last told.
+    children: HashMap<SessionId, Child>,
+}
+
+/// A child session, as its parent last told.
+struct Child {
+    /// The session that announced it: never changes.
+    parent: SessionId,
+    /// It may be cancelled.
+    cancel: bool,
+}
+
+impl Inner {
+    /// Whether `outer` may announce `child`: `outer` a session opened here or a child of one;
+    /// `child` not itself, not a session opened here, not one of its ancestors, not another's
+    /// child.
+    fn may_announce(&self, outer: &SessionId, child: &SessionId) -> bool {
+        if !(self.roots.contains(outer) || self.children.contains_key(outer)) {
+            return false;
+        }
+        if child == outer || self.roots.contains(child) {
+            return false;
+        }
+        if let Some(known) = self.children.get(child) {
+            return &known.parent == outer;
+        }
+        // Not an ancestor of `outer` (it would make a cycle). Parents are set once, before their
+        // children: the walk ends.
+        let mut at = outer;
+        while let Some(Child { parent, .. }) = self.children.get(at) {
+            if parent == child {
+                return false;
+            }
+            at = parent;
+        }
+        true
+    }
+
+    /// `session`'s descendants, children first.
+    fn descendants(&self, session: &SessionId) -> Vec<SessionId> {
+        let mut found: Vec<SessionId> = Vec::new();
+        let mut next = 0;
+        let mut parent = session.clone();
+        loop {
+            found.extend(
+                self.children
+                    .iter()
+                    .filter(|(_, child)| child.parent == parent)
+                    .map(|(id, _)| id.clone()),
+            );
+            let Some(following) = found.get(next) else {
+                return found;
+            };
+            parent = following.clone();
+            next += 1;
+        }
+    }
 }
 
 struct Pending {
@@ -110,8 +178,31 @@ impl Requests {
     /// tells.
     pub(crate) fn emit(&self, event: Event) {
         let mut inner = lock(&self.inner);
+        // What a child's state ends, once the event is given on.
+        let mut ended = None;
         if let Some(session) = &event.session {
             match &event.update {
+                Update::Subagent(update) if !inner.may_announce(session, &update.child) => {
+                    tracing::warn!(%session, child = %update.child, "a sub-agent announcement refused");
+                }
+                Update::Subagent(update) => {
+                    let child = inner.children.entry(update.child.clone()).or_insert_with(|| Child {
+                        parent: session.clone(),
+                        cancel: false,
+                    });
+                    match &update.capabilities {
+                        Patch::Set(capabilities) => child.cancel = capabilities.cancel,
+                        Patch::Cleared => child.cancel = false,
+                        Patch::Unchanged => {}
+                    }
+                    if let Patch::Set(state) = &update.state {
+                        inner.cancelling.remove(&update.child);
+                        if let SubagentState::Idle { stop_reason } = state {
+                            let cancelled = stop_reason == &Some(SubagentStop::Reason(StopReason::Cancelled));
+                            ended = Some((update.child.clone(), cancelled));
+                        }
+                    }
+                }
                 Update::ConfigOptions(options) => {
                     inner.config.insert(session.clone(), options.clone());
                 }
@@ -134,6 +225,55 @@ impl Requests {
             }
         }
         (self.on_event)(event);
+        match ended {
+            // As if cancelled here: what it asks answered "cancelled", its tool calls cancelled.
+            Some((child, true)) => {
+                self.close_where(
+                    &mut inner,
+                    |asked| asked.session() == Some(&child),
+                    CloseReason::TurnCancelled,
+                );
+                self.cancel_tool_calls(&mut inner, &child);
+            }
+            Some((child, false)) => {
+                inner.unfinished.remove(&child);
+            }
+            None => {}
+        }
+    }
+
+    /// `session` is opened or resumed here: never anyone's child.
+    pub(crate) fn root(&self, session: &SessionId) {
+        lock(&self.inner).roots.insert(session.clone());
+    }
+
+    /// Whether `session` is a child announced here.
+    pub(crate) fn is_child(&self, session: &SessionId) -> bool {
+        lock(&self.inner).children.contains_key(session)
+    }
+
+    /// What `session`'s descendants allowed is forgotten (it is resumed): none may be cancelled
+    /// until told again.
+    pub(crate) fn forget_children(&self, session: &SessionId) {
+        let mut inner = lock(&self.inner);
+        for child in inner.descendants(session) {
+            if let Some(child) = inner.children.get_mut(&child) {
+                child.cancel = false;
+            }
+        }
+    }
+
+    /// Cancels the work of `child`, a child that may be cancelled, as [`Requests::cancel_turn`];
+    /// refused otherwise, nothing sent.
+    pub(crate) fn cancel_child(&self, child: &SessionId, send_cancel: impl FnOnce() -> Result<()>) -> Result<()> {
+        let mut inner = lock(&self.inner);
+        if !inner.children.get(child).is_some_and(|known| known.cancel) {
+            return Err(AgentFailure::Unsupported {
+                what: format!("cancelling {child}: the agent does not allow it"),
+            }
+            .into());
+        }
+        self.cancel_locked(&mut inner, child, send_cancel)
     }
 
     /// `session`'s config options, as last told; `None` before any.
@@ -149,15 +289,32 @@ impl Requests {
     /// Gives what `send_cancel` gave.
     pub(crate) fn cancel_turn(&self, session: &SessionId, send_cancel: impl FnOnce() -> Result<()>) -> Result<()> {
         let mut inner = lock(&self.inner);
-        if inner.running.contains(session) {
+        self.cancel_locked(&mut inner, session, send_cancel)
+    }
+
+    /// [`Requests::cancel_turn`], `inner` locked. A child's work counts as running until it is
+    /// told a state again.
+    fn cancel_locked(
+        &self,
+        inner: &mut Inner,
+        session: &SessionId,
+        send_cancel: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        if inner.running.contains(session) || inner.children.contains_key(session) {
             inner.cancelling.insert(session.clone());
         }
         let sent = send_cancel();
         self.close_where(
-            &mut inner,
+            inner,
             |asked| asked.session() == Some(session),
             CloseReason::TurnCancelled,
         );
+        self.cancel_tool_calls(inner, session);
+        sent
+    }
+
+    /// Each tool call of `session` not yet ended is told [`ToolStatus::Cancelled`].
+    fn cancel_tool_calls(&self, inner: &mut Inner, session: &SessionId) {
         for id in inner.unfinished.remove(session).unwrap_or_default() {
             (self.on_event)(Event {
                 session: Some(session.clone()),
@@ -168,20 +325,27 @@ impl Requests {
                 }),
             });
         }
-        sent
     }
 
-    /// `session` is closed or deleted: what it still asks is answered "cancelled" and closed
-    /// ([`CloseReason::Stopped`]), and what is followed about it forgotten.
+    /// `session` is closed or deleted, and its descendants with it: what they still ask is
+    /// answered "cancelled" and closed ([`CloseReason::Stopped`]), and what is followed about them
+    /// forgotten.
     pub(crate) fn session_ended(&self, session: &SessionId) {
         let mut inner = lock(&self.inner);
+        let mut ended = inner.descendants(session);
+        ended.push(session.clone());
         self.close_where(
             &mut inner,
-            |asked| asked.session() == Some(session),
+            |asked| asked.session().is_some_and(|asked| ended.contains(asked)),
             CloseReason::Stopped,
         );
-        inner.config.remove(session);
-        inner.unfinished.remove(session);
+        for session in &ended {
+            inner.config.remove(session);
+            inner.unfinished.remove(session);
+            inner.cancelling.remove(session);
+            inner.children.remove(session);
+        }
+        inner.roots.remove(session);
     }
 
     /// A turn of `session` starts: `Running`.
@@ -272,6 +436,16 @@ impl Requests {
             self.close(&inner, pending, answer, CloseReason::Answered);
         }
         Ok(())
+    }
+
+    /// Request `id` is not shown to the user (it names a session nobody follows): answered
+    /// "cancelled" and closed ([`CloseReason::Refused`]).
+    pub(crate) fn dismiss(&self, id: RequestId) {
+        let mut inner = lock(&self.inner);
+        if let Some(pending) = inner.pending.remove(&id) {
+            let answer = pending.asked.dismissed();
+            self.close(&inner, pending, answer, CloseReason::Refused);
+        }
     }
 
     /// The agent no longer needs request `id`: answered "cancelled", as the protocol asks.

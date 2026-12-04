@@ -9,8 +9,8 @@ use gargouille_agent::recording::Recording;
 use gargouille_agent::replay::{Pace, Replay, ReplayError};
 use gargouille_agent::{AgentCommand, Connection, Error, SessionSetup};
 use gargouille_model::agent::{
-    AgentFailure, Command, ConfigValue, Cost, Event, MessageChunk, MessageRole, PermissionAnswer, QuestionAnswer,
-    SessionId, SessionState, StopReason, Update, Value,
+    AgentFailure, Command, ConfigValue, Cost, Event, MessageChunk, MessageRole, Patch, PermissionAnswer,
+    QuestionAnswer, SessionId, SessionState, StopReason, Update, Value,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -472,4 +472,58 @@ async fn fake_agent_stops_at_a_difference() {
         matches!(&result, Err(Error::Failure(AgentFailure::Crashed { stderr, .. })) if stderr.contains("got \"goodbye\"")),
         "{result:?}"
     );
+}
+
+#[tokio::test]
+async fn a_recorded_session_with_sub_agents_replays_each_session_apart() {
+    let (connection, mut received, played) = replayed(Replay::from_file(&recording("subagents.jsonl")).unwrap()).await;
+    let parent = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    let child = SessionId(format!("{parent}-child"));
+
+    assert_eq!(
+        connection.prompt_text(&parent, "subagents").await.unwrap(),
+        StopReason::EndTurn
+    );
+    let events: Vec<Event> = std::iter::from_fn(|| received.try_recv().ok()).collect();
+    let on = |session: &SessionId| -> Vec<Update> {
+        events
+            .iter()
+            .filter(|event| event.session.as_ref() == Some(session))
+            .map(|event| event.update.clone())
+            .collect()
+    };
+    assert_eq!(said(&on(&parent)), "Delegated");
+    assert_eq!(said(&on(&child)), "Looking closer");
+    assert!(on(&parent).iter().any(|update| matches!(update,
+        Update::Subagent(announced) if announced.child == child && announced.title == Patch::Set("Test investigator".into()))));
+    assert!(
+        on(&child)
+            .iter()
+            .any(|update| matches!(update, Update::SessionMessageChunk { id, .. } if id == "from-parent"))
+    );
+
+    // The child's requests, answered as recorded.
+    let (stop, ()) = tokio::join!(connection.prompt_text(&parent, "subagent-ask"), async {
+        let Update::PermissionRequested(request) = asked(&mut received).await else {
+            panic!("not a permission request");
+        };
+        assert_eq!(request.session, child);
+        connection
+            .answer_permission(request.id, PermissionAnswer::Selected("allow".into()))
+            .unwrap();
+        let Update::QuestionAsked(question) = asked(&mut received).await else {
+            panic!("not a question");
+        };
+        assert_eq!(question.session.as_ref(), Some(&child));
+        connection
+            .answer_question(question.id, QuestionAnswer::Decline)
+            .unwrap();
+    });
+    assert_eq!(stop.unwrap(), StopReason::EndTurn);
+    assert_eq!(
+        said(&drain(&mut received)),
+        "child permission selected allow, question declined"
+    );
+    connection.stop().await.unwrap();
+    played.await.unwrap().unwrap();
 }

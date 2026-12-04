@@ -227,16 +227,24 @@ impl Connection {
     /// what `setup` gives (nothing is sent); [`AgentFailure::UnknownSession`] when it does not know
     /// the session (`-32002`); another failure when it refuses, or stopped.
     pub async fn resume_session(&self, session: &SessionId, folder: &Path, setup: &SessionSetup) -> Result<()> {
+        self.not_a_child(session, "resuming")?;
         if !self.report.sessions.resume {
             return Err(unsupported("resuming sessions"));
         }
         let folder = std::path::absolute(folder).map_err(Error::other)?;
         let (directories, system_prompt) = self.setup(setup)?;
+        // What its children allowed is not current any more: what the agent tells from now on is.
+        self.requests.root(session);
+        self.requests.forget_children(session);
         let resumed = self
             .wire
             .resume_session(session, &folder, directories, system_prompt.as_deref())
             .await;
-        self.explain(resumed).await?;
+        if let Err(error) = self.explain(resumed).await {
+            // What it told during the request is not current either.
+            self.requests.forget_children(session);
+            return Err(error);
+        }
         let mut sessions = lock(&self.sessions);
         if !sessions.contains(session) {
             sessions.push(session.clone());
@@ -277,6 +285,7 @@ impl Connection {
     /// [`AgentFailure::Unsupported`] when the agent does not close sessions (nothing is sent);
     /// when it refuses, or stopped.
     pub async fn close_session(&self, session: &SessionId) -> Result<()> {
+        self.not_a_child(session, "closing")?;
         if !self.report.sessions.close {
             return Err(unsupported("closing sessions"));
         }
@@ -298,6 +307,7 @@ impl Connection {
     /// [`AgentFailure::Unsupported`] when the agent does not delete sessions (nothing is sent);
     /// when it refuses, or stopped.
     pub async fn delete_session(&self, session: &SessionId) -> Result<()> {
+        self.not_a_child(session, "deleting")?;
         if !self.report.sessions.delete {
             return Err(unsupported("deleting sessions"));
         }
@@ -365,6 +375,7 @@ impl Connection {
         id: &str,
         value: ConfigValue,
     ) -> Result<Vec<ConfigOption>> {
+        self.not_a_child(session, "setting a config option of")?;
         self.config_options(session)
             .iter()
             .find(|option| option.id == id)
@@ -395,6 +406,7 @@ impl Connection {
     /// ([`AgentFailure::Crashed`] when its process ended), or stopped. A cancelled turn is not an
     /// error.
     pub async fn prompt(&self, session: &SessionId, prompt: &[PromptContent]) -> Result<StopReason> {
+        self.not_a_child(session, "prompting")?;
         let prompt = self.wire.prompt_request(session, prompt)?;
         lock(&self.cancelled).remove(session);
         self.requests.turn_started(session);
@@ -438,8 +450,34 @@ impl Connection {
     ///
     /// When the agent stopped.
     pub fn cancel(&self, session: &SessionId) -> Result<()> {
+        self.not_a_child(session, "cancelling the turn of")?;
         lock(&self.cancelled).insert(session.clone());
         self.requests.cancel_turn(session, || self.wire.cancel(session))
+    }
+
+    /// Cancels the work of sub-agent `child` (`session/cancel` naming it), only while its parent
+    /// says it may be ([`SubagentCapabilities::cancel`]): the agent then tells it idle,
+    /// `cancelled`. Its parent's turn goes on. As for a turn, what the child asks and still waits
+    /// is answered "cancelled" and closed, and its tool calls not yet ended told cancelled.
+    ///
+    /// [`SubagentCapabilities::cancel`]: gargouille_model::agent::SubagentCapabilities::cancel
+    ///
+    /// # Errors
+    ///
+    /// [`AgentFailure::Unsupported`] for a session that is not a child announced here, or one
+    /// that may not be cancelled (now: a resume of its parent forgets it until told again):
+    /// nothing is sent. When the agent stopped.
+    pub fn cancel_subagent(&self, child: &SessionId) -> Result<()> {
+        self.requests.cancel_child(child, || self.wire.cancel(child))
+    }
+
+    /// Refuses what may not be sent for a sub-agent's session: only its parent's agent drives
+    /// it.
+    fn not_a_child(&self, session: &SessionId, what: &str) -> Result<()> {
+        if self.requests.is_child(session) {
+            return Err(unsupported(format!("{what} {session}: a sub-agent's session")));
+        }
+        Ok(())
     }
 
     /// Answers permission request `id` with the user's `answer`; it closes
@@ -462,6 +500,13 @@ impl Connection {
     /// ([`Question::check`](gargouille_model::agent::Question::check)): nothing is sent.
     pub fn answer_question(&self, id: RequestId, answer: QuestionAnswer) -> Result<()> {
         self.requests.answer(id, Answer::Question(answer))
+    }
+
+    /// Answers request `id` "cancelled" and closes it ([`CloseReason::Refused`]) when it is not to
+    /// be shown to the user: it names a session its agent never announced. Not an answer for the
+    /// user, who never sees it; nothing happens to a request no longer waiting.
+    pub fn dismiss(&self, id: RequestId) {
+        self.requests.dismiss(id);
     }
 
     /// Answers what still waits for the user "cancelled" ([`CloseReason::Stopped`]), closes the

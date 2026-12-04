@@ -1305,7 +1305,7 @@ mod sessions {
 
     /// `EXPLAIN QUERY PLAN` of `sql` on the database at `path` (its parameters left NULL): one
     /// line per step.
-    fn plan(path: &Path, sql: &str) -> Vec<String> {
+    pub(super) fn plan(path: &Path, sql: &str) -> Vec<String> {
         let connection = rusqlite::Connection::open(path).unwrap();
         let mut statement = connection.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         let count = statement.parameter_count();
@@ -1321,7 +1321,7 @@ mod sessions {
 
     /// `sql` reads through `index` (only a partial index may be scanned whole), scans no table
     /// and sorts nothing.
-    fn assert_uses(path: &Path, sql: &str, index: &str) {
+    pub(super) fn assert_uses(path: &Path, sql: &str, index: &str) {
         let steps = plan(path, sql);
         assert!(
             steps.iter().any(|step| step.contains(&format!(" USING {index} "))
@@ -1950,3 +1950,5 @@ mod sessions {
         );
     }
 }
+
+mod subagents;

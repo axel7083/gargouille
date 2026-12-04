@@ -50,6 +50,9 @@
 //! - `tools-left`: tool call `tool-1` in progress, never ended, then `EndTurn`;
 //! - `tools-late`: tool call `tool-1` in progress, waits for the turn to be cancelled, then tells
 //!   it in progress again (late) and ends `Cancelled`;
+//! - `subagents`, `subagent-ask`, `subagent-wait`, `subagent-misbehave`, `subagent-claim <id>`,
+//!   `subagents-again`, `cancels`, `misdirected`: sub-agents, to a client advertising them
+//!   (`subagents`, which says more);
 //! - anything else: `Hello, ` and `world` (one message), a plan, a tool call started then
 //!   completed, the plan again with its step done, `EndTurn`. The plan is a `plan_update` when the
 //!   client advertised `plan`, a v1 `plan` otherwise.
@@ -72,6 +75,10 @@
 //! [`Options::prompt`] advertises images, audio and embedded context in prompts ([`Takes`]); a
 //! prompt holding a block it did not advertise, or data that is not base64, is refused `-32602`
 //! (as ACP v2 asks of agents), after it was recorded for `prompts`: a client never sends one.
+//!
+//! A request a client may not send for a sub-agent's session (a prompt, a close, a resume, a
+//! delete, a config option set) is refused `-32602` and recorded (`misdirected`); a
+//! `session/cancel` naming one cancels the child's work only.
 //!
 //! With [`Options::state`], what it knows of its sessions (what they were opened with, their
 //! prompts) is kept in a file: another process resumes, lists and deletes them.
@@ -109,8 +116,14 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
+#[path = "subagents.rs"]
+mod subagents;
+
+pub use subagents::Subagents;
+
 /// How the fake agent behaves beyond its prompts.
 #[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools, reason = "one flag per option of its command line")]
 pub struct Options {
     /// When set, it advertises `session/close` and records the sessions it closed here.
     pub closed: Option<Arc<Mutex<Vec<String>>>>,
@@ -138,6 +151,9 @@ pub struct Options {
     pub state: Option<PathBuf>,
     /// What a prompt may hold beyond text and resource links.
     pub prompt: Takes,
+    /// Resuming a session announces its sub-agents again (`--subagents-at-resume`): see
+    /// `subagents`.
+    pub subagents_at_resume: bool,
 }
 
 /// What the fake agent advertises a prompt may hold beyond text and resource links
@@ -231,6 +247,12 @@ where
     let (can_close, closed) = (options.closed.is_some(), options.closed);
     let (at_initialize, ask_at_new_session) = (options.at_initialize, options.ask_at_new_session);
     let early_answer = Arc::new(Mutex::new(None::<String>));
+    let subagents = Arc::new(Subagents::default());
+    let (on_cancel_child, on_prompt_child, on_close_child) =
+        (Arc::clone(&subagents), Arc::clone(&subagents), Arc::clone(&subagents));
+    let (on_resume_child, on_delete_child, on_config_child) =
+        (Arc::clone(&subagents), Arc::clone(&subagents), Arc::clone(&subagents));
+    let subagents_at_resume = options.subagents_at_resume;
     let (on_initialize_answer, on_new_answer) = (Arc::clone(&early_answer), Arc::clone(&early_answer));
     agent_client_protocol::Agent
         .v1()
@@ -278,6 +300,9 @@ where
         )
         .on_receive_request(
             async move |request: SetSessionConfigOptionRequest, responder, cx: ConnectionTo<Client>| {
+                if on_config_child.misdirected("session/set_config_option", &request.session_id.0) {
+                    return responder.respond_with_error(subagents::refused());
+                }
                 responder.respond_with_result(on_config.set_config(&request))?;
                 on_config.answered(&cx, &request.session_id.0)
             },
@@ -297,13 +322,28 @@ where
         )
         .on_receive_request(
             async move |request: CloseSessionRequest, responder, _cx| {
+                if on_close_child.misdirected("session/close", &request.session_id.0) {
+                    return responder.respond_with_error(subagents::refused());
+                }
                 responder.respond_with_result(close_session(&on_close, closed.as_deref(), request.session_id))
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: ResumeSessionRequest, responder, _cx| {
-                responder.respond_with_result(on_resume.resume(&request))
+            async move |request: ResumeSessionRequest, responder, cx: ConnectionTo<Client>| {
+                if on_resume_child.misdirected("session/resume", &request.session_id.0) {
+                    return responder.respond_with_error(subagents::refused());
+                }
+                let resumed = on_resume.resume(&request);
+                let announce = subagents_at_resume && resumed.is_ok();
+                if announce {
+                    subagents::before_resume(&cx, &on_resume_child, &request.session_id.0)?;
+                }
+                responder.respond_with_result(resumed)?;
+                if announce {
+                    subagents::after_resume(&cx, &request.session_id.0)?;
+                }
+                Ok(())
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -315,13 +355,19 @@ where
         )
         .on_receive_request(
             async move |request: DeleteSessionRequest, responder, _cx| {
+                if on_delete_child.misdirected("session/delete", &request.session_id.0) {
+                    return responder.respond_with_error(subagents::refused());
+                }
                 responder.respond_with_result(on_delete.delete(request.session_id))
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_notification(
-            async move |_cancel: CancelNotification, _cx| {
-                on_cancel.notify_one();
+            async move |cancel: CancelNotification, _cx| {
+                // A child's cancel stops the child's work, not the turn.
+                if !on_cancel_child.cancelled(&cancel.session_id.0) {
+                    on_cancel.notify_one();
+                }
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -329,6 +375,9 @@ where
         .on_receive_request(
             async move |request: PromptRequest, responder, cx: ConnectionTo<Client>| {
                 // Answered from a task: the dispatch loop stays free for a cancel or a permission.
+                if on_prompt_child.misdirected("session/prompt", &request.session_id.0) {
+                    return responder.respond_with_error(subagents::refused());
+                }
                 if !opened.has(&request.session_id.0) {
                     return responder.respond_with_error(SchemaError::session_not_found(request.session_id).into());
                 }
@@ -342,6 +391,7 @@ where
                     prompt_id: serde_json::to_value(responder.raw_id()).unwrap_or_default(),
                     early_answer: lock(&early_answer).clone(),
                     opened: Arc::clone(&opened),
+                    subagents: Arc::clone(&subagents),
                 };
                 cx.clone().spawn(async move {
                     match turn(&cx, request, &asked, exits).await? {
@@ -929,6 +979,8 @@ struct Asked {
     early_answer: Option<String>,
     /// The sessions, with their config options.
     opened: Arc<Opened>,
+    /// Its sub-agents.
+    subagents: Arc<Subagents>,
 }
 
 /// A turn: how it ends, `None` for an error.
@@ -1019,6 +1071,9 @@ async fn turn(
         "client" => say(message(&client_said(client), "msg-1"))?,
         "content" => say(message(&content_said(&request.prompt).to_string(), "msg-1"))?,
         "setup" | "prompts" => say(message(&asked.opened.said(&session.0, &prompt), "msg-1"))?,
+        delegating if subagents::is_prompt(delegating) => {
+            return subagents::turn(cx, &session, delegating, asked).await.map(Some);
+        }
         _ => {
             let advertised = client.is_some_and(|client| client.client_capabilities.plan.is_some());
             say(message("Hello, ", "msg-1"))?;

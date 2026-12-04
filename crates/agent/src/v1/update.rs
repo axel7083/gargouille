@@ -2,14 +2,17 @@
 //! `tool_call_update` are both upserts, a v1 `plan` gets a fixed id. Config options of a type this
 //! version does not know are dropped (the SDK skips them); a category, a notice's severity or a
 //! compaction's status it does not know is kept as sent. `current_mode_update` is `Other`: modes
-//! are not used.
+//! are not used. A sub-agent's announcement (`subagent_update`) and messages between sessions
+//! (`session_message`, `session_message_chunk`) are patches, as on the wire; a state or a stop
+//! reason this version does not know is kept with its fields.
 
 use agent_client_protocol::schema::MaybeUndefined;
 use agent_client_protocol::v1::schema as acp;
 use gargouille_model::agent::{
     Command, CompactionStatus, ConfigCategory, ConfigChoice, ConfigChoices, ConfigGroup, ConfigKind, ConfigOption,
     Cost, Location, MessageChunk, MessageRole, NoticeSeverity, Patch, Plan, PlanEntry, PlanPriority, PlanStatus,
-    StopReason, SummaryContent, ToolCall, ToolContent, ToolKind, ToolStatus, Update,
+    SessionContent, SessionId, SessionMessage, StopReason, SubagentCapabilities, SubagentState, SubagentStop,
+    SubagentUpdate, SummaryContent, ToolCall, ToolContent, ToolKind, ToolStatus, Update,
 };
 use serde_json::Value as Json;
 
@@ -104,8 +107,107 @@ pub(super) fn update(update: acp::SessionUpdate) -> Update {
             title: patch(info.title),
             updated_at: patch(info.updated_at),
         },
+        acp::SessionUpdate::SubagentUpdate(update) => Update::Subagent(subagent(update)),
+        acp::SessionUpdate::SessionMessage(message) => Update::SessionMessage(SessionMessage {
+            id: message.message_id.0.to_string(),
+            sender: map_patch(patch(message.sender_session_id), |id| session_id(&id)),
+            recipient: map_patch(patch(message.recipient_session_id), |id| session_id(&id)),
+            sender_message: map_patch(patch(message.sender_message_id), |id| id.0.to_string()),
+            recipient_message: map_patch(patch(message.recipient_message_id), |id| id.0.to_string()),
+            // `[]` clears it too.
+            content: match patch(message.content) {
+                Patch::Set(content) if content.is_empty() => Patch::Cleared,
+                content => map_patch(content, |content| content.into_iter().map(session_content).collect()),
+            },
+        }),
+        acp::SessionUpdate::SessionMessageChunk(chunk) => Update::SessionMessageChunk {
+            id: chunk.message_id.0.to_string(),
+            content: session_content(chunk.content),
+        },
         // Modes are not used: config options are.
         _ => Update::Other,
+    }
+}
+
+fn session_id(id: &acp::SessionId) -> SessionId {
+    SessionId(id.0.to_string())
+}
+
+/// A sub-agent's announcement or patch. `capabilities` is replaced whole: a `cancel` absent is
+/// none.
+fn subagent(update: acp::SubagentUpdate) -> SubagentUpdate {
+    SubagentUpdate {
+        child: session_id(&update.session_id),
+        title: patch(update.title),
+        description: patch(update.description),
+        cwd: patch(update.cwd),
+        additional_directories: patch(update.additional_directories),
+        capabilities: map_patch(patch(update.capabilities), |capabilities| SubagentCapabilities {
+            cancel: capabilities.cancel.is_some(),
+        }),
+        state: map_patch(patch(update.state), subagent_state),
+    }
+}
+
+fn subagent_state(state: acp::StateUpdate) -> SubagentState {
+    match state {
+        acp::StateUpdate::Running(_) => SubagentState::Running,
+        acp::StateUpdate::RequiresAction(_) => SubagentState::RequiresAction,
+        acp::StateUpdate::Unknown(_) => SubagentState::Unknown,
+        acp::StateUpdate::Idle(idle) => SubagentState::Idle {
+            stop_reason: idle.stop_reason.map(|reason| match reason {
+                acp::IdleStopReason::EndTurn => SubagentStop::Reason(StopReason::EndTurn),
+                acp::IdleStopReason::MaxTokens => SubagentStop::Reason(StopReason::MaxTokens),
+                acp::IdleStopReason::MaxTurnRequests => SubagentStop::Reason(StopReason::MaxTurnRequests),
+                acp::IdleStopReason::Refusal => SubagentStop::Reason(StopReason::Refusal),
+                acp::IdleStopReason::Cancelled => SubagentStop::Reason(StopReason::Cancelled),
+                acp::IdleStopReason::Error(failed) => SubagentStop::Error {
+                    code: failed.error.as_ref().map(|error| i64::from(i32::from(error.code))),
+                    message: failed.error.map(|error| error.message),
+                },
+                acp::IdleStopReason::Other(other) => SubagentStop::Other {
+                    name: other.stop_reason,
+                    fields: fields(serde_json::to_string(&other.fields)),
+                },
+                // A reason of a later SDK: its name, as on the wire.
+                other => SubagentStop::Other {
+                    name: wire_field(serde_json::to_value(&other), "stopReason"),
+                    fields: "{}".to_owned(),
+                },
+            }),
+        },
+        acp::StateUpdate::Other(other) => SubagentState::Other {
+            name: other.state,
+            fields: fields(serde_json::to_string(&other.fields)),
+        },
+        // A state of a later SDK: its name, as on the wire.
+        other => SubagentState::Other {
+            name: wire_field(serde_json::to_value(&other), "state"),
+            fields: "{}".to_owned(),
+        },
+    }
+}
+
+/// An unknown state's or stop reason's other fields, as JSON text (an object).
+fn fields(fields: serde_json::Result<String>) -> String {
+    fields.unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// The string at `key` of a value as on the wire.
+fn wire_field(value: serde_json::Result<Json>, key: &str) -> String {
+    match value {
+        Ok(Json::Object(mut object)) => match object.remove(key) {
+            Some(Json::String(name)) => name,
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+fn session_content(content: acp::ContentBlock) -> SessionContent {
+    match content {
+        acp::ContentBlock::Text(text) => SessionContent::Text(text.text),
+        _ => SessionContent::Other,
     }
 }
 
@@ -279,7 +381,7 @@ fn plan_entry(entry: acp::PlanEntry) -> PlanEntry {
     }
 }
 
-/// Text and diffs; images, resources, terminals and sessions are `Other`.
+/// Text, diffs and sessions; images, resources and terminals are `Other`.
 fn tool_content(content: acp::ToolCallContent) -> ToolContent {
     match content {
         acp::ToolCallContent::Content(acp::Content {
@@ -291,6 +393,7 @@ fn tool_content(content: acp::ToolCallContent) -> ToolContent {
             old_text: diff.old_text,
             new_text: diff.new_text,
         },
+        acp::ToolCallContent::Session(reference) => ToolContent::Session(session_id(&reference.session_id)),
         _ => ToolContent::Other,
     }
 }
@@ -409,5 +512,80 @@ mod tests {
             from_wire(json!({ "sessionUpdate": "current_mode_update", "currentModeId": "code" })),
             Update::Other
         );
+    }
+
+    #[test]
+    fn a_subagent_update_is_a_patch_and_keeps_what_this_version_does_not_know() {
+        let Update::Subagent(update) = from_wire(json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "child",
+            "title": null,
+            "capabilities": {},
+            "state": { "state": "_paused", "until": 3 },
+        })) else {
+            panic!("not a sub-agent update");
+        };
+        assert_eq!(update.child.0, "child");
+        assert_eq!(update.title, Patch::Cleared);
+        assert_eq!(update.description, Patch::Unchanged);
+        // `{}`: replaced whole, a `cancel` absent is none.
+        assert_eq!(update.capabilities, Patch::Set(SubagentCapabilities { cancel: false }));
+        assert_eq!(
+            update.state,
+            Patch::Set(SubagentState::Other {
+                name: "_paused".into(),
+                fields: r#"{"until":3}"#.into(),
+            })
+        );
+
+        let Update::Subagent(update) = from_wire(json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "child",
+            "capabilities": null,
+            "state": { "state": "idle", "stopReason": "_handed_over", "to": "human" },
+        })) else {
+            panic!("not a sub-agent update");
+        };
+        assert_eq!(update.capabilities, Patch::Cleared);
+        assert_eq!(
+            update.state,
+            Patch::Set(SubagentState::Idle {
+                stop_reason: Some(SubagentStop::Other {
+                    name: "_handed_over".into(),
+                    fields: r#"{"to":"human"}"#.into(),
+                }),
+            })
+        );
+        let Update::Subagent(update) = from_wire(json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "child",
+            "state": { "state": "idle", "stopReason": "error" },
+        })) else {
+            panic!("not a sub-agent update");
+        };
+        assert_eq!(
+            update.state,
+            Patch::Set(SubagentState::Idle {
+                stop_reason: Some(SubagentStop::Error {
+                    code: None,
+                    message: None,
+                }),
+            })
+        );
+    }
+
+    #[test]
+    fn a_session_message_with_empty_content_clears_it() {
+        let Update::SessionMessage(message) = from_wire(json!({
+            "sessionUpdate": "session_message",
+            "messageId": "m-1",
+            "senderSessionId": null,
+            "content": [],
+        })) else {
+            panic!("not a session message");
+        };
+        assert_eq!(message.sender, Patch::Cleared);
+        assert_eq!(message.recipient, Patch::Unchanged);
+        assert_eq!(message.content, Patch::Cleared);
     }
 }

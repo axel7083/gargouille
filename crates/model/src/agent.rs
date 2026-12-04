@@ -7,12 +7,15 @@
 //! them. A session's config options are in `config`; its commands, usage, notices and
 //! compactions in `info`. A session as Gargouille stores it, with its transcript, is in `stored`.
 //! What a prompt holds (text, resource links, images, audio, embedded resources) is in `prompt`.
+//! Sub-agents (child sessions an agent announces) and messages between sessions are in
+//! `subagent`.
 
 mod config;
 mod info;
 mod prompt;
 mod requests;
 mod stored;
+mod subagent;
 
 use std::path::PathBuf;
 
@@ -31,6 +34,9 @@ pub use requests::{
 pub use stored::{
     AgentDeletion, AgentSession, Entry, SessionAbout, SessionEvent, SessionKey, SessionStatus, SessionSummary,
     StartOptions, SystemPromptSent, ToolCallContent, Transcript, TranscriptEntry, Usage, Window,
+};
+pub use subagent::{
+    SessionContent, SessionMessage, Subagent, SubagentCapabilities, SubagentState, SubagentStop, SubagentUpdate,
 };
 
 /// A session, as the agent named it.
@@ -77,9 +83,11 @@ pub enum Update {
     /// The session's config options, all of them in the agent's order: they replace the ones
     /// before.
     ConfigOptions(Vec<ConfigOption>),
-    /// The slash commands the agent offers, all of them: they replace the ones before.
+    /// The slash commands the agent offers, all of them: they replace the ones before. A
+    /// sub-agent's are for display only: never offered as input, to it or to its parent.
     Commands(Vec<Command>),
-    /// How full the session's context is, and what it has cost.
+    /// How full the session's context is, and what it has cost: the session's own. Its cost
+    /// already includes its sub-agents': a child's is never added to its parent's.
     Usage {
         /// Tokens in the context.
         used: u64,
@@ -128,6 +136,18 @@ pub enum Update {
     },
     /// What the session is doing.
     State(SessionState),
+    /// The session announces a child (its first for that child: the session is its parent for
+    /// good), or patches what it says about one. The child's own updates carry the child's id.
+    Subagent(SubagentUpdate),
+    /// A message to or from another session, created or patched (by id).
+    SessionMessage(SessionMessage),
+    /// A piece appended to a message to or from another session; one first seen here is created.
+    SessionMessageChunk {
+        /// The message's id.
+        id: String,
+        /// The piece.
+        content: SessionContent,
+    },
     /// The agent asks the user to allow a tool call; it waits until answered or closed.
     PermissionRequested(PermissionRequest),
     /// The agent asks the user a question (a form); it waits until answered or closed.
@@ -202,6 +222,10 @@ pub enum ToolContent {
         /// Its text after.
         new_text: String,
     },
+    /// Another session the tool call works on (a sub-agent it starts or waits for), for display
+    /// only: it says nothing of who owns it or what it does. Shown as a link only to a session of
+    /// the same tree (the tool call's own, its children…), the agent's id resolved there.
+    Session(SessionId),
     /// Anything else (images, resources, terminals, content of a later version): not shown yet.
     Other,
 }
@@ -336,7 +360,8 @@ pub enum SessionState {
 }
 
 /// Why a turn ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StopReason {
     /// The agent finished.
     EndTurn,

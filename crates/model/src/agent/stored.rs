@@ -11,8 +11,8 @@ use crate::{ItemKey, Timestamp};
 
 use super::{
     CloseReason, Command, CompactionStatus, ConfigOption, Cost, MessageRole, NoticeSeverity, PermissionAnswer,
-    PermissionRequest, Plan, PromptBlock, Question, QuestionAnswer, SessionId, SummaryContent, ToolCall, ToolContent,
-    Update,
+    PermissionRequest, Plan, PromptBlock, Question, QuestionAnswer, SessionContent, SessionId, Subagent,
+    SummaryContent, ToolCall, ToolContent, Update,
 };
 
 /// A stored session, as Gargouille names it: never reused, even once deleted.
@@ -146,15 +146,24 @@ pub struct SessionSummary {
     pub unread: bool,
     /// How its system prompt (read with its transcript, not in lists) reached the agent, once it did.
     pub system_prompt_sent: Option<SystemPromptSent>,
-    /// Whether an agent is attached.
+    /// Whether an agent is attached. A sub-agent's is its root's: its agent is the root's.
     pub status: SessionStatus,
+    /// The session that announced it, for a sub-agent's session: it is listed with its parent
+    /// (`subagents`), not among the sessions, and goes with it. Never changes.
+    pub parent: Option<SessionKey>,
+    /// What its parent says about it, for a sub-agent's session.
+    pub subagent: Option<Subagent>,
 }
 
 impl SessionSummary {
-    /// The title shown: the user's, else the agent's.
+    /// The title shown: the user's, else (a sub-agent's) its parent's name for it, else the
+    /// agent's.
     #[must_use]
     pub fn shown_title(&self) -> Option<&str> {
-        self.title.as_deref().or(self.agent_title.as_deref())
+        self.title
+            .as_deref()
+            .or_else(|| self.subagent.as_ref().and_then(|subagent| subagent.title.as_deref()))
+            .or(self.agent_title.as_deref())
     }
 }
 
@@ -180,9 +189,11 @@ pub struct Transcript {
     pub entries: Vec<TranscriptEntry>,
     /// Its config options, as the agent last told: not their history.
     pub config_options: Vec<ConfigOption>,
-    /// The slash commands the agent last offered.
+    /// The slash commands the agent last offered. A sub-agent's are for display only: never
+    /// offered as input, to it or to its parent.
     pub commands: Vec<Command>,
-    /// Its usage, as the agent last told.
+    /// Its usage, as the agent last told: its own. A session's cost already includes its
+    /// sub-agents': never add theirs to it.
     pub usage: Option<Usage>,
 }
 
@@ -289,6 +300,21 @@ pub enum Entry {
         title: String,
         /// More, plain text.
         description: Option<String>,
+    },
+    /// A message to or from another session, as last patched: never the user's words.
+    SessionMessage {
+        /// Its id.
+        id: String,
+        /// The session that sent it, when known.
+        sender: Option<SessionId>,
+        /// The session it is addressed to, when known.
+        recipient: Option<SessionId>,
+        /// In the recipient's transcript, the id of the same message in the sender's.
+        sender_message: Option<String>,
+        /// In the sender's transcript, the id of the same message in the recipient's.
+        recipient_message: Option<String>,
+        /// What it says, in order (adjacent pieces of text joined).
+        content: Vec<SessionContent>,
     },
     /// A compaction of the context, as last patched.
     Compaction {

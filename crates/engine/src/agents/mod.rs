@@ -9,6 +9,13 @@
 //! stopped) and deleted (here always; at the agent with `session/delete` when advertised, best
 //! effort). A session whose agent cannot resume it stays as history: detached.
 //!
+//! A sub-agent an agent announces is stored as a session under its parent ([`Publish`] says who
+//! may speak for which session), with its own transcript, usage and requests; nothing is sent for
+//! it but a cancel it allows ([`cancel_subagent`]): it is never prompted, closed, resumed or
+//! deleted on its own ([`Error::Subagent`]), and goes with its parent. Its activity is forgotten
+//! when its parent is resumed (before `session/resume`: what the agent tells from then on is
+//! current), detached or closed.
+//!
 //! A session's system prompt goes as ACP's `systemPrompt` when its agent takes one, else before
 //! the text of its first prompt, once: [`SystemPromptSent`] remembers how.
 //!
@@ -116,13 +123,24 @@ impl Sessions {
 }
 
 /// Session `key`'s running agent: [`Error::NotRunning`] when it is stored without one,
+/// [`Error::Subagent`] when it is a sub-agent's (its tree's agent runs it, never on its own),
 /// [`Error::UnknownSession`] when it is not stored.
 async fn running(shared: &Shared, key: SessionKey) -> Result<Running> {
     if let Some(running) = shared.sessions.running(key) {
         return Ok(running);
     }
-    summary(shared, key).await?;
+    top_level(shared, key).await?;
     Err(Error::NotRunning(key))
+}
+
+/// Stored session `key`, when it is not a sub-agent's: [`Error::Subagent`] for one, nothing being
+/// sent for it but a cancel it allows.
+async fn top_level(shared: &Shared, key: SessionKey) -> Result<SessionSummary> {
+    let summary = summary(shared, key).await?;
+    if summary.parent.is_some() {
+        return Err(Error::Subagent(key));
+    }
+    Ok(summary)
 }
 
 /// Stored session `key`; [`Error::UnknownSession`] when it is not stored.
@@ -186,18 +204,43 @@ fn command(shared: &Shared, id: &str) -> Result<AgentCommand> {
 /// How many events about a session are held until the agent's session is known.
 const HELD: usize = 256;
 
-/// What an agent streams, published: about its own session once known, and about none; its
-/// requests routed back to it. The rest is dropped: an agent speaks for its own session only.
+/// How many events about sub-agents whose session is being stored are held, all told: the time a
+/// write takes.
+const HELD_CHILDREN: usize = 4096;
+
+/// How many sub-agents an agent announces at most: each is a stored session, and a runaway agent
+/// does not fill the database. Beyond, announcements are refused.
+const CHILDREN: usize = 1024;
+
+/// What an agent streams, published: about its own session once known, about the sub-agents it
+/// announced, and about none; its requests routed back to it. The rest is refused: an agent speaks
+/// for its own session, and for the sessions it announced, only.
 ///
 /// Events about a session before its own is known are held, then the ones about it given in
 /// order: the agent may speak about its new session before `session/new` has returned here. Once
 /// known, they are published under the stored session's key, and written to its transcript in
 /// the same order.
+///
+/// **Sub-agents.** The first `subagent_update` naming a child on the agent's session, or on a
+/// child of it (nesting), announces it: the session it arrives on is its parent, for good. It is
+/// refused (logged) when it names the session it arrives on, the agent's own, or a child of
+/// another parent (here, or stored: another session's id is never taken over); later ones from
+/// its parent patch it. The child's session is stored under its parent's ([`Queue::subagent`]);
+/// its events are held meanwhile, then published under its key, in order. An event about a
+/// session that is neither the agent's nor announced is refused: ACP has the agent announce a
+/// child before anything about it. It is not held for an announcement that may never come: held,
+/// it would be published out of order with what the parent says of the child, and a runaway agent
+/// could fill the memory with them. A request refused that way is answered "cancelled" at once,
+/// unseen ([`Connection::dismiss`]), so that the agent does not wait for it. An announcement is
+/// published as it arrives: one the store then refuses (another session's id) leaves no session,
+/// and what follows about that child is refused.
 struct Publish {
     events: broadcast::Sender<SessionEvent>,
     routes: Arc<Mutex<Routes>>,
     transcripts: Queue,
     this: Agent,
+    /// Itself, for the callbacks of the sub-agents being stored.
+    me: Weak<Publish>,
     own: Mutex<Own>,
 }
 
@@ -206,47 +249,274 @@ struct Own {
     /// The agent's session, and the stored one.
     session: Option<(SessionId, SessionKey)>,
     held: Vec<Event>,
+    /// The sub-agents it announced, and those refused.
+    children: HashMap<SessionId, Child>,
+    /// Events held for children being stored, all told.
+    held_children: usize,
+}
+
+/// A sub-agent, as its agent announced it.
+struct Child {
+    /// The session that announced it: never changes.
+    parent: SessionId,
+    stored: Stored,
+}
+
+/// Where a sub-agent's session stands.
+enum Stored {
+    /// Announced by a sub-agent still being stored itself: stored once its parent is. Its events,
+    /// held until then.
+    Announced(Vec<Event>),
+    /// Being stored: its events, held until then.
+    Pending(Vec<Event>),
+    /// Stored, as this.
+    Yes(SessionKey),
+    /// The store refused it (another session's id), or its parent: what is said about it is
+    /// refused.
+    Refused,
+}
+
+impl Own {
+    /// Why `speaker` may not announce `child`, if it may not: it names itself, the agent's
+    /// session, another's child, or one refused.
+    fn refuses(&self, speaker: &SessionId, child: &SessionId) -> Option<&'static str> {
+        if child == speaker || self.session.as_ref().is_some_and(|(root, _)| root == child) {
+            return Some("names itself or the agent's session");
+        }
+        match self.children.get(child) {
+            Some(known) if &known.parent != speaker => Some("names another session's sub-agent"),
+            Some(Child {
+                stored: Stored::Refused,
+                ..
+            }) => Some("names a sub-agent refused"),
+            None if self.children.len() >= CHILDREN => Some("is one too many"),
+            Some(_) | None => None,
+        }
+    }
+
+    /// Holds `event` about `session`, a sub-agent not stored yet; gives it back when too many are.
+    fn hold(&mut self, session: &SessionId, event: Event) -> Option<Event> {
+        if self.held_children >= HELD_CHILDREN {
+            return Some(event);
+        }
+        match self.children.get_mut(session).map(|child| &mut child.stored) {
+            Some(Stored::Announced(held) | Stored::Pending(held)) => {
+                held.push(event);
+                self.held_children += 1;
+                None
+            }
+            _ => Some(event),
+        }
+    }
 }
 
 impl Publish {
+    fn new(shared: &Shared) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
+            events: shared.agent_events.clone(),
+            routes: Arc::clone(&shared.sessions.requests),
+            transcripts: shared.transcripts.clone(),
+            this: Agent::default(),
+            me: Weak::clone(me),
+            own: Mutex::default(),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Own> {
+        self.own.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn event(&self, event: Event) {
-        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
-        match (&event.session, &own.session) {
-            (Some(_), None) => {
-                // Beyond, a runaway agent: dropped.
-                if own.held.len() < HELD {
-                    own.held.push(event);
+        let mut own = self.lock();
+        self.route(&mut own, event);
+    }
+
+    /// `event`, published where its session says, `own` locked: in order with what was held.
+    fn route(&self, own: &mut Own, event: Event) {
+        let Some(session) = event.session.clone() else {
+            return self.publish(None, event.update);
+        };
+        let Some((root, key)) = &own.session else {
+            // Beyond, a runaway agent: refused.
+            if own.held.len() < HELD {
+                own.held.push(event);
+            } else {
+                self.refused(&event, "too many before its session is known");
+            }
+            return;
+        };
+        if &session == root {
+            let key = *key;
+            return self.speak(own, &session, key, event.update);
+        }
+        match own.children.get(&session).map(|child| &child.stored) {
+            Some(Stored::Yes(key)) => {
+                let key = *key;
+                self.speak(own, &session, key, event.update);
+            }
+            Some(Stored::Announced(_) | Stored::Pending(_)) => {
+                // A child it announces meanwhile is known at once: its own events, which may
+                // come before this one is stored, are held for it in turn.
+                if let Update::Subagent(announced) = &event.update {
+                    if let Some(why) = own.refuses(&session, &announced.child) {
+                        tracing::warn!(speaker = %session, child = %announced.child, "a sub-agent announcement refused: it {why}");
+                        return;
+                    }
+                    own.children.entry(announced.child.clone()).or_insert_with(|| Child {
+                        parent: session.clone(),
+                        stored: Stored::Announced(Vec::new()),
+                    });
+                }
+                if let Some(event) = own.hold(&session, event) {
+                    self.refused(&event, "too many while its sub-agent is stored");
                 }
             }
-            (Some(session), Some((own, _))) if session != own => {}
-            // Published while `own` is locked: in order with the held ones.
-            (Some(_), Some((_, key))) => self.publish(Some(*key), event.update),
-            (None, _) => self.publish(None, event.update),
+            Some(Stored::Refused) => self.refused(&event, "a sub-agent refused"),
+            None => self.refused(&event, "a session it did not announce"),
+        }
+    }
+
+    /// What session `speaker` (stored as `key`) tells: published, an announcement checked first.
+    fn speak(&self, own: &mut Own, speaker: &SessionId, key: SessionKey, update: Update) {
+        let Update::Subagent(announced) = &update else {
+            return self.publish(Some(key), update);
+        };
+        let child = announced.child.clone();
+        if let Some(why) = own.refuses(speaker, &child) {
+            tracing::warn!(%speaker, %child, "a sub-agent announcement refused: it {why}");
+            return;
+        }
+        let update = Arc::new(update);
+        // Its first announcement (or the first since its parent was stored): its session is
+        // stored, what is said of it held until then.
+        let held = match own.children.get_mut(&child).map(|known| &mut known.stored) {
+            None => Some(Vec::new()),
+            Some(stored @ Stored::Announced(_)) => match std::mem::replace(stored, Stored::Pending(Vec::new())) {
+                Stored::Announced(held) => Some(held),
+                _ => unreachable!("announced"),
+            },
+            Some(_) => None,
+        };
+        match held {
+            Some(held) => {
+                own.children.insert(
+                    child.clone(),
+                    Child {
+                        parent: speaker.clone(),
+                        stored: Stored::Pending(held),
+                    },
+                );
+                let me = Weak::clone(&self.me);
+                self.transcripts.subagent(
+                    key,
+                    Arc::clone(&update),
+                    Box::new(move |stored| {
+                        if let Some(publish) = me.upgrade() {
+                            publish.child_stored(&child, stored);
+                        }
+                    }),
+                );
+            }
+            None => self.transcripts.update(key, Arc::clone(&update)),
+        }
+        self.send(Some(key), update);
+    }
+
+    /// Sub-agent `child`'s session is stored as `key` (`None`: refused): what was held about it
+    /// is published, in order; refused with it, and so are its descendants announced meanwhile.
+    fn child_stored(&self, child: &SessionId, key: Option<SessionKey>) {
+        let mut own = self.lock();
+        let Some(known) = own.children.get_mut(child) else {
+            return;
+        };
+        let held = match std::mem::replace(&mut known.stored, key.map_or(Stored::Refused, Stored::Yes)) {
+            Stored::Pending(held) => held,
+            stored => {
+                known.stored = stored;
+                return;
+            }
+        };
+        own.held_children -= held.len();
+        if key.is_none() {
+            tracing::warn!(%child, "a sub-agent refused: its id is another session's");
+            self.refuse_descendants(&mut own, child);
+        }
+        for event in held {
+            self.route(&mut own, event);
+        }
+    }
+
+    /// `parent` is refused: so are the children it announced that are not stored yet, and what is
+    /// held about them.
+    fn refuse_descendants(&self, own: &mut Own, parent: &SessionId) {
+        let announced: Vec<SessionId> = own
+            .children
+            .iter()
+            .filter(|(_, known)| &known.parent == parent && matches!(known.stored, Stored::Announced(_)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for child in announced {
+            if let Some(known) = own.children.get_mut(&child)
+                && let Stored::Announced(held) = std::mem::replace(&mut known.stored, Stored::Refused)
+            {
+                own.held_children -= held.len();
+                for event in held {
+                    self.refused(&event, "a sub-agent refused");
+                }
+                self.refuse_descendants(own, &child);
+            }
         }
     }
 
     /// The agent's session is `session`, stored as `key`: what was held about it is published,
-    /// the rest dropped.
+    /// the rest refused.
     fn own(&self, session: &SessionId, key: SessionKey) {
-        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut own = self.lock();
         if own.session.is_some() {
             return;
         }
-        for event in std::mem::take(&mut own.held) {
-            if event.session.as_ref() == Some(session) {
-                self.publish(Some(key), event.update);
-            }
-        }
         own.session = Some((session.clone(), key));
+        for event in std::mem::take(&mut own.held) {
+            self.route(&mut own, event);
+        }
+    }
+
+    /// `event` is not published (`why`); a request in it is answered "cancelled", unseen, so the
+    /// agent does not wait for it. Answered from a task: the agent's requests are not re-entered
+    /// while they tell this.
+    fn refused(&self, event: &Event, why: &str) {
+        let id = match &event.update {
+            Update::PermissionRequested(request) => request.id,
+            Update::QuestionAsked(question) => question.id,
+            _ => {
+                tracing::debug!(session = ?event.session, "an agent event refused: {why}");
+                return;
+            }
+        };
+        tracing::warn!(session = ?event.session, "an agent request refused: {why}");
+        let connection = self.this.get().and_then(Weak::upgrade);
+        if let (Some(connection), Ok(runtime)) = (connection, tokio::runtime::Handle::try_current()) {
+            runtime.spawn(async move { connection.dismiss(id) });
+        }
     }
 
     fn publish(&self, session: Option<SessionKey>, update: Update) {
+        // Shared, never copied: by the transcript's writer and every listener.
+        let update = Arc::new(update);
+        if let Some(session) = session {
+            self.transcripts.update(session, Arc::clone(&update));
+        }
+        self.send(session, update);
+    }
+
+    /// Routes a request `update` asks back to its agent, and gives `update` to every listener.
+    fn send(&self, session: Option<SessionKey>, update: Arc<Update>) {
         let mut routes = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
         let route = || Route {
             agent: Arc::clone(&self.this),
             session,
         };
-        match &update {
+        match &*update {
             Update::PermissionRequested(request) => {
                 routes.insert(request.id, route());
             }
@@ -259,11 +529,6 @@ impl Publish {
             _ => {}
         }
         drop(routes);
-        // Shared, never copied: by the transcript's writer and every listener.
-        let update = Arc::new(update);
-        if let Some(session) = session {
-            self.transcripts.update(session, Arc::clone(&update));
-        }
         if self.events.receiver_count() > 0 {
             let _ = self.events.send(SessionEvent { session, update });
         }
@@ -273,13 +538,7 @@ impl Publish {
 /// Starts `command` in `folder`, what it streams published ([`Publish`]): its session is told
 /// to the [`Publish`] once known.
 async fn spawn(shared: &Shared, command: &AgentCommand, folder: &Path) -> Result<(Arc<Connection>, Arc<Publish>)> {
-    let publish = Arc::new(Publish {
-        events: shared.agent_events.clone(),
-        routes: Arc::clone(&shared.sessions.requests),
-        transcripts: shared.transcripts.clone(),
-        this: Agent::default(),
-        own: Mutex::default(),
-    });
+    let publish = Publish::new(shared);
     let connection = Connection::spawn(command, folder, {
         let publish = Arc::clone(&publish);
         move |event: Event| publish.event(event)
@@ -435,7 +694,8 @@ fn register(
             shared.transcripts.flush().await;
             let now = Timestamp::now();
             if let Err(error) = written(&shared, move |w| {
-                w.set_session_status(key, SessionStatus::Detached, now)
+                w.set_session_status(key, SessionStatus::Detached, now)?;
+                w.forget_subagent_activity(key)
             })
             .await
             {
@@ -569,6 +829,23 @@ pub(crate) async fn set_config_option(
     Ok(options)
 }
 
+/// Cancels sub-agent `child`'s work through its tree's agent, when it allows it (the agent's
+/// connection checks: nothing is sent otherwise).
+pub(crate) async fn cancel_subagent(shared: &Shared, child: SessionKey) -> Result<()> {
+    let summary = summary(shared, child).await?;
+    if summary.parent.is_none() {
+        return Err(Error::Agent(AgentFailure::Unsupported {
+            what: format!("cancelling {child} as a sub-agent: it is not one"),
+        }));
+    }
+    let root = shared
+        .store(move |store| store.read(|r| r.session_root(child)))
+        .await?
+        .ok_or(Error::UnknownSession(child))?;
+    let running = shared.sessions.running(root).ok_or(Error::NotRunning(root))?;
+    Ok(running.connection.cancel_subagent(&summary.agent_session)?)
+}
+
 pub(crate) async fn cancel(shared: &Shared, session: SessionKey) -> Result<()> {
     let running = running(shared, session).await?;
     Ok(running.connection.cancel(&running.agent_session)?)
@@ -582,7 +859,7 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
     if shared.sessions.running(key).is_some() {
         return Ok(());
     }
-    let summary = summary(&shared, key).await?;
+    let summary = top_level(&shared, key).await?;
     let system_prompt = shared.store(move |store| store.read(|r| r.system_prompt(key))).await?;
     let command = command(&shared, &summary.agent)?;
     let (connection, publish) = spawn(&shared, &command, &summary.folder).await?;
@@ -602,6 +879,9 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
     if !summary.additional_directories.is_empty() && !supports.additional_directories {
         tracing::warn!(%key, "the agent no longer takes additional directories: resumed without them");
     }
+    // What its sub-agents were doing and allowed is not current: what the agent tells from now on
+    // is (`session/resume` replays nothing).
+    written(&shared, move |w| w.forget_subagent_activity(key)).await?;
     let setup = SessionSetup {
         additional_directories: if supports.additional_directories {
             summary.additional_directories.clone()
@@ -623,6 +903,7 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
         }
         Err(error) => {
             end(connection).await;
+            forget_told(&shared, key).await;
             return Err(error.into());
         }
     }
@@ -636,21 +917,36 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
     Ok(())
 }
 
-/// Session `key` cannot be reattached: detached, and told why.
+/// Session `key` cannot be reattached: detached, and told why. What its agent told of its
+/// sub-agents meanwhile is not current.
 async fn not_resumable(shared: &Shared, key: SessionKey, why: AgentFailure) -> Result<()> {
     shared.transcripts.flush().await;
     let now = Timestamp::now();
-    written(shared, move |w| w.set_session_status(key, SessionStatus::Detached, now)).await?;
+    written(shared, move |w| {
+        w.set_session_status(key, SessionStatus::Detached, now)?;
+        w.forget_subagent_activity(key)
+    })
+    .await?;
     Err(Error::NotResumable { session: key, why })
+}
+
+/// A resume of `key` failed: what its agent told of its sub-agents during it is not current, once
+/// written.
+async fn forget_told(shared: &Shared, key: SessionKey) {
+    shared.transcripts.flush().await;
+    if let Err(error) = written(shared, move |w| w.forget_subagent_activity(key)).await {
+        tracing::warn!(%key, "cannot forget what its sub-agents were doing: {error}");
+    }
 }
 
 /// Closes session `key`: `session/close` when its agent can (`-32002` counts as closed), then the
 /// agent stopped. The session stays stored, closed.
 pub(crate) async fn close(shared: &Shared, key: SessionKey) -> Result<()> {
-    let running = shared.sessions.take(key);
-    if running.is_none() {
-        summary(shared, key).await?;
+    // A sub-agent's is refused before anything is taken.
+    if shared.sessions.running(key).is_none() {
+        top_level(shared, key).await?;
     }
+    let running = shared.sessions.take(key);
     if let Some(running) = running {
         if running.connection.report().sessions.close
             && let Err(error) = running.connection.close_session(&running.agent_session).await
@@ -661,7 +957,14 @@ pub(crate) async fn close(shared: &Shared, key: SessionKey) -> Result<()> {
     }
     shared.transcripts.flush().await;
     let now = Timestamp::now();
-    if !written(shared, move |w| w.set_session_status(key, SessionStatus::Closed, now)).await? {
+    // Its sub-agents with it: their work no longer known (the agent cancels it).
+    let closed = written(shared, move |w| {
+        let closed = w.set_session_status(key, SessionStatus::Closed, now)?;
+        w.forget_subagent_activity(key)?;
+        Ok(closed)
+    })
+    .await?;
+    if !closed {
         return Err(Error::UnknownSession(key));
     }
     Ok(())
@@ -671,7 +974,7 @@ pub(crate) async fn close(shared: &Shared, key: SessionKey) -> Result<()> {
 /// asked to delete it too (`session/delete`) when it can: started for that when it does not run.
 /// What became of it there is told; the local delete happens in any case.
 pub(crate) async fn delete(shared: Arc<Shared>, key: SessionKey) -> Result<AgentDeletion> {
-    let summary = summary(&shared, key).await?;
+    let summary = top_level(&shared, key).await?;
     let at_agent = match shared.sessions.take(key) {
         Some(running) => {
             if running.connection.report().sessions.close
@@ -867,6 +1170,7 @@ mod tests {
             routes: Arc::default(),
             transcripts: transcripts.clone(),
             this: Agent::default(),
+            me: Weak::new(),
             own: Mutex::default(),
         };
 
@@ -883,5 +1187,111 @@ mod tests {
         let queued = transcripts.queued_updates();
         assert!(Arc::ptr_eq(&first.update, &second.update));
         assert!(Arc::ptr_eq(&first.update, &queued[0]));
+    }
+
+    /// A [`Publish`] whose agent's session is `root`, stored as session 1, its events on
+    /// `received`; the writer is not run: sub-agents are told stored by hand.
+    fn publishing(root: &str) -> (Arc<Publish>, broadcast::Receiver<SessionEvent>, Queue, TempDir) {
+        let dir = TempDir::new();
+        let store = Arc::new(Store::open(&dir.0.join("gargouille.db")).unwrap());
+        let (transcripts, _writer) = Queue::new(store, broadcast::channel(16).0);
+        let events = channel();
+        let received = events.subscribe();
+        let publish = Arc::new_cyclic(|me| Publish {
+            events,
+            routes: Arc::default(),
+            transcripts: transcripts.clone(),
+            this: Agent::default(),
+            me: Weak::clone(me),
+            own: Mutex::default(),
+        });
+        publish.own(&SessionId(root.into()), SessionKey(1));
+        (publish, received, transcripts, dir)
+    }
+
+    fn on(session: &str, update: Update) -> Event {
+        Event {
+            session: Some(SessionId(session.into())),
+            update,
+        }
+    }
+
+    fn says(text: &str) -> Update {
+        Update::Message(gargouille_model::agent::MessageChunk {
+            role: gargouille_model::agent::MessageRole::Agent,
+            id: None,
+            text: text.into(),
+        })
+    }
+
+    fn announces(child: &str) -> Update {
+        Update::Subagent(gargouille_model::agent::SubagentUpdate {
+            child: SessionId(child.into()),
+            title: gargouille_model::agent::Patch::Unchanged,
+            description: gargouille_model::agent::Patch::Unchanged,
+            cwd: gargouille_model::agent::Patch::Unchanged,
+            additional_directories: gargouille_model::agent::Patch::Unchanged,
+            capabilities: gargouille_model::agent::Patch::Unchanged,
+            state: gargouille_model::agent::Patch::Unchanged,
+        })
+    }
+
+    fn published(received: &mut broadcast::Receiver<SessionEvent>) -> Vec<(Option<SessionKey>, Update)> {
+        std::iter::from_fn(|| received.try_recv().ok())
+            .map(|event| (event.session, Arc::unwrap_or_clone(event.update)))
+            .collect()
+    }
+
+    /// A child's events wait for its session to be stored, in order; so do those of a child it
+    /// announces meanwhile, which may come before it is stored too.
+    #[test]
+    fn a_sub_agents_events_wait_for_its_session_then_come_in_order() {
+        let (publish, mut received, _transcripts, _dir) = publishing("s");
+        let key = |key| Some(SessionKey(key));
+
+        publish.event(on("s", announces("c")));
+        publish.event(on("c", says("one")));
+        publish.event(on("c", announces("g")));
+        publish.event(on("g", says("deep")));
+        publish.event(on("c", says("two")));
+        publish.event(on("s", says("meanwhile")));
+        // Only the parent's, so far.
+        assert_eq!(
+            published(&mut received),
+            [(key(1), announces("c")), (key(1), says("meanwhile"))]
+        );
+
+        publish.child_stored(&SessionId("c".into()), Some(SessionKey(2)));
+        assert_eq!(
+            published(&mut received),
+            [(key(2), says("one")), (key(2), announces("g")), (key(2), says("two"))]
+        );
+        publish.child_stored(&SessionId("g".into()), Some(SessionKey(3)));
+        assert_eq!(published(&mut received), [(key(3), says("deep"))]);
+        publish.event(on("g", says("deeper")));
+        assert_eq!(published(&mut received), [(key(3), says("deeper"))]);
+    }
+
+    /// A child the store refuses takes its held events, and the children it announced meanwhile,
+    /// with it; nothing is said for a session never announced.
+    #[test]
+    fn a_sub_agent_refused_takes_what_it_held_and_its_children_with_it() {
+        let (publish, mut received, _transcripts, _dir) = publishing("s");
+
+        publish.event(on("ghost", says("boo")));
+        publish.event(on("s", announces("s")));
+        publish.event(on("s", announces("c")));
+        publish.event(on("c", says("held")));
+        publish.event(on("c", announces("g")));
+        publish.event(on("g", says("deep")));
+        publish.child_stored(&SessionId("c".into()), None);
+        publish.event(on("c", says("after")));
+        publish.event(on("g", says("after")));
+        publish.event(on("s", announces("c")));
+
+        assert_eq!(published(&mut received), [(Some(SessionKey(1)), announces("c"))]);
+        let own = publish.lock();
+        assert_eq!(own.held_children, 0);
+        assert!(matches!(own.children[&SessionId("g".into())].stored, Stored::Refused));
     }
 }

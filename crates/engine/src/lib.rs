@@ -127,6 +127,11 @@ pub enum Error {
     /// The session is stored, but no agent runs for it: resume it first.
     #[error("no agent runs for {0}: resume it first")]
     NotRunning(SessionKey),
+    /// The session is a sub-agent's: only its parent's agent drives it. It is never prompted,
+    /// closed, resumed or deleted on its own, nor are its config options set; it is cancelled
+    /// only with [`Engine::cancel_subagent`].
+    #[error("{0} is a sub-agent's: only its parent's agent drives it")]
+    Subagent(SessionKey),
     /// The session's agent cannot reattach it (it does not resume sessions, or no longer knows
     /// this one): it stays as history, detached; a new session can continue from it.
     #[error("{session} cannot be resumed: {why}")]
@@ -594,9 +599,30 @@ impl Engine {
         self.spawn(move |shared| Box::pin(agents::start(shared, agent, folder, options)))
     }
 
-    /// Every stored session, most recently changed first: what lists show and filter.
+    /// Every stored session but sub-agents' ([`Engine::subagents`] lists those of a session),
+    /// most recently changed first: what lists show and filter.
     pub fn sessions(&self) -> Handle<Vec<SessionSummary>> {
         self.spawn(|shared| Box::pin(async move { shared.store(|store| store.read(|r| r.sessions())).await }))
+    }
+
+    /// The sub-agents `parent` announced (its children; theirs are theirs), in the order it did,
+    /// each with what its parent last said about it
+    /// ([`SessionSummary::subagent`](gargouille_model::agent::SessionSummary::subagent)). Each is
+    /// a stored session with its own transcript ([`Engine::session_window`]).
+    pub fn subagents(&self, parent: SessionKey) -> Handle<Vec<SessionSummary>> {
+        self.spawn(move |shared| {
+            Box::pin(async move { shared.store(move |store| store.read(|r| r.subagents(parent))).await })
+        })
+    }
+
+    /// Cancels the work of sub-agent `child`, only while its parent says it may be
+    /// ([`SubagentCapabilities::cancel`](gargouille_model::agent::SubagentCapabilities::cancel)):
+    /// its parent's turn goes on, and the agent tells the child idle, `cancelled`. What the child
+    /// asks and still waits is answered "cancelled". [`Error::Agent`] with
+    /// [`AgentFailure::Unsupported`] when it may not (nothing is sent); [`Error::NotRunning`] when
+    /// its tree's agent does not run.
+    pub fn cancel_subagent(&self, child: SessionKey) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(async move { agents::cancel_subagent(&shared, child).await }))
     }
 
     /// Stored session `session` with its whole transcript (tool calls with their body); `None`

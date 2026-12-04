@@ -117,6 +117,7 @@ async fn a_prompt_streams_its_updates_between_running_and_idle() {
                 content: Some(Vec::new()),
                 locations: Some(Vec::new()),
                 raw_input: None,
+                capabilities: None,
                 appended: Vec::new(),
             }),
             Update::ToolCall(ToolCall {

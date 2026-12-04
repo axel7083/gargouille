@@ -8,8 +8,10 @@
 //! compactions in `info`. A session as Gargouille stores it, with its transcript, is in `stored`.
 //! What a prompt holds (text, resource links, images, audio, embedded resources) is in `prompt`.
 //! Sub-agents (child sessions an agent announces) and messages between sessions are in
-//! `subagent`.
+//! `subagent`. Background work (ACP v2 only: the list of what runs independently of a session's
+//! foreground work, tool calls that outlive their turn, the agent's terminals) is in `background`.
 
+mod background;
 mod config;
 mod info;
 mod prompt;
@@ -19,6 +21,10 @@ mod subagent;
 
 use std::path::PathBuf;
 
+pub use background::{
+    BackgroundWork, ExitStatus, MAX_BACKGROUND, Terminal, TerminalCapabilities, TerminalSize, TerminalUpdate,
+    ToolCapabilities,
+};
 pub use config::{
     ConfigCategory, ConfigChoice, ConfigChoices, ConfigError, ConfigGroup, ConfigKind, ConfigOption, ConfigValue,
 };
@@ -138,6 +144,21 @@ pub enum Update {
     },
     /// What the session is doing.
     State(SessionState),
+    /// The work the session runs independently of its foreground work, as the agent listed it
+    /// with its state (ACP v2 only), told before that state: a snapshot replacing the list.
+    /// `None`: the agent does not report it (any more), which never says that nothing runs.
+    /// Given only once the agent reported a list, and only when it changes.
+    Background(Option<Vec<BackgroundWork>>),
+    /// A terminal of the agent's created or patched (ACP v2 only).
+    Terminal(TerminalUpdate),
+    /// Bytes a terminal's process wrote, appended to its output (ACP v2 only); a terminal first
+    /// seen here is created.
+    TerminalOutput {
+        /// The terminal's id.
+        id: String,
+        /// The bytes, decoded: a chunk may split a character or an escape sequence.
+        data: Data,
+    },
     /// The session announces a child (its first for that child: the session is its parent for
     /// good), or patches what it says about one. The child's own updates carry the child's id.
     Subagent(SubagentUpdate),
@@ -211,6 +232,10 @@ pub struct ToolCall {
     /// What the agent gave the tool, as compact JSON text: an `execute` command in full, when its
     /// title only sums it up.
     pub raw_input: Option<String>,
+    /// What the user may do with it on its own (ACP v2), replaced whole: `None` is unchanged (a
+    /// v2 `null` is `Some` of none: nothing allowed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<ToolCapabilities>,
     /// What it produced, appended to its content after `content` (ACP v2
     /// `tool_call_content_chunk`), in order. Never stored: a stored tool call has it in `content`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -244,7 +269,10 @@ pub enum ToolContent {
     /// only: it says nothing of who owns it or what it does. Shown as a link only to a session of
     /// the same tree (the tool call's own, its children…), the agent's id resolved there.
     Session(SessionId),
-    /// Anything else (images, resources, terminals, content of a later version): not shown yet.
+    /// A terminal of the agent's (ACP v2), by id: shown where the tool call is, its command,
+    /// output and exit status told apart ([`Update::Terminal`], [`Update::TerminalOutput`]).
+    Terminal(String),
+    /// Anything else (images, resources, content of a later version): not shown yet.
     Other,
 }
 
@@ -335,7 +363,8 @@ pub enum ToolStatus {
     Pending,
     /// Running.
     InProgress,
-    /// Waiting for the user (ACP v2; v1 never sends it).
+    /// Started, and suspended until something resumes it (ACP v2; v1 never sends it): live, not
+    /// running now.
     Paused,
     /// Done.
     Completed,

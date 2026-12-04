@@ -855,6 +855,39 @@ pub(crate) async fn cancel_subagent(shared: &Shared, child: SessionKey) -> Resul
     Ok(running.connection.cancel_subagent(&summary.agent_session)?)
 }
 
+/// The connection that drives `key`, and the agent's id for it: its own agent, or for a
+/// sub-agent's session its tree's ([`Error::NotRunning`] when that does not run).
+async fn driving(shared: &Shared, key: SessionKey) -> Result<(Arc<Connection>, SessionId)> {
+    if let Some(running) = shared.sessions.running(key) {
+        return Ok((running.connection, running.agent_session));
+    }
+    let summary = summary(shared, key).await?;
+    if summary.parent.is_none() {
+        return Err(Error::NotRunning(key));
+    }
+    let root = shared
+        .store(move |store| store.read(|r| r.session_root(key)))
+        .await?
+        .ok_or(Error::UnknownSession(key))?;
+    let running = shared.sessions.running(root).ok_or(Error::NotRunning(root))?;
+    Ok((running.connection, summary.agent_session))
+}
+
+/// Cancels tool call `id` of session `key` (a sub-agent's too) on its own, through the agent
+/// driving it, which checks the tool call allows it now (ACP v2 only; nothing is sent
+/// otherwise). The agent's final status, stored as it comes, confirms.
+pub(crate) async fn cancel_tool_call(shared: &Shared, key: SessionKey, id: String) -> Result<()> {
+    let (connection, session) = driving(shared, key).await?;
+    Ok(connection.cancel_tool_call(&session, &id).await?)
+}
+
+/// Stops the process of terminal `id` of session `key` (a sub-agent's too), as
+/// [`cancel_tool_call`]: its exit status confirms.
+pub(crate) async fn cancel_terminal(shared: &Shared, key: SessionKey, id: String) -> Result<()> {
+    let (connection, session) = driving(shared, key).await?;
+    Ok(connection.cancel_terminal(&session, &id).await?)
+}
+
 pub(crate) async fn cancel(shared: &Shared, session: SessionKey) -> Result<()> {
     let running = running(shared, session).await?;
     Ok(running.connection.cancel(&running.agent_session)?)

@@ -20,7 +20,9 @@
 //! - `session/resume` sends the session's state before its answer; `replayFrom` is refused
 //!   `-32602` (no replay).
 //!
-//! The prompts `patches` and `patches-clear` are v2's own ([`patches`]): never passed on.
+//! The prompts `patches` and `patches-clear` are v2's own ([`patches`]), and so is background
+//! work (`background-…`, `tool_call/cancel`, `terminal/cancel`: [`background`]): never passed on.
+//! A session that reported a background list has it on every state the bridge sends.
 //!
 //! Listing, resuming and closing are v2's baseline: advertised with `session`, refused by the v1
 //! agent when its options do not have them.
@@ -38,6 +40,14 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use super::{Options, Takes, refuse_content, v1_agent};
+
+#[path = "background.rs"]
+mod background;
+
+use background::Background;
+
+/// How long background work waits before it goes on by itself (a build ending, a wake-up).
+const SHORTLY: std::time::Duration = std::time::Duration::from_millis(50);
 
 type Outer = agent_client_protocol::v2::ConnectionTo<Client>;
 type Inner = agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Agent>;
@@ -112,6 +122,29 @@ struct State {
     next: u64,
     /// What a prompt may hold beyond text and links.
     takes: Takes,
+    /// Each session's background work.
+    background: std::collections::HashMap<String, Background>,
+    /// The background prompts waiting for their turn to be cancelled (`background-wait`).
+    waiting: std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>,
+}
+
+impl State {
+    /// `update` of `session`, a state with the session's background list when it reports one.
+    fn stamp(&self, session: &str, update: Json) -> Json {
+        match self.background.get(session) {
+            Some(background) => background.stamp(update),
+            None => update,
+        }
+    }
+
+    /// The state a repeat tells: `running` while a turn runs.
+    fn current(&self, session: &str) -> &'static str {
+        if self.running.contains(session) {
+            "running"
+        } else {
+            "idle"
+        }
+    }
 }
 
 /// A request of the v1 agent passed on to the client.
@@ -319,10 +352,8 @@ impl Bridge {
             }
         });
         if let (true, Some(session)) = (blocks, &session) {
-            outer.send_notification(session_update(
-                session,
-                json!({ "sessionUpdate": "state_update", "state": "requires_action" }),
-            ))?;
+            let update = lock(&self.state).stamp(session, background::state("requires_action", &json!({})));
+            outer.send_notification(session_update(session, update))?;
         }
         let bridge = Arc::clone(&self);
         outer.spawn(async move {
@@ -349,10 +380,8 @@ impl Bridge {
                 Err(error) => forwarded.reply.respond_with_error(error)?,
             }
             if let (true, Some(session)) = (resumes, &forwarded.session) {
-                bridge.outer()?.send_notification(session_update(
-                    session,
-                    json!({ "sessionUpdate": "state_update", "state": "running" }),
-                ))?;
+                let update = lock(&bridge.state).stamp(session, background::state("running", &json!({})));
+                bridge.outer()?.send_notification(session_update(session, update))?;
             }
             Ok(())
         })
@@ -387,6 +416,10 @@ impl Bridge {
         if state.running.contains(session) || state.children.contains(session) {
             state.cancelling.insert(session.to_owned());
         }
+        // A background prompt waiting for it: its foreground ends, its background goes on.
+        if let Some(waiting) = state.waiting.remove(session) {
+            let _ = waiting.send(());
+        }
         drop(state);
         self.inner()?
             .send_notification(v1::CancelNotification::new(v1::SessionId::new(session)))?;
@@ -420,9 +453,19 @@ impl Bridge {
             "session/new" => self.new_session(params, responder),
             "session/resume" => self.resume(params, responder),
             "session/set_config_option" => self.set_config_option(params, responder),
-            "session/list" | "session/close" | "session/delete" => {
-                self.relay(method, params, responder, |_, answer| Ok(answer))
+            "session/close" => {
+                // Its background work stops with it, its children's too: nothing more is told.
+                let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
+                self.relay(method, params, responder, move |bridge, answer| {
+                    let children = format!("{session}-child-");
+                    lock(&bridge.state)
+                        .background
+                        .retain(|other, _| *other != session && !other.starts_with(&children));
+                    Ok(answer)
+                })
             }
+            "session/list" | "session/delete" => self.relay(method, params, responder, |_, answer| Ok(answer)),
+            "tool_call/cancel" | "terminal/cancel" => self.cancel_item(method, &params, responder),
             "auth/login" => self.relay("authenticate", params, responder, |_, answer| Ok(answer)),
             "auth/logout" => self.relay("logout", json!({}), responder, |_, answer| Ok(answer)),
             _ => responder.respond_with_error(agent_client_protocol::Error::method_not_found()),
@@ -478,16 +521,18 @@ impl Bridge {
         }
         let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
         self.relay("session/resume", params, responder, move |bridge, mut answer| {
-            let running = {
+            let (current, update) = {
                 let mut state = lock(&bridge.state);
                 state.sessions.insert(session.clone());
-                state.running.contains(&session)
+                let current = state.background.get(&session).map_or_default(Background::current);
+                let update = state.stamp(&session, background::state(state.current(&session), &json!({})));
+                (current, update)
             };
-            let state = if running { json!("running") } else { json!("idle") };
-            bridge.outer()?.send_notification(session_update(
-                &session,
-                json!({ "sessionUpdate": "state_update", "state": state }),
-            ))?;
+            // Each listed item as it is now, before the state that lists it.
+            for item in current {
+                bridge.outer()?.send_notification(session_update(&session, item))?;
+            }
+            bridge.outer()?.send_notification(session_update(&session, update))?;
             setup_v2(&mut answer);
             Ok(answer)
         })
@@ -552,10 +597,8 @@ impl Bridge {
             &session,
             json!({ "sessionUpdate": "user_message", "messageId": message, "content": params["prompt"] }),
         ))?;
-        outer.send_notification(session_update(
-            &session,
-            json!({ "sessionUpdate": "state_update", "state": "running" }),
-        ))?;
+        let running = lock(&self.state).stamp(&session, background::state("running", &json!({})));
+        outer.send_notification(session_update(&session, running))?;
         // What only v2 says: patches leaving a field unchanged, or clearing it.
         let text = blocks.first().and_then(|block| match block {
             v1::ContentBlock::Text(text) => Some(text.text.as_str()),
@@ -565,11 +608,18 @@ impl Bridge {
             for update in updates {
                 outer.send_notification(session_update(&session, update))?;
             }
-            lock(&self.state).running.remove(&session);
-            return outer.send_notification(session_update(
-                &session,
-                json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }),
-            ));
+            let idle = {
+                let mut state = lock(&self.state);
+                state.running.remove(&session);
+                state.stamp(
+                    &session,
+                    background::state("idle", &json!({ "stopReason": "end_turn" })),
+                )
+            };
+            return outer.send_notification(session_update(&session, idle));
+        }
+        if let Some(prompt) = text.filter(|text| text.starts_with("background-")) {
+            return self.background(&session, prompt);
         }
         let turn = self.inner()?.send_request(UntypedMessage::new(
             "session/prompt",
@@ -584,9 +634,7 @@ impl Bridge {
                 state.cancelling.remove(&session)
             };
             let idle = match answer {
-                Ok(answer) => {
-                    json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": answer["stopReason"] })
-                }
+                Ok(answer) => background::state("idle", &json!({ "stopReason": answer["stopReason"] })),
                 Err(_) if cancelled => {
                     json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled" })
                 }
@@ -597,8 +645,96 @@ impl Bridge {
                     "error": { "code": i32::from(error.code), "message": error.message },
                 }),
             };
+            let idle = lock(&bridge.state).stamp(&session, idle);
             outer.send_notification(session_update(&session, idle))
         })
+    }
+
+    /// Background prompt `prompt` of `session` (see [`background`]), its turn running.
+    fn background(self: Arc<Self>, session: &str, prompt: &str) -> agent_client_protocol::Result<()> {
+        let outer = self.outer()?.clone();
+        let played = lock(&self.state)
+            .background
+            .entry(session.to_owned())
+            .or_default()
+            .play(session, prompt);
+        let Some(mut played) = played else {
+            lock(&self.state).running.remove(session);
+            let idle = background::state("idle", &json!({ "stopReason": "refusal" }));
+            return outer.send_notification(session_update(session, idle));
+        };
+        if let Some((child, own)) = played.child.take() {
+            lock(&self.state).background.insert(child, own);
+        }
+        for (about, update) in played.updates {
+            outer.send_notification(session_update(&about, update))?;
+        }
+        let session = session.to_owned();
+        match played.on_cancel {
+            Some(last) => {
+                let (cancelled, on_cancel) = tokio::sync::oneshot::channel();
+                lock(&self.state).waiting.insert(session.clone(), cancelled);
+                let bridge = Arc::clone(&self);
+                outer.clone().spawn(async move {
+                    let _ = on_cancel.await;
+                    {
+                        let mut state = lock(&bridge.state);
+                        state.running.remove(&session);
+                        state.cancelling.remove(&session);
+                    }
+                    for (about, update) in last {
+                        outer.send_notification(session_update(&about, update))?;
+                    }
+                    Ok(())
+                })?;
+            }
+            None => {
+                lock(&self.state).running.remove(&session);
+            }
+        }
+        if !played.later.is_empty() {
+            let outer = self.outer()?.clone();
+            let later = played.later;
+            tokio::spawn(async move {
+                tokio::time::sleep(SHORTLY).await;
+                for (about, update) in later {
+                    let _ = outer.send_notification(session_update(&about, update));
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// `tool_call/cancel` or `terminal/cancel`: accepted for a listed item that allows it, then
+    /// confirmed and the list told again; `-32602` otherwise.
+    fn cancel_item(
+        self: &Arc<Self>,
+        method: &str,
+        params: &Json,
+        responder: Responder<Json, agent_client_protocol::V2>,
+    ) -> agent_client_protocol::Result<()> {
+        let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
+        let confirmed = {
+            let mut state = lock(&self.state);
+            let current = state.current(&session);
+            state.background.get_mut(&session).and_then(|background| {
+                if method == "tool_call/cancel" {
+                    background.cancel_tool_call(params["toolCallId"].as_str()?, current)
+                } else {
+                    background.cancel_terminal(params["terminalId"].as_str()?, current)
+                }
+            })
+        };
+        let Some(confirmed) = confirmed else {
+            return responder.respond_with_error(invalid("unknown, ended, or not cancellable"));
+        };
+        // Accepted first; the confirmation follows.
+        responder.respond(json!({}))?;
+        let outer = self.outer()?;
+        for update in confirmed {
+            outer.send_notification(session_update(&session, update))?;
+        }
+        Ok(())
     }
 }
 

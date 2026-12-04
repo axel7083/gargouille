@@ -581,3 +581,111 @@ async fn a_v2_recording_replays_through_the_v2_adapter() {
     connection.stop().await.unwrap();
     played.await.unwrap().unwrap();
 }
+
+/// The next updates until (and with) the first `until` matches; a few seconds at most.
+async fn until(received: &mut mpsc::UnboundedReceiver<Event>, until: impl Fn(&Update) -> bool) -> Vec<Update> {
+    let mut seen = Vec::new();
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(10), received.recv())
+            .await
+            .expect("an update in time")
+            .expect("the connection lives");
+        let done = until(&event.update);
+        seen.push(event.update);
+        if done {
+            return seen;
+        }
+    }
+}
+
+/// A session recorded with the fake agent speaking v2, with background work (`fake-agent
+/// --protocol 2 --close`): a tool call and a terminal listed, each cancelled on its own and
+/// confirmed by the agent, a turn cancelled while background work runs (only its foreground tool
+/// call marked), and the session closed with work listed (what was listed told stopped).
+#[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one recorded session, step by step")]
+async fn a_v2_recording_with_background_work_replays_through_a_connection() {
+    use gargouille_model::agent::{BackgroundWork, ExitStatus, TerminalUpdate, ToolCall, ToolStatus};
+
+    let (connection, mut received, played) = replayed(Replay::from_file(&recording("background.jsonl")).unwrap()).await;
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    let listed = |items: &[BackgroundWork]| Update::Background(Some(items.to_vec()));
+    let tool = |id: &str| BackgroundWork::ToolCall(id.into());
+    let terminal = |id: &str| BackgroundWork::Terminal(id.into());
+    let status = |update: &Update, id: &str| match update {
+        Update::ToolCall(ToolCall { id: call, status, .. }) if call == id => *status,
+        _ => None,
+    };
+
+    assert_eq!(
+        connection.prompt_text(&session, "background-tool").await.unwrap(),
+        StopReason::EndTurn
+    );
+    assert!(drain(&mut received).contains(&listed(&[tool("watch-1")])));
+    connection.prompt_text(&session, "background-terminal").await.unwrap();
+    let told = drain(&mut received);
+    let output: Vec<u8> = told
+        .iter()
+        .filter_map(|update| match update {
+            Update::TerminalOutput { data, .. } => Some(data.as_bytes().to_vec()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(output, "ready ☕\r\n".as_bytes());
+    assert!(told.contains(&listed(&[tool("watch-1"), terminal("term-2")])));
+
+    // Accepted, then confirmed by the agent.
+    connection.cancel_tool_call(&session, "watch-1").await.unwrap();
+    let told = until(&mut received, |update| update == &listed(&[terminal("term-2")])).await;
+    assert!(
+        told.iter()
+            .any(|update| status(update, "watch-1") == Some(ToolStatus::Cancelled))
+    );
+    connection.cancel_terminal(&session, "term-2").await.unwrap();
+    let told = until(&mut received, |update| update == &listed(&[])).await;
+    assert!(told.iter().any(|update| matches!(
+        update,
+        Update::Terminal(TerminalUpdate { exit: Patch::Set(ExitStatus { signal: Some(signal), .. }), .. }) if signal == "SIGTERM"
+    )));
+
+    // A turn cancelled: its foreground tool call marked, not the listed work.
+    let (stop, marked) = tokio::join!(connection.prompt_text(&session, "background-wait"), async {
+        until(&mut received, |update| status(update, "fg-3").is_some()).await;
+        connection.cancel(&session).unwrap();
+        drain(&mut received)
+    });
+    assert_eq!(stop.unwrap(), StopReason::Cancelled);
+    let cancelled: Vec<&str> = marked
+        .iter()
+        .filter_map(|update| match update {
+            Update::ToolCall(ToolCall {
+                id,
+                status: Some(ToolStatus::Cancelled),
+                ..
+            }) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, ["fg-3"]);
+
+    // Closed with work listed: told stopped, the tool call showing a listed terminal too.
+    connection.prompt_text(&session, "background-terminal").await.unwrap();
+    drain(&mut received);
+    connection.close_session(&session).await.unwrap();
+    let stopped = drain(&mut received);
+    for id in ["watch-3", "bash-3"] {
+        assert!(
+            stopped
+                .iter()
+                .any(|update| status(update, id) == Some(ToolStatus::Cancelled)),
+            "{id}: {stopped:?}"
+        );
+    }
+    for id in ["term-3", "term-4"] {
+        assert!(stopped.iter().any(|update| matches!(update, Update::Terminal(TerminalUpdate { id: terminal, exit: Patch::Set(_), .. }) if terminal == id)), "{id}");
+    }
+    assert_eq!(stopped.last(), Some(&listed(&[])));
+    connection.stop().await.unwrap();
+    played.await.unwrap().unwrap();
+}

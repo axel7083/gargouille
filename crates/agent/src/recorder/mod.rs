@@ -306,7 +306,7 @@ struct Client<'a> {
 }
 
 /// What the recorder takes, besides prompts.
-const COMMANDS: &str = ":cancel, :set <config id> <value>, :image <file> [MIME type], :link <uri> <name>, :quit";
+const COMMANDS: &str = ":cancel, :set <config id> <value>, :image <file> [MIME type], :link <uri> <name>, :cancel-tool <tool call id>, :cancel-terminal <terminal id>, :quit";
 
 /// An image's MIME type, from its file's extension.
 fn image_type(path: &Path) -> Option<&'static str> {
@@ -363,6 +363,14 @@ impl Client<'_> {
                 command if command.starts_with(":set ") => self.set_config_option(&command[":set ".len()..]).await?,
                 command if command.starts_with(":image ") => self.attach_image(&command[":image ".len()..])?,
                 command if command.starts_with(":link ") => self.attach_link(&command[":link ".len()..])?,
+                command if command.starts_with(":cancel-tool ") => {
+                    self.cancel_item("tool_call/cancel", "toolCallId", &command[":cancel-tool ".len()..])
+                        .await?;
+                }
+                command if command.starts_with(":cancel-terminal ") => {
+                    self.cancel_item("terminal/cancel", "terminalId", &command[":cancel-terminal ".len()..])
+                        .await?;
+                }
                 command if command.starts_with(':') => {
                     self.show.line(COMMANDS)?;
                 }
@@ -629,6 +637,21 @@ impl Client<'_> {
                 }
                 line = self.input.next() => return Ok(line),
             }
+        }
+    }
+
+    /// `:cancel-tool <id>` and `:cancel-terminal <id>` (ACP v2 only): `tool_call/cancel` or
+    /// `terminal/cancel` for the item `id` of the session, as Gargouille sends it (the recorder
+    /// does not check that it allows it: the agent's refusal is recorded too).
+    async fn cancel_item(&mut self, method: &str, field: &str, id: &str) -> io::Result<()> {
+        if !self.v2 {
+            return self.show.line(&format!("[not sent] {method}: ACP v2 only"));
+        }
+        let mut params = json!({ "sessionId": self.session });
+        params[field] = json!(id.trim());
+        match self.call(method, params, false).await? {
+            Ok(_) => self.show.line(&format!("[{method}] accepted")),
+            Err(error) => self.show.line(&format!("[{method}] {error}")),
         }
     }
 

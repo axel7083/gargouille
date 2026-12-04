@@ -16,6 +16,10 @@
 //! - the session's latest config options, commands, usage and each plan (per id) replace the
 //!   one queued, where it is: only the last is written. A plan removed meanwhile is not replaced;
 //! - a message to or from another session folds its patches and chunks (same id), written once;
+//! - a terminal's output (same terminal) is one record, written as one piece; beyond the bytes
+//!   the store keeps of a terminal ([`TERMINAL_OUTPUT_KEPT`]), the oldest chunks are let go as
+//!   they come, only counted: the queue never holds more of a terminal's output than is kept;
+//! - the session's latest background list replaces the one queued, where it is;
 //! - updates that change nothing stored (`SessionState::Running` and `Unknown`, `Update::Other`)
 //!   are not queued: they wake nothing.
 //!
@@ -52,7 +56,7 @@ use gargouille_model::agent::{
     MessageRole, Patch, PermissionAnswer, PromptContent, QuestionAnswer, RequestId, SessionKey, SessionState, ToolCall,
     Update,
 };
-use gargouille_store::{Commit, Store};
+use gargouille_store::{Commit, Store, TERMINAL_OUTPUT_KEPT};
 use tokio::sync::{Notify, broadcast, oneshot};
 
 /// How many records one transaction writes at most.
@@ -109,6 +113,16 @@ enum Record {
     CompactionSummary(SessionKey, Vec<Arc<Update>>, Timestamp),
     /// Patches and chunks of one message to or from another session, folded: in order.
     SessionMessage(SessionKey, Vec<Arc<Update>>, Timestamp),
+    /// Output of one terminal ([`Update::TerminalOutput`]), folded: its last chunks in order,
+    /// holding at least the bytes kept, and how many bytes before them were let go.
+    TerminalOutput {
+        session: SessionKey,
+        chunks: VecDeque<Arc<Update>>,
+        /// The bytes `chunks` hold.
+        bytes: usize,
+        skipped: u64,
+        at: Timestamp,
+    },
     /// A sub-agent announced or patched by its parent ([`Update::Subagent`]): who to tell its key,
     /// for an announcement.
     Subagent {
@@ -133,6 +147,7 @@ impl Record {
             | Self::ToolCall(session, ..)
             | Self::CompactionSummary(session, ..)
             | Self::SessionMessage(session, ..)
+            | Self::TerminalOutput { session, .. }
             | Self::Subagent { parent: session, .. }
             | Self::UserMessage(session, ..)
             | Self::PermissionAnswer(session, ..)
@@ -189,6 +204,7 @@ struct Places {
     config_options: Option<u64>,
     commands: Option<u64>,
     usage: Option<u64>,
+    background: Option<u64>,
     /// Per plan id.
     plans: HashMap<String, u64>,
 }
@@ -233,10 +249,12 @@ impl Pending {
                 | Update::ToolCall(_)
                 | Update::CompactionSummary { .. }
                 | Update::SessionMessage(_)
-                | Update::SessionMessageChunk { .. } => index(places.last)
+                | Update::SessionMessageChunk { .. }
+                | Update::TerminalOutput { .. } => index(places.last)
                     .and_then(|last| records.get_mut(last))
                     .is_some_and(|last| fold(last, update, *at)),
                 Update::ConfigOptions(_) => replace(records, index(places.config_options), &record),
+                Update::Background(_) => replace(records, index(places.background), &record),
                 Update::Commands(_) => replace(records, index(places.commands), &record),
                 Update::Usage { .. } => replace_usage(records, index(places.usage), &record),
                 Update::Plan { id, .. } => replace(records, index(places.plans.get(id).copied()), &record),
@@ -257,6 +275,7 @@ impl Pending {
                 Update::ConfigOptions(_) => places.config_options = Some(place),
                 Update::Commands(_) => places.commands = Some(place),
                 Update::Usage { .. } => places.usage = Some(place),
+                Update::Background(_) => places.background = Some(place),
                 Update::Plan { id, .. } => {
                     places.plans.insert(id.clone(), place);
                 }
@@ -378,6 +397,9 @@ fn fold(last: &mut Queued, update: &Arc<Update>, at: Timestamp) -> bool {
             }
             _ => false,
         },
+        (Record::TerminalOutput { .. } | Record::Update(..), Update::TerminalOutput { .. }) => {
+            return fold_output(last, update, at);
+        }
         (Record::SessionMessage(_, parts, last_at), message)
             if session_message_id(message).is_some()
                 && session_message_id(message) == session_message_id(&parts[0]) =>
@@ -398,6 +420,58 @@ fn fold(last: &mut Queued, update: &Arc<Update>, at: Timestamp) -> bool {
         last.updates += 1;
     }
     folded
+}
+
+/// `update`, a terminal's output, folded into `last`, the last record of its session, when it is
+/// the same terminal's: the oldest chunks let go (counted) while what is left holds the bytes the
+/// store keeps.
+fn fold_output(last: &mut Queued, update: &Arc<Update>, at: Timestamp) -> bool {
+    let Update::TerminalOutput { id, data } = &**update else {
+        return false;
+    };
+    match &mut last.record {
+        Record::TerminalOutput {
+            chunks,
+            bytes,
+            skipped,
+            at: last_at,
+            ..
+        } if terminal_id(&chunks[0]) == id => {
+            chunks.push_back(Arc::clone(update));
+            *bytes += data.len();
+            while let Some(oldest) = chunks.front().map(|oldest| terminal_bytes(oldest))
+                && chunks.len() > 1
+                && *bytes - oldest >= TERMINAL_OUTPUT_KEPT
+            {
+                chunks.pop_front();
+                *bytes -= oldest;
+                *skipped += oldest as u64;
+            }
+            *last_at = at;
+        }
+        Record::Update(session, first, _) => match &**first {
+            Update::TerminalOutput {
+                id: first_id,
+                data: first_data,
+            } if first_id == id => {
+                let session = *session;
+                let first = Arc::clone(first);
+                let bytes = first_data.len();
+                last.record = Record::TerminalOutput {
+                    session,
+                    chunks: VecDeque::from([first]),
+                    bytes,
+                    skipped: 0,
+                    at,
+                };
+                return fold_output(last, update, at);
+            }
+            _ => return false,
+        },
+        _ => return false,
+    }
+    last.updates += 1;
+    true
 }
 
 /// `record` (the latest config options, commands, usage or a plan) replaces the one queued at
@@ -454,7 +528,24 @@ fn covers(later: &ToolCall, earlier: &ToolCall) -> bool {
         && (earlier.content.is_none() || later.content.is_some())
         && (earlier.locations.is_none() || later.locations.is_some())
         && (earlier.raw_input.is_none() || later.raw_input.is_some())
+        && (earlier.capabilities.is_none() || later.capabilities.is_some())
         && (earlier.appended.is_empty() || later.content.is_some())
+}
+
+/// The terminal of a [`Record::TerminalOutput`]'s update.
+fn terminal_id(update: &Update) -> &str {
+    match update {
+        Update::TerminalOutput { id, .. } => id,
+        _ => unreachable!("a terminal output record holds terminal output only"),
+    }
+}
+
+/// The bytes of a [`Record::TerminalOutput`]'s update.
+fn terminal_bytes(update: &Update) -> usize {
+    match update {
+        Update::TerminalOutput { data, .. } => data.len(),
+        _ => unreachable!("a terminal output record holds terminal output only"),
+    }
 }
 
 /// The tool call of a [`Record::ToolCall`]'s update.
@@ -681,6 +772,7 @@ impl Queue {
                 Record::ToolCall(_, updates, _)
                 | Record::CompactionSummary(_, updates, _)
                 | Record::SessionMessage(_, updates, _) => updates.clone(),
+                Record::TerminalOutput { chunks, .. } => chunks.iter().cloned().collect(),
                 _ => Vec::new(),
             })
             .collect()
@@ -829,6 +921,22 @@ fn apply(
             Record::ToolCall(session, patches, at) => {
                 let patches: Vec<&ToolCall> = patches.iter().map(|patch| tool_call(patch)).collect();
                 writer.patch_tool_call(*session, &patches, *at)?;
+            }
+            Record::TerminalOutput {
+                session,
+                chunks,
+                skipped,
+                at,
+                ..
+            } => {
+                let pieces: Vec<&[u8]> = chunks
+                    .iter()
+                    .filter_map(|chunk| match &**chunk {
+                        Update::TerminalOutput { data, .. } => Some(data.as_bytes()),
+                        _ => None,
+                    })
+                    .collect();
+                writer.append_terminal_output(*session, terminal_id(&chunks[0]), *skipped, &pieces, *at)?;
             }
             Record::CompactionSummary(session, pieces, at) => {
                 let id = compaction_id(&pieces[0]);
@@ -1127,6 +1235,136 @@ mod tests {
                 content: Some(vec![ToolContent::Text(format!("line {}", PATCHES - 1))]),
                 ..ToolCall::default()
             })]
+        );
+    }
+
+    /// A tool call's capabilities are a field of their own: a later patch that does not set
+    /// them keeps the earlier one that does.
+    #[test]
+    fn a_tool_calls_capabilities_survive_folding() {
+        use gargouille_model::agent::ToolCapabilities;
+
+        let dir = TempDir::new();
+        let idle = idle(&dir);
+        idle.queue.update(
+            idle.key,
+            Arc::new(Update::ToolCall(ToolCall {
+                id: "watch".into(),
+                status: Some(ToolStatus::InProgress),
+                capabilities: Some(ToolCapabilities { cancel: true }),
+                ..ToolCall::default()
+            })),
+        );
+        idle.queue.update(
+            idle.key,
+            Arc::new(Update::ToolCall(ToolCall {
+                id: "watch".into(),
+                status: Some(ToolStatus::Paused),
+                ..ToolCall::default()
+            })),
+        );
+        assert_eq!(idle.queue.queued_updates().len(), 2);
+        let (store, key, _) = idle.write();
+        assert_eq!(
+            entries(&store, key),
+            [Entry::ToolCall(ToolCall {
+                id: "watch".into(),
+                status: Some(ToolStatus::Paused),
+                capabilities: Some(ToolCapabilities { cancel: true }),
+                ..ToolCall::default()
+            })]
+        );
+    }
+
+    /// A terminal's output streamed while queued is one record (the queue does not grow with
+    /// it), written in one transaction.
+    #[test]
+    fn a_terminals_output_is_one_record_then_one_piece() {
+        const CHUNKS: usize = 2_000;
+        let dir = TempDir::new();
+        let idle = idle(&dir);
+        let mut all = Vec::new();
+        for number in 0..CHUNKS {
+            let bytes = format!("{number}\n").into_bytes();
+            all.extend_from_slice(&bytes);
+            idle.queue.update(
+                idle.key,
+                Arc::new(Update::TerminalOutput {
+                    id: "term".into(),
+                    data: bytes.into(),
+                }),
+            );
+            assert_eq!(idle.queue.queued(), 1);
+        }
+        assert_eq!(idle.queue.pending(), CHUNKS);
+        let (store, key, transactions) = idle.write();
+        assert_eq!(transactions, 1);
+        let [Entry::Terminal(terminal)] = &entries(&store, key)[..] else {
+            panic!("not one terminal");
+        };
+        assert_eq!(terminal.output_bytes, all.len() as u64);
+        assert_eq!(store.read(|r| r.terminal_output(key, 1)).unwrap().unwrap(), all);
+    }
+
+    /// A terminal writing more than the store keeps while a write runs: the queue holds no more
+    /// than is kept (the oldest chunks let go as they come), and what was let go is counted.
+    #[test]
+    fn a_terminals_output_queued_holds_no_more_than_is_kept() {
+        const CHUNK: usize = 1024;
+        let dir = TempDir::new();
+        let idle = idle(&dir);
+        let chunks = 3 * TERMINAL_OUTPUT_KEPT / CHUNK;
+        let mut all = Vec::new();
+        for number in 0..chunks {
+            let bytes = vec![u8::try_from(number % 251).unwrap(); CHUNK];
+            all.extend_from_slice(&bytes);
+            idle.queue.update(
+                idle.key,
+                Arc::new(Update::TerminalOutput {
+                    id: "term".into(),
+                    data: bytes.into(),
+                }),
+            );
+        }
+        let held: usize = idle
+            .queue
+            .queued_updates()
+            .iter()
+            .map(|update| terminal_bytes(update))
+            .sum();
+        assert!(held < TERMINAL_OUTPUT_KEPT + CHUNK, "{held} bytes held");
+        let (store, key, _) = idle.write();
+        let [Entry::Terminal(terminal)] = &entries(&store, key)[..] else {
+            panic!("not one terminal");
+        };
+        assert_eq!(terminal.output_bytes, TERMINAL_OUTPUT_KEPT as u64);
+        assert_eq!(terminal.output_dropped, (all.len() - TERMINAL_OUTPUT_KEPT) as u64);
+        assert_eq!(
+            store.read(|r| r.terminal_output(key, 1)).unwrap().unwrap(),
+            &all[all.len() - TERMINAL_OUTPUT_KEPT..]
+        );
+    }
+
+    /// Only the session's latest background list is written: a later one replaces the one
+    /// queued, where it is.
+    #[test]
+    fn only_the_latest_background_list_is_written() {
+        use gargouille_model::agent::BackgroundWork;
+
+        let dir = TempDir::new();
+        let idle = idle(&dir);
+        for listed in [
+            Some(vec![BackgroundWork::ToolCall("a".into())]),
+            None,
+            Some(vec![BackgroundWork::Terminal("t".into())]),
+        ] {
+            idle.queue.update(idle.key, Arc::new(Update::Background(listed)));
+        }
+        assert_eq!(idle.queue.queued(), 1);
+        let (store, key, _) = idle.write();
+        assert_eq!(
+            store.read(|r| r.session(key)).unwrap().unwrap().background,
+            Some(vec![BackgroundWork::Terminal("t".into())])
         );
     }
 

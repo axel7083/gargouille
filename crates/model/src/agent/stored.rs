@@ -10,9 +10,9 @@ use std::sync::Arc;
 use crate::{ItemKey, Timestamp};
 
 use super::{
-    CloseReason, Command, CompactionStatus, ConfigOption, Cost, MessageRole, NoticeSeverity, PermissionAnswer,
-    PermissionRequest, Plan, PromptBlock, Question, QuestionAnswer, SessionContent, SessionId, Subagent,
-    SummaryContent, ToolCall, ToolContent, Update,
+    BackgroundWork, CloseReason, Command, CompactionStatus, ConfigOption, Cost, MessageRole, NoticeSeverity,
+    PermissionAnswer, PermissionRequest, Plan, PromptBlock, Question, QuestionAnswer, SessionContent, SessionId,
+    Subagent, SummaryContent, Terminal, ToolCall, ToolContent, Update,
 };
 
 /// A stored session, as Gargouille names it: never reused, even once deleted.
@@ -153,6 +153,11 @@ pub struct SessionSummary {
     pub parent: Option<SessionKey>,
     /// What its parent says about it, for a sub-agent's session.
     pub subagent: Option<Subagent>,
+    /// The work it runs independently of its foreground work, as its agent last listed it (ACP
+    /// v2): `None` when the agent does not report it, or no longer runs for it (its activity is
+    /// then not known: resumed, detached, closed). An empty list: nothing runs. Read with the
+    /// tool calls and terminals it names.
+    pub background: Option<Vec<BackgroundWork>>,
 }
 
 impl SessionSummary {
@@ -316,6 +321,9 @@ pub enum Entry {
         /// What it says, in order (adjacent pieces of text joined).
         content: Vec<SessionContent>,
     },
+    /// A terminal of the agent's, as last patched: its output is read apart
+    /// (`Reader::terminal_output`, `Engine::terminal_output`), never with a transcript.
+    Terminal(Terminal),
     /// A compaction of the context, as last patched.
     Compaction {
         /// Its id.

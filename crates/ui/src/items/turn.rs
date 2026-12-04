@@ -104,7 +104,7 @@ impl TraceLine {
                         .collect()
                 }
                 // A sub-agent's session is shown through the sub-agent, not inside the call.
-                ToolContent::Session(_) | ToolContent::Other => Vec::new(),
+                ToolContent::Session(_) | ToolContent::Terminal(_) | ToolContent::Other => Vec::new(),
             })
             .collect();
         if command.is_some() || !parts.is_empty() {

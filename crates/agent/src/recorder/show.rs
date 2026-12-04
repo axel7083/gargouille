@@ -86,12 +86,16 @@ impl<'a> Show<'a> {
                 self.line(&lines.join("\n"))
             }
             "state_update" => self.line(&format!(
-                "[state] {}{}",
+                "[state] {}{}{}",
                 text(update, "state"),
                 update
                     .get("stopReason")
                     .and_then(Value::as_str)
-                    .map_or_default(|reason| format!(" {reason}"))
+                    .map_or_default(|reason| format!(" {reason}")),
+                update
+                    .get("background")
+                    .filter(|background| !background.is_null())
+                    .map_or_default(|background| format!(" background {background}"))
             )),
             "user_message" | "agent_message" | "agent_thought" => self.line(&format!(
                 "[{}] {}",
@@ -99,6 +103,12 @@ impl<'a> Show<'a> {
                 list(update, "content").iter().map(content).collect::<String>()
             )),
             "tool_call_content_chunk" => self.line(&format!("[tool {}] +content", text(update, "toolCallId"))),
+            "terminal_update" => self.line(&format!(
+                "[terminal {}] {}",
+                text(update, "terminalId"),
+                compact(update)
+            )),
+            "terminal_output_chunk" => self.line(&format!("[terminal {}] +output", text(update, "terminalId"))),
             "plan_removed" => self.line(&format!("[plan {} removed]", text(update, "planId"))),
             "available_commands_update" => {
                 let commands: Vec<String> = list(update, "availableCommands")

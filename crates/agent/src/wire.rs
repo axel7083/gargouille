@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::{ByteStreams, Client};
 use gargouille_model::agent::{
-    AgentReport, AgentSession, ConfigOption, ConfigValue, PromptContent, SessionId, StopReason,
+    AgentFailure, AgentReport, AgentSession, ConfigOption, ConfigValue, PromptContent, SessionId, StopReason,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
@@ -130,6 +130,22 @@ impl Wire {
         either!(self, wire => wire.close_session(session).await)
     }
 
+    /// `tool_call/cancel`, v2 only: v1 has no such method (nothing is sent).
+    pub(crate) async fn cancel_tool_call(&self, session: &SessionId, id: &str) -> Result<()> {
+        match self {
+            Self::V2(wire) => wire.cancel_tool_call(session, id).await,
+            Self::V1(_) => Err(v2_only("cancelling a tool call on its own")),
+        }
+    }
+
+    /// `terminal/cancel`, v2 only: v1 has no such method (nothing is sent).
+    pub(crate) async fn cancel_terminal(&self, session: &SessionId, id: &str) -> Result<()> {
+        match self {
+            Self::V2(wire) => wire.cancel_terminal(session, id).await,
+            Self::V1(_) => Err(v2_only("stopping a terminal")),
+        }
+    }
+
     pub(crate) fn end(&self) {
         either!(self, wire => wire.end());
     }
@@ -141,6 +157,14 @@ impl Wire {
     pub(crate) fn on_terminated(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
         either!(self, wire => Box::pin(wire.on_terminated()))
     }
+}
+
+/// What only ACP v2 has: unsupported by an agent speaking v1 (deprecated).
+fn v2_only(what: &str) -> Error {
+    AgentFailure::Unsupported {
+        what: format!("{what} (ACP v2 only: the agent speaks v1)"),
+    }
+    .into()
 }
 
 /// Asks for v2 through the SDK's protocol connector, falling back to v1 on the same connection

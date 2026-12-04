@@ -11,7 +11,13 @@
 //!   the answer is held until the answer says whose it is.
 //! - **A turn always ends:** at the agent's idle state; when its session is closed or deleted
 //!   (cancelled: the agent may never tell it idle); when the connection ends (the agent crashed
-//!   or stopped).
+//!   or stopped). Background work does not keep it running: idle ends it whatever the list
+//!   says. Idle told again without a stop reason (the list changed) is the same state: it ends
+//!   no prompt whose work the agent has not told started.
+//! - **Background work** (v2 only): each state's list, tool calls that outlive their turn,
+//!   the agent's terminals (`update`); one tool call or terminal cancelled on its own
+//!   (`tool_call/cancel`, `terminal/cancel`), sent by [`crate::Connection`] only while it
+//!   allows it: the answer accepts, the final status or exit status confirms.
 //! - **Cancelling a turn answers nothing for the user:** the agent withdraws what it no longer
 //!   needs (`$/cancel_request`); a request answered `cancelled` declines that operation only.
 //! - Listing, resuming and closing sessions come with `session`; signing out with any sign-in
@@ -23,18 +29,19 @@ mod update;
 
 pub(crate) use prompt::blocks as prompt_blocks;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v2::ConnectionTo;
 use agent_client_protocol::v2::schema::{
-    AuthMethod, CancelSessionNotification, ClientCapabilities, CloseSessionRequest, ContentBlock,
-    CreateElicitationResponse, DeleteSessionRequest, ElicitationCapabilities, ElicitationFormCapabilities,
-    Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest, LoginAuthRequest, LogoutAuthRequest,
-    NewSessionRequest, PromptRequest, RequestPermissionRequest, ResumeSessionRequest, SessionConfigOptionValue,
-    SetSessionConfigOptionRequest, SystemPrompt, TextContent, UpdateSessionNotification,
+    AuthMethod, CancelSessionNotification, CancelTerminalRequest, CancelToolCallRequest, ClientCapabilities,
+    CloseSessionRequest, ContentBlock, CreateElicitationResponse, DeleteSessionRequest, ElicitationCapabilities,
+    ElicitationFormCapabilities, Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest,
+    LoginAuthRequest, LogoutAuthRequest, NewSessionRequest, PromptRequest, RequestPermissionRequest,
+    ResumeSessionRequest, SessionConfigOptionValue, SetSessionConfigOptionRequest, SystemPrompt, TextContent,
+    UpdateSessionNotification,
 };
 use agent_client_protocol::{
     Client, ConnectTo, ErrorCode, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, UntypedMessage,
@@ -88,6 +95,9 @@ struct TurnsInner {
     held: HashMap<SessionId, Vec<Event>>,
     /// The ids of each session's latest prompts, as the agent answered them.
     own: HashMap<SessionId, VecDeque<String>>,
+    /// The sessions the agent last told idle: an idle again is a repeat (the same state, its
+    /// background list changed, say).
+    idle: HashSet<SessionId>,
     /// A prompt's next number.
     next: u64,
 }
@@ -143,15 +153,24 @@ impl Turns {
         requests.emit(event);
         match state {
             Some(SessionState::Running | SessionState::RequiresAction) => {
+                inner.idle.remove(&session);
                 for watch in inner.waiting.get_mut(&session).into_iter().flatten() {
                     watch.started = true;
                 }
             }
+            Some(SessionState::Unknown) => {
+                inner.idle.remove(&session);
+            }
             Some(SessionState::Idle { stop_reason, error }) => {
+                // Idle again without a stop reason is the same state told again (its background
+                // list changed): it ends no work, so not a prompt inserted whose work the agent
+                // has not told started yet. One with a stop reason ends it, the agent never
+                // having told it running.
+                let repeat = !inner.idle.insert(session.clone()) && stop_reason == StopReason::Other;
                 if let Some(waiting) = inner.waiting.get_mut(&session) {
                     let (ended, still): (Vec<Watch>, Vec<Watch>) = std::mem::take(waiting)
                         .into_iter()
-                        .partition(|watch| watch.started || watch.inserted);
+                        .partition(|watch| watch.started || (watch.inserted && !repeat));
                     *waiting = still;
                     for watch in ended {
                         let _ = watch.ended.send(Ended::Idle(stop_reason, error.clone()));
@@ -229,6 +248,7 @@ impl Turns {
     fn forget(&self, session: &SessionId) {
         let mut inner = lock(&self.inner);
         inner.own.remove(session);
+        inner.idle.remove(session);
         inner.held.remove(session);
         inner.unanswered.remove(session);
         for watch in inner.waiting.remove(session).unwrap_or_default() {
@@ -272,7 +292,7 @@ async fn drive(
         .name("gargouille")
         .on_receive_notification(
             async move |notification: SessionUpdateNotification, _cx| {
-                if let Some(event) = notification.event() {
+                for event in notification.events() {
                     turns.arrived(&requests, event);
                 }
                 Ok(())
@@ -598,6 +618,28 @@ impl Wire {
             .map_err(|error| self.error(&error, Some(session)))
     }
 
+    /// Cancels tool call `id` of `session` on its own (`tool_call/cancel`): resolves once the
+    /// agent accepted it; its final status says when it stopped.
+    pub(crate) async fn cancel_tool_call(&self, session: &SessionId, id: &str) -> Result<()> {
+        self.request(
+            CancelToolCallRequest::new(wire_session(session), id.to_owned()),
+            Some(session),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Stops terminal `id` of `session` (`terminal/cancel`): resolves once the agent accepted it;
+    /// its exit status says when it stopped.
+    pub(crate) async fn cancel_terminal(&self, session: &SessionId, id: &str) -> Result<()> {
+        self.request(
+            CancelTerminalRequest::new(wire_session(session), id.to_owned()),
+            Some(session),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(crate) async fn close_session(&self, session: &SessionId) -> Result<()> {
         self.turns.forget(session);
         self.request(CloseSessionRequest::new(wire_session(session)), Some(session))
@@ -819,14 +861,20 @@ struct SessionUpdateNotification(serde_json::Value);
 const SESSION_UPDATE: &str = "session/update";
 
 impl SessionUpdateNotification {
-    fn event(self) -> Option<Event> {
-        let session = self.0.get("sessionId")?.as_str()?.to_owned();
-        let update = serde_json::from_value::<UpdateSessionNotification>(self.0)
-            .map_or(Update::Other, |notification| update::update(notification.update));
-        Some(Event {
-            session: Some(SessionId(session)),
-            update,
-        })
+    /// What it tells, in order (a state is told with its background list before it); nothing
+    /// without a session.
+    fn events(self) -> Vec<Event> {
+        let Some(session) = self.0.get("sessionId").and_then(serde_json::Value::as_str) else {
+            return Vec::new();
+        };
+        let session = SessionId(session.to_owned());
+        match serde_json::from_value::<UpdateSessionNotification>(self.0) {
+            Ok(notification) => update::events(&session, notification.update),
+            Err(_) => vec![Event {
+                session: Some(session),
+                update: Update::Other,
+            }],
+        }
     }
 }
 

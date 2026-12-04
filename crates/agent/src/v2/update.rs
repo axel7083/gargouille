@@ -6,17 +6,130 @@
 //! Config options of a type this version does not know are dropped; a category, a notice's
 //! severity or a compaction's status it does not know is kept as sent. A sub-agent's
 //! announcement and messages between sessions are patches, as on the wire.
+//!
+//! Background work: a state's `background` list is told before the state
+//! ([`Update::Background`]), as a snapshot; a sub-agent's state mirrored by its parent, with its
+//! list, tells the child's list after the announcement. A list the SDK cannot read is not
+//! reported (never a list made empty). `terminal_update` and `terminal_output_chunk` are the
+//! agent's terminals, their bytes decoded chunk by chunk (each chunk is its own base64); a tool
+//! call's terminal content is a reference to one. `capabilities` of a tool call or a terminal
+//! are replaced whole (`null`: nothing allowed).
 
 use agent_client_protocol::schema::MaybeUndefined;
 use agent_client_protocol::v2::schema as acp;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use gargouille_model::agent::{
-    Command, CompactionStatus, ConfigCategory, ConfigChoice, ConfigChoices, ConfigGroup, ConfigKind, ConfigOption,
-    Cost, DiffPatch, FileChange, FileOperation, Location, MessageChunk, MessageRole, NoticeSeverity, Patch, Plan,
-    PlanEntry, PlanPriority, PlanStatus, SessionContent, SessionId, SessionMessage, SessionState, StopReason,
-    SubagentCapabilities, SubagentState, SubagentStop, SubagentUpdate, SummaryContent, ToolCall, ToolContent, ToolKind,
-    ToolStatus, TurnError, Update,
+    BackgroundWork, Command, CompactionStatus, ConfigCategory, ConfigChoice, ConfigChoices, ConfigGroup, ConfigKind,
+    ConfigOption, Cost, Data, DiffPatch, Event, ExitStatus, FileChange, FileOperation, Location, MAX_BACKGROUND,
+    MessageChunk, MessageRole, NoticeSeverity, Patch, Plan, PlanEntry, PlanPriority, PlanStatus, SessionContent,
+    SessionId, SessionMessage, SessionState, StopReason, SubagentCapabilities, SubagentState, SubagentStop,
+    SubagentUpdate, SummaryContent, TerminalCapabilities, TerminalSize, TerminalUpdate, ToolCall, ToolCapabilities,
+    ToolContent, ToolKind, ToolStatus, TurnError, Update,
 };
 use serde_json::Value as Json;
+
+/// A v2 session update of `session` as the model's events: one, but for a state, told with its
+/// background list before it, and a sub-agent's state mirrored with its list, the child's list
+/// told after the announcement.
+pub(super) fn events(session: &SessionId, update: acp::SessionUpdate) -> Vec<Event> {
+    let on = |session: &SessionId, update| Event {
+        session: Some(session.clone()),
+        update,
+    };
+    match update {
+        acp::SessionUpdate::StateUpdate(state) => vec![
+            on(session, Update::Background(state_background(&state))),
+            on(session, Update::State(session_state(state))),
+        ],
+        acp::SessionUpdate::SubagentUpdate(update) => {
+            // Only a list given: a mirror leaving it out says nothing of the child's own.
+            let listed = match &update.state {
+                MaybeUndefined::Value(state) => state_background(state),
+                _ => None,
+            };
+            let child = session_id(&update.session_id);
+            let mut events = vec![on(session, Update::Subagent(subagent(update)))];
+            if let Some(listed) = listed {
+                events.push(on(&child, Update::Background(Some(listed))));
+            }
+            events
+        }
+        update => vec![on(session, self::update(update))],
+    }
+}
+
+/// A state's background list: `None` when not reported (or unreadable).
+fn state_background(state: &acp::StateUpdate) -> Option<Vec<BackgroundWork>> {
+    let listed = match state {
+        acp::StateUpdate::Other(other) => {
+            // A state of a later version: its list, when it has one this version reads.
+            let listed = other.fields.get("background")?;
+            serde_json::from_value::<Vec<acp::BackgroundWork>>(listed.clone()).ok()?
+        }
+        state => state.background()?.to_vec(),
+    };
+    if listed.len() > MAX_BACKGROUND {
+        tracing::warn!(
+            "the agent lists {} pieces of background work: only {MAX_BACKGROUND} are kept",
+            listed.len()
+        );
+    }
+    Some(listed.into_iter().take(MAX_BACKGROUND).map(background_work).collect())
+}
+
+fn background_work(work: acp::BackgroundWork) -> BackgroundWork {
+    match work {
+        acp::BackgroundWork::Terminal(terminal) => BackgroundWork::Terminal(terminal.terminal_id.0.to_string()),
+        acp::BackgroundWork::ToolCall(call) => BackgroundWork::ToolCall(call.tool_call_id.0.to_string()),
+        acp::BackgroundWork::Subagent(child) => BackgroundWork::Subagent(session_id(&child.session_id)),
+        other => {
+            let raw = serde_json::to_value(&other).unwrap_or_default();
+            BackgroundWork::Other {
+                kind: raw.get("type").and_then(Json::as_str).unwrap_or_default().to_owned(),
+                raw: raw.to_string(),
+            }
+        }
+    }
+}
+
+/// Bytes sent as base64; `None` (and logged) when they are not.
+fn decoded(data: &str, what: &str) -> Option<Data> {
+    match STANDARD.decode(data) {
+        Ok(bytes) => Some(bytes.into()),
+        Err(error) => {
+            tracing::warn!("{what} is not base64: {error}");
+            None
+        }
+    }
+}
+
+/// A terminal created or patched.
+fn terminal(update: acp::TerminalUpdate) -> TerminalUpdate {
+    let id = update.terminal_id.0.to_string();
+    TerminalUpdate {
+        command: patch(update.command),
+        cwd: map_patch(patch(update.cwd), acp::AbsolutePath::into_inner),
+        size: map_patch(patch(update.size), |size| TerminalSize {
+            cols: size.cols.get(),
+            rows: size.rows.get(),
+        }),
+        // Output that is not base64 is not applied: what was kept stays.
+        output: match patch(update.output) {
+            Patch::Set(output) => decoded(&output.data, "a terminal's output").map_or(Patch::Unchanged, Patch::Set),
+            Patch::Cleared => Patch::Cleared,
+            Patch::Unchanged => Patch::Unchanged,
+        },
+        exit: map_patch(patch(update.exit_status), |exit| ExitStatus {
+            code: exit.exit_code,
+            signal: exit.signal,
+        }),
+        capabilities: map_patch(patch(update.capabilities), |capabilities| TerminalCapabilities {
+            cancel: capabilities.cancel.is_some(),
+        }),
+        id,
+    }
+}
 
 /// A v2 session update; one this crate does not show yet is `Other`.
 pub(super) fn update(update: acp::SessionUpdate) -> Update {
@@ -110,7 +223,16 @@ pub(super) fn update(update: acp::SessionUpdate) -> Update {
             id: chunk.message_id.0.to_string(),
             content: session_content(chunk.content),
         },
-        // Terminals, `replay_complete` (never asked for), updates of a later version.
+        acp::SessionUpdate::TerminalUpdate(update) => Update::Terminal(terminal(update)),
+        // Each chunk decoded on its own, never joined encoded.
+        acp::SessionUpdate::TerminalOutputChunk(chunk) => match decoded(&chunk.data, "a terminal's output") {
+            Some(data) => Update::TerminalOutput {
+                id: chunk.terminal_id.0.to_string(),
+                data,
+            },
+            None => Update::Other,
+        },
+        // `replay_complete` (never asked for), updates of a later version.
         _ => Update::Other,
     }
 }
@@ -418,6 +540,14 @@ pub(super) fn tool_call(update: acp::ToolCallUpdate) -> ToolCall {
         content: given(update.content).map(|content| content.into_iter().map(tool_content).collect()),
         locations: given(update.locations).map(|locations| locations.into_iter().map(location).collect()),
         raw_input: given(update.raw_input).as_ref().map(Json::to_string),
+        // `null`: nothing allowed any more.
+        capabilities: match update.capabilities {
+            MaybeUndefined::Undefined => None,
+            MaybeUndefined::Null => Some(ToolCapabilities::default()),
+            MaybeUndefined::Value(capabilities) => Some(ToolCapabilities {
+                cancel: capabilities.cancel.is_some(),
+            }),
+        },
         appended: Vec::new(),
     }
 }
@@ -440,7 +570,7 @@ fn plan_entry(entry: acp::PlanEntry) -> PlanEntry {
     }
 }
 
-/// Text, diffs and sessions; images, resources and terminals are `Other`.
+/// Text, diffs, sessions and terminals (references); images and resources are `Other`.
 fn tool_content(content: acp::ToolCallContent) -> ToolContent {
     match content {
         acp::ToolCallContent::Content(content) => match content.content {
@@ -458,6 +588,7 @@ fn tool_content(content: acp::ToolCallContent) -> ToolContent {
             }),
         },
         acp::ToolCallContent::Session(reference) => ToolContent::Session(session_id(&reference.session_id)),
+        acp::ToolCallContent::Terminal(terminal) => ToolContent::Terminal(terminal.terminal_id.0.to_string()),
         _ => ToolContent::Other,
     }
 }

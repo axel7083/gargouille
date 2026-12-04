@@ -63,6 +63,17 @@
 //! turn leaves its children to the agent: their requests are answered "cancelled" once the agent
 //! tells their work cancelled.
 //!
+//! Background work (ACP v2 only: an agent speaking v1 has none): each state the agent tells
+//! carries the list of what runs independently of the foreground work
+//! ([`Update::Background`](gargouille_model::agent::Update::Background): given on once the agent
+//! reported one, when it changes; `None` when it stops reporting, never "nothing runs"); tool
+//! calls outlive their turn, the agent's terminals are shown (their bytes decoded chunk by chunk).
+//! A turn still ends at the agent's idle state. Cancelling a turn leaves the listed work running
+//! (none of it marked cancelled); [`Connection::cancel_tool_call`] and
+//! [`Connection::cancel_terminal`] stop one item, only while it allows it, the agent's final
+//! status or exit status confirming; closing a session stops all of it (what it listed and did
+//! not end is told stopped once the agent answered). Work not listed is never told abandoned.
+//!
 //! A prompt is [`PromptContent`](gargouille_model::agent::PromptContent) blocks: text and resource
 //! links for any agent, images, audio and embedded resources only for one that advertised them
 //! (`promptCapabilities`). The v1 adapter checks the whole prompt before anything is sent and

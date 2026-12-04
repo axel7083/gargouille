@@ -5,10 +5,11 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::checkbox::Checkbox as KitCheckbox;
 use gpui_kit::component::radio::{Radio, RadioGroup as KitRadioGroup};
 use gpui_kit::component::switch::Switch as KitSwitch;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
 
+use crate::keyboard;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, TypographyExt as _};
 use crate::{Kbd, Label};
 
@@ -419,9 +420,9 @@ impl RenderOnce for ChoiceCard {
             theme.primary_foreground,
         );
         let radius = Radius::Lg.get(cx);
-        let focus = window.use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle().tab_stop(true));
-        let focus = focus.read(cx).clone();
-        let focused = focus.is_focused(window);
+        // Only a choice that can be picked takes the focus.
+        let stop = self.on_click.as_ref().map(|_| keyboard::tab_stop(&self.id, window, cx));
+        let ring = stop.as_ref().is_some_and(|(_, ring)| *ring);
         let selected = self.selected;
         let mark = if self.multiple {
             div()
@@ -459,21 +460,22 @@ impl RenderOnce for ChoiceCard {
             })
             .aria_label(self.label.clone())
             .aria_selected(selected)
-            .track_focus(&focus)
+            .when_some(stop.map(|(focus, _)| focus), |card, focus| card.track_focus(&focus))
             .flex()
             .items_start()
             .gap(Space::Md)
             .p(Space::Md)
             .rounded(radius)
             .border_1()
-            .border_color(if selected || focused { accent } else { border })
+            .border_color(if selected { accent } else { border })
+            .when(ring, |card| card.focus_ring_style(window, cx))
             .when(selected, |card| card.bg(active))
             .when_some(click, |card, handler| {
                 card.cursor_pointer().on_click(move |_, window, cx| handler(window, cx))
             })
             .when_some(key_down, |card, handler| {
                 card.on_key_down(move |event, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    if keyboard::activates(event) {
                         cx.stop_propagation();
                         handler(window, cx);
                     }

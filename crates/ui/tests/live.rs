@@ -1,5 +1,6 @@
 //! Items shown in text follow their entity: a change redraws every view showing the item.
 
+use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -8,18 +9,20 @@ use gargouille_ui::live::{Directory, ItemDirectory, ItemSnapshot, ReferenceResol
 use gargouille_ui::{Markdown, Menu, samples};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
-use gpui_kit::test::TestQueryExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{App, Context, Entity, Role, TestAppContext, Window, div};
 
-/// One item, `acme/infra!88`.
-struct OneItem(Entity<ItemSnapshot>);
+/// One item, `acme/infra!88`; what was opened.
+struct OneItem(Entity<ItemSnapshot>, Rc<RefCell<Vec<ItemKey>>>);
 
 impl ItemDirectory for OneItem {
     fn item(&self, key: &ItemKey, cx: &mut App) -> Option<Entity<ItemSnapshot>> {
         (self.0.read(cx).key == *key).then(|| self.0.clone())
     }
 
-    fn open(&self, _: &ItemKey, _: &mut Window, _: &mut App) {}
+    fn open(&self, key: &ItemKey, _: &mut Window, _: &mut App) {
+        self.1.borrow_mut().push(key.clone());
+    }
 
     fn menu(&self, _: &ItemKey, _: &mut Window, _: &mut App) -> Menu {
         Menu::new()
@@ -73,7 +76,7 @@ fn a_merge_seen_by_the_directory_changes_the_text_that_names_the_item(cx: &mut T
             state_label: "Open".into(),
             source: samples::GITLAB,
         });
-        cx.set_global(Directory(Rc::new(OneItem(item.clone()))));
+        cx.set_global(Directory(Rc::new(OneItem(item.clone(), Rc::default()))));
         cx.set_global(References(Rc::new(FindsBang88(key.clone()))));
         item
     });
@@ -111,4 +114,42 @@ fn a_merge_seen_by_the_directory_changes_the_text_that_names_the_item(cx: &mut T
             );
         })
         .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_keyboard_reaches_an_item_in_a_text_and_opens_it(cx: &mut TestAppContext) {
+    let key = ItemKey::change("gitlab", "gitlab.com", "acme/infra", 88);
+    let opened: Rc<RefCell<Vec<ItemKey>>> = Rc::default();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+        let item = cx.new(|_| ItemSnapshot {
+            key: key.clone(),
+            item_type: ItemType::MergeRequest,
+            state: ItemState::Open,
+            title: "Add the 1.3 release files".into(),
+            reference: "acme/infra!88".into(),
+            state_label: "Open".into(),
+            source: samples::GITLAB,
+        });
+        cx.set_global(Directory(Rc::new(OneItem(item, opened.clone()))));
+        cx.set_global(References(Rc::new(FindsBang88(key.clone()))));
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Description::default());
+    cx.run_until_parked();
+    // Tab until the chip, a link in the text, has the focus; Space does not follow a link,
+    // Enter opens its item.
+    for _ in 0..4 {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+        });
+        cx.simulate_keystrokes("space");
+        assert!(opened.borrow().is_empty(), "Space does not follow a link");
+        cx.simulate_keystrokes("enter");
+        if !opened.borrow().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(*opened.borrow(), [key], "Enter on the chip opens its item");
 }

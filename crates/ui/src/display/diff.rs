@@ -8,6 +8,7 @@ use gpui_kit::{App, ElementId, Entity, Pixels, Role, SharedString, StyleRefineme
 use similar::{ChangeTag, TextDiff};
 
 use crate::Label;
+use crate::keyboard;
 use crate::tokens::{Radius, Space, Typography, TypographyExt as _};
 
 /// The most lines a [`Diff`] shows before it scrolls.
@@ -251,17 +252,13 @@ impl RenderOnce for DiffStat {
             window.use_keyed_state((self.id.clone(), "open"), cx, move |_, _| default)
         });
         let is_open = open.as_ref().is_some_and(|open| *open.read(cx));
-        let focus = open
-            .as_ref()
-            .map(|_| window.use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle().tab_stop(true)));
-        let focus = focus.map(|focus| focus.read(cx).clone());
+        let row_id = ElementId::from((self.id.clone(), "row"));
         let row = div()
-            .id((self.id.clone(), "row"))
+            .id(row_id.clone())
             .test_support()
             .role(if open.is_some() { Role::Button } else { Role::Group })
             .aria_label(format!("{} +{} −{}", self.file, self.added, self.removed))
             .when(open.is_some(), |row| row.aria_expanded(is_open))
-            .when_some(focus, |row, focus| row.track_focus(&focus))
             .flex()
             .items_center()
             .gap(Space::Sm)
@@ -286,14 +283,9 @@ impl RenderOnce for DiffStat {
                     .text_color(danger),
             )
             .when_some(open.clone(), |row, open| {
-                let (click, key) = (open.clone(), open);
-                let toggle = |open: &Entity<bool>, cx: &mut App| {
-                    open.update(cx, |open, cx| {
-                        *open = !*open;
-                        cx.notify();
-                    });
-                };
-                row.cursor_pointer()
+                // A disclosure: a click, a tab stop, Enter or Space shows or hides the change.
+                keyboard::disclosure(row, &open, &row_id, window, cx)
+                    .cursor_pointer()
                     .hover(move |row| row.bg(hover))
                     .child(
                         Icon::new(if is_open {
@@ -303,13 +295,6 @@ impl RenderOnce for DiffStat {
                         })
                         .text_color(muted),
                     )
-                    .on_click(move |_, _, cx| toggle(&click, cx))
-                    .on_key_down(move |event, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            cx.stop_propagation();
-                            toggle(&key, cx);
-                        }
-                    })
             });
         let diff = self.patch.filter(|_| is_open).map(|patch| {
             let lines = patch_rows(&patch, false);

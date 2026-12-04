@@ -13,6 +13,7 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
 };
 
+use crate::keyboard;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _};
 use crate::{Button, ButtonVariant, ChoiceCard, Input, InputState, Label};
 
@@ -140,8 +141,9 @@ impl RenderOnce for TraceLine {
                 .truncate()
                 .into_any_element()
         };
+        let row_id = ElementId::from((self.id.clone(), "row"));
         let row = div()
-            .id((self.id.clone(), "row"))
+            .id(row_id.clone())
             .test_support()
             .role(if open.is_some() { Role::Button } else { Role::Status })
             .aria_label(self.title)
@@ -164,7 +166,9 @@ impl RenderOnce for TraceLine {
             }))
             .children(badge.map(|(icon, color)| Icon::new(icon).text_color(color)))
             .when_some(open.clone(), |row, open| {
-                row.cursor_pointer()
+                // A disclosure: a click, a tab stop, Enter or Space shows or hides what it gave.
+                keyboard::disclosure(row, &open, &row_id, window, cx)
+                    .cursor_pointer()
                     .hover(move |row| row.bg(hover))
                     .child(
                         Icon::new(if is_open {
@@ -174,12 +178,6 @@ impl RenderOnce for TraceLine {
                         })
                         .text_color(muted),
                     )
-                    .on_click(move |_, _, cx| {
-                        open.update(cx, |open, cx| {
-                            *open = !*open;
-                            cx.notify();
-                        });
-                    })
             });
         (div().id(self.id).flex().flex_col().child(row).when(is_open, |line| {
             line.children(self.detail.map(|detail| {
@@ -297,8 +295,9 @@ impl RenderOnce for Trace {
                 .text_color(muted)
                 .into_any_element()
         };
+        let header_id = ElementId::from((self.id.clone(), "header"));
         let header = div()
-            .id((self.id.clone(), "header"))
+            .id(header_id.clone())
             .test_support()
             // Running, it cannot be folded: a status, not a button.
             .role(if running { Role::Status } else { Role::Button })
@@ -310,9 +309,6 @@ impl RenderOnce for Trace {
             .gap(Space::Sm)
             .px(Space::Xs)
             .rounded(Radius::Md.get(cx))
-            .when(!running, |header| {
-                header.cursor_pointer().hover(move |row| row.bg(hover))
-            })
             .child(summary)
             .child(
                 Icon::new(if is_open {
@@ -321,15 +317,24 @@ impl RenderOnce for Trace {
                     IconName::ChevronRight
                 })
                 .text_color(muted),
-            )
-            .when(!running, |header| {
-                header.on_click(move |_, _, cx| {
+            );
+        // Over, it is a disclosure: a click, a tab stop, Enter or Space folds or unfolds it.
+        let header = if running {
+            header
+        } else {
+            keyboard::toggling(
+                header.cursor_pointer().hover(move |row| row.bg(hover)),
+                &header_id,
+                move |cx| {
                     fold.update(cx, |fold, cx| {
                         fold.open = !fold.open;
                         cx.notify();
                     });
-                })
-            });
+                },
+                window,
+                cx,
+            )
+        };
         div()
             .id(self.id)
             .test_support()

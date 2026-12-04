@@ -13,6 +13,7 @@ mod display;
 mod forms;
 mod island;
 mod items;
+mod keyboard;
 pub mod live;
 mod navigation;
 mod overlays;

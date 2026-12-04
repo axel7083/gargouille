@@ -1,11 +1,12 @@
 use gargouille_model::ItemKey;
 use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, FontWeight, Pixels, Role, SharedString, TestSupportExt as _, Window, div};
 
 use super::{ItemIcon, ItemMark, StateTag};
+use crate::keyboard;
 use crate::live::{self, ItemSnapshot};
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{Radius, Space};
@@ -118,7 +119,7 @@ impl ItemChip {
 }
 
 impl RenderOnce for ItemChip {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
         let Some(item) = live::snapshot(&self.key, cx) else {
@@ -128,8 +129,13 @@ impl RenderOnce for ItemChip {
         let surface = cx.surfaces().inline;
         let radius = Radius::Sm.get(cx);
         let open = self.key.clone();
+        let chip_id = ElementId::from((self.id.clone(), "chip"));
+        // A link in a text: a tab stop of its own, Enter opens it. Plain, in a text being
+        // written, it stays out of the tab order.
+        let stop = (!self.plain).then(|| keyboard::tab_stop(&chip_id, window, cx));
+        let key_open = self.key.clone();
         let chip = div()
-            .id((self.id.clone(), "chip"))
+            .id(chip_id)
             .test_support()
             // Plain, it is a picture of the item in a text being written: not a link.
             .role(if self.plain { Role::Label } else { Role::Link })
@@ -144,6 +150,17 @@ impl RenderOnce for ItemChip {
             .when(!self.plain, |chip| chip.hover(move |chip| chip.bg(hover)))
             .when(!self.plain, |chip| {
                 chip.on_click(move |_, window, cx| live::open(&open, window, cx))
+            })
+            .when_some(stop, |chip, (focus, ring)| {
+                chip.track_focus(&focus)
+                    .on_key_down(move |event, window, cx| {
+                        // A link: Enter follows it; Space is left to scroll.
+                        if keyboard::follows(event) {
+                            cx.stop_propagation();
+                            live::open(&key_open, window, cx);
+                        }
+                    })
+                    .when(ring, |chip| chip.focus_ring_style(window, cx))
             })
             .child(ItemIcon::new(item.item_type, item.state))
             .when_some(self.line, |chip, (font_size, line_height)| {

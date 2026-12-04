@@ -4,7 +4,8 @@ use gpui_kit::StyleRefinement;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
+    AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, FontWeight, Role, SharedString, TestSupportExt as _,
+    Window, div,
 };
 
 use crate::keyboard;
@@ -270,6 +271,27 @@ impl Item {
 
     /// What it is to assistive technology: an option of its group, a link or a button, or a
     /// group of what it holds.
+    /// Its tab stop and whether it shows its focus, if it is a button or link of its own (in a
+    /// group, the group is the tab stop and moves among them); and the handle its actions show
+    /// with, as on hover, when the focus is on it or on one of their controls.
+    fn focus(
+        &self,
+        id: &ElementId,
+        grouped: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (Option<(FocusHandle, bool)>, Option<FocusHandle>) {
+        let stop = (self.on_click.is_some() && !grouped).then(|| keyboard::tab_stop(id, window, cx));
+        let within = match &stop {
+            Some((focus, _)) => Some(focus.clone()),
+            None => (self.actions_on_hover && !self.actions.is_empty()).then(|| {
+                let within = window.use_keyed_state((id.clone(), "within"), cx, |_, cx| cx.focus_handle());
+                within.read(cx).clone()
+            }),
+        };
+        (stop, within)
+    }
+
     fn role(&self) -> Role {
         let grouped = matches!(self.place, Place::Grouped { .. });
         match (self.on_click.is_some(), grouped) {
@@ -301,15 +323,14 @@ impl RenderOnce for Item {
         let radius = radius.get(cx);
         let has_description = self.description.is_some();
         let grouped = matches!(self.place, Place::Grouped { .. });
-        let clickable = self.on_click.is_some();
         let role = self.role();
 
+        let (stop, within) = self.focus(&id, grouped, window, cx);
         let content = Self::content(&id, self.size, self.title, self.title_text, self.description);
-
-        // The focus is in it when a control of its actions has it: they show then, as on hover.
-        let within = window.use_keyed_state((id.clone(), "within"), cx, |_, cx| cx.focus_handle());
-        let within = within.read(cx).clone();
-        let show_actions = !self.actions_on_hover || within.contains_focused(window, cx);
+        let show_actions = !self.actions_on_hover
+            || within
+                .as_ref()
+                .is_some_and(|within| within.contains_focused(window, cx));
         let group: SharedString = format!("item-{id}").into();
         let actions = (!self.actions.is_empty()).then(|| {
             div()
@@ -344,8 +365,6 @@ impl RenderOnce for Item {
             .children(actions);
 
         let on_click = self.on_click;
-        // A button or link of its own; in a group, the group is the tab stop and moves among them.
-        let stop = (clickable && !grouped).then(|| keyboard::tab_stop(&id, window, cx));
         let ring =
             matches!(self.place, Place::Grouped { highlighted: true }) || stop.as_ref().is_some_and(|(_, ring)| *ring);
         let item = div()
@@ -355,7 +374,7 @@ impl RenderOnce for Item {
             .aria_label(name.clone())
             .when(grouped || self.selected, |item| item.aria_selected(self.selected))
             .group(group)
-            .track_focus(&within)
+            .when_some(within, |item, within| item.track_focus(&within))
             .flex()
             .flex_col()
             .gap(gap)
@@ -378,8 +397,8 @@ impl RenderOnce for Item {
                     .when(!self.selected, |item| item.hover(move |item| item.bg(hover)))
                     .on_click(move |event, window, cx| handler(event, window, cx))
             })
-            .when_some(stop.zip(on_click), |item, ((focus, _), handler)| {
-                item.track_focus(&focus).on_key_down(move |event, window, cx| {
+            .when_some(stop.and(on_click), |item, handler| {
+                item.on_key_down(move |event, window, cx| {
                     if keyboard::acts(role, event) {
                         cx.stop_propagation();
                         handler(&ClickEvent::default(), window, cx);
@@ -463,8 +482,15 @@ impl RenderOnce for ItemGroup {
         let id = self.id.clone();
         let handlers: Vec<Option<ClickHandler>> = self.items.iter().map(|item| item.on_click.clone()).collect();
         let interactive = handlers.iter().any(Option::is_some);
+        // The arrows move among the items a click or a key does something on.
+        let clickable: Vec<usize> = (0..handlers.len()).filter(|&at| handlers[at].is_some()).collect();
         let count = self.items.len();
-        let first = self.items.iter().position(|item| item.selected).unwrap_or_default();
+        let first = self
+            .items
+            .iter()
+            .position(|item| item.selected && item.on_click.is_some())
+            .or_else(|| clickable.first().copied())
+            .unwrap_or_default();
         let active: Entity<usize> = window.use_keyed_state((id.clone(), "active"), cx, move |_, _| first);
         let current = (*active.read(cx)).min(count.saturating_sub(1));
         let (focus, ring) = keyboard::tab_stop(&id, window, cx);
@@ -496,16 +522,8 @@ impl RenderOnce for ItemGroup {
             .gap(Space::Xxs)
             .when(interactive, |group| {
                 group.track_focus(&focus).on_key_down(move |event, window, cx| {
-                    let key = event.keystroke.key.as_str();
-                    let last = count.saturating_sub(1);
-                    let at = (*keys.read(cx)).min(last);
-                    let next = match key {
-                        "up" => Some(at.saturating_sub(1)),
-                        "down" => Some((at + 1).min(last)),
-                        "home" => Some(0),
-                        "end" => Some(last),
-                        _ => None,
-                    };
+                    let at = (*keys.read(cx)).min(count.saturating_sub(1));
+                    let next = keyboard::moves(event).map(|to| step(&clickable, at, to));
                     if let Some(next) = next {
                         cx.stop_propagation();
                         keys.update(cx, |active, cx| {
@@ -525,6 +543,17 @@ impl RenderOnce for ItemGroup {
     }
 }
 
+/// Where a move `to` from `at` lands among the `clickable` places; at an end, it stays.
+fn step(clickable: &[usize], at: usize, to: keyboard::Move) -> usize {
+    let next = match to {
+        keyboard::Move::Previous => clickable.iter().rev().find(|&&place| place < at),
+        keyboard::Move::Next => clickable.iter().find(|&&place| place > at),
+        keyboard::Move::First => clickable.first(),
+        keyboard::Move::Last => clickable.last(),
+    };
+    next.copied().unwrap_or(at)
+}
+
 impl Styled for ItemGroup {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
@@ -537,5 +566,21 @@ impl std::fmt::Debug for ItemGroup {
             .field("id", &self.id)
             .field("items", &self.items.len())
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_arrows_skip_the_items_nothing_happens_on() {
+        let clickable = [0, 2, 3];
+        assert_eq!(step(&clickable, 0, keyboard::Move::Next), 2, "item 1 does nothing");
+        assert_eq!(step(&clickable, 2, keyboard::Move::Previous), 0);
+        assert_eq!(step(&clickable, 3, keyboard::Move::Next), 3, "the last stays");
+        assert_eq!(step(&clickable, 0, keyboard::Move::Previous), 0, "the first stays");
+        assert_eq!(step(&clickable, 2, keyboard::Move::First), 0);
+        assert_eq!(step(&clickable, 0, keyboard::Move::Last), 3);
     }
 }

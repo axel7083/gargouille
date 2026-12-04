@@ -54,7 +54,7 @@ type MenuBuilder = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> crate::Menu>;
 
 /// Something named in a line of text that leads to it, inside the app: a person, a branch, an
 /// item's reference. In the text's size, its weight a step up; underlined on hover and on
-/// keyboard focus. A tab stop that Enter and Space activate, with the menu of what it names on
+/// keyboard focus. A tab stop that Enter follows, with the menu of what it names on
 /// right click: every name on screen can be clicked and right-clicked.
 ///
 /// shadcn-svelte has none: the inline anchor of its
@@ -107,7 +107,8 @@ impl TextLink {
         self
     }
 
-    /// What a click, Enter or Space does: open what it names.
+    /// What a click or Enter does: open what it names. Without it, the name is plain text, out of
+    /// the tab order.
     #[must_use]
     pub fn on_click(mut self, handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(std::rc::Rc::new(handler));
@@ -127,14 +128,15 @@ impl RenderOnce for TextLink {
         let style = std::mem::take(&mut self.style);
 
         let name = self.label.clone().unwrap_or_else(|| self.text.clone());
-        let (focus, ring) = keyboard::tab_stop(&self.id, window, cx);
         let foreground = cx.theme().foreground;
         let on_click = self.on_click;
+        let stop = on_click.as_ref().map(|_| keyboard::tab_stop(&self.id, window, cx));
+        let ring = stop.as_ref().is_some_and(|(_, ring)| *ring);
         let key = on_click.clone();
         let link = div()
             .id(self.id.clone())
             .test_support()
-            .role(Role::Link)
+            .role(if on_click.is_some() { Role::Link } else { Role::Label })
             .aria_label(name.clone())
             .flex_shrink_0()
             .typography(self.step)
@@ -142,10 +144,10 @@ impl RenderOnce for TextLink {
             .when(self.mono, |link| link.font_family(crate::theme::MONO_FAMILY))
             .when(!self.mono, |link| link.font_weight(FontWeight::MEDIUM))
             .text_color(foreground)
-            .cursor_pointer()
             .rounded(Radius::Sm.get(cx))
-            .hover(|link| link.underline())
-            .track_focus(&focus)
+            .when_some(stop, |link, (focus, _)| {
+                link.cursor_pointer().hover(|link| link.underline()).track_focus(&focus)
+            })
             .when(ring, |link| link.underline().focus_ring_style(window, cx))
             .when_some(on_click, |link, handler| {
                 link.on_click(move |event, window, cx| handler(event, window, cx))

@@ -40,6 +40,30 @@ pub(crate) fn acts(role: Role, event: &KeyDownEvent) -> bool {
     }
 }
 
+/// A move in a list: Up, Down, Home, End.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Move {
+    Previous,
+    Next,
+    First,
+    Last,
+}
+
+/// The move a key down asks of a list, if it is one; a modified key (Ctrl+Home, Cmd+Up) is left
+/// to the shortcuts.
+pub(crate) fn moves(event: &KeyDownEvent) -> Option<Move> {
+    if event.keystroke.modifiers.modified() {
+        return None;
+    }
+    match event.keystroke.key.as_str() {
+        "up" => Some(Move::Previous),
+        "down" => Some(Move::Next),
+        "home" => Some(Move::First),
+        "end" => Some(Move::Last),
+        _ => None,
+    }
+}
+
 fn pressed(event: &KeyDownEvent, keys: &[&str]) -> bool {
     let keystroke = &event.keystroke;
     !event.is_held && !keystroke.modifiers.modified() && keys.contains(&keystroke.key.as_str())
@@ -124,5 +148,8 @@ mod tests {
         assert!(acts(Role::Link, &key("enter", false)));
         assert!(!acts(Role::Link, &key("space", false)));
         assert!(acts(Role::Button, &key("space", false)));
+        assert_eq!(moves(&key("down", false)), Some(Move::Next));
+        assert_eq!(moves(&key("home", false)), Some(Move::First));
+        assert_eq!(moves(&key("ctrl-home", false)), None, "a shortcut, not a move");
     }
 }

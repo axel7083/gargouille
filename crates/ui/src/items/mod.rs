@@ -6,6 +6,7 @@ mod comment_editor;
 mod composer;
 mod details;
 mod facts;
+mod field_suggestions;
 mod icon;
 mod linked;
 mod question;

@@ -294,18 +294,18 @@ impl RenderOnce for LinkedItems {
             .then_some(self.empty)
             .flatten()
             .map(|text| Label::secondary(text).id((id.clone(), "empty")).px(Space::Xs));
-        let mut section = Collapsible::new(id.clone(), self.title)
-            .open(true)
-            .content(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(Space::Xxs)
-                    .children(open)
-                    .children(done)
-                    .children(empty),
-            )
-            .trailing(div().flex().items_center().gap(Space::Xxs).children(self.actions));
+        let mut section = Collapsible::new(id.clone(), self.title).open(true).content(
+            div()
+                .flex()
+                .flex_col()
+                .gap(Space::Xxs)
+                .children(open)
+                .children(done)
+                .children(empty),
+        );
+        if !self.actions.is_empty() {
+            section = section.trailing(div().flex().items_center().gap(Space::Xxs).children(self.actions));
+        }
         if count > 0 {
             section = section.count(count);
         }

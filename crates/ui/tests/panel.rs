@@ -249,3 +249,47 @@ fn the_comment_editor_mentions_people_and_posts(cx: &mut TestAppContext) {
         assert!(discussion.read(cx).editor.read(cx).is_empty(cx));
     });
 }
+
+struct Row;
+
+impl Render for Row {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(gargouille_ui::TextLink::new("plain-name", "Ada Lovelace"))
+            .child(
+                gargouille_ui::Item::new("row")
+                    .title("update-1.3.x-files")
+                    .on_click(|_, _, _| {})
+                    .actions_on_hover(true)
+                    .action(Label::new("Copy").id("row-action")),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn the_keyboard_shows_an_items_actions_and_skips_a_plain_name(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Row);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("plain-name").role(),
+            Some(gpui_kit::Role::Label),
+            "no click, no link"
+        );
+        assert!(!window.find("row-action").visible(), "hidden until hover or focus");
+        // The first tab stop is the item: the name without a click is not one.
+        window.focus_next(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("row").focused(), Some(true));
+        assert!(
+            window.find("row-action").visible(),
+            "the focus shows the actions, as hover does"
+        );
+    });
+}

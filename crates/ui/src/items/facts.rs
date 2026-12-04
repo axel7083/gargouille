@@ -318,7 +318,7 @@ impl RenderOnce for CheckRow {
                     .track_focus(&focus)
                     .on_click(move |event, window, cx| handler(event, window, cx))
                     .on_key_down(move |event, window, cx| {
-                        if crate::keyboard::activates(event) {
+                        if crate::keyboard::follows(event) {
                             cx.stop_propagation();
                             key(&gpui_kit::ClickEvent::default(), window, cx);
                         }
@@ -427,9 +427,13 @@ impl RenderOnce for Comment {
         let small = self.size == crate::tokens::ControlSize::Sm;
         let avatar = crate::Avatar::new((self.id.clone(), "avatar"), self.author.clone()).size(self.size);
         // Its actions show on hover, and while the focus is in it.
-        let within = window.use_keyed_state((self.id.clone(), "within"), cx, |_, cx| cx.focus_handle());
-        let within = within.read(cx).clone();
-        let focused = within.contains_focused(window, cx);
+        let within = (!self.actions.is_empty()).then(|| {
+            let within = window.use_keyed_state((self.id.clone(), "within"), cx, |_, cx| cx.focus_handle());
+            within.read(cx).clone()
+        });
+        let focused = within
+            .as_ref()
+            .is_some_and(|within| within.contains_focused(window, cx));
         let group: SharedString = format!("comment-{}", self.id).into();
         let actions = (!self.actions.is_empty()).then(|| {
             div()
@@ -451,7 +455,7 @@ impl RenderOnce for Comment {
             .role(Role::Comment)
             .aria_label(self.author.clone())
             .group(group)
-            .track_focus(&within)
+            .when_some(within, |comment, within| comment.track_focus(&within))
             .flex()
             .gap(if small { Space::Sm } else { Space::Md })
             // A small avatar sits on the first line of the name, not above it.

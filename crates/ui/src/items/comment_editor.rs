@@ -14,13 +14,13 @@ use gpui_kit::{
 };
 use gpui_kit::{Focusable as _, KeyDownEvent};
 
-use super::ItemMark;
-use super::composer::{token, token_chip};
+use super::composer::token_chip;
+use super::field_suggestions::{anchored_list, item_suggestion, token, tokenize_references, trigger_at};
 use crate::forms::typeahead::{Trigger, Typeahead};
 use crate::live;
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ControlSize, Radius, Space, Typography};
-use crate::{Avatar, Button, ButtonVariant, Label, Popover, PopoverSide, Suggestion, SuggestionList, Textarea};
+use crate::{Avatar, Button, ButtonVariant, Label, Suggestion, SuggestionList, Textarea};
 
 /// The most choices the list offers.
 const MAX_SUGGESTIONS: usize = 6;
@@ -28,7 +28,7 @@ const MAX_SUGGESTIONS: usize = 6;
 /// The lines the field shows at first, and grows to before it scrolls.
 const LINES: (usize, usize) = (3, 12);
 
-/// The triggers: people, then issues and pull requests, then merge requests.
+/// The triggers: people, then items (issues, pull requests, Jira tickets), then merge requests.
 const TRIGGERS: [Trigger; 3] = [Trigger::word('@'), Trigger::word('#'), Trigger::word('!')];
 
 /// The prefix of a person's token id: what follows is their handle.
@@ -171,27 +171,7 @@ impl CommentEditorState {
 
     /// After an edit: references typed in full become items, and a trigger opens the list.
     pub(crate) fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (text, tokens) = {
-            let input = self.input.read(cx);
-            let tokens = input.tokens().iter().map(|span| span.range()).collect::<Vec<_>>();
-            (input.value(), tokens)
-        };
-        let found = live::find_references(&text, self.home.as_ref(), cx);
-        let finished = found
-            .into_iter()
-            .filter(|(range, _)| text[range.end..].starts_with(char::is_whitespace))
-            .filter(|(range, _)| {
-                tokens
-                    .iter()
-                    .all(|token| token.end <= range.start || range.end <= token.start)
-            })
-            .collect::<Vec<_>>();
-        for (range, key) in finished.into_iter().rev() {
-            let token = token(&key, &text[range.clone()]);
-            self.input.update(cx, |input, cx| {
-                let _ = input.replace_range_with_token(range, token, window, cx);
-            });
-        }
+        tokenize_references(&self.input, self.home.as_ref(), window, cx);
         let (text, cursor) = {
             let input = self.input.read(cx);
             (input.value(), input.cursor())
@@ -213,15 +193,15 @@ impl CommentEditorState {
                     )
                 }
                 trigger => {
-                    // `#` names issues and pull requests, `!` merge requests, as the forges do.
-                    let kinds: &[ItemType] = if trigger == '!' {
-                        &[ItemType::MergeRequest]
-                    } else {
-                        &[ItemType::Issue, ItemType::PullRequest]
-                    };
+                    // `!` names merge requests, as GitLab does; `#` every other item: issues, pull
+                    // requests, Jira tickets.
+                    let merge_request = trigger == '!';
                     let items = live::suggest(query, cx)
                         .into_iter()
-                        .filter(|key| live::snapshot(key, cx).is_some_and(|item| kinds.contains(&item.item_type)))
+                        .filter(|key| {
+                            live::snapshot(key, cx)
+                                .is_some_and(|item| (item.item_type == ItemType::MergeRequest) == merge_request)
+                        })
                         .take(MAX_SUGGESTIONS)
                         .collect();
                     Choices::Items(items)
@@ -287,12 +267,12 @@ impl std::fmt::Debug for CommentEditorState {
 }
 
 /// Where the user writes a comment: a field that grows with the text, then a hint and the
-/// buttons. `@` lists people, `#` issues and pull requests, `!` merge requests, from where they
+/// buttons. `@` lists people, `#` items (issues, pull requests, Jira tickets), `!` merge requests, from where they
 /// were typed (as the composer's `@`); Enter or a click picks one, Escape closes the list.
 /// Ctrl+Enter posts.
 ///
 /// shadcn-svelte's [textarea](https://www.shadcn-svelte.com/docs/components/textarea) with the
-/// composer's building blocks: [`Typeahead`], a [`SuggestionList`] in an anchored [`Popover`].
+/// composer's building blocks: [`Typeahead`], a [`SuggestionList`] in an anchored [`Popover`](crate::Popover).
 #[derive(IntoElement)]
 pub struct CommentEditor {
     style: StyleRefinement,
@@ -347,12 +327,7 @@ impl RenderOnce for CommentEditor {
         let (input, empty, open) = {
             let editor = self.state.read(cx);
             let open = editor.open.as_ref().map(|(typeahead, choices)| {
-                let trigger = typeahead.range.start;
-                let input = editor.input.read(cx);
-                let at = input
-                    .range_to_bounds(&(trigger..trigger + 1))
-                    .zip(input.text_bounds())
-                    .map(|(trigger, field)| trigger.origin - field.origin);
+                let at = trigger_at(editor.input.read(cx), typeahead);
                 (choices.clone(), typeahead.selected(), at)
             });
             (editor.input.clone(), editor.is_empty(cx), open)
@@ -479,7 +454,7 @@ fn person_or_item(
     }
 }
 
-/// The list of `choices` in a [`Popover`] anchored at the trigger in the field, the field keeping
+/// The list of `choices` in a [`Popover`](crate::Popover) anchored at the trigger in the field, the field keeping
 /// the focus.
 fn popover(
     id: &ElementId,
@@ -490,9 +465,11 @@ fn popover(
     focus: &FocusHandle,
 ) -> Div {
     let (pick, dismiss, list_id) = (state.clone(), state.clone(), id.clone());
-    let at = at.unwrap_or_default();
-    div().absolute().left(at.x).top(at.y).w_0().child(
-        Popover::anchored((id.clone(), "choices"), move |_, cx| {
+    anchored_list(
+        (id.clone(), "choices").into(),
+        at,
+        focus,
+        move |_, cx| {
             let pick = pick.clone();
             let list = SuggestionList::new((list_id.clone(), "choice-list"))
                 .selected(selected)
@@ -516,29 +493,16 @@ fn popover(
                             .leading(avatar),
                     )
                 }),
-                Choices::Items(items) => {
-                    items
-                        .iter()
-                        .filter_map(|key| live::snapshot(key, cx))
-                        .fold(list, |list, item| {
-                            list.suggestion(
-                                Suggestion::new(item.reference.clone())
-                                    .detail(item.title.clone())
-                                    .label(item.summary())
-                                    .leading(ItemMark::new(item.item_type, item.state, item.source)),
-                            )
-                        })
-                }
+                Choices::Items(items) => items
+                    .iter()
+                    .fold(list, |list, key| list.suggestion(item_suggestion(key, cx))),
             }
             .into_any_element()
-        })
-        .open(true)
-        .side(PopoverSide::Above)
-        .keep_focus(focus)
-        .on_dismiss(move |_, cx| {
+        },
+        move |_, cx| {
             dismiss.update(cx, |state, cx| {
                 state.close(cx);
             });
-        }),
+        },
     )
 }

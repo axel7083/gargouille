@@ -91,7 +91,10 @@ async fn said(
     prompt: &str,
 ) -> String {
     while received.try_recv().is_ok() {}
-    assert_eq!(connection.prompt(session, prompt).await.unwrap(), StopReason::EndTurn);
+    assert_eq!(
+        connection.prompt_text(session, prompt).await.unwrap(),
+        StopReason::EndTurn
+    );
     std::iter::from_fn(|| received.try_recv().ok())
         .filter_map(|event| match event.update {
             Update::Message(MessageChunk {
@@ -209,7 +212,7 @@ async fn another_process_resumes_a_session_with_the_same_system_prompt_and_direc
     let (second, mut received) = connected(&folder, everything(), false).await;
     // Not open in this process yet.
     assert!(matches!(
-        second.prompt(&session, "hello").await,
+        second.prompt_text(&session, "hello").await,
         Err(Error::Failure(AgentFailure::UnknownSession { .. }))
     ));
     second
@@ -249,7 +252,7 @@ async fn closing_a_session_answers_what_it_asked_and_an_unknown_one_counts_as_cl
     let folder = Folder::new();
     let (connection, mut received) = connected(&folder, everything(), true).await;
     let session = connection.new_session(&folder.0).await.unwrap();
-    let turn = connection.prompt(&session, "permission");
+    let turn = connection.prompt_text(&session, "permission");
     let close = async {
         loop {
             if let Update::PermissionRequested(_) = received.recv().await.unwrap().update {

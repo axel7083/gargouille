@@ -65,7 +65,10 @@ async fn the_hello_recording_replays_through_a_connection() {
     let (connection, mut received, played) = replayed(Replay::from_file(&recording("hello.jsonl")).unwrap()).await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    assert_eq!(connection.prompt(&session, "hello").await.unwrap(), StopReason::EndTurn);
+    assert_eq!(
+        connection.prompt_text(&session, "hello").await.unwrap(),
+        StopReason::EndTurn
+    );
     let updates = drain(&mut received);
     assert_eq!(said(&updates), "Hello, world");
     assert_eq!(
@@ -83,7 +86,7 @@ async fn the_hello_recording_replays_through_a_connection() {
         2
     );
     // The recorded permission request was cancelled: so is it here.
-    let (stop, ()) = tokio::join!(connection.prompt(&session, "permission"), async {
+    let (stop, ()) = tokio::join!(connection.prompt_text(&session, "permission"), async {
         let id = loop {
             if let Update::PermissionRequested(request) = received.recv().await.unwrap().update {
                 break request.id;
@@ -93,6 +96,47 @@ async fn the_hello_recording_replays_through_a_connection() {
     });
     assert_eq!(stop.unwrap(), StopReason::EndTurn);
     assert_eq!(said(&drain(&mut received)), "cancelled");
+
+    connection.stop().await.unwrap();
+    played.await.unwrap().unwrap();
+}
+
+/// A prompt with an image and a resource link, recorded against `fake-agent --image`: the same
+/// blocks go out (the image's bytes as base64), and the agent says what it received.
+#[tokio::test]
+async fn the_prompt_content_recording_replays_through_a_connection() {
+    use base64::Engine as _;
+    use gargouille_model::agent::PromptContent;
+
+    let (connection, mut received, played) =
+        replayed(Replay::from_file(&recording("prompt-content.jsonl")).unwrap()).await;
+    assert!(connection.report().prompt.image);
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+    // The recorded image: a PNG of one pixel.
+    let dot = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC")
+        .unwrap();
+    let prompt = [
+        PromptContent::Text("content".into()),
+        PromptContent::Image {
+            data: dot.into(),
+            mime_type: "image/png".into(),
+            uri: None,
+        },
+        PromptContent::ResourceLink {
+            uri: "https://github.com/acme/widget/issues/12".into(),
+            name: "acme/widget#12".into(),
+            mime_type: None,
+            title: None,
+            description: None,
+            size: None,
+        },
+    ];
+
+    assert_eq!(connection.prompt(&session, &prompt).await.unwrap(), StopReason::EndTurn);
+    let said: serde_json::Value = serde_json::from_str(&said(&drain(&mut received))).unwrap();
+    assert_eq!(said[1]["data"]["bytes"], 69);
+    assert_eq!(said[2]["name"], "acme/widget#12");
 
     connection.stop().await.unwrap();
     played.await.unwrap().unwrap();
@@ -111,12 +155,18 @@ async fn the_resume_recording_replays_through_a_connection() {
         .await
         .unwrap();
 
-    assert_eq!(connection.prompt(&session, "setup").await.unwrap(), StopReason::EndTurn);
+    assert_eq!(
+        connection.prompt_text(&session, "setup").await.unwrap(),
+        StopReason::EndTurn
+    );
     assert_eq!(
         said(&drain(&mut received)),
         "system prompt: none; directories: []; resumes: 1"
     );
-    assert_eq!(connection.prompt(&session, "hello").await.unwrap(), StopReason::EndTurn);
+    assert_eq!(
+        connection.prompt_text(&session, "hello").await.unwrap(),
+        StopReason::EndTurn
+    );
     assert_eq!(said(&drain(&mut received)), "Hello, world");
     connection.stop().await.unwrap();
     played.await.unwrap().unwrap();
@@ -144,7 +194,7 @@ async fn the_session_state_recording_replays_through_a_connection() {
         ]
     );
 
-    connection.prompt(&session, "hello").await.unwrap();
+    connection.prompt_text(&session, "hello").await.unwrap();
     let updates = drain(&mut received);
     assert_eq!(said(&updates), "Hello, world");
     assert_eq!(
@@ -155,7 +205,7 @@ async fn the_session_state_recording_replays_through_a_connection() {
         2
     );
 
-    connection.prompt(&session, "commands").await.unwrap();
+    connection.prompt_text(&session, "commands").await.unwrap();
     let commands: Vec<Vec<Command>> = drain(&mut received)
         .into_iter()
         .filter_map(|update| match update {
@@ -166,7 +216,7 @@ async fn the_session_state_recording_replays_through_a_connection() {
     assert_eq!(commands.len(), 2);
     assert_eq!(commands[1][0].input_hint.as_deref(), Some("what to say"));
 
-    connection.prompt(&session, "usage").await.unwrap();
+    connection.prompt_text(&session, "usage").await.unwrap();
     assert!(drain(&mut received).contains(&Update::Usage {
         used: 53_000,
         size: 200_000,
@@ -200,7 +250,7 @@ async fn the_session_state_recording_replays_through_a_connection() {
     );
 
     // A command is a prompt.
-    connection.prompt(&session, "/echo hi there").await.unwrap();
+    connection.prompt_text(&session, "/echo hi there").await.unwrap();
     assert_eq!(said(&drain(&mut received)), "hi there");
 
     connection.stop().await.unwrap();
@@ -222,7 +272,7 @@ async fn a_recorded_permission_replays_when_answered_as_recorded() {
     let (connection, mut received, played) = replayed(Replay::from_file(&recording("permission.jsonl")).unwrap()).await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    let (stop, ()) = tokio::join!(connection.prompt(&session, "permission"), async {
+    let (stop, ()) = tokio::join!(connection.prompt_text(&session, "permission"), async {
         let Update::PermissionRequested(request) = asked(&mut received).await else {
             panic!("not a permission request");
         };
@@ -247,7 +297,7 @@ async fn a_recorded_question_replays_when_answered_as_recorded() {
     let (connection, mut received, played) = replayed(Replay::from_file(&recording("question.jsonl")).unwrap()).await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    let (stop, ()) = tokio::join!(connection.prompt(&session, "question"), async {
+    let (stop, ()) = tokio::join!(connection.prompt_text(&session, "question"), async {
         let Update::QuestionAsked(question) = asked(&mut received).await else {
             panic!("not a question");
         };
@@ -281,7 +331,7 @@ async fn a_recorded_question_answered_otherwise_fails_the_replay() {
     let (connection, mut received, played) = replayed(Replay::from_file(&recording("question.jsonl")).unwrap()).await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    let (_stop, ()) = tokio::join!(connection.prompt(&session, "question"), async {
+    let (_stop, ()) = tokio::join!(connection.prompt_text(&session, "question"), async {
         let Update::QuestionAsked(question) = asked(&mut received).await else {
             panic!("not a question");
         };
@@ -304,7 +354,7 @@ async fn the_cancel_recording_replays_through_a_connection() {
     let (connection, mut received, played) = replayed(Replay::from_file(&recording("cancel.jsonl")).unwrap()).await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    let (stop, ()) = tokio::join!(connection.prompt(&session, "wait"), async {
+    let (stop, ()) = tokio::join!(connection.prompt_text(&session, "wait"), async {
         tokio::task::yield_now().await;
         connection.cancel(&session).unwrap();
     });
@@ -327,7 +377,7 @@ async fn another_prompt_than_recorded_fails_with_the_difference() {
     let (connection, _received, played) = replayed(Replay::from_file(&recording("hello.jsonl")).unwrap()).await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    let result = connection.prompt(&session, "goodbye").await;
+    let result = connection.prompt_text(&session, "goodbye").await;
 
     // The replay closed the connection.
     assert!(matches!(result, Err(Error::Stopped)), "{result:?}");
@@ -373,7 +423,7 @@ async fn the_recorded_pace_is_followed_on_request() {
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
     let start = tokio::time::Instant::now();
-    connection.prompt(&session, "hello").await.unwrap();
+    connection.prompt_text(&session, "hello").await.unwrap();
 
     assert!(start.elapsed() >= Duration::from_millis(200), "{:?}", start.elapsed());
 }
@@ -399,7 +449,10 @@ async fn fake_agent_replays_a_recording() {
     .unwrap();
     let session = connection.new_session(&folder).await.unwrap();
 
-    assert_eq!(connection.prompt(&session, "hello").await.unwrap(), StopReason::EndTurn);
+    assert_eq!(
+        connection.prompt_text(&session, "hello").await.unwrap(),
+        StopReason::EndTurn
+    );
     assert_eq!(said(&drain(&mut received)), "Hello, world");
     connection.stop().await.unwrap();
 }
@@ -412,7 +465,7 @@ async fn fake_agent_stops_at_a_difference() {
         .unwrap();
     let session = connection.new_session(&folder).await.unwrap();
 
-    let result = connection.prompt(&session, "goodbye").await;
+    let result = connection.prompt_text(&session, "goodbye").await;
 
     // The replay exits with the difference on its standard error: told as a crash.
     assert!(

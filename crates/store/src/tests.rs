@@ -592,6 +592,7 @@ mod sessions {
         SessionStatus, StopReason, SummaryContent, SystemPromptSent, ToolCall, ToolKind, ToolStatus, Update, Usage,
         Window,
     };
+    use gargouille_model::agent::{PromptBlock, PromptContent, ResourceBody};
 
     use super::{TempDir, key, open};
     use crate::{Change, Entity, NewSession, Store};
@@ -657,6 +658,7 @@ mod sessions {
             role,
             id: id.map(str::to_owned),
             text: text.into(),
+            content: Vec::new(),
         }
     }
 
@@ -1582,5 +1584,266 @@ mod sessions {
         assert_eq!(request.tool_call.status, Some(ToolStatus::Completed));
         assert_eq!(request.tool_call.title, titled.title);
         assert_eq!(request.tool_call.content, call.content);
+    }
+
+    // ----- prompts: blocks, payloads apart -----
+
+    fn picture(len: usize, seed: u8) -> Vec<u8> {
+        (0..=u8::MAX)
+            .cycle()
+            .take(len)
+            .map(|byte| byte.wrapping_mul(31).wrapping_add(seed))
+            .collect()
+    }
+
+    fn image(data: &[u8]) -> PromptContent {
+        PromptContent::Image {
+            data: data.into(),
+            mime_type: "image/png".into(),
+            uri: Some("file:///work/widget/shot.png".into()),
+        }
+    }
+
+    fn prompt_of_every_kind(picture: &[u8]) -> Vec<PromptContent> {
+        vec![
+            PromptContent::Text("Look at this".into()),
+            image(picture),
+            PromptContent::ResourceLink {
+                uri: "file:///work/widget/README.md".into(),
+                name: "README.md".into(),
+                mime_type: Some("text/markdown".into()),
+                title: Some("Read me".into()),
+                description: Some("The widget".into()),
+                size: Some(12),
+            },
+            PromptContent::Audio {
+                data: b"RIFF....WAVE".as_slice().into(),
+                mime_type: "audio/wav".into(),
+            },
+            PromptContent::Resource {
+                uri: "https://github.com/acme/widget/issues/12".into(),
+                mime_type: Some("text/markdown".into()),
+                body: ResourceBody::Text("# It breaks".into()),
+            },
+            PromptContent::Resource {
+                uri: "file:///work/widget/logo.bin".into(),
+                mime_type: None,
+                body: ResourceBody::Blob(vec![0, 1, 2, 255].into()),
+            },
+            PromptContent::Text("and this".into()),
+        ]
+    }
+
+    fn prompt(store: &Store, session: SessionKey, prompt: &[PromptContent], at: i64) -> Vec<Change> {
+        store
+            .write(|w| w.add_user_prompt(session, prompt, Timestamp(at)))
+            .unwrap()
+            .1
+            .changes
+    }
+
+    fn payloads(path: &Path) -> i64 {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM prompt_payloads", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_prompts_blocks_are_kept_described_and_each_payload_read_on_demand() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let bytes = picture(100_000, 5);
+        let blocks = prompt_of_every_kind(&bytes);
+
+        let changes = prompt(&store, session, &blocks, 2);
+
+        assert_eq!(changes, entries_changed(session, 1));
+        let entry = store
+            .read(|r| r.transcript_window(session, Window::Last(10)))
+            .unwrap()
+            .unwrap()
+            .entries
+            .remove(0);
+        assert_eq!(
+            entry.entry,
+            Entry::Message {
+                role: MessageRole::User,
+                id: None,
+                text: "Look at this\n\nand this".into(),
+                content: blocks.iter().map(PromptContent::block).collect(),
+            }
+        );
+        assert!(matches!(
+            &entry.entry,
+            Entry::Message { content, .. } if content[1] == PromptBlock::Image {
+                mime_type: "image/png".into(),
+                uri: Some("file:///work/widget/shot.png".into()),
+                bytes: 100_000,
+            }
+        ));
+        // The whole transcript describes them the same way.
+        let whole = store.read(|r| r.transcript(session)).unwrap().unwrap();
+        assert_eq!(whole.entries[0].entry, entry.entry);
+        // Each block, whole, on demand: the payloads round-trip.
+        for (index, block) in blocks.iter().enumerate() {
+            assert_eq!(
+                store.read(|r| r.prompt_content(session, 1, index)).unwrap().as_ref(),
+                Some(block),
+                "block {index}"
+            );
+        }
+        assert_eq!(store.read(|r| r.prompt_content(session, 1, 7)).unwrap(), None);
+        assert_eq!(store.read(|r| r.prompt_content(session, 2, 0)).unwrap(), None);
+    }
+
+    #[test]
+    fn a_prompt_of_one_text_is_a_plain_message() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+
+        prompt(&store, session, &[PromptContent::Text("hello".into())], 2);
+
+        assert_eq!(entries(&store, session), [message(MessageRole::User, None, "hello")]);
+        assert_eq!(store.read(|r| r.prompt_content(session, 1, 0)).unwrap(), None);
+        assert_eq!(payloads(&dir.db()), 0);
+    }
+
+    #[test]
+    fn reading_a_transcript_never_reads_a_payload() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let blocks = prompt_of_every_kind(&picture(1000, 1));
+        prompt(&store, session, &blocks, 2);
+        apply(&store, session, &[chunk(MessageRole::Agent, Some("m"), "Seen")], 3);
+        // The payloads gone (behind the store's back): what reads a transcript does not notice.
+        let raw = rusqlite::Connection::open(dir.db()).unwrap();
+        raw.execute_batch(
+            "PRAGMA foreign_keys = OFF; DROP TRIGGER prompt_payloads_unused; DELETE FROM prompt_payloads;",
+        )
+        .unwrap();
+
+        let window = store
+            .read(|r| r.transcript_window(session, Window::Last(10)))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&window.entries[0].entry, Entry::Message { content, .. } if content.len() == blocks.len()));
+        let whole = store.read(|r| r.transcript(session)).unwrap().unwrap();
+        assert_eq!(whole.entries.len(), 2);
+        // Reading a payload does.
+        assert!(store.read(|r| r.prompt_content(session, 1, 1)).is_err());
+        // A block without a payload still reads.
+        assert_eq!(
+            store.read(|r| r.prompt_content(session, 1, 0)).unwrap(),
+            Some(PromptContent::Text("Look at this".into()))
+        );
+    }
+
+    #[test]
+    fn the_same_image_twice_is_stored_once_and_goes_with_its_last_block() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let (first, second) = (new_session(&store, "s-1"), new_session(&store, "s-2"));
+        let bytes = picture(50_000, 9);
+
+        prompt(&store, first, &[image(&bytes), PromptContent::Text("one".into())], 2);
+        prompt(&store, first, &[PromptContent::Text("again".into()), image(&bytes)], 3);
+        prompt(&store, second, &[image(&bytes)], 4);
+        prompt(&store, second, &[image(&picture(10, 1))], 5);
+
+        assert_eq!(payloads(&dir.db()), 2);
+        assert_eq!(
+            store.read(|r| r.prompt_content(first, 2, 1)).unwrap(),
+            Some(image(&bytes))
+        );
+        store.write(|w| w.delete_session(first)).unwrap();
+        assert_eq!(payloads(&dir.db()), 2, "still used by the second session");
+        assert_eq!(
+            store.read(|r| r.prompt_content(second, 1, 0)).unwrap(),
+            Some(image(&bytes))
+        );
+        store.write(|w| w.delete_session(second)).unwrap();
+        assert_eq!(payloads(&dir.db()), 0);
+    }
+
+    #[test]
+    fn a_block_too_large_is_refused_and_nothing_written() {
+        let dir = TempDir::new();
+        let store = open(&dir.db());
+        let session = new_session(&store, "s-1");
+        let big = vec![0u8; gargouille_model::agent::MAX_BLOCK_BYTES + 1];
+
+        let refused =
+            store.write(|w| w.add_user_prompt(session, &[PromptContent::Text("x".into()), image(&big)], Timestamp(2)));
+
+        assert!(matches!(refused, Err(crate::Error::Unstorable { .. })), "{refused:?}");
+        assert_eq!(entries(&store, session), []);
+        assert_eq!(payloads(&dir.db()), 0);
+    }
+
+    #[test]
+    fn prompt_queries_search_their_indexes_and_sort_nothing() {
+        let dir = TempDir::new();
+        drop(open(&dir.db()));
+        let db = dir.db();
+        assert_uses(
+            &db,
+            crate::sessions::sql::PROMPT_BLOCKS,
+            "sqlite_autoindex_session_prompt_blocks_1",
+        );
+        assert_uses(
+            &db,
+            crate::sessions::sql::PROMPT_CONTENT,
+            "sqlite_autoindex_session_prompt_blocks_1",
+        );
+        assert_uses(&db, crate::sessions::sql::PROMPT_CONTENT, "INTEGER PRIMARY KEY");
+        assert_uses(
+            &db,
+            crate::sessions::sql::PAYLOAD_BY_HASH,
+            "sqlite_autoindex_prompt_payloads_1",
+        );
+        // Windows never read a payload.
+        assert!(!crate::sessions::sql::PROMPT_BLOCKS.contains("prompt_payloads"));
+        // The trigger finds whether a payload is still used through its index.
+        assert_uses(
+            &db,
+            "SELECT 1 FROM session_prompt_blocks WHERE payload = ?1",
+            "session_prompt_blocks_payload",
+        );
+    }
+
+    #[test]
+    fn a_database_at_the_third_migration_gains_prompt_blocks_and_keeps_its_transcripts() {
+        let dir = TempDir::new();
+        {
+            let mut connection = rusqlite::Connection::open(dir.db()).unwrap();
+            let transaction = connection.transaction().unwrap();
+            for migration in &crate::MIGRATIONS[..3] {
+                transaction.execute_batch(migration).unwrap();
+            }
+            transaction.pragma_update(None, "user_version", 3).unwrap();
+            transaction
+                .execute_batch(
+                    "INSERT INTO meta (name, value) VALUES ('revision', '2');
+                     INSERT INTO sessions (id, agent, agent_session, folder, created_at, updated_at, status, rev)
+                       VALUES (1, 'fake', 's-1', '/work/widget', 1, 1, 'detached', 1);
+                     INSERT INTO session_entries (session, seq, kind, role, text, at, updated_at)
+                       VALUES (1, 1, 'message', 'user', 'hello', 1, 1);",
+                )
+                .unwrap();
+            transaction.commit().unwrap();
+        }
+
+        let store = open(&dir.db());
+        let session = SessionKey(1);
+        assert_eq!(entries(&store, session), [message(MessageRole::User, None, "hello")]);
+        prompt(&store, session, &[PromptContent::Text("look".into()), image(b"png")], 2);
+        assert_eq!(
+            store.read(|r| r.prompt_content(session, 2, 1)).unwrap(),
+            Some(image(b"png"))
+        );
     }
 }

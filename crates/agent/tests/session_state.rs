@@ -55,7 +55,10 @@ async fn told_in(
     prompt: &str,
 ) -> Vec<Update> {
     drain(received);
-    assert_eq!(connection.prompt(session, prompt).await.unwrap(), StopReason::EndTurn);
+    assert_eq!(
+        connection.prompt_text(session, prompt).await.unwrap(),
+        StopReason::EndTurn
+    );
     let updates = drain(received);
     assert_eq!(updates.first(), Some(&Update::State(SessionState::Running)));
     assert_eq!(
@@ -515,7 +518,7 @@ async fn cancelling_a_turn_reports_its_unfinished_tool_calls_cancelled_and_takes
     let (connection, mut received) = connected(fake::Options::default()).await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
 
-    let (stop, ()) = tokio::join!(connection.prompt(&session, "tools-wait"), async {
+    let (stop, ()) = tokio::join!(connection.prompt_text(&session, "tools-wait"), async {
         // Every tool call told, then the cancel.
         loop {
             if let Update::ToolCall(call) = received.recv().await.unwrap().update
@@ -548,10 +551,10 @@ async fn a_turn_cancelled_with_every_tool_call_ended_reports_none() {
     let (connection, mut received) = connected(fake::Options::default()).await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
     // `call-1` started and completed.
-    connection.prompt(&session, "hello").await.unwrap();
+    connection.prompt_text(&session, "hello").await.unwrap();
     drain(&mut received);
 
-    let (stop, ()) = tokio::join!(connection.prompt(&session, "wait"), async {
+    let (stop, ()) = tokio::join!(connection.prompt_text(&session, "wait"), async {
         assert_eq!(
             received.recv().await.unwrap().update,
             Update::State(SessionState::Running)
@@ -575,7 +578,7 @@ async fn cancelled(
     prompt: &str,
 ) -> (StopReason, Vec<Update>) {
     drain(received);
-    let (stop, ()) = tokio::join!(connection.prompt(session, prompt), async {
+    let (stop, ()) = tokio::join!(connection.prompt_text(session, prompt), async {
         assert_eq!(
             received.recv().await.unwrap().update,
             Update::State(SessionState::Running)
@@ -613,7 +616,7 @@ async fn a_tool_call_an_ended_turn_left_unfinished_is_not_cancelled_with_the_nex
 async fn a_late_update_of_a_tool_call_reported_cancelled_is_not_cancelled_with_the_next_turn() {
     let (connection, mut received) = connected(fake::Options::default()).await;
     let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
-    let (stop, ()) = tokio::join!(connection.prompt(&session, "tools-late"), async {
+    let (stop, ()) = tokio::join!(connection.prompt_text(&session, "tools-late"), async {
         loop {
             if let Update::ToolCall(call) = received.recv().await.unwrap().update {
                 assert_eq!(call.id, "tool-1");

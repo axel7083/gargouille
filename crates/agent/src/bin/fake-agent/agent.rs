@@ -16,6 +16,9 @@
 //! - `setup`: says what the session was last opened or resumed with
 //!   (`system prompt: <text or none>; directories: [...]; resumes: <n>`);
 //! - `prompts`: says the text of every prompt the session received, this one included (JSON);
+//! - `content` (its first block): says what the prompt held, block by block, as JSON
+//!   ([`content_said`]): a text's text, a link's fields, an image's, audio's or resource's MIME
+//!   type, size and a hash of its bytes ([`fnv`], of the base64 decoded);
 //! - `fail`: answers the prompt with an error;
 //! - `crash`: writes 50 lines to its standard error and exits with status 3, as a process only
 //!   ([`Options::exits`]); answers with an error otherwise;
@@ -66,6 +69,10 @@
 //!
 //! [`Options::sessions`] advertises resuming, listing and deleting sessions, a system prompt and
 //! additional directories ([`Advertised`]); a request using what it did not advertise is refused.
+//! [`Options::prompt`] advertises images, audio and embedded context in prompts ([`Takes`]); a
+//! prompt holding a block it did not advertise, or data that is not base64, is refused `-32602`
+//! (as ACP v2 asks of agents), after it was recorded for `prompts`: a client never sends one.
+//!
 //! With [`Options::state`], what it knows of its sessions (what they were opened with, their
 //! prompts) is kept in a file: another process resumes, lists and deletes them.
 
@@ -81,20 +88,22 @@ use agent_client_protocol::v1::schema::{
     AgentAuthCapabilities, AgentCapabilities, AuthMethod, AuthMethodAgent, AuthMethodTerminal, AuthenticateRequest,
     AuthenticateResponse, AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, CancelNotification,
     CloseSessionRequest, CloseSessionResponse, CompactionStatus, CompactionSummaryChunk, CompactionUpdate,
-    ContentBlock, ContentChunk, Cost, DeleteSessionRequest, DeleteSessionResponse, Diff, Implementation,
-    InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse, LogoutCapabilities,
-    LogoutRequest, LogoutResponse, MessageId, NewSessionRequest, NewSessionResponse, Notice, NoticeSeverity,
-    PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, PlanRemoved,
-    PlanUpdate, PlanUpdateContent, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
-    ResumeSessionRequest, ResumeSessionResponse, SessionAdditionalDirectoriesCapabilities, SessionCapabilities,
-    SessionCloseCapabilities, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
-    SessionConfigSelectGroup, SessionConfigSelectOption, SessionDeleteCapabilities, SessionId, SessionInfo,
-    SessionInfoUpdate, SessionListCapabilities, SessionNotification, SessionResumeCapabilities,
-    SessionSystemPromptCapabilities, SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
-    StopReason, SystemPrompt, ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate,
-    ToolCallUpdateFields, ToolKind, UnstructuredCommandInput, UsageUpdate,
+    ContentBlock, ContentChunk, Cost, DeleteSessionRequest, DeleteSessionResponse, Diff, EmbeddedResourceResource,
+    Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse,
+    LogoutCapabilities, LogoutRequest, LogoutResponse, MessageId, NewSessionRequest, NewSessionResponse, Notice,
+    NoticeSeverity, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
+    PlanRemoved, PlanUpdate, PlanUpdateContent, PromptCapabilities, PromptRequest, PromptResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest, ResumeSessionResponse,
+    SessionAdditionalDirectoriesCapabilities, SessionCapabilities, SessionCloseCapabilities, SessionConfigOption,
+    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectGroup, SessionConfigSelectOption,
+    SessionDeleteCapabilities, SessionId, SessionInfo, SessionInfoUpdate, SessionListCapabilities, SessionNotification,
+    SessionResumeCapabilities, SessionSystemPromptCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, StopReason, SystemPrompt, ToolCall, ToolCallContent, ToolCallLocation,
+    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, UnstructuredCommandInput, UsageUpdate,
 };
 use agent_client_protocol::{ByteStreams, Client, UntypedMessage};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
@@ -127,6 +136,21 @@ pub struct Options {
     /// Where it keeps the sessions it opened, so that another process resumes, lists and deletes
     /// them (`--state <file>`); in memory only when `None`.
     pub state: Option<PathBuf>,
+    /// What a prompt may hold beyond text and resource links.
+    pub prompt: Takes,
+}
+
+/// What the fake agent advertises a prompt may hold beyond text and resource links
+/// (`promptCapabilities`). A prompt holding anything else is refused `-32602`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "one flag per capability, as advertised")]
+pub struct Takes {
+    /// Images (`--image`).
+    pub image: bool,
+    /// Audio (`--audio`).
+    pub audio: bool,
+    /// Embedded resources (`--embedded-context`).
+    pub embedded_context: bool,
 }
 
 /// What the fake agent advertises and does with sessions beyond opening and closing them. A
@@ -189,6 +213,7 @@ where
     W: AsyncWrite + Send + 'static,
 {
     let advertised = options.sessions;
+    let takes = options.prompt;
     let opened = Arc::new(Opened::new(
         options.session_config,
         options.at_config,
@@ -225,6 +250,7 @@ where
                     advertised,
                     sign_in.is_some(),
                     logout,
+                    takes,
                 );
                 *on_initialize.lock().unwrap_or_else(PoisonError::into_inner) = Some(request);
                 responder.respond(response)
@@ -307,6 +333,9 @@ where
                     return responder.respond_with_error(SchemaError::session_not_found(request.session_id).into());
                 }
                 opened.prompted(&request);
+                if let Err(refused) = refuse_content(&request.prompt, takes) {
+                    return responder.respond_with_error(agent_client_protocol::Error::invalid_params().data(refused));
+                }
                 let asked = Asked {
                     cancelled: Arc::clone(&cancelled),
                     client: lock(&client).clone(),
@@ -734,7 +763,28 @@ fn initialized(
     advertised: Advertised,
     sign_in: bool,
     logout: bool,
+    takes: Takes,
 ) -> InitializeResponse {
+    let methods = if sign_in {
+        vec![
+            AuthMethod::Agent(AuthMethodAgent::new(SIGN_IN_AGENT, "Fake login").description("In the agent")),
+            AuthMethod::Terminal(
+                AuthMethodTerminal::new(SIGN_IN_TERMINAL, "Fake terminal login")
+                    .args(vec!["--login".to_owned()])
+                    .env(HashMap::from([("FAKE_LOGIN".to_owned(), "1".to_owned())])),
+            ),
+        ]
+    } else {
+        Vec::new()
+    };
+    InitializeResponse::new(version)
+        .agent_capabilities(agent_capabilities(can_close, advertised, logout, takes))
+        .auth_methods(methods)
+        .agent_info(Implementation::new("fake-agent", env!("CARGO_PKG_VERSION")).title("Fake agent"))
+}
+
+/// What it can do: sessions, signing out, prompts.
+fn agent_capabilities(can_close: bool, advertised: Advertised, logout: bool, takes: Takes) -> AgentCapabilities {
     let mut session = SessionCapabilities::new();
     if can_close {
         session = session.close(SessionCloseCapabilities::new());
@@ -758,22 +808,113 @@ fn initialized(
     if logout {
         auth = auth.logout(LogoutCapabilities::new());
     }
-    let methods = if sign_in {
-        vec![
-            AuthMethod::Agent(AuthMethodAgent::new(SIGN_IN_AGENT, "Fake login").description("In the agent")),
-            AuthMethod::Terminal(
-                AuthMethodTerminal::new(SIGN_IN_TERMINAL, "Fake terminal login")
-                    .args(vec!["--login".to_owned()])
-                    .env(HashMap::from([("FAKE_LOGIN".to_owned(), "1".to_owned())])),
+    AgentCapabilities::new()
+        .session_capabilities(session)
+        .auth(auth)
+        .prompt_capabilities(
+            PromptCapabilities::new()
+                .image(takes.image)
+                .audio(takes.audio)
+                .embedded_context(takes.embedded_context),
+        )
+}
+
+/// Why `blocks` are refused, if they are: a kind not advertised, data that is not base64.
+fn refuse_content(blocks: &[ContentBlock], takes: Takes) -> Result<(), String> {
+    for block in blocks {
+        let (advertised, data) = match block {
+            ContentBlock::Image(image) => (takes.image, Some(&image.data)),
+            ContentBlock::Audio(audio) => (takes.audio, Some(&audio.data)),
+            ContentBlock::Resource(resource) => (
+                takes.embedded_context,
+                match &resource.resource {
+                    EmbeddedResourceResource::BlobResourceContents(blob) => Some(&blob.blob),
+                    _ => None,
+                },
             ),
-        ]
-    } else {
-        Vec::new()
-    };
-    InitializeResponse::new(version)
-        .agent_capabilities(AgentCapabilities::new().session_capabilities(session).auth(auth))
-        .auth_methods(methods)
-        .agent_info(Implementation::new("fake-agent", env!("CARGO_PKG_VERSION")).title("Fake agent"))
+            _ => (true, None),
+        };
+        if !advertised {
+            return Err(format!("{} was not advertised", kind_of(block)));
+        }
+        if let Some(data) = data
+            && STANDARD.decode(data).is_err()
+        {
+            return Err(format!("{} data is not base64", kind_of(block)));
+        }
+    }
+    Ok(())
+}
+
+fn kind_of(block: &ContentBlock) -> &'static str {
+    match block {
+        ContentBlock::Text(_) => "text",
+        ContentBlock::Image(_) => "image",
+        ContentBlock::Audio(_) => "audio",
+        ContentBlock::ResourceLink(_) => "resource_link",
+        ContentBlock::Resource(_) => "resource",
+        _ => "other",
+    }
+}
+
+/// FNV-1a, 64 bits, as hex: a hash of what a block held, for the tests to compare.
+#[must_use]
+pub fn fnv(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
+/// What `blocks` held, as JSON: a text's text, a link's fields, an image's, audio's or embedded
+/// resource's MIME type and URI, its size and [`fnv`] of its bytes (base64 decoded; a text
+/// resource's UTF-8).
+#[must_use]
+pub fn content_said(blocks: &[ContentBlock]) -> serde_json::Value {
+    let bytes = |data: &[u8]| json!({ "bytes": data.len(), "fnv": fnv(data) });
+    let decoded = |data: &str| STANDARD.decode(data).unwrap_or_default();
+    blocks
+        .iter()
+        .map(|block| match block {
+            ContentBlock::Text(text) => json!({ "type": "text", "text": text.text }),
+            ContentBlock::ResourceLink(link) => json!({
+                "type": "resource_link",
+                "uri": link.uri,
+                "name": link.name,
+                "mimeType": link.mime_type,
+                "title": link.title,
+                "description": link.description,
+                "size": link.size,
+            }),
+            ContentBlock::Image(image) => json!({
+                "type": "image",
+                "mimeType": image.mime_type,
+                "uri": image.uri,
+                "data": bytes(&decoded(&image.data)),
+            }),
+            ContentBlock::Audio(audio) => json!({
+                "type": "audio",
+                "mimeType": audio.mime_type,
+                "data": bytes(&decoded(&audio.data)),
+            }),
+            ContentBlock::Resource(resource) => match &resource.resource {
+                EmbeddedResourceResource::TextResourceContents(text) => json!({
+                    "type": "resource",
+                    "uri": text.uri,
+                    "mimeType": text.mime_type,
+                    "text": bytes(text.text.as_bytes()),
+                }),
+                EmbeddedResourceResource::BlobResourceContents(blob) => json!({
+                    "type": "resource",
+                    "uri": blob.uri,
+                    "mimeType": blob.mime_type,
+                    "blob": bytes(&decoded(&blob.blob)),
+                }),
+                _ => json!({ "type": "resource" }),
+            },
+            _ => json!({ "type": "other" }),
+        })
+        .collect()
 }
 
 /// What a turn knows besides its prompt.
@@ -876,6 +1017,7 @@ async fn turn(
             std::thread::spawn(move || child.wait());
         }
         "client" => say(message(&client_said(client), "msg-1"))?,
+        "content" => say(message(&content_said(&request.prompt).to_string(), "msg-1"))?,
         "setup" | "prompts" => say(message(&asked.opened.said(&session.0, &prompt), "msg-1"))?,
         _ => {
             let advertised = client.is_some_and(|client| client.client_capabilities.plan.is_some());

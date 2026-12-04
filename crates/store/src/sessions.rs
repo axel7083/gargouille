@@ -15,19 +15,26 @@
 //! tool calls without it ([`Reader::tool_call_content`] reads it). A permission request keeps its
 //! tool call's id and only what it asked beyond the tool call's entry, joined back when read.
 //!
+//! The user's prompt is a message; one of more than one text block also keeps its blocks
+//! (`sql/user/0004.sql`): images, audio and embedded resources described without their payload,
+//! which is stored apart, once per content (SHA-256), and read block by block
+//! ([`Reader::prompt_content`]), never with a transcript.
+//!
 //! Updates about a session that is no longer stored (deleted meanwhile) are dropped.
 
 use std::path::{Path, PathBuf};
 
 use gargouille_model::agent::{
-    CloseReason, Command, CompactionStatus, ConfigOption, Cost, Entry, Location, MessageRole, Patch, PermissionAnswer,
-    PermissionOption, PermissionRequest, Plan, Question, QuestionAnswer, RequestId, SessionAbout, SessionId,
-    SessionKey, SessionState, SessionStatus, SessionSummary, SummaryContent, SystemPromptSent, ToolCall,
-    ToolCallContent, ToolContent, ToolKind, ToolStatus, Transcript, TranscriptEntry, Update, Usage, Window,
+    CloseReason, Command, CompactionStatus, ConfigOption, Cost, Entry, Location, MAX_BLOCK_BYTES, MessageRole, Patch,
+    PermissionAnswer, PermissionOption, PermissionRequest, Plan, PromptBlock, PromptContent, Question, QuestionAnswer,
+    RequestId, ResourceBody, SessionAbout, SessionId, SessionKey, SessionState, SessionStatus, SessionSummary,
+    SummaryContent, SystemPromptSent, ToolCall, ToolCallContent, ToolContent, ToolKind, ToolStatus, Transcript,
+    TranscriptEntry, Update, Usage, Window,
 };
 use gargouille_model::{ItemKey, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 
 use crate::read::parse;
 use crate::{Entity, Error, Reader, Result, Writer};
@@ -109,6 +116,17 @@ pub(crate) mod sql {
     /// A tool call's body.
     pub(crate) const TOOL_BODY: &str =
         "SELECT content, raw_input FROM session_tool_bodies WHERE session = ?1 AND seq = ?2";
+    /// A payload of a prompt's block, by its SHA-256.
+    pub(crate) const PAYLOAD_BY_HASH: &str = "SELECT id FROM prompt_payloads WHERE hash = ?1";
+    /// The blocks of the prompts from entry `?2` to entry `?3`, in order, without their payload.
+    pub(crate) const PROMPT_BLOCKS: &str =
+        "SELECT seq, kind, text, uri, name, title, description, mime_type, size, resource, bytes
+         FROM session_prompt_blocks WHERE session = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq, idx";
+    /// One block of a prompt, with its payload.
+    pub(crate) const PROMPT_CONTENT: &str =
+        "SELECT b.kind, b.text, b.uri, b.name, b.title, b.description, b.mime_type, b.size, b.resource, p.data
+         FROM session_prompt_blocks b LEFT JOIN prompt_payloads p ON p.id = b.payload
+         WHERE b.session = ?1 AND b.seq = ?2 AND b.idx = ?3";
     /// Every entry, whole.
     pub(crate) const ENTRIES: &str = concat!(
         "SELECT ",
@@ -261,6 +279,29 @@ fn from_json<T: serde::de::DeserializeOwned>(text: &str, column: &'static str) -
         column,
         reason: error.to_string(),
     })
+}
+
+/// `value` as SQLite's integer.
+fn sql_int<T: TryInto<i64>>(value: T, column: &'static str) -> Result<i64> {
+    value.try_into().map_err(|_| Error::Unstorable {
+        column,
+        reason: "out of range".into(),
+    })
+}
+
+/// A prompt's block as stored (`session_prompt_blocks`), its payload not stored yet.
+#[derive(Default)]
+struct BlockRow<'a> {
+    kind: &'static str,
+    text: Option<&'a str>,
+    uri: Option<&'a str>,
+    name: Option<&'a str>,
+    title: Option<&'a str>,
+    description: Option<&'a str>,
+    mime_type: Option<&'a str>,
+    size: Option<i64>,
+    resource: Option<&'static str>,
+    payload: Option<&'a [u8]>,
 }
 
 impl Writer<'_> {
@@ -474,7 +515,7 @@ impl Writer<'_> {
         Ok(keys)
     }
 
-    /// Adds the user's prompt to session `key`'s transcript, as they wrote it.
+    /// Adds the user's prompt, plain text, to session `key`'s transcript, as they wrote it.
     ///
     /// # Errors
     ///
@@ -484,6 +525,154 @@ impl Writer<'_> {
             self.insert_message(key, MessageRole::User, None, text, now)?;
         }
         Ok(())
+    }
+
+    /// Adds the user's prompt to session `key`'s transcript, as they wrote it: one message, its
+    /// text blocks joined by a blank line. A prompt of more than one text block also keeps each
+    /// block (`session_prompt_blocks`); an image's, audio's or embedded resource's payload is
+    /// stored apart, once per content (by its SHA-256), never in the entry's row.
+    ///
+    /// A block holding more than [`MAX_BLOCK_BYTES`] is refused, and nothing written: the engine
+    /// checks prompts before, this keeps the database safe all the same.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unstorable`] for a block too large; when a statement fails, or a size does not fit
+    /// SQLite's integers.
+    pub fn add_user_prompt(&mut self, key: SessionKey, prompt: &[PromptContent], now: Timestamp) -> Result<()> {
+        if !self.has_session(key)? {
+            return Ok(());
+        }
+        if let [PromptContent::Text(text)] = prompt {
+            return self.insert_message(key, MessageRole::User, None, text, now);
+        }
+        let text = prompt
+            .iter()
+            .filter_map(|block| match block {
+                PromptContent::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if let Some((index, block)) = prompt
+            .iter()
+            .enumerate()
+            .find(|(_, block)| block.payload_bytes() > MAX_BLOCK_BYTES)
+        {
+            return Err(Error::Unstorable {
+                column: "session_prompt_blocks",
+                reason: format!(
+                    "block {}: {} bytes, more than {MAX_BLOCK_BYTES}",
+                    index + 1,
+                    block.payload_bytes()
+                ),
+            });
+        }
+        let seq = self.insert_message_at(key, MessageRole::User, None, &text, now)?;
+        for (index, block) in prompt.iter().enumerate() {
+            self.insert_prompt_block(key, seq, index, block)?;
+        }
+        Ok(())
+    }
+
+    /// Block `index` of the prompt of message `seq`: described, its payload stored once.
+    fn insert_prompt_block(&mut self, key: SessionKey, seq: i64, index: usize, block: &PromptContent) -> Result<()> {
+        let index = sql_int(index, "session_prompt_blocks.idx")?;
+        let mut row = BlockRow::default();
+        match block {
+            PromptContent::Text(text) => {
+                row.kind = "text";
+                row.text = Some(text);
+            }
+            PromptContent::ResourceLink {
+                uri,
+                name,
+                mime_type,
+                title,
+                description,
+                size,
+            } => {
+                row.kind = "resource_link";
+                row.uri = Some(uri);
+                row.name = Some(name);
+                row.title = title.as_deref();
+                row.description = description.as_deref();
+                row.mime_type = mime_type.as_deref();
+                row.size = size
+                    .map(|size| sql_int(size, "session_prompt_blocks.size"))
+                    .transpose()?;
+            }
+            PromptContent::Image { data, mime_type, uri } => {
+                row.kind = "image";
+                row.uri = uri.as_deref();
+                row.mime_type = Some(mime_type);
+                row.payload = Some(data.as_bytes());
+            }
+            PromptContent::Audio { data, mime_type } => {
+                row.kind = "audio";
+                row.mime_type = Some(mime_type);
+                row.payload = Some(data.as_bytes());
+            }
+            PromptContent::Resource { uri, mime_type, body } => {
+                row.kind = "resource";
+                row.uri = Some(uri);
+                row.mime_type = mime_type.as_deref();
+                let (resource, payload) = match body {
+                    ResourceBody::Text(text) => ("text", text.as_bytes()),
+                    ResourceBody::Blob(data) => ("blob", data.as_bytes()),
+                };
+                row.resource = Some(resource);
+                row.payload = Some(payload);
+            }
+        }
+        let (payload, bytes) = match row.payload {
+            Some(data) => (
+                Some(self.payload(data)?),
+                Some(sql_int(data.len(), "session_prompt_blocks.bytes")?),
+            ),
+            None => (None, None),
+        };
+        self.transaction
+            .prepare_cached(
+                "INSERT INTO session_prompt_blocks (session, seq, idx, kind, text, uri, name, title, description,
+                                                    mime_type, size, resource, payload, bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            )?
+            .execute(params![
+                key.0,
+                seq,
+                index,
+                row.kind,
+                row.text,
+                row.uri,
+                row.name,
+                row.title,
+                row.description,
+                row.mime_type,
+                row.size,
+                row.resource,
+                payload,
+                bytes,
+            ])?;
+        Ok(())
+    }
+
+    /// The stored payload holding `data`: the one already there with the same SHA-256, else a new
+    /// one. Its id.
+    fn payload(&mut self, data: &[u8]) -> Result<i64> {
+        let hash: [u8; 32] = Sha256::digest(data).into();
+        let stored: Option<i64> = self
+            .transaction
+            .prepare_cached(sql::PAYLOAD_BY_HASH)?
+            .query_row([hash.as_slice()], |row| row.get(0))
+            .optional()?;
+        if let Some(id) = stored {
+            return Ok(id);
+        }
+        Ok(self
+            .transaction
+            .prepare_cached("INSERT INTO prompt_payloads (hash, data) VALUES (?1, ?2) RETURNING id")?
+            .query_row(params![hash.as_slice(), data], |row| row.get(0))?)
     }
 
     /// Records the user's answer to permission request `id` of session `key`.
@@ -792,6 +981,18 @@ impl Writer<'_> {
         text: &str,
         now: Timestamp,
     ) -> Result<()> {
+        self.insert_message_at(key, role, id, text, now).map(drop)
+    }
+
+    /// Inserts a message; its place.
+    fn insert_message_at(
+        &mut self,
+        key: SessionKey,
+        role: MessageRole,
+        id: Option<&str>,
+        text: &str,
+        now: Timestamp,
+    ) -> Result<i64> {
         let seq: i64 = self
             .transaction
             .prepare_cached(
@@ -802,7 +1003,7 @@ impl Writer<'_> {
             )?
             .query_row(params![key.0, id, role_str(role), text, now.0], |row| row.get(0))?;
         self.entry_changed(key, seq, now, true);
-        Ok(())
+        Ok(seq)
     }
 
     /// Entry `seq` of session `key` changed at `now` (a message, when `message`): its transcript
@@ -1260,6 +1461,8 @@ impl Reader<'_> {
                 entries
             }
         };
+        let mut entries = entries;
+        self.attach_prompt_blocks(key, &mut entries)?;
         let Head {
             summary,
             system_prompt,
@@ -1275,6 +1478,93 @@ impl Reader<'_> {
             commands,
             usage,
         }))
+    }
+
+    /// Block `index` (from 0) of the user's prompt that is entry `seq` of session `key`, whole:
+    /// its payload with it (an image's, audio's, an embedded resource's body), read here only.
+    /// `None` when there is no such block (a prompt of one text block keeps none: its message's
+    /// text is the block).
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or a stored value is corrupt.
+    pub fn prompt_content(&self, key: SessionKey, seq: i64, index: usize) -> Result<Option<PromptContent>> {
+        let Ok(index) = i64::try_from(index) else {
+            return Ok(None);
+        };
+        let row = self
+            .connection
+            .prepare_cached(sql::PROMPT_CONTENT)?
+            .query_row(params![key.0, seq, index], |row| {
+                Ok((
+                    BlockRead {
+                        kind: row.get(0)?,
+                        text: row.get(1)?,
+                        uri: row.get(2)?,
+                        name: row.get(3)?,
+                        title: row.get(4)?,
+                        description: row.get(5)?,
+                        mime_type: row.get(6)?,
+                        size: row.get(7)?,
+                        resource: row.get(8)?,
+                        bytes: None,
+                    },
+                    row.get::<_, Option<Vec<u8>>>(9)?,
+                ))
+            })
+            .optional()?;
+        row.map(|(block, data)| block.content(data)).transpose()
+    }
+
+    /// The blocks of the user's prompts among `entries` (in order), read in one query over their
+    /// places, without their payload.
+    fn attach_prompt_blocks(&self, key: SessionKey, entries: &mut [TranscriptEntry]) -> Result<()> {
+        let is_prompt = |entry: &TranscriptEntry| {
+            matches!(
+                entry.entry,
+                Entry::Message {
+                    role: MessageRole::User,
+                    ..
+                }
+            )
+        };
+        let (Some(first), Some(last)) = (
+            entries.iter().find(|entry| is_prompt(entry)).map(|entry| entry.seq),
+            entries
+                .iter()
+                .rev()
+                .find(|entry| is_prompt(entry))
+                .map(|entry| entry.seq),
+        ) else {
+            return Ok(());
+        };
+        let mut statement = self.connection.prepare_cached(sql::PROMPT_BLOCKS)?;
+        let rows = statement.query_map(params![key.0, first, last], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                BlockRead {
+                    kind: row.get(1)?,
+                    text: row.get(2)?,
+                    uri: row.get(3)?,
+                    name: row.get(4)?,
+                    title: row.get(5)?,
+                    description: row.get(6)?,
+                    mime_type: row.get(7)?,
+                    size: row.get(8)?,
+                    resource: row.get(9)?,
+                    bytes: row.get(10)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (seq, block) = row?;
+            if let Ok(at) = entries.binary_search_by_key(&seq, |entry| entry.seq)
+                && let Entry::Message { content, .. } = &mut entries[at].entry
+            {
+                content.push(block.block()?);
+            }
+        }
+        Ok(())
     }
 
     /// The entries `sql` selects (see `entry_columns`), with `values`, in its order.
@@ -1327,6 +1617,7 @@ impl Reader<'_> {
                 role: role_from(&role)?,
                 id: reference,
                 text,
+                content: Vec::new(),
             },
             (_, _, _, Some(content)) => {
                 let mut entry: Entry = from_json(&content, "session_entries.content")?;
@@ -1356,6 +1647,105 @@ impl Reader<'_> {
             updated_at: Timestamp(updated_at),
             entry,
             body_bytes: deferred,
+        })
+    }
+}
+
+/// A prompt's block as read (`session_prompt_blocks`).
+struct BlockRead {
+    kind: String,
+    text: Option<String>,
+    uri: Option<String>,
+    name: Option<String>,
+    title: Option<String>,
+    description: Option<String>,
+    mime_type: Option<String>,
+    size: Option<i64>,
+    resource: Option<String>,
+    /// Its payload's size (windows), not read with the payload.
+    bytes: Option<i64>,
+}
+
+fn block_corrupt(reason: impl Into<String>) -> Error {
+    Error::Corrupt {
+        column: "session_prompt_blocks",
+        reason: reason.into(),
+    }
+}
+
+impl BlockRead {
+    /// The block, described.
+    fn block(self) -> Result<PromptBlock> {
+        let bytes = u64::try_from(self.bytes.unwrap_or(0)).unwrap_or(0);
+        let missing = |what: &str| block_corrupt(format!("a {} block without its {what}", self.kind));
+        Ok(match self.kind.as_str() {
+            "text" => PromptBlock::Text(self.text.ok_or_else(|| missing("text"))?),
+            "resource_link" => PromptBlock::ResourceLink {
+                uri: self.uri.ok_or_else(|| missing("uri"))?,
+                name: self.name.ok_or_else(|| missing("name"))?,
+                mime_type: self.mime_type,
+                title: self.title,
+                description: self.description,
+                size: self.size.and_then(|size| u64::try_from(size).ok()),
+            },
+            "image" => PromptBlock::Image {
+                mime_type: self.mime_type.ok_or_else(|| missing("MIME type"))?,
+                uri: self.uri,
+                bytes,
+            },
+            "audio" => PromptBlock::Audio {
+                mime_type: self.mime_type.ok_or_else(|| missing("MIME type"))?,
+                bytes,
+            },
+            "resource" => PromptBlock::Resource {
+                uri: self.uri.ok_or_else(|| missing("uri"))?,
+                mime_type: self.mime_type,
+                text: self.resource.as_deref() == Some("text"),
+                bytes,
+            },
+            other => return Err(block_corrupt(format!("unknown kind {other:?}"))),
+        })
+    }
+
+    /// The block, whole, with `data`, its payload.
+    fn content(self, data: Option<Vec<u8>>) -> Result<PromptContent> {
+        let missing = |what: &str| block_corrupt(format!("a {} block without its {what}", self.kind));
+        let payload = || data.ok_or_else(|| missing("payload"));
+        Ok(match self.kind.as_str() {
+            "text" => PromptContent::Text(self.text.ok_or_else(|| missing("text"))?),
+            "resource_link" => PromptContent::ResourceLink {
+                uri: self.uri.ok_or_else(|| missing("uri"))?,
+                name: self.name.ok_or_else(|| missing("name"))?,
+                mime_type: self.mime_type,
+                title: self.title,
+                description: self.description,
+                size: self.size.and_then(|size| u64::try_from(size).ok()),
+            },
+            "image" => PromptContent::Image {
+                data: payload()?.into(),
+                mime_type: self.mime_type.ok_or_else(|| missing("MIME type"))?,
+                uri: self.uri,
+            },
+            "audio" => PromptContent::Audio {
+                data: payload()?.into(),
+                mime_type: self.mime_type.ok_or_else(|| missing("MIME type"))?,
+            },
+            "resource" => {
+                let bytes = payload()?;
+                let body = if self.resource.as_deref() == Some("text") {
+                    ResourceBody::Text(
+                        String::from_utf8(bytes).map_err(|_| block_corrupt("a text resource not UTF-8"))?,
+                    )
+                } else {
+                    ResourceBody::Blob(bytes.into())
+                };
+                PromptContent::Resource {
+                    uri: self.uri.ok_or_else(|| missing("uri"))?,
+                    mime_type: self.mime_type,
+                    body,
+                }
+            }
+            other => return Err(block_corrupt(format!("unknown kind {other:?}"))),
         })
     }
 }

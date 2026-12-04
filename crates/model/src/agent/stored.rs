@@ -11,7 +11,8 @@ use crate::{ItemKey, Timestamp};
 
 use super::{
     CloseReason, Command, CompactionStatus, ConfigOption, Cost, MessageRole, NoticeSeverity, PermissionAnswer,
-    PermissionRequest, Plan, Question, QuestionAnswer, SessionId, SummaryContent, ToolCall, ToolContent, Update,
+    PermissionRequest, Plan, PromptBlock, Question, QuestionAnswer, SessionId, SummaryContent, ToolCall, ToolContent,
+    Update,
 };
 
 /// A stored session, as Gargouille names it: never reused, even once deleted.
@@ -243,8 +244,15 @@ pub enum Entry {
         role: MessageRole,
         /// The message's id, when the agent gave one.
         id: Option<String>,
-        /// Its text, every chunk appended.
+        /// Its text, every chunk appended. For the user's prompt, its text blocks, joined by a blank
+        /// line.
         text: String,
+        /// The user's prompt's blocks, in order, when it held more than one text block: each text
+        /// whole, the rest without its payload (images, audio and embedded resources are read
+        /// apart, block by block: `Reader::prompt_content`, `Engine::prompt_content`). Empty
+        /// otherwise: the message is its text.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        content: Vec<PromptBlock>,
     },
     /// A tool call, as last patched.
     ToolCall(ToolCall),

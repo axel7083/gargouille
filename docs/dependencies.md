@@ -18,7 +18,7 @@ outside it, such as a new major version or a new gpui-kit.
 | `agent-client-protocol` (no features) | `gargouille-agent` only, in its `v1` adapter: talking to coding agents (ACP v1); its recorder (the requests Gargouille sends) and the fake agent of the tests | The protocol's own Rust SDK, maintained by its organisation (agentclientprotocol; authored by Zed). Without `process`: agents are spawned with tokio, so no async-io or async-process |
 | `anyhow` | Errors in the app, `xtask` and test support | The standard for application errors |
 | `clap` | `gargouille`: the command line (`gargouille update`) | The standard; derive API |
-| `base64` | `gargouille-update`: reading the minisign key id | The standard; the version the updater and reqwest already use |
+| `base64` | `gargouille-update`: reading the minisign key id; `gargouille-agent`: images, audio and binary resources in prompts, as ACP sends them | The standard; the version the updater and reqwest already use |
 | `cargo-packager-updater` (git revision) | `gargouille-update`: checking, verifying and installing updates | Signed packages and signed versions ([decision](decisions/0004-updater.md)); pinned to a revision of its main branch for the version check |
 | `cargo_metadata` | `xtask`: the workspace's packages | Typed `cargo metadata`, maintained by the Rust tooling community |
 | `futures` | `gargouille-source`: boxed futures in the source traits; `gargouille-github`: concurrent reads | rust-lang organisation |
@@ -36,7 +36,7 @@ outside it, such as a new major version or a new gpui-kit.
 | `rustix` (`process`), Unix only | `gargouille-agent`: signalling an agent's process group (`SIGTERM`, then `SIGKILL`), so that stopping it ends every process it started | Bytecode Alliance; a safe API over the system calls (no `unsafe` on our side, unlike `libc`). Already in the graph (async-io, tempfile): no new crate |
 | `rust-i18n` | `gargouille`: UI strings ([decision](decisions/0003-i18n.md)) | gpui-kit's own choice, maintained by Longbridge (gpui-component) |
 | `serde`, `serde_json` | Plain types, configuration, JSON columns | The standard |
-| `sha2` | `xtask`: checking the pinned Mesa build | RustCrypto |
+| `sha2` | `xtask`: checking the pinned Mesa build; `gargouille-store`: prompts' payloads stored once per content | RustCrypto |
 | `thiserror` | Error types of library crates | The standard derive for `std::error::Error` |
 | `tokio` | `gargouille-engine`: its runtime (network, timers, the blocking pool for SQLite); `gargouille-agent`: agent processes and their pipes, the grace periods when stopping them | tokio-rs organisation |
 | `tokio-util` (`compat`) | `gargouille-agent`: tokio's pipes as the futures I/O traits the ACP SDK reads and writes | tokio-rs organisation; already in the graph |

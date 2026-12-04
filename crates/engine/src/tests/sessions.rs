@@ -52,7 +52,7 @@ fn transcript(engine: &Engine, key: SessionKey) -> Transcript {
 
 /// What the agent said to `prompt`, as the transcript keeps it: its last message.
 fn said(engine: &Engine, key: SessionKey, prompt: &str) -> String {
-    block_on(engine.prompt(key, prompt.into())).unwrap();
+    block_on(engine.prompt_text(key, prompt.into())).unwrap();
     transcript(engine, key)
         .entries
         .into_iter()
@@ -112,7 +112,7 @@ fn a_session_and_its_transcript_are_stored_and_their_changes_published() {
         },
     ))
     .unwrap();
-    block_on(engine.prompt(key, "hello".into())).unwrap();
+    block_on(engine.prompt_text(key, "hello".into())).unwrap();
 
     let sessions = block_on(engine.sessions()).unwrap();
     assert_eq!(sessions.len(), 1);
@@ -184,7 +184,7 @@ fn the_answer_to_a_permission_request_is_kept_in_the_transcript() {
     let mut events = engine.agent_events();
     let key = start(&engine, &dir, StartOptions::default());
 
-    let turn = engine.prompt(key, "permission".into());
+    let turn = engine.prompt_text(key, "permission".into());
     let request = loop {
         let event = events.blocking_recv().unwrap();
         if let Update::PermissionRequested(request) = std::sync::Arc::unwrap_or_clone(event.update) {
@@ -288,7 +288,7 @@ fn after_a_restart_sessions_are_detached_and_resume_with_their_system_prompt_and
             about: None,
         },
     );
-    block_on(engine1.prompt(key, "hello".into())).unwrap();
+    block_on(engine1.prompt_text(key, "hello".into())).unwrap();
     let before = transcript(&engine1, key).entries.len();
     drop(engine1);
     // The agent ended with the engine.
@@ -299,7 +299,7 @@ fn after_a_restart_sessions_are_detached_and_resume_with_their_system_prompt_and
     assert_eq!(session.status, SessionStatus::Detached);
     assert_eq!(session.additional_directories, directories);
     assert!(matches!(
-        block_on(engine2.prompt(key, "hello".into())),
+        block_on(engine2.prompt_text(key, "hello".into())),
         Err(Error::NotRunning(_))
     ));
     // Nothing was started meanwhile.
@@ -323,7 +323,7 @@ fn a_session_its_agent_cannot_resume_stays_as_history() {
     let dir = TempDir::new();
     let engine = engine_in(&dir, &[]);
     let key = start(&engine, &dir, StartOptions::default());
-    block_on(engine.prompt(key, "hello".into())).unwrap();
+    block_on(engine.prompt_text(key, "hello".into())).unwrap();
     block_on(engine.close_session(key)).unwrap();
 
     let resumed = block_on(engine.resume_session(key));
@@ -368,7 +368,7 @@ fn an_agent_ending_by_itself_detaches_its_session() {
     let engine = engine_in(&dir, &[]);
     let key = start(&engine, &dir, StartOptions::default());
 
-    let crashed = block_on(engine.prompt(key, "crash".into()));
+    let crashed = block_on(engine.prompt_text(key, "crash".into()));
 
     assert!(
         matches!(crashed, Err(Error::Agent(AgentFailure::Crashed { .. }))),
@@ -376,7 +376,7 @@ fn an_agent_ending_by_itself_detaches_its_session() {
     );
     super::eventually(|| summary(&engine, key).status == SessionStatus::Detached);
     assert!(matches!(
-        block_on(engine.prompt(key, "hello".into())),
+        block_on(engine.prompt_text(key, "hello".into())),
         Err(Error::NotRunning(_))
     ));
 }
@@ -404,7 +404,7 @@ fn deleting_a_running_session_stops_its_agent_and_deletes_it_there_when_it_can()
     let engine = engine_in(&dir, &["--delete", "--list", "--close"]);
     let kept = start(&engine, &dir, StartOptions::default());
     let key = start(&engine, &dir, StartOptions::default());
-    block_on(engine.prompt(key, "hello".into())).unwrap();
+    block_on(engine.prompt_text(key, "hello".into())).unwrap();
 
     assert_eq!(block_on(engine.delete_session(key)).unwrap(), AgentDeletion::Deleted);
 
@@ -476,7 +476,7 @@ fn a_session_started_elsewhere_is_listed_imported_and_resumed() {
     let mut started = Vec::new();
     for prompt in ["one", "two", "three"] {
         let key = start(&other, &elsewhere, StartOptions::default());
-        block_on(other.prompt(key, prompt.into())).unwrap();
+        block_on(other.prompt_text(key, prompt.into())).unwrap();
         block_on(other.close_session(key)).unwrap();
         started.push(summary(&other, key).agent_session);
     }

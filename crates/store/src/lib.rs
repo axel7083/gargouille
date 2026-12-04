@@ -45,6 +45,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../sql/user/0001.sql"),
     include_str!("../sql/user/0002.sql"),
     include_str!("../sql/user/0003.sql"),
+    include_str!("../sql/user/0004.sql"),
 ];
 const READERS: usize = 3;
 

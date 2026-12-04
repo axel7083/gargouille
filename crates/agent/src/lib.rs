@@ -41,6 +41,12 @@
 //! [`Connection::set_config_option`] sets one, checked against what is offered first. Session
 //! modes are not used. Cancelling a turn reports its unfinished tool calls cancelled at once.
 //!
+//! A prompt is [`PromptContent`](gargouille_model::agent::PromptContent) blocks: text and resource
+//! links for any agent, images, audio and embedded resources only for one that advertised them
+//! (`promptCapabilities`). The v1 adapter checks the whole prompt before anything is sent and
+//! refuses it, naming the blocks the agent does not take ([`PromptError`]): the turn does not
+//! start. Binary data goes as base64, as ACP says.
+//!
 //! What goes wrong is an [`AgentFailure`]: the program not installed, a sign-in required
 //! (`-32000`), an unknown session (`-32002`), another protocol version, the process crashed (with
 //! the end of its standard error), or anything else with the agent's code and message.
@@ -60,7 +66,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use connection::Connection;
-use gargouille_model::agent::{AgentFailure, AnswerError, ConfigError, RequestId};
+use gargouille_model::agent::{AgentFailure, AnswerError, ConfigError, PromptError, RequestId};
 
 /// How to start an agent: a program speaking ACP on its standard input and output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +112,10 @@ pub enum Error {
     /// The session does not offer this config option, or this value for it: nothing was sent.
     #[error(transparent)]
     Config(#[from] ConfigError),
+    /// The prompt is not sent: it holds what the agent does not take, a block ACP does not allow,
+    /// or more than Gargouille's limits. Nothing was sent.
+    #[error(transparent)]
+    Prompt(#[from] PromptError),
 }
 
 impl Error {

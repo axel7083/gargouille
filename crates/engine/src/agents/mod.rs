@@ -34,8 +34,8 @@ use gargouille_agent::{AgentCommand, Connection, SessionSetup};
 use gargouille_model::Timestamp;
 use gargouille_model::agent::{
     AgentDeletion, AgentFailure, AgentReport, AgentSession, ConfigOption, ConfigValue, ConfiguredAgent, Event,
-    PermissionAnswer, QuestionAnswer, RequestId, SessionEvent, SessionId, SessionKey, SessionStatus, SessionSummary,
-    StartOptions, StopReason, SystemPromptSent, Update,
+    PermissionAnswer, PromptContent, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionId, SessionKey,
+    SessionStatus, SessionSummary, StartOptions, StopReason, SystemPromptSent, Update,
 };
 use gargouille_store::NewSession;
 use tokio::sync::broadcast;
@@ -496,27 +496,58 @@ fn next_choice(
 }
 
 /// A session's system prompt before the text of its first prompt, for an agent that takes no
-/// system prompt: set apart, so that it reads as instructions rather than the user's words.
-fn with_system_prompt(system_prompt: &str, text: &str) -> String {
-    format!("Instructions for this session:\n\n{system_prompt}\n\n---\n\n{text}")
+/// system prompt: set apart, so that it reads as instructions rather than the user's words. A
+/// prompt not starting with text starts with the instructions alone.
+fn with_system_prompt(system_prompt: &str, prompt: &[PromptContent]) -> Vec<PromptContent> {
+    let instructions = |text: &str| {
+        PromptContent::Text(format!(
+            "Instructions for this session:\n\n{system_prompt}\n\n---\n\n{text}"
+        ))
+    };
+    match prompt {
+        [PromptContent::Text(text), rest @ ..] => std::iter::once(instructions(text))
+            .chain(rest.iter().cloned())
+            .collect(),
+        _ => std::iter::once(instructions(""))
+            .chain(prompt.iter().cloned())
+            .collect(),
+    }
 }
 
-pub(crate) async fn prompt(shared: &Shared, key: SessionKey, text: String) -> Result<StopReason> {
+/// What session `key`'s agent takes in a prompt beyond text and resource links: the app tells the
+/// user before sending what it does not take ([`PromptSupport::check`]).
+pub(crate) async fn prompt_support(shared: &Shared, key: SessionKey) -> Result<PromptSupport> {
+    Ok(running(shared, key).await?.connection.report().prompt)
+}
+
+/// Sends `prompt` to session `key`'s agent; resolves when the turn ends. Checked first, whole,
+/// against what the agent takes ([`PromptSupport::accepts`]): a prompt refused claims no system
+/// prompt, is not stored and is not sent ([`Error::Prompt`]). The prompt is shared by the
+/// transcript and the agent: no payload is copied.
+pub(crate) async fn prompt(shared: &Shared, key: SessionKey, prompt: Vec<PromptContent>) -> Result<StopReason> {
     let running = running(shared, key).await?;
-    // Once per session: whoever claims it sends it.
-    let claimed = written(shared, move |w| w.claim_system_prompt(key)).await?;
-    let system_prompt = if claimed {
-        shared.store(move |store| store.read(|r| r.system_prompt(key))).await?
-    } else {
-        None
-    };
-    let sent = system_prompt.map_or_else(
-        || text.clone(),
-        |system_prompt| with_system_prompt(&system_prompt, &text),
-    );
+    let support = running.connection.report().prompt;
+    support.accepts(&prompt)?;
+    // The system prompt, when it goes before this prompt's text: checked with it before it is
+    // claimed, once per session (whoever claims it sends it).
+    let (summary, system_prompt) = shared
+        .store(move |store| store.read(|r| Ok((r.session(key)?, r.system_prompt(key)?))))
+        .await?;
+    let with = system_prompt
+        .filter(|_| summary.is_some_and(|summary| summary.system_prompt_sent.is_none()))
+        .map(|system_prompt| with_system_prompt(&system_prompt, &prompt));
+    if let Some(with) = &with {
+        support.accepts(with)?;
+    }
+    let claimed = with.is_some() && written(shared, move |w| w.claim_system_prompt(key)).await?;
+    let sent = with.filter(|_| claimed);
+    let prompt: Arc<[PromptContent]> = prompt.into();
     // Before the turn's updates: in order in the transcript.
-    shared.transcripts.user_message(key, text);
-    let stop = running.connection.prompt(&running.agent_session, &sent).await;
+    shared.transcripts.user_message(key, Arc::clone(&prompt));
+    let stop = running
+        .connection
+        .prompt(&running.agent_session, sent.as_deref().unwrap_or(&prompt))
+        .await;
     shared.transcripts.flush().await;
     Ok(stop?)
 }

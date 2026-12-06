@@ -242,10 +242,14 @@ fn the_comment_editor_mentions_people_and_posts(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("enter");
     cx.simulate_input("done");
-    cx.simulate_keystrokes("ctrl-enter");
+    cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();
     cx.read(|cx| {
-        assert_eq!(discussion.read(cx).posted, ["Thanks @grace \ndone"], "Ctrl+Enter posts");
+        assert_eq!(
+            discussion.read(cx).posted,
+            ["Thanks @grace \ndone"],
+            "Ctrl+Enter (Cmd+Enter on macOS) posts"
+        );
         assert!(discussion.read(cx).editor.read(cx).is_empty(cx));
     });
 }

@@ -1,16 +1,15 @@
-//! The status bar: whether the sources are being read, when they last were, what went wrong, and
+//! What the status bar says: whether the sources are being read, when they last were, what went wrong, and
 //! what is left of each quota.
 
 use std::time::Duration;
 
 use gargouille_engine::Status;
 use gargouille_model::Timestamp;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gargouille_ui::tokens::{ControlSize, Typography, TypographyExt as _};
+use gargouille_ui::{Button, ButtonVariant, Label, StatusBar};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, ElementId, Entity, Hsla, SharedString, Subscription, Task, Window, div};
+use gpui_kit::{App, Context, ElementId, Entity, Hsla, SharedString, Subscription, Task, div};
 
 use crate::state::{Bridge, SyncStatus};
 use crate::text;
@@ -20,7 +19,7 @@ const TICK: Duration = Duration::from_secs(30);
 /// A quota below this share is shown as a warning.
 const LOW_QUOTA: f64 = 0.25;
 
-/// The status bar at the bottom of the main window.
+/// What the status bar at the bottom of the main window says.
 pub struct StatusBarView {
     bridge: Entity<Bridge>,
     status: Entity<SyncStatus>,
@@ -56,16 +55,17 @@ impl StatusBarView {
     }
 }
 
-impl Render for StatusBarView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl StatusBarView {
+    /// The frame's status bar, `id` named `label`: the sync state and what went wrong at the
+    /// start, the quotas and "Read now" at the end. Built by the frame, which observes this view,
+    /// so that the bar's own spacer is the only one.
+    pub fn bar(&self, id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> StatusBar {
         let status = self.status.read(cx).get().clone();
         let theme = cx.theme();
         let (muted, warning, danger) = (theme.muted_foreground, theme.warning, theme.danger);
         let now = Timestamp::now();
 
-        let mut bar = StatusBar::new()
-            .left(label("status-sync", sync_line(&status, now), muted))
-            .children(problem(&status, now).map(|line| label("status-problem", line, danger)));
+        let mut end = Vec::new();
         for (id, connection) in &status.connections {
             let Some(quota) = connection.quota else { continue };
             #[allow(clippy::cast_precision_loss, reason = "a share, for a colour")]
@@ -76,27 +76,29 @@ impl Render for StatusBarView {
                 remaining = quota.remaining,
                 limit = quota.limit
             );
-            bar = bar.right(label(
+            end.push(label_line(
                 ElementId::Name(format!("status-quota-{id}").into()),
                 line.into_owned().into(),
                 if low { warning } else { muted },
             ));
         }
         let engine = std::sync::Arc::clone(self.bridge.read(cx).engine());
-        div().id("status-bar").child(
-            bar.right(
-                Button::new("status-read-now")
-                    .label(text("status.read_now"))
-                    .xsmall()
-                    .ghost()
-                    .on_click(move |_, _, _| engine.sync_now()),
-            ),
+        let bar = StatusBar::new(id, label).start(label_line("status-sync", sync_line(&status, now), muted));
+        let bar = match problem(&status, now) {
+            Some(line) => bar.start(label_line("status-problem", line, danger)),
+            None => bar,
+        };
+        end.into_iter().fold(bar, StatusBar::end).end(
+            Button::new("status-read-now", text("status.read_now"))
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(move |_, _, _| engine.sync_now()),
         )
     }
 }
 
-fn label(id: impl Into<ElementId>, line: SharedString, color: Hsla) -> impl IntoElement {
-    div().child(Label::new(line).id(id).text_xs().text_color(color))
+fn label_line(id: impl Into<ElementId>, line: SharedString, color: Hsla) -> impl IntoElement {
+    div().child(Label::new(line).id(id).typography(Typography::Sm).text_color(color))
 }
 
 /// Whether the sources are being read, or when they last were.

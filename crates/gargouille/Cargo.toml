@@ -30,6 +30,8 @@ gargouille-ui.workspace = true
 gargouille-update.workspace = true
 gpui-kit.workspace = true
 rust-i18n.workspace = true
+serde.workspace = true
+toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

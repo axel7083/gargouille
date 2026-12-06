@@ -9,15 +9,16 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use gargouille::state::{LiveQuery, Row};
-use gargouille::{OpenSettings, Quit, Setup, Vault, Workspace};
+use gargouille::{CloseTab, NextTab, OpenSettings, Quit, Setup, Vault, Workspace};
 use gargouille_engine::TokenStore;
 use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Section, Timestamp};
 use gargouille_source::{
     Account, ConnectionConfig, Connector, FeedConfig, FeedKind, FeedState, Fetched, Poll, Receipt, Secrets, SourceKind,
     Target, Validator,
 };
+use gargouille_ui::SidePanelWidth;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Role, TestAppContext, Window, base::Root};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Pixels, Rems, Role, TestAppContext, Window, base::Root, point};
 
 // ----- a fake source: two items, details, done recorded -----
 
@@ -210,6 +211,7 @@ fn setup(dir: &TempDir, fake: &Arc<Fake>, sources: &str) -> Arc<Setup> {
         sources: path,
         agents: dir.0.join("agents.toml"),
         database: dir.0.join("gargouille.db"),
+        ui_state: dir.0.join("state").join("ui.toml"),
         kinds: vec![Arc::new(FakeKind(Arc::clone(fake)))],
         vault: Arc::new(FakeVault::default()),
         poll_interval: Duration::from_secs(3600),
@@ -397,7 +399,7 @@ fn ten_thousand_rows_render_only_what_is_visible(cx: &mut TestAppContext) {
         })
         .collect();
     let inbox: gpui_kit::Entity<LiveQuery> =
-        cx.update(|cx| workspace.read(cx).inbox().unwrap().read(cx).live_query().clone());
+        cx.update(|cx| workspace.read(cx).inbox(cx).unwrap().read(cx).live_query().clone());
     cx.update(|cx| inbox.update(cx, |inbox, cx| inbox.set(rows, cx)));
 
     let started = std::time::Instant::now();
@@ -474,6 +476,7 @@ fn a_new_item_that_needs_me_is_told_and_a_click_opens_it(cx: &mut TestAppContext
         );
     })
     .unwrap();
+    assert_eq!(tabs(cx, window), [("acme/widget!4".to_owned(), true)], "in its tab");
 }
 
 #[gpui_kit::test]
@@ -493,6 +496,316 @@ fn the_status_bar_says_when_the_sources_were_read(cx: &mut TestAppContext) {
         assert!(window.try_find("status-read-now").is_some());
     })
     .unwrap();
+}
+
+// ----- the frame: places, the list, tabs, details -----
+
+/// The platform's modifier for the app's shortcuts.
+#[cfg(target_os = "macos")]
+const SECONDARY: &str = "cmd";
+#[cfg(not(target_os = "macos"))]
+const SECONDARY: &str = "ctrl";
+
+/// The open tabs, in order: their names, and whether each is the active one.
+fn tabs(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<(String, bool)> {
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_role(Role::Tab)
+            .into_iter()
+            .map(|tab| (tab.label().unwrap_or_default().to_owned(), tab.selected() == Some(true)))
+            .collect()
+    })
+    .unwrap()
+}
+
+/// The place shown: the rail's selected entry.
+fn place(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        ["place-inbox", "place-agents", "place-views"]
+            .into_iter()
+            .filter(|id| window.find(*id).selected() == Some(true))
+            .map(str::to_owned)
+            .collect()
+    })
+    .unwrap()
+}
+
+/// Drags the edge between the list and the centre by `by` pixels.
+fn drag_list_edge(cx: &mut TestAppContext, window: AnyWindowHandle, by: f32) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let list = window.find("inbox-panel").bounds();
+        // The edge is the gap right of the list.
+        let from = point(list.right() + Pixels::from(2.0), list.center().y);
+        window.drag(from, point(from.x + Pixels::from(by), from.y), cx);
+    })
+    .unwrap();
+}
+
+/// Lets the window save what changed (it waits a moment, so a drag writes once).
+fn let_it_save(cx: &mut TestAppContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+}
+
+fn ui_state_file(dir: &TempDir) -> PathBuf {
+    dir.0.join("state").join("ui.toml")
+}
+
+#[gpui_kit::test]
+fn the_window_is_frame_h(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    cx.update_window(window, |_, window, _| {
+        let regions = [
+            ("window", Role::Application, "Gargouille"),
+            ("rail", Role::Navigation, "Places"),
+            ("place-inbox", Role::Link, "Inbox"),
+            ("place-agents", Role::Link, "Agents"),
+            ("place-views", Role::Link, "Views"),
+            ("place-settings", Role::Link, "Settings"),
+            ("inbox-panel", Role::Region, "Inbox"),
+            ("center", Role::Main, "Open item"),
+            ("tabs", Role::TabList, "Open tabs"),
+            ("details-region", Role::Complementary, "Details"),
+            ("status", Role::Status, "Status"),
+        ];
+        for (id, role, label) in regions {
+            let element = window.find(id);
+            assert_eq!(element.role(), Some(role), "{id}");
+            assert_eq!(element.label(), Some(label), "{id}");
+        }
+        assert_eq!(
+            window.find("place-inbox").selected(),
+            Some(true),
+            "it opens on the inbox"
+        );
+        assert!(window.try_find("center-none").is_some(), "nothing open yet");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn switching_places_moves_nothing(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    assert_eq!(tabs(cx, window), [("acme/widget!1".to_owned(), true)]);
+    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
+    let before = cx
+        .update_window(window, |_, window, _| {
+            (
+                window.find("inbox-panel").bounds(),
+                window.find("tabs").bounds(),
+                window.find("details-region").bounds(),
+            )
+        })
+        .unwrap();
+
+    for (place_id, panel, empty) in [
+        ("place-agents", "agents-panel", "agents-empty"),
+        ("place-views", "views-panel", "views-empty"),
+    ] {
+        cx.update_window(window, |_, window, cx| window.click(place_id, cx))
+            .unwrap();
+        assert_eq!(place(cx, window), [place_id]);
+        assert_eq!(tabs(cx, window), [("acme/widget!1".to_owned(), true)], "the same tabs");
+        cx.update_window(window, |_, window, _| {
+            assert!(window.try_find(empty).is_some(), "{place_id} says it is empty");
+            assert!(window.try_find("inbox-panel").is_none(), "the inbox's list is gone");
+            assert_eq!(
+                window.find(panel).bounds(),
+                before.0,
+                "{panel}: the list keeps its place and width"
+            );
+            assert_eq!(window.find("tabs").bounds(), before.1, "the tab bar does not move");
+            assert_eq!(window.find("details-region").bounds(), before.2, "nor the details");
+            assert!(window.try_find("item-done").is_some(), "the item stays open");
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn an_item_opens_in_one_tab_and_its_tab_closes(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(3, Reason::Mention)];
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| {
+        window.try_find(row_id(1)).is_some() && window.try_find(row_id(3)).is_some()
+    });
+    let (one, three) = ("acme/widget!1".to_owned(), "acme/widget!3".to_owned());
+
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    assert_eq!(tabs(cx, window), [(one.clone(), true)]);
+    cx.update_window(window, |_, window, cx| window.click(row_id(3), cx))
+        .unwrap();
+    assert_eq!(tabs(cx, window), [(one.clone(), false), (three.clone(), true)]);
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    assert_eq!(
+        tabs(cx, window),
+        [(one.clone(), true), (three.clone(), false)],
+        "opened again: its tab, not another"
+    );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("tabs-close-0").label(), Some("Close acme/widget!1"));
+        let linked = window.find_by_label("Linked");
+        assert_eq!(linked.expanded(), Some(true), "the details start with the linked items");
+    })
+    .unwrap();
+
+    // A click on the active tab's close button: the next one becomes active.
+    cx.update_window(window, |_, window, cx| window.click("tabs-close-0", cx))
+        .unwrap();
+    assert_eq!(tabs(cx, window), [(three.clone(), true)]);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find(row_id(3)).selected(),
+            Some(true),
+            "the list follows the tab"
+        );
+    })
+    .unwrap();
+
+    // The keyboard closes the active tab.
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("center-none").is_some(), "nothing open");
+        assert!(window.try_find("tabs").is_some(), "the tab bar stays");
+    })
+    .unwrap();
+    let bound = cx.update(|cx| {
+        cx.key_bindings()
+            .borrow()
+            .bindings_for_action(&CloseTab)
+            .next()
+            .is_some()
+            && cx
+                .key_bindings()
+                .borrow()
+                .bindings_for_action(&NextTab)
+                .next()
+                .is_some()
+    });
+    assert!(bound, "closing and moving through tabs have shortcuts");
+}
+
+#[gpui_kit::test]
+fn the_keyboard_moves_through_places_and_tabs(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(3, Reason::Mention)];
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| {
+        window.try_find(row_id(1)).is_some() && window.try_find(row_id(3)).is_some()
+    });
+
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-2"));
+    assert_eq!(place(cx, window), ["place-agents"]);
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-3"));
+    assert_eq!(place(cx, window), ["place-views"]);
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-1"));
+    assert_eq!(place(cx, window), ["place-inbox"]);
+
+    for number in [1, 3] {
+        cx.update_window(window, |_, window, cx| window.click(row_id(number), cx))
+            .unwrap();
+    }
+    let active = |cx: &mut TestAppContext| tabs(cx, window).into_iter().position(|(_, active)| active);
+    assert_eq!(active(cx), Some(1));
+    cx.simulate_keystrokes(window, "ctrl-tab");
+    assert_eq!(active(cx), Some(0), "past the last, the first");
+    cx.simulate_keystrokes(window, "ctrl-tab");
+    assert_eq!(active(cx), Some(1));
+    cx.simulate_keystrokes(window, "ctrl-shift-tab");
+    assert_eq!(active(cx), Some(0));
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find(row_id(1)).selected(),
+            Some(true),
+            "the list follows the tab"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_list_width_is_stored_and_read_at_start(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let window = open(cx, Arc::clone(&setup));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let default = cx.update(|cx| SidePanelWidth::get(cx));
+
+    drag_list_edge(cx, window, 60.0);
+    let dragged = cx.update(|cx| SidePanelWidth::get(cx));
+    assert!(dragged.0 > default.0, "the drag widened the list: {dragged:?}");
+    let_it_save(cx);
+    let written = std::fs::read_to_string(ui_state_file(&dir)).expect("ui.toml is written");
+    let (version, width) = written.split_once('\n').unwrap();
+    assert_eq!(version, "version = 1");
+    let width: f32 = width.trim().trim_start_matches("side_panel_width = ").parse().unwrap();
+    assert!((width - dragged.0).abs() < 0.01, "{written}");
+
+    // The next start reads it: another window, on a file a previous run left.
+    std::fs::write(ui_state_file(&dir), "version = 1\nside_panel_width = 25.0\n").unwrap();
+    let next = open(cx, setup);
+    wait_until(cx, next, |window, _| window.try_find("inbox-empty").is_some());
+    assert_eq!(cx.update(|cx| SidePanelWidth::get(cx)), Rems(25.0));
+}
+
+/// Starts on a `ui.toml` saying `text`, which is not read; after a resize, the file is written
+/// anew, or left as it is.
+fn starts_without_reading(cx: &mut TestAppContext, text: &str, rewritten: bool) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::create_dir_all(dir.0.join("state")).unwrap();
+    std::fs::write(ui_state_file(&dir), text).unwrap();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    assert_eq!(
+        cx.update(|cx| SidePanelWidth::get(cx)),
+        SidePanelWidth::default().0,
+        "{text:?} is not read"
+    );
+
+    drag_list_edge(cx, window, 60.0);
+    assert_ne!(cx.update(|cx| SidePanelWidth::get(cx)), SidePanelWidth::default().0);
+    let_it_save(cx);
+    let after = std::fs::read_to_string(ui_state_file(&dir)).unwrap();
+    if rewritten {
+        assert!(
+            after.starts_with("version = 1\nside_panel_width = "),
+            "{text:?}: {after}"
+        );
+    } else {
+        assert_eq!(after, text, "a newer Gargouille's file is left as it is");
+    }
+}
+
+#[gpui_kit::test]
+fn a_ui_state_file_without_a_version_is_not_read_and_written_anew(cx: &mut TestAppContext) {
+    starts_without_reading(cx, "side_panel_width = 25.0\n", true);
+}
+
+#[gpui_kit::test]
+fn a_ui_state_file_of_an_older_version_is_not_read_and_written_anew(cx: &mut TestAppContext) {
+    // Version 1 is the first: an older one is a version there is none of.
+    starts_without_reading(cx, "version = 0\nside_panel_width = 25.0\n", true);
+}
+
+#[gpui_kit::test]
+fn a_ui_state_file_of_a_newer_gargouille_is_not_read_and_left_alone(cx: &mut TestAppContext) {
+    starts_without_reading(cx, "version = 2\nside_panel_width = 25.0\n", false);
 }
 
 // ----- the settings window -----
@@ -721,4 +1034,269 @@ fn a_feed_removed_in_the_settings_leaves_its_connection(cx: &mut TestAppContext)
         !written.contains("[[feed]]") && written.contains("[[connection]]"),
         "{written}"
     );
+}
+
+// ----- review of #182: shortcuts across transitions, saving the width, breadcrumbs -----
+
+/// The settings window, while it is open.
+fn settings_window(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>) -> Option<AnyWindowHandle> {
+    cx.update(|cx| workspace.read(cx).settings_window())
+}
+
+/// The window's shortcuts reach the workspace: the places, the tabs (with two open), closing a
+/// tab, the settings.
+#[track_caller]
+fn the_shortcuts_work(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &gpui_kit::Entity<Workspace>) {
+    // A frame first: keys go where the last frame put the focus.
+    let _ = place(cx, window);
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-3"));
+    assert_eq!(place(cx, window), ["place-views"], "the places' shortcuts");
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-1"));
+    assert_eq!(place(cx, window), ["place-inbox"]);
+
+    let open = tabs(cx, window);
+    assert!(open.len() >= 2, "two tabs open: {open:?}");
+    let active = |cx: &mut TestAppContext| tabs(cx, window).into_iter().position(|(_, active)| active);
+    let before = active(cx);
+    cx.simulate_keystrokes(window, "ctrl-tab");
+    assert_ne!(active(cx), before, "the next tab");
+    cx.simulate_keystrokes(window, "ctrl-shift-tab");
+    assert_eq!(active(cx), before, "the previous tab");
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window).len(), open.len() - 1, "closing the tab");
+
+    assert!(settings_window(cx, workspace).is_none());
+    let settings = if cfg!(target_os = "macos") { "cmd-," } else { "ctrl-," };
+    cx.simulate_keystrokes(window, settings);
+    cx.run_until_parked();
+    assert!(settings_window(cx, workspace).is_some(), "the settings' shortcut");
+}
+
+/// Opens items 1 and 3 from the inbox, in two tabs: the inbox's list has the focus.
+fn open_two(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    wait_until(cx, window, |window, _| {
+        window.try_find(row_id(1)).is_some() && window.try_find(row_id(3)).is_some()
+    });
+    for number in [1, 3] {
+        cx.update_window(window, |_, window, cx| window.click(row_id(number), cx))
+            .unwrap();
+    }
+    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("inbox-rows").focused(),
+            Some(true),
+            "the click focused the list"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_shortcuts_survive_leaving_the_place_that_had_the_focus(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(3, Reason::Mention)];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    open_two(cx, window);
+
+    // The list goes with its place, and the focus with it.
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-2"));
+    assert_eq!(place(cx, window), ["place-agents"]);
+    the_shortcuts_work(cx, window, &workspace);
+}
+
+#[gpui_kit::test]
+fn the_shortcuts_survive_closing_the_tab_that_had_the_focus(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![
+        entry(1, Reason::ReviewRequested),
+        entry(3, Reason::Mention),
+        entry(5, Reason::Mention),
+    ];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(5)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row_id(5), cx))
+        .unwrap();
+    open_two(cx, window);
+
+    // Something in the item's tab takes the focus (Tab reaches it), then its tab closes.
+    let mut there = false;
+    for _ in 0..40 {
+        there = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find("item-done").focused() == Some(true)
+            })
+            .unwrap();
+        if there {
+            break;
+        }
+        cx.update_window(window, |_, window, cx| window.focus_next(cx)).unwrap();
+        cx.run_until_parked();
+    }
+    assert!(there, "Tab reaches the item's button");
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window).len(), 2);
+    the_shortcuts_work(cx, window, &workspace);
+}
+
+#[gpui_kit::test]
+fn the_shortcuts_survive_a_restart(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(3, Reason::Mention)];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    open_two(cx, window);
+
+    // As after the settings changed the files: a new frame, without the list that had the focus.
+    let before = engine_of(cx, &workspace);
+    cx.update(|cx| workspace.update(cx, Workspace::restart));
+    cx.run_until_parked();
+    assert_ne!(engine_of(cx, &workspace), before, "restarted");
+    open_two_again(cx, window, &workspace);
+    the_shortcuts_work(cx, window, &workspace);
+}
+
+/// After a restart: items 1 and 3 opened again, through the frame (a click would focus the list).
+fn open_two_again(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &gpui_kit::Entity<Workspace>) {
+    wait_until(cx, window, |window, _| {
+        window.try_find(row_id(1)).is_some() && window.try_find(row_id(3)).is_some()
+    });
+    cx.update(|cx| {
+        let shell = workspace.read(cx).shell().expect("the engine started").clone();
+        shell.update(cx, |shell, cx| {
+            shell.open_item(key(1), cx);
+            shell.open_item(key(3), cx);
+        });
+    });
+}
+
+/// Sets the side panels' width, as a drag does.
+fn set_width(cx: &mut TestAppContext, rems: f32) {
+    cx.update(|cx| SidePanelWidth::set(Rems(rems), cx));
+    cx.run_until_parked();
+}
+
+/// Opens the window on a `ui.toml` saying `text`, if any; waits for the inbox.
+fn open_on_ui_state(
+    cx: &mut TestAppContext,
+    dir: &TempDir,
+    text: Option<&str>,
+) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>) {
+    let fake = Arc::new(Fake::default());
+    if let Some(text) = text {
+        std::fs::create_dir_all(dir.0.join("state")).unwrap();
+        std::fs::write(ui_state_file(dir), text).unwrap();
+    }
+    let (window, workspace) = open_workspace(cx, setup(dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    (window, workspace)
+}
+
+const SAVED_25: &str = "version = 1\nside_panel_width = 25.0\n";
+
+#[gpui_kit::test]
+fn resizing_away_and_back_before_it_saves_writes_nothing(cx: &mut TestAppContext) {
+    let dir = TempDir::new();
+    let _window = open_on_ui_state(cx, &dir, Some(SAVED_25));
+    set_width(cx, 28.0);
+    set_width(cx, 25.0);
+    let_it_save(cx);
+    assert_eq!(std::fs::read_to_string(ui_state_file(&dir)).unwrap(), SAVED_25);
+}
+
+#[gpui_kit::test]
+fn a_width_that_could_not_be_written_is_written_on_the_next_change(cx: &mut TestAppContext) {
+    let dir = TempDir::new();
+    let _window = open_on_ui_state(cx, &dir, None);
+    // A file where the state directory should be, once it was read: nothing can be written in it.
+    std::fs::write(dir.0.join("state"), "").unwrap();
+    set_width(cx, 28.0);
+    let_it_save(cx);
+    assert!(!ui_state_file(&dir).exists());
+
+    std::fs::remove_file(dir.0.join("state")).unwrap();
+    // Away and back to the width that was not written: it still is not on disk.
+    set_width(cx, 30.0);
+    set_width(cx, 28.0);
+    let_it_save(cx);
+    assert_eq!(
+        std::fs::read_to_string(ui_state_file(&dir)).unwrap(),
+        "version = 1\nside_panel_width = 28.0\n"
+    );
+}
+
+#[gpui_kit::test]
+fn closing_the_window_before_it_saves_saves(cx: &mut TestAppContext) {
+    let dir = TempDir::new();
+    let (window, workspace) = open_on_ui_state(cx, &dir, Some(SAVED_25));
+    set_width(cx, 28.0);
+    cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    let gone = workspace.downgrade();
+    drop(workspace);
+    // The window goes once the update is over, and the workspace with it.
+    cx.update(|_| ());
+    cx.run_until_parked();
+    assert!(gone.upgrade().is_none(), "the workspace is gone");
+    assert_eq!(
+        std::fs::read_to_string(ui_state_file(&dir)).unwrap(),
+        "version = 1\nside_panel_width = 28.0\n"
+    );
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_ui_state_file_that_cannot_be_read_is_not_overwritten(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = TempDir::new();
+    std::fs::create_dir_all(dir.0.join("state")).unwrap();
+    std::fs::write(ui_state_file(&dir), SAVED_25).unwrap();
+    let file = ui_state_file(&dir);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&file).is_ok() {
+        // Root reads anything: there is nothing to check.
+        eprintln!("skipped: the file is readable without permissions");
+        return;
+    }
+    let _window = open_on_ui_state(cx, &dir, None);
+    set_width(cx, 28.0);
+    let_it_save(cx);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), SAVED_25, "left as it is");
+}
+
+#[gpui_kit::test]
+fn a_window_without_a_stored_width_starts_at_the_default(cx: &mut TestAppContext) {
+    let first = TempDir::new();
+    let _first = open_on_ui_state(cx, &first, Some(SAVED_25));
+    assert_eq!(cx.update(|cx| SidePanelWidth::get(cx)), Rems(25.0));
+    let second = TempDir::new();
+    let _second = open_on_ui_state(cx, &second, None);
+    assert_eq!(
+        cx.update(|cx| SidePanelWidth::get(cx)),
+        SidePanelWidth::default().0,
+        "not the other window's"
+    );
+}
+
+#[gpui_kit::test]
+fn a_ticket_says_where_it_lives(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut ticket = entry(1, Reason::ReviewRequested);
+    ticket.item.key = ItemKey::ticket("fake", "example.com", "PROJ-1");
+    ticket.item.item_type = ItemType::Ticket;
+    *fake.entries.lock().unwrap() = vec![ticket];
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    let row = gpui_kit::ElementId::Name(format!("row-{}", ItemKey::ticket("fake", "example.com", "PROJ-1")).into());
+    wait_until(cx, window, |window, _| window.try_find(row.clone()).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row.clone(), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("head-part-0").is_some());
+    cx.update_window(window, |_, window, _| {
+        let part = window.find("head-part-0");
+        let said = part.value().or(part.label()).unwrap_or_default();
+        assert_eq!(said, "example.com", "a ticket has no path: its host");
+    })
+    .unwrap();
 }

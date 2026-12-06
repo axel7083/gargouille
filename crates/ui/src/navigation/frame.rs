@@ -243,7 +243,8 @@ impl std::fmt::Debug for AppFrame {
     }
 }
 
-/// A side panel: an [`Island`] under its [`PanelHeader`], whose actions show on hover.
+/// A side panel: an [`Island`] under its [`PanelHeader`], whose actions show on hover and while
+/// the focus is anywhere in the panel (its list).
 #[derive(IntoElement)]
 pub struct SidePanel {
     style: StyleRefinement,
@@ -280,21 +281,32 @@ impl ParentElement for SidePanel {
 }
 
 impl RenderOnce for SidePanel {
-    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
+        // The panel's focus, around all of it: the focus in it, its header's actions show.
+        let within = window.use_keyed_state((self.id.clone(), "within"), cx, |_, cx| cx.focus_handle());
+        let within = within.read(cx).clone();
+        let focused = within.contains_focused(window, cx);
 
         let content = (self.id.clone(), "content");
-        (Island::new(self.id, self.label)
-            .size_full()
-            .children(self.header)
+        let header = self
+            .header
+            .map(|header| if focused { header.show_actions(true) } else { header });
+        let panel = (self.id.clone(), "panel");
+        (div()
+            .id(panel)
+            .track_focus(&within)
             .child(
-                div()
-                    .id(content)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(self.children),
-            ))
+                Island::new(self.id, self.label).size_full().children(header).child(
+                    div()
+                        .id(content)
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(self.children),
+                ),
+            )
+            .size_full())
         .refine_style(&style)
     }
 }

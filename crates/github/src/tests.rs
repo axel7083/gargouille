@@ -588,3 +588,92 @@ fn the_options_it_reads_are_declared() {
     assert_eq!(GitHub.feed_options("notifications"), ["days"]);
     assert_eq!(GitHub.feed_options("project"), ["owner", "number", "status_field"]);
 }
+
+#[test]
+fn gargouilles_git_reaches_repositories_on_the_connections_host() {
+    let connection = |url: &str| ConnectionConfig {
+        id: "github".into(),
+        kind: "github".into(),
+        url: url.into(),
+        auth: Auth::Token,
+        options: serde_json::Map::new(),
+    };
+    let access = GitHub.git_access(&connection("https://GitHub.com/")).unwrap();
+    assert_eq!(access.clone_url("acme/widget"), "https://github.com/acme/widget.git");
+    assert_eq!(access.change_ref(12), "refs/pull/12/head");
+    // GitHub takes a token as the password of any user name; this one also suits app tokens.
+    assert_eq!(access.username, "x-access-token");
+    assert_eq!(
+        GitHub
+            .git_access(&connection("https://ghe.acme.com"))
+            .unwrap()
+            .clone_url("acme/widget"),
+        "https://ghe.acme.com/acme/widget.git"
+    );
+    assert!(GitHub.git_access(&connection("http://github.com")).is_none());
+}
+
+#[test]
+fn the_pull_requests_of_a_branch_are_looked_up_in_its_repository() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/pulls",
+        ok(fixture!("pulls-of-branch.json"), &[]),
+    );
+
+    let found = block_on(connector.lookup(&gargouille_source::Lookup::Branch {
+        repository: "acme/widget".into(),
+        branch: "fix-cache".into(),
+    }))
+    .unwrap();
+
+    let sent = read.sent();
+    assert_eq!(
+        sent[0].query,
+        [
+            ("head".to_owned(), "acme:fix-cache".to_owned()),
+            ("state".to_owned(), "all".to_owned())
+        ]
+    );
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].key, pull(31));
+    assert_eq!(found[0].state, ItemState::Draft);
+    assert_eq!(found[0].url, "https://github.com/acme/widget/pull/31");
+    assert_eq!(found[0].connection, "github");
+}
+
+#[test]
+fn a_pull_request_is_opened_with_the_write_token() {
+    let (connector, read, write) = connector();
+    write.on(
+        Method::Post,
+        "/repos/acme/widget/pulls",
+        ok(fixture!("pull-created.json"), &[]),
+    );
+
+    let opened = block_on(connector.open_change(
+        "acme/widget",
+        &gargouille_source::ChangeRequest {
+            head: "fix-cache".into(),
+            base: "main".into(),
+            title: "Fix the cache key".into(),
+            body: "Found by a session.".into(),
+        },
+    ))
+    .unwrap();
+
+    assert_eq!(read.sent(), Vec::new());
+    assert_eq!(
+        write.sent()[0].body,
+        Some(serde_json::json!({
+            "title": "Fix the cache key",
+            "body": "Found by a session.",
+            "head": "fix-cache",
+            "base": "main",
+        }))
+    );
+    assert_eq!(opened.key, pull(32));
+    assert_eq!(opened.title, "Fix the cache key");
+    assert_eq!(opened.url, "https://github.com/acme/widget/pull/32");
+}

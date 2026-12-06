@@ -10,6 +10,8 @@
 //! Sub-agents (child sessions an agent announces) and messages between sessions are in
 //! `subagent`. Background work (ACP v2 only: the list of what runs independently of a session's
 //! foreground work, tool calls that outlive their turn, the agent's terminals) is in `background`.
+//! A session working in git (its worktree, snapshots, pushing, linked pull or merge requests) is in
+//! `worktree`.
 
 mod background;
 mod config;
@@ -18,6 +20,7 @@ mod prompt;
 mod requests;
 mod stored;
 mod subagent;
+mod worktree;
 
 use std::path::PathBuf;
 
@@ -44,6 +47,10 @@ pub use stored::{
 pub use subagent::{
     MAX_SUBAGENTS, SessionContent, SessionMessage, Subagent, SubagentCapabilities, SubagentState, SubagentStop,
     SubagentUpdate,
+};
+pub use worktree::{
+    LinkFound, LinkState, OpenChange, PushOptions, Pushed, SessionLink, Snapshot, SnapshotPoint, Worktree, WorktreeAt,
+    WorktreeRequest,
 };
 
 /// A session, as the agent named it.

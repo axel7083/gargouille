@@ -2158,3 +2158,4 @@ mod sessions {
 
 mod background;
 mod subagents;
+mod worktrees;

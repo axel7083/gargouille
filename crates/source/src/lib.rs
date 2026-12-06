@@ -61,6 +61,12 @@ pub trait SourceKind: Send + Sync {
     /// How its items are shown: its name, its mark, its colours.
     fn identity(&self) -> SourceIdentity;
 
+    /// How Gargouille's own git reaches this kind's repositories on `connection` (a clone, a
+    /// fetch, a push the user asked for), with the connection's token; `None` when it cannot.
+    fn git_access(&self, _connection: &ConnectionConfig) -> Option<GitAccess> {
+        None
+    }
+
     /// The items of this kind `text` names: its links, and its bare references (`#12`, `!34`,
     /// `KEY-12`) read in `context`. Spans may overlap other kinds'; [`find_references`] merges
     /// them.
@@ -124,6 +130,12 @@ pub trait Connector: Send + Sync {
     /// The actions a click may perform on the item, with the ids they need taken from `sections`.
     fn actions(&self, _item: &Item, _sections: &[Section]) -> Vec<Action> {
         Vec::new()
+    }
+
+    /// Opens a pull or merge request in `repository` (`acme/widget`) with the write token: branch
+    /// `change.head`, pushed already, into `change.base`. The new item.
+    fn open_change<'a>(&'a self, _repository: &'a str, _change: &'a ChangeRequest) -> BoxFuture<'a, Result<Item>> {
+        unsupported()
     }
 
     /// Performs `action` on `target` with the write token. It may take several requests;
@@ -251,6 +263,48 @@ pub struct Repository {
     pub default_branch: Option<String>,
 }
 
+/// How Gargouille's own git reaches a kind's repositories over HTTPS, with a connection's token
+/// as the password of HTTP Basic authentication. The token goes to git in its environment only,
+/// for that one process, scoped to [`GitAccess::base_url`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitAccess {
+    /// Where its repositories are, ending with `/`: `https://github.com/`. A repository's URL is
+    /// this, its path and `.git`.
+    pub base_url: String,
+    /// The user name going with a token: `x-access-token` on GitHub, `oauth2` on GitLab.
+    pub username: &'static str,
+    /// Where a pull or merge request's head is, before its number and `/head`: `refs/pull`
+    /// (`refs/pull/12/head`), `refs/merge-requests`.
+    pub change_refs: &'static str,
+}
+
+impl GitAccess {
+    /// The URL git clones, fetches and pushes `repository` (`acme/widget`) at.
+    #[must_use]
+    pub fn clone_url(&self, repository: &str) -> String {
+        format!("{}{}.git", self.base_url, repository.trim_matches('/'))
+    }
+
+    /// The ref of pull or merge request `number`'s head: `refs/pull/12/head`.
+    #[must_use]
+    pub fn change_ref(&self, number: u64) -> String {
+        format!("{}/{number}/head", self.change_refs)
+    }
+}
+
+/// A pull or merge request to open: [`Connector::open_change`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeRequest {
+    /// The branch it brings, pushed to the repository already.
+    pub head: String,
+    /// The branch it goes into.
+    pub base: String,
+    /// Its title.
+    pub title: String,
+    /// Its description.
+    pub body: String,
+}
+
 /// What an action applies to: the item, and the thread a feed listed it in (a GitHub
 /// notification, a GitLab todo), which is what marking it done acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,7 +376,33 @@ mod tests {
                 Err(Error::Unsupported)
             ));
             assert!(matches!(connector.repositories().await, Err(Error::Unsupported)));
+            let change = ChangeRequest {
+                head: "fix".into(),
+                base: "main".into(),
+                title: "Fix".into(),
+                body: String::new(),
+            };
+            assert!(matches!(
+                connector.open_change("acme/widget", &change).await,
+                Err(Error::Unsupported)
+            ));
+            let branch = Lookup::Branch {
+                repository: "acme/widget".into(),
+                branch: "fix".into(),
+            };
+            assert!(matches!(connector.lookup(&branch).await, Err(Error::Unsupported)));
         });
         assert!(connector.live(&key, &[]).is_none());
+    }
+
+    #[test]
+    fn a_repository_and_a_changes_head_are_found_from_the_git_access() {
+        let access = GitAccess {
+            base_url: "https://github.com/".into(),
+            username: "x-access-token",
+            change_refs: "refs/pull",
+        };
+        assert_eq!(access.clone_url("acme/widget"), "https://github.com/acme/widget.git");
+        assert_eq!(access.change_ref(12), "refs/pull/12/head");
     }
 }

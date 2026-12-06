@@ -438,13 +438,34 @@ impl<'a> Writer<'a> {
         parent: Option<i64>,
         now: Timestamp,
     ) -> Result<i64> {
+        self.start_write_about(&key.to_string(), connection, action, payload, origin, parent, now)
+    }
+
+    /// Logs a write about to be sent about `about`, something else than an item: a repository
+    /// (`github:github.com/acme/widget`) pushed to, a pull request opened in it. Its id for
+    /// [`Writer::finish_write`].
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    #[allow(clippy::too_many_arguments, reason = "one column each, named at the call site")]
+    pub fn start_write_about(
+        &mut self,
+        about: &str,
+        connection: &str,
+        action: &str,
+        payload: Option<&serde_json::Value>,
+        origin: Origin,
+        parent: Option<i64>,
+        now: Timestamp,
+    ) -> Result<i64> {
         self.transaction.execute(
             "INSERT INTO write_log (at, connection, key, action, payload, origin, parent, status)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending')",
             params![
                 now.0,
                 connection,
-                key.to_string(),
+                about,
                 action,
                 payload.map(serde_json::Value::to_string),
                 origin.as_str(),

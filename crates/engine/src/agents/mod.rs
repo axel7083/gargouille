@@ -154,7 +154,7 @@ async fn summary(shared: &Shared, key: SessionKey) -> Result<SessionSummary> {
 }
 
 /// Writes with `write` and publishes what changed.
-async fn written<T: Send + 'static>(
+pub(crate) async fn written<T: Send + 'static>(
     shared: &Shared,
     write: impl FnOnce(&mut gargouille_store::Writer<'_>) -> gargouille_store::Result<T> + Send + 'static,
 ) -> Result<T> {
@@ -621,6 +621,37 @@ pub(crate) async fn start(
 ) -> Result<SessionKey> {
     let command = command(&shared, &agent)?;
     let folder = absolute(&folder)?;
+    let Some(request) = options.worktree.clone() else {
+        return open(shared, agent, command, folder, options, None).await;
+    };
+    // The folder is the clone; the session runs in its worktree, removed if it does not start.
+    let worktree = crate::git::prepare(&shared, &folder, &request).await?;
+    let started = open(
+        Arc::clone(&shared),
+        agent,
+        command,
+        worktree.path.clone(),
+        options,
+        Some(worktree.clone()),
+    )
+    .await;
+    match started {
+        Ok(key) => crate::git::session_started(&shared, key, &worktree).await,
+        Err(_) => crate::git::discard(&shared, &worktree).await,
+    }
+    started
+}
+
+/// Starts `command` in `folder` and opens a session with it there, stored with `options` and
+/// `worktree`, where it works in git.
+async fn open(
+    shared: Arc<Shared>,
+    agent: String,
+    command: AgentCommand,
+    folder: PathBuf,
+    options: StartOptions,
+    worktree: Option<gargouille_model::agent::Worktree>,
+) -> Result<SessionKey> {
     let directories = options
         .additional_directories
         .iter()
@@ -646,7 +677,7 @@ pub(crate) async fn start(
     let (stored_agent, stored_session) = (agent.clone(), session.clone());
     let now = Timestamp::now();
     let key = written(&shared, move |w| {
-        w.create_session(&NewSession {
+        let key = w.create_session(&NewSession {
             agent: &stored_agent,
             agent_session: &stored_session,
             folder: &folder,
@@ -658,7 +689,11 @@ pub(crate) async fn start(
             status: SessionStatus::Open,
             created_at: now,
             updated_at: now,
-        })
+        })?;
+        if let Some(worktree) = &worktree {
+            w.set_session_worktree(key, worktree)?;
+        }
+        Ok(key)
     })
     .await;
     let key = match key {
@@ -803,7 +838,7 @@ pub(crate) async fn prompt_support(shared: &Shared, key: SessionKey) -> Result<P
 /// against what the agent takes ([`PromptSupport::accepts`]): a prompt refused claims no system
 /// prompt, is not stored and is not sent ([`Error::Prompt`]). The prompt is shared by the
 /// transcript and the agent: no payload is copied.
-pub(crate) async fn prompt(shared: &Shared, key: SessionKey, prompt: Vec<PromptContent>) -> Result<StopReason> {
+pub(crate) async fn prompt(shared: &Arc<Shared>, key: SessionKey, prompt: Vec<PromptContent>) -> Result<StopReason> {
     let running = running(shared, key).await?;
     let support = running.connection.report().prompt;
     support.accepts(&prompt)?;
@@ -819,6 +854,8 @@ pub(crate) async fn prompt(shared: &Shared, key: SessionKey, prompt: Vec<PromptC
     let claimed = with.is_some() && written(shared, move |w| w.claim_system_prompt(key)).await?;
     let sent = with.filter(|_| claimed);
     let prompt: Arc<[PromptContent]> = prompt.into();
+    // Once the previous turn's end is done in git (its snapshot, its links).
+    let turn = crate::git::turn_starts(shared, key).await;
     // Before the turn's updates: in order in the transcript.
     shared.transcripts.user_message(key, Arc::clone(&prompt));
     let stop = running
@@ -826,6 +863,9 @@ pub(crate) async fn prompt(shared: &Shared, key: SessionKey, prompt: Vec<PromptC
         .prompt(&running.agent_session, sent.as_deref().unwrap_or(&prompt))
         .await;
     shared.transcripts.flush().await;
+    // The turn ended (the agent idle, or gone): its worktree snapshotted, what it opened or
+    // pushed offered for linking, in the background.
+    crate::git::turn_ended(shared, key, turn).await;
     Ok(stop?)
 }
 
@@ -1053,7 +1093,10 @@ pub(crate) async fn delete(shared: Arc<Shared>, key: SessionKey) -> Result<Agent
         },
     };
     shared.transcripts.flush().await;
+    let worktree = crate::git::worktree_of(&shared, key).await;
     written(&shared, move |w| w.delete_session(key)).await?;
+    // Its worktree with it, when Gargouille created it: never the clone.
+    crate::git::session_deleted(&shared, key, worktree).await;
     Ok(at_agent)
 }
 

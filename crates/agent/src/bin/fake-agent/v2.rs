@@ -694,9 +694,23 @@ impl Bridge {
         }
         if !played.later.is_empty() {
             let outer = self.outer()?.clone();
-            let later = played.later;
+            let (later, go, writes) = (played.later, played.go, played.writes);
             tokio::spawn(async move {
                 tokio::time::sleep(SHORTLY).await;
+                // Until the client says (a test waits for its own work first): a minute at most.
+                if let Some(go) = go {
+                    for _ in 0..6000 {
+                        if go.exists() {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                }
+                for (path, text) in writes {
+                    if let Err(error) = std::fs::write(&path, text) {
+                        eprintln!("fake-agent: cannot write {}: {error}", path.display());
+                    }
+                }
                 for (about, update) in later {
                     let _ = outer.send_notification(session_update(&about, update));
                 }

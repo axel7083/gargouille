@@ -23,7 +23,14 @@
 //!   turn to be cancelled, then cancels `fg-<n>` only and ends `cancelled`, the list unchanged;
 //! - `background-empty`: an empty list;
 //! - `background-forget`: the states without their list;
-//! - `background-other`: an item of a type of its own (`_fake_task`) listed.
+//! - `background-other`: an item of a type of its own (`_fake_task`) listed;
+//! - `background-write <file>`: terminal `write-<n>` (not cancellable) listed; once `<file>`
+//!   exists (the client says when, so that the turn's end is done first), it writes
+//!   `background-<n>.txt` in its folder, then the terminal's exit status (code 0) and the list
+//!   again without it (idle);
+//! - `background-batch <file>`: terminals `batch-<n>-1` to `-3` listed; once `<file>` exists, it
+//!   writes `batch-<n>-<i>.txt` for each, then each terminal's exit status, one after the other,
+//!   each with the list again without it (idle).
 //!
 //! `tool_call/cancel` and `terminal/cancel` are accepted for a listed item that allows it, then
 //! confirmed (`cancelled`; exit status `SIGTERM`) and the list told again without it; refused
@@ -31,6 +38,7 @@
 //! telling nothing more (as ACP allows).
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -60,6 +68,10 @@ pub(super) struct Played {
     pub(super) on_cancel: Option<Vec<(String, Json)>>,
     /// What follows shortly after the turn (`background-build`, `background-wake`).
     pub(super) later: Vec<(String, Json)>,
+    /// What `later` waits for: this file existing (`background-write`, `background-batch`).
+    pub(super) go: Option<PathBuf>,
+    /// The files written in its folder before `later` (their path, relative, and text).
+    pub(super) writes: Vec<(PathBuf, String)>,
     /// A child it announced, with its own background work (`background-subagent`).
     pub(super) child: Option<(String, Background)>,
 }
@@ -121,8 +133,12 @@ impl Background {
             updates: Vec::new(),
             on_cancel: None,
             later: Vec::new(),
+            go: None,
+            writes: Vec::new(),
             child: None,
         };
+        // A prompt and its argument: `background-write <file>`.
+        let (prompt, argument) = prompt.split_once(' ').unwrap_or((prompt, ""));
         match prompt {
             "background-tool" => {
                 let id = format!("watch-{}", self.number());
@@ -295,6 +311,47 @@ impl Background {
                 played
                     .updates
                     .push(at(state("idle", &json!({ "stopReason": "end_turn" }))));
+            }
+            "background-write" if !argument.is_empty() => {
+                let n = self.number();
+                let terminal = format!("write-{n}");
+                played.updates.push(at(json!({
+                    "sessionUpdate": "terminal_update", "terminalId": terminal, "command": "./generate",
+                })));
+                self.list(terminal_item(&terminal));
+                played.updates.push(at(self.idle("end_turn")));
+                played.go = Some(PathBuf::from(argument));
+                played.writes.push((
+                    PathBuf::from(format!("background-{n}.txt")),
+                    "written in the background\n".into(),
+                ));
+                played.later.push(at(json!({
+                    "sessionUpdate": "terminal_update", "terminalId": terminal, "exitStatus": { "exitCode": 0 },
+                })));
+                self.unlist(&terminal_item(&terminal));
+                played.later.push(at(self.stamp(state("idle", &json!({})))));
+            }
+            "background-batch" if !argument.is_empty() => {
+                let n = self.number();
+                let terminals: Vec<String> = (1..=3).map(|i| format!("batch-{n}-{i}")).collect();
+                for terminal in &terminals {
+                    played.updates.push(at(json!({
+                        "sessionUpdate": "terminal_update", "terminalId": terminal, "command": "./generate",
+                    })));
+                    self.list(terminal_item(terminal));
+                }
+                played.updates.push(at(self.idle("end_turn")));
+                played.go = Some(PathBuf::from(argument));
+                for terminal in &terminals {
+                    played
+                        .writes
+                        .push((PathBuf::from(format!("{terminal}.txt")), format!("{terminal}\n")));
+                    played.later.push(at(json!({
+                        "sessionUpdate": "terminal_update", "terminalId": terminal, "exitStatus": { "exitCode": 0 },
+                    })));
+                    self.unlist(&terminal_item(terminal));
+                    played.later.push(at(self.stamp(state("idle", &json!({})))));
+                }
             }
             "background-other" => {
                 self.list(json!({ "type": "_fake_task", "taskId": "x" }));

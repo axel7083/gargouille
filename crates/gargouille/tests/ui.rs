@@ -2451,3 +2451,518 @@ fn a_turns_end_missed_in_a_flood_of_events_is_read_again(cx: &mut TestAppContext
         window.find("session-state").label() != Some("Running")
     });
 }
+
+// ----- sessions: config options, commands, usage, background work, sub-agents -----
+
+/// Opens the menu of the button `id`: its items' labels and ids.
+fn menu_items(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Vec<(String, gpui_kit::ElementId)> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id.to_owned(), cx);
+    })
+    .unwrap();
+    let mut items = Vec::new();
+    wait_until(cx, window, |window, _| {
+        items = window
+            .find_all_by_role(Role::MenuItem)
+            .iter()
+            .filter_map(|item| Some((item.label()?.to_owned(), item.path().last()?.clone())))
+            .collect();
+        !items.is_empty()
+    });
+    items
+}
+
+fn labels(items: &[(String, gpui_kit::ElementId)]) -> Vec<&str> {
+    items.iter().map(|(label, _)| label.as_str()).collect()
+}
+
+/// Closes the menu open.
+fn close_menu(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.find_all_by_role(Role::MenuItem).is_empty()
+    });
+}
+
+/// The label of element `id`, once it has one.
+fn label_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<gpui_kit::ElementId>) -> String {
+    let id = id.into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.find(id).label().unwrap_or_default().to_owned()
+    })
+    .unwrap()
+}
+
+/// Whether element `id` is drawn.
+fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<gpui_kit::ElementId>) -> bool {
+    let id = id.into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).is_some()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_config_option_set_reaches_the_agent_and_the_one_depending_on_it_follows(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &["--config-options"]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    start_from_the_form(cx, window, &workspace, &dir.0);
+
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("session-config-model")
+            .is_some_and(|picker| picker.label() == Some("Fast"))
+    });
+    // By the composer, in the agent's order, but the speed by the model: model, fast mode, effort.
+    cx.update_window(window, |_, window, _| {
+        let x = |id: &str| window.find(id.to_owned()).bounds().origin.x;
+        // Speed goes next to the model, before the agent's next option.
+        assert!(x("session-config-model") < x("session-config-fast"));
+        assert!(x("session-config-fast") < x("session-config-effort"));
+        assert_eq!(window.find("session-config-fast").checked(), Some(false));
+    })
+    .unwrap();
+    assert_eq!(
+        labels(&menu_items(cx, window, "session-config-effort")),
+        ["LOW", "MEDIUM"]
+    );
+    close_menu(cx, window);
+
+    // The model changed: the agent answers with every option, the efforts the model offers.
+    let models = menu_items(cx, window, "session-config-model");
+    // In the agent's groups, under their headers.
+    assert_eq!(labels(&models), ["Recommended", "Fast", "More", "Smart"]);
+    let smart = models[3].1.clone();
+    cx.update_window(window, |_, window, cx| window.click(smart, cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.find("session-config-model").label() == Some("Smart")
+    });
+    assert_eq!(
+        labels(&menu_items(cx, window, "session-config-effort")),
+        ["LOW", "MEDIUM", "HIGH"]
+    );
+    close_menu(cx, window);
+
+    // A boolean: a toggle.
+    cx.update_window(window, |_, window, cx| window.click("session-config-fast", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.find("session-config-fast").checked() == Some(true)
+    });
+}
+
+#[gpui_kit::test]
+fn a_config_option_the_agent_refuses_says_why(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &["--config-options", "--crash-on-set-config"]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    start_from_the_form(cx, window, &workspace, &dir.0);
+    wait_until(cx, window, |window, _| window.try_find("session-config-fast").is_some());
+
+    cx.update_window(window, |_, window, cx| window.click("session-config-fast", cx))
+        .unwrap();
+    let problem = gpui_kit::ElementId::from(("session-problem", 0usize));
+    wait_until(cx, window, |window, _| window.try_find(problem.clone()).is_some());
+    cx.update_window(window, |_, window, _| {
+        let alert = window.find(problem.clone());
+        assert_eq!(alert.role(), Some(Role::Alert));
+        let said = alert.label().unwrap_or_default();
+        assert!(said.starts_with("Fast mode could not be changed: "), "{said}");
+    })
+    .unwrap();
+}
+
+/// Writes `text` in session `key`'s composer, without sending it.
+fn write_in_composer(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &gpui_kit::Entity<Workspace>,
+    key: SessionKey,
+    text: &str,
+) {
+    let input = cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let panel = shell.session_panel(key).expect("its tab is open").read(cx);
+        panel.composer().read(cx).input().clone()
+    });
+    cx.update_window(window, |_, window, cx| {
+        let focus = gpui_kit::Focusable::focus_handle(input.read(cx), cx);
+        window.focus(&focus, cx);
+        window.input(text, cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_agents_commands_are_offered_after_a_slash_and_sent_as_text(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let model = session_model(cx, &workspace, key);
+
+    // The agent offers `/echo` and `/review`, then only `/echo`.
+    send(cx, window, &workspace, key, "commands");
+    // Its transcript is written after the turn's end is told.
+    wait_until(cx, window, |_, cx| model.read(cx).commands().len() == 1);
+    write_in_composer(cx, window, &workspace, key, "/");
+    wait_until(cx, window, |window, _| painted(window).contains("/echo"));
+    cx.update_window(window, |_, window, _| {
+        let text = painted(window);
+        assert!(text.contains("Say it again"), "what it does: {text}");
+        assert!(!text.contains("/review"), "no longer offered: {text}");
+    })
+    .unwrap();
+    // Enter picks it; the rest is written after it, and sent as text.
+    cx.update_window(window, |_, window, cx| {
+        window.press("enter", cx);
+        window.input("hi there", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |_, cx| {
+        model.read(cx).entries().iter().any(|entry| {
+            matches!(
+                &entry.entry,
+                gargouille_model::agent::Entry::Message {
+                    role: gargouille_model::agent::MessageRole::User,
+                    text,
+                    ..
+                } if text == "/echo hi there"
+            )
+        })
+    });
+    // `/echo <text>` says the text.
+    wait_until(cx, window, |_, cx| {
+        model.read(cx).entries().iter().any(|entry| {
+            matches!(
+                &entry.entry,
+                gargouille_model::agent::Entry::Message {
+                    role: gargouille_model::agent::MessageRole::Agent,
+                    text,
+                    ..
+                } if text == "hi there"
+            )
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn the_context_used_and_the_cost_show_once_the_agent_tells(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    assert!(!shown(cx, window, "session-usage"), "not told yet");
+
+    // Told with a cost, then without: ACP v1 tells the whole usage, so no cost any more.
+    send(cx, window, &workspace, key, "usage");
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("session-usage")
+            .is_some_and(|usage| usage.label() == Some("Context: 27% · 54,000 of 200,000 tokens"))
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("session-usage").role(), Some(Role::Status));
+        let text = painted(window);
+        assert!(text.contains("54,000 of 200,000 tokens"), "in the details: {text}");
+        assert!(!text.contains('$'), "no cost: {text}");
+    })
+    .unwrap();
+    // With a cost (its sub-agents' included).
+    send(cx, window, &workspace, key, "subagents");
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("session-usage")
+            .is_some_and(|usage| usage.label() == Some("Context: 25% · 50,000 of 200,000 tokens; cost $1.20"))
+    });
+    cx.update_window(window, |_, window, _| {
+        let text = painted(window);
+        assert!(text.contains("25% · $1.20"), "by the composer: {text}");
+        assert!(text.lines().any(|line| line == "$1.20"), "in the details: {text}");
+    })
+    .unwrap();
+}
+
+/// The open session's background item `id` (`background-<kind>-<id>`), once drawn: its label.
+fn background_item(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> String {
+    wait_until(cx, window, |window, _| window.try_find(id.to_owned()).is_some());
+    label_of(cx, window, id.to_owned())
+}
+
+#[gpui_kit::test]
+fn background_work_shows_its_state_and_a_terminal_is_stopped_and_its_output_read(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &["--protocol", "2"]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let model = session_model(cx, &workspace, key);
+
+    // A tool call that goes on paused, which may be cancelled.
+    send(cx, window, &workspace, key, "background-tool");
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("background-tool-watch-1")
+            .is_some_and(|item| item.label() == Some("Watch the logs, Paused"))
+    });
+    assert!(shown(cx, window, child("background-tool-watch-1", "cancel")));
+
+    // A terminal, which may be stopped; its output is read once it is opened.
+    send(cx, window, &workspace, key, "background-terminal");
+    let terminal = "background-terminal-term-2";
+    assert_eq!(background_item(cx, window, terminal), "npm run dev, Running");
+    cx.update_window(window, |_, window, _| {
+        assert!(!painted(window).contains("ready"), "not read before it is opened");
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| window.click(child(terminal, "output"), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find(child(terminal, "text")).is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        let output = window.find(child(terminal, "text"));
+        assert_eq!(output.role(), Some(Role::Log));
+        assert_eq!(output.label(), Some("Output of npm run dev"));
+        let text = painted(window);
+        assert!(
+            text.contains("ready ☕"),
+            "a character split between two chunks is whole: {text}"
+        );
+        assert!(!text.contains('\r'), "a carriage return is not drawn: {text:?}");
+    })
+    .unwrap();
+
+    // Stopped: its exit confirms, and the list no longer names it.
+    cx.update_window(window, |_, window, cx| window.click(child(terminal, "cancel"), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find(terminal).is_none());
+    let exit = find_entry(cx, &model, |entry| match entry {
+        gargouille_model::agent::Entry::Terminal(terminal) if terminal.id == "term-2" => terminal.exit.clone(),
+        _ => None,
+    });
+    assert_eq!(exit.unwrap().1.signal.as_deref(), Some("SIGTERM"));
+
+    // The tool call cancelled too: nothing runs.
+    cx.update_window(window, |_, window, cx| {
+        window.click(child("background-tool-watch-1", "cancel"), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-background-none").is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(painted(window).contains("Nothing runs in the background"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn background_work_not_reported_is_not_said_to_be_nothing(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &["--protocol", "2"]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+
+    send(cx, window, &workspace, key, "hello");
+    wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
+    assert!(!shown(cx, window, "session-background"), "not reported");
+    send(cx, window, &workspace, key, "background-empty");
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-background-none").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn an_acp_v1_agent_shows_no_background_work(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+
+    // Not a prompt of ACP v1's: the usual answer.
+    send(cx, window, &workspace, key, "background-terminal");
+    wait_until(cx, window, |window, _| {
+        painted(window).contains("Hello, world") && window.try_find("session-details").is_some()
+    });
+    assert!(!shown(cx, window, "session-background"));
+}
+
+/// The sub-agents of `parent` the engine stores, once `count` are.
+fn subagents_of(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &gpui_kit::Entity<Workspace>,
+    parent: SessionKey,
+    count: usize,
+) -> Vec<gargouille_model::agent::SessionSummary> {
+    let engine = engine(cx, workspace);
+    let mut children = Vec::new();
+    wait_until(cx, window, |_, _| {
+        children = futures::executor::block_on(engine.subagents(parent)).unwrap();
+        children.len() >= count
+    });
+    children
+}
+
+#[gpui_kit::test]
+fn a_sub_agents_question_is_answered_from_its_tab_and_reaches_the_agent(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let model = session_model(cx, &workspace, key);
+
+    send(cx, window, &workspace, key, "subagent-ask");
+    let child_key = subagents_of(cx, window, &workspace, key, 1)[0].key;
+    let row = format!("subagent-{}", child_key.0);
+    wait_until(cx, window, |window, _| window.try_find(row.clone()).is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window
+                .find(row.clone())
+                .label()
+                .unwrap_or_default()
+                .starts_with("Asker"),
+            "named by its parent"
+        );
+        assert!(
+            window.try_find(child_of(&row, "cancel")).is_none(),
+            "its parent does not say it may be cancelled"
+        );
+        assert!(
+            window.try_find(format!("session-row-{}", child_key.0)).is_none(),
+            "the list holds the top level only"
+        );
+    })
+    .unwrap();
+
+    // The keyboard reaches it; Enter opens it in a tab.
+    tab_to(cx, window, &row.clone().into());
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    wait_until(cx, window, |_, cx| {
+        workspace.read(cx).shell().unwrap().read(cx).active_session() == Some(child_key)
+    });
+    let child_model = session_model(cx, &workspace, child_key);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find(child("session-composer", "reason")).is_some(),
+            "it takes no prompt"
+        );
+        assert!(window.try_find("session-close").is_none());
+        assert!(window.try_find("session-delete").is_none());
+        assert!(window.try_find("session-cancel-subagent").is_none());
+        assert!(painted(window).contains("Asker"), "what it asks is its own");
+    })
+    .unwrap();
+
+    // Its permission, then its question, answered in its tab.
+    let (seq, _) = permission_request(cx, window, &child_model);
+    let option = format!("session-permission-{seq}-option-0");
+    wait_until(cx, window, |window, _| window.try_find(option.clone()).is_some());
+    cx.update_window(window, |_, window, cx| window.click(option.clone(), cx))
+        .unwrap();
+    let (question, _) = question_request(cx, window, &child_model);
+    let form = format!("session-question-{question}");
+    wait_until(cx, window, |window, _| {
+        window.try_find(child_of(&form, "decline")).is_some()
+    });
+    cx.update_window(window, |_, window, cx| window.click(child_of(&form, "decline"), cx))
+        .unwrap();
+    wait_until(cx, window, |_, cx| {
+        model.read(cx).entries().iter().any(|entry| {
+            matches!(
+                &entry.entry,
+                gargouille_model::agent::Entry::Message { text, .. }
+                    if text == "child permission selected allow, question declined"
+            )
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn a_sub_agent_is_cancelled_only_when_its_parent_says_it_may_be(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let model = session_model(cx, &workspace, key);
+
+    send(cx, window, &workspace, key, "subagent-wait");
+    let children = subagents_of(cx, window, &workspace, key, 2);
+    let id = |title: &str| {
+        let child = children
+            .iter()
+            .find(|child| child.subagent.as_ref().and_then(|subagent| subagent.title.as_deref()) == Some(title))
+            .unwrap();
+        format!("subagent-{}", child.key.0)
+    };
+    let (cancellable, other) = (id("Cancellable"), id("Not cancellable"));
+    let cancel = |row: &str| child_of(row, "cancel");
+    wait_until(cx, window, |window, _| {
+        window.try_find(cancel(&cancellable)).is_some() && window.try_find(other.clone()).is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find(cancel(&other)).is_none(), "not allowed");
+        assert_eq!(window.find(cancel(&cancellable)).label(), Some("Cancel Cancellable"));
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| window.click(cancel(&cancellable), cx))
+        .unwrap();
+    wait_until(cx, window, |_, cx| {
+        model.read(cx).entries().iter().any(|entry| {
+            matches!(
+                &entry.entry,
+                gargouille_model::agent::Entry::Message { text, .. } if text.starts_with("child cancelled")
+            )
+        })
+    });
+    // No longer running: no cancel.
+    wait_until(cx, window, |window, _| window.try_find(cancel(&cancellable)).is_none());
+}
+
+#[gpui_kit::test]
+fn the_keyboard_reaches_the_config_options_and_the_background_work(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &["--config-options", "--protocol", "2"]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    send(cx, window, &workspace, key, "background-terminal");
+    let terminal = "background-terminal-term-1";
+    background_item(cx, window, terminal);
+
+    for id in [
+        gpui_kit::ElementId::from("session-config-model"),
+        "session-config-effort".into(),
+        "session-config-fast".into(),
+        child(terminal, "output"),
+        child(terminal, "cancel"),
+    ] {
+        tab_to(cx, window, &id);
+    }
+    // Enter on the output's button opens it.
+    tab_to(cx, window, &child(terminal, "output"));
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find(child(terminal, "text")).is_some()
+    });
+}

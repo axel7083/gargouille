@@ -392,6 +392,76 @@ session.composer.send:
   en: Send
 session.composer.stop:
   en: Stop
+session.composer.hint:
+  en: "Enter to insert · Esc to close"
+session.config.refused:
+  en: "%{option} could not be changed: %{why}"
+session.usage.context:
+  en: "%{share}% · %{used} of %{size} tokens"
+session.usage.label:
+  en: "Context: %{context}"
+session.usage.label_cost:
+  en: "Context: %{context}; cost %{cost}"
+session.details.context:
+  en: Context
+session.details.cost:
+  en: Cost
+session.subagents:
+  en: Sub-agents
+session.subagent.label:
+  en: "%{title}, %{state}"
+session.subagent.cancel:
+  en: "Cancel %{title}"
+session.subagent.cancel_this:
+  en: Cancel this sub-agent
+session.subagent.no_prompt:
+  en: A sub-agent takes no messages of its own. Write to the session that started it.
+session.subagent.parent:
+  en: Open its parent
+session.background:
+  en: Background work
+session.background.none:
+  en: Nothing runs in the background
+session.background.label:
+  en: "%{title}, %{state}"
+session.background.running:
+  en: Running
+session.background.pending:
+  en: Pending
+session.background.paused:
+  en: Paused
+session.background.completed:
+  en: Completed
+session.background.failed:
+  en: Failed
+session.background.cancelled:
+  en: Cancelled
+session.background.exited:
+  en: "Exited with %{code}"
+session.background.signalled:
+  en: "Stopped by %{signal}"
+session.background.ended:
+  en: Ended
+session.background.cancel:
+  en: "Cancel %{title}"
+session.background.stop:
+  en: "Stop %{title}"
+session.background.show_output:
+  en: "Show the output of %{title}"
+session.background.hide_output:
+  en: "Hide the output of %{title}"
+session.background.output:
+  en: "Output of %{title}"
+session.background.reading:
+  en: Reading the output…
+session.background.earlier:
+  en: Earlier output is not shown.
+session.background.subagent:
+  en: A sub-agent at work
+session.background.other:
+  en: "Work of another kind (%{kind})"
+session.background.other_detail:
+  en: Gargouille cannot show or stop it.
 session.waiting:
   en: "%{agent} waits for your answer above"
 session.detached:

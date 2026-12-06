@@ -8,18 +8,23 @@ use std::sync::Arc;
 use gargouille_engine::{Engine, Error};
 use gargouille_model::ItemKey;
 use gargouille_model::agent::{
-    PermissionAnswer, QuestionAnswer, RequestId, SessionAbout, SessionState, SessionStatus, ToolCallContent,
+    Command, ConfigCategory, ConfigOption, ConfigValue, PermissionAnswer, QuestionAnswer, RequestId, SessionAbout,
+    SessionState, SessionStatus, ToolCallContent,
 };
 use gargouille_ui::{
     AgentStatus, Alert, AlertVariant, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ComposerStatus,
-    Conversation, IconName, Label, MessageScrollerState, QuestionEvent, QuestionFormState, Toolbar,
+    ConfigPicker, ContextUsage, Conversation, IconName, Label, MessageScrollerState, QuestionEvent, QuestionFormState,
+    Toolbar,
     tokens::{ControlSize, Space, Width},
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, Role, SharedString, Subscription, Task, TestSupportExt as _, Window, div};
+use gpui_kit::{
+    Context, Entity, EventEmitter, Role, SharedString, Subscription, Task, TestSupportExt as _, Window, div,
+};
 
 use super::conversation::{self, ConvRow};
-use super::{SessionAction, act, agent_state, explain};
+use super::details::{context_said, cost_said};
+use super::{OpenSession, SessionAction, act, agent_state, explain};
 use crate::state::{Bridge, SessionModel};
 use crate::text;
 
@@ -58,8 +63,16 @@ pub struct SessionPanel {
     error: Option<SharedString>,
     /// Why it cannot be resumed, once tried.
     not_resumable: Option<SharedString>,
+    /// The config options being set, by option.
+    configuring: HashMap<String, Task<()>>,
+    /// The commands the composer offers, as last given to it.
+    commands: Vec<Command>,
+    /// A sub-agent's cancel on its way.
+    cancelling_subagent: Option<Task<()>>,
     subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<OpenSession> for SessionPanel {}
 
 impl std::fmt::Debug for SessionPanel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -143,6 +156,9 @@ impl SessionPanel {
             reading: HashMap::new(),
             error: None,
             not_resumable: None,
+            configuring: HashMap::new(),
+            commands: Vec::new(),
+            cancelling_subagent: None,
             subscriptions,
         };
         panel.model_changed(window, cx);
@@ -172,6 +188,10 @@ impl SessionPanel {
     fn running(&self, cx: &Context<Self>) -> bool {
         let model = self.model.read(cx);
         let state = model.state();
+        if model.is_subagent() {
+            // A sub-agent's turns are its parent's: it runs when its parent says so.
+            return matches!(state, Some(SessionState::Running)) && !conversation::waits(model.entries());
+        }
         if matches!(state, Some(SessionState::RequiresAction)) || conversation::waits(model.entries()) {
             return false;
         }
@@ -190,8 +210,23 @@ impl SessionPanel {
 
     /// The model changed: the rows are built again, and the scroller told which changed.
     fn model_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.agent.is_empty() {
+        if self.agent.is_empty() || self.model.read(cx).is_subagent() {
             self.name_agent(cx);
+        }
+        // The agent's commands, offered after a `/` (a sub-agent's are never offered: it takes
+        // no prompt).
+        let commands = {
+            let model = self.model.read(cx);
+            if model.is_subagent() {
+                Vec::new()
+            } else {
+                model.commands().to_vec()
+            }
+        };
+        if commands != self.commands {
+            self.commands.clone_from(&commands);
+            self.composer
+                .update(cx, |composer, cx| composer.set_commands(commands, cx));
         }
         // Opened before the session was read: what it is about is known now.
         if self.context.home.is_none()
@@ -263,19 +298,27 @@ impl SessionPanel {
         self.page_at_top(cx);
     }
 
-    /// Names the agent once the session and the agents are read.
+    /// Names the agent once the session and the agents are read: a sub-agent by what its
+    /// parent calls it, so that what it asks is its own.
     fn name_agent(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.model.read(cx).summary().map(|summary| summary.agent.clone()) else {
+        let Some(summary) = self.model.read(cx).summary() else {
             return;
         };
-        let list = self.bridge.read(cx).sessions().read(cx);
-        let name = list
-            .agents()
-            .iter()
-            .find(|agent| agent.id == id)
-            .map_or(id, |agent| agent.name.clone());
-        self.agent = name.into();
-        self.refresh_context(cx);
+        let name: SharedString = if summary.parent.is_some() {
+            crate::state::session_title(summary).into()
+        } else {
+            let id = summary.agent.clone();
+            let list = self.bridge.read(cx).sessions().read(cx);
+            list.agents()
+                .iter()
+                .find(|agent| agent.id == id)
+                .map_or(id, |agent| agent.name.clone())
+                .into()
+        };
+        if name != self.agent {
+            self.agent = name;
+            self.refresh_context(cx);
+        }
     }
 
     /// What the rows draw with, as it is now.
@@ -428,8 +471,99 @@ impl SessionPanel {
         self.answering.insert(request, task);
     }
 
+    /// Sets config option `id` (called `name`) to `value`; what refused it is said.
+    pub fn set_config_option(&mut self, id: String, name: String, value: ConfigValue, cx: &mut Context<Self>) {
+        let key = self.model.read(cx).key();
+        let set = self.engine.set_config_option(key, id.clone(), value);
+        self.error = None;
+        let option = id.clone();
+        let task = cx.spawn(async move |panel, cx| {
+            let outcome = set.await;
+            let _ = panel.update(cx, |panel, cx| {
+                panel.configuring.remove(&option);
+                // The options as the agent answered come through the bridge, with the change.
+                if let Err(error) = outcome {
+                    panel.error = Some(
+                        rust_i18n::t!("session.config.refused", option = name, why = explain(&error))
+                            .into_owned()
+                            .into(),
+                    );
+                }
+                cx.notify();
+            });
+        });
+        self.configuring.insert(id, task);
+        cx.notify();
+    }
+
+    /// Cancels this sub-agent's work, when its parent says it may be.
+    pub fn cancel_subagent(&mut self, cx: &mut Context<Self>) {
+        let key = self.model.read(cx).key();
+        let cancelled = self.engine.cancel_subagent(key);
+        self.error = None;
+        self.cancelling_subagent = Some(cx.spawn(async move |panel, cx| {
+            let outcome = cancelled.await;
+            let _ = panel.update(cx, |panel, cx| {
+                panel.cancelling_subagent = None;
+                if let Err(error) = outcome {
+                    panel.error = Some(explain(&error));
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The config options' pickers, in the agent's order (those about the model by it).
+    fn config_pickers(&self, cx: &mut Context<Self>) -> Vec<ConfigPicker> {
+        let options = ordered(self.model.read(cx).config_options());
+        options
+            .into_iter()
+            .map(|option| {
+                let (id, name) = (option.id.clone(), option.name.clone());
+                ConfigPicker::new(
+                    gpui_kit::ElementId::Name(format!("session-config-{id}").into()),
+                    option,
+                    cx.listener(move |panel, value: &ConfigValue, _, cx| {
+                        panel.set_config_option(id.clone(), name.clone(), value.clone(), cx);
+                    }),
+                )
+            })
+            .collect()
+    }
+
+    /// How full the context is, when the agent said.
+    fn usage(&self, cx: &Context<Self>) -> Option<ContextUsage> {
+        let usage = self.model.read(cx).usage()?;
+        let label = if let Some(cost) = &usage.cost {
+            rust_i18n::t!(
+                "session.usage.label_cost",
+                context = context_said(usage),
+                cost = cost_said(cost.amount, &cost.currency)
+            )
+        } else {
+            rust_i18n::t!("session.usage.label", context = context_said(usage))
+        };
+        let view = ContextUsage::new("session-usage", usage.used, usage.size, label.into_owned());
+        Some(match &usage.cost {
+            Some(cost) => view.cost(cost_said(cost.amount, &cost.currency)),
+            None => view,
+        })
+    }
+
     fn composer_status(&self, cx: &mut Context<Self>) -> ComposerStatus {
         let model = self.model.read(cx);
+        if let Some(parent) = model.summary().and_then(|summary| summary.parent) {
+            return ComposerStatus::Unavailable {
+                reason: text("session.subagent.no_prompt"),
+                action: Some(
+                    Button::new("session-parent", text("session.subagent.parent"))
+                        .size(ControlSize::Sm)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenSession(parent))))
+                        .into_any_element(),
+                ),
+            };
+        }
         let status = model.summary().map(|summary| summary.status);
         match status {
             Some(SessionStatus::Detached | SessionStatus::Closed) => {
@@ -468,11 +602,23 @@ impl SessionPanel {
         let state = if self.running(cx) {
             Some(SessionState::Running)
         } else {
-            model.state().cloned()
+            model.state()
         };
         let (state, label) = agent_state(status, state.as_ref(), false);
         let done = summary.is_some_and(|summary| summary.done_at.is_some());
-        let open = summary.is_some_and(|summary| summary.status == SessionStatus::Open);
+        let child = summary.and_then(|summary| summary.parent.is_some().then_some(summary));
+        // A sub-agent is closed and deleted with its parent, and cancelled only when allowed.
+        let open = child.is_none() && summary.is_some_and(|summary| summary.status == SessionStatus::Open);
+        let cancellable = child.is_some_and(|child| {
+            child
+                .subagent
+                .as_ref()
+                .is_some_and(|subagent| subagent.capabilities.cancel)
+                && matches!(
+                    model.state(),
+                    Some(SessionState::Running | SessionState::RequiresAction)
+                )
+        });
         let place = summary.map(|summary| format!("{} · {}", self.agent, summary.folder.display()));
         let title: SharedString = summary.map_or_else(String::new, crate::state::session_title).into();
         let (engine, key) = (Arc::clone(&self.engine), model.key());
@@ -507,6 +653,22 @@ impl SessionPanel {
                 text("session.close"),
                 SessionAction::Close,
             ));
+        }
+        if cancellable {
+            toolbar = toolbar.end(
+                Button::icon(
+                    "session-cancel-subagent",
+                    IconName::CircleX,
+                    text("session.subagent.cancel_this"),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .loading(self.cancelling_subagent.is_some())
+                .on_click(cx.listener(|panel, _, _, cx| panel.cancel_subagent(cx))),
+            );
+        }
+        if child.is_some() {
+            return toolbar;
         }
         toolbar.end(act(
             "session-delete",
@@ -550,14 +712,21 @@ impl Render for SessionPanel {
             .flatten()
             .collect();
         let status = self.composer_status(cx);
-        let composer = Composer::new(
+        let mut composer = Composer::new(
             "session-composer",
             &self.composer,
             rust_i18n::t!("session.composer.label", agent = self.agent).into_owned(),
             text("session.composer.send"),
             text("session.composer.stop"),
         )
+        .hint(text("session.composer.hint"))
         .status(status);
+        for picker in self.config_pickers(cx) {
+            composer = composer.setting(picker);
+        }
+        if let Some(usage) = self.usage(cx) {
+            composer = composer.usage(usage);
+        }
         div()
             .id("session-panel")
             .test_support()
@@ -578,10 +747,81 @@ impl Render for SessionPanel {
                     .flex()
                     .flex_col()
                     .gap(Space::Xs)
+                    // Found by its id and named by its words: the design system's alert is neither.
                     .children(problems.into_iter().enumerate().map(|(index, problem)| {
-                        Alert::new(("session-problem", index), AlertVariant::Destructive, problem)
+                        div()
+                            .id(("session-problem", index))
+                            .test_support()
+                            .role(Role::Alert)
+                            .aria_label(problem.clone())
+                            .child(Alert::new(
+                                ("session-problem-alert", index),
+                                AlertVariant::Destructive,
+                                problem,
+                            ))
                     }))
                     .child(composer),
             )
+    }
+}
+
+/// `options` in the agent's order, but those about the model (its settings, its speed) right
+/// after it, as ACP asks.
+fn ordered(options: &[ConfigOption]) -> Vec<ConfigOption> {
+    let by_model = |option: &ConfigOption| {
+        matches!(
+            option.category,
+            Some(ConfigCategory::ModelConfig | ConfigCategory::Speed)
+        )
+    };
+    let Some(model) = options
+        .iter()
+        .position(|option| option.category == Some(ConfigCategory::Model))
+    else {
+        return options.to_vec();
+    };
+    let mut ordered: Vec<ConfigOption> = Vec::with_capacity(options.len());
+    for (at, option) in options.iter().enumerate() {
+        if by_model(option) {
+            continue;
+        }
+        ordered.push(option.clone());
+        if at == model {
+            ordered.extend(options.iter().filter(|option| by_model(option)).cloned());
+        }
+    }
+    ordered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gargouille_model::agent::ConfigKind;
+
+    fn option(id: &str, category: Option<ConfigCategory>) -> ConfigOption {
+        ConfigOption {
+            id: id.into(),
+            name: id.into(),
+            description: None,
+            category,
+            kind: ConfigKind::Boolean { current: false },
+        }
+    }
+
+    #[test]
+    fn options_about_the_model_go_next_to_it() {
+        let options = [
+            option("mode", Some(ConfigCategory::Mode)),
+            option("effort", Some(ConfigCategory::ThoughtLevel)),
+            option("model", Some(ConfigCategory::Model)),
+            option("fast", Some(ConfigCategory::Speed)),
+            option("own", None),
+            option("context", Some(ConfigCategory::ModelConfig)),
+        ];
+        let ids: Vec<String> = ordered(&options).into_iter().map(|option| option.id).collect();
+        assert_eq!(ids, ["mode", "effort", "model", "fast", "context", "own"]);
+        // Without a model, the agent's order.
+        let ids: Vec<String> = ordered(&options[3..]).into_iter().map(|option| option.id).collect();
+        assert_eq!(ids, ["fast", "own", "context"]);
     }
 }

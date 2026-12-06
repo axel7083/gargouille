@@ -1548,6 +1548,7 @@ mod sessions {
         drop(open(&dir.db()));
         let db = dir.db();
         assert_uses(&db, crate::sessions::sql::LATEST, "session_entries_ref");
+        assert_uses(&db, crate::sessions::sql::ENTRY_BY_REF, "session_entries_ref");
         assert_uses(&db, crate::sessions::sql::LAST_MESSAGE, "session_entries_kind");
         assert_uses(&db, crate::sessions::sql::MESSAGE, "session_entries_ref");
         assert_uses(

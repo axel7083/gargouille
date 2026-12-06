@@ -39,7 +39,7 @@ outside it, such as a new major version or a new gpui-kit.
 | `similar` | `gargouille-ui`: the patch of a change an agent makes, and its counts | Already in the graph through gpui-kit, same version; the standard Rust text diff, maintained by mitsuhiko (insta, minijinja) |
 | `sha2` | `xtask`: checking the pinned Mesa build; `gargouille-store`: prompts' payloads stored once per content | RustCrypto |
 | `thiserror` | Error types of library crates | The standard derive for `std::error::Error` |
-| `tokio` | `gargouille-engine`: its runtime (network, timers, the blocking pool for SQLite); `gargouille-agent`: agent processes and their pipes, the grace periods when stopping them | tokio-rs organisation |
+| `tokio` | `gargouille-engine`: its runtime (network, timers, the blocking pool for SQLite); `gargouille-agent`: agent processes and their pipes, the grace periods when stopping them; `gargouille-source`'s tests: the HTTP client against servers on the loopback interface | tokio-rs organisation |
 | `tokio-util` (`compat`) | `gargouille-agent`: tokio's pipes as the futures I/O traits the ACP SDK reads and writes | tokio-rs organisation; already in the graph |
 | `toml` | `gargouille-engine`: `sources.toml`, `agents.toml` | toml-rs organisation |
 | `toml_edit` | `gargouille-engine`: changing `sources.toml` from the settings, and `agents.toml`, while keeping the user's comments, order and spacing | toml-rs organisation, like `toml`; shares its parser and writer crates |

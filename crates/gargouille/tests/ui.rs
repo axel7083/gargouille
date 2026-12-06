@@ -270,7 +270,7 @@ fn the_inbox_shows_what_needs_me(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     cx.update_window(window, |_, window, _| {
         let row = window.find(row_id(1));
-        assert_eq!(row.role(), Some(Role::ListItem));
+        assert_eq!(row.role(), Some(Role::ListBoxOption));
         assert_eq!(row.label(), Some("Change 1"));
         assert!(window.try_find(row_id(2)).is_none(), "subscribed: not in Needs me");
     })
@@ -346,7 +346,7 @@ fn ten_thousand_rows_render_only_what_is_visible(cx: &mut TestAppContext) {
     let started = std::time::Instant::now();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        let drawn = window.find_all_by_role(Role::ListItem).len();
+        let drawn = window.find_all_by_role(Role::ListBoxOption).len();
         assert!((1..100).contains(&drawn), "{drawn} rows drawn for 10 000");
     })
     .unwrap();

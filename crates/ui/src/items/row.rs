@@ -3,17 +3,14 @@ use std::rc::Rc;
 use gargouille_model::{ItemState, ItemType};
 use gpui_kit::StyleRefinement;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
-};
+use gpui_kit::{AnyElement, App, ClickEvent, ElementId, FontWeight, SharedString, Window, div};
 
 use gargouille_model::SourceIdentity;
 
 use super::{ItemIcon, ItemMark};
-use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _};
-use crate::{ContextMenu, Label, Menu};
+use crate::tokens::{ActiveDensity as _, Row, Space, Typography, TypographyExt as _};
+use crate::{Item, ItemSize, Label, Menu};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
@@ -22,7 +19,8 @@ type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 /// changed and its labels at the end. Always the density's [`Row::TwoLines`] height, so virtual
 /// lists can draw only what is visible.
 ///
-/// Follows [shadcn-svelte's item](https://www.shadcn-svelte.com/docs/components/item).
+/// An [`Item`] of size `Xs`, an [`option`](Item::option) of its list: follows
+/// [shadcn-svelte's item](https://www.shadcn-svelte.com/docs/components/item).
 #[derive(IntoElement)]
 pub struct ItemRow {
     style: StyleRefinement,
@@ -164,15 +162,12 @@ impl RenderOnce for ItemRow {
 
         let height = cx.density().row_height(Row::TwoLines);
         let theme = cx.theme();
-        let (fg, muted, active, hover) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.list_active,
-            theme.list_hover,
-        );
-        let radius = Radius::Md.get(cx);
+        let (fg, muted) = (theme.foreground, theme.muted_foreground);
         let id = self.id.clone();
-        let name = self.title.clone();
+        let name = match &self.state_label {
+            Some(state) => SharedString::from(format!("{}, {state}", self.title)),
+            None => self.title.clone(),
+        };
         let reason = if self.brief.is_some() { None } else { self.meta };
         let second = [self.reference, reason]
             .into_iter()
@@ -180,88 +175,68 @@ impl RenderOnce for ItemRow {
             .collect::<Vec<_>>()
             .join(" · ");
         let has_brief = self.brief.is_some();
-        let on_click = self.on_click;
-        let row = div()
-            .id(id.clone())
-            .test_support()
-            .role(Role::ListItem)
-            .aria_label(match &self.state_label {
-                Some(state) => SharedString::from(format!("{}, {state}", self.title)),
-                None => self.title.clone(),
-            })
-            .aria_selected(self.selected)
-            .h(height)
-            .w_full()
+        // What it is and where it comes from in one mark, as on its tab: the second line is left
+        // to what it says.
+        let mark = match self.source {
+            Some(source) => ItemMark::new(self.item_type, self.state, source).into_any_element(),
+            None => ItemIcon::new(self.item_type, self.state).into_any_element(),
+        };
+        let title = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(Space::Sm)
-            // An Islands list: no lines between rows; the chosen one is a rounded pill, inset.
-            .pl(Space::Xs)
-            .pr(Space::Sm)
-            .rounded(radius)
-            .when(self.selected, |row| row.bg(active))
-            .when(!self.selected, |row| row.hover(move |row| row.bg(hover)))
-            .when_some(on_click, |row, handler| {
+            .child(
+                Label::new(self.title)
+                    .id((id.clone(), "title"))
+                    .flex_1()
+                    .truncate()
+                    .text_color(if self.muted { muted } else { fg })
+                    // Unread is bold; nothing else marks it.
+                    .when(self.unread, |title| title.font_weight(FontWeight::SEMIBOLD)),
+            )
+            .children(self.time);
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
+            .when(!second.is_empty(), |line| {
+                line.child(
+                    Label::new(second.clone())
+                        .id((id.clone(), "meta"))
+                        .flex_shrink_0()
+                        .typography(Typography::Sm)
+                        .muted(true),
+                )
+            })
+            .children(
+                self.brief
+                    .map(|brief| brief_line((id.clone(), "brief"), &brief, !second.is_empty())),
+            )
+            // The brief takes what is left; without one, a spacer pushes the trailing ones.
+            .when(!has_brief, |line| line.child(div().flex_1()))
+            .children(self.trailing);
+        // An `Item` of a list (an Islands list: no lines between rows, the chosen one a rounded
+        // pill, inset), always the same height so virtual lists draw only what shows.
+        let mut row = Item::new(id)
+            .size(ItemSize::Xs)
+            .option()
+            .label(name)
+            .selected(self.selected)
+            .media(mark)
+            .title_element(title)
+            .description_element(line)
+            .when_some(self.on_click, |row, handler| {
                 row.on_click(move |event, window, cx| handler(event, window, cx))
             })
-            // What it is and where it comes from in one mark, as on its tab: the second line is
-            // left to what it says.
-            .child(match self.source {
-                Some(source) => ItemMark::new(self.item_type, self.state, source).into_any_element(),
-                None => ItemIcon::new(self.item_type, self.state).into_any_element(),
+            .when_some(self.menu, |row, menu| {
+                row.context_menu(move |window, cx| menu(window, cx))
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(Space::Sm)
-                            .child(
-                                Label::new(self.title)
-                                    .id((id.clone(), "title"))
-                                    .flex_1()
-                                    .truncate()
-                                    .text_color(if self.muted { muted } else { fg })
-                                    // Unread is bold; nothing else marks it.
-                                    .when(self.unread, |title| title.font_weight(FontWeight::SEMIBOLD)),
-                            )
-                            .children(self.time),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(Space::Xs)
-                            .when(!second.is_empty(), |line| {
-                                line.child(
-                                    Label::new(second.clone())
-                                        .id((id.clone(), "meta"))
-                                        .flex_shrink_0()
-                                        .typography(Typography::Sm)
-                                        .muted(true),
-                                )
-                            })
-                            .children(
-                                self.brief
-                                    .map(|brief| brief_line((id.clone(), "brief"), &brief, !second.is_empty())),
-                            )
-                            // The brief takes what is left; without one, a spacer pushes the trailing ones.
-                            .when(!has_brief, |line| line.child(div().flex_1()))
-                            .children(self.trailing),
-                    ),
-            );
-        let row = row.refine_style(&style);
-        match self.menu {
-            Some(menu) => {
-                ContextMenu::new((id, "menu"), name, row, move |window, cx| menu(window, cx)).into_any_element()
-            }
-            None => row.into_any_element(),
-        }
+            .h(height)
+            .w_full();
+        row.style().refine(&style);
+        row
     }
 }
 

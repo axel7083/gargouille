@@ -25,6 +25,8 @@ struct Script {
     tokens_seen: Mutex<Option<String>>,
     follow_up: Mutex<Option<Action>>,
     threads: Mutex<Vec<Option<String>>>,
+    /// The state each poll was given.
+    states: Mutex<Vec<FeedState>>,
 }
 
 struct FakeKind(Arc<Script>);
@@ -79,6 +81,7 @@ impl Connector for FakeConnector {
         state: &'a FeedState,
     ) -> BoxFuture<'a, gargouille_source::Result<Poll>> {
         let next = self.0.polls.lock().unwrap().pop_front();
+        self.0.states.lock().unwrap().push(state.clone());
         let state = state.clone();
         Box::pin(async move { next.unwrap_or_else(|| Ok(unchanged(state))) })
     }
@@ -499,6 +502,63 @@ fn a_failing_source_is_reported_in_the_status() {
             .error
             .as_deref()
             .is_some_and(|e| e.contains("VPN down"))
+    );
+}
+
+/// A source reads again only what changed since what the store has (GitHub's subjects, #51):
+/// after a restart, the stored versions reach the feed; a poll failing half-way (a subject read
+/// refused) stores nothing; a stand-in for an item not read again replaces nothing.
+#[test]
+fn a_feed_knows_what_is_stored_across_restarts_and_a_failed_poll_replaces_nothing() {
+    let dir = TempDir::new();
+    let first = Arc::new(Script::default());
+    let mut merged = entry(1, Reason::Comment, Timestamp(100));
+    merged.item.state = ItemState::Merged;
+    merged.item.author_is_bot = true;
+    first.polls.lock().unwrap().push_back(Ok(poll(vec![merged], "e1")));
+    let engine = start_idle(&dir, &first);
+    futures::executor::block_on(engine.sync_once()).unwrap();
+    drop(engine);
+
+    // A new process.
+    let second = Arc::new(Script::default());
+    let mut stand_in = entry(1, Reason::Comment, Timestamp(100));
+    stand_in.item.state = ItemState::Unknown;
+    stand_in.keep_stored_item = true;
+    // Read since: what the feed says of the entry is still taken, only the item is kept.
+    stand_in.unread = false;
+    second.polls.lock().unwrap().extend([
+        Err(SourceError::RateLimited { reset_at: None }),
+        Ok(poll(vec![stand_in], "e2")),
+    ]);
+    let engine = start_idle(&dir, &second);
+    futures::executor::block_on(engine.sync_once()).unwrap();
+    let failed = engine.status().borrow().feeds["inbox"].error.clone();
+    futures::executor::block_on(engine.sync_once()).unwrap();
+    let recovered = engine.status().borrow().feeds["inbox"].error.clone();
+
+    let states = second.states.lock().unwrap().clone();
+    assert_eq!(states.len(), 2);
+    for state in &states {
+        assert_eq!(state.known.get(&key(1)), Some(&Timestamp(100)), "the stored version");
+        assert_eq!(
+            state.etag.as_deref(),
+            Some("e1"),
+            "the stored ETag, past the failed poll too"
+        );
+    }
+    assert!(
+        failed.is_some_and(|error| error.contains("rate")),
+        "the failure is reported"
+    );
+    assert_eq!(recovered, None, "and cleared once a poll succeeds");
+    let rows = inbox(&engine, InboxQuery::default());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].item.state, ItemState::Merged);
+    assert!(rows[0].item.author_is_bot);
+    assert!(
+        !rows[0].unread,
+        "the feed's own fields are still taken from the stand-in"
     );
 }
 

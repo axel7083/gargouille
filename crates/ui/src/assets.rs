@@ -46,6 +46,10 @@ icon_assets!(
         SquarePlus,
         Ticket,
         TicketCheck,
+        // Renaming something: a session, a view.
+        Pencil,
+        // Ending a session for good (closing it, not stopping a turn).
+        Power,
     ]
 );
 
@@ -98,6 +102,8 @@ mod tests {
         for path in [
             gpui_kit::assets::IconName::GitPullRequest.path(),
             gpui_kit::assets::IconName::Ticket.path(),
+            gpui_kit::assets::IconName::Pencil.path(),
+            gpui_kit::assets::IconName::Power.path(),
             gpui_kit::component::IconName::Inbox.path(),
         ] {
             assert!(Assets.load(&path).unwrap().is_some_and(|svg| !svg.is_empty()), "{path}");

@@ -14,10 +14,15 @@ use gpui_kit::{
 use crate::state::{Bridge, ItemModel};
 use crate::text;
 
+/// What starting a session about an item does.
+type WorkHandler = std::rc::Rc<dyn Fn(&gargouille_model::ItemKey, &mut Window, &mut gpui_kit::App)>;
+
 /// The panel showing one item. Several panels may show the same [`ItemModel`].
 pub struct ItemPanel {
     bridge: Entity<Bridge>,
     model: Entity<ItemModel>,
+    /// "Work on this with an agent".
+    on_work: Option<WorkHandler>,
     /// The write in flight (done, reopen): dropping the panel cancels waiting for it.
     pending: Option<Task<()>>,
     /// What the last write said went wrong.
@@ -41,10 +46,22 @@ impl ItemPanel {
         Self {
             bridge,
             model,
+            on_work: None,
             pending: None,
             error: None,
             _model: observe,
         }
+    }
+
+    /// Offers "Work on this with an agent", which `handler` does (it starts a session about the
+    /// item).
+    #[must_use]
+    pub fn on_work_with_agent(
+        mut self,
+        handler: impl Fn(&gargouille_model::ItemKey, &mut Window, &mut gpui_kit::App) + 'static,
+    ) -> Self {
+        self.on_work = Some(std::rc::Rc::new(handler));
+        self
     }
 
     /// The item shown.
@@ -117,7 +134,15 @@ impl ItemPanel {
                             .small()
                             .ghost()
                             .on_click(move |_, _, cx| cx.open_url(&url)),
-                    ),
+                    )
+                    .children(self.on_work.clone().map(|handler| {
+                        let key = item.key.clone();
+                        Button::new("item-work")
+                            .label(text("item.work"))
+                            .small()
+                            .ghost()
+                            .on_click(move |_, window, cx| handler(&key, window, cx))
+                    })),
             )
             .children(self.error.clone().map(|error| {
                 Label::new(error)

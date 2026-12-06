@@ -454,6 +454,8 @@ session.background.output:
   en: "Output of %{title}"
 session.background.reading:
   en: Reading the output…
+session.background.read_again:
+  en: Read the output again
 session.background.earlier:
   en: Earlier output is not shown.
 session.background.subagent:

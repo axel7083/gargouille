@@ -3,7 +3,8 @@
 //! shared [`SessionModel`]; every action goes through the engine.
 //!
 //! A terminal's output is read only when the user opens it (`engine.terminal_output`), again when
-//! more arrives while it is open, and shown as text: its control sequences are dropped, never
+//! more arrives while it is open (a first read that failed says why, and is read again when the
+//! user asks), and shown as text: its control sequences are dropped, never
 //! interpreted, and only its last [`OUTPUT_SHOWN`] bytes are drawn.
 
 use std::collections::HashMap;
@@ -38,8 +39,63 @@ struct Output {
     read_at: Option<(u64, u64)>,
     /// The output as shown; `None` until read.
     text: Option<SharedString>,
+    /// Why it could not be read, before it ever was; read again only when the user asks.
+    failed: Option<SharedString>,
     /// The read on its way.
     reading: Option<Task<()>>,
+}
+
+/// What an opened terminal's output shows.
+#[derive(Debug, PartialEq)]
+enum OutputShown<'a> {
+    /// Its first read is on its way.
+    Reading,
+    /// Its first read failed: why.
+    Failed(&'a SharedString),
+    /// Its text, as last read.
+    Text(&'a SharedString),
+}
+
+impl Output {
+    /// An output opened, not read yet.
+    fn new() -> Self {
+        Self {
+            read_at: None,
+            text: None,
+            failed: None,
+            reading: None,
+        }
+    }
+
+    /// Takes what a read at `at` (the terminal's bytes kept and dropped then) brought; what the
+    /// panel says of it: a read that failed after one that worked (its text stays). A first read
+    /// that failed is said under the terminal, until the user reads it again.
+    fn read(&mut self, at: (u64, u64), read: gargouille_engine::Result<Option<Vec<u8>>>) -> Option<SharedString> {
+        self.reading = None;
+        self.read_at = Some(at);
+        match read {
+            Ok(bytes) => {
+                let (shown, cut) = shown_output(&bytes.unwrap_or_default(), OUTPUT_SHOWN);
+                self.text = Some(code_block(&shown, cut || at.1 > 0).into());
+                self.failed = None;
+                None
+            }
+            Err(error) if self.text.is_none() => {
+                self.failed = Some(explain(&error));
+                None
+            }
+            Err(error) => Some(explain(&error)),
+        }
+    }
+
+    /// What it shows.
+    fn shown(&self) -> OutputShown<'_> {
+        match (&self.text, &self.failed) {
+            (Some(text), _) => OutputShown::Text(text),
+            (None, Some(failed)) if self.reading.is_none() => OutputShown::Failed(failed),
+            (None, _) => OutputShown::Reading,
+        }
+    }
 }
 
 /// The details of one open session.
@@ -120,16 +176,20 @@ impl SessionDetails {
         let Some(terminal) = self.terminal(seq, cx) else {
             return;
         };
-        self.outputs.insert(
-            seq,
-            Output {
-                read_at: None,
-                text: None,
-                reading: None,
-            },
-        );
+        self.outputs.insert(seq, Output::new());
         self.read_output(seq, (terminal.output_bytes, terminal.output_dropped), cx);
         cx.notify();
+    }
+
+    /// Reads again the output of the terminal at entry `seq`, whose first read failed.
+    pub fn retry_output(&mut self, seq: i64, cx: &mut Context<Self>) {
+        let Some(terminal) = self.terminal(seq, cx) else {
+            return;
+        };
+        if self.outputs.get(&seq).is_some_and(|output| output.reading.is_none()) {
+            self.read_output(seq, (terminal.output_bytes, terminal.output_dropped), cx);
+            cx.notify();
+        }
     }
 
     /// Reads the output of the terminal at entry `seq`, which had `at` bytes kept and dropped.
@@ -142,14 +202,8 @@ impl SessionDetails {
                 let Some(output) = details.outputs.get_mut(&seq) else {
                     return;
                 };
-                output.reading = None;
-                output.read_at = Some(at);
-                match read {
-                    Ok(bytes) => {
-                        let (shown, cut) = shown_output(&bytes.unwrap_or_default(), OUTPUT_SHOWN);
-                        output.text = Some(code_block(&shown, cut || at.1 > 0).into());
-                    }
-                    Err(error) => details.error = Some(explain(&error)),
+                if let Some(error) = output.read(at, read) {
+                    details.error = Some(error);
                 }
                 // More may have arrived meanwhile.
                 details.model_changed(cx);
@@ -231,12 +285,7 @@ impl SessionDetails {
             let (dot, label) = agent_state(child.status, state.as_ref(), child.unread);
             let title: SharedString = session_title(child).into();
             let key = child.key;
-            let live = matches!(state, Some(SessionState::Running | SessionState::RequiresAction));
-            let cancel = child
-                .subagent
-                .as_ref()
-                .is_some_and(|subagent| subagent.capabilities.cancel)
-                && live;
+            let cancel = subagent_cancellable(child);
             let mut item = Item::new(ElementId::Name(id.clone().into()))
                 .size(ItemSize::Sm)
                 .title(title.clone())
@@ -459,8 +508,8 @@ impl SessionDetails {
                 .on_click(cx.listener(move |details, _, _, cx| details.cancel_terminal(&terminal_id, cx))),
             );
         }
-        let output = open.map(|output| match &output.text {
-            Some(shown) => div()
+        let output = open.map(|output| match output.shown() {
+            OutputShown::Text(shown) => div()
                 .id(element("text"))
                 .test_support()
                 .role(Role::Log)
@@ -468,13 +517,55 @@ impl SessionDetails {
                 .px(Space::Xs)
                 .child(Markdown::new(element("markdown"), shown.clone()))
                 .into_any_element(),
-            None => Label::secondary(text("session.background.reading"))
+            OutputShown::Failed(failed) => div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(Space::Xxs)
+                .px(Space::Xs)
+                .child(
+                    // Found by its id and named by its words: the design system's alert is neither.
+                    div()
+                        .id(element("failed"))
+                        .test_support()
+                        .role(Role::Alert)
+                        .aria_label(failed.clone())
+                        .w_full()
+                        .child(Alert::new(element("alert"), AlertVariant::Destructive, failed.clone())),
+                )
+                .child(
+                    Button::new(element("retry"), text("session.background.read_again"))
+                        .variant(ButtonVariant::Outline)
+                        .size(ControlSize::Sm)
+                        .on_click(cx.listener(move |details, _, _, cx| details.retry_output(seq, cx))),
+                )
+                .into_any_element(),
+            OutputShown::Reading => Label::secondary(text("session.background.reading"))
                 .id(element("reading"))
                 .px(Space::Xs)
                 .into_any_element(),
         });
         div().flex().flex_col().child(item).children(output).into_any_element()
     }
+}
+
+/// Whether sub-agent `child` may be cancelled: its parent says it may be, and it works (as its
+/// tab says: only while an agent runs for it, never on a state stored before a detach or close).
+fn subagent_cancellable(child: &SessionSummary) -> bool {
+    if child.status != SessionStatus::Open {
+        return false;
+    }
+    let state = child
+        .subagent
+        .as_ref()
+        .and_then(|subagent| subagent.state.as_ref())
+        .map(crate::state::subagent_state);
+    let live = matches!(state, Some(SessionState::Running | SessionState::RequiresAction));
+    child
+        .subagent
+        .as_ref()
+        .is_some_and(|subagent| subagent.capabilities.cancel)
+        && live
 }
 
 /// A status as a tag at the end of a row.
@@ -543,7 +634,8 @@ pub(crate) fn cost_said(amount: f64, currency: &str) -> String {
 /// A terminal's output as text: decoded (bytes that are not UTF-8 replaced), its control
 /// sequences dropped (colours, cursor moves, titles: never interpreted), a carriage return
 /// starting a line, other control characters but tabs dropped; then only its last `limit` bytes,
-/// from a line's start. Whether its start was cut.
+/// from a line's start (the end of its last line when that line alone is longer). Whether its
+/// start was cut.
 pub(crate) fn shown_output(bytes: &[u8], limit: usize) -> (String, bool) {
     let decoded = String::from_utf8_lossy(bytes);
     let mut shown = String::with_capacity(decoded.len().min(limit * 2));
@@ -570,8 +662,11 @@ pub(crate) fn shown_output(bytes: &[u8], limit: usize) -> (String, bool) {
     while !shown.is_char_boundary(start) {
         start += 1;
     }
-    // From the next line's start, when there is one.
-    if let Some(line) = shown[start..].find('\n') {
+    // From the next line's start, when there is one with something on it: else the end of a
+    // line longer than the limit.
+    if let Some(line) = shown[start..].find('\n')
+        && !shown[start + line + 1..].trim_end_matches('\n').is_empty()
+    {
         start += line + 1;
     }
     (shown[start..].to_owned(), true)
@@ -702,6 +797,100 @@ mod tests {
         assert!(shown.len() <= 40);
         assert!(shown.starts_with("line "));
         assert!(shown.ends_with("line 99\n"));
+    }
+
+    #[test]
+    fn a_last_line_longer_than_the_limit_shows_its_end() {
+        let line = "x".repeat(100);
+        for (output, end) in [
+            (format!("{line}\n"), format!("{}\n", "x".repeat(39))),
+            (line.clone(), "x".repeat(40)),
+            (format!("before\n{line}\n"), format!("{}\n", "x".repeat(39))),
+            (format!("before\n{line}\n\n"), format!("{}\n\n", "x".repeat(38))),
+        ] {
+            let (shown, cut) = shown_output(output.as_bytes(), 40);
+            assert!(cut, "{output:?}");
+            assert_eq!(shown, end, "its end, not nothing: {output:?}");
+        }
+        // A line that fits after the cut: from its start.
+        let (shown, cut) = shown_output(format!("{line}\nlast line\n").as_bytes(), 40);
+        assert!(cut);
+        assert_eq!(shown, "last line\n");
+    }
+
+    #[test]
+    fn a_first_read_that_failed_says_why_until_read_again() {
+        let mut output = Output::new();
+        assert_eq!(output.shown(), OutputShown::Reading);
+        let said = output.read((5, 0), Err(gargouille_engine::Error::Stopped));
+        assert_eq!(said, None, "said under the terminal, not again in the panel");
+        assert_ne!(
+            output.shown(),
+            OutputShown::Reading,
+            "not read: never \"Reading\" forever"
+        );
+        assert_eq!(output.shown(), OutputShown::Failed(&"the engine stopped".into()));
+        assert_eq!(
+            output.read_at,
+            Some((5, 0)),
+            "the same bytes are not read again on their own"
+        );
+        assert!(output.reading.is_none());
+        // Read again, it works: its text.
+        let said = output.read((5, 0), Ok(Some(b"ready\n".to_vec())));
+        assert_eq!(said, None);
+        assert!(matches!(output.shown(), OutputShown::Text(text) if text.contains("ready")));
+        // A later read that fails keeps the text, and the panel says why.
+        let said = output.read((9, 0), Err(gargouille_engine::Error::Stopped));
+        assert_eq!(said.as_deref(), Some("the engine stopped"));
+        assert!(matches!(output.shown(), OutputShown::Text(text) if text.contains("ready")));
+    }
+
+    #[test]
+    fn a_sub_agent_is_cancelled_only_while_open_and_working() {
+        let child = |status, state, cancel| SessionSummary {
+            key: SessionKey(2),
+            agent: "fake".into(),
+            agent_session: gargouille_model::agent::SessionId("s-child".into()),
+            folder: "/tmp".into(),
+            additional_directories: Vec::new(),
+            about: None,
+            title: None,
+            agent_title: None,
+            created_at: gargouille_model::Timestamp(0),
+            updated_at: gargouille_model::Timestamp(0),
+            last_message_at: None,
+            done_at: None,
+            unread: false,
+            system_prompt_sent: None,
+            status,
+            parent: Some(SessionKey(1)),
+            subagent: Some(gargouille_model::agent::Subagent {
+                title: None,
+                description: None,
+                capabilities: gargouille_model::agent::SubagentCapabilities { cancel },
+                state: Some(state),
+            }),
+            background: None,
+        };
+        let running = gargouille_model::agent::SubagentState::Running;
+        let waits = gargouille_model::agent::SubagentState::RequiresAction;
+        let idle = gargouille_model::agent::SubagentState::Idle { stop_reason: None };
+        assert!(subagent_cancellable(&child(SessionStatus::Open, running.clone(), true)));
+        assert!(subagent_cancellable(&child(SessionStatus::Open, waits, true)));
+        assert!(!subagent_cancellable(&child(
+            SessionStatus::Open,
+            running.clone(),
+            false
+        )));
+        assert!(!subagent_cancellable(&child(SessionStatus::Open, idle, true)));
+        // Its stored state was running, but no agent runs for it any more.
+        assert!(!subagent_cancellable(&child(
+            SessionStatus::Detached,
+            running.clone(),
+            true
+        )));
+        assert!(!subagent_cancellable(&child(SessionStatus::Closed, running, true)));
     }
 
     #[test]

@@ -376,8 +376,13 @@ fn subagent_reads(
     everything: bool,
 ) -> Vec<SessionKey> {
     let Some(top) = top else {
-        // The list was not read again: nothing of it changed, but a first read.
-        return parents.iter().filter(|(_, due)| *due).map(|(key, _)| *key).collect();
+        // The list was not read again (or could not be): nothing of it changed, but a first
+        // read; every one's when changes were missed.
+        return parents
+            .iter()
+            .filter(|(_, due)| *due || everything)
+            .map(|(key, _)| *key)
+            .collect();
     };
     let sessions: Vec<&str> = touched
         .iter()
@@ -435,14 +440,10 @@ async fn read_windows(engine: &Engine, reads: Vec<(SessionKey, SessionRead)>) ->
             SessionRead::Head => Window::Last(0),
         };
         let transcript = engine.session_window(key, window).await;
-        let listed = match &transcript {
-            Ok(Some(transcript)) => transcript.summary.background.as_deref(),
-            _ => None,
-        };
-        let background = if sessions::names_entries(listed) {
-            Some(engine.background_entries(key).await)
-        } else {
-            Some(Ok(Vec::new()))
+        let background = match reads_background(&transcript) {
+            Some(true) => Some(engine.background_entries(key).await),
+            Some(false) => Some(Ok(Vec::new())),
+            None => None,
         };
         windows.push(SessionWindow {
             key,
@@ -453,6 +454,19 @@ async fn read_windows(engine: &Engine, reads: Vec<(SessionKey, SessionRead)>) ->
         });
     }
     windows
+}
+
+/// Whether a round reads the entries of the background list `transcript` read: `Some(true)` when
+/// the list names tool calls or terminals, `Some(false)` when it names none (nothing to hold);
+/// `None` when the transcript could not be read: what is held stays.
+fn reads_background(
+    transcript: &gargouille_engine::Result<Option<gargouille_model::agent::Transcript>>,
+) -> Option<bool> {
+    match transcript {
+        Ok(Some(transcript)) => Some(sessions::names_entries(transcript.summary.background.as_deref())),
+        Ok(None) => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// Applies the engine's changes, a batch at a time; reads the window of a session opened
@@ -910,5 +924,13 @@ mod tests {
             [parent]
         );
         assert_eq!(subagent_reads(&[(parent, false)], &[], Some(&top), true), [parent]);
+        // Changes were missed and the list could not be read: every one's all the same.
+        assert_eq!(subagent_reads(&parents, &[], None, true), [parent, other]);
+    }
+
+    #[test]
+    fn a_transcript_that_could_not_be_read_keeps_the_background_held() {
+        assert_eq!(reads_background(&Err(gargouille_engine::Error::Stopped)), None);
+        assert_eq!(reads_background(&Ok(None)), Some(false), "not stored: nothing to hold");
     }
 }

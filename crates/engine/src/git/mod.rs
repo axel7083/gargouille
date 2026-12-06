@@ -84,7 +84,7 @@ pub(crate) struct Worktrees {
     /// One clone at a time.
     cloning: tokio::sync::Mutex<()>,
     /// The sessions whose background work ending is snapshotted.
-    background: background::Background,
+    background: Arc<background::Background>,
     /// Names worktrees apart.
     next: AtomicU64,
 }
@@ -106,7 +106,7 @@ impl Worktrees {
             tokens: RwLock::default(),
             locks: Mutex::default(),
             cloning: tokio::sync::Mutex::const_new(()),
-            background: background::Background::default(),
+            background: Arc::default(),
             next: AtomicU64::new(0),
         }
     }
@@ -327,12 +327,15 @@ pub(crate) async fn session_started(shared: &Shared, key: SessionKey, worktree: 
 pub(crate) struct Turn {
     worktree: Option<Worktree>,
     remote_refs: Option<BTreeMap<String, String>>,
+    /// Counted as running for background snapshots until its end, or until dropped.
+    turning: background::Turning,
 }
 
 /// Session `key` starts a turn: once the previous turn's end is done, what its end compares with.
 pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
-    // A background snapshot waiting is cancelled: the turn's end snapshots the worktree.
-    shared.git.background.turn_starts(key);
+    // A background snapshot waiting is cancelled: the turn's end snapshots the worktree. First,
+    // so that this returning or not (dropped meanwhile), the turn stops counting once it goes.
+    let turning = shared.git.background.turn_starts(key);
     let lock = shared.git.lock(key);
     let _held = lock.lock().await;
     let worktree = match shared.store(move |store| store.read(|r| r.session_worktree(key))).await {
@@ -358,7 +361,11 @@ pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
         },
         None => None,
     };
-    Turn { worktree, remote_refs }
+    Turn {
+        worktree,
+        remote_refs,
+        turning,
+    }
 }
 
 /// Session `key`'s turn ended (its agent idle; what it told written): its worktree snapshotted,
@@ -366,7 +373,7 @@ pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
 /// before anything else of the session's git work: this returns once it holds the session's lock.
 pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn) {
     // Background work ending from now on is snapshotted after this one.
-    shared.git.background.turn_ended(key);
+    turn.turning.end();
     let held = shared.git.lock(key).lock_owned().await;
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
@@ -433,24 +440,25 @@ impl Watcher {
 
     /// The agent told `update` about the session, in order: the first ending of a batch starts
     /// its snapshot, after a while ([`background::DEBOUNCE`]).
+    /// What cannot matter (most of what an agent streams) is let through first, without a look
+    /// at the sessions followed.
     pub(crate) fn observed(&self, update: &Update) {
+        if !background::concerns(update) {
+            return;
+        }
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
         let Some(batch) = shared.git.background.observed(self.key, self.epoch, update) else {
             return;
         };
-        let task = BatchTask {
-            shared: Arc::clone(&shared),
-            key: self.key,
-        };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
-                runtime.spawn(background_ended(task, batch));
+                runtime.spawn(background_ended(shared, self.key, batch));
             }
             // No runtime (the engine stopping): the batch is dropped.
             Err(_) => {
-                shared.git.background.due(self.key, batch);
+                shared.git.background.due(self.key, batch.number());
             }
         }
     }
@@ -464,31 +472,24 @@ impl Drop for Watcher {
     }
 }
 
-/// A background snapshot's task, told done when dropped (however it returns, or if it never
-/// runs).
-struct BatchTask {
-    shared: Arc<Shared>,
-    key: SessionKey,
-}
-
-impl Drop for BatchTask {
-    fn drop(&mut self) {
-        self.shared.git.background.task_done(self.key);
-    }
-}
-
 /// Batch `batch` of background work ended in session `key`: after a while, its worktree
 /// snapshotted under its lock, unless a turn started meanwhile (its end snapshots it), the agent
-/// works (when it tells idle), or the session was deleted.
-async fn background_ended(task: BatchTask, batch: u64) {
-    let (shared, key) = (&task.shared, task.key);
-    shared.git.background.debounce().await;
+/// works (when it tells idle), or the session was deleted: cancelled, it returns at once.
+async fn background_ended(shared: Arc<Shared>, key: SessionKey, mut batch: background::Batch) {
+    let shared = &shared;
+    if !shared.git.background.debounce(&mut batch).await {
+        return;
+    }
     // Its lock looked up while the batch waits: a session deleted meanwhile gets none again.
-    let Some(lock) = shared.git.background.waiting(key, batch, || shared.git.lock(key)) else {
+    let Some(lock) = shared
+        .git
+        .background
+        .waiting(key, batch.number(), || shared.git.lock(key))
+    else {
         return;
     };
     let _held = lock.lock().await;
-    if !shared.git.background.due(key, batch) {
+    if !shared.git.background.due(key, batch.number()) {
         return;
     }
     let Some(worktree) = worktree_of(shared, key).await else {

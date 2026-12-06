@@ -2,13 +2,17 @@ use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::tab::{Tab as KitTab, TabBar as KitTabBar, TabVariant as KitVariant};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ClickEvent, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, KeyDownEvent, Role, SharedString, TestSupportExt as _, Window,
+    div,
+};
 
 use crate::Label;
+use crate::keyboard;
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, TypographyExt as _};
 use crate::{Button, ButtonVariant};
@@ -174,11 +178,11 @@ fn tab_id(bar: &ElementId, part: &str, index: usize) -> ElementId {
 }
 
 impl RenderOnce for TabBar {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
         if self.variant == TabVariant::Editor {
-            return editor_tabs(self, &style, cx).into_any_element();
+            return editor_tabs(self, &style, window, cx).into_any_element();
         }
         let size: ControlSize = cx.density().size();
         let variant = match self.variant {
@@ -247,7 +251,12 @@ impl Styled for TabBar {
 
 /// Editor tabs, as the Islands look draws them: rounded, the chosen one outlined on a quiet
 /// fill, the others plain until hovered. Drawn here: gpui-kit's tabs are square.
-fn editor_tabs(bar: TabBar, style: &StyleRefinement, cx: &App) -> impl IntoElement {
+///
+/// From the keyboard, the WAI-ARIA [tabs](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/) with
+/// the choice following the focus: the chosen tab is the bar's one tab stop; Left, Right, Home
+/// and End choose the previous, next, first or last tab and focus it; Delete closes the tab
+/// focused, if it can be closed.
+fn editor_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let size: ControlSize = cx.density().size();
     let theme = cx.theme();
     let (fg, muted, border, hover) = (theme.foreground, theme.muted_foreground, theme.input, theme.list_hover);
@@ -255,64 +264,83 @@ fn editor_tabs(bar: TabBar, style: &StyleRefinement, cx: &App) -> impl IntoEleme
     let radius = Radius::Lg.get(cx);
     let on_select = bar.on_select;
     let bar_id = bar.id.clone();
-    let tabs = bar.tabs.into_iter().enumerate().map(|(index, tab)| {
-        let selected = index == bar.selected;
-        let close = tab.on_close.map(|(label, handler)| {
-            Button::icon(tab_id(&bar_id, "close", index), IconName::Close, label)
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
-                .on_click(move |event, window, cx| {
-                    // Closing a tab does not also choose it.
-                    cx.stop_propagation();
-                    handler(event, window, cx);
+    let count = bar.tabs.len();
+    // Each tab's focus, kept with it; only the chosen one is a tab stop.
+    let stops: Vec<(FocusHandle, bool)> = (0..count)
+        .map(|index| keyboard::tab_stop(&tab_id(&bar_id, "tab", index), window, cx))
+        .collect();
+    let handles: Rc<Vec<FocusHandle>> = Rc::new(stops.iter().map(|(focus, _)| focus.clone()).collect());
+    let tabs: Vec<_> = bar
+        .tabs
+        .into_iter()
+        .zip(stops)
+        .enumerate()
+        .map(|(index, (tab, (focus, ring)))| {
+            let selected = index == bar.selected;
+            let delete = tab.on_close.as_ref().map(|(_, handler)| handler.clone());
+            let close = tab.on_close.map(|(label, handler)| {
+                Button::icon(tab_id(&bar_id, "close", index), IconName::Close, label)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm)
+                    // Delete on the tab closes it: one tab stop for the bar.
+                    .tab_stop(false)
+                    .on_click(move |event, window, cx| {
+                        // Closing a tab does not also choose it.
+                        cx.stop_propagation();
+                        handler(event, window, cx);
+                    })
+            });
+            let on_select = on_select.clone();
+            let keys = (on_select.clone(), handles.clone());
+            div()
+                .id(tab_id(&bar_id, "tab", index))
+                .test_support()
+                .role(Role::Tab)
+                .aria_label(tab.label.clone())
+                .aria_selected(selected)
+                .h(size.height())
+                // Tabs share the bar: past its width they shrink, their labels truncated, as an
+                // editor's do.
+                .min_w_0()
+                .max_w(crate::tokens::Width::Sidebar)
+                .flex()
+                .items_center()
+                .gap(Space::Xs)
+                .pl(Space::Sm)
+                .pr(if close.is_some() { Space::Xxs } else { Space::Sm })
+                .rounded(radius)
+                .border_1()
+                .border_color(if selected {
+                    border
+                } else {
+                    gpui_kit::transparent_black()
                 })
-        });
-        let on_select = on_select.clone();
-        div()
-            .id(tab_id(&bar_id, "tab", index))
-            .test_support()
-            .role(Role::Tab)
-            .aria_label(tab.label.clone())
-            .aria_selected(selected)
-            .h(size.height())
-            // Tabs share the bar: past its width they shrink, their labels truncated, as an
-            // editor's do.
-            .min_w_0()
-            .max_w(crate::tokens::Width::Sidebar)
-            .flex()
-            .items_center()
-            .gap(Space::Xs)
-            .pl(Space::Sm)
-            .pr(if close.is_some() { Space::Xxs } else { Space::Sm })
-            .rounded(radius)
-            .border_1()
-            .border_color(if selected {
-                border
-            } else {
-                gpui_kit::transparent_black()
-            })
-            .when(selected, |tab| tab.bg(fill))
-            .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover)))
-            .when_some(on_select, |tab, handler| {
-                tab.on_click(move |_, window, cx| handler(&index, window, cx))
-            })
-            // Its leading element, if any, instead of its icon, as the other variants.
-            .map(|row| match (tab.leading, tab.icon) {
-                (Some(leading), _) => row.child(SuffixSlot(leading)),
-                (None, Some(icon)) => row.child(Icon::new(icon).text_color(if selected { fg } else { muted })),
-                (None, None) => row,
-            })
-            .child(
-                Label::new(tab.label)
-                    .id(tab_id(&bar_id, "label", index))
-                    .min_w_0()
-                    .truncate()
-                    .typography(size.typography())
-                    .text_color(if selected { fg } else { muted }),
-            )
-            .children(tab.suffix.map(SuffixSlot))
-            .children(close)
-    });
+                .when(selected, |tab| tab.bg(fill))
+                .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover)))
+                .when_some(on_select, |tab, handler| {
+                    tab.on_click(move |_, window, cx| handler(&index, window, cx))
+                })
+                .track_focus(&focus.tab_stop(selected))
+                .on_key_down(tab_keys(index, keys, delete))
+                .when(ring, |tab| tab.focus_ring_style(window, cx))
+                // Its leading element, if any, instead of its icon, as the other variants.
+                .map(|row| match (tab.leading, tab.icon) {
+                    (Some(leading), _) => row.child(SuffixSlot(leading)),
+                    (None, Some(icon)) => row.child(Icon::new(icon).text_color(if selected { fg } else { muted })),
+                    (None, None) => row,
+                })
+                .child(
+                    Label::new(tab.label)
+                        .id(tab_id(&bar_id, "label", index))
+                        .min_w_0()
+                        .truncate()
+                        .typography(size.typography())
+                        .text_color(if selected { fg } else { muted }),
+                )
+                .children(tab.suffix.map(SuffixSlot))
+                .children(close)
+        })
+        .collect();
     div()
         .id(bar.id)
         .test_support()
@@ -330,6 +358,28 @@ fn editor_tabs(bar: TabBar, style: &StyleRefinement, cx: &App) -> impl IntoEleme
         .child(div().flex_1())
         .children(bar.trailing)
         .refine_style(style)
+}
+
+/// The keys of the editor tab `index`: the arrows choose and focus another (`keys`: what choosing
+/// does, the tabs' focus), Delete closes it (`delete`).
+fn tab_keys(
+    index: usize,
+    keys: (Option<SelectHandler>, Rc<Vec<FocusHandle>>),
+    delete: Option<CloseHandler>,
+) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
+    move |event, window, cx| {
+        let (on_select, handles) = &keys;
+        if let Some(to) = keyboard::moves_across(event).map(|to| to.from(index, handles.len())) {
+            cx.stop_propagation();
+            if let Some(handler) = on_select {
+                handler(&to, window, cx);
+            }
+            window.focus(&handles[to], cx);
+        } else if let Some(handler) = delete.as_ref().filter(|_| keyboard::deletes(event)) {
+            cx.stop_propagation();
+            handler(&ClickEvent::default(), window, cx);
+        }
+    }
 }
 
 /// A tab's suffix, built when drawn.

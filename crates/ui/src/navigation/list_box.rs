@@ -4,7 +4,8 @@ use gpui_kit::StyleRefinement;
 use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ElementId, FocusHandle, MouseButton, Role, SharedString, TestSupportExt as _, Window, div,
+    AnyElement, App, ElementId, FocusHandle, MouseButton, Role, SharedString, TestSupportExt as _, WeakFocusHandle,
+    Window, div,
 };
 
 use gpui_kit::component::menu::ShowContextMenu;
@@ -14,17 +15,53 @@ use crate::tokens::Radius;
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 
-/// The menu of the option the keys are on, in the list that has the keyboard: the handle its
-/// [`ContextMenu`](crate::ContextMenu) takes Shift+F10 through. Set by the option as it draws.
+/// The menus Shift+F10 opens: per list that has the focus, the handle its selected option's
+/// [`ContextMenu`](crate::ContextMenu) takes Shift+F10 through. A focused list starts its entry
+/// as it draws, its selected option fills it as it draws, after it: per list, so that lists in
+/// other windows keep theirs.
 #[derive(Default)]
-struct OptionMenu(Option<FocusHandle>);
+struct OptionMenus {
+    /// The focused list drawing its options, if any.
+    drawing: Option<WeakFocusHandle>,
+    /// Per list, its selected option's menu; handles, so that those gone are dropped.
+    menus: Vec<(WeakFocusHandle, WeakFocusHandle)>,
+}
 
-impl gpui_kit::Global for OptionMenu {}
+impl OptionMenus {
+    fn take(&mut self, list: &WeakFocusHandle) -> Option<WeakFocusHandle> {
+        self.menus
+            .retain(|(list, menu)| list.upgrade().is_some() && menu.upgrade().is_some());
+        let at = self.menus.iter().position(|(entry, _)| entry == list)?;
+        Some(self.menus.swap_remove(at).1)
+    }
+}
 
-/// Offers the menu of the option the keys are on (`focus`, its [`ContextMenu`](crate::ContextMenu)'s
-/// keys) to the list that has the keyboard: Shift+F10 opens it.
-pub(crate) fn offer_menu(focus: FocusHandle, cx: &mut App) {
-    cx.set_global(OptionMenu(Some(focus)));
+impl gpui_kit::Global for OptionMenus {}
+
+/// Offers the menu of the selected option of the list drawing it (`focus`, its
+/// [`ContextMenu`](crate::ContextMenu)'s keys): Shift+F10 in the list opens it.
+pub(crate) fn offer_menu(focus: &FocusHandle, cx: &mut App) {
+    let menus = cx.default_global::<OptionMenus>();
+    if let Some(list) = menus.drawing.clone() {
+        menus.take(&list);
+        menus.menus.push((list, focus.downgrade()));
+    }
+}
+
+/// Shift+F10 in the focused list `list`: the menu its selected option offered, if any, opens.
+/// Whether one took it.
+fn open_menu(list: &FocusHandle, window: &mut Window, cx: &mut App) -> bool {
+    let list = list.downgrade();
+    // Out while it opens: a menu that cannot open propagates the action back here, to nothing.
+    let Some(menu) = cx.default_global::<OptionMenus>().take(&list) else {
+        return false;
+    };
+    let Some(handle) = menu.upgrade() else {
+        return false;
+    };
+    handle.dispatch_action(&ShowContextMenu, window, cx);
+    cx.default_global::<OptionMenus>().menus.push((list, menu));
+    true
 }
 
 /// A list the keyboard moves a selection through, as the WAI-ARIA
@@ -124,32 +161,34 @@ impl RenderOnce for ListBox {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
         let (count, selected, on_select) = (self.count, self.selected, self.on_select);
-        let keyboard = self
+        let focused = self
             .focus
             .as_ref()
-            .is_some_and(|focus| Self::shows_focus(focus, window));
+            .filter(|focus| focus.is_focused(window))
+            .map(FocusHandle::downgrade);
         // Nothing selected, no option shows the focus: the list does.
-        let ring = selected.is_none() && keyboard;
-        // The option the keys are on offers its menu again as it draws, after this.
-        if keyboard {
-            cx.set_global(OptionMenu(None));
+        let ring = selected.is_none() && focused.is_some() && window.last_input_was_keyboard();
+        // Its selected option offers its menu again as it draws, after this.
+        let menus = cx.default_global::<OptionMenus>();
+        if let Some(list) = &focused {
+            menus.take(list);
         }
+        menus.drawing = focused;
         (div()
             .id(self.id)
             .test_support()
             .role(Role::ListBox)
             .aria_label(self.label)
             .when_some(self.focus, |list, focus| {
-                let (keys, click) = (focus.clone(), focus.clone());
+                let (keys, click, menu) = (focus.clone(), focus.clone(), focus.clone());
                 list.track_focus(&focus.tab_stop(true))
                     // A click in it gives it the focus: the arrows go on from the row clicked.
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&click, cx))
-                    // Shift+F10: the menu of the option the keys are on, at its corner.
-                    .on_action(|_: &ShowContextMenu, window, cx| {
-                        let menu = cx.try_global::<OptionMenu>().and_then(|menu| menu.0.clone());
-                        match menu {
-                            Some(menu) => menu.dispatch_action(&ShowContextMenu, window, cx),
-                            None => cx.propagate(),
+                    // Shift+F10: the menu of the option selected, at its corner.
+                    .on_action(move |_: &ShowContextMenu, window, cx| {
+                        // Only its own: a control in it (a group's header) has its own menu.
+                        if !menu.is_focused(window) || !open_menu(&menu, window, cx) {
+                            cx.propagate();
                         }
                     })
                     .on_key_down(move |event, window, cx| {

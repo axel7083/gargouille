@@ -91,6 +91,53 @@ impl Surfaces {
     }
 }
 
+/// The colours of the theme by role, for what the app draws itself (a status line, a failure's
+/// text): the components take theirs from the theme already.
+#[derive(Debug, Clone, Copy)]
+pub struct Colors {
+    /// Behind everything: the window.
+    pub background: Hsla,
+    /// Text.
+    pub foreground: Hsla,
+    /// Text that says less: a count, a date, a hint.
+    pub muted_foreground: Hsla,
+    /// A line between parts.
+    pub border: Hsla,
+    /// The accent: what is chosen, what to do.
+    pub primary: Hsla,
+    /// Success: a check passed, something done.
+    pub success: Hsla,
+    /// Something to watch: a quota running low, a connection retrying.
+    pub warning: Hsla,
+    /// Something wrong: a failure, an error.
+    pub danger: Hsla,
+    /// A neutral notice.
+    pub info: Hsla,
+}
+
+/// The colours in use.
+pub trait ActiveColors {
+    /// The colours of the current theme, by role.
+    fn colors(&self) -> Colors;
+}
+
+impl ActiveColors for App {
+    fn colors(&self) -> Colors {
+        let theme = self.theme();
+        Colors {
+            background: theme.background,
+            foreground: theme.foreground,
+            muted_foreground: theme.muted_foreground,
+            border: theme.border,
+            primary: theme.primary,
+            success: theme.success,
+            warning: theme.warning,
+            danger: theme.danger,
+            info: theme.info,
+        }
+    }
+}
+
 /// Switches the theme to `mode`, in the Islands colours, then sets what a theme change resets: the
 /// bundled fonts and the base font size.
 pub fn set_mode(mode: ThemeMode, cx: &mut App) {

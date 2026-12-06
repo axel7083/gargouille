@@ -59,6 +59,11 @@ required-features = ["test-support"]
 name = "lists"
 required-features = ["test-support"]
 
+# The theme's colours, by role, for what the app draws.
+[[test]]
+name = "theme"
+required-features = ["test-support"]
+
 # The parts of an agent's turn, clicked in a window.
 [[test]]
 name = "turns"

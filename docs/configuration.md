@@ -50,8 +50,7 @@ directory (`~/.local/share/gargouille` on Linux): `clones/<connection>/<reposito
 is removed with its session (with its branch and its snapshots, `refs/gargouille/<session>/*`);
 a clone of the user's is never removed. There is no setting for where they go: the data
 directory is the app's, like its database, and no configuration file is about Gargouille's own
-files (`sources.toml` is the connections, `agents.toml` the agents). One will come with a
-settings file of its own, versioned, if a user needs it elsewhere.
+files (`sources.toml` is the connections, `agents.toml` the agents).
 
 When Gargouille itself runs git against a forge (a clone, a fetch, a push the user asked for), it
 gives the connection's token to that one git process in its environment, as an HTTP header

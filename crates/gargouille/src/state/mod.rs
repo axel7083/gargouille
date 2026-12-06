@@ -549,6 +549,7 @@ impl Bridge {
 }
 
 /// Follows what the agents say they are doing: the sessions' rows and open sessions show it.
+/// When some of what they said was missed, what the sessions said to run or wait is read again.
 fn follow_agent_events(engine: &Engine, cx: &mut Context<Bridge>) -> Task<()> {
     let mut events = engine.agent_events();
     cx.spawn(async move |bridge, cx| {
@@ -559,30 +560,92 @@ fn follow_agent_events(engine: &Engine, cx: &mut Context<Bridge>) -> Task<()> {
                     states.push((session, state.clone()));
                 }
             };
+            let mut missed = false;
             match events.recv().await {
                 Ok(event) => take(event),
-                // A later state replaces what was missed.
-                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Lagged(_)) => missed = true,
                 Err(RecvError::Closed) => return,
             }
             // What arrived meanwhile is applied together.
-            while let Ok(event) = events.try_recv() {
-                take(event);
+            loop {
+                match events.try_recv() {
+                    Ok(event) => take(event),
+                    Err(TryRecvError::Lagged(_)) => missed = true,
+                    Err(_) => break,
+                }
             }
-            if states.is_empty() {
+            if states.is_empty() && !missed {
                 continue;
             }
             let applied = bridge.update(cx, |bridge, cx| {
+                let told: HashSet<SessionKey> = states.iter().map(|(session, _)| *session).collect();
                 for (session, state) in states {
                     bridge.set_state(session, state, cx);
                 }
                 let states = &bridge.states;
                 bridge.sessions.update(cx, |list, cx| list.states_changed(states, cx));
+                // A turn's end may be among what was missed: the sessions still said to run or
+                // wait, and told nothing since, are read again.
+                let stale: Vec<(SessionKey, SessionState)> = if missed {
+                    bridge
+                        .states
+                        .iter()
+                        .filter(|(session, state)| {
+                            !told.contains(session)
+                                && matches!(state, SessionState::Running | SessionState::RequiresAction)
+                        })
+                        .map(|(session, state)| (*session, state.clone()))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                (stale, Arc::clone(&bridge.engine))
             });
-            if applied.is_err() {
-                return;
+            let Ok((stale, engine)) = applied else { return };
+            for (session, was) in stale {
+                let Ok(read) = bridge.update(cx, |_, cx| resync_state(&engine, session, was, cx)) else {
+                    return;
+                };
+                read.await;
             }
         }
+    })
+}
+
+/// Reads again what session `session`, said to be `was`, is doing, after its events were missed:
+/// its transcript says whether it waits for the user; otherwise what it does is not known (a turn
+/// that still runs says so with its next event). Nothing changes when the session told something
+/// meanwhile.
+fn resync_state(engine: &Engine, session: SessionKey, was: SessionState, cx: &mut Context<Bridge>) -> Task<()> {
+    let read = engine.session_window(session, Window::Last(TRANSCRIPT_PAGE));
+    cx.spawn(async move |bridge, cx| {
+        let Ok(Some(transcript)) = read.await else { return };
+        let waits = transcript.entries.iter().any(|entry| {
+            matches!(
+                entry.entry,
+                gargouille_model::agent::Entry::Permission {
+                    answer: None,
+                    closed: None,
+                    ..
+                } | gargouille_model::agent::Entry::Question {
+                    answer: None,
+                    closed: None,
+                    ..
+                }
+            )
+        });
+        let state = if waits {
+            SessionState::RequiresAction
+        } else {
+            SessionState::Unknown
+        };
+        let _ = bridge.update(cx, |bridge, cx| {
+            if bridge.states.get(&session) == Some(&was) {
+                bridge.set_state(session, state, cx);
+                let states = &bridge.states;
+                bridge.sessions.update(cx, |list, cx| list.states_changed(states, cx));
+            }
+        });
     })
 }
 

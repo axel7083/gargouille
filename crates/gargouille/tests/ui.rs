@@ -1790,6 +1790,57 @@ fn the_session_list_follows_the_engine(cx: &mut TestAppContext) {
     assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
 }
 
+/// Scrolls the conversation up until it reads the entries before (as a reader would, a wheel
+/// turn at a time, stopping once it does), then waits for them and a few frames more.
+fn scroll_once_to_the_top(cx: &mut TestAppContext, window: AnyWindowHandle, model: &gpui_kit::Entity<SessionModel>) {
+    let before = cx.update(|cx| model.read(cx).windows_read().len());
+    for _ in 0..100 {
+        let reading = cx.update(|cx| model.read(cx).windows_read().len() > before);
+        if reading {
+            break;
+        }
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.scroll(
+                "session-conversation",
+                gpui_kit::ScrollDelta::Pixels(point(Pixels::from(0.0), Pixels::from(2000.0))),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    wait_until(cx, window, |_, cx| {
+        let model = model.read(cx);
+        model.windows_read().len() > before && !model.paging()
+    });
+    // What the page brought is drawn: a read it would chain shows now.
+    for _ in 0..10 {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+    wait_until(cx, window, |_, cx| !model.read(cx).paging());
+}
+
+/// Whether entry `seq`'s row is in view.
+fn entry_shown(window: &Window, seq: i64) -> bool {
+    let names = [
+        "message",
+        "plan",
+        "trace",
+        "permission",
+        "question",
+        "note",
+        "compaction",
+    ]
+    .map(|kind| format!("session-{kind}-{seq}"));
+    window.elements().iter().any(|element| {
+        element.visible()
+            && matches!(element.path().last(), Some(gpui_kit::ElementId::Name(name)) if names.iter().any(|candidate| candidate == name.as_ref()))
+    })
+}
+
 #[gpui_kit::test]
 fn scrolling_up_reads_earlier_entries_without_reading_the_whole_session(cx: &mut TestAppContext) {
     use gargouille_model::agent::Window as Span;
@@ -1840,39 +1891,43 @@ fn scrolling_up_reads_earlier_entries_without_reading_the_whole_session(cx: &mut
         assert_eq!(model.windows_read(), [Span::Last(gargouille::state::TRANSCRIPT_PAGE)]);
     });
 
-    // The reader scrolls up to the top.
-    for _ in 0..200 {
+    // The reader scrolls up to the top, once: one page before is read, and the entry they saw
+    // first stays in view, below it (not the top of the new page, which would read the next).
+    let page = gargouille::state::TRANSCRIPT_PAGE;
+    let first = cx.update(|cx| model.read(cx).entries().first().unwrap().seq);
+    scroll_once_to_the_top(cx, window, &model);
+    cx.update(|cx| {
+        let model = model.read(cx);
+        assert_eq!(
+            model.windows_read(),
+            [
+                Span::Last(page),
+                Span::Before {
+                    seq: first,
+                    count: page
+                }
+            ],
+            "one page for one scroll"
+        );
+        assert_eq!(model.entries().len(), 2 * page);
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(entry_shown(window, first), "the entry read first stays in view");
+    })
+    .unwrap();
+
+    // Each scroll to the top reads one page more, until every entry is read.
+    for _ in 0..20 {
         let all = cx.update(|cx| model.read(cx).entries().len() == total);
         if all {
             break;
         }
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.scroll(
-                "session-conversation",
-                gpui_kit::ScrollDelta::Pixels(point(Pixels::from(0.0), Pixels::from(2000.0))),
-                cx,
-            );
-        })
-        .unwrap();
-        cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(10));
+        let before = cx.update(|cx| model.read(cx).windows_read().len());
+        scroll_once_to_the_top(cx, window, &model);
+        let read = cx.update(|cx| model.read(cx).windows_read().len()) - before;
+        assert_eq!(read, 1, "one page for one scroll");
     }
-    cx.update(|cx| {
-        let model = model.read(cx);
-        assert_eq!(model.entries().len(), total, "every entry, once");
-        let first_held = model.entries().first().unwrap().seq;
-        let reads = model.windows_read();
-        assert_eq!(reads.first(), Some(&Span::Last(gargouille::state::TRANSCRIPT_PAGE)));
-        assert!(
-            reads[1..]
-                .iter()
-                .all(|read| matches!(read, Span::Before { count, .. } if *count == gargouille::state::TRANSCRIPT_PAGE)),
-            "then only the pages before: {reads:?}"
-        );
-        assert!(first_held <= model.entries().last().unwrap().seq);
-    });
-
     // A new turn reads only the entries from the first that changed.
     let before = cx.update(|cx| model.read(cx).windows_read().len());
     futures::executor::block_on(engine.prompt_text(key, "one more".into())).unwrap();
@@ -1966,6 +2021,19 @@ fn an_item_starts_a_session_about_it(cx: &mut TestAppContext) {
     })
     .unwrap();
     wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    // Its composer names the agent and the item from the start: it cannot change them later.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = gpui_kit::ElementId::from("session-composer");
+        let placeholders: Vec<String> = window
+            .elements()
+            .iter()
+            .filter(|element| element.path().contains(&composer))
+            .filter_map(|element| element.placeholder().map(str::to_owned))
+            .collect();
+        assert_eq!(placeholders, ["Ask Fake about acme/widget!1"]);
+    })
+    .unwrap();
     // Named once the session is read.
     wait_until(cx, window, |window, _| {
         window
@@ -1987,4 +2055,399 @@ fn an_item_starts_a_session_about_it(cx: &mut TestAppContext) {
         row.and_then(|row| row.about)
     });
     assert_eq!(about, Some(key(1)));
+}
+
+/// The open tab of session `key`.
+fn session_panel(
+    cx: &mut TestAppContext,
+    workspace: &gpui_kit::Entity<Workspace>,
+    key: SessionKey,
+) -> gpui_kit::Entity<gargouille::sessions::SessionPanel> {
+    cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        shell.session_panel(key).expect("its tab is open").clone()
+    })
+}
+
+/// The entry of `model` that `is` holds, with its seq.
+fn find_entry<T>(
+    cx: &mut TestAppContext,
+    model: &gpui_kit::Entity<SessionModel>,
+    is: impl Fn(&gargouille_model::agent::Entry) -> Option<T>,
+) -> Option<(i64, T)> {
+    cx.update(|cx| {
+        model
+            .read(cx)
+            .entries()
+            .iter()
+            .find_map(|entry| is(&entry.entry).map(|found| (entry.seq, found)))
+    })
+}
+
+/// The permission request `model` holds: its entry's seq and its id.
+fn permission_request(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    model: &gpui_kit::Entity<SessionModel>,
+) -> (i64, gargouille_model::agent::RequestId) {
+    wait_until(cx, window, |_, cx| {
+        model
+            .read(cx)
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry.entry, gargouille_model::agent::Entry::Permission { .. }))
+    });
+    find_entry(cx, model, |entry| match entry {
+        gargouille_model::agent::Entry::Permission { request, .. } => Some(request.id),
+        _ => None,
+    })
+    .unwrap()
+}
+
+/// The question `model` holds: its entry's seq and its id.
+fn question_request(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    model: &gpui_kit::Entity<SessionModel>,
+) -> (i64, gargouille_model::agent::RequestId) {
+    wait_until(cx, window, |_, cx| {
+        model
+            .read(cx)
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry.entry, gargouille_model::agent::Entry::Question { .. }))
+    });
+    find_entry(cx, model, |entry| match entry {
+        gargouille_model::agent::Entry::Question { question, .. } => Some(question.id),
+        _ => None,
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn two_answers_back_to_back_each_say_what_refused_them(cx: &mut TestAppContext) {
+    use gargouille_model::agent::{PermissionAnswer, QuestionAnswer};
+
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let model = session_model(cx, &workspace, key);
+
+    // A permission and a question at once.
+    send(cx, window, &workspace, key, "permission-wait");
+    let (seq, permission) = permission_request(cx, window, &model);
+    let (_, question) = question_request(cx, window, &model);
+    // An option the agent did not offer, then the question declined, before either is answered.
+    let panel = session_panel(cx, &workspace, key);
+    cx.update(|cx| {
+        panel.update(cx, |panel, cx| {
+            panel.answer_permission(permission, PermissionAnswer::Selected("yolo".into()), cx);
+            panel.answer_question(question, QuestionAnswer::Decline, cx);
+        });
+    });
+    let alert = child_of(&format!("session-permission-{seq}"), "refused");
+    let refused = |window: &Window| {
+        window
+            .try_find(alert.clone())
+            .is_some_and(|alert| alert.label() == Some("\"yolo\" is not one of the options offered"))
+    };
+    wait_until(cx, window, |window, _| refused(window));
+    wait_until(cx, window, |_, cx| {
+        model.read(cx).entries().iter().any(|entry| {
+            matches!(
+                &entry.entry,
+                gargouille_model::agent::Entry::Question {
+                    answer: Some(QuestionAnswer::Decline),
+                    ..
+                }
+            )
+        })
+    });
+    wait_until(cx, window, |window, _| refused(window));
+
+    // The turn is stopped (the composer waits: from the panel): the request is closed, its
+    // refusal goes.
+    cx.update(|cx| panel.update(cx, |panel, cx| panel.cancel(cx)));
+    let answer = child_of(&format!("session-permission-{seq}"), "answer");
+    wait_until(cx, window, |window, _| {
+        window.try_find(answer.clone()).is_some() && window.find("session-state").label() == Some("Cancelled")
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(alert.clone()).is_none(), "closed: no refusal");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn every_tool_calls_body_is_read_however_many_arrive_at_once(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let engine = engine(cx, &workspace);
+    let key = futures::executor::block_on(engine.start_session(
+        "fake".into(),
+        dir.0.clone(),
+        gargouille_model::agent::StartOptions::default(),
+    ))
+    .unwrap();
+    futures::executor::block_on(engine.prompt_text(key, "tool first".into())).unwrap();
+    cx.update_window(window, |_, window, cx| window.click("place-agents", cx))
+        .unwrap();
+    let row = format!("session-row-{}", key.0);
+    wait_until(cx, window, |window, _| window.try_find(row.clone()).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row.clone(), cx))
+        .unwrap();
+    let panel = session_panel(cx, &workspace, key);
+    wait_until(cx, window, |_, cx| panel.read(cx).bodies_read() == 1);
+
+    // Seventy more, read in one go: their bodies are all read.
+    for call in 0..70 {
+        futures::executor::block_on(engine.prompt_text(key, format!("tool call {call}"))).unwrap();
+    }
+    wait_until(cx, window, |_, cx| {
+        panel.read(cx).model().read(cx).entries().len() >= 142
+    });
+    wait_until(cx, window, |_, cx| panel.read(cx).bodies_read() == 71);
+}
+
+#[gpui_kit::test]
+fn the_conversation_does_not_say_it_works_while_it_waits_for_the_user(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let model = session_model(cx, &workspace, key);
+
+    send(cx, window, &workspace, key, "permission-wait");
+    let (seq, _) = permission_request(cx, window, &model);
+    let (question, _) = question_request(cx, window, &model);
+    let option = format!("session-permission-{seq}-option-0");
+    let form = format!("session-question-{question}");
+    wait_until(cx, window, |window, _| {
+        window.try_find(option.clone()).is_some()
+            && window.try_find(child_of(&form, "decline")).is_some()
+            && window.find("session-state").label() == Some("Needs you")
+    });
+    let working = |window: &Window| window.try_find(child("session-working", "marker")).is_some();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!working(window), "it waits for the user");
+    })
+    .unwrap();
+
+    // Both answered: the agent works again, until the turn is stopped.
+    cx.update_window(window, |_, window, cx| window.click(option.clone(), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find(option.clone()).is_none());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!working(window), "the question still waits");
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| window.click(child_of(&form, "decline"), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.find("session-state").label() == Some("Running")
+    });
+    wait_until(cx, window, |window, _| working(window));
+    cx.update_window(window, |_, window, cx| {
+        window.click(child("session-composer", "stop"), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| !working(window));
+}
+
+#[gpui_kit::test]
+fn a_rows_menu_offers_to_close_only_an_open_session(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let engine = engine(cx, &workspace);
+    let start = || {
+        futures::executor::block_on(engine.start_session(
+            "fake".into(),
+            dir.0.clone(),
+            gargouille_model::agent::StartOptions::default(),
+        ))
+        .unwrap()
+    };
+    let (open, closed) = (start(), start());
+    futures::executor::block_on(engine.close_session(closed)).unwrap();
+    cx.update_window(window, |_, window, cx| window.click("place-agents", cx))
+        .unwrap();
+    let row = |key: SessionKey| format!("session-row-{}", key.0);
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(row(closed))
+            .is_some_and(|row| row.label().is_some_and(|label| label.contains("Closed")))
+            && window.try_find(row(open)).is_some()
+    });
+    let menu = |cx: &mut TestAppContext, key: SessionKey| {
+        cx.update_window(window, |_, window, cx| {
+            window.press("escape", cx);
+            window.render_frame(cx);
+            window.right_click(row(key), cx);
+        })
+        .unwrap();
+        let items = |window: &Window| {
+            window
+                .find_all_by_role(Role::MenuItem)
+                .iter()
+                .filter_map(|item| item.label().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        wait_until(cx, window, |window, _| {
+            items(window).iter().any(|item| item == "Rename")
+        });
+        cx.update_window(window, |_, window, _| items(window)).unwrap()
+    };
+    let close = "Close the session".to_owned();
+    assert!(menu(cx, open).contains(&close));
+    assert!(!menu(cx, closed).contains(&close));
+}
+
+/// Writes `agents.toml` in `dir` with `agents`: (id, name, command), `default` the default.
+fn write_named_agents(dir: &TempDir, agents: &[(&str, &str, &str)], default: &str) {
+    let mut file = gargouille_engine::AgentsFile::open(&dir.0.join("agents.toml")).unwrap();
+    for (id, name, command) in agents {
+        file.set_agent(&gargouille_engine::NewAgent {
+            id: (*id).into(),
+            name: (*name).into(),
+            command: (*command).into(),
+            args: Vec::new(),
+            env: Vec::new(),
+        })
+        .unwrap();
+    }
+    file.set_default(Some(default)).unwrap();
+    file.save().unwrap();
+}
+
+/// Opens the form starting a session, from the Agents place, once the agents are read.
+fn open_the_form(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &gpui_kit::Entity<Workspace>) {
+    cx.update_window(window, |_, window, cx| window.click("place-agents", cx))
+        .unwrap();
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("new-session").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.hover("agents-panel", cx);
+        window.render_frame(cx);
+        window.click("new-session", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("new-session-folder-input").is_some()
+    });
+}
+
+/// Writes `folder` in the open form and starts.
+fn start_in(cx: &mut TestAppContext, window: AnyWindowHandle, folder: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.click("new-session-folder-input", cx);
+        window.press(&format!("{SECONDARY}-a"), cx);
+        window.input(folder, cx);
+        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_agent_chosen_starts_even_when_two_share_a_name(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let command = fake_agent().display().to_string();
+    // The second one is chosen: the default.
+    write_named_agents(
+        &dir,
+        &[("first", "Fake", &command), ("second", "Fake", &command)],
+        "second",
+    );
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_the_form(cx, window, &workspace);
+    start_in(cx, window, &dir.0.display().to_string());
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
+    let agent = futures::executor::block_on(engine(cx, &workspace).sessions())
+        .unwrap()
+        .into_iter()
+        .find(|summary| Some(summary.key) == key)
+        .map(|summary| summary.agent);
+    assert_eq!(agent.as_deref(), Some("second"));
+}
+
+#[gpui_kit::test]
+fn a_new_sessions_errors_show_on_the_field_they_are_about(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let missing = dir.0.join("no-such-agent").display().to_string();
+    write_named_agents(&dir, &[("missing", "Missing", &missing)], "missing");
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_the_form(cx, window, &workspace);
+    let (agent_error, folder_error) = (
+        child("new-session-agent", "error"),
+        child("new-session-folder", "error"),
+    );
+
+    // A folder that does not exist: said on the folder.
+    start_in(cx, window, &dir.0.join("nowhere").display().to_string());
+    wait_until(cx, window, |window, _| window.try_find(folder_error.clone()).is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find(agent_error.clone()).is_none());
+    })
+    .unwrap();
+
+    // An agent that cannot start: said on the agent.
+    start_in(cx, window, &dir.0.display().to_string());
+    wait_until(cx, window, |window, _| window.try_find(agent_error.clone()).is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find(folder_error.clone()).is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_turns_end_missed_in_a_flood_of_events_is_read_again(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let engine = engine(cx, &workspace);
+    let start = || {
+        futures::executor::block_on(engine.start_session(
+            "fake".into(),
+            dir.0.clone(),
+            gargouille_model::agent::StartOptions::default(),
+        ))
+        .unwrap()
+    };
+    let (waiting, busy) = (start(), start());
+    cx.update_window(window, |_, window, cx| window.click("place-agents", cx))
+        .unwrap();
+    let row = format!("session-row-{}", waiting.0);
+    wait_until(cx, window, |window, _| window.try_find(row.clone()).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row.clone(), cx))
+        .unwrap();
+    let turn = engine.prompt_text(waiting, "wait".into());
+    wait_until(cx, window, |window, _| {
+        window.find("session-state").label() == Some("Running")
+    });
+
+    // While the window does nothing, the turn ends, then another session floods the events: its
+    // end is dropped before the window reads it.
+    futures::executor::block_on(engine.cancel_turn(waiting)).unwrap();
+    futures::executor::block_on(turn).unwrap();
+    for turn in 0..60 {
+        futures::executor::block_on(engine.prompt_text(busy, format!("turn {turn}"))).unwrap();
+    }
+    wait_until(cx, window, |window, _| {
+        window.find("session-state").label() != Some("Running")
+    });
 }

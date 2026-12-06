@@ -173,18 +173,31 @@ fn rename(engine: Arc<Engine>, session: SessionKey, title: SharedString, window:
     });
 }
 
-/// What opens a session once it started.
-type Started = std::rc::Rc<dyn Fn(SessionKey, &mut Window, &mut App)>;
+/// A session just started from the form: what its tab shows before the session is read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedSession {
+    /// The session.
+    pub key: SessionKey,
+    /// Its agent's name.
+    pub agent: SharedString,
+    /// The item it is about.
+    pub about: Option<ItemKey>,
+}
 
-/// The form starting a session: the agent, the folder, what went wrong.
+/// What opens a session once it started.
+type Started = std::rc::Rc<dyn Fn(StartedSession, &mut Window, &mut App)>;
+
+/// The form starting a session: the agent, the folder, what went wrong with each.
 struct NewSessionForm {
+    /// The agents, in the picker's order.
     agents: Vec<ConfiguredAgent>,
-    /// The agents as the picker names them, in the same order.
-    names: Vec<SharedString>,
     agent: Entity<SelectState<SearchableVec<SharedString>>>,
     folder: Entity<InputState>,
     about: Option<ItemKey>,
-    error: Option<SharedString>,
+    /// What is wrong with the agent: none chosen, or it could not start.
+    agent_error: Option<SharedString>,
+    /// What is wrong with the folder.
+    folder_error: Option<SharedString>,
     starting: Option<Task<()>>,
     /// Following the list until the agents are read.
     following: Option<Subscription>,
@@ -211,12 +224,11 @@ fn fill_agents(form: &Entity<NewSessionForm>, list: &Entity<SessionList>, window
     let chosen = agents.iter().position(|agent| agent.is_default).unwrap_or_default();
     let picker = form.read(cx).agent.clone();
     picker.update(cx, |picker, cx| {
-        picker.set_items(SearchableVec::new(names.clone()), window, cx);
+        picker.set_items(SearchableVec::new(names), window, cx);
         picker.set_selected_index(Some(IndexPath::default().row(chosen)), window, cx);
     });
     form.update(cx, |form, cx| {
         form.agents = agents;
-        form.names = names;
         cx.notify();
     });
 }
@@ -226,7 +238,7 @@ fn fill_agents(form: &Entity<NewSessionForm>, list: &Entity<SessionList>, window
 pub fn new_session(
     bridge: &Entity<Bridge>,
     about: Option<&ItemKey>,
-    started: impl Fn(SessionKey, &mut Window, &mut App) + 'static,
+    started: impl Fn(StartedSession, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -244,11 +256,11 @@ pub fn new_session(
     let folder = cx.new(|cx| InputState::new(window, cx).default_value(folder));
     let form = cx.new(|_| NewSessionForm {
         agents: Vec::new(),
-        names: Vec::new(),
         agent,
         folder,
         about: about.cloned(),
-        error: None,
+        agent_error: None,
+        folder_error: None,
         starting: None,
         following: None,
     });
@@ -277,16 +289,18 @@ pub fn new_session(
                 let form = body.read(cx);
                 Form::new("new-session-form", text("session.new.title"))
                     .field(
-                        Field::new("new-session-agent", text("session.new.agent")).control(Select::new(
-                            "new-session-agent-select",
-                            &form.agent,
-                            text("session.new.agent"),
-                        )),
+                        Field::new("new-session-agent", text("session.new.agent"))
+                            .error(form.agent_error.clone())
+                            .control(Select::new(
+                                "new-session-agent-select",
+                                &form.agent,
+                                text("session.new.agent"),
+                            )),
                     )
                     .field(
                         Field::new("new-session-folder", text("session.new.folder"))
                             .description(text("session.new.folder.description"))
-                            .error(form.error.clone())
+                            .error(form.folder_error.clone())
                             .control(Input::new(
                                 "new-session-folder-input",
                                 &form.folder,
@@ -324,31 +338,28 @@ fn start_from(
         if state.starting.is_some() {
             return;
         }
-        let chosen = state
+        // By its place in the picker: two agents may share a name.
+        let agent = state
             .agent
             .read(cx)
-            .selected_value()
-            .and_then(|name| state.names.iter().position(|candidate| candidate == name));
-        let agent = chosen
-            .and_then(|row| state.agents.get(row))
-            .map(|agent| agent.id.clone());
+            .selected_index(cx)
+            .and_then(|chosen| state.agents.get(chosen.row))
+            .map(|agent| (agent.id.clone(), SharedString::from(agent.name.clone())));
         let folder = PathBuf::from(state.folder.read(cx).value().trim());
         (agent, folder, state.about.clone())
     };
-    let problem = match &agent {
-        None => Some(text("session.new.no_agent")),
-        Some(_) if !folder.is_dir() => Some(text("session.new.no_folder")),
-        Some(_) => None,
-    };
-    let Some(agent) = agent.filter(|_| problem.is_none()) else {
+    let agent_error = agent.is_none().then(|| text("session.new.no_agent"));
+    let folder_error = (!folder.is_dir()).then(|| text("session.new.no_folder"));
+    let Some((agent, name)) = agent.filter(|_| agent_error.is_none() && folder_error.is_none()) else {
         form.update(cx, |form, cx| {
-            form.error = problem;
+            form.agent_error = agent_error;
+            form.folder_error = folder_error;
             cx.notify();
         });
         return;
     };
     let options = StartOptions {
-        about: about.map(SessionAbout::Item),
+        about: about.clone().map(SessionAbout::Item),
         ..StartOptions::default()
     };
     let start = engine.start_session(agent, folder, options);
@@ -358,18 +369,28 @@ fn start_from(
         let _ = cx.update(|window, cx| {
             let _ = weak.update(cx, |form, cx| {
                 form.starting = None;
-                form.error = outcome.as_ref().err().map(explain);
+                // The folder was checked: what fails now is the agent's start.
+                form.agent_error = outcome.as_ref().err().map(explain);
                 cx.notify();
             });
             if let Ok(key) = outcome {
                 gargouille_ui::close_dialog(window, cx);
-                started(key, window, cx);
+                started(
+                    StartedSession {
+                        key,
+                        agent: name,
+                        about,
+                    },
+                    window,
+                    cx,
+                );
             }
             window.refresh();
         });
     });
     form.update(cx, |form, cx| {
-        form.error = None;
+        form.agent_error = None;
+        form.folder_error = None;
         form.starting = Some(task);
         cx.notify();
     });
@@ -503,6 +524,7 @@ impl SessionsView {
             view = view.about(ItemMark::new(kind_of(about), ItemState::Unknown, source));
         }
         let (engine, title, done) = (Arc::clone(&self.engine), row.title.clone(), row.done);
+        let open = row.status == SessionStatus::Open;
         let weak = cx.entity().downgrade();
         view.context_menu(move |_, _| {
             let item = |label: &str, icon: IconName, action: SessionAction| {
@@ -511,13 +533,13 @@ impl SessionsView {
                     .icon(icon)
                     .on_click(move |_, window, cx| act(&engine, key, title.clone(), done, action, window, cx))
             };
-            let open = weak.clone();
-            Menu::new()
+            let view = weak.clone();
+            let menu = Menu::new()
                 .item(
                     MenuItem::new(text("session.open"))
                         .icon(IconName::Bot)
                         .on_click(move |_, _, cx| {
-                            let _ = open.update(cx, |view, cx| view.select(key, cx));
+                            let _ = view.update(cx, |view, cx| view.select(key, cx));
                         }),
                 )
                 .separator()
@@ -526,9 +548,14 @@ impl SessionsView {
                     if done { "session.not_done" } else { "session.done" },
                     IconName::Check,
                     SessionAction::ToggleDone,
-                ))
-                .item(item("session.close", IconName::CircleX, SessionAction::Close))
-                .separator()
+                ));
+            // Only an open session's agent can be ended, as in its tab.
+            let menu = if open {
+                menu.item(item("session.close", IconName::CircleX, SessionAction::Close))
+            } else {
+                menu
+            };
+            menu.separator()
                 .item(item("session.delete", IconName::Trash, SessionAction::Delete).destructive())
         })
     }

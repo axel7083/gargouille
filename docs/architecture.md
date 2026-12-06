@@ -69,8 +69,11 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
   entry; the list (`SessionList`) is read again on a `Changed::Session` only. An open session is
   one `Entity<SessionModel>` shared by every view; its tab (`sessions::SessionPanel`) builds its
   rows when the model changes and tells the conversation's scroller which rows changed (rows
-  both old and new start and end with stay, so the reader's place stays). What an agent is doing
-  is not stored: the bridge follows `engine.agent_events()`' states. A tool call's body is read when the
+  both old and new start and end with stay, so the reader's place stays; earlier entries read
+  keep the reader on the row they were on, and one scroll to the top reads one page). What an
+  agent is doing is not stored: the bridge follows `engine.agent_events()`' states; when some
+  were missed (the channel lagged), the sessions still said to run or wait are read again (an
+  open request in their transcript: waiting; otherwise not known). A tool call's body is read when the
   user opens it (`engine.tool_call_content`), a prompt's image when it is shown
   (`engine.prompt_content`).
 - **The window** is frame H (`shell`): the rail's places (Inbox, Agents, Views) change only the

@@ -5,7 +5,7 @@
 //! thoughts, tool calls, terminals) is one [`Trace`]; plans, permission requests, questions,
 //! notices and compactions have a row each.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gargouille_model::ItemKey;
@@ -18,7 +18,9 @@ use gargouille_ui::{
     QuestionLabels, Trace, TraceLine, tool_icon,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, WeakEntity, Window};
+use gpui_kit::{
+    AnyElement, App, ElementId, Entity, ListOffset, Pixels, SharedString, TestSupportExt as _, WeakEntity, Window,
+};
 
 use super::panel::SessionPanel;
 use crate::text;
@@ -80,6 +82,44 @@ impl ConvRow {
             _ => false,
         }
     }
+}
+
+/// The requests of `entries` still waiting for the user.
+pub(crate) fn waiting(entries: &[TranscriptEntry]) -> HashSet<RequestId> {
+    entries
+        .iter()
+        .filter_map(|entry| match &entry.entry {
+            Entry::Permission {
+                request,
+                answer: None,
+                closed: None,
+            } => Some(request.id),
+            Entry::Question {
+                question,
+                answer: None,
+                closed: None,
+            } => Some(question.id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a request of `entries` waits for the user.
+pub(crate) fn waits(entries: &[TranscriptEntry]) -> bool {
+    entries.iter().any(|entry| {
+        matches!(
+            entry.entry,
+            Entry::Permission {
+                answer: None,
+                closed: None,
+                ..
+            } | Entry::Question {
+                answer: None,
+                closed: None,
+                ..
+            }
+        )
+    })
 }
 
 /// The rows of `entries`: `more_before` when earlier ones may be read (`loading` while they
@@ -242,6 +282,26 @@ pub(crate) fn splice(old: &[ConvRow], new: &[ConvRow]) -> Option<(std::ops::Rang
     Some((prefix..old.len() - suffix, new.len() - prefix - suffix))
 }
 
+/// Where the reader at `top` of `old` is in `new`, rows having come before: on the same row, as
+/// far into it (on the first row held when they were on the marker above it). `None` when no
+/// row they saw is in `new`.
+pub(crate) fn kept_place(old: &[ConvRow], new: &[ConvRow], top: ListOffset) -> Option<ListOffset> {
+    let on_marker = matches!(old.get(top.item_ix), Some(ConvRow::Earlier { .. }));
+    let (from, offset_in_item) = if on_marker {
+        (top.item_ix + 1, Pixels::ZERO)
+    } else {
+        (top.item_ix, top.offset_in_item)
+    };
+    // The row itself; a trace the new rows extended is not equal: the next one, from its top.
+    old.iter().enumerate().skip(from).take(8).find_map(|(at, row)| {
+        let found = new.iter().position(|candidate| candidate == row)?;
+        Some(ListOffset {
+            item_ix: found,
+            offset_in_item: if at == from { offset_in_item } else { Pixels::ZERO },
+        })
+    })
+}
+
 /// What a row draws with: the session's words and what its handlers act on.
 pub(crate) struct Context {
     pub(crate) agent: SharedString,
@@ -301,19 +361,17 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
                 if let Some(said) = answered_question(answer.as_ref(), *closed) {
                     view = view.answer(said);
                 }
-                let refused = context.refused.get(&question.id).cloned();
+                let refused = context
+                    .refused
+                    .get(&question.id)
+                    .filter(|_| answer.is_none() && closed.is_none())
+                    .cloned();
                 gpui_kit::div()
                     .flex()
                     .flex_col()
                     .gap(gargouille_ui::tokens::Space::Xs)
                     .child(view)
-                    .children(refused.map(|refused| {
-                        gargouille_ui::Alert::new(
-                            entry_id("question-refused", *seq),
-                            gargouille_ui::AlertVariant::Destructive,
-                            refused,
-                        )
-                    }))
+                    .children(refused.map(|refused| refusal((entry_id("question", *seq), "refused").into(), refused)))
                     .into_any_element()
             }
             None => Marker::new(
@@ -439,15 +497,31 @@ fn permission(
             }
         }
     }
-    let refused = context.refused.get(&request.id).cloned();
+    let refused = context
+        .refused
+        .get(&request.id)
+        .filter(|_| answer.is_none() && closed.is_none())
+        .cloned();
     gpui_kit::div()
         .flex()
         .flex_col()
         .gap(gargouille_ui::tokens::Space::Xs)
         .child(view)
-        .children(refused.map(|refused| {
-            gargouille_ui::Alert::new((id, "refused"), gargouille_ui::AlertVariant::Destructive, refused)
-        }))
+        .children(refused.map(|refused| refusal((id, "refused").into(), refused)))
+}
+
+/// What refused an answer, under its request: an alert, found by its id and named by its words.
+fn refusal(id: ElementId, said: SharedString) -> impl IntoElement {
+    gpui_kit::div()
+        .id(id.clone())
+        .test_support()
+        .role(gpui_kit::Role::Alert)
+        .aria_label(said.clone())
+        .child(gargouille_ui::Alert::new(
+            (id, "alert"),
+            gargouille_ui::AlertVariant::Destructive,
+            said,
+        ))
 }
 
 /// What became of a permission request, once it no longer waits.
@@ -598,5 +672,24 @@ mod tests {
         );
         let same = std::slice::from_ref(&a);
         assert_eq!(splice(same, same), None);
+    }
+
+    #[test]
+    fn earlier_rows_keep_the_readers_place() {
+        let user = |seq| ConvRow::User { seq, text: "a".into() };
+        let earlier = ConvRow::Earlier { loading: false };
+        let old = [earlier.clone(), user(10), user(11)];
+        let new = [earlier, user(1), user(2), user(10), user(11)];
+        let at = |item_ix, offset: f32| ListOffset {
+            item_ix,
+            offset_in_item: Pixels::from(offset),
+        };
+        // On the marker: the first row held, at the top.
+        assert_eq!(kept_place(&old, &new, at(0, 4.)), Some(at(3, 0.)));
+        // On a row: the same row, as far into it.
+        assert_eq!(kept_place(&old, &new, at(2, 7.)), Some(at(4, 7.)));
+        // A row no longer there: the next one, from its top.
+        let changed = [ConvRow::Earlier { loading: false }, user(1), user(11)];
+        assert_eq!(kept_place(&old, &changed, at(1, 7.)), Some(at(2, 0.)));
     }
 }

@@ -303,13 +303,13 @@ impl SessionModel {
     }
 
     /// Reads the entries before the first ones it holds, when there may be some and it is not
-    /// reading them already.
-    pub fn load_before(&mut self, cx: &mut Context<Self>) {
+    /// reading them already; whether it reads them now.
+    pub fn load_before(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.more_before || self.paging.is_some() || !self.loaded {
-            return;
+            return false;
         }
         let Some(first) = self.entries.first().map(|entry| entry.seq) else {
-            return;
+            return false;
         };
         let window = Window::Before {
             seq: first,
@@ -330,6 +330,7 @@ impl SessionModel {
             });
         }));
         cx.notify();
+        true
     }
 
     /// Notes a read, for [`SessionModel::windows_read`].

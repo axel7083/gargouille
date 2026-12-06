@@ -34,6 +34,10 @@ pub struct SessionPanel {
     scroller: Entity<MessageScrollerState>,
     composer: Entity<ComposerState>,
     rows: Rc<Vec<ConvRow>>,
+    /// The first entry the rows show: earlier ones prepended move the reader's place.
+    first_seq: Option<i64>,
+    /// A page was asked for since the reader reached the top: one per arrival there.
+    paged_at_top: bool,
     context: Rc<conversation::Context>,
     agent: SharedString,
     forms: HashMap<RequestId, Entity<QuestionFormState>>,
@@ -43,10 +47,14 @@ pub struct SessionPanel {
     refused: HashMap<RequestId, SharedString>,
     /// The prompt sent, until its turn ends.
     prompting: Option<Task<()>>,
-    /// An answer, a cancel or a resume on its way.
-    acting: Option<Task<()>>,
-    /// Bodies being read.
-    reading: Vec<Task<()>>,
+    /// The cancel on its way.
+    cancelling: Option<Task<()>>,
+    /// The resume on its way.
+    resuming: Option<Task<()>>,
+    /// The answers on their way, by request.
+    answering: HashMap<RequestId, Task<()>>,
+    /// Bodies being read, by entry and its last change; each leaves once read.
+    reading: HashMap<(i64, i64), Task<()>>,
     error: Option<SharedString>,
     /// Why it cannot be resumed, once tried.
     not_resumable: Option<SharedString>,
@@ -63,16 +71,18 @@ impl std::fmt::Debug for SessionPanel {
 }
 
 impl SessionPanel {
-    /// A tab on `model`, whose agent is called `agent`.
+    /// A tab on `model`, whose agent is called `agent`, about `home` when it is about an item
+    /// (both known before the session is read, when it was just started; read from it otherwise).
     pub fn new(
         bridge: &Entity<Bridge>,
         model: Entity<SessionModel>,
         agent: SharedString,
+        home: Option<ItemKey>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let engine = Arc::clone(bridge.read(cx).engine());
-        let home = about(&model, cx);
+        let home = home.or_else(|| about(&model, cx));
         let placeholder: SharedString = if agent.is_empty() {
             // Not read yet: named once it is, but the field keeps this.
             text("session.composer.placeholder_unknown").to_string().into()
@@ -102,11 +112,7 @@ impl SessionPanel {
                 ComposerEvent::Stop => panel.cancel(cx),
             }),
             // Scrolled to the top: the entries before are read.
-            cx.observe(&scroller, |panel, scroller, cx| {
-                if scroller.read(cx).logical_scroll_top().item_ix == 0 {
-                    panel.model.update(cx, SessionModel::load_before);
-                }
-            }),
+            cx.observe(&scroller, |panel, _, cx| panel.page_at_top(cx)),
         ];
         let context = Rc::new(conversation::Context {
             agent: agent.clone(),
@@ -122,6 +128,8 @@ impl SessionPanel {
             scroller,
             composer,
             rows: Rc::new(Vec::new()),
+            first_seq: None,
+            paged_at_top: false,
             context,
             agent,
             forms: HashMap::new(),
@@ -129,8 +137,10 @@ impl SessionPanel {
             bodies_asked: HashSet::new(),
             refused: HashMap::new(),
             prompting: None,
-            acting: None,
-            reading: Vec::new(),
+            cancelling: None,
+            resuming: None,
+            answering: HashMap::new(),
+            reading: HashMap::new(),
             error: None,
             not_resumable: None,
             subscriptions,
@@ -151,16 +161,54 @@ impl SessionPanel {
         &self.composer
     }
 
+    /// How many tool call bodies were read, to show them.
+    #[must_use]
+    pub fn bodies_read(&self) -> usize {
+        self.bodies.len()
+    }
+
     /// Whether a turn runs: the agent said so, or a prompt was sent and its turn has not ended
-    /// (the agent may not have said it runs yet).
+    /// (the agent may not have said it runs yet). Not while it waits for the user.
     fn running(&self, cx: &Context<Self>) -> bool {
-        self.prompting.is_some() || matches!(self.model.read(cx).state(), Some(SessionState::Running))
+        let model = self.model.read(cx);
+        let state = model.state();
+        if matches!(state, Some(SessionState::RequiresAction)) || conversation::waits(model.entries()) {
+            return false;
+        }
+        self.prompting.is_some() || matches!(state, Some(SessionState::Running))
+    }
+
+    /// The reader is at the top: the page before is read, once until they leave it (a page that
+    /// arrives keeps them where they were, so it does not read the next one).
+    fn page_at_top(&mut self, cx: &mut Context<Self>) {
+        if self.scroller.read(cx).logical_scroll_top().item_ix != 0 {
+            self.paged_at_top = false;
+        } else if !self.paged_at_top {
+            self.paged_at_top = self.model.update(cx, SessionModel::load_before);
+        }
     }
 
     /// The model changed: the rows are built again, and the scroller told which changed.
     fn model_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.agent.is_empty() {
             self.name_agent(cx);
+        }
+        // Opened before the session was read: what it is about is known now.
+        if self.context.home.is_none()
+            && let Some(home) = about(&self.model, cx)
+        {
+            self.context = Rc::new(conversation::Context {
+                home: Some(home),
+                ..self.context_now()
+            });
+            self.scroller.update(cx, |scroller, cx| scroller.remeasure(cx));
+        }
+        // A refusal shows only while its request waits.
+        let waiting = conversation::waiting(self.model.read(cx).entries());
+        let before = self.refused.len();
+        self.refused.retain(|request, _| waiting.contains(request));
+        if self.refused.len() != before {
+            self.refresh_context(cx);
         }
         let (entries, key) = {
             let model = self.model.read(cx);
@@ -187,26 +235,32 @@ impl SessionPanel {
                 && small
                 && self.bodies_asked.insert((entry.seq, entry.updated_at.0))
             {
-                let (seq, read) = (entry.seq, self.engine.tool_call_content(key, entry.seq));
-                self.reading.push(cx.spawn(async move |panel, cx| {
-                    if let Ok(Some(body)) = read.await {
-                        let _ = panel.update(cx, |panel, cx| {
-                            panel.bodies.insert(seq, body);
-                            panel.refresh_context(cx);
-                            panel.rebuild_rows(cx);
-                        });
-                    }
-                }));
+                let asked = (entry.seq, entry.updated_at.0);
+                let read = self.engine.tool_call_content(key, entry.seq);
+                let task = cx.spawn(async move |panel, cx| {
+                    let read = read.await;
+                    let _ = panel.update(cx, |panel, cx| {
+                        panel.reading.remove(&asked);
+                        match read {
+                            Ok(Some(body)) => {
+                                panel.bodies.insert(asked.0, body);
+                                panel.refresh_context(cx);
+                                panel.rebuild_rows(cx);
+                            }
+                            Ok(None) => {}
+                            // Asked again with the next change.
+                            Err(_) => {
+                                panel.bodies_asked.remove(&asked);
+                            }
+                        }
+                    });
+                });
+                self.reading.insert(asked, task);
             }
-        }
-        if self.reading.len() > 64 {
-            self.reading.drain(..32);
         }
         self.rebuild_rows(cx);
         // Everything fits on screen: the entries before are read too.
-        if self.scroller.read(cx).logical_scroll_top().item_ix == 0 {
-            self.model.update(cx, SessionModel::load_before);
-        }
+        self.page_at_top(cx);
     }
 
     /// Names the agent once the session and the agents are read.
@@ -224,15 +278,20 @@ impl SessionPanel {
         self.refresh_context(cx);
     }
 
-    /// A body read or an answer refused: the rows draw it, at their new height.
-    fn refresh_context(&mut self, cx: &mut Context<Self>) {
-        self.context = Rc::new(conversation::Context {
+    /// What the rows draw with, as it is now.
+    fn context_now(&self) -> conversation::Context {
+        conversation::Context {
             agent: self.agent.clone(),
             home: self.context.home.clone(),
             panel: self.context.panel.clone(),
             bodies: self.bodies.clone(),
             refused: self.refused.clone(),
-        });
+        }
+    }
+
+    /// A body read or an answer refused: the rows draw it, at their new height.
+    fn refresh_context(&mut self, cx: &mut Context<Self>) {
+        self.context = Rc::new(self.context_now());
         self.scroller.update(cx, |scroller, cx| scroller.remeasure(cx));
     }
 
@@ -246,9 +305,19 @@ impl SessionPanel {
             running,
             &self.forms,
         );
+        let first_seq = model.entries().first().map(|entry| entry.seq);
+        let prepended = matches!((self.first_seq, first_seq), (Some(was), Some(now)) if now < was);
+        self.first_seq = first_seq;
+        let top = self.scroller.read(cx).logical_scroll_top();
         if let Some((range, count)) = conversation::splice(&self.rows, &rows) {
             self.scroller
                 .update(cx, |scroller, cx| scroller.splice(range, count, cx));
+        }
+        // Earlier entries came before: the reader stays on the row they were reading (the first
+        // one held, when they were on the marker above it), not on the first of the new ones.
+        if prepended && let Some(place) = conversation::kept_place(&self.rows, &rows, top) {
+            self.scroller
+                .update(cx, |scroller, cx| scroller.scroll_to_offset(place, cx));
         }
         // Bodies and refusals change rows that compare equal: draw again.
         self.rows = Rc::new(rows);
@@ -278,10 +347,10 @@ impl SessionPanel {
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         let key = self.model.read(cx).key();
         let cancelled = self.engine.cancel_turn(key);
-        self.acting = Some(cx.spawn(async move |panel, cx| {
+        self.cancelling = Some(cx.spawn(async move |panel, cx| {
             let outcome = cancelled.await;
             let _ = panel.update(cx, |panel, cx| {
-                panel.acting = None;
+                panel.cancelling = None;
                 if let Err(error) = outcome {
                     panel.error = Some(explain(&error));
                 }
@@ -295,10 +364,10 @@ impl SessionPanel {
         let key = self.model.read(cx).key();
         let resumed = self.engine.resume_session(key);
         self.error = None;
-        self.acting = Some(cx.spawn(async move |panel, cx| {
+        self.resuming = Some(cx.spawn(async move |panel, cx| {
             let outcome = resumed.await;
             let _ = panel.update(cx, |panel, cx| {
-                panel.acting = None;
+                panel.resuming = None;
                 match outcome {
                     Ok(()) => panel.not_resumable = None,
                     Err(Error::NotResumable { why, .. }) => {
@@ -331,11 +400,15 @@ impl SessionPanel {
     /// Waits for an answer to reach the agent; what refused it shows under the request.
     fn answering(&mut self, request: RequestId, answered: gargouille_engine::Handle<()>, cx: &mut Context<Self>) {
         self.refused.remove(&request);
-        self.acting = Some(cx.spawn(async move |panel, cx| {
+        let task = cx.spawn(async move |panel, cx| {
             let outcome = answered.await;
             let _ = panel.update(cx, |panel, cx| {
-                panel.acting = None;
-                if let Err(error) = outcome {
+                panel.answering.remove(&request);
+                let waits = conversation::waiting(panel.model.read(cx).entries()).contains(&request);
+                // Refused while it still waits: said under it.
+                if let Err(error) = outcome
+                    && waits
+                {
                     let said: SharedString = match &error {
                         Error::InvalidAnswer(problems) => problems
                             .iter()
@@ -351,7 +424,8 @@ impl SessionPanel {
                 panel.refresh_context(cx);
                 panel.rebuild_rows(cx);
             });
-        }));
+        });
+        self.answering.insert(request, task);
     }
 
     fn composer_status(&self, cx: &mut Context<Self>) -> ComposerStatus {
@@ -370,7 +444,7 @@ impl SessionPanel {
                     Button::new("session-resume", text("session.resume"))
                         .variant(ButtonVariant::Primary)
                         .size(ControlSize::Sm)
-                        .loading(self.acting.is_some())
+                        .loading(self.resuming.is_some())
                         .on_click(cx.listener(|panel, _, _, cx| panel.resume(cx)))
                         .into_any_element()
                 });
@@ -391,10 +465,10 @@ impl SessionPanel {
         let summary = model.summary();
         let status = summary.map_or(SessionStatus::Open, |summary| summary.status);
         // A prompt sent runs before its agent says so.
-        let state = match model.state() {
-            Some(SessionState::RequiresAction) => model.state().cloned(),
-            _ if self.running(cx) => Some(SessionState::Running),
-            state => state.cloned(),
+        let state = if self.running(cx) {
+            Some(SessionState::Running)
+        } else {
+            model.state().cloned()
         };
         let (state, label) = agent_state(status, state.as_ref(), false);
         let done = summary.is_some_and(|summary| summary.done_at.is_some());

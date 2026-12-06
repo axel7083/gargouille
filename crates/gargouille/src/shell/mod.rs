@@ -23,7 +23,7 @@ use gpui_kit::{
 use self::tabs::Tabs;
 use crate::inbox::{InboxView, OpenItem};
 use crate::item::ItemPanel;
-use crate::sessions::{OpenSession, SessionPanel, SessionsView, StartSession, new_session};
+use crate::sessions::{OpenSession, SessionPanel, SessionsView, StartSession, StartedSession, new_session};
 use crate::state::{Bridge, ItemModel, SessionModel, reference, session_title};
 use crate::status::StatusBarView;
 use crate::{OpenSettings, Setup, text};
@@ -258,16 +258,31 @@ impl Shell {
 
     /// Opens session `key` in a tab, or brings its tab forward when it is open.
     pub fn open_session(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab_of(key, None, window, cx);
+    }
+
+    /// Opens session `key` in a tab (`started` just now, when it was), or brings its tab forward.
+    fn open_tab_of(
+        &mut self,
+        key: SessionKey,
+        started: Option<StartedSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(index) = self.tabs.find(|tab| tab.session() == Some(key)) {
             self.activate(index, cx);
             return;
         }
         let model = self.bridge.update(cx, |bridge, cx| bridge.open_session(key, cx));
-        let agent = self.agent_name(&model, cx);
+        // Just started: its agent and item are known before the session is read.
+        let (agent, about) = match started {
+            Some(started) => (started.agent, started.about),
+            None => (self.agent_name(&model, cx), None),
+        };
         let bridge = self.bridge.clone();
         let panel = {
             let model = model.clone();
-            cx.new(|cx| SessionPanel::new(&bridge, model, agent, window, cx))
+            cx.new(|cx| SessionPanel::new(&bridge, model, agent, about, window, cx))
         };
         // Its tab shows the session as it is now; a session deleted closes its tab.
         let observe = cx.observe(&model, |shell, model, cx| {
@@ -297,10 +312,10 @@ impl Shell {
         new_session(
             &self.bridge,
             about,
-            move |key, window, cx| {
+            move |started, window, cx| {
                 let _ = shell.update(cx, |shell, cx| {
                     shell.show(Place::Agents, cx);
-                    shell.open_session(key, window, cx);
+                    shell.open_tab_of(started.key, Some(started), window, cx);
                 });
             },
             window,

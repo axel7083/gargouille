@@ -94,13 +94,14 @@ pub struct UiStateFile {
     path: PathBuf,
     /// What is on disk, as this build understands it.
     saved: UiState,
-    /// False when a newer Gargouille wrote it: this one leaves it as it is.
+    /// False when a newer Gargouille wrote it, or it could not be read: this one leaves it as it is.
     writable: bool,
 }
 
 impl UiStateFile {
     /// Reads `path`. A missing file is the defaults; a file this build refuses is the defaults too,
-    /// logged, and written anew unless a newer Gargouille wrote it.
+    /// logged, and written anew unless a newer Gargouille wrote it; a file that cannot be read is
+    /// the defaults, and left as it is.
     #[must_use]
     pub fn load(path: PathBuf) -> Self {
         let (saved, writable) = match std::fs::read_to_string(&path) {
@@ -122,8 +123,12 @@ impl UiStateFile {
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (UiState::default(), true),
             Err(error) => {
-                tracing::warn!("cannot read {}: {error}", path.display());
-                (UiState::default(), true)
+                // It may be a newer Gargouille's, or fine again later: never written over.
+                tracing::warn!(
+                    "cannot read {}: {error}; the window starts as it comes, and the file is left as it is",
+                    path.display()
+                );
+                (UiState::default(), false)
             }
         };
         Self { path, saved, writable }
@@ -135,14 +140,25 @@ impl UiStateFile {
         self.saved
     }
 
-    /// The text to write for `state` and where, when it changed and this build may write the
-    /// file; it is then taken as saved.
-    pub fn changed(&mut self, state: UiState) -> Option<(PathBuf, String)> {
+    /// Writes `state` when it differs from what is on disk and this build may write the file; it
+    /// is taken as saved only once written, so a failed write is tried again on the next change.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be written; what is on disk is unchanged.
+    pub fn save(&mut self, state: UiState) -> std::io::Result<()> {
         if !self.writable || state == self.saved {
-            return None;
+            return Ok(());
         }
+        write(&self.path, &state.to_toml())?;
         self.saved = state;
-        Some((self.path.clone(), state.to_toml()))
+        Ok(())
+    }
+
+    /// Where the file is.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 }
 

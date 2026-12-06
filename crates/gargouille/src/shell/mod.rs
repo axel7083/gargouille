@@ -12,7 +12,7 @@ use std::sync::Arc;
 use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
 use gargouille_ui::{
     AppFrame, Button, ButtonVariant, DocumentHead, Empty, IconName, Island, ItemIcon, ItemMark, LinkedItems,
-    PanelHeader, Rail, RailItem, SidePanel, SourceMark, StatusBar, Tab, TabBar, TabVariant,
+    PanelHeader, Rail, RailItem, SidePanel, SourceMark, Tab, TabBar, TabVariant,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Context, Entity, Role, SharedString, Subscription, TestSupportExt as _, Window, div};
@@ -117,6 +117,8 @@ impl Shell {
             cx.subscribe(&inbox, |shell, _, OpenItem(key), cx| shell.open_item(key.clone(), cx)),
             // Its count and whether something needs the user show in the frame.
             cx.observe(&inbox, |_, _, cx| cx.notify()),
+            // The frame draws the status bar it says.
+            cx.observe(&status, |_, _, cx| cx.notify()),
         ];
         Self {
             setup,
@@ -293,7 +295,9 @@ impl Shell {
             Some(OpenTab::Item(tab)) => {
                 let key = &tab.key;
                 if let Some(source) = self.source(key) {
-                    head = head.part(SourceMark::new("head-source", source), key.path().to_owned());
+                    // Tickets live on a host, not in a container.
+                    let place = if key.path().is_empty() { key.host() } else { key.path() };
+                    head = head.part(SourceMark::new("head-source", source), place.to_owned());
                 }
                 tab.panel.clone().into_any_element()
             }
@@ -345,7 +349,7 @@ impl Render for Shell {
             .left(self.render_list(cx))
             .center(self.render_center(cx))
             .right(self.render_details())
-            .status(StatusBar::new("status", text("status.label")).start(self.status.clone()))
+            .status(self.status.read(cx).bar("status", text("status.label"), cx))
     }
 }
 

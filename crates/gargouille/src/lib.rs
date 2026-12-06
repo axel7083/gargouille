@@ -146,10 +146,16 @@ pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> anyhow::Result<(AnyW
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
             let ui_state = UiStateFile::load(setup.ui_state.clone());
-            if let Some(width) = ui_state.state().side_panel_width {
-                SidePanelWidth::set(side_panel_width(width), cx);
-            }
+            // The default without a stored width, whatever another window left.
+            let width = ui_state
+                .state()
+                .side_panel_width
+                .map_or(SidePanelWidth::default().0, side_panel_width);
+            SidePanelWidth::set(width, cx);
             let resized = cx.observe_global::<SidePanelWidth>(Workspace::side_panels_resized);
+            // When what had the focus goes (the list of a place left, a tab closed, the frame of a
+            // restart), the workspace takes it back: its shortcuts would stop reaching it.
+            let focus_lost = cx.on_focus_lost(window, |workspace, window, cx| window.focus(&workspace.focus, cx));
             let mut workspace = Workspace {
                 setup,
                 content: Content::Failed(SharedString::default()),
@@ -159,8 +165,10 @@ pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> anyhow::Result<(AnyW
                 focus: cx.focus_handle(),
                 interrupts: None,
                 ui_state,
+                pending: None,
                 saving: None,
                 _resized: resized,
+                _focus_lost: focus_lost,
             };
             // Something has the focus, so the window's shortcuts reach the workspace.
             window.focus(&workspace.focus, cx);
@@ -189,9 +197,13 @@ pub struct Workspace {
     interrupts: Option<Subscription>,
     /// `ui.toml`: how the user left the window.
     ui_state: UiStateFile,
+    /// What `ui.toml` is to say once the resizing stops; saved when the workspace goes, if it has
+    /// not been yet.
+    pending: Option<UiState>,
     /// Saving `ui.toml` once the resizing stops; replaced (so cancelled) by each new change.
     saving: Option<Task<()>>,
     _resized: Subscription,
+    _focus_lost: Subscription,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -301,26 +313,32 @@ impl Workspace {
         }
     }
 
-    /// The side panels were resized: their width is saved once the resizing stops.
+    /// The side panels were resized: their width is saved once the resizing stops. Back to what
+    /// is on disk, nothing is.
     fn side_panels_resized(&mut self, cx: &mut Context<Self>) {
         let state = UiState {
             side_panel_width: Some(SidePanelWidth::get(cx).0),
         };
         if state == self.ui_state.state() {
+            self.pending = None;
+            self.saving = None;
             return;
         }
+        self.pending = Some(state);
         self.saving = Some(cx.spawn(async move |workspace, cx| {
             cx.background_executor().timer(SAVE_UI_STATE_AFTER).await;
-            let Ok(Some((path, text))) = workspace.update(cx, |workspace, _| workspace.ui_state.changed(state)) else {
-                return;
-            };
-            let written = cx
-                .background_spawn(async move { ui_state::write(&path, &text).map_err(|error| (path, error)) })
-                .await;
-            if let Err((path, error)) = written {
-                tracing::warn!("cannot write {}: {error}", path.display());
-            }
+            let _ = workspace.update(cx, |workspace, _| workspace.save_ui_state());
         }));
+    }
+
+    /// Writes what `ui.toml` is to say, if anything: a few bytes, so at once, on this thread. When
+    /// it fails, it is still to say.
+    fn save_ui_state(&mut self) {
+        let Some(state) = self.pending.take() else { return };
+        if let Err(error) = self.ui_state.save(state) {
+            tracing::warn!("cannot write {}: {error}", self.ui_state.path().display());
+            self.pending = Some(state);
+        }
     }
 
     /// Tells the user about an item that needs them, in the window and the system's
@@ -340,6 +358,13 @@ impl Workspace {
                 shell.update(cx, |shell, cx| shell.open_item(key.clone(), cx));
             });
         window.push_notification(note, cx);
+    }
+}
+
+impl Drop for Workspace {
+    /// The window closes, or the app quits: what was not saved yet is.
+    fn drop(&mut self) {
+        self.save_ui_state();
     }
 }
 

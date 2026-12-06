@@ -52,6 +52,9 @@ struct RightEdge;
 /// centre (what is open, in tabs), a side panel on the right (the details of what is chosen),
 /// the status bar under them. The side panels share one width ([`SidePanelWidth`]); either can be
 /// collapsed, by leaving it out.
+///
+/// To assistive technology the centre is the window's main landmark and the right panel its
+/// complementary one, named by [`AppFrame::center_label`] and [`AppFrame::right_label`].
 #[derive(IntoElement)]
 pub struct AppFrame {
     style: StyleRefinement,
@@ -60,7 +63,9 @@ pub struct AppFrame {
     rail: Option<AnyElement>,
     left: Option<AnyElement>,
     center: Option<AnyElement>,
+    center_label: Option<SharedString>,
     right: Option<AnyElement>,
+    right_label: Option<SharedString>,
     status: Option<StatusBar>,
 }
 
@@ -74,7 +79,9 @@ impl AppFrame {
             rail: None,
             left: None,
             center: None,
+            center_label: None,
             right: None,
+            right_label: None,
             status: None,
         }
     }
@@ -104,6 +111,20 @@ impl AppFrame {
     #[must_use]
     pub fn center(mut self, center: impl IntoElement) -> Self {
         self.center = Some(center.into_any_element());
+        self
+    }
+
+    /// What the centre holds, naming its main landmark: the open item's title, "Inbox".
+    #[must_use]
+    pub fn center_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.center_label = Some(label.into());
+        self
+    }
+
+    /// What the right panel holds, naming its complementary landmark: "Details".
+    #[must_use]
+    pub fn right_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.right_label = Some(label.into());
         self
     }
 
@@ -150,8 +171,14 @@ impl RenderOnce for AppFrame {
                 .child(div().w(width).h_full().child(panel))
                 .child(edge((self.id.clone(), "left-edge"), LeftEdge))
         });
+        let right_label = self.right_label;
+        let center_id = (self.id.clone(), "center");
         let right = self.right.map(|panel| {
             div()
+                .id((self.id.clone(), "right"))
+                .test_support()
+                .role(Role::Complementary)
+                .when_some(right_label, StatefulInteractiveElement::aria_label)
                 .flex()
                 .h_full()
                 .flex_shrink_0()
@@ -179,7 +206,18 @@ impl RenderOnce for AppFrame {
                     .pb_0()
                     .children(self.rail.map(|rail| div().pr(Space::Xs).child(rail)))
                     .children(left)
-                    .child(div().flex_1().min_w_0().h_full().flex().children(self.center))
+                    .child(
+                        div()
+                            .id(center_id)
+                            .test_support()
+                            .role(Role::Main)
+                            .when_some(self.center_label, StatefulInteractiveElement::aria_label)
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .children(self.center),
+                    )
                     .children(right),
             )
             .children(self.status))

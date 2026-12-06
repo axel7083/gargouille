@@ -9,6 +9,23 @@ on Windows). Each has a required `version` ([guidelines](guidelines.md)).
 | `sources.toml` | The connections to forges and trackers, and the feeds read through them; changed by the settings window |
 | `agents.toml` | The coding agents a session can start with, over the ones Gargouille knows |
 
+Gargouille keeps how the window was left in the state directory (`~/.local/state/gargouille`
+on Linux, `state` in the data directory on macOS and Windows): `ui.toml`. It is the app's, written
+by it; it has a required `version` too.
+
+## `ui.toml`
+
+```toml
+version = 1
+side_panel_width = 30.0     # the list's and the details' width, in rems (30 × 14 px = 420 px)
+```
+
+Written half a second after the user stops resizing a side panel, read at start; the width is
+kept between the narrowest and widest a side panel may be. A file without a `version`, or with
+one there is none of (`version = 0`), is not read: the window starts as it comes and the file is
+written anew. A file written by a newer Gargouille is not read either, and left as it is. Keys
+this version does not know are logged and left out.
+
 ## `agents.toml`
 
 ```toml

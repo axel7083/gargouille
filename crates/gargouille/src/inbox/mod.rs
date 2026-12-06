@@ -1,20 +1,19 @@
-//! The inbox: buckets of items on the left, the selected item on the right.
+//! The inbox's list, in the Inbox place: buckets of items; choosing one opens it in a tab
+//! ([`OpenItem`]).
 
 use std::ops::Range;
 
-use gargouille_model::{Care, ItemKey};
-use gargouille_ui::tokens::Width;
+use gargouille_model::{Care, ItemKey, SourceIdentity};
 use gargouille_ui::{Empty, ItemRow, ListBox};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, ElementId, Entity, FocusHandle, Role, ScrollStrategy, SharedString, Subscription,
-    TestSupportExt as _, UniformListScrollHandle, Window, div, uniform_list,
+    AnyElement, Context, ElementId, Entity, EventEmitter, FocusHandle, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, Window, div, uniform_list,
 };
 
-use crate::item::ItemPanel;
 use crate::state::{Bridge, LiveQuery, Row};
 use crate::text;
 
@@ -49,17 +48,21 @@ impl Bucket {
     }
 }
 
-/// The inbox view.
+/// An item chosen in the list, to open in its tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenItem(pub ItemKey);
+
+/// The inbox's list.
 pub struct InboxView {
-    bridge: Entity<Bridge>,
     inbox: Entity<LiveQuery>,
+    /// The sources' marks, by kind, for the rows.
+    sources: Vec<SourceIdentity>,
     bucket: Bucket,
     /// The rows of the current bucket, as indices into the inbox's rows; computed when the inbox
     /// changes, never in `render`.
     visible: Vec<usize>,
     counts: [usize; 3],
     selected: Option<ItemKey>,
-    panel: Option<Entity<ItemPanel>>,
     scroll: UniformListScrollHandle,
     /// The list's: a tab stop whose arrows move the selection.
     list_focus: FocusHandle,
@@ -76,22 +79,23 @@ impl std::fmt::Debug for InboxView {
     }
 }
 
+impl EventEmitter<OpenItem> for InboxView {}
+
 impl InboxView {
-    /// The inbox of `bridge`.
-    pub fn new(bridge: Entity<Bridge>, cx: &mut Context<Self>) -> Self {
+    /// The inbox of `bridge`; its rows show the mark of their source among `sources`.
+    pub fn new(bridge: &Entity<Bridge>, sources: Vec<SourceIdentity>, cx: &mut Context<Self>) -> Self {
         let inbox = bridge.read(cx).inbox().clone();
         let observe = cx.observe(&inbox, |view, _, cx| {
             view.refilter(cx);
             cx.notify();
         });
         let mut view = Self {
-            bridge,
             inbox,
+            sources,
             bucket: Bucket::NeedsMe,
             visible: Vec::new(),
             counts: [0; 3],
             selected: None,
-            panel: None,
             scroll: UniformListScrollHandle::new(),
             list_focus: cx.focus_handle(),
             _inbox: observe,
@@ -121,16 +125,30 @@ impl InboxView {
         }
     }
 
-    /// Opens `key` in the item panel.
+    /// Chooses `key`: it is selected, and opened in its tab ([`OpenItem`]).
     pub fn select(&mut self, key: ItemKey, cx: &mut Context<Self>) {
-        if self.selected.as_ref() == Some(&key) {
-            return;
+        self.set_selected(Some(key.clone()), cx);
+        cx.emit(OpenItem(key));
+    }
+
+    /// Selects `key` without opening it: the list follows the active tab.
+    pub fn set_selected(&mut self, key: Option<ItemKey>, cx: &mut Context<Self>) {
+        if self.selected != key {
+            self.selected = key;
+            cx.notify();
         }
-        let model = self.bridge.update(cx, |bridge, cx| bridge.open(key.clone(), cx));
-        let bridge = self.bridge.clone();
-        self.panel = Some(cx.new(|cx| ItemPanel::new(bridge, model, cx)));
-        self.selected = Some(key);
-        cx.notify();
+    }
+
+    /// How many items the bucket shown holds.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.visible.len()
+    }
+
+    /// How many items need the user.
+    #[must_use]
+    pub fn needs_me(&self) -> usize {
+        self.counts[0]
     }
 
     /// Opens the row at `at` of the bucket, and scrolls the list to it.
@@ -176,7 +194,9 @@ impl InboxView {
                 let key = row.key.clone();
                 let id: SharedString = format!("row-{}", row.key).into();
                 let selected = self.selected.as_ref() == Some(&row.key);
+                let source = self.sources.iter().find(|source| source.id == row.key.kind()).copied();
                 ItemRow::new(ElementId::Name(id), row.item_type, row.state, row.title.clone())
+                    .when_some(source, ItemRow::source)
                     .meta(row.meta.clone())
                     .selected(selected)
                     .highlighted(selected && keyboard)
@@ -242,31 +262,12 @@ impl InboxView {
 
 impl Render for InboxView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (border, background) = (theme.border, theme.background);
-        let panel = match &self.panel {
-            Some(panel) => panel.clone().into_any_element(),
-            None => Empty::new("item-none", IconName::Inbox, text("item.none")).into_any_element(),
-        };
         div()
             .id("inbox")
-            .test_support()
-            .role(Role::Main)
             .size_full()
             .flex()
-            .bg(background)
-            .child(
-                div()
-                    .id("inbox-column")
-                    .w(Width::ListPane)
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .border_r_1()
-                    .border_color(border)
-                    .child(self.render_buckets(cx))
-                    .child(self.render_list(cx)),
-            )
-            .child(div().flex_1().h_full().min_w_0().child(panel))
+            .flex_col()
+            .child(self.render_buckets(cx))
+            .child(self.render_list(cx))
     }
 }

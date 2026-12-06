@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gargouille_engine::{Change, Changed, Engine, InboxQuery, InboxRow, ItemView, RecvError, Status, TryRecvError};
-use gargouille_model::{Care, ItemKey, ItemState, ItemType};
+use gargouille_model::{Care, ItemKey, ItemRef, ItemState, ItemType};
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
 use crate::text;
@@ -38,12 +38,10 @@ pub struct Row {
 impl Row {
     fn from_inbox(row: &InboxRow) -> Self {
         let item = &row.item;
-        let place = item.key.to_string();
-        let place = place.split_once(':').map_or(place.as_str(), |(_, rest)| rest);
-        let place = place.split_once('/').map_or(place, |(_, path)| path);
+        let place = reference(&item.key);
         let meta = match row.reason {
             Some(reason) => format!("{place} · {}", text(&format!("reason.{}", reason.as_str()))),
-            None => place.to_owned(),
+            None => place.clone(),
         };
         Self {
             key: item.key.clone(),
@@ -54,6 +52,17 @@ impl Row {
             meta: meta.into(),
             done: row.done,
         }
+    }
+}
+
+/// How `key` is written where it is shown, without its source and host: `acme/widget#12`,
+/// `acme/widget!7`, `KEY-7`.
+#[must_use]
+pub fn reference(key: &ItemKey) -> String {
+    match key.item() {
+        ItemRef::Issue(number) => format!("{}#{number}", key.path()),
+        ItemRef::Change(number) => format!("{}!{number}", key.path()),
+        ItemRef::Ticket(ticket) => ticket.clone(),
     }
 }
 

@@ -61,6 +61,8 @@ pub struct Setup {
     pub agents: PathBuf,
     /// The database.
     pub database: PathBuf,
+    /// `ui.toml`: how the user left the window ([`crate::ui_state`]).
+    pub ui_state: PathBuf,
     /// The source kinds this build knows.
     pub kinds: Vec<Arc<dyn SourceKind>>,
     /// Where tokens are kept.
@@ -75,6 +77,7 @@ impl std::fmt::Debug for Setup {
             .field("sources", &self.sources)
             .field("agents", &self.agents)
             .field("database", &self.database)
+            .field("ui_state", &self.ui_state)
             .field("kinds", &self.kinds.iter().map(|kind| kind.id()).collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
@@ -82,7 +85,7 @@ impl std::fmt::Debug for Setup {
 
 impl Setup {
     /// The user's: `sources.toml` and `agents.toml` in the config directory, the database in the data directory,
-    /// tokens in the system keychain, every source kind of this build.
+    /// `ui.toml` in the state directory, tokens in the system keychain, every source kind of this build.
     ///
     /// # Errors
     ///
@@ -94,6 +97,7 @@ impl Setup {
             sources: paths.config().join("sources.toml"),
             agents: paths.config().join("agents.toml"),
             database: paths.data().join("gargouille.db"),
+            ui_state: paths.state().join("ui.toml"),
             kinds: kinds(),
             vault: Arc::new(Keychain::new(&app)),
             poll_interval: Duration::from_secs(60),

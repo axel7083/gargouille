@@ -8,6 +8,44 @@ menu.settings:
   en: Settings…
 engine.failed:
   en: Gargouille could not start
+rail.label:
+  en: Places
+place.inbox:
+  en: Inbox
+place.agents:
+  en: Agents
+place.views:
+  en: Views
+place.settings:
+  en: Settings
+agents.empty.title:
+  en: No sessions yet
+agents.empty.description:
+  en: Sessions with coding agents show up here.
+views.empty.title:
+  en: No views yet
+views.empty.description:
+  en: Saved views of your items show up here.
+tabs.label:
+  en: Open tabs
+tabs.close:
+  en: "Close %{tab}"
+center.label:
+  en: Open item
+center.none.title:
+  en: Nothing open
+center.none.description:
+  en: "Choose an item in a list: it opens in a tab here."
+details.title:
+  en: Details
+details.linked:
+  en: Linked
+details.linked.none:
+  en: Nothing linked yet
+details.none:
+  en: The details of what is open show here.
+status.label:
+  en: Status
 inbox.bucket.needs-me:
   en: Needs me
 inbox.bucket.later:
@@ -22,8 +60,6 @@ inbox.empty.title:
   en: Nothing here
 inbox.empty.description:
   en: New notifications show up here as your sources are read.
-item.none:
-  en: Select an item to see it here.
 item.panel:
   en: Item
 item.loading:

@@ -4,35 +4,35 @@
 //! tests drive the same code.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gargouille_engine::Engine;
 use gargouille_platform::AppIdentity;
-use gargouille_ui::Empty;
-use gargouille_ui::theme;
-use gpui_kit::assets::IconName;
+use gargouille_ui::{SidePanelWidth, theme, tokens::Width};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Context, ElementId, Entity, FocusHandle, KeyBinding, Menu, MenuItem, SharedString,
-    Subscription, TitlebarOptions, Window, WindowOptions, div,
+    AnyWindowHandle, App, Context, ElementId, Entity, FocusHandle, KeyBinding, Menu, MenuItem, Rems, SharedString,
+    Subscription, Task, TitlebarOptions, Window, WindowOptions, div,
 };
 
 pub mod inbox;
 pub mod item;
 pub mod settings;
 mod setup;
+pub mod shell;
 pub mod state;
 pub mod status;
+pub mod ui_state;
 pub mod update;
 
 pub use setup::{Setup, Vault};
 
-use crate::inbox::InboxView;
+use crate::shell::{Place, Shell};
 use crate::state::{Bridge, Interrupt};
-use crate::status::StatusBarView;
+use crate::ui_state::{UiState, UiStateFile};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -42,7 +42,19 @@ gpui_kit::actions!(
         /// Quits the app.
         Quit,
         /// Opens the settings.
-        OpenSettings
+        OpenSettings,
+        /// Shows the Inbox place.
+        ShowInbox,
+        /// Shows the Agents place.
+        ShowAgents,
+        /// Shows the Views place.
+        ShowViews,
+        /// Activates the next tab.
+        NextTab,
+        /// Activates the previous tab.
+        PreviousTab,
+        /// Closes the active tab.
+        CloseTab
     ]
 );
 
@@ -55,6 +67,19 @@ const QUIT_KEYS: &str = "ctrl-q";
 const SETTINGS_KEYS: &str = "cmd-,";
 #[cfg(not(target_os = "macos"))]
 const SETTINGS_KEYS: &str = "ctrl-,";
+/// The places' shortcuts, in the rail's order.
+#[cfg(target_os = "macos")]
+const PLACE_KEYS: [&str; 3] = ["cmd-1", "cmd-2", "cmd-3"];
+#[cfg(not(target_os = "macos"))]
+const PLACE_KEYS: [&str; 3] = ["ctrl-1", "ctrl-2", "ctrl-3"];
+#[cfg(target_os = "macos")]
+const CLOSE_TAB_KEYS: &str = "cmd-w";
+#[cfg(not(target_os = "macos"))]
+const CLOSE_TAB_KEYS: &str = "ctrl-w";
+/// The key context of the main window, where its shortcuts apply.
+const WORKSPACE: &str = "Workspace";
+/// How long the window waits after the side panels stop being resized before it saves their width.
+const SAVE_UI_STATE_AFTER: Duration = Duration::from_millis(500);
 
 /// A UI string from `locales/ui.yml`.
 fn text(key: &str) -> SharedString {
@@ -78,6 +103,12 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
     cx.bind_keys([
         KeyBinding::new(QUIT_KEYS, Quit, None),
         KeyBinding::new(SETTINGS_KEYS, OpenSettings, None),
+        KeyBinding::new(PLACE_KEYS[0], ShowInbox, Some(WORKSPACE)),
+        KeyBinding::new(PLACE_KEYS[1], ShowAgents, Some(WORKSPACE)),
+        KeyBinding::new(PLACE_KEYS[2], ShowViews, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-tab", NextTab, Some(WORKSPACE)),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(WORKSPACE)),
+        KeyBinding::new(CLOSE_TAB_KEYS, CloseTab, Some(WORKSPACE)),
     ]);
     cx.set_menus([Menu {
         name: text("app.name"),
@@ -114,6 +145,11 @@ pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> anyhow::Result<(AnyW
     };
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
+            let ui_state = UiStateFile::load(setup.ui_state.clone());
+            if let Some(width) = ui_state.state().side_panel_width {
+                SidePanelWidth::set(side_panel_width(width), cx);
+            }
+            let resized = cx.observe_global::<SidePanelWidth>(Workspace::side_panels_resized);
             let mut workspace = Workspace {
                 setup,
                 content: Content::Failed(SharedString::default()),
@@ -122,6 +158,9 @@ pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> anyhow::Result<(AnyW
                 window: window.window_handle(),
                 focus: cx.focus_handle(),
                 interrupts: None,
+                ui_state,
+                saving: None,
+                _resized: resized,
             };
             // Something has the focus, so the window's shortcuts reach the workspace.
             window.focus(&workspace.focus, cx);
@@ -129,6 +168,11 @@ pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> anyhow::Result<(AnyW
             workspace
         })
     })
+}
+
+/// The side panels' width stored as `rems`, within what a side panel may be.
+fn side_panel_width(rems: f32) -> Rems {
+    Rems(rems.clamp(Width::Sidebar.rems().0, Width::Sheet.rems().0))
 }
 
 /// The content of the main window.
@@ -143,6 +187,11 @@ pub struct Workspace {
     focus: FocusHandle,
     /// Following the engine's interrupts; dropped with the engine.
     interrupts: Option<Subscription>,
+    /// `ui.toml`: how the user left the window.
+    ui_state: UiStateFile,
+    /// Saving `ui.toml` once the resizing stops; replaced (so cancelled) by each new change.
+    saving: Option<Task<()>>,
+    _resized: Subscription,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -155,10 +204,7 @@ impl std::fmt::Debug for Workspace {
 
 #[derive(Debug)]
 enum Content {
-    Inbox {
-        inbox: Entity<InboxView>,
-        status: Entity<StatusBarView>,
-    },
+    Running(Entity<Shell>),
     Failed(SharedString),
 }
 
@@ -166,17 +212,17 @@ enum Content {
 struct ItemNotification;
 
 impl Workspace {
-    /// Starts the engine on the setup's files and shows the inbox, or why it could not start.
+    /// Starts the engine on the setup's files and shows the frame, or why it could not start.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.interrupts = None;
         self.engine = None;
         match self.setup.start_engine() {
             Ok(engine) => {
                 let bridge = Bridge::new(Arc::clone(&engine), cx);
-                let inbox = cx.new(|cx| InboxView::new(bridge.clone(), cx));
-                let status = cx.new(|cx| StatusBarView::new(bridge.clone(), cx));
+                let setup = Arc::clone(&self.setup);
+                let shell = cx.new(|cx| Shell::new(setup, bridge.clone(), cx));
                 self.interrupts = Some(cx.subscribe_in(&bridge, window, Workspace::tell));
-                self.content = Content::Inbox { inbox, status };
+                self.content = Content::Running(shell);
                 self.engine = Some(engine);
             }
             Err(error) => {
@@ -233,19 +279,54 @@ impl Workspace {
         self.settings
     }
 
-    /// The inbox, when the engine started.
+    /// The frame, when the engine started.
     #[must_use]
-    pub fn inbox(&self) -> Option<&Entity<InboxView>> {
+    pub fn shell(&self) -> Option<&Entity<Shell>> {
         match &self.content {
-            Content::Inbox { inbox, .. } => Some(inbox),
+            Content::Running(shell) => Some(shell),
             Content::Failed(_) => None,
         }
+    }
+
+    /// The inbox's list, when the engine started.
+    #[must_use]
+    pub fn inbox<'a>(&'a self, cx: &'a App) -> Option<&'a Entity<inbox::InboxView>> {
+        self.shell().map(|shell| shell.read(cx).inbox())
+    }
+
+    /// Acts on the frame, when the engine started.
+    fn with_shell(&self, cx: &mut Context<Self>, act: impl FnOnce(&mut Shell, &mut Context<Shell>)) {
+        if let Some(shell) = self.shell() {
+            shell.update(cx, act);
+        }
+    }
+
+    /// The side panels were resized: their width is saved once the resizing stops.
+    fn side_panels_resized(&mut self, cx: &mut Context<Self>) {
+        let state = UiState {
+            side_panel_width: Some(SidePanelWidth::get(cx).0),
+        };
+        if state == self.ui_state.state() {
+            return;
+        }
+        self.saving = Some(cx.spawn(async move |workspace, cx| {
+            cx.background_executor().timer(SAVE_UI_STATE_AFTER).await;
+            let Ok(Some((path, text))) = workspace.update(cx, |workspace, _| workspace.ui_state.changed(state)) else {
+                return;
+            };
+            let written = cx
+                .background_spawn(async move { ui_state::write(&path, &text).map_err(|error| (path, error)) })
+                .await;
+            if let Err((path, error)) = written {
+                tracing::warn!("cannot write {}: {error}", path.display());
+            }
+        }));
     }
 
     /// Tells the user about an item that needs them, in the window and the system's
     /// notification center; a click opens it.
     fn tell(&mut self, _: &Entity<Bridge>, interrupt: &Interrupt, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(inbox) = self.inbox().cloned() else { return };
+        let Some(shell) = self.shell().cloned() else { return };
         let key = interrupt.key.clone();
         let id = ElementId::Name(key.to_string().into());
         let note = Notification::new()
@@ -256,7 +337,7 @@ impl Workspace {
             .in_app_and_system()
             .on_click(move |_, window, cx| {
                 window.activate_window();
-                inbox.update(cx, |inbox, cx| inbox.select(key.clone(), cx));
+                shell.update(cx, |shell, cx| shell.open_item(key.clone(), cx));
             });
         window.push_notification(note, cx);
     }
@@ -269,35 +350,36 @@ fn escape_markup(text: &str) -> String {
 
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (body, status) = match &self.content {
-            Content::Inbox { inbox, status } => (inbox.clone().into_any_element(), Some(status.clone())),
-            Content::Failed(error) => (
-                v_flex()
-                    .size_full()
-                    .child(
-                        Empty::new("engine-failed", IconName::CircleAlert, text("engine.failed"))
-                            .description(error.clone()),
-                    )
-                    .child(
-                        div().flex().justify_center().pb_8().child(
-                            Button::new("engine-failed-settings")
-                                .label(text("menu.settings"))
-                                .primary()
-                                .on_click(cx.listener(|workspace, _, _, cx| workspace.open_settings(cx))),
-                        ),
-                    )
-                    .into_any_element(),
-                None,
-            ),
+        let body = match &self.content {
+            Content::Running(shell) => shell.clone().into_any_element(),
+            Content::Failed(error) => shell::failed(error.clone()).into_any_element(),
         };
-        v_flex()
+        div()
             .id("workspace")
+            .key_context(WORKSPACE)
             .track_focus(&self.focus)
             .on_action(cx.listener(|workspace, _: &OpenSettings, _, cx| workspace.open_settings(cx)))
+            .on_action(cx.listener(|workspace, _: &ShowInbox, _, cx| {
+                workspace.with_shell(cx, |shell, cx| shell.show(Place::Inbox, cx));
+            }))
+            .on_action(cx.listener(|workspace, _: &ShowAgents, _, cx| {
+                workspace.with_shell(cx, |shell, cx| shell.show(Place::Agents, cx));
+            }))
+            .on_action(cx.listener(|workspace, _: &ShowViews, _, cx| {
+                workspace.with_shell(cx, |shell, cx| shell.show(Place::Views, cx));
+            }))
+            .on_action(cx.listener(|workspace, _: &NextTab, _, cx| {
+                workspace.with_shell(cx, |shell, cx| shell.step(true, cx));
+            }))
+            .on_action(cx.listener(|workspace, _: &PreviousTab, _, cx| {
+                workspace.with_shell(cx, |shell, cx| shell.step(false, cx));
+            }))
+            .on_action(cx.listener(|workspace, _: &CloseTab, _, cx| {
+                workspace.with_shell(cx, Shell::close_active);
+            }))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(div().flex_1().min_h_0().child(body))
-            .children(status)
+            .child(body)
     }
 }

@@ -141,7 +141,7 @@ impl InboxView {
             .and_then(|&row| self.inbox.read(cx).rows().get(row))
             .map(|row| row.key.clone());
         if let Some(key) = key {
-            self.scroll.scroll_to_item(at, ScrollStrategy::Top);
+            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
             self.select(key, cx);
         }
     }

@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, FocusHandle, SharedString, Window, div};
+use gpui_kit::{AnyElement, App, ElementId, Entity, FocusHandle, SharedString, Window, div};
 
 use crate::tokens::Space;
 use crate::{Collapsible, ListBox};
@@ -171,8 +171,28 @@ fn places(groups: &[ListGroup]) -> Vec<(usize, usize)> {
 }
 
 impl RenderOnce for GroupedList {
-    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
+        // A group its owner does not open or close keeps its state here, not in its header: the
+        // keys then go through what is open on screen.
+        let opened: Entity<Vec<Option<bool>>> =
+            window.use_keyed_state((self.id.clone(), "opened"), cx, |_, _| Vec::new());
+        for (at, group) in self.groups.iter_mut().enumerate() {
+            if group.on_toggle.is_some() {
+                continue;
+            }
+            group.open = opened.read(cx).get(at).copied().flatten().unwrap_or(group.open);
+            let opened = opened.clone();
+            group.on_toggle = Some(Rc::new(move |open, _, cx| {
+                opened.update(cx, |opened, cx| {
+                    if opened.len() <= at {
+                        opened.resize(at + 1, None);
+                    }
+                    opened[at] = Some(*open);
+                    cx.notify();
+                });
+            }));
+        }
         let places = places(&self.groups);
         let groups = self.groups.into_iter().map(ListGroup::into_collapsible);
         let mut list = ListBox::new(self.id, self.label)

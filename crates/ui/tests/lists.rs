@@ -109,3 +109,49 @@ fn a_grouped_list_is_one_tab_stop_its_keys_skip_the_closed_groups(cx: &mut TestA
         assert_ne!(row.focused(), Some(true), "the list keeps the focus, the row shows it");
     });
 }
+
+fn header(id: &'static str) -> gpui_kit::ElementId {
+    (gpui_kit::ElementId::from(id), "header").into()
+}
+
+#[gpui_kit::test]
+fn the_keys_follow_the_groups_opened_and_leave_a_headers_keys_to_it(cx: &mut TestAppContext) {
+    init(cx);
+    let (inbox, cx) = cx.add_window_view(|_, cx| Inbox {
+        focus: cx.focus_handle(),
+        selected: None,
+    });
+    let selected = |cx: &mut gpui_kit::VisualTestContext| cx.read(|cx| inbox.read(cx).selected);
+
+    // A group's header is a tab stop in the list: its arrows are its own.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..6 {
+            if window.find(header("needs-you")).focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+        assert_eq!(window.find(header("needs-you")).focused(), Some(true));
+    });
+    cx.simulate_keystrokes("down end");
+    assert_eq!(selected(cx), None, "a header's keys do not move the selection");
+
+    // Opened by a click, a group's rows are on the keys' way. A click on a row gives the list the
+    // focus, so the arrows go on from there.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(header("handled"), cx);
+        window.render_frame(cx);
+        window.click("row-0-1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("list").focused(),
+            Some(true),
+            "a click on a row focuses the list"
+        );
+    });
+    cx.simulate_keystrokes("down down down");
+    assert_eq!(selected(cx), Some((1, 0)), "the opened group's row");
+}

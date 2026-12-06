@@ -75,6 +75,7 @@ impl SessionRow {
 
     /// Whether the keys of its list are on it while the list has the keyboard's focus: the focus
     /// ring (see [`ListBox::shows_focus`](crate::ListBox::shows_focus)).
+    /// The keys are on the selected row: this selects it.
     #[must_use]
     pub fn highlighted(mut self, highlighted: bool) -> Self {
         self.highlighted = highlighted;
@@ -123,7 +124,8 @@ impl RenderOnce for SessionRow {
             .size(ItemSize::Xs)
             .option()
             .label(name)
-            .selected(self.selected)
+            // The keys are on the selected row: highlighted, it is selected.
+            .selected(self.selected || self.highlighted)
             .highlighted(self.highlighted)
             .media(about)
             .title_element(title)

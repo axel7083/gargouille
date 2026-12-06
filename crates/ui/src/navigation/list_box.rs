@@ -1,11 +1,14 @@
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
-use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, FocusHandle, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{
+    AnyElement, App, ElementId, FocusHandle, MouseButton, Role, SharedString, TestSupportExt as _, Window, div,
+};
 
 use crate::keyboard::{self, Move};
+use crate::tokens::Radius;
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 
@@ -84,6 +87,8 @@ impl ListBox {
 /// The place a key down selects among `count` options, from `selected`, if it selects one.
 fn target(event: &gpui_kit::KeyDownEvent, count: usize, selected: Option<usize>) -> Option<usize> {
     let last = count.checked_sub(1)?;
+    // A selection gone past the end (the list shrank) counts as the last.
+    let selected = selected.map(|at| at.min(last));
     match keyboard::moves(event) {
         Some(Move::Previous) => Some(selected.map_or(0, |at| at.saturating_sub(1))),
         Some(Move::Next) => Some(selected.map_or(0, |at| (at + 1).min(last))),
@@ -100,22 +105,38 @@ impl ParentElement for ListBox {
 }
 
 impl RenderOnce for ListBox {
-    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
         let (count, selected, on_select) = (self.count, self.selected, self.on_select);
+        // Nothing selected, no option shows the focus: the list does.
+        let ring = selected.is_none()
+            && self
+                .focus
+                .as_ref()
+                .is_some_and(|focus| Self::shows_focus(focus, window));
         (div()
             .id(self.id)
             .test_support()
             .role(Role::ListBox)
             .aria_label(self.label)
             .when_some(self.focus, |list, focus| {
+                let (keys, click) = (focus.clone(), focus.clone());
                 list.track_focus(&focus.tab_stop(true))
+                    // A click in it gives it the focus: the arrows go on from the row clicked.
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&click, cx))
                     .on_key_down(move |event, window, cx| {
+                        // Only its own keys: a control in it (a group's header) keeps its arrows.
+                        if !keys.is_focused(window) {
+                            return;
+                        }
                         if let (Some(at), Some(handler)) = (target(event, count, selected), &on_select) {
                             cx.stop_propagation();
                             handler(&at, window, cx);
                         }
                     })
+            })
+            .when(ring, |list| {
+                list.rounded(Radius::Md.get(cx)).focus_ring_style(window, cx)
             })
             .children(self.children))
         .refine_style(&style)
@@ -164,5 +185,11 @@ mod tests {
         assert_eq!(target(&key("enter"), 3, None), None);
         assert_eq!(target(&key("ctrl-down"), 3, Some(0)), None, "a shortcut");
         assert_eq!(target(&key("down"), 0, None), None, "an empty list");
+        assert_eq!(
+            target(&key("up"), 3, Some(7)),
+            Some(1),
+            "a selection past the end is the last"
+        );
+        assert_eq!(target(&key("enter"), 3, Some(7)), Some(2));
     }
 }

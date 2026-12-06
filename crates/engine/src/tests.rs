@@ -525,6 +525,8 @@ fn a_feed_knows_what_is_stored_across_restarts_and_a_failed_poll_replaces_nothin
     let mut stand_in = entry(1, Reason::Comment, Timestamp(100));
     stand_in.item.state = ItemState::Unknown;
     stand_in.keep_stored_item = true;
+    // Read since: what the feed says of the entry is still taken, only the item is kept.
+    stand_in.unread = false;
     second.polls.lock().unwrap().extend([
         Err(SourceError::RateLimited { reset_at: None }),
         Ok(poll(vec![stand_in], "e2")),
@@ -533,20 +535,31 @@ fn a_feed_knows_what_is_stored_across_restarts_and_a_failed_poll_replaces_nothin
     futures::executor::block_on(engine.sync_once()).unwrap();
     let failed = engine.status().borrow().feeds["inbox"].error.clone();
     futures::executor::block_on(engine.sync_once()).unwrap();
+    let recovered = engine.status().borrow().feeds["inbox"].error.clone();
 
     let states = second.states.lock().unwrap().clone();
     assert_eq!(states.len(), 2);
     for state in &states {
         assert_eq!(state.known.get(&key(1)), Some(&Timestamp(100)), "the stored version");
+        assert_eq!(
+            state.etag.as_deref(),
+            Some("e1"),
+            "the stored ETag, past the failed poll too"
+        );
     }
     assert!(
         failed.is_some_and(|error| error.contains("rate")),
         "the failure is reported"
     );
+    assert_eq!(recovered, None, "and cleared once a poll succeeds");
     let rows = inbox(&engine, InboxQuery::default());
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].item.state, ItemState::Merged);
     assert!(rows[0].item.author_is_bot);
+    assert!(
+        !rows[0].unread,
+        "the feed's own fields are still taken from the stand-in"
+    );
 }
 
 #[test]

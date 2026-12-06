@@ -210,6 +210,17 @@ pub struct Http {
 /// Redirects followed, at most.
 const MAX_REDIRECTS: usize = 5;
 
+/// Whether `url` carries a user name or password of its own.
+fn has_userinfo(url: &reqwest::Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
+}
+
+/// Whether the credentials may go to `url`: on `origin`, with no user name or password of its
+/// own. The one rule for a request's URL and for a redirect.
+fn allowed(url: &reqwest::Url, origin: &reqwest::Url) -> bool {
+    same_origin(url, origin) && !has_userinfo(url)
+}
+
 fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
     a.scheme() == b.scheme()
         && a.host_str().map(str::to_ascii_lowercase) == b.host_str().map(str::to_ascii_lowercase)
@@ -228,7 +239,14 @@ impl Http {
             .map_err(|error| Error::Other(format!("not a URL: {base:?} ({error})")))?;
         if base.scheme() != "https" {
             return Err(Error::Other(format!(
-                "{base} is not HTTPS: tokens are only sent over HTTPS"
+                "{} is not HTTPS: tokens are only sent over HTTPS",
+                base.origin().ascii_serialization()
+            )));
+        }
+        if has_userinfo(&base) {
+            return Err(Error::Other(format!(
+                "{} carries a user name or password: credentials are given apart from the URL",
+                base.origin().ascii_serialization()
             )));
         }
         Self::build(base, authorization)
@@ -245,7 +263,8 @@ impl Http {
         });
         let origin = base.clone();
         let redirects = reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= MAX_REDIRECTS || !same_origin(attempt.url(), &origin) {
+            // `previous` holds the first request's URL as well as each redirect's.
+            if attempt.previous().len() > MAX_REDIRECTS || !allowed(attempt.url(), &origin) {
                 attempt.stop()
             } else {
                 attempt.follow()
@@ -281,7 +300,12 @@ impl Http {
             reqwest::Url::parse(path)
         }
         .map_err(|error| Error::Other(format!("not a URL: {error}")))?;
-        if !same_origin(&url, &self.base) || !url.username().is_empty() || url.password().is_some() {
+        if has_userinfo(&url) {
+            return Err(Error::Other(
+                "refusing to send credentials to a URL carrying a user name or password".into(),
+            ));
+        }
+        if !allowed(&url, &self.base) {
             return Err(Error::Other(format!(
                 "refusing to send credentials to {}: not {}",
                 url.origin().ascii_serialization(),
@@ -576,7 +600,8 @@ mod tests {
     }
 
     impl Server {
-        /// A server reached as `http://{host}:<port>`.
+        /// A server reached as `http://{host}:<port>`. Another server is another origin by its
+        /// port: the tests never depend on how `localhost` resolves.
         fn start(host: &str, reply: impl Fn(&str) -> String + Send + 'static) -> Self {
             use std::io::{Read as _, Write as _};
 
@@ -676,7 +701,7 @@ mod tests {
     #[test]
     fn a_redirect_to_another_host_is_not_followed() {
         for (authorization, _) in credentials() {
-            let elsewhere = Server::start("localhost", |_| reply("200 OK", &[], "stolen"));
+            let elsewhere = Server::start("127.0.0.1", |_| reply("200 OK", &[], "stolen"));
             let target = format!("{}/collect", elsewhere.origin);
             let api = Server::start("127.0.0.1", move |_| {
                 reply("302 Found", &[("location", target.as_str())], "")
@@ -699,7 +724,7 @@ mod tests {
     #[test]
     fn a_next_link_or_a_payload_url_to_another_host_gets_nothing() {
         for (authorization, _) in credentials() {
-            let elsewhere = Server::start("localhost", |_| reply("200 OK", &[], "[]"));
+            let elsewhere = Server::start("127.0.0.1", |_| reply("200 OK", &[], "[]"));
             let next = format!("<{}/notifications?page=2>; rel=\"next\"", elsewhere.origin);
             let payload = format!(r#"{{"url":"{}/repos/acme/widget/pulls/12"}}"#, elsewhere.origin);
             let api = Server::start("127.0.0.1", move |_| {
@@ -743,6 +768,73 @@ mod tests {
             elsewhere.heads().is_empty(),
             "the other host received {:?}",
             elsewhere.heads()
+        );
+    }
+
+    #[test]
+    fn a_redirect_carrying_credentials_is_not_followed_even_on_the_same_origin() {
+        let own = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
+        let target = std::sync::Arc::clone(&own);
+        let api = Server::start("127.0.0.1", move |path| match path {
+            "/moved" => {
+                let port = target.get().cloned().unwrap_or_default();
+                let location = format!("http://someone:pass@127.0.0.1:{port}/notifications");
+                reply("302 Found", &[("location", location.as_str())], "")
+            }
+            _ => reply("200 OK", &[], "[]"),
+        });
+        own.set(api.origin.rsplit(':').next().unwrap().to_owned()).unwrap();
+        let http = client(&api, Authorization::Bearer("s3cret".into()));
+
+        let refused = send(&http, "/moved").unwrap_err().to_string();
+        assert!(!refused.contains("someone") && !refused.contains("pass"), "{refused}");
+        assert_eq!(api.heads().len(), 1, "the redirect is not followed: {:?}", api.heads());
+    }
+
+    #[test]
+    fn a_base_carrying_credentials_is_refused() {
+        let refused = Http::new("https://me:pw@api.github.com", None).unwrap_err().to_string();
+        assert!(!refused.contains("pw"), "{refused}");
+    }
+
+    #[test]
+    fn a_url_with_a_user_name_is_refused_saying_so() {
+        let http = Http::new("https://api.github.com", None).unwrap();
+        let refused = http
+            .url("https://someone@api.github.com/notifications")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("user name or password") && !refused.contains("someone"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn up_to_five_redirects_are_followed() {
+        // `/hop/<n>` redirects to `/hop/<n + 1>` until `<last>`, which answers.
+        let chain = |last: usize| {
+            Server::start("127.0.0.1", move |path| {
+                let hop: usize = path.trim_start_matches("/hop/").parse().unwrap_or(0);
+                if hop < last {
+                    let next = format!("/hop/{}", hop + 1);
+                    reply("302 Found", &[("location", next.as_str())], "")
+                } else {
+                    reply("200 OK", &[], "[]")
+                }
+            })
+        };
+        let five = chain(MAX_REDIRECTS);
+        let http = client(&five, Authorization::Bearer("s3cret".into()));
+        assert_eq!(send(&http, "/hop/0").unwrap().body, b"[]", "{:?}", five.heads());
+
+        let six = chain(MAX_REDIRECTS + 1);
+        let http = client(&six, Authorization::Bearer("s3cret".into()));
+        assert!(send(&http, "/hop/0").is_err());
+        assert_eq!(
+            six.heads().len(),
+            MAX_REDIRECTS + 1,
+            "the sixth redirect is not followed"
         );
     }
 

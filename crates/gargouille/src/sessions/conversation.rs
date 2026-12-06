@@ -1,0 +1,602 @@
+//! A session's conversation as rows: built from the entries its model holds when they change
+//! (never in `render`), drawn with `gargouille-ui`'s turn components.
+//!
+//! The user's messages and the agent's are [`Message`]s; what the agent did between them (its
+//! thoughts, tool calls, terminals) is one [`Trace`]; plans, permission requests, questions,
+//! notices and compactions have a row each.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gargouille_model::ItemKey;
+use gargouille_model::agent::{
+    CloseReason, CompactionStatus, Entry, MessageRole, NoticeSeverity, PermissionAnswer, PermissionRequest, Plan,
+    PromptBlock, Question, QuestionAnswer, RequestId, ToolCall, ToolCallContent, ToolKind, TranscriptEntry,
+};
+use gargouille_ui::{
+    Author, Confirmation, IconName, LineStatus, Markdown, Marker, Message, QuestionForm, QuestionFormState,
+    QuestionLabels, Trace, TraceLine, tool_icon,
+};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, WeakEntity, Window};
+
+use super::panel::SessionPanel;
+use crate::text;
+
+/// One row of a conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ConvRow {
+    /// Before the first entry held: earlier ones may be read.
+    Earlier {
+        /// They are being read.
+        loading: bool,
+    },
+    /// The user's message.
+    User { seq: i64, text: SharedString },
+    /// The agent's message.
+    Agent { seq: i64, text: SharedString },
+    /// What the agent did between two messages: its thoughts, tool calls, terminals.
+    Trace {
+        seq: i64,
+        steps: Vec<TranscriptEntry>,
+        /// The turn still runs and this is its last part.
+        running: bool,
+    },
+    /// The agent's plan.
+    Plan { seq: i64, plan: Plan },
+    /// A permission the agent asks for.
+    Permission {
+        seq: i64,
+        request: Box<PermissionRequest>,
+        answer: Option<PermissionAnswer>,
+        closed: Option<CloseReason>,
+    },
+    /// A question the agent asks.
+    Question {
+        seq: i64,
+        question: Box<Question>,
+        answer: Option<QuestionAnswer>,
+        closed: Option<CloseReason>,
+        form: Option<Entity<QuestionFormState>>,
+    },
+    /// Something to know, on a line of its own.
+    Note {
+        seq: i64,
+        icon: IconName,
+        text: SharedString,
+    },
+    /// The conversation was compacted.
+    Compaction { seq: i64, text: SharedString },
+    /// The agent works.
+    Working,
+}
+
+impl ConvRow {
+    /// Whether it is a request still waiting for the user.
+    pub(crate) fn waits(&self) -> bool {
+        match self {
+            Self::Permission { answer, closed, .. } => answer.is_none() && closed.is_none(),
+            Self::Question { answer, closed, .. } => answer.is_none() && closed.is_none(),
+            _ => false,
+        }
+    }
+}
+
+/// The rows of `entries`: `more_before` when earlier ones may be read (`loading` while they
+/// are), `running` while a turn runs; question forms from `forms`, by request.
+pub(crate) fn rows(
+    entries: &[TranscriptEntry],
+    more_before: bool,
+    loading: bool,
+    running: bool,
+    forms: &HashMap<RequestId, Entity<QuestionFormState>>,
+) -> Vec<ConvRow> {
+    let mut rows = Vec::new();
+    if more_before {
+        rows.push(ConvRow::Earlier { loading });
+    }
+    let mut steps: Vec<TranscriptEntry> = Vec::new();
+    let flush = |steps: &mut Vec<TranscriptEntry>, rows: &mut Vec<ConvRow>| {
+        if let Some(first) = steps.first() {
+            rows.push(ConvRow::Trace {
+                seq: first.seq,
+                steps: std::mem::take(steps),
+                running: false,
+            });
+        }
+    };
+    for entry in entries {
+        match &entry.entry {
+            Entry::Message {
+                role: MessageRole::Thought,
+                ..
+            }
+            | Entry::ToolCall(_)
+            | Entry::Terminal(_) => {
+                steps.push(entry.clone());
+                continue;
+            }
+            _ => flush(&mut steps, &mut rows),
+        }
+        rows.push(row_of(entry, forms));
+    }
+    flush(&mut steps, &mut rows);
+    if running {
+        if let Some(ConvRow::Trace { running, .. }) = rows.last_mut() {
+            *running = true;
+        } else {
+            rows.push(ConvRow::Working);
+        }
+    }
+    rows
+}
+
+/// The row of `entry`, one that is not a step of a trace.
+fn row_of(entry: &TranscriptEntry, forms: &HashMap<RequestId, Entity<QuestionFormState>>) -> ConvRow {
+    let seq = entry.seq;
+    match &entry.entry {
+        Entry::Message {
+            role, text, content, ..
+        } => {
+            let mut shown = text.clone();
+            // What a prompt held besides text, named: its payload is read apart.
+            for named in content.iter().filter_map(block_name) {
+                shown.push_str("\n\n_");
+                shown.push_str(&named);
+                shown.push('_');
+            }
+            match role {
+                MessageRole::User => ConvRow::User {
+                    seq,
+                    text: shown.into(),
+                },
+                _ => ConvRow::Agent {
+                    seq,
+                    text: shown.into(),
+                },
+            }
+        }
+        Entry::Plan { plan, .. } => ConvRow::Plan {
+            seq,
+            plan: plan.clone(),
+        },
+        Entry::Permission {
+            request,
+            answer,
+            closed,
+        } => ConvRow::Permission {
+            seq,
+            request: Box::new(request.clone()),
+            answer: answer.clone(),
+            closed: *closed,
+        },
+        Entry::Question {
+            question,
+            answer,
+            closed,
+        } => ConvRow::Question {
+            seq,
+            form: forms.get(&question.id).cloned(),
+            question: Box::new(question.clone()),
+            answer: answer.clone(),
+            closed: *closed,
+        },
+        Entry::Notice {
+            severity,
+            title,
+            description,
+        } => ConvRow::Note {
+            seq,
+            icon: match severity {
+                NoticeSeverity::Warning | NoticeSeverity::Error => IconName::CircleAlert,
+                NoticeSeverity::Info | NoticeSeverity::Other(_) => IconName::Info,
+            },
+            text: description
+                .as_ref()
+                .map_or_else(|| title.clone(), |description| format!("{title}: {description}"))
+                .into(),
+        },
+        Entry::Compaction { status, .. } => ConvRow::Compaction {
+            seq,
+            text: text(match status {
+                CompactionStatus::InProgress => "session.compaction.running",
+                CompactionStatus::Completed => "session.compaction.done",
+                CompactionStatus::Failed => "session.compaction.failed",
+                CompactionStatus::Cancelled | CompactionStatus::Other(_) => "session.compaction.stopped",
+            }),
+        },
+        Entry::SessionMessage { .. } => ConvRow::Note {
+            seq,
+            icon: IconName::MessageCircle,
+            text: text("session.between"),
+        },
+        Entry::ToolCall(_) | Entry::Terminal(_) => unreachable!("a step, gathered above"),
+    }
+}
+
+/// What a prompt's block other than text is, in a few words: its kind and name.
+fn block_name(block: &PromptBlock) -> Option<String> {
+    let (kind, name) = match block {
+        PromptBlock::Text(_) => return None,
+        PromptBlock::ResourceLink { name, .. } => ("session.block.link", name.clone()),
+        PromptBlock::Image { uri, .. } => ("session.block.image", uri.clone().unwrap_or_default()),
+        PromptBlock::Resource { uri, .. } => ("session.block.resource", uri.clone()),
+        PromptBlock::Audio { mime_type, .. } => ("session.block.audio", mime_type.clone()),
+    };
+    Some(format!("{} {name}", text(kind)).trim_end().to_owned())
+}
+
+/// How the scroller's rows change from `old` to `new`: the range replaced and how many rows
+/// replace it (the rows both start and end with stay, so the reader's place stays).
+pub(crate) fn splice(old: &[ConvRow], new: &[ConvRow]) -> Option<(std::ops::Range<usize>, usize)> {
+    if old == new {
+        return None;
+    }
+    let prefix = old.iter().zip(new).take_while(|(old, new)| old == new).count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count();
+    Some((prefix..old.len() - suffix, new.len() - prefix - suffix))
+}
+
+/// What a row draws with: the session's words and what its handlers act on.
+pub(crate) struct Context {
+    pub(crate) agent: SharedString,
+    pub(crate) home: Option<ItemKey>,
+    pub(crate) panel: WeakEntity<SessionPanel>,
+    /// Tool calls' bodies read so far, by entry.
+    pub(crate) bodies: HashMap<i64, ToolCallContent>,
+    /// What answering a request said went wrong, by request.
+    pub(crate) refused: HashMap<RequestId, SharedString>,
+}
+
+/// Draws `row`.
+pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window, _cx: &mut App) -> AnyElement {
+    match row {
+        ConvRow::Earlier { loading } => Marker::divider(
+            "session-earlier",
+            text(if *loading {
+                "session.earlier.loading"
+            } else {
+                "session.earlier"
+            }),
+        )
+        .into_any_element(),
+        ConvRow::User { seq, text: said } => Message::new(entry_id("message", *seq), Author::You, text("session.you"))
+            .body(markdown(*seq, said, context))
+            .into_any_element(),
+        ConvRow::Agent { seq, text: said } => {
+            Message::new(entry_id("message", *seq), Author::Agent, context.agent.clone())
+                .body(markdown(*seq, said, context))
+                .into_any_element()
+        }
+        ConvRow::Trace { seq, steps, running } => trace(*seq, steps, *running, context).into_any_element(),
+        ConvRow::Plan { seq, plan } => match plan {
+            Plan::Items(entries) => gargouille_ui::Plan::new(entry_id("plan", *seq), text("session.plan"))
+                .entries(entries)
+                .into_any_element(),
+            Plan::Markdown { content, .. } => Markdown::new(entry_id("plan", *seq), content.clone()).into_any_element(),
+        },
+        ConvRow::Permission {
+            seq,
+            request,
+            answer,
+            closed,
+        } => permission(*seq, request, answer.as_ref(), *closed, context).into_any_element(),
+        ConvRow::Question {
+            seq,
+            question,
+            answer,
+            closed,
+            form,
+        } => match form {
+            Some(form) => {
+                let mut view = QuestionForm::new(entry_id("question", *seq), form, question_labels());
+                if let Some(home) = &context.home {
+                    view = view.home(home.clone());
+                }
+                if let Some(said) = answered_question(answer.as_ref(), *closed) {
+                    view = view.answer(said);
+                }
+                let refused = context.refused.get(&question.id).cloned();
+                gpui_kit::div()
+                    .flex()
+                    .flex_col()
+                    .gap(gargouille_ui::tokens::Space::Xs)
+                    .child(view)
+                    .children(refused.map(|refused| {
+                        gargouille_ui::Alert::new(
+                            entry_id("question-refused", *seq),
+                            gargouille_ui::AlertVariant::Destructive,
+                            refused,
+                        )
+                    }))
+                    .into_any_element()
+            }
+            None => Marker::new(
+                entry_id("question", *seq),
+                IconName::MessageCircle,
+                question.message.clone(),
+            )
+            .into_any_element(),
+        },
+        ConvRow::Note { seq, icon, text: said } => {
+            Marker::new(entry_id("note", *seq), *icon, said.clone()).into_any_element()
+        }
+        ConvRow::Compaction { seq, text: said } => {
+            Marker::divider(entry_id("compaction", *seq), said.clone()).into_any_element()
+        }
+        ConvRow::Working => Marker::working("session-working", text("session.working")).into_any_element(),
+    }
+}
+
+/// The id of entry `seq`'s element of `kind`.
+fn entry_id(kind: &str, seq: i64) -> ElementId {
+    ElementId::Name(format!("session-{kind}-{seq}").into())
+}
+
+fn markdown(seq: i64, said: &SharedString, context: &Context) -> Markdown {
+    let view = Markdown::new(entry_id("text", seq), said.clone());
+    match &context.home {
+        Some(home) => view.home(home.clone()),
+        None => view,
+    }
+}
+
+/// A tool call with its body, when it was read.
+fn with_body(seq: i64, call: &ToolCall, context: &Context) -> ToolCall {
+    let mut call = call.clone();
+    if let Some(body) = context.bodies.get(&seq) {
+        if call.content.is_none() {
+            call.content.clone_from(&body.content);
+        }
+        if call.raw_input.is_none() {
+            call.raw_input.clone_from(&body.raw_input);
+        }
+    }
+    call
+}
+
+/// What the agent did between two messages, line by line.
+fn trace(seq: i64, steps: &[TranscriptEntry], running: bool, context: &Context) -> Trace {
+    let summary = if running {
+        text("session.trace.running")
+    } else {
+        match steps.len() {
+            1 => text("session.trace.step"),
+            count => rust_i18n::t!("session.trace.steps", count = count).into_owned().into(),
+        }
+    };
+    let lines = steps.iter().map(|step| {
+        let id = entry_id("step", step.seq);
+        match &step.entry {
+            Entry::ToolCall(call) => {
+                TraceLine::tool_call(id, &with_body(step.seq, call, context), context.home.as_ref())
+            }
+            Entry::Message { text: thought, .. } => {
+                TraceLine::new(id.clone(), text("session.thought"), LineStatus::Done)
+                    .icon(IconName::Brain)
+                    .detail(Markdown::new((id, "text"), thought.clone()))
+            }
+            Entry::Terminal(terminal) => TraceLine::new(
+                id,
+                terminal.command.clone().unwrap_or_else(|| terminal.id.clone()),
+                if terminal.exit.is_some() {
+                    LineStatus::Done
+                } else {
+                    LineStatus::Running
+                },
+            )
+            .icon(tool_icon(ToolKind::Execute)),
+            _ => TraceLine::new(id, SharedString::default(), LineStatus::Done),
+        }
+    });
+    lines
+        .fold(Trace::new(entry_id("trace", seq), summary), Trace::line)
+        .running(running)
+        .default_open(running)
+}
+
+/// A permission the agent asks for: what it wants to do, and its options while it waits.
+fn permission(
+    seq: i64,
+    request: &PermissionRequest,
+    answer: Option<&PermissionAnswer>,
+    closed: Option<CloseReason>,
+    context: &Rc<Context>,
+) -> impl IntoElement {
+    let title = request.title.clone().map_or_else(
+        || {
+            rust_i18n::t!("session.permission.title", agent = context.agent)
+                .into_owned()
+                .into()
+        },
+        SharedString::from,
+    );
+    let id = entry_id("permission", seq);
+    let mut view = Confirmation::new(id.clone(), title);
+    if let Some(call) = &request.tool_call {
+        view = view.tool(TraceLine::tool_call((id.clone(), "tool"), call, context.home.as_ref()));
+    } else if let Some(command) = &request.command {
+        view = view.tool(
+            TraceLine::new((id.clone(), "tool"), command.command.clone(), LineStatus::Paused)
+                .icon(tool_icon(ToolKind::Execute)),
+        );
+    }
+    match answered_permission(request, answer, closed) {
+        Some(said) => view = view.answer(said),
+        None => {
+            for option in &request.options {
+                let (panel, request_id, option_id) = (context.panel.clone(), request.id, option.id.clone());
+                view = view.option(option.name.clone(), option.kind, move |_, _, cx| {
+                    let _ = panel.update(cx, |panel, cx| {
+                        panel.answer_permission(request_id, PermissionAnswer::Selected(option_id.clone()), cx);
+                    });
+                });
+            }
+        }
+    }
+    let refused = context.refused.get(&request.id).cloned();
+    gpui_kit::div()
+        .flex()
+        .flex_col()
+        .gap(gargouille_ui::tokens::Space::Xs)
+        .child(view)
+        .children(refused.map(|refused| {
+            gargouille_ui::Alert::new((id, "refused"), gargouille_ui::AlertVariant::Destructive, refused)
+        }))
+}
+
+/// What became of a permission request, once it no longer waits.
+fn answered_permission(
+    request: &PermissionRequest,
+    answer: Option<&PermissionAnswer>,
+    closed: Option<CloseReason>,
+) -> Option<SharedString> {
+    match (answer, closed) {
+        (Some(PermissionAnswer::Selected(id)), _) => {
+            let name = request
+                .options
+                .iter()
+                .find(|option| &option.id == id)
+                .map_or(id.as_str(), |option| option.name.as_str());
+            Some(
+                rust_i18n::t!("session.request.chose", option = name)
+                    .into_owned()
+                    .into(),
+            )
+        }
+        (Some(PermissionAnswer::Cancelled), _) => Some(text("session.request.cancelled")),
+        (None, Some(reason)) => Some(closed_reason(reason)),
+        (None, None) => None,
+    }
+}
+
+/// What became of a question, once it no longer waits.
+fn answered_question(answer: Option<&QuestionAnswer>, closed: Option<CloseReason>) -> Option<SharedString> {
+    match (answer, closed) {
+        (Some(QuestionAnswer::Accept(_)), _) => Some(text("session.request.sent")),
+        (Some(QuestionAnswer::Decline), _) => Some(text("session.request.declined")),
+        (Some(QuestionAnswer::Cancel), _) => Some(text("session.request.dismissed")),
+        (None, Some(reason)) => Some(closed_reason(reason)),
+        (None, None) => None,
+    }
+}
+
+fn closed_reason(reason: CloseReason) -> SharedString {
+    text(match reason {
+        CloseReason::Answered => "session.request.answered",
+        CloseReason::TurnCancelled => "session.request.turn_cancelled",
+        CloseReason::Withdrawn => "session.request.withdrawn",
+        CloseReason::Stopped => "session.request.stopped",
+        CloseReason::Refused => "session.request.refused",
+    })
+}
+
+fn question_labels() -> QuestionLabels {
+    QuestionLabels {
+        submit: text("session.question.submit"),
+        decline: text("session.question.decline"),
+        dismiss: text("session.question.dismiss"),
+        required: text("session.question.required"),
+        unknown: text("session.question.unknown"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gargouille_model::Timestamp;
+
+    fn entry(seq: i64, entry: Entry) -> TranscriptEntry {
+        TranscriptEntry {
+            seq,
+            at: Timestamp(0),
+            updated_at: Timestamp(0),
+            entry,
+            body_bytes: None,
+        }
+    }
+
+    fn message(seq: i64, role: MessageRole, said: &str) -> TranscriptEntry {
+        entry(
+            seq,
+            Entry::Message {
+                role,
+                id: None,
+                text: said.into(),
+                content: Vec::new(),
+            },
+        )
+    }
+
+    fn call(seq: i64) -> TranscriptEntry {
+        entry(
+            seq,
+            Entry::ToolCall(ToolCall {
+                id: format!("call-{seq}"),
+                ..ToolCall::default()
+            }),
+        )
+    }
+
+    #[test]
+    fn thoughts_and_tool_calls_between_messages_are_one_trace() {
+        let entries = [
+            message(1, MessageRole::User, "fix it"),
+            message(2, MessageRole::Thought, "hmm"),
+            call(3),
+            call(4),
+            message(5, MessageRole::Agent, "done"),
+        ];
+        let rows = rows(&entries, false, false, false, &HashMap::new());
+        assert_eq!(rows.len(), 3);
+        assert!(matches!(&rows[1], ConvRow::Trace { seq: 2, steps, running: false } if steps.len() == 3));
+    }
+
+    #[test]
+    fn a_running_turn_shows_it_works() {
+        let entries = [message(1, MessageRole::User, "fix it")];
+        let rows_running = rows(&entries, true, false, true, &HashMap::new());
+        assert_eq!(rows_running.first(), Some(&ConvRow::Earlier { loading: false }));
+        assert_eq!(rows_running.last(), Some(&ConvRow::Working));
+        let entries = [message(1, MessageRole::User, "fix it"), call(2)];
+        let rows_running = rows(&entries, false, false, true, &HashMap::new());
+        assert!(matches!(
+            rows_running.last(),
+            Some(ConvRow::Trace { running: true, .. })
+        ));
+    }
+
+    #[test]
+    fn a_splice_keeps_what_both_start_and_end_with() {
+        let a = ConvRow::User {
+            seq: 1,
+            text: "a".into(),
+        };
+        let b = ConvRow::Agent {
+            seq: 2,
+            text: "b".into(),
+        };
+        let b2 = ConvRow::Agent {
+            seq: 2,
+            text: "bc".into(),
+        };
+        let earlier = ConvRow::Earlier { loading: false };
+        // Streaming: the last row grows.
+        assert_eq!(
+            splice(&[a.clone(), b.clone()], &[a.clone(), b2.clone()]),
+            Some((1..2, 1))
+        );
+        // Paging: rows come before, after the marker.
+        assert_eq!(
+            splice(&[earlier.clone(), b.clone()], &[earlier.clone(), a.clone(), b.clone()]),
+            Some((1..1, 1))
+        );
+        let same = std::slice::from_ref(&a);
+        assert_eq!(splice(same, same), None);
+    }
+}

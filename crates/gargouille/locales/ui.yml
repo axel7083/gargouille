@@ -21,7 +21,15 @@ place.settings:
 agents.empty.title:
   en: No sessions yet
 agents.empty.description:
-  en: Sessions with coding agents show up here.
+  en: Start one with New session, or from an item with Work on this with an agent.
+agents.loading:
+  en: Loading…
+agents.list:
+  en: Sessions
+agents.group.open:
+  en: In progress
+agents.group.done:
+  en: Done
 views.empty.title:
   en: No views yet
 views.empty.description:
@@ -70,6 +78,8 @@ item.reopen:
   en: Not done
 item.open:
   en: Open in the browser
+item.work:
+  en: Work on this with an agent
 item.write_failed:
   en: "Done here, but the source said: {}"
 state.open:
@@ -284,3 +294,199 @@ settings.error.token:
   en: A token is needed, or choose public data only.
 settings.error.keychain:
   en: The token could not be stored
+dialog.cancel:
+  en: Cancel
+session.panel:
+  en: Session
+session.toolbar:
+  en: Session actions
+session.you:
+  en: You
+session.thought:
+  en: Thought
+session.plan:
+  en: Plan
+session.jump:
+  en: Jump to latest
+session.working:
+  en: Working
+session.earlier:
+  en: Scroll up for earlier messages
+session.earlier.loading:
+  en: Loading earlier messages…
+session.between:
+  en: A message between sessions
+session.block.image:
+  en: Image
+session.block.link:
+  en: Link
+session.block.resource:
+  en: Attached
+session.block.audio:
+  en: Audio
+session.trace.running:
+  en: Working
+session.trace.step:
+  en: 1 step
+session.trace.steps:
+  en: "%{count} steps"
+session.compaction.running:
+  en: Compacting the conversation…
+session.compaction.done:
+  en: Conversation compacted
+session.compaction.failed:
+  en: The conversation could not be compacted
+session.compaction.stopped:
+  en: Compaction stopped
+session.title.about:
+  en: "Work on %{item}"
+session.title.untitled:
+  en: "Session %{number}"
+session.state.needs_you:
+  en: Needs you
+session.state.running:
+  en: Running
+session.state.idle:
+  en: Idle
+session.state.cancelled:
+  en: Cancelled
+session.state.failed:
+  en: Failed
+session.state.max_tokens:
+  en: Stopped, too long
+session.state.max_turn_requests:
+  en: Stopped, too many steps
+session.state.refused:
+  en: Refused
+session.state.stopped:
+  en: Stopped
+session.state.detached:
+  en: Detached
+session.state.closed:
+  en: Closed
+session.state.unread:
+  en: "%{state}, new"
+session.status.open:
+  en: Open
+session.status.detached:
+  en: Detached
+session.status.closed:
+  en: Closed
+session.details:
+  en: Session
+session.details.folder:
+  en: Folder
+session.details.status:
+  en: Status
+session.details.about:
+  en: About
+session.composer.label:
+  en: "Message to %{agent}"
+session.composer.placeholder:
+  en: "Ask %{agent}"
+session.composer.placeholder_about:
+  en: "Ask %{agent} about %{item}"
+session.composer.placeholder_unknown:
+  en: Write to the agent
+session.composer.send:
+  en: Send
+session.composer.stop:
+  en: Stop
+session.waiting:
+  en: "%{agent} waits for your answer above"
+session.detached:
+  en: This session is detached from its agent. Resume it to write.
+session.closed:
+  en: This session is closed. Resume it to write.
+session.resume:
+  en: Resume
+session.not_resumable:
+  en: "Its agent can't resume it, so it stays as history: %{why}"
+session.permission.title:
+  en: "%{agent} asks for permission"
+session.request.chose:
+  en: "Answered: %{option}"
+session.request.cancelled:
+  en: Cancelled
+session.request.sent:
+  en: Answer sent
+session.request.declined:
+  en: Declined
+session.request.dismissed:
+  en: Dismissed
+session.request.answered:
+  en: Answered
+session.request.turn_cancelled:
+  en: Closed, the turn was cancelled
+session.request.withdrawn:
+  en: Withdrawn by the agent
+session.request.stopped:
+  en: Closed, the agent stopped
+session.request.refused:
+  en: Refused
+session.request.gone:
+  en: It no longer waits for an answer.
+session.question.submit:
+  en: Send
+session.question.decline:
+  en: Decline
+session.question.dismiss:
+  en: Not now
+session.question.required:
+  en: required
+session.question.unknown:
+  en: This field can't be shown here
+session.open:
+  en: Open
+session.rename:
+  en: Rename
+session.rename.title:
+  en: Rename the session
+session.rename.label:
+  en: Title
+session.rename.save:
+  en: Save
+session.done:
+  en: Mark done
+session.not_done:
+  en: Mark not done
+session.close:
+  en: Close the session
+session.delete:
+  en: Delete
+session.delete.title:
+  en: "Delete %{session}?"
+session.delete.description:
+  en: Its conversation is deleted too. This can't be undone.
+session.delete.confirm:
+  en: Delete
+session.new.title:
+  en: New session
+session.new.title_about:
+  en: "Work on %{item} with an agent"
+session.new.description:
+  en: The agent works in the folder you choose.
+session.new.agent:
+  en: Agent
+session.new.not_installed:
+  en: "%{agent} (not installed)"
+session.new.folder:
+  en: Folder
+session.new.folder.description:
+  en: The full path of a folder on this computer.
+session.new.start:
+  en: Start
+session.new.starting:
+  en: Starting…
+session.new.no_agent:
+  en: Choose an agent.
+session.new.no_folder:
+  en: This folder doesn't exist.
+session.error.not_installed:
+  en: "%{command} is not installed."
+session.error.sign_in:
+  en: Sign in to this agent first, in a terminal.
+session.error.not_running:
+  en: No agent runs for this session. Resume it first.
+session.error.prompt:
+  en: "The agent can't take this message: %{why}"

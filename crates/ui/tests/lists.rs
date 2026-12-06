@@ -2,10 +2,10 @@
 //! rows of its open groups, the selected row highlighted while the list has the keyboard.
 
 use gargouille_model::{ItemState, ItemType};
-use gargouille_ui::{GroupedList, ItemRow, ListBox, ListGroup};
+use gargouille_ui::{GroupedList, ItemRow, ListBox, ListGroup, Menu, MenuItem};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{Context, FocusHandle, TestAppContext, Window, div};
 
 fn init(cx: &mut TestAppContext) {
@@ -31,6 +31,7 @@ impl Inbox {
         )
         .selected(selected)
         .highlighted(selected && ListBox::shows_focus(&self.focus, window))
+        .context_menu(move |_, _| Menu::new().item(MenuItem::new(format!("Open {}-{}", place.0, place.1))))
     }
 }
 
@@ -154,4 +155,53 @@ fn the_keys_follow_the_groups_opened_and_leave_a_headers_keys_to_it(cx: &mut Tes
     });
     cx.simulate_keystrokes("down down down");
     assert_eq!(selected(cx), Some((1, 0)), "the opened group's row");
+}
+
+#[gpui_kit::test]
+fn shift_f10_opens_the_menu_of_the_row_the_keys_are_on(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, cx| Inbox {
+        focus: cx.focus_handle(),
+        selected: None,
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..8 {
+            if window.find("list").focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+    });
+    cx.simulate_keystrokes("down down");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find_by_label("Open 0-1").is_none(), "no menu yet");
+    });
+
+    cx.simulate_keystrokes("shift-f10");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find_by_label("Open 0-1").is_some(),
+            "the selected row's menu"
+        );
+        assert!(window.try_find_by_label("Open 0-0").is_none(), "no other row's");
+    });
+
+    // Escape closes it, and the list has the keys again.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find_by_label("Open 0-1").is_none());
+        assert_eq!(
+            window.find("list").focused(),
+            Some(true),
+            "the focus is back on the list"
+        );
+    });
 }

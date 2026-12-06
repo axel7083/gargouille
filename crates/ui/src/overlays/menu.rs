@@ -5,8 +5,8 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, Role, SharedString, TestSupportExt as _, Window,
-    div,
+    Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Role, SharedString,
+    TestSupportExt as _, Window, div,
 };
 
 use crate::Button;
@@ -265,6 +265,7 @@ pub struct ContextMenu {
     label: SharedString,
     child: AnyElement,
     menu: MenuBuilder,
+    keys: Option<FocusHandle>,
 }
 
 impl ContextMenu {
@@ -280,7 +281,15 @@ impl ContextMenu {
             label: label.into(),
             child: child.into_any_element(),
             menu: Rc::new(menu),
+            keys: None,
         }
+    }
+
+    /// A handle Shift+F10 reaches its menu through while the focus is elsewhere: on the list
+    /// holding it ([`ListBox`](crate::ListBox)).
+    pub(crate) fn keys(mut self, focus: FocusHandle) -> Self {
+        self.keys = Some(focus);
+        self
     }
 }
 
@@ -292,6 +301,7 @@ impl RenderOnce for ContextMenu {
             .test_support()
             .role(Role::Group)
             .aria_label(self.label)
+            .when_some(self.keys, |trigger, focus| trigger.track_focus(&focus))
             .child(self.child)
             .context_menu(move |popup, window, cx| menu(window, cx).fill(popup, window, cx))
     }

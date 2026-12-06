@@ -7,15 +7,31 @@ use gpui_kit::{
     AnyElement, App, ElementId, FocusHandle, MouseButton, Role, SharedString, TestSupportExt as _, Window, div,
 };
 
+use gpui_kit::component::menu::ShowContextMenu;
+
 use crate::keyboard::{self, Move};
 use crate::tokens::Radius;
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 
+/// The menu of the option the keys are on, in the list that has the keyboard: the handle its
+/// [`ContextMenu`](crate::ContextMenu) takes Shift+F10 through. Set by the option as it draws.
+#[derive(Default)]
+struct OptionMenu(Option<FocusHandle>);
+
+impl gpui_kit::Global for OptionMenu {}
+
+/// Offers the menu of the option the keys are on (`focus`, its [`ContextMenu`](crate::ContextMenu)'s
+/// keys) to the list that has the keyboard: Shift+F10 opens it.
+pub(crate) fn offer_menu(focus: FocusHandle, cx: &mut App) {
+    cx.set_global(OptionMenu(Some(focus)));
+}
+
 /// A list the keyboard moves a selection through, as the WAI-ARIA
 /// [listbox](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/) with the selection following the
 /// focus: one tab stop; Up, Down, Home and End select the previous, next, first or last option;
-/// Enter or Space select the one selected again. Modified keys are left to the shortcuts.
+/// Enter or Space select the one selected again; Shift+F10 opens its menu, as a right click on it
+/// would. Modified keys are left to the shortcuts.
 ///
 /// It holds what draws the options (rows, a virtual list) and knows only how many there are. Its
 /// owner keeps the selection and the focus handle ([`ListBox::focus`]; without one, the list takes
@@ -108,12 +124,16 @@ impl RenderOnce for ListBox {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
         let (count, selected, on_select) = (self.count, self.selected, self.on_select);
+        let keyboard = self
+            .focus
+            .as_ref()
+            .is_some_and(|focus| Self::shows_focus(focus, window));
         // Nothing selected, no option shows the focus: the list does.
-        let ring = selected.is_none()
-            && self
-                .focus
-                .as_ref()
-                .is_some_and(|focus| Self::shows_focus(focus, window));
+        let ring = selected.is_none() && keyboard;
+        // The option the keys are on offers its menu again as it draws, after this.
+        if keyboard {
+            cx.set_global(OptionMenu(None));
+        }
         (div()
             .id(self.id)
             .test_support()
@@ -124,6 +144,14 @@ impl RenderOnce for ListBox {
                 list.track_focus(&focus.tab_stop(true))
                     // A click in it gives it the focus: the arrows go on from the row clicked.
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&click, cx))
+                    // Shift+F10: the menu of the option the keys are on, at its corner.
+                    .on_action(|_: &ShowContextMenu, window, cx| {
+                        let menu = cx.try_global::<OptionMenu>().and_then(|menu| menu.0.clone());
+                        match menu {
+                            Some(menu) => menu.dispatch_action(&ShowContextMenu, window, cx),
+                            None => cx.propagate(),
+                        }
+                    })
                     .on_key_down(move |event, window, cx| {
                         // Only its own keys: a control in it (a group's header) keeps its arrows.
                         if !keys.is_focused(window) {

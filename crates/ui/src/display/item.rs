@@ -441,12 +441,33 @@ impl RenderOnce for Item {
             .child(row)
             .children(self.footer)
             .refine_style(&style);
-        match self.menu {
-            Some(menu) => {
-                ContextMenu::new((id, "menu"), name, item, move |window, cx| menu(window, cx)).into_any_element()
-            }
-            None => item.into_any_element(),
+        Self::with_menu(id, name, item, self.menu, self.place.highlighted(), window, cx)
+    }
+}
+
+impl Item {
+    /// `item` with its menu on right click, if it has one. The option the keys of its list are on
+    /// offers it to the list: Shift+F10 opens it from there.
+    fn with_menu(
+        id: ElementId,
+        name: SharedString,
+        item: impl IntoElement,
+        menu: Option<MenuBuilder>,
+        highlighted: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let Some(menu) = menu else {
+            return item.into_any_element();
+        };
+        let trigger = ContextMenu::new((id.clone(), "menu"), name, item, move |window, cx| menu(window, cx));
+        if !highlighted {
+            return trigger.into_any_element();
         }
+        let keys = window.use_keyed_state((id, "menu-keys"), cx, |_, cx| cx.focus_handle());
+        let keys = keys.read(cx).clone();
+        crate::navigation::offer_menu(keys.clone(), cx);
+        trigger.keys(keys).into_any_element()
     }
 }
 

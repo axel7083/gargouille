@@ -87,7 +87,17 @@ pub struct Item {
 enum Place {
     Alone,
     Grouped { highlighted: bool },
-    Option,
+    Option { highlighted: bool },
+}
+
+impl Place {
+    /// Whether the keys of its list are on it: it shows the focus ring.
+    fn highlighted(self) -> bool {
+        matches!(
+            self,
+            Self::Grouped { highlighted: true } | Self::Option { highlighted: true }
+        )
+    }
 }
 
 impl Item {
@@ -233,7 +243,18 @@ impl Item {
     /// An option to assistive technology, selected or not; no tab stop and no keys of its own.
     #[must_use]
     pub fn option(mut self) -> Self {
-        self.place = Place::Option;
+        self.place = Place::Option { highlighted: false };
+        self
+    }
+
+    /// Whether the keys of its list are on it while the list has the keyboard's focus: the focus
+    /// ring. An [`option`](Item::option) of a [`ListBox`](crate::ListBox), which this makes it.
+    #[must_use]
+    pub fn highlighted(mut self, highlighted: bool) -> Self {
+        self.place = match self.place {
+            Place::Grouped { .. } => Place::Grouped { highlighted },
+            Place::Alone | Place::Option { .. } => Place::Option { highlighted },
+        };
         self
     }
 
@@ -305,7 +326,7 @@ impl Item {
     /// group of what it holds.
     fn role(&self) -> Role {
         match (self.place, self.on_click.is_some()) {
-            (Place::Option, _) | (Place::Grouped { .. }, true) => Role::ListBoxOption,
+            (Place::Option { .. }, _) | (Place::Grouped { .. }, true) => Role::ListBoxOption,
             (Place::Grouped { .. }, false) => Role::ListItem,
             (Place::Alone, true) if self.link => Role::Link,
             (Place::Alone, true) => Role::Button,
@@ -376,8 +397,7 @@ impl RenderOnce for Item {
             .children(actions);
 
         let on_click = self.on_click;
-        let ring =
-            matches!(self.place, Place::Grouped { highlighted: true }) || stop.as_ref().is_some_and(|(_, ring)| *ring);
+        let ring = self.place.highlighted() || stop.as_ref().is_some_and(|(_, ring)| *ring);
         let item = div()
             .id(id.clone())
             .test_support()

@@ -8,12 +8,15 @@
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Window, div, rems, size};
 
+use gargouille_model::{ItemState, ItemType};
+
 use super::Story;
+use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
-    AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, GroupedList, IconName, Island, Label,
-    ListGroup, PanelHeader, Rail, RailItem, Resizable, SidePanel, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab,
-    TabBar, TabVariant, Toolbar,
+    AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, GroupedList, IconName, Island, ItemRow,
+    Label, ListGroup, PanelHeader, Rail, RailItem, Resizable, SidePanel, Sidebar, SidebarGroup, SidebarItem, StatusBar,
+    Tab, TabBar, TabVariant, Toolbar,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -53,6 +56,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "grouped-list",
             size: size(rems(30.), rems(14.)),
             render: grouped_list,
+        },
+        Story {
+            component: "ListBox",
+            name: "list-box-keyboard",
+            size: size(rems(30.), rems(16.)),
+            render: list_box_keyboard,
         },
         Story {
             component: "PanelHeader",
@@ -443,6 +452,50 @@ fn document_head(_: &mut Window, _: &mut App) -> AnyElement {
                         .size(ControlSize::Sm),
                 ),
         )
+        .into_any_element()
+}
+
+/// A grouped list with the keyboard's focus: the selected row, the one its keys are on, shows the
+/// focus ring.
+fn list_box_keyboard(_: &mut Window, _: &mut App) -> AnyElement {
+    let row = |id: &'static str, item_type, title: &'static str, reference: &'static str, meta: &'static str| {
+        ItemRow::new(id, item_type, ItemState::Open, title)
+            .source(samples::GITHUB)
+            .reference(reference)
+            .meta(meta)
+    };
+    GroupedList::new("keyboard-list", "Inbox")
+        .group(
+            ListGroup::new("keyboard-needs-you", "Needs you")
+                .count(3)
+                .open(true)
+                .row(row(
+                    "keyboard-1",
+                    ItemType::PullRequest,
+                    "Add a cache in front of the notifications reader",
+                    "acme/widget#42",
+                    "review requested",
+                ))
+                .row(
+                    row(
+                        "keyboard-2",
+                        ItemType::Issue,
+                        "Crash on start when the keychain is locked",
+                        "acme/widget#7",
+                        "mentioned",
+                    )
+                    .selected(true)
+                    .highlighted(true),
+                )
+                .row(row(
+                    "keyboard-3",
+                    ItemType::PullRequest,
+                    "Read notifications in pages",
+                    "acme/widget#40",
+                    "authored",
+                )),
+        )
+        .group(ListGroup::new("keyboard-handled", "Handled by the agent").count(2))
         .into_any_element()
 }
 

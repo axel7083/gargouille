@@ -4,14 +4,14 @@ use std::ops::Range;
 
 use gargouille_model::{Care, ItemKey};
 use gargouille_ui::tokens::Width;
-use gargouille_ui::{Empty, ItemRow};
+use gargouille_ui::{Empty, ItemRow, ListBox};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, ElementId, Entity, Role, SharedString, Subscription, TestSupportExt as _,
-    UniformListScrollHandle, Window, div, uniform_list,
+    AnyElement, Context, ElementId, Entity, FocusHandle, Role, ScrollStrategy, SharedString, Subscription,
+    TestSupportExt as _, UniformListScrollHandle, Window, div, uniform_list,
 };
 
 use crate::item::ItemPanel;
@@ -61,6 +61,8 @@ pub struct InboxView {
     selected: Option<ItemKey>,
     panel: Option<Entity<ItemPanel>>,
     scroll: UniformListScrollHandle,
+    /// The list's: a tab stop whose arrows move the selection.
+    list_focus: FocusHandle,
     _inbox: Subscription,
 }
 
@@ -91,6 +93,7 @@ impl InboxView {
             selected: None,
             panel: None,
             scroll: UniformListScrollHandle::new(),
+            list_focus: cx.focus_handle(),
             _inbox: observe,
         };
         view.refilter(cx);
@@ -130,6 +133,28 @@ impl InboxView {
         cx.notify();
     }
 
+    /// Opens the row at `at` of the bucket, and scrolls the list to it.
+    fn select_at(&mut self, at: usize, cx: &mut Context<Self>) {
+        let key = self
+            .visible
+            .get(at)
+            .and_then(|&row| self.inbox.read(cx).rows().get(row))
+            .map(|row| row.key.clone());
+        if let Some(key) = key {
+            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+            self.select(key, cx);
+        }
+    }
+
+    /// Where the selected item is in the bucket, if it is in it.
+    fn selected_at(&self, cx: &Context<Self>) -> Option<usize> {
+        let selected = self.selected.as_ref()?;
+        let rows = self.inbox.read(cx).rows();
+        self.visible
+            .iter()
+            .position(|&row| rows.get(row).is_some_and(|row| &row.key == selected))
+    }
+
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let rows = self.inbox.read(cx).rows();
         let bucket = self.bucket;
@@ -142,16 +167,19 @@ impl InboxView {
         self.counts = Bucket::ALL.map(|bucket| rows.iter().filter(|row| bucket.holds(row)).count());
     }
 
-    fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&mut self, range: Range<usize>, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let keyboard = ListBox::shows_focus(&self.list_focus, window);
         let rows = self.inbox.read(cx).rows();
         range
             .filter_map(|ix| self.visible.get(ix).and_then(|&row| rows.get(row)))
             .map(|row| {
                 let key = row.key.clone();
                 let id: SharedString = format!("row-{}", row.key).into();
+                let selected = self.selected.as_ref() == Some(&row.key);
                 ItemRow::new(ElementId::Name(id), row.item_type, row.state, row.title.clone())
                     .meta(row.meta.clone())
-                    .selected(self.selected.as_ref() == Some(&row.key))
+                    .selected(selected)
+                    .highlighted(selected && keyboard)
                     .muted(row.done)
                     .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
                     .into_any_element()
@@ -182,14 +210,23 @@ impl InboxView {
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         if !self.visible.is_empty() {
-            return uniform_list(
+            let list = uniform_list(
                 "inbox-list",
                 self.visible.len(),
-                cx.processor(|view, range, _window, cx| view.render_rows(range, cx)),
+                cx.processor(|view, range, window, cx| view.render_rows(range, window, cx)),
             )
             .flex_1()
-            .track_scroll(&self.scroll)
-            .into_any_element();
+            .track_scroll(&self.scroll);
+            return ListBox::new("inbox-rows", text("inbox.list"))
+                .focus(&self.list_focus)
+                .count(self.visible.len())
+                .selected(self.selected_at(cx))
+                .on_select(cx.listener(|view, at, _, cx| view.select_at(*at, cx)))
+                .flex_1()
+                .flex()
+                .flex_col()
+                .child(list)
+                .into_any_element();
         }
         let loaded = self.inbox.read(cx).loaded();
         let (title, description) = if loaded {

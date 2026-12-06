@@ -54,6 +54,11 @@ required-features = ["test-support"]
 name = "panel"
 required-features = ["test-support"]
 
+# Lists moved through by the keyboard in a window.
+[[test]]
+name = "lists"
+required-features = ["test-support"]
+
 # The parts of an agent's turn, clicked in a window.
 [[test]]
 name = "turns"

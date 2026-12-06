@@ -14,6 +14,8 @@ inbox.bucket.later:
   en: Later
 inbox.bucket.all:
   en: All
+inbox.list:
+  en: Items
 inbox.loading:
   en: Loading…
 inbox.empty.title:

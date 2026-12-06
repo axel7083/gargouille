@@ -12,6 +12,14 @@ use super::{ItemIcon, ItemMark};
 use crate::tokens::{ActiveDensity as _, Row, Space, Typography, TypographyExt as _};
 use crate::{Item, ItemSize, Label, Menu};
 
+/// Whether a row is selected, and the keys of its list on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    None,
+    Selected,
+    Highlighted,
+}
+
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
@@ -36,7 +44,7 @@ pub struct ItemRow {
     time: Option<AnyElement>,
     trailing: Vec<AnyElement>,
     unread: bool,
-    selected: bool,
+    selection: Selection,
     muted: bool,
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
@@ -64,7 +72,7 @@ impl ItemRow {
             time: None,
             trailing: Vec::new(),
             unread: false,
-            selected: false,
+            selection: Selection::None,
             muted: false,
             on_click: None,
             menu: None,
@@ -130,7 +138,11 @@ impl ItemRow {
     /// Whether it is the selected row.
     #[must_use]
     pub fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
+        self.selection = match (selected, self.selection) {
+            (false, _) => Selection::None,
+            (true, Selection::None) => Selection::Selected,
+            (true, selection) => selection,
+        };
         self
     }
 
@@ -138,6 +150,19 @@ impl ItemRow {
     #[must_use]
     pub fn muted(mut self, muted: bool) -> Self {
         self.muted = muted;
+        self
+    }
+
+    /// Whether the keys of its list are on it while the list has the keyboard's focus: the focus
+    /// ring (see [`ListBox::shows_focus`](crate::ListBox::shows_focus)). The keys are on the
+    /// selected row: this selects it.
+    #[must_use]
+    pub fn highlighted(mut self, highlighted: bool) -> Self {
+        self.selection = match (highlighted, self.selection) {
+            (true, _) => Selection::Highlighted,
+            (false, Selection::Highlighted) => Selection::Selected,
+            (false, selection) => selection,
+        };
         self
     }
 
@@ -223,7 +248,8 @@ impl RenderOnce for ItemRow {
             .size(ItemSize::Xs)
             .option()
             .label(name)
-            .selected(self.selected)
+            .selected(self.selection != Selection::None)
+            .highlighted(self.selection == Selection::Highlighted)
             .media(mark)
             .title_element(title)
             .description_element(line)

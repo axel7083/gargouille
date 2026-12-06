@@ -311,6 +311,63 @@ fn done_in_the_item_panel_leaves_the_inbox_in_the_same_frame(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn the_keyboard_moves_through_the_inbox_and_opens_what_it_is_on(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(3, Reason::Mention)];
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| {
+        window.try_find(row_id(1)).is_some() && window.try_find(row_id(3)).is_some()
+    });
+
+    // Tab reaches the list: one tab stop, its rows are not.
+    for _ in 0..20 {
+        let there = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find("inbox-rows").focused() == Some(true)
+            })
+            .unwrap();
+        if there {
+            break;
+        }
+        cx.update_window(window, |_, window, cx| window.focus_next(cx)).unwrap();
+        cx.run_until_parked();
+    }
+    let selected = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            [1, 3]
+                .into_iter()
+                .filter(|&number| window.find(row_id(number)).selected() == Some(true))
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("inbox-rows").role(), Some(Role::ListBox));
+        assert_eq!(window.find("inbox-rows").focused(), Some(true), "Tab reaches the list");
+    })
+    .unwrap();
+    assert_eq!(selected(cx), Vec::<u64>::new(), "nothing selected yet");
+
+    cx.simulate_keystrokes(window, "down");
+    cx.run_until_parked();
+    let first = selected(cx);
+    assert_eq!(first.len(), 1, "Down selects the first row");
+    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
+
+    cx.simulate_keystrokes(window, "down");
+    cx.run_until_parked();
+    let second = selected(cx);
+    assert_eq!(second.len(), 1);
+    assert_ne!(first, second, "Down again selects the next one");
+
+    cx.simulate_keystrokes(window, "home");
+    cx.run_until_parked();
+    assert_eq!(selected(cx), first, "Home goes back to the first");
+}
+
+#[gpui_kit::test]
 fn an_engine_that_cannot_start_is_shown(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open(cx, setup(&dir, &fake, "[[connection]]\nid = \"x\"\n"));

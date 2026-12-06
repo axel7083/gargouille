@@ -114,7 +114,7 @@ fn agent_stories() -> Vec<Story> {
         Story {
             component: "SessionRow",
             name: "session-rows",
-            size: size(rems(32.), rems(14.)),
+            size: size(rems(32.), rems(17.)),
             render: session_rows,
         },
         Story {
@@ -1309,6 +1309,7 @@ fn session_rows(_: &mut Window, _: &mut App) -> AnyElement {
             SessionRow::new("needs", "acme/infra!88", AgentState::NeedsYou, "Needs you")
                 .about(ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB))
                 .last("Shall I fix acme/infra!103?")
+                .unread(true)
                 .selected(true),
         )
         .child(
@@ -1323,7 +1324,14 @@ fn session_rows(_: &mut Window, _: &mut App) -> AnyElement {
         )
         .child(
             SessionRow::new("failed", "Mirror's e2e tests", AgentState::Failed, "Failed")
-                .last("The worktree could not be created"),
+                .last("The worktree could not be created")
+                .unread(true),
+        )
+        .child(
+            SessionRow::new("ended", "Triage of last week", AgentState::Done, "Ended")
+                .about(gpui_kit::component::Icon::new(IconName::Bot))
+                .last("Nine items labelled")
+                .muted(true),
         )
         .into_any_element()
 }

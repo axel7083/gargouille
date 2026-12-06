@@ -14,10 +14,30 @@ use crate::{Item, ItemSize, Label, Menu};
 
 /// Whether a row is selected, and the keys of its list on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Selection {
+pub(super) enum Selection {
     None,
     Selected,
     Highlighted,
+}
+
+impl Selection {
+    /// Selected or not; a highlighted row stays highlighted while selected.
+    pub(super) fn selected(self, selected: bool) -> Self {
+        match (selected, self) {
+            (false, _) => Self::None,
+            (true, Self::None) => Self::Selected,
+            (true, selection) => selection,
+        }
+    }
+
+    /// Highlighted or not: the keys are on the selected row, so highlighted it is selected.
+    pub(super) fn highlighted(self, highlighted: bool) -> Self {
+        match (highlighted, self) {
+            (true, _) => Self::Highlighted,
+            (false, Self::Highlighted) => Self::Selected,
+            (false, selection) => selection,
+        }
+    }
 }
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -138,11 +158,7 @@ impl ItemRow {
     /// Whether it is the selected row.
     #[must_use]
     pub fn selected(mut self, selected: bool) -> Self {
-        self.selection = match (selected, self.selection) {
-            (false, _) => Selection::None,
-            (true, Selection::None) => Selection::Selected,
-            (true, selection) => selection,
-        };
+        self.selection = self.selection.selected(selected);
         self
     }
 
@@ -158,11 +174,7 @@ impl ItemRow {
     /// selected row: this selects it.
     #[must_use]
     pub fn highlighted(mut self, highlighted: bool) -> Self {
-        self.selection = match (highlighted, self.selection) {
-            (true, _) => Selection::Highlighted,
-            (false, Selection::Highlighted) => Selection::Selected,
-            (false, selection) => selection,
-        };
+        self.selection = self.selection.highlighted(highlighted);
         self
     }
 

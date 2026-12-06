@@ -21,5 +21,9 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+# A runtime for the HTTP client's tests, against servers on the loopback interface.
+tokio = { workspace = true, features = ["net", "rt", "time"] }
+
 [lints]
 workspace = true

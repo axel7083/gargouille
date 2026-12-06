@@ -258,8 +258,12 @@ impl Http {
         static PROVIDER: Once = Once::new();
         PROVIDER.call_once(|| {
             // One process-wide TLS provider: ring, as the updater already uses. Installing it
-            // twice is harmless (it is already installed).
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            // twice is harmless (it is already installed). rustls deprecates ring's provider
+            // since 0.23.48 because ring has no post-quantum key exchange; the alternative,
+            // aws-lc-rs, is a C build this project leaves out (see docs/dependencies.md).
+            #[allow(deprecated)]
+            let provider = rustls::crypto::ring::default_provider();
+            let _ = provider.install_default();
         });
         let origin = base.clone();
         let redirects = reqwest::redirect::Policy::custom(move |attempt| {

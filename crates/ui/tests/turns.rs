@@ -199,3 +199,70 @@ fn the_keyboard_unfolds_a_turn_and_its_lines(cx: &mut TestAppContext) {
         );
     });
 }
+
+struct Chat {
+    state: gpui_kit::Entity<gpui_kit::component::message_scroller::MessageScrollerState>,
+    loaded: usize,
+}
+
+impl Render for Chat {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            gargouille_ui::Conversation::new("chat", &self.state, "Jump to latest", |index, _, _| {
+                gargouille_ui::Label::new(format!("Message {index}"))
+            })
+            .earlier(
+                "Load earlier messages",
+                cx.listener(|chat, _, _, cx| {
+                    chat.loaded += 1;
+                    cx.notify();
+                }),
+            ),
+        )
+    }
+}
+
+fn chat(cx: &mut TestAppContext, rows: usize) -> (gpui_kit::Entity<Chat>, &mut gpui_kit::VisualTestContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    cx.add_window_view(move |_, cx| Chat {
+        state: cx.new(|cx| gpui_kit::component::message_scroller::MessageScrollerState::new(rows, cx)),
+        loaded: 0,
+    })
+}
+
+fn earlier() -> ElementId {
+    (ElementId::from("chat"), "earlier").into()
+}
+
+#[gpui_kit::test]
+fn a_first_page_that_fits_shows_the_button_to_load_earlier_messages(cx: &mut TestAppContext) {
+    let (chat, cx) = chat(cx, 2);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(earlier()).is_some(), "everything fits: the start shows");
+        window.click(earlier(), cx);
+    });
+    assert_eq!(cx.read_entity(&chat, |chat, _| chat.loaded), 1);
+}
+
+#[gpui_kit::test]
+fn the_button_to_load_earlier_messages_shows_only_at_the_start(cx: &mut TestAppContext) {
+    let (chat, cx) = chat(cx, 400);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find(earlier()).is_none(), "at the latest, not at the start");
+    });
+    let state = cx.read_entity(&chat, |chat, _| chat.state.clone());
+    cx.update(|_, cx| state.update(cx, |state, cx| state.scroll_to_item(0, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(earlier()).is_some(), "scrolled to the top");
+    });
+}

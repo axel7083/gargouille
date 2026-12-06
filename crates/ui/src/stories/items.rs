@@ -820,6 +820,12 @@ fn turn_stories() -> Vec<Story> {
             render: conversation,
         },
         Story {
+            component: "Conversation",
+            name: "conversation-earlier",
+            size: size(rems(48.), rems(16.)),
+            render: conversation_earlier,
+        },
+        Story {
             component: "TraceLine",
             name: "tool-calls",
             size: size(rems(40.), rems(26.)),
@@ -970,6 +976,33 @@ fn tool_calls(_: &mut Window, _: &mut App) -> AnyElement {
             None,
         ))
         .into_any_element()
+}
+
+/// The last page of a long conversation, which fits: the button that loads the earlier one.
+fn conversation_earlier(window: &mut Window, cx: &mut App) -> AnyElement {
+    let rows = window.use_keyed_state("conversation-earlier-state", cx, |_, cx| {
+        MessageScrollerState::new(2, cx)
+    });
+    Conversation::new(
+        "conversation-earlier",
+        &rows,
+        "Jump to latest",
+        |index, _, _| match index {
+            0 => Message::new("you", Author::You, "You")
+                .time("3m")
+                .body(Markdown::new("ask", "And backport it to 1.3."))
+                .into_any_element(),
+            _ => Message::new("agent", Author::Agent, "Claude")
+                .time("2m")
+                .body(Markdown::new(
+                    "answer",
+                    "Done: cache-1.3 is pushed, and the pipeline is running.",
+                ))
+                .into_any_element(),
+        },
+    )
+    .earlier("Load earlier messages", |_, _, _| {})
+    .into_any_element()
 }
 
 /// A running turn: the user asked, the agent plans, asks to push, and works.

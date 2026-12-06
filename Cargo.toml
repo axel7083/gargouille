@@ -46,7 +46,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
 markdown = "1"
 regex = "1"
-similar = "2"
+similar = "3"
 # rustls with the platform verifier (the OS trust store: internal certificate authorities) and
 # ring as its provider, which the updater already uses: no aws-lc-rs, no OpenSSL.
 reqwest = { version = "0.13", default-features = false, features = ["charset", "http2", "query", "rustls-no-provider", "system-proxy"] }

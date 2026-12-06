@@ -57,7 +57,7 @@ pub fn line_changes(old: &str, new: &str) -> (usize, usize) {
     counts(&TextDiff::from_lines(old, new))
 }
 
-fn counts<'text>(diff: &TextDiff<'text, 'text, 'text, str>) -> (usize, usize) {
+fn counts<'text>(diff: &TextDiff<'text, 'text, str>) -> (usize, usize) {
     diff.iter_all_changes()
         .fold((0, 0), |(added, removed), change| match change.tag() {
             ChangeTag::Insert => (added + 1, removed),

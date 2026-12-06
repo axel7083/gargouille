@@ -37,6 +37,11 @@ exceptions = [
     { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
 ]
 
+# Our own crates (`publish = false`) are GPL-3.0-or-later (docs/decisions/0006-license.md); the
+# allow list above is for dependencies.
+[licenses.private]
+ignore = true
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

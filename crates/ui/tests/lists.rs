@@ -2,10 +2,10 @@
 //! rows of its open groups, the selected row highlighted while the list has the keyboard.
 
 use gargouille_model::{ItemState, ItemType};
-use gargouille_ui::{GroupedList, ItemRow, ListBox, ListGroup};
+use gargouille_ui::{GroupedList, ItemRow, ListBox, ListGroup, Menu, MenuItem};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{Context, FocusHandle, TestAppContext, Window, div};
 
 fn init(cx: &mut TestAppContext) {
@@ -21,7 +21,7 @@ struct Inbox {
 }
 
 impl Inbox {
-    fn row(&self, place: (usize, usize), window: &Window) -> ItemRow {
+    fn row(&self, place: (usize, usize), window: &Window, cx: &mut Context<Self>) -> ItemRow {
         let selected = self.selected == Some(place);
         ItemRow::new(
             format!("row-{}-{}", place.0, place.1),
@@ -31,6 +31,11 @@ impl Inbox {
         )
         .selected(selected)
         .highlighted(selected && ListBox::shows_focus(&self.focus, window))
+        .on_click(cx.listener(move |inbox, _, _, cx| {
+            inbox.selected = Some(place);
+            cx.notify();
+        }))
+        .context_menu(move |_, _| Menu::new().item(MenuItem::new(format!("Open {}-{}", place.0, place.1))))
     }
 }
 
@@ -49,14 +54,14 @@ impl Render for Inbox {
                 .group(
                     ListGroup::new("needs-you", "Needs you")
                         .open(true)
-                        .row(self.row((0, 0), window))
-                        .row(self.row((0, 1), window)),
+                        .row(self.row((0, 0), window, cx))
+                        .row(self.row((0, 1), window, cx)),
                 )
-                .group(ListGroup::new("handled", "Handled").row(self.row((1, 0), window)))
+                .group(ListGroup::new("handled", "Handled").row(self.row((1, 0), window, cx)))
                 .group(
                     ListGroup::new("information", "For your information")
                         .open(true)
-                        .row(self.row((2, 0), window)),
+                        .row(self.row((2, 0), window, cx)),
                 ),
         )
     }
@@ -152,6 +157,115 @@ fn the_keys_follow_the_groups_opened_and_leave_a_headers_keys_to_it(cx: &mut Tes
             "a click on a row focuses the list"
         );
     });
-    cx.simulate_keystrokes("down down down");
+    assert_eq!(selected(cx), Some((0, 1)), "the row clicked");
+    cx.simulate_keystrokes("down");
     assert_eq!(selected(cx), Some((1, 0)), "the opened group's row");
+}
+
+#[gpui_kit::test]
+fn shift_f10_opens_the_menu_of_the_row_the_keys_are_on(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, cx| Inbox {
+        focus: cx.focus_handle(),
+        selected: None,
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..8 {
+            if window.find("list").focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+    });
+    cx.simulate_keystrokes("down down");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find_by_label("Open 0-1").is_none(), "no menu yet");
+    });
+
+    cx.simulate_keystrokes("shift-f10");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find_by_label("Open 0-1").is_some(),
+            "the selected row's menu"
+        );
+        assert!(window.try_find_by_label("Open 0-0").is_none(), "no other row's");
+    });
+
+    // Escape closes it, and the list has the keys again.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find_by_label("Open 0-1").is_none());
+        assert_eq!(
+            window.find("list").focused(),
+            Some(true),
+            "the focus is back on the list"
+        );
+    });
+}
+
+/// Tabs until `id` has the focus.
+fn focus(cx: &mut gpui_kit::VisualTestContext, id: impl Into<gpui_kit::ElementId> + Clone) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..8 {
+            if window.find(id.clone()).focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+        assert_eq!(window.find(id).focused(), Some(true));
+    });
+}
+
+#[gpui_kit::test]
+fn shift_f10_opens_the_selected_rows_menu_after_a_click_and_only_from_the_list(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, cx| Inbox {
+        focus: cx.focus_handle(),
+        selected: None,
+    });
+    focus(cx, "list");
+    cx.simulate_keystrokes("down");
+
+    // Selected by a click, a row has no focus ring, and still its menu: not the one the keys
+    // were on before.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("row-0-1", cx);
+        window.render_frame(cx);
+        // Shift+F10 on the frame the click drew: a key does not draw before it acts.
+        window.dispatch_action(Box::new(gpui_kit::component::menu::ShowContextMenu), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find_by_label("Open 0-1").is_some(),
+            "the menu of the row clicked"
+        );
+        assert!(window.try_find_by_label("Open 0-0").is_none(), "not the one before");
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // On a group's header, Shift+F10 is the header's, not the selected row's.
+    focus(cx, header("needs-you"));
+    cx.simulate_keystrokes("shift-f10");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find_by_label("Open 0-1").is_none(),
+            "no row's menu from a header"
+        );
+    });
 }

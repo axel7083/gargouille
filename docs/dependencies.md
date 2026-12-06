@@ -37,7 +37,7 @@ outside it, such as a new major version or a new gpui-kit.
 | `rustix` (`process`), Unix only | `gargouille-agent`: signalling an agent's process group (`SIGTERM`, then `SIGKILL`), so that stopping it ends every process it started | Bytecode Alliance; a safe API over the system calls (no `unsafe` on our side, unlike `libc`). Already in the graph (async-io, tempfile): no new crate |
 | `rust-i18n` | `gargouille`: UI strings ([decision](decisions/0003-i18n.md)) | gpui-kit's own choice, maintained by Longbridge (gpui-component) |
 | `serde`, `serde_json` | Plain types, configuration, JSON columns | The standard |
-| `similar` | `gargouille-ui`: the patch of a change an agent makes, and its counts | Already in the graph through gpui-kit, same version; the standard Rust text diff, maintained by mitsuhiko (insta, minijinja) |
+| `similar` (3) | `gargouille-ui`: the patch of a change an agent makes, and its counts | The standard Rust text diff, maintained by mitsuhiko (insta, minijinja). gpui-kit still uses 2, so both versions are in the graph |
 | `sha2` | `xtask`: checking the pinned Mesa build; `gargouille-store`: prompts' payloads stored once per content | RustCrypto |
 | `thiserror` | Error types of library crates | The standard derive for `std::error::Error` |
 | `tokio` | `gargouille-engine`: its runtime (network, timers, the blocking pool for SQLite); `gargouille-agent`: agent processes and their pipes, the grace periods when stopping them; `gargouille-source`'s tests: the HTTP client against servers on the loopback interface | tokio-rs organisation |

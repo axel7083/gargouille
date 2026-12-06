@@ -2,6 +2,7 @@
 
 mod frame;
 mod grouped;
+mod list_box;
 mod panel;
 mod rail;
 mod sidebar;
@@ -10,6 +11,7 @@ mod tabs;
 
 pub use frame::{AppFrame, DocumentHead, SidePanel, SidePanelWidth};
 pub use grouped::{GroupedList, ListGroup};
+pub use list_box::ListBox;
 pub use panel::PanelHeader;
 pub use rail::{Rail, RailItem};
 pub use sidebar::{Sidebar, SidebarGroup, SidebarItem};

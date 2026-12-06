@@ -1,14 +1,21 @@
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
-use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{AnyElement, App, ElementId, FocusHandle, SharedString, Window, div};
 
-use crate::Collapsible;
 use crate::tokens::Space;
+use crate::{Collapsible, ListBox};
 
 type ToggleHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+type SelectHandler = Rc<dyn Fn(&(usize, usize), &mut Window, &mut App)>;
+
+/// What a [`GroupedList`] needs to move a selection by the keyboard.
+struct Keys {
+    focus: FocusHandle,
+    selected: Option<(usize, usize)>,
+    on_select: SelectHandler,
+}
 
 /// A group of a [`GroupedList`]: a title that folds what is under it.
 pub struct ListGroup {
@@ -103,13 +110,16 @@ impl std::fmt::Debug for ListGroup {
 }
 
 /// A list in groups that fold: the agent's (Needs you, Handled by the agent, For your
-/// information), a task's status, what a change waits on, views in Work and Personal.
+/// information), a task's status, what a change waits on, views in Work and Personal. A
+/// [`ListBox`] whose options are its rows: with [`GroupedList::keys`], the keyboard moves the
+/// selection through the rows of the open groups.
 #[derive(IntoElement)]
 pub struct GroupedList {
     style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     groups: Vec<ListGroup>,
+    keys: Option<Keys>,
 }
 
 impl GroupedList {
@@ -120,6 +130,7 @@ impl GroupedList {
             id: id.into(),
             label: label.into(),
             groups: Vec::new(),
+            keys: None,
         }
     }
 
@@ -129,22 +140,64 @@ impl GroupedList {
         self.groups.push(group);
         self
     }
+
+    /// Makes the keyboard move the selection: `selected` is the row selected (its group's place,
+    /// then its own), and `on_select` what selecting a row does (what a click on it does). The
+    /// owner keeps `focus`, and highlights the selected row while [`ListBox::shows_focus`].
+    #[must_use]
+    pub fn keys(
+        mut self,
+        focus: &FocusHandle,
+        selected: Option<(usize, usize)>,
+        on_select: impl Fn(&(usize, usize), &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.keys = Some(Keys {
+            focus: focus.clone(),
+            selected,
+            on_select: Rc::new(on_select),
+        });
+        self
+    }
+}
+
+/// The rows the keyboard goes through, in order: those of the open groups.
+fn places(groups: &[ListGroup]) -> Vec<(usize, usize)> {
+    groups
+        .iter()
+        .enumerate()
+        .filter(|(_, group)| group.open)
+        .flat_map(|(at, group)| (0..group.rows.len()).map(move |row| (at, row)))
+        .collect()
 }
 
 impl RenderOnce for GroupedList {
     fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
-        (div()
-            .id(self.id)
-            .test_support()
-            .role(Role::ListBox)
-            .aria_label(self.label)
+        let places = places(&self.groups);
+        let groups = self.groups.into_iter().map(ListGroup::into_collapsible);
+        let mut list = ListBox::new(self.id, self.label)
             .flex()
             .flex_col()
             .gap(Space::Xs)
             .px(Space::Xs)
-            .children(self.groups.into_iter().map(ListGroup::into_collapsible)))
-        .refine_style(&style)
+            .children(groups);
+        if let Some(keys) = self.keys {
+            let on_select = keys.on_select;
+            list = list
+                .focus(&keys.focus)
+                .count(places.len())
+                .selected(
+                    keys.selected
+                        .and_then(|selected| places.iter().position(|&at| at == selected)),
+                )
+                .on_select(move |at, window, cx| {
+                    if let Some(place) = places.get(*at) {
+                        on_select(place, window, cx);
+                    }
+                });
+        }
+        list.style().refine(&style);
+        list
     }
 }
 

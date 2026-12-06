@@ -668,8 +668,10 @@ fn a_turn_offers_a_bounded_number_of_pushed_changes() {
 }
 
 /// A token store whose keychain is locked: connecting fails.
+#[cfg(unix)]
 struct LockedTokens;
 
+#[cfg(unix)]
 impl TokenStore for LockedTokens {
     fn get<'a>(&'a self, _account: &'a str) -> BoxFuture<'a, crate::Result<Option<String>>> {
         Box::pin(async { Err(crate::Error::Secrets("the keychain is locked".into())) })
@@ -677,8 +679,10 @@ impl TokenStore for LockedTokens {
 }
 
 /// A token store without any token.
+#[cfg(unix)]
 struct NoTokens;
 
+#[cfg(unix)]
 impl TokenStore for NoTokens {
     fn get<'a>(&'a self, _account: &'a str) -> BoxFuture<'a, crate::Result<Option<String>>> {
         Box::pin(async { Ok(None) })
@@ -706,6 +710,7 @@ fn logging_git(scratch: &Scratch) -> (PathBuf, PathBuf) {
     (wrapper, log)
 }
 
+#[cfg(unix)]
 const TOKEN_CONNECTION: &str =
     "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
 

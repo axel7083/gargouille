@@ -5,11 +5,17 @@
 //! environment only, for that one process:
 //!
 //! ```text
-//! GIT_CONFIG_COUNT=1
+//! GIT_CONFIG_COUNT=2
 //! GIT_CONFIG_KEY_0=http.<the forge's base URL>.extraHeader
 //! GIT_CONFIG_VALUE_0=Authorization: Basic <base64 of user:token>
+//! GIT_CONFIG_KEY_1=credential.helper
+//! GIT_CONFIG_VALUE_1=
 //! GIT_TERMINAL_PROMPT=0
 //! ```
+//!
+//! The empty `credential.helper` resets the list of helpers: none the user, the repository or the
+//! system configured is asked (nor given what is in the environment), and none answers for
+//! another account when the forge refuses the token.
 //!
 //! The header is scoped to the forge's URL (git's `http.<url>.*`): a remote or a redirect to
 //! another host never gets it. The token is never in an argument, a remote URL, `.git/config` or
@@ -192,9 +198,11 @@ impl Git {
         command.env("GIT_TERMINAL_PROMPT", "0");
         if let Some(credentials) = run.credentials {
             command
-                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_COUNT", "2")
                 .env("GIT_CONFIG_KEY_0", &credentials.key)
-                .env("GIT_CONFIG_VALUE_0", &credentials.header);
+                .env("GIT_CONFIG_VALUE_0", &credentials.header)
+                .env("GIT_CONFIG_KEY_1", "credential.helper")
+                .env("GIT_CONFIG_VALUE_1", "");
         }
         command.envs(run.env.iter().map(|(name, value)| (name, value)));
         Ok(command)
@@ -234,10 +242,24 @@ impl Git {
             .spawn()
             .map_err(|error| Error::Git(format!("cannot run {}: {error}", run.described())))?;
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-        let (out, err) = tokio::join!(bounded(stdout, run.limit, false), bounded(stderr, STDERR_BYTES, true));
+        let reading_out = bounded(stdout, run.limit, false);
+        let reading_err = bounded(stderr, STDERR_BYTES, true);
+        tokio::pin!(reading_out, reading_err);
+        // Too much on its standard output (or failing to read it) ends git at once, whatever it
+        // still does: its standard error is then not waited for.
+        let (out, err) = tokio::select! {
+            out = &mut reading_out => {
+                if out.as_ref().is_ok_and(|(_, whole)| *whole) {
+                    (out, Some(reading_err.await))
+                } else {
+                    let _ = child.start_kill();
+                    (out, None)
+                }
+            }
+            err = &mut reading_err => (reading_out.await, Some(err)),
+        };
         let (out, out_whole) = out.map_err(|error| Error::Git(format!("{}: {error}", run.described())))?;
         if !out_whole {
-            // Ended at once: what it would still say is not read.
             let _ = child.start_kill();
             let _ = child.wait().await;
             return Err(Error::Git(format!(
@@ -253,10 +275,9 @@ impl Git {
         if status.success() {
             return Ok(out);
         }
-        let said = err.map_or_else(
-            |_| String::new(),
-            |(err, _)| String::from_utf8_lossy(&err).trim().to_owned(),
-        );
+        let said = err
+            .and_then(std::result::Result::ok)
+            .map_or_else(String::new, |(err, _)| String::from_utf8_lossy(&err).trim().to_owned());
         Err(Error::Git(format!(
             "{} failed ({status}): {}",
             run.described(),

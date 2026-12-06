@@ -168,7 +168,7 @@ fn a_token_reaches_git_only_in_its_environment_scoped_to_the_forge() {
         &base64::engine::general_purpose::STANDARD,
         format!("x-access-token:{TOKEN}"),
     );
-    assert_eq!(envs["GIT_CONFIG_COUNT"].as_deref(), Some("1"));
+    assert_eq!(envs["GIT_CONFIG_COUNT"].as_deref(), Some("2"));
     assert_eq!(
         envs["GIT_CONFIG_KEY_0"].as_deref(),
         Some("http.https://github.com/.extraHeader")
@@ -177,6 +177,10 @@ fn a_token_reaches_git_only_in_its_environment_scoped_to_the_forge() {
         envs["GIT_CONFIG_VALUE_0"].as_deref(),
         Some(format!("Authorization: Basic {basic}").as_str())
     );
+    // No credential helper is asked (an empty value resets their list): none of the user's or
+    // the repository's answers for another account.
+    assert_eq!(envs["GIT_CONFIG_KEY_1"].as_deref(), Some("credential.helper"));
+    assert_eq!(envs["GIT_CONFIG_VALUE_1"].as_deref(), Some(""));
     assert_eq!(envs["GIT_TERMINAL_PROMPT"].as_deref(), Some("0"));
     // Gargouille's own pointers to a repository are not given on.
     assert_eq!(envs["GIT_DIR"], None);
@@ -594,7 +598,9 @@ fn the_process_receives_the_token_as_a_header_only_when_it_talks_to_the_forge() 
         format!("x-access-token:{TOKEN}"),
     );
     assert!(fetch.starts_with("-c core.hooksPath="), "{fetch}");
-    assert!(fetch.contains("\nGIT_CONFIG_COUNT=1\n"), "{fetch}");
+    assert!(fetch.contains("\nGIT_CONFIG_COUNT=2\n"), "{fetch}");
+    assert!(fetch.contains("\nGIT_CONFIG_KEY_1=credential.helper\n"), "{fetch}");
+    assert!(fetch.contains("\nGIT_CONFIG_VALUE_1=\n"), "{fetch}");
     assert!(
         fetch.contains(&format!("\nGIT_CONFIG_KEY_0=http.{base}.extraHeader\n")),
         "{fetch}"
@@ -610,4 +616,116 @@ fn the_process_receives_the_token_as_a_header_only_when_it_talks_to_the_forge() 
         !local.contains(TOKEN) && !local.contains(&basic) && !local.contains("GIT_CONFIG_KEY_0"),
         "{local}"
     );
+}
+
+/// A worktree path leaving the root, by `..` or through a symbolic link, is refused: neither the
+/// clone nor a worktree elsewhere is removed. One under the root is.
+#[test]
+fn a_worktree_outside_the_root_is_never_removed() {
+    let scratch = Scratch::new();
+    let base = scratch.forge();
+    let clone = scratch.clone_of(&base);
+    let git = scratch.git();
+    let root = scratch.path("worktrees");
+    std::fs::create_dir_all(&root).unwrap();
+    let elsewhere = scratch.path("elsewhere/w2");
+    block_on(repo::add_worktree(&git, &clone, &elsewhere, "gargouille/w2", "HEAD")).unwrap();
+
+    // Up and out of the root.
+    let up = root.join("..").join("elsewhere").join("w2");
+    assert!(block_on(repo::remove_worktree(&git, &root, &clone, &up, Some("gargouille/w2"))).is_err());
+    let to_clone = root.join("..").join("clone");
+    assert!(block_on(repo::remove_worktree(&git, &root, &clone, &to_clone, None)).is_err());
+    assert!(elsewhere.join("README.md").exists() && clone.join("README.md").exists());
+    assert_eq!(
+        scratch.run(
+            &clone,
+            &["branch", "--list", "--format=%(refname:short)", "gargouille/w2"]
+        ),
+        "gargouille/w2"
+    );
+
+    // Through a link out of the root.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(scratch.path("elsewhere"), root.join("link")).unwrap();
+        let linked = root.join("link").join("w2");
+        assert!(
+            block_on(repo::remove_worktree(
+                &git,
+                &root,
+                &clone,
+                &linked,
+                Some("gargouille/w2")
+            ))
+            .is_err()
+        );
+        assert!(elsewhere.join("README.md").exists());
+        let to_clone = root.join("link").join("..").join("clone");
+        assert!(block_on(repo::remove_worktree(&git, &root, &clone, &to_clone, None)).is_err());
+        assert!(clone.join("README.md").exists());
+    }
+
+    // One under the root: removed.
+    let path = root.join("w1");
+    block_on(repo::add_worktree(&git, &clone, &path, "gargouille/w1", "HEAD")).unwrap();
+    block_on(repo::remove_worktree(&git, &root, &clone, &path, Some("gargouille/w1"))).unwrap();
+    assert!(!path.exists());
+    assert_eq!(scratch.run(&clone, &["branch", "--list", "gargouille/w1"]), "");
+}
+
+/// The agent renamed the worktree's branch: removing it still completes, without an error.
+#[test]
+fn a_worktree_whose_branch_is_gone_is_removed() {
+    let scratch = Scratch::new();
+    let base = scratch.forge();
+    let clone = scratch.clone_of(&base);
+    let git = scratch.git();
+    let root = scratch.path("worktrees");
+    let path = root.join("w1");
+    block_on(repo::add_worktree(&git, &clone, &path, "gargouille/w1", "HEAD")).unwrap();
+    scratch.run(&path, &["branch", "-m", "gargouille/w1", "renamed"]);
+
+    block_on(repo::remove_worktree(&git, &root, &clone, &path, Some("gargouille/w1"))).unwrap();
+    assert!(!path.exists());
+    // What the agent named its branch is its own: left.
+    assert_eq!(
+        scratch.run(&clone, &["branch", "--list", "--format=%(refname:short)", "renamed"]),
+        "renamed"
+    );
+    // Gone already, worktree and branch: nothing to do, no error.
+    block_on(repo::remove_worktree(&git, &root, &clone, &path, Some("gargouille/w1"))).unwrap();
+}
+
+/// A git that answers more than its limit, then goes on without writing: ended at once, the call
+/// failing within a bound, the process gone.
+#[cfg(unix)]
+#[test]
+fn a_git_answering_too_much_is_ended_at_once() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scratch = Scratch::new();
+    let pid = scratch.path("fake-git.pid");
+    let fake = scratch.path("talkative-git");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nhead -c 200000 /dev/zero\nexec sleep 30\n",
+            pid.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let git = Git::new(Some(fake), scratch.environment(), scratch.path("no-hooks"));
+    let dir = scratch.dir.0.clone();
+
+    let started = std::time::Instant::now();
+    let outcome = block_on(git.bytes(Run::new(&dir, ["diff"]).limit(1000)));
+    let took = started.elapsed();
+    let error = outcome.unwrap_err().to_string();
+    assert!(error.contains("more than 1000 bytes"), "{error}");
+    assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
+    let pid = std::fs::read_to_string(&pid).unwrap();
+    let pid = pid.trim();
+    assert!(!Path::new(&format!("/proc/{pid}")).exists(), "git {pid} still runs");
 }

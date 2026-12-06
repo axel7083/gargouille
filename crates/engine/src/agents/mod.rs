@@ -635,8 +635,9 @@ pub(crate) async fn start(
         Some(worktree.clone()),
     )
     .await;
-    if started.is_err() {
-        crate::git::discard(&shared, &worktree).await;
+    match started {
+        Ok(key) => crate::git::session_started(&shared, key, &worktree).await,
+        Err(_) => crate::git::discard(&shared, &worktree).await,
     }
     started
 }

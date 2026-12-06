@@ -16,7 +16,7 @@ use crate::{Result, Shared};
 const LOOKED_UP: usize = 10;
 
 /// How many items one turn offers, at most.
-const OFFERED: usize = 50;
+pub(crate) const OFFERED: usize = 50;
 
 /// The pull and merge requests the tool calls of session `key`'s last turn name, in order.
 pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey) -> Result<Vec<ItemKey>> {
@@ -70,7 +70,7 @@ pub(crate) async fn in_tool_calls(shared: &Shared, key: SessionKey) -> Result<Ve
 }
 
 /// The pull and merge requests of the branches pushed from `worktree` since its remote-tracking
-/// refs were `before`, looked up at its source; a failure is logged.
+/// refs were `before`, looked up at its source, [`OFFERED`] at most; a failure is logged.
 pub(crate) async fn pushed(shared: &Shared, worktree: &Worktree, before: &BTreeMap<String, String>) -> Vec<ItemKey> {
     let git = &shared.git.git;
     let branches = match (
@@ -108,6 +108,9 @@ pub(crate) async fn pushed(shared: &Shared, worktree: &Worktree, before: &BTreeM
         match connector.lookup(&query).await {
             Ok(items) => {
                 for item in items {
+                    if found.len() >= OFFERED {
+                        return found;
+                    }
                     if matches!(item.key.item(), ItemRef::Change(_)) && !found.contains(&item.key) {
                         found.push(item.key);
                     }

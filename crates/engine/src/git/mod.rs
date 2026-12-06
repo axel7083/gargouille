@@ -153,7 +153,10 @@ struct Forge {
     credentials: Option<Credentials>,
 }
 
-/// `repository` of `connection`, with its token for `usage` when it has one.
+/// `repository` of `connection`, with its token for `usage`: [`Error::NotConnected`] when the
+/// connection did not connect, or when it is authenticated by a token and has none for `usage`
+/// (never reached unauthenticated instead). A public connection (`auth = "none"`) has none.
+/// Once [`crate::ready`].
 fn forge(shared: &Shared, connection: &str, repository: &str, usage: TokenUse) -> Result<Forge> {
     if !valid_repository(repository) {
         return Err(Error::Config(format!("{repository:?} is not a repository path")));
@@ -172,13 +175,21 @@ fn forge(shared: &Shared, connection: &str, repository: &str, usage: TokenUse) -
     let access = kind
         .git_access(config)
         .ok_or_else(|| Error::Config(format!("Gargouille's git does not reach {connection:?}'s repositories")))?;
-    let token = shared
-        .git
-        .tokens
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(connection)
-        .and_then(|tokens| tokens.token(connection, usage));
+    // Connected, as a push requires too.
+    shared.connector(connection)?;
+    let token = match config.auth {
+        Auth::Token => Some(
+            shared
+                .git
+                .tokens
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(connection)
+                .and_then(|tokens| tokens.token(connection, usage))
+                .ok_or_else(|| Error::NotConnected(connection.to_owned()))?,
+        ),
+        Auth::None => None,
+    };
     Ok(Forge {
         logged_as: format!(
             "{}:{}/{repository}",
@@ -219,12 +230,12 @@ pub(crate) async fn prepare(shared: &Shared, folder: &Path, request: &WorktreeRe
         connection: request.connection.clone(),
         repository: request.repository.clone(),
     };
+    crate::ready(shared).await?;
     if request.at == WorktreeAt::Clone {
         // Checked as a forge's repository all the same: pushing and linking go through it.
         forge(shared, &request.connection, &request.repository, TokenUse::Read)?;
         return Ok(worktree(clone.clone(), None, false));
     }
-    crate::ready(shared).await?;
     let forge = forge(shared, &request.connection, &request.repository, TokenUse::Read)?;
     let source = match request.at {
         WorktreeAt::Change(number) => forge.access.change_ref(number),
@@ -272,6 +283,15 @@ pub(crate) async fn discard(shared: &Shared, worktree: &Worktree) {
     }
 }
 
+/// Session `key` started in `worktree`: where it starts marked, the base of its snapshots.
+pub(crate) async fn session_started(shared: &Shared, key: SessionKey, worktree: &Worktree) {
+    let lock = shared.git.lock(key);
+    let _held = lock.lock().await;
+    if let Err(error) = snapshot::mark_base(&shared.git.git, &worktree.path, key).await {
+        tracing::warn!(%key, "cannot mark where the session starts: {error}");
+    }
+}
+
 /// What a turn's end compares with: the session's worktree when it has one, and its
 /// remote-tracking refs before the turn.
 pub(crate) struct Turn {
@@ -290,6 +310,12 @@ pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
             None
         }
     };
+    if let Some(worktree) = &worktree
+        && let Err(error) = snapshot::mark_base(&shared.git.git, &worktree.path, key).await
+    {
+        // Marked when it started; but for a start that could not.
+        tracing::warn!(%key, "cannot mark where the session starts: {error}");
+    }
     let remote_refs = match &worktree {
         Some(worktree) => match repo::remote_refs(&shared.git.git, &worktree.path).await {
             Ok(refs) => Some(refs),
@@ -335,6 +361,9 @@ pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn
             .collect();
         if let (Some(worktree), Some(before)) = (&worktree, &turn.remote_refs) {
             for item in links::pushed(&shared, worktree, before).await {
+                if found.len() >= links::OFFERED {
+                    break;
+                }
                 if !found.iter().any(|(known, _)| *known == item) {
                     found.push((item, LinkFound::Pushed));
                 }
@@ -551,8 +580,8 @@ impl Engine {
     }
 
     /// The changes of `session`'s worktree from `from` to `to`, as a patch (32 MiB at most):
-    /// between two snapshots, since the last one ([`SnapshotPoint::Now`]), from before the first
-    /// ([`SnapshotPoint::Base`]).
+    /// between two snapshots, since the last one ([`SnapshotPoint::Now`]), from where the session
+    /// started ([`SnapshotPoint::Base`]: its worktree's `HEAD` then, commits made since included).
     pub fn snapshot_diff(&self, session: SessionKey, from: SnapshotPoint, to: SnapshotPoint) -> Handle<String> {
         self.spawn(move |shared| {
             Box::pin(async move {

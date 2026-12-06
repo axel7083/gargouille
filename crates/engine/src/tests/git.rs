@@ -134,6 +134,8 @@ impl Connector for ForgeConnector {
             self.0.lookups.lock().unwrap().push(query.clone());
             Ok(match query {
                 Lookup::Branch { branch, .. } if branch == "agent-branch" => vec![item(21)],
+                // A reused branch name: many pull requests over time.
+                Lookup::Branch { branch, .. } if branch == "reused-branch" => (100..180).map(item).collect(),
                 _ => Vec::new(),
             })
         })
@@ -199,6 +201,12 @@ impl Setup {
     }
 
     fn engine(&self) -> Engine {
+        let sources = "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
+        self.engine_with(sources, Arc::new(ForgeTokens), None)
+    }
+
+    /// An engine with `sources`, its tokens from `tokens`, git as `program`.
+    fn engine_with(&self, sources: &str, tokens: Arc<dyn TokenStore>, program: Option<PathBuf>) -> Engine {
         let path = self.dir.0.join("agents.toml");
         let mut file = crate::AgentsFile::open(&path).unwrap();
         file.set_agent(&crate::NewAgent {
@@ -218,17 +226,16 @@ impl Setup {
         })
         .unwrap();
         file.save().unwrap();
-        let sources = "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
         let engine = Engine::start(EngineOptions {
             database: self.dir.0.join("gargouille.db"),
             sources: SourcesConfig::parse(sources).unwrap(),
             agents: AgentsConfig::load(&path).unwrap(),
             kinds: vec![Arc::new(ForgeKind(Arc::clone(&self.forge)))],
-            tokens: Arc::new(ForgeTokens),
+            tokens,
             poll_interval: Duration::from_secs(3600),
             git: GitOptions {
                 root: self.root(),
-                program: None,
+                program,
                 environment: self.scratch.environment(),
             },
         })
@@ -310,8 +317,15 @@ fn a_session_works_at_a_changes_head_and_its_agent_gets_no_token() {
     assert_eq!(setup.git(&worktree.path, &["branch", "--show-current"]), branch);
     let summary = block_on(engine.session(key)).unwrap().unwrap().summary;
     assert_eq!(summary.folder, worktree.path);
-    // The fetch's own ref is not left behind; the clone's checkout is untouched.
-    assert_eq!(setup.git(&setup.clone, &["for-each-ref", "refs/gargouille/"]), "");
+    // The fetch's own ref is not left behind (only where the session started is marked); the
+    // clone's checkout is untouched.
+    assert_eq!(
+        setup.git(
+            &setup.clone,
+            &["for-each-ref", "--format=%(refname)", "refs/gargouille/"]
+        ),
+        format!("refs/gargouille/{}/base", key.0)
+    );
     assert_eq!(setup.git(&setup.clone, &["branch", "--show-current"]), "main");
 
     let environment = said(&engine, key, "env");
@@ -592,4 +606,160 @@ fn links_found_at_a_turns_end_wait_for_the_user() {
             (change(21), LinkState::Dismissed, LinkFound::Pushed),
         ]
     );
+}
+
+/// The agent commits its change during the first turn and leaves nothing uncommitted: the turn's
+/// end snapshots it all the same, and the diff from the session's start shows the commit.
+#[test]
+fn a_commit_made_during_the_first_turn_is_snapshotted() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let key = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
+    let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
+    let start = setup.git(&path, &["rev-parse", "HEAD"]);
+
+    std::fs::write(path.join("README.md"), "widget, committed by the agent\n").unwrap();
+    said(&engine, key, "run git commit -qam agent-commit");
+    assert_ne!(setup.git(&path, &["rev-parse", "HEAD"]), start, "the agent committed");
+    assert_eq!(setup.git(&path, &["status", "--porcelain"]), "");
+
+    let snapshots = block_on(engine.snapshots(key)).unwrap();
+    assert_eq!(snapshots.iter().map(|s| s.number).collect::<Vec<_>>(), [1]);
+    let since_start = block_on(engine.snapshot_diff(key, SnapshotPoint::Base, SnapshotPoint::Now)).unwrap();
+    assert!(since_start.contains("+widget, committed by the agent"), "{since_start}");
+    let first = block_on(engine.snapshot_diff(key, SnapshotPoint::Base, SnapshotPoint::Snapshot(1))).unwrap();
+    assert!(first.contains("+widget, committed by the agent"), "{first}");
+}
+
+/// A commit and edits left uncommitted in the first turn: its snapshot holds both, from the
+/// session's start.
+#[test]
+fn a_first_snapshot_holds_what_was_committed_and_what_was_not() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let key = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
+    let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
+
+    std::fs::write(path.join("README.md"), "widget, committed by the agent\n").unwrap();
+    std::fs::write(path.join("notes.txt"), "left uncommitted\n").unwrap();
+    said(&engine, key, "run git commit -qam agent-commit");
+    assert_eq!(setup.git(&path, &["status", "--porcelain"]), "?? notes.txt");
+
+    let first = block_on(engine.snapshot_diff(key, SnapshotPoint::Base, SnapshotPoint::Snapshot(1))).unwrap();
+    assert!(
+        first.contains("+widget, committed by the agent") && first.contains("+left uncommitted"),
+        "{first}"
+    );
+    // Nothing more since.
+    said(&engine, key, "hello");
+    assert_eq!(block_on(engine.snapshots(key)).unwrap().len(), 1);
+}
+
+/// Many pull requests for one branch pushed (a reused name): a turn offers a bounded number.
+#[test]
+fn a_turn_offers_a_bounded_number_of_pushed_changes() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let key = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
+    said(&engine, key, "run git push origin HEAD:refs/heads/reused-branch");
+    let links = block_on(engine.session_links(key)).unwrap();
+    // 80 found, the first 50 offered.
+    assert_eq!(links.len(), 50, "{links:?}");
+}
+
+/// A token store whose keychain is locked: connecting fails.
+struct LockedTokens;
+
+impl TokenStore for LockedTokens {
+    fn get<'a>(&'a self, _account: &'a str) -> BoxFuture<'a, crate::Result<Option<String>>> {
+        Box::pin(async { Err(crate::Error::Secrets("the keychain is locked".into())) })
+    }
+}
+
+/// A token store without any token.
+struct NoTokens;
+
+impl TokenStore for NoTokens {
+    fn get<'a>(&'a self, _account: &'a str) -> BoxFuture<'a, crate::Result<Option<String>>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// Git, wrapped: each run's arguments and whether it got a header, written down.
+#[cfg(unix)]
+fn logging_git(scratch: &Scratch) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let log = scratch.path("git-runs.log");
+    let wrapper = scratch.path("logging-git");
+    let real = gargouille_platform::find_program("git").unwrap();
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\necho \"$* [${{GIT_CONFIG_KEY_0:-no header}}]\" >> '{}'\nexec '{}' \"$@\"\n",
+            log.display(),
+            real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (wrapper, log)
+}
+
+const TOKEN_CONNECTION: &str =
+    "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
+
+/// A connection authenticated by a token that did not connect, or has no token: nothing reaches
+/// its forge, unauthenticated or not; each says it is not connected.
+#[cfg(unix)]
+#[test]
+fn a_token_connection_without_its_token_reaches_nothing() {
+    let cases: [(&str, Arc<dyn TokenStore>); 2] =
+        [("locked", Arc::new(LockedTokens)), ("no token", Arc::new(NoTokens))];
+    for (case, tokens) in cases {
+        let setup = Setup::new();
+        let (wrapper, log) = logging_git(&setup.scratch);
+        let engine = setup.engine_with(TOKEN_CONNECTION, tokens, Some(wrapper));
+        for at in [WorktreeAt::Change(7), WorktreeAt::DefaultBranch, WorktreeAt::Clone] {
+            let started = setup.start(&engine, "fake", at);
+            assert!(
+                matches!(started, Err(crate::Error::NotConnected(_))),
+                "{case}, {at:?}: {started:?}"
+            );
+        }
+        let cloned = block_on(engine.clone_repository("forge".into(), "acme/widget".into()));
+        assert!(
+            matches!(cloned, Err(crate::Error::NotConnected(_))),
+            "{case}: {cloned:?}"
+        );
+        let ran = std::fs::read_to_string(&log).unwrap_or_default();
+        let base = &setup.forge.base_url;
+        assert!(
+            ran.lines().all(|line| !line.contains(base.as_str())),
+            "{case}: git reached the forge: {ran}"
+        );
+        assert!(!setup.root().join("clones").exists());
+    }
+}
+
+/// A public connection (`auth = "none"`) reaches its forge without credentials.
+#[cfg(unix)]
+#[test]
+fn a_public_connection_reaches_its_forge_without_credentials() {
+    let setup = Setup::new();
+    let (wrapper, log) = logging_git(&setup.scratch);
+    let sources = format!("{TOKEN_CONNECTION}auth = \"none\"\n");
+    let engine = setup.engine_with(&sources, Arc::new(NoTokens), Some(wrapper));
+    let key = setup.start(&engine, "fake", WorktreeAt::DefaultBranch).unwrap();
+    let worktree = block_on(engine.worktree(key)).unwrap().unwrap();
+    assert_eq!(
+        setup.git(&worktree.path, &["rev-parse", "HEAD"]),
+        setup.git(&setup.bare(), &["rev-parse", "refs/heads/main"])
+    );
+    setup.start(&engine, "fake", WorktreeAt::Clone).unwrap();
+    let cloned = block_on(engine.clone_repository("forge".into(), "acme/widget".into())).unwrap();
+    assert!(cloned.join("README.md").exists());
+    let ran = std::fs::read_to_string(&log).unwrap();
+    assert!(ran.lines().any(|line| line.contains("ls-remote")), "{ran}");
+    assert!(ran.lines().all(|line| line.ends_with("[no header]")), "{ran}");
 }

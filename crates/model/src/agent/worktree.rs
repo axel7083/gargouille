@@ -52,7 +52,8 @@ pub struct Worktree {
 
 /// The state of a session's worktree at the end of one of its turns: a commit under
 /// `refs/gargouille/<session>/<number>`, its working tree's files (untracked ones too, ignored
-/// ones not), the previous snapshot its parent (the first's: the worktree's `HEAD` then).
+/// ones not), the previous snapshot its parent (the first's: the worktree's `HEAD` when the session
+/// started).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     /// From 1, in order.
@@ -66,8 +67,8 @@ pub struct Snapshot {
 /// A state of a session's worktree a diff starts or ends at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotPoint {
-    /// Before the first snapshot: the worktree's `HEAD` when it was taken (`HEAD` now, before
-    /// any).
+    /// Where the session started: the worktree's `HEAD` then (what the agent committed since is
+    /// after it).
     Base,
     /// Snapshot `number`.
     Snapshot(u64),

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::process::{Credentials, Git, Run};
 use crate::{Error, Result};
@@ -88,7 +88,11 @@ pub(crate) async fn add_worktree(git: &Git, clone: &Path, path: &Path, branch: &
 }
 
 /// Removes worktree `path` of `clone`, unsaved work included, then `branch`: only a worktree
-/// under `root`, never the clone itself. A worktree already gone is forgotten.
+/// under `root`, never the clone itself. A worktree already gone is forgotten; a branch already
+/// gone (renamed by the agent, never created) is left so.
+///
+/// Where each path really is decides: one with a `..` is refused, and links are followed (to
+/// what exists of it) before checking it is under the root.
 pub(crate) async fn remove_worktree(
     git: &Git,
     root: &Path,
@@ -96,16 +100,17 @@ pub(crate) async fn remove_worktree(
     path: &Path,
     branch: Option<&str>,
 ) -> Result<()> {
-    let (path, clone) = (std::path::absolute(path), std::path::absolute(clone));
-    let (Ok(path), Ok(clone)) = (path, clone) else {
-        return Err(Error::Git("a worktree's path cannot be made absolute".into()));
-    };
-    let under_root = std::path::absolute(root).is_ok_and(|root| path.starts_with(&root) && path != root);
-    if !under_root || path == clone || clone.starts_with(&path) {
-        return Err(Error::Git(format!(
+    let refused = || {
+        Error::Git(format!(
             "{} is not a worktree Gargouille created: left alone",
             path.display()
-        )));
+        ))
+    };
+    let (Some(path), Some(clone), Some(root)) = (resolved(path), resolved(clone), resolved(root)) else {
+        return Err(refused());
+    };
+    if !path.starts_with(&root) || path == root || path == clone || clone.starts_with(&path) {
+        return Err(refused());
     }
     if path.exists() {
         let args: Vec<OsString> = vec![
@@ -120,10 +125,34 @@ pub(crate) async fn remove_worktree(
         git.output(Run::new(&clone, ["worktree", "prune"])).await?;
     }
     if let Some(branch) = branch {
-        git.output(Run::new(&clone, ["branch", "--quiet", "-D", "--", branch]))
+        let name = format!("refs/heads/{branch}");
+        let there = git
+            .status(Run::new(&clone, ["rev-parse", "--verify", "--quiet", name.as_str()]))
             .await?;
+        if there {
+            git.output(Run::new(&clone, ["branch", "--quiet", "-D", "--", branch]))
+                .await?;
+        }
     }
     Ok(())
+}
+
+/// Where `path` really is: absolute, its links followed as far as it exists (the rest, not there
+/// yet, joined as is). `None` when it holds a `..`, or cannot be made absolute.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    if path.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    let absolute = std::path::absolute(path).ok()?;
+    let mut existing = absolute.as_path();
+    let mut rest: Vec<&std::ffi::OsStr> = Vec::new();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(existing) {
+            return Some(rest.iter().rev().fold(real, |path, part| path.join(part)));
+        }
+        rest.push(existing.file_name()?);
+        existing = existing.parent()?;
+    }
 }
 
 /// Deletes the refs under `prefix` (`refs/gargouille/5/`) of the repository at `dir`.

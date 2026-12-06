@@ -4,8 +4,12 @@
 //!
 //! The working tree is read into a temporary index (a copy of the worktree's, so that only what
 //! changed is read again): `git add -A` (untracked files too, ignored ones not), `write-tree`,
-//! then `commit-tree` with the previous snapshot as its parent (the first's: `HEAD`), and
-//! `update-ref` creating the ref. Nothing changed since the last snapshot: none is made.
+//! then `commit-tree` with the previous snapshot as its parent, and `update-ref` creating the ref.
+//! Nothing changed since the last snapshot: none is made.
+//!
+//! **The base.** Where the session started, `refs/gargouille/<session>/base`: the worktree's
+//! `HEAD` when the session starts ([`mark_base`]). The first snapshot's parent, and what it is
+//! compared with: what the agent commits during its first turn is in it, though `HEAD` moved.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,14 +36,43 @@ pub(crate) fn prefix(session: SessionKey) -> String {
     format!("refs/gargouille/{}/", session.0)
 }
 
+/// Where `session` started: `refs/gargouille/<session>/base`.
+fn base_ref(session: SessionKey) -> String {
+    format!("{}base", prefix(session))
+}
+
+/// Marks where `session` starts in the worktree at `dir`: its `HEAD` now, unless marked already
+/// (nor before the first commit: the base is then the empty tree).
+pub(crate) async fn mark_base(git: &Git, dir: &Path, session: SessionKey) -> Result<()> {
+    let name = base_ref(session);
+    if verified(git, dir, &format!("{name}^{{commit}}")).await.is_some() {
+        return Ok(());
+    }
+    let Some(head) = head(git, dir).await else {
+        return Ok(());
+    };
+    // Created only: one there already is never replaced.
+    git.output(Run::new(dir, ["update-ref", "--", name.as_str(), head.as_str(), ""]))
+        .await?;
+    Ok(())
+}
+
+/// Where `session` started: its base when marked, else `HEAD` (`None` before the first commit).
+async fn base(git: &Git, dir: &Path, session: SessionKey) -> Option<String> {
+    match verified(git, dir, &format!("{}^{{commit}}", base_ref(session))).await {
+        Some(base) => Some(base),
+        None => head(git, dir).await,
+    }
+}
+
 /// Snapshots the worktree at `dir` for `session`: the next one, unless nothing changed since the
-/// last (since `HEAD`, before the first).
+/// last (since the session's base, before the first).
 pub(crate) async fn take(git: &Git, dir: &Path, session: SessionKey) -> Result<Option<Snapshot>> {
     let snapshots = list(git, dir, session).await?;
     let tree = tree_now(git, dir).await?;
     let parent = match snapshots.last() {
         Some(last) => Some(last.commit.clone()),
-        None => head(git, dir).await,
+        None => base(git, dir, session).await,
     };
     let before = match &parent {
         Some(parent) => {
@@ -159,7 +192,7 @@ async fn point(
         SnapshotPoint::Base => {
             let base = match snapshots.first() {
                 Some(first) => parent(git, dir, &first.commit).await,
-                None => head(git, dir).await,
+                None => base(git, dir, session).await,
             };
             match base {
                 Some(base) => Ok(base),

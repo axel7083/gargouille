@@ -2,8 +2,8 @@
 //! repository as the forge (a `file://` URL): a worktree at a pull request's head, at the default
 //! branch, or the clone itself; the agent getting no token; snapshots at each turn's end; links
 //! found and offered; pushing and opening a pull request on the user's click; the worktree going
-//! with its session, never the clone. No network, no real token, the user's git configuration
-//! kept out.
+//! with its session, never the clone; snapshots when background work ends while idle (ACP v2).
+//! No network, no real token, the user's git configuration kept out.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -214,6 +214,14 @@ impl Setup {
             name: "Fake".into(),
             command: fake_agent().display().to_string(),
             args: Vec::new(),
+            env: self.scratch.environment(),
+        })
+        .unwrap();
+        file.set_agent(&crate::NewAgent {
+            id: "fake-v2".into(),
+            name: "Fake v2".into(),
+            command: fake_agent().display().to_string(),
+            args: vec!["--protocol".into(), "2".into()],
             env: self.scratch.environment(),
         })
         .unwrap();
@@ -767,4 +775,185 @@ fn a_public_connection_reaches_its_forge_without_credentials() {
     let ran = std::fs::read_to_string(&log).unwrap();
     assert!(ran.lines().any(|line| line.contains("ls-remote")), "{ran}");
     assert!(ran.lines().all(|line| line.ends_with("[no header]")), "{ran}");
+}
+
+/// Whether `holds` holds within a few seconds: what the agent tells is being handled meanwhile.
+fn eventually(holds: impl Fn() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if holds() {
+            return true;
+        }
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The exit status of `session`'s terminal `id` is stored.
+fn exited(engine: &Engine, key: SessionKey, id: &str) -> bool {
+    block_on(engine.session(key))
+        .unwrap()
+        .unwrap()
+        .entries
+        .into_iter()
+        .any(|entry| matches!(entry.entry, Entry::Terminal(terminal) if terminal.id == id && terminal.exit.is_some()))
+}
+
+/// `session`'s background list, as last stored, is empty: what the agent told after its work
+/// ended was handled (the list goes before its idle state).
+fn emptied(engine: &Engine, key: SessionKey) -> bool {
+    block_on(engine.session(key)).unwrap().unwrap().summary.background == Some(Vec::new())
+}
+
+/// The snapshots' numbers.
+fn numbers(engine: &Engine, key: SessionKey) -> Vec<u64> {
+    block_on(engine.snapshots(key))
+        .unwrap()
+        .iter()
+        .map(|snapshot| snapshot.number)
+        .collect()
+}
+
+/// The background snapshots held back until released, then done: how many were attempted.
+fn released(engine: &Engine) -> usize {
+    engine.shared.git.release_background();
+    assert!(
+        eventually(|| engine.shared.git.background_settled()),
+        "background snapshots pending"
+    );
+    engine.shared.git.background_attempts()
+}
+
+/// An idle session whose background terminal writes a file in the worktree, then exits, gets a
+/// new snapshot holding it, taken without touching `HEAD`, the index or a branch.
+#[test]
+fn background_work_ending_while_idle_is_snapshotted() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    engine.shared.git.hold_background();
+    let key = setup.start(&engine, "fake-v2", WorktreeAt::Change(7)).unwrap();
+    let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
+    let head = setup.git(&path, &["rev-parse", "HEAD"]);
+    let go = setup.dir.0.join("go");
+
+    said(&engine, key, &format!("background-write {}", go.display()));
+    // The turn's end is done (nothing changed yet): then the terminal writes, and exits.
+    assert_eq!(numbers(&engine, key), Vec::<u64>::new());
+    std::fs::write(&go, "").unwrap();
+    assert!(eventually(|| exited(&engine, key, "write-1") && emptied(&engine, key)));
+    assert!(path.join("background-1.txt").exists());
+
+    assert_eq!(released(&engine), 1);
+    assert_eq!(numbers(&engine, key), [1]);
+    let diff = block_on(engine.snapshot_diff(key, SnapshotPoint::Base, SnapshotPoint::Snapshot(1))).unwrap();
+    assert!(diff.contains("+written in the background"), "{diff}");
+    assert_eq!(setup.git(&path, &["rev-parse", "HEAD"]), head);
+    assert_eq!(setup.git(&path, &["status", "--porcelain"]), "?? background-1.txt");
+    assert!(
+        setup
+            .git(&path, &["branch", "--show-current"])
+            .starts_with("gargouille/")
+    );
+}
+
+/// A background list emptying with nothing changed in the worktree gives no snapshot.
+#[test]
+fn background_work_ending_with_nothing_changed_gives_no_snapshot() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    engine.shared.git.hold_background();
+    let key = setup.start(&engine, "fake-v2", WorktreeAt::Change(7)).unwrap();
+
+    said(&engine, key, "background-build");
+    assert!(eventually(|| exited(&engine, key, "build-1") && emptied(&engine, key)));
+    // Looked at, once: nothing to keep.
+    assert_eq!(released(&engine), 1);
+    assert_eq!(numbers(&engine, key), Vec::<u64>::new());
+}
+
+/// Several items ending together give one snapshot, holding what each wrote.
+#[test]
+fn background_items_ending_together_give_one_snapshot() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    engine.shared.git.hold_background();
+    let key = setup.start(&engine, "fake-v2", WorktreeAt::Change(7)).unwrap();
+    let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
+    let go = setup.dir.0.join("go");
+
+    said(&engine, key, &format!("background-batch {}", go.display()));
+    assert_eq!(numbers(&engine, key), Vec::<u64>::new());
+    std::fs::write(&go, "").unwrap();
+    let ended = || (1..=3).all(|i| exited(&engine, key, &format!("batch-1-{i}")));
+    assert!(eventually(|| ended() && emptied(&engine, key)));
+
+    assert_eq!(released(&engine), 1, "one snapshot for the batch");
+    assert_eq!(numbers(&engine, key), [1]);
+    let diff = block_on(engine.snapshot_diff(key, SnapshotPoint::Base, SnapshotPoint::Snapshot(1))).unwrap();
+    for i in 1..=3 {
+        assert!(diff.contains(&format!("+batch-1-{i}")), "{diff}");
+    }
+    assert!(path.join("batch-1-3.txt").exists());
+}
+
+/// A turn starting before the background snapshot is taken cancels it: the turn's end snapshots
+/// the worktree instead, and what changes after it waits for the next.
+#[test]
+fn a_turn_starting_cancels_the_pending_background_snapshot() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    engine.shared.git.hold_background();
+    let key = setup.start(&engine, "fake-v2", WorktreeAt::Change(7)).unwrap();
+    let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
+    let go = setup.dir.0.join("go");
+
+    said(&engine, key, &format!("background-write {}", go.display()));
+    assert_eq!(numbers(&engine, key), Vec::<u64>::new());
+    std::fs::write(&go, "").unwrap();
+    assert!(eventually(|| exited(&engine, key, "write-1") && emptied(&engine, key)));
+
+    said(&engine, key, "hello");
+    assert_eq!(numbers(&engine, key), [1], "the turn's end");
+    std::fs::write(path.join("after.txt"), "after the turn\n").unwrap();
+    assert_eq!(released(&engine), 0);
+    assert_eq!(numbers(&engine, key), [1]);
+}
+
+/// Nothing for an agent speaking v1, for one whose list is not known, nor for a session without
+/// a worktree.
+#[test]
+fn no_background_snapshot_without_a_known_list_or_a_worktree() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    engine.shared.git.hold_background();
+
+    // v1: no background work, whatever ends.
+    let v1 = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
+    said(&engine, v1, "tool ls");
+    // Once the turn's end is done.
+    assert_eq!(numbers(&engine, v1), Vec::<u64>::new());
+    let path = block_on(engine.worktree(v1)).unwrap().unwrap().path;
+    std::fs::write(path.join("notes.txt"), "notes\n").unwrap();
+
+    // Listed, then not known (left out): its tool call ending changes nothing.
+    let unknown = setup.start(&engine, "fake-v2", WorktreeAt::Change(7)).unwrap();
+    said(&engine, unknown, "background-tool");
+    said(&engine, unknown, "background-forget");
+    assert_eq!(numbers(&engine, unknown), Vec::<u64>::new());
+    let path = block_on(engine.worktree(unknown)).unwrap().unwrap().path;
+    std::fs::write(path.join("notes.txt"), "notes\n").unwrap();
+    block_on(engine.cancel_tool_call(unknown, "watch-1".into())).unwrap();
+    assert!(eventually(|| emptied(&engine, unknown)));
+
+    // No worktree: its build ending changes nothing.
+    let plain = block_on(engine.start_session("fake-v2".into(), setup.clone.clone(), StartOptions::default())).unwrap();
+    std::fs::write(setup.clone.join("mine.txt"), "the user's\n").unwrap();
+    said(&engine, plain, "background-build");
+    assert!(eventually(|| exited(&engine, plain, "build-1")));
+
+    assert_eq!(released(&engine), 0);
+    assert_eq!(numbers(&engine, v1), Vec::<u64>::new());
+    assert_eq!(numbers(&engine, unknown), Vec::<u64>::new());
 }

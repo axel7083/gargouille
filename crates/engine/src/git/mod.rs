@@ -1,6 +1,6 @@
 //! Sessions working in git: a session's worktree, created from a clone (at a pull or merge
 //! request's head, at the repository's default branch, or the clone itself), snapshotted at the
-//! end of each turn, removed with its session when Gargouille created it (never the clone);
+//! end of each turn and when its background work ends while idle, removed with its session when Gargouille created it (never the clone);
 //! pushing its branch and opening a pull or merge request on the user's click, logged like every
 //! write; the pull or merge requests a turn opened or pushed offered for linking.
 //!
@@ -13,11 +13,14 @@
 //! - `process`: running git, the token in its environment, what it says redacted;
 //! - `repo`: worktrees, fetching, pushing, cloning, remote-tracking refs;
 //! - `snapshot`: snapshots under `refs/gargouille/<session>/<n>` and diffs between them;
+//! - `background`: snapshots when an idle session's background work ends (ACP v2);
 //! - `links`: what a turn opened or pushed, found.
 //!
 //! Each session's git work is one at a time (a lock per session): a turn's end (its snapshot, its
-//! links) is done before the next turn starts, and before its snapshots or links are read.
+//! links) is done before the next turn starts, and before its snapshots or links are read; so is
+//! a snapshot when background work ends ([`Watcher`]).
 
+mod background;
 mod links;
 mod process;
 mod repo;
@@ -28,11 +31,11 @@ pub(crate) mod tests;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use gargouille_model::agent::{
-    LinkFound, LinkState, OpenChange, PushOptions, Pushed, SessionKey, SessionLink, Snapshot, SnapshotPoint, Worktree,
-    WorktreeAt, WorktreeRequest,
+    LinkFound, LinkState, OpenChange, PushOptions, Pushed, SessionKey, SessionLink, Snapshot, SnapshotPoint, Update,
+    Worktree, WorktreeAt, WorktreeRequest,
 };
 use gargouille_model::{ItemKey, Timestamp};
 use gargouille_source::{Auth, ChangeRequest, ConnectionConfig, GitAccess, Secrets as _, SourceKind, TokenUse};
@@ -80,6 +83,8 @@ pub(crate) struct Worktrees {
     locks: Mutex<HashMap<SessionKey, Arc<tokio::sync::Mutex<()>>>>,
     /// One clone at a time.
     cloning: tokio::sync::Mutex<()>,
+    /// The sessions whose background work ending is snapshotted.
+    background: Arc<background::Background>,
     /// Names worktrees apart.
     next: AtomicU64,
 }
@@ -101,6 +106,7 @@ impl Worktrees {
             tokens: RwLock::default(),
             locks: Mutex::default(),
             cloning: tokio::sync::Mutex::const_new(()),
+            background: Arc::default(),
             next: AtomicU64::new(0),
         }
     }
@@ -134,6 +140,30 @@ impl Worktrees {
 
     fn worktrees(&self) -> PathBuf {
         self.root.join("worktrees")
+    }
+
+    /// Background snapshots wait until released (tests).
+    #[cfg(test)]
+    pub(crate) fn hold_background(&self) {
+        self.background.hold();
+    }
+
+    /// The background snapshots held go.
+    #[cfg(test)]
+    pub(crate) fn release_background(&self) {
+        self.background.release();
+    }
+
+    /// No background snapshot waits, nor runs.
+    #[cfg(test)]
+    pub(crate) fn background_settled(&self) -> bool {
+        self.background.settled()
+    }
+
+    /// How many background snapshots were attempted.
+    #[cfg(test)]
+    pub(crate) fn background_attempts(&self) -> usize {
+        self.background.attempts()
     }
 
     /// A name no other worktree has.
@@ -297,10 +327,15 @@ pub(crate) async fn session_started(shared: &Shared, key: SessionKey, worktree: 
 pub(crate) struct Turn {
     worktree: Option<Worktree>,
     remote_refs: Option<BTreeMap<String, String>>,
+    /// Counted as running for background snapshots until its end, or until dropped.
+    turning: background::Turning,
 }
 
 /// Session `key` starts a turn: once the previous turn's end is done, what its end compares with.
 pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
+    // A background snapshot waiting is cancelled: the turn's end snapshots the worktree. First,
+    // so that this returning or not (dropped meanwhile), the turn stops counting once it goes.
+    let turning = shared.git.background.turn_starts(key);
     let lock = shared.git.lock(key);
     let _held = lock.lock().await;
     let worktree = match shared.store(move |store| store.read(|r| r.session_worktree(key))).await {
@@ -326,13 +361,19 @@ pub(crate) async fn turn_starts(shared: &Shared, key: SessionKey) -> Turn {
         },
         None => None,
     };
-    Turn { worktree, remote_refs }
+    Turn {
+        worktree,
+        remote_refs,
+        turning,
+    }
 }
 
 /// Session `key`'s turn ended (its agent idle; what it told written): its worktree snapshotted,
 /// the pull or merge requests it opened or pushed offered for linking. Done in the background,
 /// before anything else of the session's git work: this returns once it holds the session's lock.
 pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn) {
+    // Background work ending from now on is snapshotted after this one.
+    turn.turning.end();
     let held = shared.git.lock(key).lock_owned().await;
     let shared = Arc::clone(shared);
     tokio::spawn(async move {
@@ -343,9 +384,7 @@ pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn
             None => None,
         };
         if let Some(worktree) = &worktree {
-            // A follow-up of #131 (background work, #165), not done yet: an ACP v2 session's
-            // background work ending while idle (its list emptying) is to be snapshotted the same
-            // way, `snapshot_locked` with the session's lock held.
+            // Background work ending while idle is snapshotted the same way ([`Watcher`]).
             if let Err(error) = snapshot_locked(&shared, key, worktree).await {
                 tracing::warn!(%key, "cannot snapshot the worktree: {error}");
             }
@@ -379,6 +418,89 @@ pub(crate) async fn turn_ended(shared: &Arc<Shared>, key: SessionKey, turn: Turn
     });
 }
 
+/// What the agent of a session working in a worktree tells about it, followed so that its
+/// background work ending while idle is snapshotted (ACP v2), as at a turn's end: kept by the
+/// agent's publisher, from when it is attached until it ends (dropped: what it listed is not known
+/// any more).
+pub(crate) struct Watcher {
+    shared: Weak<Shared>,
+    key: SessionKey,
+    epoch: u64,
+}
+
+impl Watcher {
+    /// Session `key`, working in a worktree, has a new agent: followed.
+    pub(crate) fn new(shared: &Arc<Shared>, key: SessionKey) -> Self {
+        Self {
+            shared: Arc::downgrade(shared),
+            key,
+            epoch: shared.git.background.attached(key),
+        }
+    }
+
+    /// The agent told `update` about the session, in order: the first ending of a batch starts
+    /// its snapshot, after a while ([`background::DEBOUNCE`]).
+    /// What cannot matter (most of what an agent streams) is let through first, without a look
+    /// at the sessions followed.
+    pub(crate) fn observed(&self, update: &Update) {
+        if !background::concerns(update) {
+            return;
+        }
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        let Some(batch) = shared.git.background.observed(self.key, self.epoch, update) else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(background_ended(shared, self.key, batch));
+            }
+            // No runtime (the engine stopping): the batch is dropped.
+            Err(_) => {
+                shared.git.background.due(self.key, batch.number());
+            }
+        }
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared.git.background.detached(self.key, self.epoch);
+        }
+    }
+}
+
+/// Batch `batch` of background work ended in session `key`: after a while, its worktree
+/// snapshotted under its lock, unless a turn started meanwhile (its end snapshots it), the agent
+/// works (when it tells idle), or the session was deleted: cancelled, it returns at once.
+async fn background_ended(shared: Arc<Shared>, key: SessionKey, mut batch: background::Batch) {
+    let shared = &shared;
+    if !shared.git.background.debounce(&mut batch).await {
+        return;
+    }
+    // Its lock looked up while the batch waits: a session deleted meanwhile gets none again.
+    let Some(lock) = shared
+        .git
+        .background
+        .waiting(key, batch.number(), || shared.git.lock(key))
+    else {
+        return;
+    };
+    let _held = lock.lock().await;
+    if !shared.git.background.due(key, batch.number()) {
+        return;
+    }
+    let Some(worktree) = worktree_of(shared, key).await else {
+        return;
+    };
+    shared.git.background.attempt();
+    if let Err(error) = snapshot_locked(shared, key, &worktree).await {
+        tracing::warn!(%key, "cannot snapshot the worktree after background work: {error}");
+    }
+}
+
 /// Snapshots `worktree`, session `key`'s, its lock held.
 async fn snapshot_locked(shared: &Shared, key: SessionKey, worktree: &Worktree) -> Result<Option<Snapshot>> {
     snapshot::take(&shared.git.git, &worktree.path, key).await
@@ -398,6 +520,8 @@ pub(crate) async fn worktree_of(shared: &Shared, key: SessionKey) -> Option<Work
 /// Session `key` was deleted: its snapshots go, and its worktree with its branch when Gargouille
 /// created it (never the clone). A failure is logged.
 pub(crate) async fn session_deleted(shared: &Shared, key: SessionKey, worktree: Option<Worktree>) {
+    // First: a background snapshot waiting does not take its lock again.
+    shared.git.background.forget(key);
     let lock = shared.git.lock(key);
     let held = lock.lock().await;
     if let Some(worktree) = worktree {
@@ -553,8 +677,8 @@ impl Engine {
         })
     }
 
-    /// `session`'s snapshots, one per turn that changed its worktree, in order; once the last
-    /// turn's end is done. [`Error::NoWorktree`] for a session not working in git.
+    /// `session`'s snapshots, one per turn that changed its worktree (and per batch of background
+    /// work that ended while it was idle, ACP v2), in order; once the last turn's end is done. [`Error::NoWorktree`] for a session not working in git.
     pub fn snapshots(&self, session: SessionKey) -> Handle<Vec<Snapshot>> {
         self.spawn(move |shared| {
             Box::pin(async move {

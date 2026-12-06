@@ -1,4 +1,5 @@
-//! Snapshots of a session's worktree, at the end of its turns: commits under
+//! Snapshots of a session's worktree, at the end of its turns (and when its background work ends
+//! while it is idle, `background`): commits under
 //! `refs/gargouille/<session>/<n>`, made without touching `HEAD`, the index, the working tree or
 //! any branch.
 //!

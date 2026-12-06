@@ -255,6 +255,9 @@ struct Own {
     children: HashMap<SessionId, Child>,
     /// Events held for children being stored, all told.
     held_children: usize,
+    /// What it tells of its session followed for background snapshots, when the session works in
+    /// a worktree.
+    watcher: Option<crate::git::Watcher>,
 }
 
 /// A sub-agent, as its agent announced it.
@@ -392,14 +395,25 @@ impl Publish {
     /// ([`Update::Background`]), right after it; refused, the announcement writes nothing, its
     /// list included.
     fn speak(&self, own: &mut Own, speaker: &SessionId, key: SessionKey, mut update: Update) {
+        // What the agent's own session tells, published, is followed for background snapshots.
+        let watcher = own
+            .watcher
+            .as_ref()
+            .filter(|_| own.session.as_ref().is_some_and(|(root, _)| root == speaker));
+        if let Update::Subagent(announced) = &update
+            && let Some(why) = own.refuses(speaker, &announced.child)
+        {
+            let child = &announced.child;
+            tracing::warn!(%speaker, %child, "a sub-agent announcement refused: it {why}");
+            return;
+        }
+        if let Some(watcher) = watcher {
+            watcher.observed(&update);
+        }
         let Update::Subagent(announced) = &mut update else {
             return self.publish(Some(key), update);
         };
         let child = announced.child.clone();
-        if let Some(why) = own.refuses(speaker, &child) {
-            tracing::warn!(%speaker, %child, "a sub-agent announcement refused: it {why}");
-            return;
-        }
         let mirrored = announced.background.take().map(|listed| Event {
             session: Some(child.clone()),
             update: Update::Background(Some(listed)),
@@ -490,13 +504,14 @@ impl Publish {
     }
 
     /// The agent's session is `session`, stored as `key`: what was held about it is published,
-    /// the rest refused.
-    fn own(&self, session: &SessionId, key: SessionKey) {
+    /// the rest refused. What it tells of it is followed by `watcher`, when given.
+    fn own(&self, session: &SessionId, key: SessionKey, watcher: Option<crate::git::Watcher>) {
         let mut own = self.lock();
         if own.session.is_some() {
             return;
         }
         own.session = Some((session.clone(), key));
+        own.watcher = watcher;
         for event in std::mem::take(&mut own.held) {
             self.route(&mut own, event);
         }
@@ -675,6 +690,7 @@ async fn open(
         return stopped(connection, Err(error)).await;
     }
     let (stored_agent, stored_session) = (agent.clone(), session.clone());
+    let in_worktree = worktree.is_some();
     let now = Timestamp::now();
     let key = written(&shared, move |w| {
         let key = w.create_session(&NewSession {
@@ -703,7 +719,11 @@ async fn open(
             return Err(error);
         }
     };
-    publish.own(&session, key);
+    publish.own(
+        &session,
+        key,
+        in_worktree.then(|| crate::git::Watcher::new(&shared, key)),
+    );
     register(&shared, key, connection, agent, session);
     Ok(key)
 }
@@ -956,8 +976,13 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
     let summary = top_level(&shared, key).await?;
     let system_prompt = shared.store(move |store| store.read(|r| r.system_prompt(key))).await?;
     let command = command(&shared, &summary.agent)?;
+    let in_worktree = crate::git::worktree_of(&shared, key).await.is_some();
     let (connection, publish) = spawn(&shared, &command, &summary.folder).await?;
-    publish.own(&summary.agent_session, key);
+    publish.own(
+        &summary.agent_session,
+        key,
+        in_worktree.then(|| crate::git::Watcher::new(&shared, key)),
+    );
     let supports = connection.report().sessions;
     if !supports.resume {
         end(connection).await;
@@ -1315,7 +1340,7 @@ mod tests {
             held_cap,
             own: Mutex::default(),
         });
-        publish.own(&SessionId(root.into()), SessionKey(1));
+        publish.own(&SessionId(root.into()), SessionKey(1), None);
         (publish, received, transcripts, dir)
     }
 

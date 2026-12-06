@@ -408,6 +408,7 @@ fn agent_statuses(_: &mut Window, _: &mut App) -> AnyElement {
         .child(AgentStatus::new("working", AgentState::Working, "Working"))
         .child(AgentStatus::new("done", AgentState::Done, "Ready"))
         .child(AgentStatus::new("failed", AgentState::Failed, "Failed"))
+        .child(AgentStatus::new("idle", AgentState::Idle, "Idle"))
         .into_any_element()
 }
 

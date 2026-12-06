@@ -76,16 +76,18 @@ pub struct Item {
     link: bool,
     selected: bool,
     menu: Option<MenuBuilder>,
-    /// Set by an [`ItemGroup`]: whether it is one of its options, not a tab stop of its own.
+    /// Set by an [`ItemGroup`] or [`Item::option`]: whether it is an option of a list, not a tab
+    /// stop of its own.
     place: Place,
 }
 
-/// Where an [`Item`] is: alone, or in an [`ItemGroup`] (the option the arrows are on when the
-/// group has the keyboard's focus, or another).
+/// Where an [`Item`] is: alone; in an [`ItemGroup`] (highlighted: the one the arrows are on
+/// when the group has the keyboard's focus); or an option of a list whose keys are elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     Alone,
     Grouped { highlighted: bool },
+    Option,
 }
 
 impl Item {
@@ -226,6 +228,15 @@ impl Item {
         self
     }
 
+    /// Makes it an option of a list whose focus and keys are elsewhere: a field that keeps the
+    /// focus and moves the selection with its arrows ([`SuggestionList`](crate::SuggestionList)).
+    /// An option to assistive technology, selected or not; no tab stop and no keys of its own.
+    #[must_use]
+    pub fn option(mut self) -> Self {
+        self.place = Place::Option;
+        self
+    }
+
     /// The menu of a right click (and Shift+F10).
     #[must_use]
     pub fn context_menu(mut self, menu: impl Fn(&mut Window, &mut App) -> Menu + 'static) -> Self {
@@ -269,8 +280,6 @@ impl Item {
             .children(description)
     }
 
-    /// What it is to assistive technology: an option of its group, a link or a button, or a
-    /// group of what it holds.
     /// Its tab stop and whether it shows its focus, if it is a button or link of its own (in a
     /// group, the group is the tab stop and moves among them); and the handle its actions show
     /// with, as on hover, when the focus is on it or on one of their controls.
@@ -292,14 +301,15 @@ impl Item {
         (stop, within)
     }
 
+    /// What it is to assistive technology: an option of its group, a link or a button, or a
+    /// group of what it holds.
     fn role(&self) -> Role {
-        let grouped = matches!(self.place, Place::Grouped { .. });
-        match (self.on_click.is_some(), grouped) {
-            (true, true) => Role::ListBoxOption,
-            (false, true) => Role::ListItem,
-            (true, false) if self.link => Role::Link,
-            (true, false) => Role::Button,
-            (false, false) => Role::Group,
+        match (self.place, self.on_click.is_some()) {
+            (Place::Option, _) | (Place::Grouped { .. }, true) => Role::ListBoxOption,
+            (Place::Grouped { .. }, false) => Role::ListItem,
+            (Place::Alone, true) if self.link => Role::Link,
+            (Place::Alone, true) => Role::Button,
+            (Place::Alone, false) => Role::Group,
         }
     }
 
@@ -322,7 +332,8 @@ impl RenderOnce for Item {
         let (padding_x, padding_y, gap, radius) = self.size.room();
         let radius = radius.get(cx);
         let has_description = self.description.is_some();
-        let grouped = matches!(self.place, Place::Grouped { .. });
+        // In a list, the list is the tab stop (or the field its keys are in).
+        let grouped = self.place != Place::Alone;
         let role = self.role();
 
         let (stop, within) = self.focus(&id, grouped, window, cx);

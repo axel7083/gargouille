@@ -390,6 +390,8 @@ impl RenderOnce for DocumentHead {
         let style = std::mem::take(&mut self.style);
 
         let id = self.id.clone();
+        // Nothing to say where it lives: no row for it, the rule right under the tabs.
+        let empty = self.parts.is_empty() && self.status.is_none() && self.trailing.is_empty();
         let context: Div = div()
             .flex()
             .items_center()
@@ -418,7 +420,7 @@ impl RenderOnce for DocumentHead {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(self.tabs)
-            .child(context))
+            .when(!empty, |head| head.child(context)))
         .refine_style(&style)
     }
 }

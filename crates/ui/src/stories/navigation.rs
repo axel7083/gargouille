@@ -19,6 +19,7 @@ use crate::{
     Tab, TabBar, TabVariant, Toolbar,
 };
 
+#[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
@@ -50,6 +51,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "document-head",
             size: size(rems(52.), rems(6.)),
             render: document_head,
+        },
+        Story {
+            component: "DocumentHead",
+            name: "document-head-empty",
+            size: size(rems(52.), rems(6.)),
+            render: document_head_empty,
         },
         Story {
             component: "GroupedList",
@@ -452,6 +459,19 @@ fn document_head(_: &mut Window, _: &mut App) -> AnyElement {
                         .size(ControlSize::Sm),
                 ),
         )
+        .into_any_element()
+}
+
+/// A head with nothing to say where its tab lives: the rule right under the tabs.
+fn document_head_empty(_: &mut Window, _: &mut App) -> AnyElement {
+    let tabs = TabBar::new("empty-head-tabs").selected(0).tab(
+        Tab::new("Greeting")
+            .icon(IconName::Bot)
+            .on_close("Close Greeting", |_, _, _| {}),
+    );
+    Island::new("empty-head-island", "Open")
+        .size_full()
+        .child(DocumentHead::new("empty-head", tabs))
         .into_any_element()
 }
 

@@ -3580,6 +3580,57 @@ fn refresh_reads_again_a_diff_that_could_not_be_read(cx: &mut TestAppContext) {
     });
 }
 
+/// A snapshot taken without the tab doing anything (background work ending while idle, a turn
+/// prompted from elsewhere) reaches the Changes view: its list and the changes to now follow,
+/// without Refresh.
+#[gpui_kit::test]
+fn the_changes_follow_snapshots_the_tab_did_not_ask_for(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let (dir, _fake, window, workspace) = open_on_forge(cx, &forge, Vec::new(), &["--protocol", "2"]);
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_git(
+        cx,
+        window,
+        &workspace,
+        &forge,
+        gargouille_model::agent::WorktreeAt::Change(1),
+    );
+    let model = session_model(cx, &workspace, key);
+    let path = worktree_of(cx, &workspace, key);
+    let engine = engine(cx, &workspace);
+    let row = |index: usize| child_of(&format!("session-changes-file-{index}"), "row");
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-view-changes").is_some()
+    });
+    cx.update_window(window, |_, window, cx| window.click("session-view-changes", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-changes-none").is_some()
+    });
+
+    // Background work started by a turn prompted through the engine ends while idle, a while
+    // after the turn's end: its snapshot comes on its own.
+    let go = dir.0.join("go");
+    futures::executor::block_on(engine.prompt_text(key, format!("background-write {}", go.display()))).unwrap();
+    std::fs::write(&go, "").unwrap();
+    wait_until(cx, window, |window, cx| {
+        model.read(cx).snapshots().len() == 1
+            && window
+                .try_find(row(0))
+                .is_some_and(|row| row.label() == Some("background-1.txt +1 −0"))
+    });
+
+    // A turn prompted from elsewhere that changes a file: its snapshot too.
+    std::fs::write(path.join("notes.txt"), "the agent's notes\n").unwrap();
+    futures::executor::block_on(engine.prompt_text(key, "hello".into())).unwrap();
+    wait_until(cx, window, |window, cx| {
+        model.read(cx).snapshots().len() == 2
+            && window
+                .try_find(row(1))
+                .is_some_and(|row| row.label() == Some("notes.txt +1 −0"))
+    });
+}
+
 #[gpui_kit::test]
 fn the_changes_shown_again_do_not_say_the_old_summary_while_reading(cx: &mut TestAppContext) {
     let forge = Forge::new();

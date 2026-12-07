@@ -376,7 +376,10 @@ enum SessionRead {
 /// The entities a change of `entity` touches in the inbox's list.
 fn touches_inbox(entity: Changed) -> bool {
     // Details are only shown by open items; sessions have their own list.
-    !matches!(entity, Changed::Details | Changed::Session | Changed::Transcript)
+    !matches!(
+        entity,
+        Changed::Details | Changed::Session | Changed::Transcript | Changed::Snapshot
+    )
 }
 
 /// An open session, as a round reads it: its key, whether its first read is due, whether it
@@ -721,20 +724,23 @@ impl Bridge {
         }
     }
 
-    /// The open sessions whose row changed (a link offered, linked or dismissed; a turn's end)
-    /// read their git state again: every one when changes were missed.
+    /// The open sessions whose row changed (a link offered, linked or dismissed) read their links
+    /// again; those with a new snapshot their snapshots too; every one all of it when changes were
+    /// missed. Not before its first read, which reads all of it.
     fn refresh_git(&mut self, touched: &[Change], missed: bool, cx: &mut Context<Self>) {
         for (key, model) in &self.open_sessions {
             let name = key.0.to_string();
-            let changed = missed
-                || touched
+            let of = |entity: Changed| {
+                touched
                     .iter()
-                    .any(|change| change.entity == Changed::Session && change.key == name);
-            if changed
+                    .any(|change| change.entity == entity && change.key == name)
+            };
+            let snapshots = missed || of(Changed::Snapshot);
+            if (snapshots || of(Changed::Session))
                 && !self.unread_windows.contains(key)
                 && let Some(model) = model.upgrade()
             {
-                model.update(cx, |model, cx| model.refresh_git(false, cx));
+                model.update(cx, |model, cx| model.refresh_git(snapshots, cx));
             }
         }
     }

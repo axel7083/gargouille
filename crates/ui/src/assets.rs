@@ -50,9 +50,8 @@ icon_assets!(
         Pencil,
         // Ending a session for good (closing it, not stopping a turn).
         Power,
-        // Settings: the connections section, the appearance section.
+        // Settings: the connections section.
         Plug,
-        Palette,
         // An AI provider's row: an endpoint serving models.
         Server,
     ]

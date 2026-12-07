@@ -1,15 +1,15 @@
 //! Mockups, round 6 (#116): settings in frame H, before the app builds them (#178).
 //!
-//! Two frames: **A**, the rail's Settings opens or focuses one "Settings" tab, the side panel
-//! staying where it was, the sections listed inside the tab beside the page; **B**, Settings is a
-//! place of the rail, its side panel lists the sections and each opens its own tab.
+//! Settings is a place of the rail (frame B, chosen over one Settings tab holding its own list of
+//! sections): its side panel lists the sections, each opening its own tab, and what a section
+//! opens (a connection, an agent) gets a tab too, the head saying where it comes from. A page is
+//! quiet: titled sections with a rule hold rows on one muted surface, each row with one action; a
+//! form is a dialog.
 //!
-//! The pages, in frame A, are quiet: the head says where the page is, titled sections with a rule
-//! hold rows on one muted surface, each row with one action; a form is a dialog. Connections: the
-//! list, adding one (a gh login, a token tested, public Jira), one connection and its feeds,
-//! adding a feed. An empty inbox's "Add a connection" opens the tab at that section, the dialog
-//! open. Agents wait on what they need (#178). Built from the catalogue only; what it lacks is
-//! drawn by hand here and listed in the PR.
+//! Connections (the list, adding one, one connection and its feeds, adding a feed), AI providers
+//! (#40: the list, adding one with a test per API form, none at all), agents (#258: how each
+//! reaches its model, one agent's page, an ACP 1 agent, signing in in a terminal). Built from the
+//! catalogue only; what it lacks is drawn by hand here and listed in the PR.
 
 use gargouille_model::{ItemState, ItemType, SourceIdentity};
 use gpui_kit::component::{ActiveTheme as _, Icon};
@@ -18,11 +18,11 @@ use gpui_kit::{AnyElement, App, Div, ElementId, Window, div};
 
 use super::Story;
 use super::fake::{column, tool};
-use super::frame::{frame, inbox_list, panel};
+use super::frame::{frame, panel};
 use crate::samples;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    Button, ButtonVariant, ChoiceCard, Collapsible, DescriptionList, Dialog, DocumentHead, DropdownMenu, Empty, Field,
+    Button, ButtonVariant, ChoiceCard, Collapsible, DescriptionList, Dialog, DocumentHead, DropdownMenu, Field,
     IconName, IndexPath, Input, InputState, Island, Item, ItemGroup, ItemMark, ItemSize, Label, Menu, MenuItem,
     RadioGroup, SearchableVec, Select, SelectState, SidePanel, SidebarItem, SourceMark, Tab, TabBar, TabVariant,
     Toggle, ToggleGroup,
@@ -36,20 +36,19 @@ pub(super) fn stories() -> Vec<Story> {
         render,
     };
     vec![
-        story("settings-a-connections", a_connections),
-        story("settings-b-connections", b_connections),
-        story("settings-a-first-connection", a_first_connection),
-        story("settings-a-connection-tested", a_connection_tested),
-        story("settings-a-connection-public", a_connection_public),
-        story("settings-a-connection", a_connection),
-        story("settings-a-feed-add", a_feed_add),
-        story("settings-a-providers", a_providers),
-        story("settings-a-providers-empty", a_providers_empty),
-        story("settings-a-provider-add", a_provider_add),
-        story("settings-a-agents", a_agents),
-        story("settings-a-agent-claude", a_agent_claude),
-        story("settings-a-agent-opencode", a_agent_opencode),
-        story("settings-a-agent-sign-in", a_agent_sign_in),
+        story("settings-connections", connections),
+        story("settings-first-connection", first_connection),
+        story("settings-connection-tested", connection_tested),
+        story("settings-connection-public", connection_public),
+        story("settings-connection", connection),
+        story("settings-feed-add", feed_add),
+        story("settings-providers", providers_frame),
+        story("settings-providers-empty", providers_empty),
+        story("settings-provider-add", provider_add),
+        story("settings-agents", agents),
+        story("settings-agent-claude", agent_claude),
+        story("settings-agent-opencode", agent_opencode),
+        story("settings-agent-sign-in", agent_sign_in),
     ]
 }
 
@@ -98,51 +97,51 @@ fn tabs(last: Tab, others: bool) -> TabBar {
     bar.trailing(tool("new-tab", IconName::Plus, "New tab"))
 }
 
-/// Frame A's one Settings tab.
-fn settings_tab() -> Tab {
-    Tab::new("Settings")
-        .icon(IconName::Settings)
-        .on_close("Close Settings", |_, _, _| {})
-}
-
-/// The head of the centre: the tabs, then where in settings the page is: its only title.
-fn head(tabs: TabBar, parts: &[&'static str]) -> DocumentHead {
-    parts
+/// The tab of a section, as its row in the side panel shows it.
+fn section_tab(section: &str) -> Tab {
+    let (_, icon, name) = SECTIONS
         .iter()
-        .enumerate()
-        .fold(DocumentHead::new("head", tabs), |head, (index, part)| {
-            let icon = if index == 0 {
-                IconName::Settings
-            } else {
-                IconName::ChevronRight
-            };
-            head.part(Icon::new(icon), *part)
-        })
+        .find(|(id, ..)| *id == section)
+        .copied()
+        .unwrap_or(SECTIONS[0]);
+    Tab::new(name)
+        .icon(icon)
+        .on_close(format!("Close {name}"), |_, _, _| {})
 }
 
-/// Frame A's sections, inside the tab: a list the keyboard moves through (one tab stop, arrows).
-fn section_list(selected: &str, cx: &App) -> Div {
-    let group = SECTIONS.iter().fold(
-        ItemGroup::new("sections", "Settings sections"),
-        |group, (id, icon, name)| {
-            group.item(
-                Item::new(*id)
-                    .size(ItemSize::Xs)
-                    .media(Icon::new(*icon))
-                    .title(*name)
-                    .selected(*id == selected)
-                    .on_click(|_, _, _| {}),
-            )
-        },
-    );
-    column()
-        .flex_shrink_0()
-        .w(Width::Sidebar)
-        .h_full()
-        .p(Space::Sm)
-        .border_r_1()
-        .border_color(cx.theme().border)
-        .child(group)
+/// The head of the centre: the tabs, then, for a page a section opened, where it comes from. A
+/// section's own page says nothing more: its tab and the side panel already do.
+fn head(tabs: TabBar, parts: &[&'static str]) -> DocumentHead {
+    let head = DocumentHead::new("head", tabs);
+    if parts.len() < 2 {
+        return head;
+    }
+    parts.iter().enumerate().fold(head, |head, (index, part)| {
+        let icon = if index == 0 {
+            SECTIONS
+                .iter()
+                .find(|(_, _, name)| name == part)
+                .map_or(IconName::Settings, |(_, icon, _)| *icon)
+        } else {
+            IconName::ChevronRight
+        };
+        head.part(Icon::new(icon), *part)
+    })
+}
+
+/// The Settings place's side panel: its sections, the one of the active tab highlighted.
+fn sections_panel(selected: &str) -> SidePanel {
+    let list = SECTIONS.iter().fold(column().p(Space::Xs), |list, (id, icon, name)| {
+        list.child(
+            SidebarItem::new(*id, *name)
+                .icon(*icon)
+                .active(*id == selected)
+                .on_click(|_, _, _| {}),
+        )
+    });
+    SidePanel::new("sections", "Settings")
+        .header(panel("sections-header", "Settings", None, &[], false))
+        .child(list)
 }
 
 /// A page of settings: its sections one under the other, at reading width.
@@ -188,25 +187,23 @@ fn note(id: ElementId, text: &'static str) -> Label {
     Label::secondary(text).id(id)
 }
 
-/// Frame A: the inbox stays in the side panel; the Settings tab holds the sections and the page.
-fn frame_a(left: SidePanel, others: bool, parts: &[&'static str], page: Div, cx: &App) -> AnyElement {
-    // The section of the page, by its name after "Settings".
+/// The Settings place: its sections in the side panel, `tab` open after the others (or alone),
+/// its page in the centre. `parts` say where the page is: its section, then what it opened.
+fn frame_b(tab: Tab, others: bool, parts: &[&'static str], page: Div) -> AnyElement {
     let selected = SECTIONS
         .iter()
-        .find(|(_, _, name)| parts.get(1) == Some(name))
+        .find(|(_, _, name)| parts.first() == Some(name))
         .map_or("connections", |(id, ..)| *id);
     let center = Island::new("settings", "Settings")
         .size_full()
-        .child(head(tabs(settings_tab(), others), parts))
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .child(section_list(selected, cx))
-                .child(page),
-        );
-    frame("inbox", Some(left.into_any_element()), center, None)
+        .child(head(tabs(tab, others), parts))
+        .child(div().flex().flex_1().min_h_0().child(page));
+    frame(
+        "settings",
+        Some(sections_panel(selected).into_any_element()),
+        center,
+        None,
+    )
 }
 
 /// The frame dimmed, a dialog over it.
@@ -240,7 +237,7 @@ struct Connection {
     problem: Option<&'static str>,
 }
 
-fn connections() -> Vec<Connection> {
+fn sample_connections() -> Vec<Connection> {
     vec![
         Connection {
             id: "github",
@@ -289,7 +286,7 @@ fn connection_menu(_: &mut Window, _: &mut App) -> Menu {
 /// The connections: kind, host, account and feeds, what it can do; a problem in its place.
 fn connection_rows(cx: &App) -> ItemGroup {
     let danger = cx.theme().danger;
-    connections()
+    sample_connections()
         .into_iter()
         .fold(ItemGroup::new("connections", "Connections"), |group, connection| {
             let id = connection.id;
@@ -335,38 +332,9 @@ fn connections_page(cx: &App) -> Div {
     )])
 }
 
-/// A: Settings is a tab beside the others; the side panel still shows the inbox.
-fn a_connections(_: &mut Window, cx: &mut App) -> AnyElement {
-    frame_a(
-        inbox_list(false),
-        true,
-        &["Settings", "Connections"],
-        connections_page(cx),
-        cx,
-    )
-}
-
-/// B: Settings is a place; its side panel lists the sections, each opening a tab of its own.
-fn b_connections(_: &mut Window, cx: &mut App) -> AnyElement {
-    let list = SECTIONS.iter().fold(column().p(Space::Xs), |list, (id, icon, name)| {
-        list.child(
-            SidebarItem::new(*id, *name)
-                .icon(*icon)
-                .active(*id == "connections")
-                .on_click(|_, _, _| {}),
-        )
-    });
-    let side = SidePanel::new("sections", "Settings")
-        .header(panel("sections-header", "Settings", None, &[], false))
-        .child(list);
-    let tab = Tab::new("Connections")
-        .icon(IconName::Plug)
-        .on_close("Close Connections", |_, _, _| {});
-    let center = Island::new("settings", "Settings")
-        .size_full()
-        .child(head(tabs(tab, true), &["Settings", "Connections"]))
-        .child(div().flex().flex_1().min_h_0().child(connections_page(cx)));
-    frame("settings", Some(side.into_any_element()), center, None)
+/// The connections, in their section's tab beside the other open tabs.
+fn connections(_: &mut Window, cx: &mut App) -> AnyElement {
+    frame_b(section_tab("connections"), true, &["Connections"], connections_page(cx))
 }
 
 /// The states of adding a connection that the stories draw.
@@ -466,18 +434,9 @@ fn add_dialog(window: &mut Window, cx: &mut App, adding: Adding) -> AnyElement {
         .preview(window, cx)
 }
 
-/// From an empty inbox: its "Add a connection" opens the Settings tab at Connections, the dialog
-/// open.
-fn a_first_connection(window: &mut Window, cx: &mut App) -> AnyElement {
-    let inbox = SidePanel::new("inbox", "Inbox")
-        .header(panel("inbox-header", "Inbox", None, &[], false))
-        .child(
-            div().p(Space::Lg).child(
-                Empty::new("inbox-empty", IconName::Inbox, "Nothing to read yet")
-                    .description("Connect GitHub, GitLab or Jira: the agent sorts what they send you.")
-                    .action(Button::new("empty-add", "Add a connection…").variant(ButtonVariant::Primary)),
-            ),
-        );
+/// The first connection: an empty inbox's "Add a connection" switches to Settings, its
+/// Connections tab open with the dialog over it.
+fn first_connection(window: &mut Window, cx: &mut App) -> AnyElement {
     let page = page([section(
         "connections-section",
         "Connections",
@@ -487,19 +446,19 @@ fn a_first_connection(window: &mut Window, cx: &mut App) -> AnyElement {
             .child(div().flex().child(add_connection_button())),
         cx,
     )]);
-    let frame = frame_a(inbox, false, &["Settings", "Connections"], page, cx);
+    let frame = frame_b(section_tab("connections"), false, &["Connections"], page);
     let dialog = add_dialog(window, cx, Adding::GhLogin);
     with_dialog(frame, dialog, cx)
 }
 
-fn a_connection_tested(window: &mut Window, cx: &mut App) -> AnyElement {
-    let frame = a_connections(window, cx);
+fn connection_tested(window: &mut Window, cx: &mut App) -> AnyElement {
+    let frame = connections(window, cx);
     let dialog = add_dialog(window, cx, Adding::Tested);
     with_dialog(frame, dialog, cx)
 }
 
-fn a_connection_public(window: &mut Window, cx: &mut App) -> AnyElement {
-    let frame = a_connections(window, cx);
+fn connection_public(window: &mut Window, cx: &mut App) -> AnyElement {
+    let frame = connections(window, cx);
     let dialog = add_dialog(window, cx, Adding::PublicJira);
     with_dialog(frame, dialog, cx)
 }
@@ -572,19 +531,17 @@ fn connection_page(cx: &App) -> Div {
     ])
 }
 
-fn a_connection(_: &mut Window, cx: &mut App) -> AnyElement {
-    frame_a(
-        inbox_list(false),
-        true,
-        &["Settings", "Connections", "github.com"],
-        connection_page(cx),
-        cx,
-    )
+/// One connection, in a tab of its own, opened from the connections.
+fn connection(_: &mut Window, cx: &mut App) -> AnyElement {
+    let tab = Tab::new("github.com")
+        .leading(|_, _| SourceMark::new("tab-mark", samples::GITHUB).into_any_element())
+        .on_close("Close github.com", |_, _, _| {});
+    frame_b(tab, true, &["Connections", "github.com"], connection_page(cx))
 }
 
 /// Adding a feed to a connection: what to read, its name, the kind's own options.
-fn a_feed_add(window: &mut Window, cx: &mut App) -> AnyElement {
-    let frame = a_connection(window, cx);
+fn feed_add(window: &mut Window, cx: &mut App) -> AnyElement {
+    let frame = connection(window, cx);
     let dialog = Dialog::new("Add a feed")
         .description("From github.com, as octo-dev.")
         .body(|window, cx| {
@@ -752,14 +709,14 @@ fn providers_page(window: &mut Window, cx: &mut App, empty: bool) -> Div {
     ])
 }
 
-fn a_providers(window: &mut Window, cx: &mut App) -> AnyElement {
+fn providers_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     let page = providers_page(window, cx, false);
-    frame_a(inbox_list(false), true, &["Settings", "AI providers"], page, cx)
+    frame_b(section_tab("providers"), true, &["AI providers"], page)
 }
 
-fn a_providers_empty(window: &mut Window, cx: &mut App) -> AnyElement {
+fn providers_empty(window: &mut Window, cx: &mut App) -> AnyElement {
     let page = providers_page(window, cx, true);
-    frame_a(inbox_list(false), true, &["Settings", "AI providers"], page, cx)
+    frame_b(section_tab("providers"), true, &["AI providers"], page)
 }
 
 /// One line of a provider's test: an API form, and what it answered.
@@ -778,8 +735,8 @@ fn tested(id: &'static str, ok: bool, text: &'static str, cx: &App) -> Div {
 }
 
 /// Adding a provider: where it is, its key, and a test that finds the API forms it speaks.
-fn a_provider_add(window: &mut Window, cx: &mut App) -> AnyElement {
-    let frame = a_providers(window, cx);
+fn provider_add(window: &mut Window, cx: &mut App) -> AnyElement {
+    let frame = providers_frame(window, cx);
     let dialog = Dialog::new("Add an AI provider")
         .description("An endpoint serving models: a LiteLLM, OpenRouter, Ollama…")
         .body(|window, cx| {
@@ -915,8 +872,15 @@ fn agents_page(cx: &App) -> Div {
     )])
 }
 
-fn a_agents(_: &mut Window, cx: &mut App) -> AnyElement {
-    frame_a(inbox_list(false), true, &["Settings", "Agents"], agents_page(cx), cx)
+fn agents(_: &mut Window, cx: &mut App) -> AnyElement {
+    frame_b(section_tab("agents"), true, &["Agents"], agents_page(cx))
+}
+
+/// An agent's tab, opened from the agents.
+fn agent_tab(name: &'static str) -> Tab {
+    Tab::new(name)
+        .icon(IconName::Bot)
+        .on_close(format!("Close {name}"), |_, _, _| {})
 }
 
 /// How an agent reaches its model: a provider of Gargouille's, or its own sign-in.
@@ -947,12 +911,14 @@ fn agent_facts(program: &'static str, protocol: AnyElement, prompts: &'static st
     )
 }
 
-fn agent_head_actions(id: &'static str) -> Div {
+fn agent_head_actions(id: &'static str, is_default: bool) -> Div {
     div()
         .flex()
         .gap(Space::Sm)
         .child(Button::new(eid(id, "check"), "Check again").size(ControlSize::Sm))
-        .child(Button::new(eid(id, "default"), "Make default").size(ControlSize::Sm))
+        .when(!is_default, |actions| {
+            actions.child(Button::new(eid(id, "default"), "Make default").size(ControlSize::Sm))
+        })
 }
 
 /// Claude: through the provider, or its own sign-in (not signed in).
@@ -993,24 +959,18 @@ fn claude_page(own: bool, cx: &App) -> Div {
                     "Text, images, embedded files",
                     "Resume, list, close, fork",
                 ))
-                .child(agent_head_actions("claude")),
+                .child(agent_head_actions("claude", true)),
             cx,
         ),
     ])
 }
 
-fn a_agent_claude(_: &mut Window, cx: &mut App) -> AnyElement {
-    frame_a(
-        inbox_list(false),
-        true,
-        &["Settings", "Agents", "Claude"],
-        claude_page(false, cx),
-        cx,
-    )
+fn agent_claude(_: &mut Window, cx: &mut App) -> AnyElement {
+    frame_b(agent_tab("Claude"), true, &["Agents", "Claude"], claude_page(false, cx))
 }
 
 /// The agent of `opencode`: it takes no provider and reports no sign-in state; it speaks ACP 1.
-fn a_agent_opencode(_: &mut Window, cx: &mut App) -> AnyElement {
+fn agent_opencode(_: &mut Window, cx: &mut App) -> AnyElement {
     let warning = cx.theme().warning;
     let page = page([
         section(
@@ -1052,22 +1012,16 @@ fn a_agent_opencode(_: &mut Window, cx: &mut App) -> AnyElement {
                     "Text, images",
                     "Load only",
                 ))
-                .child(agent_head_actions("opencode")),
+                .child(agent_head_actions("opencode", false)),
             cx,
         ),
     ]);
-    frame_a(inbox_list(false), true, &["Settings", "Agents", "OpenCode"], page, cx)
+    frame_b(agent_tab("OpenCode"), true, &["Agents", "OpenCode"], page)
 }
 
 /// Signing in to Claude: its methods, the one chosen run in a terminal (#258).
-fn a_agent_sign_in(window: &mut Window, cx: &mut App) -> AnyElement {
-    let frame = frame_a(
-        inbox_list(false),
-        true,
-        &["Settings", "Agents", "Claude"],
-        claude_page(true, cx),
-        cx,
-    );
+fn agent_sign_in(window: &mut Window, cx: &mut App) -> AnyElement {
+    let frame = frame_b(agent_tab("Claude"), true, &["Agents", "Claude"], claude_page(true, cx));
     let dialog = Dialog::new("Sign in to Claude")
         .description("Claude signs in by running its own login in a terminal; Gargouille connects again after.")
         .body(|_, cx| {

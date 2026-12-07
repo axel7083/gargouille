@@ -93,10 +93,19 @@ fn layout(window: &Window, cx: &App) -> (Vec<WindowButton>, Vec<WindowButton>) {
     if cfg!(target_os = "macos") {
         return (Vec::new(), Vec::new());
     }
-    let layout = if cfg!(target_os = "linux") {
-        cx.button_layout().unwrap_or_else(WindowButtonLayout::linux_default)
-    } else {
-        WindowButtonLayout::linux_default()
+    #[cfg(target_os = "linux")]
+    let layout = cx.button_layout().unwrap_or_else(WindowButtonLayout::linux_default);
+    #[cfg(not(target_os = "linux"))]
+    let layout = {
+        let _ = cx;
+        WindowButtonLayout {
+            left: [None; gpui_kit::MAX_BUTTONS_PER_SIDE],
+            right: [
+                Some(WindowButton::Minimize),
+                Some(WindowButton::Maximize),
+                Some(WindowButton::Close),
+            ],
+        }
     };
     let supported = window.window_controls();
     let keep = |buttons: [Option<WindowButton>; gpui_kit::MAX_BUTTONS_PER_SIDE]| -> Vec<WindowButton> {

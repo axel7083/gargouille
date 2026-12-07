@@ -50,8 +50,8 @@ struct RightEdge;
 
 /// The whole window: a rail of places, a side panel on the left (the list of the place), the
 /// centre (what is open, in tabs), a side panel on the right (the details of what is chosen),
-/// the status bar under them, the title bar over them where the app draws it. The side panels share one width ([`SidePanelWidth`]); either can be
-/// collapsed, by leaving it out.
+/// the status bar under them, the title bar over them where the app draws it. The side panels
+/// share one width ([`SidePanelWidth`]); either can be collapsed, by leaving it out.
 ///
 /// To assistive technology the centre is the window's main landmark and the right panel its
 /// complementary one, named by [`AppFrame::center_label`] and [`AppFrame::right_label`].

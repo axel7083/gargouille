@@ -79,5 +79,10 @@ required-features = ["test-support"]
 name = "landmarks"
 required-features = ["test-support"]
 
+# The rail and the editor tabs, reached and used from the keyboard in a window.
+[[test]]
+name = "navigation"
+required-features = ["test-support"]
+
 [lints]
 workspace = true

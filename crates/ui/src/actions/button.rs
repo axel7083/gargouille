@@ -40,6 +40,15 @@ pub enum ButtonVariant {
     Link,
 }
 
+/// How the keyboard reaches a [`Button`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// Tab does.
+    Tab,
+    /// Only the keys of what holds it (Delete on an editor tab).
+    Keys,
+}
+
 /// A button: a text, an icon and a text, or an icon alone.
 ///
 /// Its label is its accessible name; an icon-only button shows it as a tooltip. Drawn at the
@@ -59,6 +68,7 @@ pub struct Button {
     disabled: bool,
     loading: bool,
     selected: bool,
+    reach: Reach,
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
     style: StyleRefinement,
@@ -76,10 +86,19 @@ impl Button {
             disabled: false,
             loading: false,
             selected: false,
+            reach: Reach::Tab,
             tooltip: None,
             on_click: None,
             style: StyleRefinement::default(),
         }
+    }
+
+    /// Whether Tab reaches it (it does unless told not to): a control whose keys do what it
+    /// does, as Delete on an editor tab closes it, leaves it out.
+    #[must_use]
+    pub(crate) fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.reach = if tab_stop { Reach::Tab } else { Reach::Keys };
+        self
     }
 
     /// A button showing `icon` alone; `label` is its accessible name and its tooltip.
@@ -173,7 +192,8 @@ impl Button {
             .accessibility_label(self.label.clone())
             .disabled(self.disabled)
             .loading(self.loading)
-            .selected(self.selected);
+            .selected(self.selected)
+            .tab_stop(self.reach == Reach::Tab);
         if self.variant == ButtonVariant::Outline {
             button = button.outline();
         }

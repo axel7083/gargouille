@@ -153,7 +153,8 @@ and behave the same. Every link and card has a `ContextMenu`.
 
 | Component | For | Follows | Variants and states |
 |---|---|---|---|
-| `TabBar`, `Tab` | The open things of a window, or the views of a panel; a tab has an icon, a suffix (a count) and a close button | [Tabs](https://www.shadcn-svelte.com/docs/components/tabs) | `Editor`, `Underline`, `Segmented` |
+| `TabBar`, `Tab` | The open things of a window, or the views of a panel; a tab has an icon, a suffix (a count) and a close button | [Tabs](https://www.shadcn-svelte.com/docs/components/tabs) | `Editor`, `Underline`, `Segmented`. `Editor` follows the [WAI-ARIA tabs](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/), the choice following the keys: the chosen tab is the bar's one tab stop (its close buttons are not tab stops), Left, Right, Home, End choose and focus a tab, Delete (and Backspace on macOS) closes the one focused, the focus staying in the bar |
+| `Rail`, `RailItem` | The places of a window: icons with their names under them, a dot when something waits | JetBrains' tool window bar | active, a dot; a place that goes somewhere is a link and a tab stop, its ring when the keyboard focused it, Enter goes there |
 | `Sidebar`, `SidebarGroup`, `SidebarItem` | The navigation of a window: a header, groups of entries with counts, a footer | [Sidebar](https://www.shadcn-svelte.com/docs/components/sidebar) | active, a count, a group's trailing action |
 | `Breadcrumb` | Where the user is, as a path | [Breadcrumb](https://www.shadcn-svelte.com/docs/components/breadcrumb) | |
 | `Collapsible` | A titled part that opens and closes, the chevron before the title: a group of a list, a section of an item's details | [Collapsible](https://www.shadcn-svelte.com/docs/components/collapsible) | open, a count, a description ("1 failed · 10 passed"), trailing actions. Without `on_toggle` it keeps its own state, starting from `open`. Its header is a disclosure: a tab stop, Enter or Space folds it |

@@ -52,15 +52,48 @@ pub(crate) enum Move {
 /// The move a key down asks of a list, if it is one; a modified key (Ctrl+Home, Cmd+Up) is left
 /// to the shortcuts.
 pub(crate) fn moves(event: &KeyDownEvent) -> Option<Move> {
+    along(event, "up", "down")
+}
+
+/// The move a key down asks of a row of controls (tabs): Left, Right, Home, End; a modified key
+/// is left to the shortcuts.
+pub(crate) fn moves_across(event: &KeyDownEvent) -> Option<Move> {
+    along(event, "left", "right")
+}
+
+fn along(event: &KeyDownEvent, previous: &str, next: &str) -> Option<Move> {
     if event.keystroke.modifiers.modified() {
         return None;
     }
     match event.keystroke.key.as_str() {
-        "up" => Some(Move::Previous),
-        "down" => Some(Move::Next),
+        key if key == previous => Some(Move::Previous),
+        key if key == next => Some(Move::Next),
         "home" => Some(Move::First),
         "end" => Some(Move::Last),
         _ => None,
+    }
+}
+
+impl Move {
+    /// The place it goes to among `count`, from `at`.
+    pub(crate) fn from(self, at: usize, count: usize) -> usize {
+        let last = count.saturating_sub(1);
+        match self {
+            Self::Previous => at.min(last).saturating_sub(1),
+            Self::Next => (at + 1).min(last),
+            Self::First => 0,
+            Self::Last => last,
+        }
+    }
+}
+
+/// Whether `event` closes what has the focus (a tab): Delete, once, without a modifier. On macOS
+/// also the key a laptop labels Delete, which sends Backspace.
+pub(crate) fn deletes(event: &KeyDownEvent) -> bool {
+    if cfg!(target_os = "macos") {
+        pressed(event, &["delete", "backspace"])
+    } else {
+        pressed(event, &["delete"])
     }
 }
 

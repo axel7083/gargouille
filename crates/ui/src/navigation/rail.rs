@@ -2,12 +2,13 @@ use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ClickEvent, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
 use crate::Label;
+use crate::keyboard;
 use crate::tokens::{Radius, Space, Typography, TypographyExt as _, Width};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -62,8 +63,14 @@ impl RailItem {
 }
 
 impl RenderOnce for RailItem {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
+        // A tab stop when it goes somewhere: Enter follows it, as a link.
+        let stop = self
+            .on_click
+            .is_some()
+            .then(|| keyboard::tab_stop(&self.id, window, cx));
+        let ring = stop.as_ref().is_some_and(|(_, ring)| *ring);
 
         let theme = cx.theme();
         let (fg, muted, active, hover, accent) = (
@@ -90,9 +97,18 @@ impl RenderOnce for RailItem {
             .rounded(Radius::Lg.get(cx))
             .when(self.active, |item| item.bg(active))
             .when(!self.active, |item| item.hover(move |item| item.bg(hover)))
-            .when_some(on_click, |item, handler| {
-                item.on_click(move |event, window, cx| handler(event, window, cx))
+            .when_some(on_click.zip(stop), |item, (handler, (focus, _))| {
+                let key = handler.clone();
+                item.track_focus(&focus)
+                    .on_click(move |event, window, cx| handler(event, window, cx))
+                    .on_key_down(move |event, window, cx| {
+                        if keyboard::acts(Role::Link, event) {
+                            cx.stop_propagation();
+                            key(&ClickEvent::default(), window, cx);
+                        }
+                    })
             })
+            .when(ring, |item| item.focus_ring_style(window, cx))
             .child(
                 div()
                     .relative()

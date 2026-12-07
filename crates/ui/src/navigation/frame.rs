@@ -296,6 +296,9 @@ impl RenderOnce for SidePanel {
         (div()
             .id(panel)
             .track_focus(&within)
+            // Shrinks as the island does, in whatever flex row holds it.
+            .min_w_0()
+            .min_h_0()
             .child(
                 Island::new(self.id, self.label).size_full().children(header).child(
                     div()

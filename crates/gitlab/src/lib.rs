@@ -20,7 +20,7 @@ use gargouille_model::{Action, CheckStatus, Item, ItemKey, ItemRef, Section};
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
     Account, Auth, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched,
-    GitAccess, LiveSpec, Lookup, Poll, Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
+    GitAccess, LiveSpec, LoginCli, Lookup, Poll, Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -110,6 +110,18 @@ impl SourceKind for GitLab {
             Arc::new(read),
             Arc::new(write),
         )))
+    }
+
+    fn login_cli(&self, url: &str) -> Option<LoginCli> {
+        let host = site(url)?.split('/').next()?.to_owned();
+        Some(LoginCli {
+            program: "glab",
+            token_args: ["config", "get", "token", "--host"]
+                .into_iter()
+                .map(str::to_owned)
+                .chain([host])
+                .collect(),
+        })
     }
 
     fn git_access(&self, connection: &ConnectionConfig) -> Option<GitAccess> {

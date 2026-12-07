@@ -677,3 +677,15 @@ fn a_pull_request_is_opened_with_the_write_token() {
     assert_eq!(opened.title, "Fix the cache key");
     assert_eq!(opened.url, "https://github.com/acme/widget/pull/32");
 }
+
+#[test]
+fn a_connections_token_can_come_from_the_gh_login_of_its_host() {
+    let cli = GitHub.login_cli("https://GitHub.com/").unwrap();
+    assert_eq!(cli.program, "gh");
+    assert_eq!(cli.token_args, ["auth", "token", "--hostname", "github.com"]);
+    assert_eq!(
+        GitHub.login_cli("https://ghe.acme.com").unwrap().token_args,
+        ["auth", "token", "--hostname", "ghe.acme.com"]
+    );
+    assert!(GitHub.login_cli("http://github.com").is_none());
+}

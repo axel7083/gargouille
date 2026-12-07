@@ -79,6 +79,13 @@ pub trait SourceKind: Send + Sync {
         None
     }
 
+    /// The forge's own command-line tool whose login can give a connection at `url` its token
+    /// (`gh`, `glab`), if it has one. Gargouille only describes it here: the app looks for it on
+    /// `PATH` and runs it once, when the user asks.
+    fn login_cli(&self, _url: &str) -> Option<LoginCli> {
+        None
+    }
+
     /// The items of this kind `text` names: its links, and its bare references (`#12`, `!34`,
     /// `KEY-12`) read in `context`. Spans may overlap other kinds'; [`find_references`] merges
     /// them.
@@ -302,6 +309,17 @@ impl GitAccess {
     pub fn change_ref(&self, number: u64) -> String {
         format!("{}/{number}/head", self.change_refs)
     }
+}
+
+/// A forge's command-line tool that prints the token of its login for a host:
+/// [`SourceKind::login_cli`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginCli {
+    /// The program, looked up on `PATH`: `gh`.
+    pub program: &'static str,
+    /// What makes it print the token for the connection's host on its standard output, and
+    /// nothing (or fail) when it has no login there: `auth token --hostname github.com`.
+    pub token_args: Vec<String>,
 }
 
 /// A pull or merge request to open: [`Connector::open_change`].

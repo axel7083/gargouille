@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use futures::future::BoxFuture;
 use gargouille_engine::{AgentsConfig, Engine, EngineOptions, GitOptions, SourcesConfig, TokenStore};
-use gargouille_platform::{AppIdentity, Keychain, Paths};
+use gargouille_platform::{AppIdentity, Keychain, Paths, ProgramPath};
 use gargouille_source::SourceKind;
 
 /// Where tokens are kept: read by the engine, written and removed by the settings.
@@ -72,6 +72,9 @@ pub struct Setup {
     /// Added to the environment of every git process Gargouille runs (never a token): empty for
     /// the user, the tests' scratch git configuration in tests.
     pub git_environment: Vec<(String, String)>,
+    /// Where programs are looked up (a forge's login tool): this process's `PATH` for the user,
+    /// the tests' own directory in tests.
+    pub programs: ProgramPath,
 }
 
 impl std::fmt::Debug for Setup {
@@ -105,6 +108,7 @@ impl Setup {
             vault: Arc::new(Keychain::new(&app)),
             poll_interval: Duration::from_secs(60),
             git_environment: Vec::new(),
+            programs: ProgramPath::from_env(),
         })
     }
 

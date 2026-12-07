@@ -7,7 +7,7 @@ mod feeds;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gargouille_engine::{NewConnection, SourcesConfig, SourcesFile, account};
+use gargouille_engine::{FoundLoginCli, LoginCliError, LoginClis, NewConnection, SourcesConfig, SourcesFile, account};
 use gargouille_source::{Auth, ConnectionConfig, FeedConfig, TokenUse};
 use gargouille_ui::{Card, Empty};
 use gpui_kit::assets::IconName;
@@ -17,7 +17,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Context, ElementId, Entity, Role, SharedString, Subscription, Task, TestSupportExt as _,
@@ -78,6 +78,13 @@ pub struct SettingsView {
     _subscriptions: Vec<Subscription>,
 }
 
+/// A connection being added, checked: written to `sources.toml` once its token is kept.
+struct Adding {
+    id: String,
+    public: bool,
+    file: SourcesFile,
+}
+
 /// The "add a connection" form.
 struct Form {
     kind: Entity<SelectState<SearchableVec<SharedString>>>,
@@ -87,6 +94,10 @@ struct Form {
     token: Entity<InputState>,
     public: bool,
     error: Option<SharedString>,
+    /// The forge's login tool for the kind and address, when it is installed (`gh`, `glab`).
+    login_cli: Option<FoundLoginCli>,
+    /// Where the login tools are, each looked up once.
+    login_clis: LoginClis,
 }
 
 impl std::fmt::Debug for SettingsView {
@@ -106,6 +117,7 @@ fn default_url(kind: &str) -> &'static str {
 
 impl SettingsView {
     fn new(setup: Arc<Setup>, workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let programs = setup.programs.clone();
         let kinds: Vec<SharedString> = setup.kinds.iter().map(|kind| SharedString::from(kind.id())).collect();
         let first = kinds.first().cloned().unwrap_or_default();
         let kind = cx.new(|cx| SelectState::new(SearchableVec::new(kinds), Some(IndexPath::new(0)), window, cx));
@@ -127,9 +139,17 @@ impl SettingsView {
                     view.form
                         .url
                         .update(cx, |url, cx| url.set_value(default_url(&kind), window, cx));
+                    view.find_login_cli(cx);
                     cx.notify();
                 },
             ),
+            // Its login tool, if any, is for the address's host.
+            cx.subscribe_in(&url, window, |view, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.find_login_cli(cx);
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&token, window, |view, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     view.form.error = None;
@@ -151,6 +171,8 @@ impl SettingsView {
                 token,
                 public: false,
                 error: None,
+                login_cli: None,
+                login_clis: LoginClis::new(programs),
             },
             lookup: None,
             saving: None,
@@ -158,8 +180,77 @@ impl SettingsView {
             feed_form: None,
             _subscriptions: subscriptions,
         };
+        view.find_login_cli(cx);
         view.reload(cx);
         view
+    }
+
+    /// The form's kind and address, as typed.
+    fn kind_and_url(&self, cx: &App) -> (String, String) {
+        let kind = self
+            .form
+            .kind
+            .read(cx)
+            .selected_value()
+            .map_or_else(String::new, ToString::to_string);
+        (kind, self.form.url.read(cx).value().trim().to_owned())
+    }
+
+    /// The login tool for the form's kind and address, shown when installed: on each change of
+    /// kind or address, never in `render`.
+    fn find_login_cli(&mut self, cx: &App) {
+        self.form.login_cli = self.login_cli(cx);
+    }
+
+    /// The login tool for the form's kind and address as they are now, if it is installed (its
+    /// program looked up on `PATH` the first time only).
+    fn login_cli(&mut self, cx: &App) -> Option<FoundLoginCli> {
+        let (kind, url) = self.kind_and_url(cx);
+        let cli = self.setup.kind(&kind)?.login_cli(&url)?;
+        self.form.login_clis.find(cli)
+    }
+
+    /// Adds the connection the form describes with the token of the login tool's login: read
+    /// once, now, off the UI thread.
+    fn add_from_login_cli(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Asked for the address as it is now: the one shown may have been found for an earlier one.
+        let Some(cli) = self.login_cli(cx) else {
+            return;
+        };
+        // The connection is checked and captured before the tool is asked: its token goes to this
+        // one, whatever the form says by the time it answers.
+        let Some(adding) = self.adding(cx) else {
+            return;
+        };
+        let (_, url) = self.kind_and_url(cx);
+        let host = url
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split('/').next())
+            .unwrap_or(&url)
+            .to_owned();
+        self.form.error = None;
+        let read = cx.background_spawn(async move { cli.read_token().map_err(|error| (cli.program(), error)) });
+        self.saving = Some(cx.spawn_in(window, async move |view, cx| {
+            let read = read.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.saving = None;
+                match read {
+                    Ok(token) => view.save(adding, token, window, cx),
+                    Err((program, error)) => {
+                        let message = match error {
+                            LoginCliError::NoLogin { said } => {
+                                tracing::info!(program, said, "no login for the connection's host");
+                                rust_i18n::t!("settings.error.no_login", program = program, host = host)
+                            }
+                            LoginCliError::Run(error) => rust_i18n::t!("settings.error.login_cli", error = error),
+                        };
+                        view.form.error = Some(message.into_owned().into());
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
     }
 
     /// Reads `sources.toml` again, and which tokens are stored.
@@ -197,34 +288,38 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Adds the connection the form describes, stores its token, and restarts the engine.
+    /// Adds the connection the form describes with the token typed in it.
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let token = self.form.token.read(cx).value().trim().to_owned();
+        if !self.form.public && token.is_empty() {
+            self.fail(text("settings.error.token"), cx);
+            return;
+        }
+        if let Some(adding) = self.adding(cx) {
+            self.save(adding, token, window, cx);
+        }
+    }
+
+    /// Shows `message` under the form.
+    fn fail(&mut self, message: SharedString, cx: &mut Context<Self>) {
+        self.form.error = Some(message);
+        cx.notify();
+    }
+
+    /// The connection the form describes, checked against `sources.toml`; `None` with the reason
+    /// shown when it cannot be added.
+    fn adding(&mut self, cx: &mut Context<Self>) -> Option<Adding> {
         let read = |input: &Entity<InputState>, cx: &App| input.read(cx).value().trim().to_owned();
-        let kind = self
-            .form
-            .kind
-            .read(cx)
-            .selected_value()
-            .map_or_else(String::new, ToString::to_string);
-        let (id, url, email, token) = (
-            read(&self.form.id, cx),
-            read(&self.form.url, cx),
-            read(&self.form.email, cx),
-            read(&self.form.token, cx),
-        );
+        let (kind, url) = self.kind_and_url(cx);
+        let (id, email) = (read(&self.form.id, cx), read(&self.form.email, cx));
         let public = self.form.public;
-        let fail = |view: &mut Self, message: SharedString, cx: &mut Context<Self>| {
-            view.form.error = Some(message);
-            cx.notify();
-        };
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            return fail(self, text("settings.error.id"), cx);
+            self.fail(text("settings.error.id"), cx);
+            return None;
         }
         if !url.starts_with("https://") || url.len() <= "https://".len() {
-            return fail(self, text("settings.error.url"), cx);
-        }
-        if !public && token.is_empty() {
-            return fail(self, text("settings.error.token"), cx);
+            self.fail(text("settings.error.url"), cx);
+            return None;
         }
         let mut options = Vec::new();
         let kind_options = self.setup.kind(&kind).map_or(&[][..], |kind| kind.connection_options());
@@ -243,10 +338,19 @@ impl SettingsView {
             file.add_connection(&connection)?;
             Ok(file)
         });
-        let file = match file {
-            Ok(file) => file,
-            Err(error) => return fail(self, error.to_string().into(), cx),
-        };
+        match file {
+            Ok(file) => Some(Adding { id, public, file }),
+            Err(error) => {
+                self.fail(error.to_string().into(), cx);
+                None
+            }
+        }
+    }
+
+    /// Stores `token` for `adding` (none for public data), writes `sources.toml`, and restarts
+    /// the engine.
+    fn save(&mut self, adding: Adding, token: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Adding { id, public, file } = adding;
         self.form.error = None;
         self.form.token.update(cx, |input, cx| input.set_value("", window, cx));
         let vault = Arc::clone(&self.setup.vault);
@@ -605,7 +709,20 @@ impl SettingsView {
                             .label(text("settings.token"))
                             .description(text("settings.token.description"))
                             .visible(!public)
-                            .child(Input::new(&self.form.token).id("add-token").mask_toggle()),
+                            .child(
+                                v_flex()
+                                    .gap_2()
+                                    .child(Input::new(&self.form.token).id("add-token").mask_toggle())
+                                    .children(self.form.login_cli.as_ref().map(|cli| {
+                                        Button::new("add-from-login-cli")
+                                            .label(rust_i18n::t!("settings.token.from_cli", program = cli.program()))
+                                            .outline()
+                                            .disabled(self.saving.is_some())
+                                            .on_click(
+                                                cx.listener(|view, _, window, cx| view.add_from_login_cli(window, cx)),
+                                            )
+                                    })),
+                            ),
                     ),
             )
             .children(self.form.error.clone().map(|error| {

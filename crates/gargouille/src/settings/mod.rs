@@ -7,7 +7,9 @@ mod feeds;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gargouille_engine::{NewConnection, SourcesConfig, SourcesFile, account};
+use gargouille_engine::{
+    FoundLoginCli, LoginCliError, NewConnection, SourcesConfig, SourcesFile, account, find_login_cli,
+};
 use gargouille_source::{Auth, ConnectionConfig, FeedConfig, TokenUse};
 use gargouille_ui::{Card, Empty};
 use gpui_kit::assets::IconName;
@@ -17,7 +19,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Context, ElementId, Entity, Role, SharedString, Subscription, Task, TestSupportExt as _,
@@ -84,6 +86,8 @@ struct Form {
     token: Entity<InputState>,
     public: bool,
     error: Option<SharedString>,
+    /// The forge's login tool for the kind and address, when it is installed (`gh`, `glab`).
+    login_cli: Option<FoundLoginCli>,
 }
 
 impl std::fmt::Debug for SettingsView {
@@ -124,9 +128,17 @@ impl SettingsView {
                     view.form
                         .url
                         .update(cx, |url, cx| url.set_value(default_url(&kind), window, cx));
+                    view.find_login_cli(cx);
                     cx.notify();
                 },
             ),
+            // Its login tool, if any, is for the address's host.
+            cx.subscribe_in(&url, window, |view, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.find_login_cli(cx);
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&token, window, |view, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     view.form.error = None;
@@ -148,6 +160,7 @@ impl SettingsView {
                 token,
                 public: false,
                 error: None,
+                login_cli: None,
             },
             lookup: None,
             saving: None,
@@ -155,8 +168,71 @@ impl SettingsView {
             feed_form: None,
             _subscriptions: subscriptions,
         };
+        view.find_login_cli(cx);
         view.reload(cx);
         view
+    }
+
+    /// The form's kind and address, as typed.
+    fn kind_and_url(&self, cx: &App) -> (String, String) {
+        let kind = self
+            .form
+            .kind
+            .read(cx)
+            .selected_value()
+            .map_or_else(String::new, ToString::to_string);
+        (kind, self.form.url.read(cx).value().trim().to_owned())
+    }
+
+    /// Looks for the form's kind's login tool on `PATH` (a few file lookups, on each change of
+    /// kind or address: never in `render`).
+    fn find_login_cli(&mut self, cx: &App) {
+        self.form.login_cli = self.login_cli(cx);
+    }
+
+    /// The login tool for the form's kind and address as they are now, if it is installed.
+    fn login_cli(&self, cx: &App) -> Option<FoundLoginCli> {
+        let (kind, url) = self.kind_and_url(cx);
+        let cli = self.setup.kind(&kind)?.login_cli(&url)?;
+        find_login_cli(cli, &self.setup.programs)
+    }
+
+    /// Adds the connection the form describes with the token of the login tool's login: read
+    /// once, now, off the UI thread.
+    fn add_from_login_cli(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Asked for the address as it is now: the one shown may have been found for an earlier one.
+        let Some(cli) = self.login_cli(cx) else {
+            return;
+        };
+        let (_, url) = self.kind_and_url(cx);
+        let host = url
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split('/').next())
+            .unwrap_or(&url)
+            .to_owned();
+        self.form.error = None;
+        let read = cx.background_spawn(async move { cli.read_token().map_err(|error| (cli.program(), error)) });
+        self.saving = Some(cx.spawn_in(window, async move |view, cx| {
+            let read = read.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.saving = None;
+                match read {
+                    Ok(token) => view.add_with(token, window, cx),
+                    Err((program, error)) => {
+                        let message = match error {
+                            LoginCliError::NoLogin { said } => {
+                                tracing::info!(program, said, "no login for the connection's host");
+                                rust_i18n::t!("settings.error.no_login", program = program, host = host)
+                            }
+                            LoginCliError::Run(error) => rust_i18n::t!("settings.error.login_cli", error = error),
+                        };
+                        view.form.error = Some(message.into_owned().into());
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
     }
 
     /// Reads `sources.toml` again, and which tokens are stored.
@@ -194,21 +270,17 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Adds the connection the form describes, stores its token, and restarts the engine.
+    /// Adds the connection the form describes with the token typed in it.
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let token = self.form.token.read(cx).value().trim().to_owned();
+        self.add_with(token, window, cx);
+    }
+
+    /// Adds the connection the form describes, stores `token`, and restarts the engine.
+    fn add_with(&mut self, token: String, window: &mut Window, cx: &mut Context<Self>) {
         let read = |input: &Entity<InputState>, cx: &App| input.read(cx).value().trim().to_owned();
-        let kind = self
-            .form
-            .kind
-            .read(cx)
-            .selected_value()
-            .map_or_else(String::new, ToString::to_string);
-        let (id, url, email, token) = (
-            read(&self.form.id, cx),
-            read(&self.form.url, cx),
-            read(&self.form.email, cx),
-            read(&self.form.token, cx),
-        );
+        let (kind, url) = self.kind_and_url(cx);
+        let (id, email) = (read(&self.form.id, cx), read(&self.form.email, cx));
         let public = self.form.public;
         let fail = |view: &mut Self, message: SharedString, cx: &mut Context<Self>| {
             view.form.error = Some(message);
@@ -602,7 +674,20 @@ impl SettingsView {
                             .label(text("settings.token"))
                             .description(text("settings.token.description"))
                             .visible(!public)
-                            .child(Input::new(&self.form.token).id("add-token").mask_toggle()),
+                            .child(
+                                v_flex()
+                                    .gap_2()
+                                    .child(Input::new(&self.form.token).id("add-token").mask_toggle())
+                                    .children(self.form.login_cli.as_ref().map(|cli| {
+                                        Button::new("add-from-login-cli")
+                                            .label(rust_i18n::t!("settings.token.from_cli", program = cli.program()))
+                                            .outline()
+                                            .disabled(self.saving.is_some())
+                                            .on_click(
+                                                cx.listener(|view, _, window, cx| view.add_from_login_cli(window, cx)),
+                                            )
+                                    })),
+                            ),
                     ),
             )
             .children(self.form.error.clone().map(|error| {

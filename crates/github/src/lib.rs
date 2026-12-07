@@ -21,7 +21,7 @@ use gargouille_model::{Action, CheckStatus, Item, ItemKey, ItemRef, ItemState, I
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
     Account, Auth, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched,
-    GitAccess, LiveSpec, Lookup, Poll, Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
+    GitAccess, LiveSpec, LoginCli, Lookup, Poll, Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -97,6 +97,18 @@ impl SourceKind for GitHub {
             Arc::new(read),
             Arc::new(write),
         )))
+    }
+
+    fn login_cli(&self, url: &str) -> Option<LoginCli> {
+        let host = host(url)?;
+        Some(LoginCli {
+            program: "gh",
+            token_args: ["auth", "token", "--hostname"]
+                .into_iter()
+                .map(str::to_owned)
+                .chain([host])
+                .collect(),
+        })
     }
 
     fn git_access(&self, connection: &ConnectionConfig) -> Option<GitAccess> {

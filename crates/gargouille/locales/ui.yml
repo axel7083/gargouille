@@ -302,6 +302,12 @@ settings.error.token:
   en: A token is needed, or choose public data only.
 settings.error.keychain:
   en: The token could not be stored
+settings.token.from_cli:
+  en: "Use your %{program} login"
+settings.error.no_login:
+  en: "%{program} has no login for %{host}. Log in with %{program} first, or paste a token."
+settings.error.login_cli:
+  en: "The token could not be read: %{error}"
 dialog.cancel:
   en: Cancel
 session.panel:

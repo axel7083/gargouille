@@ -401,3 +401,16 @@ fn a_merge_request_is_opened_with_the_write_token() {
         "https://gitlab.example.com/acme/tools/cli/-/merge_requests/42"
     );
 }
+
+#[test]
+fn a_connections_token_can_come_from_the_glab_login_of_its_host() {
+    // glab knows instances by host, even when GitLab is served under a path.
+    let cli = GitLab.login_cli("https://GitLab.example.com/gitlab/").unwrap();
+    assert_eq!(cli.program, "glab");
+    // `glab auth` has no `token`; this prints nothing for a host without a login.
+    assert_eq!(
+        cli.token_args,
+        ["config", "get", "token", "--host", "gitlab.example.com"]
+    );
+    assert!(GitLab.login_cli("http://gitlab.example.com").is_none());
+}

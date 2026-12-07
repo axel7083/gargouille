@@ -9,11 +9,11 @@ mod tabs;
 
 use std::sync::Arc;
 
-use gargouille_model::agent::{SessionKey, SessionStatus};
+use gargouille_model::agent::SessionKey;
 use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
 use gargouille_ui::{
-    AppFrame, Button, ButtonVariant, DescriptionList, DocumentHead, Empty, IconName, Island, ItemIcon, ItemMark,
-    LinkedItems, PanelHeader, Rail, RailItem, SidePanel, SourceMark, Tab, TabBar, TabVariant, tokens::ControlSize,
+    AppFrame, Button, ButtonVariant, DocumentHead, Empty, IconName, Island, ItemIcon, ItemMark, LinkedItems,
+    PanelHeader, Rail, RailItem, SidePanel, SourceMark, Tab, TabBar, TabVariant, tokens::ControlSize,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -23,7 +23,9 @@ use gpui_kit::{
 use self::tabs::Tabs;
 use crate::inbox::{InboxView, OpenItem};
 use crate::item::ItemPanel;
-use crate::sessions::{OpenSession, SessionPanel, SessionsView, StartSession, StartedSession, new_session};
+use crate::sessions::{
+    OpenSession, SessionDetails, SessionPanel, SessionsView, StartSession, StartedSession, new_session,
+};
 use crate::state::{Bridge, ItemModel, SessionModel, reference, session_title};
 use crate::status::StatusBarView;
 use crate::{OpenSettings, Setup, text};
@@ -82,7 +84,11 @@ struct SessionTab {
     key: SessionKey,
     model: Entity<SessionModel>,
     panel: Entity<SessionPanel>,
+    /// Its details, on the right: sub-agents, background work.
+    details: Entity<SessionDetails>,
     _model: Subscription,
+    /// Its panel and details open sessions too: a sub-agent, a parent.
+    _opens: [Subscription; 2],
 }
 
 /// Something open in a tab: an item or a session. Views join them later.
@@ -199,6 +205,15 @@ impl Shell {
         })
     }
 
+    /// The details of session `key`, when its tab is open.
+    #[must_use]
+    pub fn session_details(&self, key: SessionKey) -> Option<&Entity<SessionDetails>> {
+        self.tabs.iter().find_map(|tab| match tab {
+            OpenTab::Session(tab) if tab.key == key => Some(&tab.details),
+            _ => None,
+        })
+    }
+
     /// The session the active tab shows, if it shows one.
     #[must_use]
     pub fn active_session(&self) -> Option<SessionKey> {
@@ -284,6 +299,18 @@ impl Shell {
             let model = model.clone();
             cx.new(|cx| SessionPanel::new(&bridge, model, agent, about, window, cx))
         };
+        let details = {
+            let (engine, model) = (Arc::clone(self.bridge.read(cx).engine()), model.clone());
+            cx.new(|cx| SessionDetails::new(engine, model, cx))
+        };
+        let opens = [
+            cx.subscribe_in(&panel, window, |shell, _, OpenSession(key), window, cx| {
+                shell.open_session(*key, window, cx);
+            }),
+            cx.subscribe_in(&details, window, |shell, _, OpenSession(key), window, cx| {
+                shell.open_session(*key, window, cx);
+            }),
+        ];
         // Its tab shows the session as it is now; a session deleted closes its tab.
         let observe = cx.observe(&model, |shell, model, cx| {
             if model.read(cx).deleted() {
@@ -300,7 +327,9 @@ impl Shell {
             key,
             model,
             panel,
+            details,
             _model: observe,
+            _opens: opens,
         }));
         self.follow_active(cx);
     }
@@ -509,7 +538,7 @@ impl Shell {
             )
     }
 
-    fn render_details(&self, cx: &App) -> impl IntoElement {
+    fn render_details(&self) -> impl IntoElement {
         let title = text("details.title");
         let panel = SidePanel::new("details", title.clone()).header(PanelHeader::new("details-header", title.clone()));
         let panel = match self.tabs.active() {
@@ -526,7 +555,7 @@ impl Shell {
                     .flex_col()
                     .gap(gargouille_ui::tokens::Space::Md)
                     .child(LinkedItems::new("linked", text("details.linked")).empty(text("details.linked.none")))
-                    .children(session_details(&tab.model, cx)),
+                    .child(tab.details.clone()),
             ),
             None => panel.child(Empty::new("details-none", IconName::PanelRight, text("details.none"))),
         };
@@ -547,7 +576,7 @@ impl Render for Shell {
             .rail(self.render_rail(cx))
             .left(self.render_list(window, cx))
             .center(self.render_center(cx))
-            .right(self.render_details(cx))
+            .right(self.render_details())
             .status(self.status.read(cx).bar("status", text("status.label"), cx))
     }
 }
@@ -561,24 +590,6 @@ fn session_tab_name(model: &Entity<SessionModel>, cx: &App) -> SharedString {
             .into_owned()
             .into(),
     }
-}
-
-/// What the details say of a session: its agent's folder, its status, what it is about.
-fn session_details(model: &Entity<SessionModel>, cx: &App) -> Option<DescriptionList> {
-    let summary = model.read(cx).summary()?;
-    let status = text(match summary.status {
-        SessionStatus::Open => "session.status.open",
-        SessionStatus::Detached => "session.status.detached",
-        SessionStatus::Closed => "session.status.closed",
-    });
-    let mut list = DescriptionList::new("session-details", text("session.details"))
-        .vertical(true)
-        .item(text("session.details.folder"), summary.folder.display().to_string())
-        .item(text("session.details.status"), status);
-    if let Some(gargouille_model::agent::SessionAbout::Item(key)) = &summary.about {
-        list = list.item(text("session.details.about"), reference(key));
-    }
-    Some(list)
 }
 
 /// The kind an item's key says, before the item is read.

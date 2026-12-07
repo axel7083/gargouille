@@ -1,9 +1,11 @@
 //! Sessions with coding agents: the Agents place's list ([`SessionsView`]), a session's tab
-//! ([`SessionPanel`]), starting a session ([`new_session`]), and what can be done to one
-//! ([`act`]: rename, mark done, close, delete). Every change goes through the engine; the views
+//! ([`SessionPanel`]: its conversation, config options, commands and usage) and its details
+//! ([`SessionDetails`]: its sub-agents and background work), starting a session
+//! ([`new_session`]), and what can be done to one ([`act`]: rename, mark done, close, delete). Every change goes through the engine; the views
 //! see it through the bridge.
 
 mod conversation;
+mod details;
 mod panel;
 
 use std::path::PathBuf;
@@ -22,6 +24,7 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Task, Window, div};
 
+pub use self::details::SessionDetails;
 pub use self::panel::SessionPanel;
 use crate::state::{Bridge, SessionList, SessionRow, reference};
 use crate::text;

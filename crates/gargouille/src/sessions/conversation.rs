@@ -439,16 +439,23 @@ fn trace(seq: i64, steps: &[TranscriptEntry], running: bool, context: &Context) 
                     .icon(IconName::Brain)
                     .detail(Markdown::new((id, "text"), thought.clone()))
             }
-            Entry::Terminal(terminal) => TraceLine::new(
-                id,
-                terminal.command.clone().unwrap_or_else(|| terminal.id.clone()),
-                if terminal.exit.is_some() {
-                    LineStatus::Done
-                } else {
-                    LineStatus::Running
-                },
-            )
-            .icon(tool_icon(ToolKind::Execute)),
+            Entry::Terminal(terminal) => {
+                let line = TraceLine::new(
+                    id,
+                    terminal.command.clone().unwrap_or_else(|| terminal.id.clone()),
+                    if terminal.exit.is_some() {
+                        LineStatus::Done
+                    } else {
+                        LineStatus::Running
+                    },
+                )
+                .icon(tool_icon(ToolKind::Execute));
+                // How it ended: on its own, or stopped.
+                match &terminal.exit {
+                    Some(exit) => line.description(super::details::exit_said(exit)),
+                    None => line,
+                }
+            }
             _ => TraceLine::new(id, SharedString::default(), LineStatus::Done),
         }
     });

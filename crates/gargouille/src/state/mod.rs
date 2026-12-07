@@ -25,7 +25,9 @@ use gargouille_model::agent::{SessionKey, SessionState, Update, Window};
 use gargouille_model::{Care, ItemKey, ItemRef, ItemState, ItemType};
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
-pub use self::sessions::{SessionList, SessionModel, SessionRow, TRANSCRIPT_PAGE, title as session_title};
+pub use self::sessions::{
+    SessionList, SessionModel, SessionRow, TRANSCRIPT_PAGE, subagent_state, title as session_title,
+};
 
 use crate::text;
 
@@ -275,7 +277,14 @@ impl Bridge {
         if let Some(model) = self.open_sessions.get(&key).and_then(WeakEntity::upgrade) {
             return model;
         }
-        let summary = self.sessions.read(cx).summary(key).cloned();
+        // A sub-agent is not in the list: an open parent's sub-agents may say what it is.
+        let summary = self.sessions.read(cx).summary(key).cloned().or_else(|| {
+            self.open_sessions.values().find_map(|model| {
+                let model = model.upgrade()?;
+                let model = model.read(cx);
+                model.subagents()?.iter().find(|child| child.key == key).cloned()
+            })
+        });
         let state = self.states.get(&key).cloned();
         let engine = Arc::clone(&self.engine);
         let model = cx.new(|cx| {
@@ -335,12 +344,15 @@ impl Bridge {
 }
 
 /// What one round reads for an open session.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionRead {
     /// Its first read: its last entries.
     Last,
     /// The entries from this one on, after a change.
     From(i64),
+    /// Its row only (config options, commands, usage, background list): a change named no
+    /// entry.
+    Head,
 }
 
 /// The entities a change of `entity` touches in the inbox's list.
@@ -352,6 +364,38 @@ fn touches_inbox(entity: Changed) -> bool {
 /// An open session, as a round reads it: its key, whether its first read is due, whether it
 /// was read, the first entry it holds.
 type OpenSession = (SessionKey, bool, bool, Option<i64>);
+
+/// The sessions whose sub-agents a round reads: each open session of the top level, and the
+/// parent of each open sub-agent, when its first read is due (`due`), when changes were missed
+/// (`everything`), or when the list of sessions changed for it or for a session that is not of
+/// the top level (a sub-agent's: `touched` keys, `top` those of the top level).
+fn subagent_reads(
+    parents: &[(SessionKey, bool)],
+    touched: &[Change],
+    top: Option<&HashSet<String>>,
+    everything: bool,
+) -> Vec<SessionKey> {
+    let Some(top) = top else {
+        // The list was not read again (or could not be): nothing of it changed, but a first
+        // read; every one's when changes were missed.
+        return parents
+            .iter()
+            .filter(|(_, due)| *due || everything)
+            .map(|(key, _)| *key)
+            .collect();
+    };
+    let sessions: Vec<&str> = touched
+        .iter()
+        .filter(|change| change.entity == Changed::Session)
+        .map(|change| change.key.as_str())
+        .collect();
+    let a_child_changed = sessions.iter().any(|key| !top.contains(*key));
+    parents
+        .iter()
+        .filter(|(key, due)| *due || everything || a_child_changed || sessions.contains(&key.0.to_string().as_str()))
+        .map(|(key, _)| *key)
+        .collect()
+}
 
 /// What to read for each open session in this round: its first read, or the entries from the
 /// first one a change touched (from the first it holds when that is later: it shows nothing
@@ -369,14 +413,60 @@ fn session_reads(open: &[OpenSession], touched: &[Change], everything: bool) -> 
                 return Some((key, first.map_or(SessionRead::Last, SessionRead::From)));
             }
             let name = key.0.to_string();
-            let from = touched
+            let mut changes = touched
                 .iter()
                 .filter(|change| change.entity == Changed::Transcript && change.key == name)
-                .filter_map(|change| change.from_seq)
-                .min()?;
-            Some((key, SessionRead::From(first.map_or(from, |first| from.max(first)))))
+                .peekable();
+            changes.peek()?;
+            // A change of its row alone names no entry.
+            let read = match changes.filter_map(|change| change.from_seq).min() {
+                Some(from) => SessionRead::From(first.map_or(from, |first| from.max(first))),
+                None => SessionRead::Head,
+            };
+            Some((key, read))
         })
         .collect()
+}
+
+/// Reads what `reads` says of each open session: its window, and the entries its background
+/// list names, wherever they are in the transcript (read with each change of it: the list's, or
+/// an entry's).
+async fn read_windows(engine: &Engine, reads: Vec<(SessionKey, SessionRead)>) -> Vec<SessionWindow> {
+    let mut windows = Vec::new();
+    for (key, read) in reads {
+        let window = match read {
+            SessionRead::Last => Window::Last(TRANSCRIPT_PAGE),
+            SessionRead::From(seq) => Window::From(seq),
+            SessionRead::Head => Window::Last(0),
+        };
+        let transcript = engine.session_window(key, window).await;
+        let background = match reads_background(&transcript) {
+            Some(true) => Some(engine.background_entries(key).await),
+            Some(false) => Some(Ok(Vec::new())),
+            None => None,
+        };
+        windows.push(SessionWindow {
+            key,
+            read,
+            window,
+            transcript,
+            background,
+        });
+    }
+    windows
+}
+
+/// Whether a round reads the entries of the background list `transcript` read: `Some(true)` when
+/// the list names tool calls or terminals, `Some(false)` when it names none (nothing to hold);
+/// `None` when the transcript could not be read: what is held stays.
+fn reads_background(
+    transcript: &gargouille_engine::Result<Option<gargouille_model::agent::Transcript>>,
+) -> Option<bool> {
+    match transcript {
+        Ok(Some(transcript)) => Some(sessions::names_entries(transcript.summary.background.as_deref())),
+        Ok(None) => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// Applies the engine's changes, a batch at a time; reads the window of a session opened
@@ -416,21 +506,11 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
                 }
             }
             while woken.try_recv().is_ok() {}
-            let Ok((query, open, open_sessions)) = bridge.read_with(cx, |bridge, cx| {
-                let open_sessions: Vec<_> = bridge
-                    .open_sessions
-                    .iter()
-                    .filter_map(|(key, model)| {
-                        let model = model.upgrade()?;
-                        let model = model.read(cx);
-                        let due = bridge.unread_windows.contains(key);
-                        Some((*key, due, model.loaded(), model.first_seq()))
-                    })
-                    .collect();
+            let Ok((query, open, (open_sessions, parents))) = bridge.read_with(cx, |bridge, cx| {
                 (
                     bridge.inbox.read(cx).query,
                     bridge.items.keys().cloned().collect::<Vec<_>>(),
-                    open_sessions,
+                    bridge.open_for_round(cx),
                 )
             }) else {
                 return;
@@ -455,13 +535,14 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
                 None
             };
             let agents = if first_round { Some(engine.agents().await) } else { None };
-            let mut windows = Vec::new();
-            for (key, read) in session_reads(&open_sessions, &touched, everything) {
-                let window = match read {
-                    SessionRead::Last => Window::Last(TRANSCRIPT_PAGE),
-                    SessionRead::From(seq) => Window::From(seq),
-                };
-                windows.push((key, read, window, engine.session_window(key, window).await));
+            let windows = read_windows(&engine, session_reads(&open_sessions, &touched, everything)).await;
+            let top: Option<HashSet<String>> = match &summaries {
+                Some(Ok(summaries)) => Some(summaries.iter().map(|summary| summary.key.0.to_string()).collect()),
+                _ => None,
+            };
+            let mut subagents = Vec::new();
+            for parent in subagent_reads(&parents, &touched, top.as_ref(), everything) {
+                subagents.push((parent, engine.subagents(parent).await));
             }
             everything = false;
             first_round = false;
@@ -480,6 +561,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
                     });
                 }
                 bridge.apply_sessions(agents, summaries, windows, cx);
+                bridge.apply_subagents(subagents, cx);
             });
             if applied.is_err() {
                 return;
@@ -488,19 +570,47 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
     })
 }
 
+/// What a round read of an open session's transcript.
+struct SessionWindow {
+    key: SessionKey,
+    read: SessionRead,
+    window: Window,
+    transcript: gargouille_engine::Result<Option<gargouille_model::agent::Transcript>>,
+    /// The entries its background list names; `None` when not read.
+    background: Option<gargouille_engine::Result<Vec<gargouille_model::agent::TranscriptEntry>>>,
+}
+
 impl Bridge {
+    /// The open sessions, as a round reads them, and the sessions whose sub-agents it may read
+    /// (each with whether its first read is due): the top level's own, a sub-agent's parent's.
+    fn open_for_round(&self, cx: &App) -> (Vec<OpenSession>, Vec<(SessionKey, bool)>) {
+        let mut parents: Vec<(SessionKey, bool)> = Vec::new();
+        let open = self
+            .open_sessions
+            .iter()
+            .filter_map(|(key, model)| {
+                let model = model.upgrade()?;
+                let model = model.read(cx);
+                let due = self.unread_windows.contains(key);
+                // A sub-agent's list is its parent's: it is read with it.
+                let parent = model.summary().and_then(|summary| summary.parent).unwrap_or(*key);
+                match parents.iter_mut().find(|(known, _)| *known == parent) {
+                    Some((_, known_due)) => *known_due |= due,
+                    None => parents.push((parent, due)),
+                }
+                Some((*key, due, model.loaded(), model.first_seq()))
+            })
+            .collect();
+        (open, parents)
+    }
+
     /// Applies what a round read of the sessions: the agents, the list, the open sessions'
     /// windows.
     fn apply_sessions(
         &mut self,
         agents: Option<gargouille_engine::Result<Vec<gargouille_model::agent::ConfiguredAgent>>>,
         summaries: Option<gargouille_engine::Result<Vec<gargouille_model::agent::SessionSummary>>>,
-        windows: Vec<(
-            SessionKey,
-            SessionRead,
-            Window,
-            gargouille_engine::Result<Option<gargouille_model::agent::Transcript>>,
-        )>,
+        windows: Vec<SessionWindow>,
         cx: &mut Context<Self>,
     ) {
         let states = &self.states;
@@ -512,6 +622,10 @@ impl Bridge {
                 Ok(summaries) => {
                     for (key, model) in &self.open_sessions {
                         let Some(model) = model.upgrade() else { continue };
+                        // A sub-agent is not in the list: its parent's sub-agents say what it is.
+                        if model.read(cx).is_subagent() {
+                            continue;
+                        }
                         let summary = summaries.iter().find(|summary| summary.key == *key);
                         model.update(cx, |model, cx| model.set_summary(summary, cx));
                     }
@@ -520,7 +634,14 @@ impl Bridge {
                 Err(error) => tracing::warn!("cannot read the sessions: {error}"),
             }
         }
-        for (key, read, window, transcript) in windows {
+        for SessionWindow {
+            key,
+            read,
+            window,
+            transcript,
+            background,
+        } in windows
+        {
             let Some(model) = self.open_sessions.get(&key).and_then(WeakEntity::upgrade) else {
                 continue;
             };
@@ -529,12 +650,50 @@ impl Bridge {
                 match read {
                     SessionRead::Last => model.apply_last(transcript, cx),
                     SessionRead::From(seq) => model.apply_from(seq, transcript, cx),
+                    SessionRead::Head => model.apply_head(transcript, cx),
+                }
+                match background {
+                    Some(Ok(entries)) => model.set_background(entries, cx),
+                    Some(Err(error)) => tracing::warn!("cannot read {key}'s background work: {error}"),
+                    None => {}
                 }
                 model.loaded()
             });
             // A first read that failed is tried again next round.
             if loaded {
                 self.unread_windows.remove(&key);
+            }
+        }
+    }
+
+    /// Applies the sub-agents a round read: each parent open shows its own, each sub-agent open
+    /// what its parent says of it (gone from its parent's: deleted).
+    fn apply_subagents(
+        &mut self,
+        reads: Vec<(
+            SessionKey,
+            gargouille_engine::Result<Vec<gargouille_model::agent::SessionSummary>>,
+        )>,
+        cx: &mut Context<Self>,
+    ) {
+        for (parent, read) in reads {
+            let children = match read {
+                Ok(children) => children,
+                Err(error) => {
+                    tracing::warn!("cannot read the sub-agents of {parent}: {error}");
+                    continue;
+                }
+            };
+            for (key, model) in &self.open_sessions {
+                let Some(model) = model.upgrade() else { continue };
+                let of_parent = model.read(cx).summary().and_then(|summary| summary.parent) == Some(parent);
+                if of_parent {
+                    let summary = children.iter().find(|child| child.key == *key);
+                    model.update(cx, |model, cx| model.set_summary(summary, cx));
+                }
+            }
+            if let Some(model) = self.open_sessions.get(&parent).and_then(WeakEntity::upgrade) {
+                model.update(cx, |model, cx| model.set_subagents(children, cx));
             }
         }
     }
@@ -732,6 +891,46 @@ mod tests {
         assert!(matches!(reads[0].1, SessionRead::From(40)));
         let reads = session_reads(&open[..1], &[], true);
         assert!(matches!(reads[0].1, SessionRead::From(40)));
-        assert!(session_reads(&open[..1], &[], false).is_empty());
+        assert_eq!(session_reads(&open[..1], &[], false), []);
+        // A change of its row alone (config options, usage…): its row only.
+        let reads = session_reads(&open[..1], &[transcript(1, None)], false);
+        assert_eq!(reads, [(one, SessionRead::Head)]);
+    }
+
+    #[test]
+    fn sub_agents_are_read_when_their_list_may_have_changed() {
+        let (parent, other) = (SessionKey(1), SessionKey(2));
+        let parents = [(parent, false), (other, true)];
+        let session = |key: &str| Change {
+            entity: Changed::Session,
+            key: key.into(),
+            from_seq: None,
+        };
+        let top: HashSet<String> = ["1".to_owned(), "2".to_owned()].into();
+        // Not read again: only a first read.
+        assert_eq!(subagent_reads(&parents, &[], None, false), [other]);
+        // A session of the top level changed: its own.
+        assert_eq!(
+            subagent_reads(&parents, &[session("1")], Some(&top), false),
+            [parent, other]
+        );
+        assert_eq!(
+            subagent_reads(&[(parent, false)], &[session("2")], Some(&top), false),
+            []
+        );
+        // A sub-agent changed: every parent's.
+        assert_eq!(
+            subagent_reads(&[(parent, false)], &[session("9")], Some(&top), false),
+            [parent]
+        );
+        assert_eq!(subagent_reads(&[(parent, false)], &[], Some(&top), true), [parent]);
+        // Changes were missed and the list could not be read: every one's all the same.
+        assert_eq!(subagent_reads(&parents, &[], None, true), [parent, other]);
+    }
+
+    #[test]
+    fn a_transcript_that_could_not_be_read_keeps_the_background_held() {
+        assert_eq!(reads_background(&Err(gargouille_engine::Error::Stopped)), None);
+        assert_eq!(reads_background(&Ok(None)), Some(false), "not stored: nothing to hold");
     }
 }

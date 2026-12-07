@@ -125,6 +125,51 @@ fn the_latest_list_is_kept_and_not_reported_is_not_empty() {
 }
 
 #[test]
+fn the_entries_the_list_names_are_read_wherever_they_are() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let key = session(&store, "s-1");
+    assert_eq!(store.read(|r| r.background_entries(key)).unwrap(), []);
+    let call = |id: &str| {
+        Update::ToolCall(ToolCall {
+            id: id.into(),
+            status: Some(ToolStatus::InProgress),
+            ..ToolCall::default()
+        })
+    };
+    let terminal = Update::Terminal(TerminalUpdate {
+        id: "term".into(),
+        command: Patch::Set("npm run dev".into()),
+        ..TerminalUpdate::default()
+    });
+    // The terminal first, then many entries: no window of the last few holds it.
+    let mut updates = vec![terminal, call("watch")];
+    updates.extend((0..60).map(|n| call(&format!("other-{n}"))));
+    apply(&store, key, &updates, 2);
+    let list = vec![
+        BackgroundWork::Terminal("term".into()),
+        BackgroundWork::ToolCall("watch".into()),
+        BackgroundWork::ToolCall("gone".into()),
+        BackgroundWork::Subagent(SessionId("c-1".into())),
+    ];
+    apply(&store, key, &[Update::Background(Some(list))], 3);
+    let read = store.read(|r| r.background_entries(key)).unwrap();
+    let ids: Vec<(i64, String)> = read
+        .iter()
+        .map(|entry| match &entry.entry {
+            Entry::Terminal(terminal) => (entry.seq, terminal.id.clone()),
+            Entry::ToolCall(call) => (entry.seq, call.id.clone()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(ids, [(1, "term".to_owned()), (2, "watch".to_owned())]);
+    // Not reported: none.
+    apply(&store, key, &[Update::Background(None)], 4);
+    assert_eq!(store.read(|r| r.background_entries(key)).unwrap(), []);
+    assert_eq!(store.read(|r| r.background_entries(SessionKey(99))).unwrap(), []);
+}
+
+#[test]
 fn a_tool_calls_capabilities_are_patched() {
     let dir = TempDir::new();
     let store = open(&dir.db());

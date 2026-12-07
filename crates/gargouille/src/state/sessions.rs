@@ -13,8 +13,8 @@ use std::sync::Arc;
 use gargouille_engine::Engine;
 use gargouille_model::ItemKey;
 use gargouille_model::agent::{
-    ConfiguredAgent, SessionAbout, SessionKey, SessionState, SessionStatus, SessionSummary, Transcript,
-    TranscriptEntry, Window,
+    BackgroundWork, Command, ConfigOption, ConfiguredAgent, SessionAbout, SessionKey, SessionState, SessionStatus,
+    SessionSummary, StopReason, SubagentState, SubagentStop, Transcript, TranscriptEntry, TurnError, Usage, Window,
 };
 use gpui_kit::{Context, SharedString, Task};
 
@@ -207,6 +207,16 @@ pub struct SessionModel {
     error: Option<SharedString>,
     reads: Vec<Window>,
     paging: Option<Task<()>>,
+    /// Its config options, in the agent's order, as it last told.
+    config_options: Vec<ConfigOption>,
+    /// The slash commands its agent last offered.
+    commands: Vec<Command>,
+    /// How full its context is and what it cost, when the agent said.
+    usage: Option<Usage>,
+    /// Its sub-agents, in the order it announced them; `None` until read.
+    subagents: Option<Vec<SessionSummary>>,
+    /// The tool calls and terminals its background list names, as last read.
+    background: Vec<TranscriptEntry>,
 }
 
 impl std::fmt::Debug for SessionModel {
@@ -234,6 +244,11 @@ impl SessionModel {
             error: None,
             reads: Vec::new(),
             paging: None,
+            config_options: Vec::new(),
+            commands: Vec::new(),
+            usage: None,
+            subagents: None,
+            background: Vec::new(),
         }
     }
 
@@ -280,13 +295,62 @@ impl SessionModel {
     }
 
     /// What its agent is doing, as it last said; `None` until it says, and while it is not open.
+    /// A sub-agent's is what its parent last said about it, when it said.
     #[must_use]
-    pub fn state(&self) -> Option<&SessionState> {
-        self.state.as_ref().filter(|_| {
-            self.summary
-                .as_ref()
-                .is_none_or(|summary| summary.status == SessionStatus::Open)
-        })
+    pub fn state(&self) -> Option<SessionState> {
+        let summary = self.summary.as_ref();
+        if summary.is_some_and(|summary| summary.status != SessionStatus::Open) {
+            return None;
+        }
+        summary
+            .and_then(|summary| summary.subagent.as_ref())
+            .and_then(|subagent| subagent.state.as_ref())
+            .map(subagent_state)
+            .or_else(|| self.state.clone())
+    }
+
+    /// Whether it is a sub-agent's session: it takes no prompt, and is not closed or resumed
+    /// on its own.
+    #[must_use]
+    pub fn is_subagent(&self) -> bool {
+        self.summary.as_ref().is_some_and(|summary| summary.parent.is_some())
+    }
+
+    /// Its config options, in the agent's order, as the agent last told.
+    #[must_use]
+    pub fn config_options(&self) -> &[ConfigOption] {
+        &self.config_options
+    }
+
+    /// The slash commands its agent last offered (a sub-agent's are for display only).
+    #[must_use]
+    pub fn commands(&self) -> &[Command] {
+        &self.commands
+    }
+
+    /// How full its context is and what it cost so far, when the agent said.
+    #[must_use]
+    pub fn usage(&self) -> Option<&Usage> {
+        self.usage.as_ref()
+    }
+
+    /// Its sub-agents, in the order it announced them; `None` until read.
+    #[must_use]
+    pub fn subagents(&self) -> Option<&[SessionSummary]> {
+        self.subagents.as_deref()
+    }
+
+    /// What it runs in the background, as its agent last listed it (ACP v2): `None` when the
+    /// agent does not report it, which never says that nothing runs.
+    #[must_use]
+    pub fn background(&self) -> Option<&[BackgroundWork]> {
+        self.summary.as_ref()?.background.as_deref()
+    }
+
+    /// The entries of the tool calls and terminals its background list names, as last read.
+    #[must_use]
+    pub fn background_entries(&self) -> &[TranscriptEntry] {
+        &self.background
     }
 
     /// Why its transcript could not be read.
@@ -349,10 +413,10 @@ impl SessionModel {
     /// The first read: its last entries.
     pub(super) fn apply_last(&mut self, read: gargouille_engine::Result<Option<Transcript>>, cx: &mut Context<Self>) {
         match read {
-            Ok(Some(transcript)) => {
+            Ok(Some(mut transcript)) => {
                 self.more_before = transcript.entries.len() >= TRANSCRIPT_PAGE;
-                self.entries = transcript.entries;
-                self.summary = Some(transcript.summary);
+                self.entries = std::mem::take(&mut transcript.entries);
+                self.head(transcript);
                 self.loaded = true;
                 self.error = None;
             }
@@ -374,17 +438,55 @@ impl SessionModel {
         cx: &mut Context<Self>,
     ) {
         match read {
-            Ok(Some(transcript)) => {
+            Ok(Some(mut transcript)) => {
                 let keep = self.entries.partition_point(|entry| entry.seq < from);
                 self.entries.truncate(keep);
-                self.entries.extend(transcript.entries);
-                self.summary = Some(transcript.summary);
+                self.entries.append(&mut transcript.entries);
+                self.head(transcript);
                 self.error = None;
             }
             Ok(None) => self.deleted = true,
             Err(error) => self.error = Some(error.to_string().into()),
         }
         cx.notify();
+    }
+
+    /// What the session's row says, read after a change of it alone (its config options,
+    /// commands, usage, background list): its entries stay.
+    pub(super) fn apply_head(&mut self, read: gargouille_engine::Result<Option<Transcript>>, cx: &mut Context<Self>) {
+        match read {
+            Ok(Some(transcript)) => {
+                self.head(transcript);
+                self.error = None;
+            }
+            Ok(None) => self.deleted = true,
+            Err(error) => self.error = Some(error.to_string().into()),
+        }
+        cx.notify();
+    }
+
+    /// The session's row from a read of its transcript.
+    fn head(&mut self, transcript: Transcript) {
+        self.summary = Some(transcript.summary);
+        self.config_options = transcript.config_options;
+        self.commands = transcript.commands;
+        self.usage = transcript.usage;
+    }
+
+    /// Its sub-agents, as read.
+    pub(super) fn set_subagents(&mut self, subagents: Vec<SessionSummary>, cx: &mut Context<Self>) {
+        if self.subagents.as_ref() != Some(&subagents) {
+            self.subagents = Some(subagents);
+            cx.notify();
+        }
+    }
+
+    /// The entries its background list names, as read.
+    pub(super) fn set_background(&mut self, entries: Vec<TranscriptEntry>, cx: &mut Context<Self>) {
+        if self.background != entries {
+            self.background = entries;
+            cx.notify();
+        }
     }
 
     fn prepend(&mut self, mut earlier: Vec<TranscriptEntry>) {
@@ -418,4 +520,45 @@ impl SessionModel {
             cx.notify();
         }
     }
+}
+
+/// What a sub-agent's parent says it is doing, as a session's state.
+#[must_use]
+pub fn subagent_state(state: &SubagentState) -> SessionState {
+    match state {
+        SubagentState::Running => SessionState::Running,
+        SubagentState::RequiresAction => SessionState::RequiresAction,
+        SubagentState::Idle { stop_reason } => match stop_reason {
+            Some(SubagentStop::Reason(reason)) => SessionState::Idle {
+                stop_reason: *reason,
+                error: None,
+            },
+            Some(SubagentStop::Error { code, message }) => SessionState::Idle {
+                stop_reason: StopReason::Error,
+                error: Some(TurnError {
+                    code: code.unwrap_or_default(),
+                    message: message.clone().unwrap_or_default(),
+                }),
+            },
+            Some(SubagentStop::Other { .. }) => SessionState::Idle {
+                stop_reason: StopReason::Other,
+                error: None,
+            },
+            None => SessionState::Idle {
+                stop_reason: StopReason::EndTurn,
+                error: None,
+            },
+        },
+        SubagentState::Unknown | SubagentState::Other { .. } => SessionState::Unknown,
+    }
+}
+
+/// Whether `listed` names a tool call or a terminal, whose entries are read with it.
+#[must_use]
+pub(super) fn names_entries(listed: Option<&[BackgroundWork]>) -> bool {
+    listed.is_some_and(|listed| {
+        listed
+            .iter()
+            .any(|work| matches!(work, BackgroundWork::ToolCall(_) | BackgroundWork::Terminal(_)))
+    })
 }

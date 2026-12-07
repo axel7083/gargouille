@@ -208,6 +208,15 @@ pub(crate) mod sql {
          LEFT JOIN session_tool_bodies b ON b.session = e.session AND b.seq = e.seq
          WHERE e.session = ?1 AND e.seq < ?2 ORDER BY e.seq DESC LIMIT ?3"
     );
+    /// The latest entry of kind `?2` with the reference `?3` (a tool call's or a terminal's id),
+    /// without its body.
+    pub(crate) const ENTRY_BY_REF: &str = concat!(
+        "SELECT ",
+        entry_columns!(),
+        ", NULL, NULL FROM session_entries e
+         LEFT JOIN session_tool_bodies b ON b.session = e.session AND b.seq = e.seq
+         WHERE e.session = ?1 AND e.kind = ?2 AND e.ref = ?3 ORDER BY e.seq DESC LIMIT 1"
+    );
     /// The entries from `?2` on, without bodies.
     pub(crate) const ENTRIES_FROM: &str = concat!(
         "SELECT ",
@@ -2268,6 +2277,37 @@ impl Reader<'_> {
     /// When the query fails or a stored value is corrupt.
     pub fn transcript_window(&self, key: SessionKey, window: Window) -> Result<Option<Transcript>> {
         self.read_transcript(key, Some(window))
+    }
+
+    /// The entries of the tool calls and terminals session `key`'s background list names
+    /// ([`SessionSummary::background`]), in the list's order, without their body: what the list
+    /// says runs, wherever it is in the transcript. Empty when the session is not stored, its
+    /// agent does not report the list, or it names neither; an item whose entry is not stored is
+    /// left out.
+    ///
+    /// # Errors
+    ///
+    /// When a query fails or a stored value is corrupt.
+    pub fn background_entries(&self, key: SessionKey) -> Result<Vec<TranscriptEntry>> {
+        let listed: Option<Option<String>> = self
+            .connection
+            .prepare_cached("SELECT background FROM sessions WHERE id = ?1")?
+            .query_row([key.0], |row| row.get(0))
+            .optional()?;
+        let Some(Some(listed)) = listed else {
+            return Ok(Vec::new());
+        };
+        let listed: Vec<BackgroundWork> = from_json(&listed, "sessions.background")?;
+        let mut entries = Vec::new();
+        for work in &listed {
+            let (kind, id) = match work {
+                BackgroundWork::ToolCall(id) => ("tool_call", id),
+                BackgroundWork::Terminal(id) => ("terminal", id),
+                BackgroundWork::Subagent(_) | BackgroundWork::Other { .. } => continue,
+            };
+            entries.extend(self.stored_entries(sql::ENTRY_BY_REF, params![key.0, kind, id], key)?);
+        }
+        Ok(entries)
     }
 
     /// The body of tool call `seq` of session `key`: its content and raw input. `None` when it

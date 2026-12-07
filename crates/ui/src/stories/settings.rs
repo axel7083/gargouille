@@ -22,9 +22,10 @@ use super::frame::{frame, inbox_list, panel};
 use crate::samples;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    Button, ButtonVariant, Collapsible, Dialog, DocumentHead, DropdownMenu, Empty, Field, IconName, IndexPath, Input,
-    InputState, Island, Item, ItemGroup, ItemMark, ItemSize, Label, Menu, MenuItem, RadioGroup, SearchableVec, Select,
-    SelectState, SidePanel, SidebarItem, SourceMark, Tab, TabBar, TabVariant, Toggle, ToggleGroup,
+    Button, ButtonVariant, ChoiceCard, Collapsible, DescriptionList, Dialog, DocumentHead, DropdownMenu, Empty, Field,
+    IconName, IndexPath, Input, InputState, Island, Item, ItemGroup, ItemMark, ItemSize, Label, Menu, MenuItem,
+    RadioGroup, SearchableVec, Select, SelectState, SidePanel, SidebarItem, SourceMark, Tab, TabBar, TabVariant,
+    Toggle, ToggleGroup,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -42,6 +43,13 @@ pub(super) fn stories() -> Vec<Story> {
         story("settings-a-connection-public", a_connection_public),
         story("settings-a-connection", a_connection),
         story("settings-a-feed-add", a_feed_add),
+        story("settings-a-providers", a_providers),
+        story("settings-a-providers-empty", a_providers_empty),
+        story("settings-a-provider-add", a_provider_add),
+        story("settings-a-agents", a_agents),
+        story("settings-a-agent-claude", a_agent_claude),
+        story("settings-a-agent-opencode", a_agent_opencode),
+        story("settings-a-agent-sign-in", a_agent_sign_in),
     ]
 }
 
@@ -51,8 +59,9 @@ fn eid(a: &str, b: &str) -> ElementId {
 }
 
 /// The settings sections.
-const SECTIONS: [(&str, IconName, &str); 4] = [
+const SECTIONS: [(&str, IconName, &str); 5] = [
     ("connections", IconName::Plug, "Connections"),
+    ("providers", IconName::Brain, "AI providers"),
     ("agents", IconName::Bot, "Agents"),
     ("appearance", IconName::Palette, "Appearance"),
     ("notifications", IconName::Bell, "Notifications"),
@@ -181,6 +190,11 @@ fn note(id: ElementId, text: &'static str) -> Label {
 
 /// Frame A: the inbox stays in the side panel; the Settings tab holds the sections and the page.
 fn frame_a(left: SidePanel, others: bool, parts: &[&'static str], page: Div, cx: &App) -> AnyElement {
+    // The section of the page, by its name after "Settings".
+    let selected = SECTIONS
+        .iter()
+        .find(|(_, _, name)| parts.get(1) == Some(name))
+        .map_or("connections", |(id, ..)| *id);
     let center = Island::new("settings", "Settings")
         .size_full()
         .child(head(tabs(settings_tab(), others), parts))
@@ -189,7 +203,7 @@ fn frame_a(left: SidePanel, others: bool, parts: &[&'static str], page: Div, cx:
                 .flex()
                 .flex_1()
                 .min_h_0()
-                .child(section_list("connections", cx))
+                .child(section_list(selected, cx))
                 .child(page),
         );
     frame("inbox", Some(left.into_any_element()), center, None)
@@ -629,6 +643,459 @@ fn a_feed_add(window: &mut Window, cx: &mut App) -> AnyElement {
         })
         .action("Cancel", false, |_, _, _| {})
         .action("Add feed", true, |_, _, _| {})
+        .preview(window, cx);
+    with_dialog(frame, dialog, cx)
+}
+
+// AI providers.
+
+/// A provider as the list shows it.
+struct Provider {
+    id: &'static str,
+    name: &'static str,
+    about: &'static str,
+    used_by: &'static str,
+}
+
+fn providers() -> Vec<Provider> {
+    vec![
+        Provider {
+            id: "litellm",
+            name: "Acme LiteLLM",
+            about: "llm.acme.example · Anthropic API, 13 models · OpenAI API, 31 models",
+            used_by: "Briefs, Claude, Codex",
+        },
+        Provider {
+            id: "ollama",
+            name: "Ollama",
+            about: "localhost:11434 · OpenAI API, 4 models · no key",
+            used_by: "Not used",
+        },
+    ]
+}
+
+fn provider_menu(_: &mut Window, _: &mut App) -> Menu {
+    Menu::new()
+        .item(MenuItem::new("Test connection"))
+        .item(MenuItem::new("Edit…"))
+        .item(MenuItem::new("Replace key…"))
+        .separator()
+        .item(MenuItem::new("Remove…"))
+}
+
+fn add_provider_button() -> Button {
+    Button::new("add-provider", "Add a provider…").leading_icon(IconName::Plus)
+}
+
+/// Gargouille's own model calls: which provider and model write the briefs.
+fn own_calls(window: &mut Window, cx: &mut App, empty: bool) -> Div {
+    let model = window.use_keyed_state(("brief-model", usize::from(empty)), cx, move |window, cx| {
+        SelectState::new(
+            SearchableVec::new(vec![
+                "Acme LiteLLM · claude-haiku-5-5",
+                "Acme LiteLLM · gpt-5.4-mini",
+                "Ollama · qwen3",
+            ]),
+            (!empty).then(IndexPath::default),
+            window,
+            cx,
+        )
+    });
+    let field = Field::new("brief-model-field", "Model")
+        .description("Writes the briefs, the suggested actions and the next prompts. Without one, only the rules sort the inbox.")
+        .control(Select::new("brief-model-select", &model, "Model").placeholder("No provider").disabled(empty));
+    column().w(Width::ListPane).child(field)
+}
+
+fn providers_page(window: &mut Window, cx: &mut App, empty: bool) -> Div {
+    let list = if empty {
+        column()
+            .gap(Space::Md)
+            .child(
+                Label::secondary("No AI provider. Agents use their own sign-in; briefs and suggestions are off.")
+                    .id("providers-none"),
+            )
+            .child(div().flex().child(add_provider_button()))
+    } else {
+        let rows = providers()
+            .into_iter()
+            .fold(ItemGroup::new("providers", "AI providers"), |group, provider| {
+                let id = provider.id;
+                group.item(
+                    Item::new(id)
+                        .size(ItemSize::Sm)
+                        .media(Icon::new(IconName::Server))
+                        .title(provider.name)
+                        .description(provider.about)
+                        .action(note(eid(id, "used"), provider.used_by))
+                        .action(DropdownMenu::new(
+                            tool("provider-more", IconName::Ellipsis, "More"),
+                            provider_menu,
+                        ))
+                        .on_click(|_, _, _| {})
+                        .context_menu(provider_menu),
+                )
+            });
+        column()
+            .gap(Space::Md)
+            .child(surface(rows, cx))
+            .child(div().flex().child(add_provider_button()))
+    };
+    page([
+        section("providers-section", "AI providers", list, cx),
+        section(
+            "own-section",
+            "Briefs and suggestions",
+            own_calls(window, cx, empty),
+            cx,
+        ),
+    ])
+}
+
+fn a_providers(window: &mut Window, cx: &mut App) -> AnyElement {
+    let page = providers_page(window, cx, false);
+    frame_a(inbox_list(false), true, &["Settings", "AI providers"], page, cx)
+}
+
+fn a_providers_empty(window: &mut Window, cx: &mut App) -> AnyElement {
+    let page = providers_page(window, cx, true);
+    frame_a(inbox_list(false), true, &["Settings", "AI providers"], page, cx)
+}
+
+/// One line of a provider's test: an API form, and what it answered.
+fn tested(id: &'static str, ok: bool, text: &'static str, cx: &App) -> Div {
+    let (icon, color) = if ok {
+        (IconName::CircleCheck, cx.theme().success)
+    } else {
+        (IconName::CircleX, cx.theme().muted_foreground)
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(Space::Xs)
+        .child(Icon::new(icon).size_4().text_color(color))
+        .child(Label::new(text).id(eid(id, "text")).typography(Typography::Sm))
+}
+
+/// Adding a provider: where it is, its key, and a test that finds the API forms it speaks.
+fn a_provider_add(window: &mut Window, cx: &mut App) -> AnyElement {
+    let frame = a_providers(window, cx);
+    let dialog = Dialog::new("Add an AI provider")
+        .description("An endpoint serving models: a LiteLLM, OpenRouter, Ollama…")
+        .body(|window, cx| {
+            let input = |key: &'static str, value: &'static str, masked: bool, window: &mut Window, cx: &mut App| {
+                window.use_keyed_state(key, cx, move |window, cx| {
+                    InputState::new(window, cx).masked(masked).default_value(value)
+                })
+            };
+            let name = input("provider-name", "Acme LiteLLM", false, window, cx);
+            let url = input("provider-url", "https://llm.acme.example", false, window, cx);
+            let key = input("provider-key", "sk-xxxxxxxxxxxxxxxxxxxxxxxx", true, window, cx);
+            column()
+                .gap(Space::Lg)
+                .child(Field::new("provider-name-field", "Name").control(Input::new(
+                    "provider-name-input",
+                    &name,
+                    "Name",
+                )))
+                .child(Field::new("provider-url-field", "Address").control(Input::new(
+                    "provider-url-input",
+                    &url,
+                    "Address",
+                )))
+                .child(
+                    Field::new("provider-key-field", "Key")
+                        .description("Kept in the system keychain. Empty for an endpoint without one.")
+                        .control(Input::new("provider-key-input", &key, "Key")),
+                )
+                .child(
+                    column()
+                        .gap(Space::Sm)
+                        .child(
+                            div()
+                                .flex()
+                                .child(Button::new("provider-test", "Test connection").size(ControlSize::Sm)),
+                        )
+                        .child(tested(
+                            "tested-anthropic",
+                            true,
+                            "Anthropic API · 13 models, Claude among them",
+                            cx,
+                        ))
+                        .child(tested("tested-openai", true, "OpenAI API · 31 models", cx)),
+                )
+                .child(
+                    Collapsible::new("provider-advanced", "Advanced")
+                        .content(Label::secondary("Extra headers sent with every request.")),
+                )
+                .into_any_element()
+        })
+        .action("Cancel", false, |_, _, _| {})
+        .action("Add", true, |_, _, _| {})
+        .preview(window, cx);
+    with_dialog(frame, dialog, cx)
+}
+
+// Agents.
+
+/// An agent as the list shows it: how it reaches its model, in its description.
+struct AgentRow {
+    id: &'static str,
+    name: &'static str,
+    access: &'static str,
+    note: &'static str,
+}
+
+fn agent_rows() -> Vec<AgentRow> {
+    vec![
+        AgentRow {
+            id: "claude",
+            name: "Claude",
+            access: "Through Acme LiteLLM · Opus, Sonnet, Haiku",
+            note: "Default",
+        },
+        AgentRow {
+            id: "codex",
+            name: "Codex",
+            access: "Its own sign-in · ada@acme.example, ChatGPT",
+            note: "",
+        },
+        AgentRow {
+            id: "opencode",
+            name: "OpenCode",
+            access: "Sign-in managed by OpenCode · ACP 1, deprecated",
+            note: "",
+        },
+        AgentRow {
+            id: "gemini",
+            name: "Gemini",
+            access: "From agents.toml · gemini not found",
+            note: "Not installed",
+        },
+    ]
+}
+
+fn agent_menu(_: &mut Window, _: &mut App) -> Menu {
+    Menu::new()
+        .item(MenuItem::new("Check again"))
+        .item(MenuItem::new("Make default"))
+        .separator()
+        .item(MenuItem::new("Sign out"))
+}
+
+fn agents_page(cx: &App) -> Div {
+    let rows = agent_rows()
+        .into_iter()
+        .fold(ItemGroup::new("agents", "Agents"), |group, agent| {
+            let id = agent.id;
+            let item = Item::new(id)
+                .size(ItemSize::Sm)
+                .media(Icon::new(IconName::Bot))
+                .title(agent.name)
+                .description(agent.access)
+                .on_click(|_, _, _| {})
+                .context_menu(agent_menu);
+            let item = if agent.note.is_empty() {
+                item
+            } else {
+                item.action(note(eid(id, "note"), agent.note))
+            };
+            group.item(item.action(Icon::new(IconName::ChevronRight)))
+        });
+    page([section(
+        "agents-section",
+        "Agents",
+        column().gap(Space::Md).child(surface(rows, cx)).child(
+            div()
+                .flex()
+                .gap(Space::Sm)
+                .child(Button::new("agents-file", "Edit agents.toml").leading_icon(IconName::ExternalLink)),
+        ),
+        cx,
+    )])
+}
+
+fn a_agents(_: &mut Window, cx: &mut App) -> AnyElement {
+    frame_a(inbox_list(false), true, &["Settings", "Agents"], agents_page(cx), cx)
+}
+
+/// How an agent reaches its model: a provider of Gargouille's, or its own sign-in.
+fn access_choices(provider: (&'static str, bool), own: (&'static str, bool)) -> Div {
+    column()
+        .gap(Space::Sm)
+        .child(
+            ChoiceCard::new("access-provider", "Acme LiteLLM")
+                .description(provider.0)
+                .selected(provider.1),
+        )
+        .child(
+            ChoiceCard::new("access-own", "Its own sign-in")
+                .description(own.0)
+                .selected(own.1),
+        )
+}
+
+/// What the agent said about itself when it was checked.
+fn agent_facts(program: &'static str, protocol: AnyElement, prompts: &'static str, sessions: &'static str) -> Div {
+    column().gap(Space::Md).child(
+        DescriptionList::new("agent-facts", "What it supports")
+            .columns(2)
+            .item("Program", program)
+            .entry("Protocol", protocol)
+            .item("Prompts", prompts)
+            .item("Sessions", sessions),
+    )
+}
+
+fn agent_head_actions(id: &'static str) -> Div {
+    div()
+        .flex()
+        .gap(Space::Sm)
+        .child(Button::new(eid(id, "check"), "Check again").size(ControlSize::Sm))
+        .child(Button::new(eid(id, "default"), "Make default").size(ControlSize::Sm))
+}
+
+/// Claude: through the provider, or its own sign-in (not signed in).
+fn claude_page(own: bool, cx: &App) -> Div {
+    page([
+        section(
+            "access-section",
+            "Model access",
+            column()
+                .gap(Space::Md)
+                .child(access_choices(
+                    (
+                        "Anthropic API · Opus, Sonnet and Haiku, as the provider lists them",
+                        !own,
+                    ),
+                    (
+                        "Not signed in. Claude signs in with a Claude subscription or an Anthropic Console account.",
+                        own,
+                    ),
+                ))
+                .when(own, |access| {
+                    access.child(
+                        div()
+                            .flex()
+                            .child(Button::new("claude-sign-in", "Sign in…").variant(ButtonVariant::Primary)),
+                    )
+                }),
+            cx,
+        ),
+        section(
+            "about-section",
+            "About",
+            column()
+                .gap(Space::Md)
+                .child(agent_facts(
+                    "claude-agent-acp 0.114.0",
+                    Label::new("ACP 2").into_any_element(),
+                    "Text, images, embedded files",
+                    "Resume, list, close, fork",
+                ))
+                .child(agent_head_actions("claude")),
+            cx,
+        ),
+    ])
+}
+
+fn a_agent_claude(_: &mut Window, cx: &mut App) -> AnyElement {
+    frame_a(
+        inbox_list(false),
+        true,
+        &["Settings", "Agents", "Claude"],
+        claude_page(false, cx),
+        cx,
+    )
+}
+
+/// The agent of `opencode`: it takes no provider and reports no sign-in state; it speaks ACP 1.
+fn a_agent_opencode(_: &mut Window, cx: &mut App) -> AnyElement {
+    let warning = cx.theme().warning;
+    let page = page([
+        section(
+            "access-section",
+            "Model access",
+            column()
+                .gap(Space::Sm)
+                .child(surface(
+                    ItemGroup::new("opencode-access", "Model access").item(
+                        Item::new("opencode-own")
+                            .size(ItemSize::Sm)
+                            .media(Icon::new(IconName::Bot))
+                            .title("Its own sign-in")
+                            .description("Managed by OpenCode: its providers and logins are set up in OpenCode."),
+                    ),
+                    cx,
+                ))
+                .child(Label::secondary("OpenCode cannot use a provider of Gargouille's.").id("opencode-no-provider")),
+            cx,
+        ),
+        section(
+            "about-section",
+            "About",
+            column()
+                .gap(Space::Md)
+                .child(agent_facts(
+                    "opencode 2.4.5",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Space::Xs)
+                        .child(Label::new("ACP 1"))
+                        .child(
+                            Label::new("deprecated: no background work, no resuming")
+                                .typography(Typography::Sm)
+                                .text_color(warning),
+                        )
+                        .into_any_element(),
+                    "Text, images",
+                    "Load only",
+                ))
+                .child(agent_head_actions("opencode")),
+            cx,
+        ),
+    ]);
+    frame_a(inbox_list(false), true, &["Settings", "Agents", "OpenCode"], page, cx)
+}
+
+/// Signing in to Claude: its methods, the one chosen run in a terminal (#258).
+fn a_agent_sign_in(window: &mut Window, cx: &mut App) -> AnyElement {
+    let frame = frame_a(
+        inbox_list(false),
+        true,
+        &["Settings", "Agents", "Claude"],
+        claude_page(true, cx),
+        cx,
+    );
+    let dialog = Dialog::new("Sign in to Claude")
+        .description("Claude signs in by running its own login in a terminal; Gargouille connects again after.")
+        .body(|_, cx| {
+            let muted = cx.theme().muted;
+            column()
+                .gap(Space::Lg)
+                .child(
+                    RadioGroup::new("sign-in-method", "How")
+                        .option("Claude subscription")
+                        .option("Anthropic Console")
+                        .selected(Some(0)),
+                )
+                .child(
+                    Field::new("sign-in-command", "It runs").control(
+                        div()
+                            .rounded(Radius::Md.get(cx))
+                            .bg(muted)
+                            .px(Space::Sm)
+                            .py(Space::Xs)
+                            .child(
+                                Label::new("claude-agent-acp --cli auth login --claudeai").typography(Typography::Sm),
+                            ),
+                    ),
+                )
+                .into_any_element()
+        })
+        .action("Cancel", false, |_, _, _| {})
+        .action("Open a terminal", true, |_, _, _| {})
         .preview(window, cx);
     with_dialog(frame, dialog, cx)
 }

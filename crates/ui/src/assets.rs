@@ -53,6 +53,8 @@ icon_assets!(
         // Settings: the connections section, the appearance section.
         Plug,
         Palette,
+        // An AI provider's row: an endpoint serving models.
+        Server,
     ]
 );
 

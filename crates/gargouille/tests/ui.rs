@@ -558,7 +558,7 @@ fn the_keyboard_moves_through_the_groups_and_opens_what_it_is_on(cx: &mut TestAp
 
     cx.simulate_keystrokes(window, "down");
     assert_eq!(selected(cx), [3], "Down selects the first row");
-    assert_eq!(tabs(cx, window), [("acme/widget!3".to_owned(), true)], "and opens it");
+    assert_eq!(tabs(cx, window), [("acme/widget#3".to_owned(), true)], "and opens it");
     cx.simulate_keystrokes(window, "down down");
     assert_eq!(selected(cx), [2], "from one group to the next");
     cx.simulate_keystrokes(window, "home");
@@ -575,7 +575,7 @@ fn the_keyboard_moves_through_the_groups_and_opens_what_it_is_on(cx: &mut TestAp
     tab_to(cx, window, &"inbox-rows".into());
     cx.simulate_keystrokes(window, "down");
     cx.simulate_keystrokes(window, "enter");
-    assert_eq!(tabs(cx, window), [("acme/widget!3".to_owned(), true)], "Enter opens it");
+    assert_eq!(tabs(cx, window), [("acme/widget#3".to_owned(), true)], "Enter opens it");
 
     // Shift+F10 opens its menu, as a right click: Mark done moves it to Done, through the engine.
     cx.simulate_keystrokes(window, "shift-f10");
@@ -714,7 +714,7 @@ fn a_new_item_that_needs_me_is_told_and_a_click_opens_it(cx: &mut TestAppContext
         );
     })
     .unwrap();
-    assert_eq!(tabs(cx, window), [("acme/widget!4".to_owned(), true)], "in its tab");
+    assert_eq!(tabs(cx, window), [("acme/widget#4".to_owned(), true)], "in its tab");
 }
 
 #[gpui_kit::test]
@@ -836,7 +836,7 @@ fn switching_places_moves_nothing(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
         .unwrap();
-    assert_eq!(tabs(cx, window), [("acme/widget!1".to_owned(), true)]);
+    assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)]);
     wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
     let before = cx
         .update_window(window, |_, window, _| {
@@ -855,7 +855,7 @@ fn switching_places_moves_nothing(cx: &mut TestAppContext) {
         cx.update_window(window, |_, window, cx| window.click(place_id, cx))
             .unwrap();
         assert_eq!(place(cx, window), [place_id]);
-        assert_eq!(tabs(cx, window), [("acme/widget!1".to_owned(), true)], "the same tabs");
+        assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)], "the same tabs");
         cx.update_window(window, |_, window, _| {
             assert!(window.try_find(empty).is_some(), "{place_id} says it is empty");
             assert!(window.try_find("inbox-panel").is_none(), "the inbox's list is gone");
@@ -880,7 +880,7 @@ fn an_item_opens_in_one_tab_and_its_tab_closes(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| {
         window.try_find(row_id(1)).is_some() && window.try_find(row_id(3)).is_some()
     });
-    let (one, three) = ("acme/widget!1".to_owned(), "acme/widget!3".to_owned());
+    let (one, three) = ("acme/widget#1".to_owned(), "acme/widget#3".to_owned());
 
     cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
         .unwrap();
@@ -896,7 +896,7 @@ fn an_item_opens_in_one_tab_and_its_tab_closes(cx: &mut TestAppContext) {
         "opened again: its tab, not another"
     );
     cx.update_window(window, |_, window, _| {
-        assert_eq!(window.find("tabs-close-0").label(), Some("Close acme/widget!1"));
+        assert_eq!(window.find("tabs-close-0").label(), Some("Close acme/widget#1"));
         let linked = window.find_by_label("Linked");
         assert_eq!(linked.expanded(), Some(true), "the details start with the linked items");
     })
@@ -2248,7 +2248,7 @@ fn an_item_starts_a_session_about_it(cx: &mut TestAppContext) {
         .unwrap();
     wait_until(cx, window, |window, _| {
         window.try_find("new-session-folder-input").is_some()
-            && painted(window).contains("Work on acme/widget!1 with an agent")
+            && painted(window).contains("Work on acme/widget#1 with an agent")
     });
     cx.update_window(window, |_, window, cx| {
         window.click("new-session-folder-input", cx);
@@ -2268,7 +2268,7 @@ fn an_item_starts_a_session_about_it(cx: &mut TestAppContext) {
             .filter(|element| element.path().contains(&composer))
             .filter_map(|element| element.placeholder().map(str::to_owned))
             .collect();
-        assert_eq!(placeholders, ["Ask Fake about acme/widget!1"]);
+        assert_eq!(placeholders, ["Ask Fake about acme/widget#1"]);
     })
     .unwrap();
     // Named once the session is read.
@@ -2276,13 +2276,13 @@ fn an_item_starts_a_session_about_it(cx: &mut TestAppContext) {
         window
             .find_all_by_role(Role::Tab)
             .iter()
-            .any(|tab| tab.label() == Some("Work on acme/widget!1"))
+            .any(|tab| tab.label() == Some("Work on acme/widget#1"))
     });
     assert_eq!(
         tabs(cx, window),
         [
-            ("acme/widget!1".to_owned(), false),
-            ("Work on acme/widget!1".to_owned(), true)
+            ("acme/widget#1".to_owned(), false),
+            ("Work on acme/widget#1".to_owned(), true)
         ]
     );
     assert_eq!(place(cx, window), ["place-agents"]);
@@ -3890,15 +3890,15 @@ fn a_link_the_agent_suggests_is_linked_or_dismissed_from_the_details(cx: &mut Te
     cx.update_window(window, |_, window, _| {
         assert_eq!(
             window.find(twelve.clone()).label(),
-            Some("acme/widget!12, suggested, named by the agent")
+            Some("acme/widget#12, suggested, named by the agent")
         );
         assert_eq!(
             window.find(child_of(&twelve, "link")).label(),
-            Some("Link acme/widget!12")
+            Some("Link acme/widget#12")
         );
         assert_eq!(
             window.find(child_of(&thirteen, "dismiss")).label(),
-            Some("Dismiss acme/widget!13")
+            Some("Dismiss acme/widget#13")
         );
     })
     .unwrap();
@@ -3927,7 +3927,7 @@ fn a_link_the_agent_suggests_is_linked_or_dismissed_from_the_details(cx: &mut Te
     // A linked item opens in its tab.
     cx.update_window(window, |_, window, cx| window.click(twelve.clone(), cx))
         .unwrap();
-    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget!12".to_owned(), true)));
+    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#12".to_owned(), true)));
 }
 
 #[gpui_kit::test]
@@ -3978,7 +3978,7 @@ fn a_session_pushes_and_opens_a_pull_request_on_the_users_click(cx: &mut TestApp
     cx.update_window(window, |_, window, _| {
         let pushed = window.find("session-pushed");
         assert_eq!(pushed.role(), Some(Role::Status));
-        assert_eq!(pushed.label(), Some("Pushed to fix-cache, and opened acme/widget!33"));
+        assert_eq!(pushed.label(), Some("Pushed to fix-cache, and opened acme/widget#33"));
         assert!(window.try_find("push-branch-input").is_none(), "the form closed");
     })
     .unwrap();
@@ -4002,7 +4002,7 @@ fn a_session_pushes_and_opens_a_pull_request_on_the_users_click(cx: &mut TestApp
     wait_until(cx, window, |window, _| window.try_find(link_row(33)).is_some());
     cx.update_window(window, |_, window, cx| window.click("session-pushed-open", cx))
         .unwrap();
-    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget!33".to_owned(), true)));
+    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#33".to_owned(), true)));
 }
 
 #[gpui_kit::test]
@@ -4092,12 +4092,12 @@ fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAp
         session,
         "Look at https://example.com/acme/widget/pull/2 and https://example.com/acme/widget/pull/5",
     );
-    wait_until(cx, window, |window, _| chip_of(window, "acme/widget!2").is_some());
+    wait_until(cx, window, |window, _| chip_of(window, "acme/widget#2").is_some());
     cx.update_window(window, |_, window, _| {
-        let (label, _) = chip_of(window, "acme/widget!2").unwrap();
-        assert_eq!(label, "acme/widget!2, Open, Change 2", "what the engine knows of it");
+        let (label, _) = chip_of(window, "acme/widget#2").unwrap();
+        assert_eq!(label, "acme/widget#2, Open, Change 2", "what the engine knows of it");
         assert!(
-            chip_of(window, "acme/widget!5").is_none(),
+            chip_of(window, "acme/widget#5").is_none(),
             "an item nobody knows stays text"
         );
     })
@@ -4111,13 +4111,13 @@ fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAp
     let engine = engine(cx, &workspace);
     futures::executor::block_on(engine.sync_once()).unwrap();
     wait_until(cx, window, |window, _| {
-        chip_of(window, "acme/widget!2").is_some_and(|(label, _)| label == "acme/widget!2, Merged, Change 2")
-            && chip_of(window, "acme/widget!5").is_some()
+        chip_of(window, "acme/widget#2").is_some_and(|(label, _)| label == "acme/widget#2, Merged, Change 2")
+            && chip_of(window, "acme/widget#5").is_some()
     });
 
     // A right click gives the inbox row's menu: Mark done goes through the engine.
     cx.update_window(window, |_, window, cx| {
-        let (_, chip) = chip_of(window, "acme/widget!2").unwrap();
+        let (_, chip) = chip_of(window, "acme/widget#2").unwrap();
         window.right_click(chip, cx);
     })
     .unwrap();
@@ -4142,7 +4142,7 @@ fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAp
     let chip = cx
         .update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            chip_of(window, "acme/widget!2").unwrap().1
+            chip_of(window, "acme/widget#2").unwrap().1
         })
         .unwrap();
     tab_to(cx, window, &chip);
@@ -4153,7 +4153,7 @@ fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAp
     close_menu(cx, window);
     tab_to(cx, window, &chip);
     cx.simulate_keystrokes(window, "enter");
-    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget!2".to_owned(), true)));
+    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#2".to_owned(), true)));
 }
 
 #[gpui_kit::test]
@@ -4173,14 +4173,14 @@ fn the_composer_suggests_the_items_gargouille_knows_after_an_at(cx: &mut TestApp
             .find_all_by_role(Role::ListBoxOption)
             .iter()
             .filter_map(|option| option.label().map(str::to_owned))
-            .filter(|label| label.starts_with("acme/widget!"))
+            .filter(|label| label.starts_with("acme/widget#"))
             .collect()
     };
     wait_until(cx, window, |window, _| !suggested(window).is_empty());
     cx.update_window(window, |_, window, _| {
         assert_eq!(
             suggested(window),
-            ["acme/widget!1, Open, Change 1", "acme/widget!2, Open, Change 2"],
+            ["acme/widget#1, Open, Change 1", "acme/widget#2, Open, Change 2"],
             "the items whose title matches, as the inbox orders them"
         );
     })
@@ -4193,7 +4193,7 @@ fn the_composer_suggests_the_items_gargouille_knows_after_an_at(cx: &mut TestApp
         let panel = shell.session_panel(session).unwrap().read(cx);
         panel.composer().read(cx).input().read(cx).value().to_string()
     });
-    assert!(written.contains("acme/widget!1"), "{written}");
+    assert!(written.contains("acme/widget#1"), "{written}");
 }
 
 #[gpui_kit::test]
@@ -4242,4 +4242,53 @@ fn texts_are_marked_again_when_a_project_or_a_connection_is_added(cx: &mut TestA
     let third = revision(cx);
     assert_ne!(third, second, "texts are marked again with the new connection");
     assert_ne!(third, first);
+}
+
+#[gpui_kit::test]
+fn a_pull_request_is_written_as_its_kind_writes_it_in_the_inbox_and_the_composer(cx: &mut TestAppContext) {
+    // The fake kind writes its items the default way, as GitHub does: `owner/repo#12` for a pull
+    // request too.
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(7, Reason::ReviewRequested)];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(7)).is_some());
+    cx.update_window(window, |_, window, _| {
+        let said: Vec<String> = gpui_kit::base::test_support::texts(window)
+            .iter()
+            .filter(|text| text.path().contains(&row_id(7)))
+            .map(|text| text.text().to_owned())
+            .collect();
+        assert!(
+            said.iter().any(|text| text.starts_with("acme/widget#7")),
+            "the row says where it is: {said:?}"
+        );
+        assert!(!said.iter().any(|text| text.contains("acme/widget!7")), "{said:?}");
+    })
+    .unwrap();
+
+    let session = start_from_the_form(cx, window, &workspace, &dir.0);
+    write_in_composer(cx, window, &workspace, session, "about @widget#7");
+    let suggested = |window: &Window| -> Vec<String> {
+        window
+            .find_all_by_role(Role::ListBoxOption)
+            .iter()
+            .filter_map(|option| option.label().map(str::to_owned))
+            .filter(|label| label.ends_with("Change 7"))
+            .collect()
+    };
+    wait_until(cx, window, |window, _| !suggested(window).is_empty());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(suggested(window), ["acme/widget#7, Open, Change 7"]);
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    let written = cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let panel = shell.session_panel(session).unwrap().read(cx);
+        panel.composer().read(cx).input().read(cx).value().to_string()
+    });
+    assert!(written.contains("acme/widget#7"), "{written}");
+    assert!(!written.contains('!'), "{written}");
 }

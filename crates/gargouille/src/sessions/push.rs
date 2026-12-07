@@ -63,7 +63,7 @@ pub(super) fn open_push(
         let Some(worktree) = model.worktree() else {
             return;
         };
-        let title = model.summary().map_or_default(session_title);
+        let title = model.summary().map_or_default(|summary| session_title(engine, summary));
         let about = model
             .summary()
             .and_then(|summary| summary.about.as_ref().map(|SessionAbout::Item(key)| key.clone()));

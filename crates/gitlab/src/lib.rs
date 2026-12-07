@@ -60,6 +60,14 @@ impl SourceKind for GitLab {
         references::find(self, text, context)
     }
 
+    /// `group/project#12` for an issue, `group/project!34` for a merge request.
+    fn reference(&self, key: &ItemKey) -> String {
+        match key.item() {
+            ItemRef::Change(number) => format!("{}!{number}", key.path()),
+            _ => gargouille_source::plain_reference(key),
+        }
+    }
+
     fn feed_kinds(&self) -> &'static [FeedKind] {
         &[
             FeedKind {

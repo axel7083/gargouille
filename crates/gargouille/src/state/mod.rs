@@ -25,7 +25,7 @@ use futures::channel::mpsc;
 use futures::future::Either;
 use gargouille_engine::{Change, Changed, Engine, InboxQuery, InboxRow, ItemView, RecvError, Status, TryRecvError};
 use gargouille_model::agent::{SessionKey, SessionState, Update, Window};
-use gargouille_model::{Care, ItemKey, ItemRef, ItemState, ItemType};
+use gargouille_model::{Care, ItemKey, ItemState, ItemType};
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
 pub use self::git::{DiffPair, DiffRead, FileChange};
@@ -72,9 +72,9 @@ pub struct Row {
 }
 
 impl Row {
-    fn from_inbox(row: &InboxRow) -> Self {
+    fn from_inbox(engine: &Engine, row: &InboxRow) -> Self {
         let item = &row.item;
-        let place = reference(&item.key);
+        let place = engine.reference(&item.key);
         let meta = match row.reason {
             Some(reason) => format!("{place} · {}", text(&format!("reason.{}", reason.as_str()))),
             None => place.clone(),
@@ -88,17 +88,6 @@ impl Row {
             meta: meta.into(),
             done: row.done,
         }
-    }
-}
-
-/// How `key` is written where it is shown, without its source and host: `acme/widget#12`,
-/// `acme/widget!7`, `KEY-7`.
-#[must_use]
-pub fn reference(key: &ItemKey) -> String {
-    match key.item() {
-        ItemRef::Issue(number) => format!("{}#{number}", key.path()),
-        ItemRef::Change(number) => format!("{}!{number}", key.path()),
-        ItemRef::Ticket(ticket) => ticket.clone(),
     }
 }
 
@@ -248,7 +237,7 @@ impl Bridge {
                 loaded: false,
             });
             let status = cx.new(|_| SyncStatus::default());
-            let sessions = cx.new(|_| SessionList::default());
+            let sessions = cx.new(|_| SessionList::new(Arc::clone(&engine)));
             let live = Rc::new(LiveItems::new(Arc::clone(&engine)));
             let (wake, woken) = mpsc::unbounded();
             let changes = follow_changes(Arc::clone(&engine), woken, cx);
@@ -641,7 +630,7 @@ impl Bridge {
     ) {
         let mut references = false;
         if let Some(Ok(rows)) = rows {
-            let rows: Vec<Row> = rows.iter().map(Row::from_inbox).collect();
+            let rows: Vec<Row> = rows.iter().map(|row| Row::from_inbox(&self.engine, row)).collect();
             // The items in text change in the frame their rows do.
             references |= self.live.set_rows(&rows, cx);
             self.inbox.update(cx, |inbox, cx| inbox.set(rows, cx));

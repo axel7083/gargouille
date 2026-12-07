@@ -28,7 +28,7 @@ use gpui_kit::{
 };
 
 use super::{OpenSession, agent_state, explain};
-use crate::state::{SessionModel, reference, session_title};
+use crate::state::{SessionModel, session_title};
 use crate::text;
 
 /// The most of a terminal's output drawn, in bytes of text: its end.
@@ -254,6 +254,7 @@ impl SessionDetails {
     }
 
     fn render_summary(
+        engine: &Engine,
         summary: &SessionSummary,
         usage: Option<&Usage>,
         git: Option<(&Worktree, usize)>,
@@ -268,7 +269,7 @@ impl SessionDetails {
             .item(text("session.details.folder"), summary.folder.display().to_string())
             .item(text("session.details.status"), status);
         if let Some(SessionAbout::Item(key)) = &summary.about {
-            list = list.item(text("session.details.about"), reference(key));
+            list = list.item(text("session.details.about"), engine.reference(key));
         }
         if let Some((worktree, snapshots)) = git {
             list = list
@@ -306,7 +307,7 @@ impl SessionDetails {
                 .and_then(|subagent| subagent.state.as_ref())
                 .map(crate::state::subagent_state);
             let (dot, label) = agent_state(child.status, state.as_ref(), child.unread);
-            let title: SharedString = session_title(child).into();
+            let title: SharedString = session_title(&self.engine, child).into();
             let key = child.key;
             let cancel = subagent_cancellable(child);
             let mut item = Item::new(ElementId::Name(id.clone().into()))
@@ -417,7 +418,9 @@ impl SessionDetails {
                     .subagents()
                     .and_then(|children| children.iter().find(|child| child.agent_session == *session));
                 let id = format!("background-subagent-{}", session.0);
-                let title: SharedString = child.map_or_else(|| session.0.clone(), session_title).into();
+                let title: SharedString = child
+                    .map_or_else(|| session.0.clone(), |child| session_title(&self.engine, child))
+                    .into();
                 let mut item = Item::new(ElementId::Name(id.clone().into()))
                     .size(ItemSize::Sm)
                     .title(title)
@@ -778,6 +781,7 @@ impl Render for SessionDetails {
             .gap(Space::Md)
             .children(summary.map(|summary| {
                 Self::render_summary(
+                    &self.engine,
                     &summary,
                     usage.as_ref(),
                     git.as_ref().map(|(worktree, snapshots)| (worktree, *snapshots)),

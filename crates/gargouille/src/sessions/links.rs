@@ -12,7 +12,7 @@ use gargouille_ui::{Button, ButtonVariant, IconName, ItemMark, LinkedItem, Linke
 use gpui_kit::{App, ElementId, Entity, SharedString, Window};
 
 use super::{kind_of, run};
-use crate::state::{SessionModel, reference};
+use crate::state::SessionModel;
 use crate::text;
 
 /// What opens an item in its tab.
@@ -43,7 +43,7 @@ pub fn linked_items(
     let session = model.key();
     let links = model.links();
     let row = |link: &SessionLink, source: SourceIdentity| {
-        let name = reference(&link.item);
+        let name = engine.reference(&link.item);
         let id = ElementId::Name(format!("link-{}", link.item).into());
         let row = LinkedItem::new(
             id.clone(),

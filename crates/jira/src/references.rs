@@ -91,4 +91,15 @@ mod tests {
         let found = spans("https://issues.acme.com/browse/OTHER-7", &ReferenceContext::default());
         assert_eq!(found[0].1, ["jira:issues.acme.com/OTHER-7"]);
     }
+
+    #[test]
+    fn a_ticket_is_written_as_its_key_and_read_back() {
+        let key = ItemKey::ticket(KIND, "issues.acme.com", "KEY-7");
+        let written = Jira.reference(&key);
+        assert_eq!(written, "KEY-7");
+        let found = Jira.find_references(&written, &context());
+        assert_eq!(found.len(), 1, "{written}");
+        assert_eq!(found[0].range, 0..written.len());
+        assert_eq!(found[0].candidates, [key]);
+    }
 }

@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use gargouille_model::ItemKey;
+use gargouille_model::{ItemKey, ItemRef};
 
 use crate::SourceKind;
 
@@ -115,6 +115,27 @@ pub fn find_references(kinds: &[Arc<dyn SourceKind>], text: &str, context: &Refe
     kept.retain(|found| !found.candidates.is_empty());
     kept.sort_by_key(|found| found.range.start);
     kept
+}
+
+/// How `key` is written, by its kind among `kinds` ([`SourceKind::reference`]); a kind this
+/// build does not know writes it [plainly](plain_reference).
+#[must_use]
+pub fn reference(kinds: &[Arc<dyn SourceKind>], key: &ItemKey) -> String {
+    kinds
+        .iter()
+        .find(|kind| kind.id() == key.kind())
+        .map_or_else(|| plain_reference(key), |kind| kind.reference(key))
+}
+
+/// `key` written the most common way, without its source and host: `owner/repo#12` for an issue
+/// and a pull request alike, a ticket's own key. What [`SourceKind::reference`] does unless a
+/// kind writes otherwise.
+#[must_use]
+pub fn plain_reference(key: &ItemKey) -> String {
+    match key.item() {
+        ItemRef::Issue(number) | ItemRef::Change(number) => format!("{}#{number}", key.path()),
+        ItemRef::Ticket(ticket) => ticket.clone(),
+    }
 }
 
 /// The links (`https://…`, `http://…`) of `text`, with their ranges: what a kind's
@@ -263,5 +284,26 @@ mod tests {
         assert!(starts_reference("(#12)", 1));
         assert!(!starts_reference("widget#12", 6));
         assert!(!starts_reference("a/b#12", 3));
+    }
+
+    #[test]
+    fn a_key_is_written_by_its_kind_plainly_by_default() {
+        let kinds = kinds();
+        let change = ItemKey::change("one", "host", "acme/widget", 12);
+        assert_eq!(
+            reference(&kinds, &change),
+            "acme/widget#12",
+            "a pull request, as GitHub writes it"
+        );
+        assert_eq!(
+            reference(&kinds, &ItemKey::issue("two", "host", "acme/widget", 3)),
+            "acme/widget#3"
+        );
+        assert_eq!(reference(&kinds, &ItemKey::ticket("one", "host", "KEY-7")), "KEY-7");
+        assert_eq!(
+            reference(&kinds, &ItemKey::change("unknown", "host", "acme/widget", 5)),
+            "acme/widget#5",
+            "a kind this build does not know: plainly"
+        );
     }
 }

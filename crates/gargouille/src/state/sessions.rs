@@ -56,11 +56,16 @@ pub struct SessionRow {
 }
 
 impl SessionRow {
-    fn new(summary: &SessionSummary, agents: &HashMap<String, String>, state: Option<&SessionState>) -> Self {
+    fn new(
+        engine: &Engine,
+        summary: &SessionSummary,
+        agents: &HashMap<String, String>,
+        state: Option<&SessionState>,
+    ) -> Self {
         let about = summary.about.as_ref().map(|SessionAbout::Item(key)| key.clone());
         Self {
             key: summary.key,
-            title: title(summary).into(),
+            title: title(engine, summary).into(),
             agent: agents
                 .get(&summary.agent)
                 .cloned()
@@ -79,15 +84,16 @@ impl SessionRow {
     }
 }
 
-/// What a session is called: the user's title, the agent's, what it is about, or its number.
+/// What a session is called: the user's title, the agent's, what it is about (as `engine`'s
+/// sources write it), or its number.
 #[must_use]
-pub fn title(summary: &SessionSummary) -> String {
+pub fn title(engine: &Engine, summary: &SessionSummary) -> String {
     if let Some(title) = summary.shown_title().filter(|title| !title.trim().is_empty()) {
         return title.to_owned();
     }
     match &summary.about {
         Some(SessionAbout::Item(key)) => {
-            rust_i18n::t!("session.title.about", item = super::reference(key)).into_owned()
+            rust_i18n::t!("session.title.about", item = engine.reference(key)).into_owned()
         }
         None => rust_i18n::t!("session.title.untitled", number = summary.key.0).into_owned(),
     }
@@ -103,8 +109,10 @@ fn folder_name(folder: &Path) -> String {
 
 /// The sessions with agents (sub-agents' apart), most recently changed first, and the configured
 /// agents. Views observe it.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SessionList {
+    /// How the items sessions are about are written in their titles.
+    engine: Arc<Engine>,
     rows: Vec<SessionRow>,
     summaries: Vec<SessionSummary>,
     agents: Vec<ConfiguredAgent>,
@@ -112,6 +120,18 @@ pub struct SessionList {
 }
 
 impl SessionList {
+    /// Nothing read yet, on `engine`.
+    #[must_use]
+    pub fn new(engine: Arc<Engine>) -> Self {
+        Self {
+            engine,
+            rows: Vec::new(),
+            summaries: Vec::new(),
+            agents: Vec::new(),
+            loaded: false,
+        }
+    }
+
     /// Its rows, in order.
     #[must_use]
     pub fn rows(&self) -> &[SessionRow] {
@@ -189,7 +209,7 @@ impl SessionList {
         let rows: Vec<SessionRow> = self
             .summaries
             .iter()
-            .map(|summary| SessionRow::new(summary, &names, states.get(&summary.key)))
+            .map(|summary| SessionRow::new(&self.engine, summary, &names, states.get(&summary.key)))
             .collect();
         if rows == self.rows {
             return false;

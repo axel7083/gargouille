@@ -1,41 +1,46 @@
-//! The inbox's list, in the Inbox place: buckets of items; choosing one opens it in a tab
+//! The inbox's list, in the Inbox place: the engine's items in groups that fold, by care (Needs
+//! me, Later, Done), as the Agents place groups its sessions; choosing one opens it in a tab
 //! ([`OpenItem`]).
 
-use std::ops::Range;
+use std::sync::Arc;
 
+use gargouille_engine::{Engine, Origin};
 use gargouille_model::{Care, ItemKey, SourceIdentity};
-use gargouille_ui::{Empty, ItemRow, ListBox};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
-use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, Context, ElementId, Entity, EventEmitter, FocusHandle, ScrollStrategy, SharedString, Subscription,
-    UniformListScrollHandle, Window, div, uniform_list,
+use gargouille_ui::tokens::ControlSize;
+use gargouille_ui::{
+    AlertVariant, Button, ButtonVariant, Empty, GroupedList, IconName, ItemRow, ListBox, ListGroup, Menu, MenuItem,
+    Notification, push_notification,
 };
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Context, ElementId, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window, div};
 
 use crate::state::{Bridge, LiveQuery, Row};
 use crate::text;
 
-/// A part of the inbox.
+/// A group of the inbox, by care.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bucket {
-    /// What needs the user.
+pub enum Group {
+    /// What needs the user, not done.
     NeedsMe,
-    /// What can wait.
+    /// What can wait, not done.
     Later,
-    /// Everything not done.
-    All,
+    /// What is done, and what is not for the user.
+    Done,
 }
 
-impl Bucket {
-    const ALL: [Self; 3] = [Self::NeedsMe, Self::Later, Self::All];
+impl Group {
+    /// The groups, in the list's order.
+    pub const ALL: [Self; 3] = [Self::NeedsMe, Self::Later, Self::Done];
 
-    fn holds(self, row: &Row) -> bool {
-        match self {
-            Self::NeedsMe => row.care == Care::NeedsMe,
-            Self::Later => row.care == Care::Later,
-            Self::All => true,
+    /// The group `row` is in.
+    #[must_use]
+    pub fn of(row: &Row) -> Self {
+        match row.care {
+            _ if row.done => Self::Done,
+            Care::NeedsMe => Self::NeedsMe,
+            Care::Later => Self::Later,
+            // Not for the user: out of the way, with what is done.
+            Care::Dismissed => Self::Done,
         }
     }
 
@@ -43,10 +48,25 @@ impl Bucket {
         match self {
             Self::NeedsMe => "needs-me",
             Self::Later => "later",
-            Self::All => "all",
+            Self::Done => "done",
         }
     }
+
+    /// Whether it starts open: what is not done does, Done is folded.
+    fn opens(self) -> bool {
+        self != Self::Done
+    }
 }
+
+/// Whether `row` is drawn quieter: what is marked done. What is not for the user
+/// ([`Care::Dismissed`]) is in Done too but keeps its colour, so the two stay apart.
+fn muted(row: &Row) -> bool {
+    row.done
+}
+
+/// How many rows of a group are drawn at first, and how many more each "Show more" draws: the
+/// list draws every row it holds, so a long group is drawn a page at a time.
+pub const PAGE: usize = 100;
 
 /// An item chosen in the list, to open in its tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,26 +74,28 @@ pub struct OpenItem(pub ItemKey);
 
 /// The inbox's list.
 pub struct InboxView {
+    engine: Arc<Engine>,
     inbox: Entity<LiveQuery>,
     /// The sources' marks, by kind, for the rows.
     sources: Vec<SourceIdentity>,
-    bucket: Bucket,
-    /// The rows of the current bucket, as indices into the inbox's rows; computed when the inbox
+    /// The rows of each group, as indices into the inbox's rows; computed when the inbox
     /// changes, never in `render`.
-    visible: Vec<usize>,
-    counts: [usize; 3],
+    groups: [Vec<usize>; 3],
+    /// Which groups are open; only their rows are drawn.
+    open: [bool; 3],
+    /// How many rows of each group are drawn, newest first.
+    shown: [usize; 3],
     selected: Option<ItemKey>,
-    scroll: UniformListScrollHandle,
-    /// The list's: a tab stop whose arrows move the selection.
-    list_focus: FocusHandle,
+    /// The list's: one tab stop whose arrows move the selection through the open groups.
+    focus: FocusHandle,
     _inbox: Subscription,
 }
 
 impl std::fmt::Debug for InboxView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("InboxView")
-            .field("bucket", &self.bucket)
-            .field("visible", &self.visible.len())
+            .field("groups", &self.groups.each_ref().map(Vec::len))
+            .field("open", &self.open)
             .field("selected", &self.selected)
             .finish_non_exhaustive()
     }
@@ -84,23 +106,26 @@ impl EventEmitter<OpenItem> for InboxView {}
 impl InboxView {
     /// The inbox of `bridge`; its rows show the mark of their source among `sources`.
     pub fn new(bridge: &Entity<Bridge>, sources: Vec<SourceIdentity>, cx: &mut Context<Self>) -> Self {
-        let inbox = bridge.read(cx).inbox().clone();
+        let (engine, inbox) = {
+            let bridge = bridge.read(cx);
+            (Arc::clone(bridge.engine()), bridge.inbox().clone())
+        };
         let observe = cx.observe(&inbox, |view, _, cx| {
-            view.refilter(cx);
+            view.regroup(cx);
             cx.notify();
         });
         let mut view = Self {
+            engine,
             inbox,
             sources,
-            bucket: Bucket::NeedsMe,
-            visible: Vec::new(),
-            counts: [0; 3],
+            groups: [Vec::new(), Vec::new(), Vec::new()],
+            open: Group::ALL.map(Group::opens),
+            shown: [PAGE; 3],
             selected: None,
-            scroll: UniformListScrollHandle::new(),
-            list_focus: cx.focus_handle(),
+            focus: cx.focus_handle(),
             _inbox: observe,
         };
-        view.refilter(cx);
+        view.regroup(cx);
         view
     }
 
@@ -108,21 +133,6 @@ impl InboxView {
     #[must_use]
     pub fn live_query(&self) -> &Entity<LiveQuery> {
         &self.inbox
-    }
-
-    /// The bucket shown.
-    #[must_use]
-    pub fn bucket(&self) -> Bucket {
-        self.bucket
-    }
-
-    /// Shows `bucket`.
-    pub fn show(&mut self, bucket: Bucket, cx: &mut Context<Self>) {
-        if self.bucket != bucket {
-            self.bucket = bucket;
-            self.refilter(cx);
-            cx.notify();
-        }
     }
 
     /// Chooses `key`: it is selected, and opened in its tab ([`OpenItem`]).
@@ -139,135 +149,228 @@ impl InboxView {
         }
     }
 
-    /// How many items the bucket shown holds.
+    /// Opens or folds `group`.
+    pub fn set_open(&mut self, group: Group, open: bool, cx: &mut Context<Self>) {
+        let at = group as usize;
+        if self.open[at] != open {
+            self.open[at] = open;
+            cx.notify();
+        }
+    }
+
+    /// Draws the next page of `group`'s rows.
+    pub fn show_more(&mut self, group: Group, cx: &mut Context<Self>) {
+        self.shown[group as usize] += PAGE;
+        cx.notify();
+    }
+
+    /// How many items are not done: those that need the user, and those that can wait.
     #[must_use]
     pub fn count(&self) -> usize {
-        self.visible.len()
+        self.groups[Group::NeedsMe as usize].len() + self.groups[Group::Later as usize].len()
     }
 
     /// How many items need the user.
     #[must_use]
     pub fn needs_me(&self) -> usize {
-        self.counts[0]
+        self.groups[Group::NeedsMe as usize].len()
     }
 
-    /// Opens the row at `at` of the bucket, and scrolls the list to it.
-    fn select_at(&mut self, at: usize, cx: &mut Context<Self>) {
-        let key = self
-            .visible
-            .get(at)
-            .and_then(|&row| self.inbox.read(cx).rows().get(row))
-            .map(|row| row.key.clone());
-        if let Some(key) = key {
-            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
-            self.select(key, cx);
+    fn regroup(&mut self, cx: &mut Context<Self>) {
+        let rows = self.inbox.read(cx).rows();
+        let mut groups = [Vec::new(), Vec::new(), Vec::new()];
+        for (at, row) in rows.iter().enumerate() {
+            groups[Group::of(row) as usize].push(at);
         }
+        self.groups = groups;
     }
 
-    /// Where the selected item is in the bucket, if it is in it.
-    fn selected_at(&self, cx: &Context<Self>) -> Option<usize> {
+    /// Where the selected item is: its group, and its place in it.
+    fn selected_place(&self, rows: &[Row]) -> Option<(usize, usize)> {
         let selected = self.selected.as_ref()?;
-        let rows = self.inbox.read(cx).rows();
-        self.visible
-            .iter()
-            .position(|&row| rows.get(row).is_some_and(|row| &row.key == selected))
+        self.groups.iter().enumerate().find_map(|(group, members)| {
+            members
+                .iter()
+                .position(|&at| rows.get(at).is_some_and(|row| &row.key == selected))
+                .map(|place| (group, place))
+        })
     }
 
-    fn refilter(&mut self, cx: &mut Context<Self>) {
-        let rows = self.inbox.read(cx).rows();
-        let bucket = self.bucket;
-        self.visible = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| bucket.holds(row))
-            .map(|(ix, _)| ix)
-            .collect();
-        self.counts = Bucket::ALL.map(|bucket| rows.iter().filter(|row| bucket.holds(row)).count());
+    /// The item at `place` in `group`, as the list holds it now.
+    fn key_at(&self, group: usize, place: usize, cx: &App) -> Option<ItemKey> {
+        let at = *self.groups.get(group)?.get(place)?;
+        self.inbox.read(cx).rows().get(at).map(|row| row.key.clone())
     }
 
-    fn render_rows(&mut self, range: Range<usize>, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let keyboard = ListBox::shows_focus(&self.list_focus, window);
-        let rows = self.inbox.read(cx).rows();
-        range
-            .filter_map(|ix| self.visible.get(ix).and_then(|&row| rows.get(row)))
-            .map(|row| {
-                let key = row.key.clone();
-                let id: SharedString = format!("row-{}", row.key).into();
-                let selected = self.selected.as_ref() == Some(&row.key);
-                let source = self.sources.iter().find(|source| source.id == row.key.kind()).copied();
-                ItemRow::new(ElementId::Name(id), row.item_type, row.state, row.title.clone())
-                    .when_some(source, ItemRow::source)
-                    .meta(row.meta.clone())
-                    .selected(selected)
-                    .highlighted(selected && keyboard)
-                    .muted(row.done)
-                    .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
-                    .into_any_element()
+    fn render_row(&self, row: &Row, keyboard: bool, cx: &mut Context<Self>) -> ItemRow {
+        let key = row.key.clone();
+        let id: SharedString = format!("row-{}", row.key).into();
+        let selected = self.selected.as_ref() == Some(&row.key);
+        let source = self.sources.iter().find(|source| source.id == row.key.kind()).copied();
+        let weak = cx.entity().downgrade();
+        let (engine, done) = (Arc::clone(&self.engine), row.done);
+        let menu_key = key.clone();
+        ItemRow::new(ElementId::Name(id), row.item_type, row.state, row.title.clone())
+            .when_some(source, ItemRow::source)
+            .meta(row.meta.clone())
+            .selected(selected)
+            .highlighted(selected && keyboard)
+            .muted(muted(row))
+            .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
+            .context_menu(move |_, _| {
+                let (view, open) = (weak.clone(), menu_key.clone());
+                let (engine, toggled) = (Arc::clone(&engine), menu_key.clone());
+                Menu::new()
+                    .item(
+                        MenuItem::new(text("inbox.open"))
+                            .icon(IconName::PanelRight)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |view, cx| view.select(open.clone(), cx));
+                            }),
+                    )
+                    .separator()
+                    .item(
+                        MenuItem::new(text(if done { "inbox.not_done" } else { "inbox.done" }))
+                            .icon(IconName::Check)
+                            .on_click(move |_, window, cx| {
+                                let key = toggled.clone();
+                                let call = if done {
+                                    engine.reopen(key)
+                                } else {
+                                    engine.mark_done(key, Origin::Click)
+                                };
+                                run(call, window, cx);
+                            }),
+                    )
             })
-            .collect()
-    }
-
-    fn render_buckets(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .gap_1()
-            .p_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .children(Bucket::ALL.iter().zip(self.counts).map(|(&bucket, count)| {
-                let label = format!("{} {count}", text(&format!("inbox.bucket.{}", bucket.id())));
-                let button = Button::new(ElementId::Name(format!("bucket-{}", bucket.id()).into()))
-                    .label(label)
-                    .small()
-                    .on_click(cx.listener(move |view, _, _, cx| view.show(bucket, cx)));
-                if bucket == self.bucket {
-                    button.primary()
-                } else {
-                    button.ghost()
-                }
-            }))
-    }
-
-    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        if !self.visible.is_empty() {
-            let list = uniform_list(
-                "inbox-list",
-                self.visible.len(),
-                cx.processor(|view, range, window, cx| view.render_rows(range, window, cx)),
-            )
-            .flex_1()
-            .track_scroll(&self.scroll);
-            return ListBox::new("inbox-rows", text("inbox.list"))
-                .focus(&self.list_focus)
-                .count(self.visible.len())
-                .selected(self.selected_at(cx))
-                .on_select(cx.listener(|view, at, _, cx| view.select_at(*at, cx)))
-                .flex_1()
-                .flex()
-                .flex_col()
-                .child(list)
-                .into_any_element();
-        }
-        let loaded = self.inbox.read(cx).loaded();
-        let (title, description) = if loaded {
-            (text("inbox.empty.title"), text("inbox.empty.description"))
-        } else {
-            (text("inbox.loading"), SharedString::default())
-        };
-        Empty::new("inbox-empty", IconName::Inbox, title)
-            .description(description)
-            .into_any_element()
     }
 }
 
+/// Waits for `call`; tells what went wrong. What it changes shows through the bridge.
+fn run(call: gargouille_engine::Handle<()>, window: &mut Window, cx: &mut App) {
+    // One-shot: it ends with the engine's answer, which the bridge shows; only a failure is told.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "one-shot engine call; its result shows through the bridge"
+    )]
+    window
+        .spawn(cx, async move |cx| {
+            if let Err(error) = call.await {
+                let said: SharedString = error.to_string().into();
+                let _ = cx.update(|window, cx| {
+                    push_notification(window, cx, Notification::new(AlertVariant::Destructive, said));
+                });
+            }
+        })
+        .detach();
+}
+
 impl Render for InboxView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("inbox")
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(self.render_buckets(cx))
-            .child(self.render_list(cx))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let inbox = self.inbox.read(cx);
+        if inbox.rows().is_empty() {
+            let (id, title, description) = if inbox.loaded() {
+                (
+                    "inbox-empty",
+                    text("inbox.empty.title"),
+                    text("inbox.empty.description"),
+                )
+            } else {
+                ("inbox-loading", text("inbox.loading"), SharedString::default())
+            };
+            return div()
+                .id("inbox")
+                .size_full()
+                .child(Empty::new(id, IconName::Inbox, title).description(description));
+        }
+        let keyboard = ListBox::shows_focus(&self.focus, window);
+        let selected = self.selected_place(inbox.rows());
+        // Only the rows drawn are copied out of the list: the open groups', up to their page.
+        let drawn: [Vec<Row>; 3] = Group::ALL.map(|group| {
+            let at = group as usize;
+            if self.open[at] {
+                self.groups[at]
+                    .iter()
+                    .take(self.shown[at])
+                    .filter_map(|&row| inbox.rows().get(row).cloned())
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        });
+        let mut grouped = GroupedList::new("inbox-rows", text("inbox.list"));
+        for (group, rows) in Group::ALL.into_iter().zip(drawn) {
+            let at = group as usize;
+            let count = self.groups[at].len();
+            let open = self.open[at];
+            // A folded group's rows are neither drawn nor built.
+            let views: Vec<_> = rows.iter().map(|row| self.render_row(row, keyboard, cx)).collect();
+            let hidden = count.saturating_sub(self.shown[at]);
+            let more = (open && hidden > 0).then(|| {
+                let label = rust_i18n::t!("inbox.more", count = hidden.min(PAGE)).into_owned();
+                Button::new(
+                    ElementId::Name(format!("inbox-group-{}-more", group.id()).into()),
+                    label,
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(cx.listener(move |view, _, _, cx| view.show_more(group, cx)))
+            });
+            let mut part = ListGroup::new(
+                ElementId::Name(format!("inbox-group-{}", group.id()).into()),
+                text(&format!("inbox.group.{}", group.id())),
+            )
+            .count(count)
+            .open(open)
+            .on_toggle(cx.listener(move |view, open: &bool, _, cx| view.set_open(group, *open, cx)))
+            .rows(views);
+            if let Some(more) = more {
+                part = part.trailing(more);
+            }
+            grouped = grouped.group(part);
+        }
+        div().id("inbox").size_full().child(grouped.keys(
+            &self.focus,
+            selected,
+            cx.listener(|view, &(group, place): &(usize, usize), _, cx| {
+                if let Some(key) = view.key_at(group, place, cx) {
+                    view.select(key, cx);
+                }
+            }),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gargouille_model::{ItemState, ItemType};
+
+    use super::*;
+
+    fn row(care: Care, done: bool) -> Row {
+        Row {
+            key: ItemKey::change("fake", "example.com", "acme/widget", 1),
+            title: "Change 1".into(),
+            item_type: ItemType::PullRequest,
+            state: ItemState::Open,
+            care,
+            meta: SharedString::default(),
+            done,
+        }
+    }
+
+    #[test]
+    fn only_what_is_marked_done_is_muted() {
+        let dismissed = row(Care::Dismissed, false);
+        let done = row(Care::NeedsMe, true);
+        assert_eq!((Group::of(&dismissed), Group::of(&done)), (Group::Done, Group::Done));
+        assert!(!muted(&dismissed), "not for the user: in Done, its normal colour");
+        assert!(muted(&done), "marked done: quieter");
+        assert!(
+            muted(&row(Care::Dismissed, true)),
+            "a dismissed row marked done is muted"
+        );
+        assert!(!muted(&row(Care::NeedsMe, false)));
+        assert!(!muted(&row(Care::Later, false)));
     }
 }

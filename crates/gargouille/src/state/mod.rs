@@ -234,7 +234,11 @@ impl Bridge {
     pub fn new(engine: Arc<Engine>, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {
             let inbox = cx.new(|_| LiveQuery {
-                query: InboxQuery::default(),
+                // Done too: the inbox shows it in a group of its own.
+                query: InboxQuery {
+                    include_done: true,
+                    care: None,
+                },
                 rows: Vec::new(),
                 loaded: false,
             });
@@ -271,7 +275,7 @@ impl Bridge {
         &self.engine
     }
 
-    /// The inbox: what is not done.
+    /// The inbox: every item, done or not.
     #[must_use]
     pub fn inbox(&self) -> &Entity<LiveQuery> {
         &self.inbox

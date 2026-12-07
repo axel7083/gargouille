@@ -307,24 +307,192 @@ fn row_id(number: u64) -> gpui_kit::ElementId {
 
 // ----- tests -----
 
-#[gpui_kit::test]
-fn the_inbox_shows_what_needs_me(cx: &mut TestAppContext) {
-    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Subscribed)];
-    let window = open(cx, setup(&dir, &fake, SOURCES));
+/// The id of the inbox's group `name` (`needs-me`, `later`, `done`).
+fn group(name: &str) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::Name(format!("inbox-group-{name}").into())
+}
 
-    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+/// The inbox's groups as drawn: each one's title, whether it is open, its count, and the items
+/// drawn under it.
+fn groups(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<(String, bool, String, Vec<u64>)> {
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        ["needs-me", "later", "done"]
+            .into_iter()
+            .map(|name| {
+                let header = window.find(child_of(&format!("inbox-group-{name}"), "header"));
+                let count_id = child_of(&format!("inbox-group-{name}"), "count");
+                let count = gpui_kit::base::test_support::texts(window)
+                    .into_iter()
+                    .find(|text| text.path().contains(&count_id))
+                    .map_or_else(String::new, |text| text.text().to_owned());
+                let rows = window
+                    .find_all_by_role(Role::ListBoxOption)
+                    .into_iter()
+                    .filter(|row| row.path().contains(&group(name)))
+                    .filter_map(|row| {
+                        let id = row.path().last()?.to_string();
+                        (0..100).find(|&number| id.ends_with(&format!("row-{}", key(number))))
+                    })
+                    .collect();
+                (
+                    header.label().unwrap_or_default().to_owned(),
+                    header.expanded() == Some(true),
+                    count,
+                    rows,
+                )
+            })
+            .collect()
+    })
+    .unwrap()
+}
+
+/// Opens or closes the inbox's group `name` with a click on its title.
+fn toggle_group(cx: &mut TestAppContext, window: AnyWindowHandle, name: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(child_of(&format!("inbox-group-{name}"), "header"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn group_of(cx: &mut TestAppContext, window: AnyWindowHandle, number: u64) -> Option<&'static str> {
+    groups(cx, window)
+        .into_iter()
+        .zip(["needs-me", "later", "done"])
+        .find(|((_, _, _, rows), _)| rows.contains(&number))
+        .map(|(_, name)| name)
+}
+
+#[gpui_kit::test]
+fn the_inbox_groups_items_by_care_with_their_counts(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![
+        entry(1, Reason::ReviewRequested),
+        entry(2, Reason::Author),
+        entry(3, Reason::Mention),
+        entry(4, Reason::Subscribed),
+        entry(5, Reason::Watching),
+        entry(6, Reason::ReviewRequested),
+    ];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(6)).is_some());
+    let engine = engine(cx, &workspace);
+    futures::executor::block_on(engine.mark_done(key(6), gargouille_engine::Origin::Click)).unwrap();
+    wait_until(cx, window, |window, _| window.try_find(row_id(6)).is_none());
+
+    // Newest first in each group; done (and what is not for the user) folded away.
+    assert_eq!(
+        groups(cx, window),
+        [
+            ("Needs me".to_owned(), true, "2".to_owned(), vec![3, 1]),
+            ("Later".to_owned(), true, "2".to_owned(), vec![5, 2]),
+            ("Done".to_owned(), false, "2".to_owned(), vec![]),
+        ]
+    );
     cx.update_window(window, |_, window, _| {
-        let row = window.find(row_id(1));
-        assert_eq!(row.role(), Some(Role::ListBoxOption));
-        assert_eq!(row.label(), Some("Change 1"));
-        assert!(window.try_find(row_id(2)).is_none(), "subscribed: not in Needs me");
+        let list = window.find("inbox-rows");
+        assert_eq!(list.role(), Some(Role::ListBox));
+        assert_eq!(list.label(), Some("Items"));
+        assert_eq!(window.find(row_id(3)).label(), Some("Change 3"));
+        assert_eq!(
+            gpui_kit::base::test_support::texts(window)
+                .iter()
+                .find(|text| text.path().contains(&child("inbox-header", "count")))
+                .map(|text| text.text().to_owned())
+                .as_deref(),
+            Some("4"),
+            "the place counts what is not done"
+        );
     })
     .unwrap();
 
-    cx.update_window(window, |_, window, cx| window.click("bucket-all", cx))
-        .unwrap();
+    toggle_group(cx, window, "done");
+    assert_eq!(
+        groups(cx, window)[2],
+        ("Done".to_owned(), true, "2".to_owned(), vec![6, 4])
+    );
+}
+
+#[gpui_kit::test]
+fn a_change_from_the_engine_moves_a_row_between_groups(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    let inbox: gpui_kit::Entity<LiveQuery> =
+        cx.update(|cx| workspace.read(cx).inbox(cx).unwrap().read(cx).live_query().clone());
+    toggle_group(cx, window, "done");
+    assert_eq!(group_of(cx, window, 1), Some("needs-me"));
+
+    let engine = engine(cx, &workspace);
+    futures::executor::block_on(engine.mark_done(key(1), gargouille_engine::Origin::Click)).unwrap();
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(row_id(1))
+            .is_some_and(|row| row.path().contains(&group("done")))
+    });
+    let drawn = groups(cx, window);
+    assert_eq!(
+        (drawn[0].2.as_str(), drawn[2].2.as_str()),
+        ("0", "1"),
+        "the counts follow"
+    );
+
+    futures::executor::block_on(engine.reopen(key(1))).unwrap();
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(row_id(1))
+            .is_some_and(|row| row.path().contains(&group("needs-me")))
+    });
+    futures::executor::block_on(engine.set_care(key(2), Some(Care::NeedsMe))).unwrap();
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(row_id(2))
+            .is_some_and(|row| row.path().contains(&group("needs-me")))
+    });
+    assert_eq!(groups(cx, window)[0].3, [2, 1]);
+    let same = cx.update(|cx| workspace.read(cx).inbox(cx).unwrap().read(cx).live_query() == &inbox);
+    assert!(same, "the same list, kept current: nothing reloaded");
+}
+
+#[gpui_kit::test]
+fn a_group_folds_and_opens(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)];
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+
+    toggle_group(cx, window, "needs-me");
+    let drawn = groups(cx, window);
+    assert_eq!(
+        drawn[0],
+        ("Needs me".to_owned(), false, "1".to_owned(), vec![]),
+        "folded, still counted"
+    );
+    assert_eq!(drawn[1].3, [2], "the other groups stay");
+
+    // The keyboard opens it again: its title is a disclosure.
+    tab_to(cx, window, &child_of("inbox-group-needs-me", "header"));
+    cx.simulate_keystrokes(window, "enter");
+    assert_eq!(groups(cx, window)[0].3, [1]);
+}
+
+#[gpui_kit::test]
+fn an_empty_inbox_says_so(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("inbox-loading").is_none(), "read: not loading");
+        assert!(window.try_find("inbox-rows").is_none(), "no groups");
+        let empty = window.find("inbox-empty");
+        assert_eq!(empty.role(), Some(Role::Status));
+        assert_eq!(empty.label(), Some("Nothing here"));
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -357,60 +525,75 @@ fn done_in_the_item_panel_leaves_the_inbox_in_the_same_frame(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn the_keyboard_moves_through_the_inbox_and_opens_what_it_is_on(cx: &mut TestAppContext) {
+fn the_keyboard_moves_through_the_groups_and_opens_what_it_is_on(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(3, Reason::Mention)];
+    *fake.entries.lock().unwrap() = vec![
+        entry(1, Reason::ReviewRequested),
+        entry(2, Reason::Author),
+        entry(3, Reason::Mention),
+    ];
     let window = open(cx, setup(&dir, &fake, SOURCES));
-    wait_until(cx, window, |window, _| {
-        window.try_find(row_id(1)).is_some() && window.try_find(row_id(3)).is_some()
-    });
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
 
     // Tab reaches the list: one tab stop, its rows are not.
-    for _ in 0..20 {
-        let there = cx
-            .update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                window.find("inbox-rows").focused() == Some(true)
-            })
-            .unwrap();
-        if there {
-            break;
-        }
-        cx.update_window(window, |_, window, cx| window.focus_next(cx)).unwrap();
-        cx.run_until_parked();
-    }
+    tab_to(cx, window, &"inbox-rows".into());
     let selected = |cx: &mut TestAppContext| {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            [1, 3]
+            assert!(
+                window
+                    .find_all_by_role(Role::ListBoxOption)
+                    .iter()
+                    .all(|row| row.focused() != Some(true)),
+                "the list keeps the focus"
+            );
+            [1, 2, 3]
                 .into_iter()
-                .filter(|&number| window.find(row_id(number)).selected() == Some(true))
+                .filter(|&number| window.try_find(row_id(number)).and_then(|row| row.selected()) == Some(true))
                 .collect::<Vec<_>>()
         })
         .unwrap()
     };
-    cx.update_window(window, |_, window, _| {
-        assert_eq!(window.find("inbox-rows").role(), Some(Role::ListBox));
-        assert_eq!(window.find("inbox-rows").focused(), Some(true), "Tab reaches the list");
-    })
-    .unwrap();
     assert_eq!(selected(cx), Vec::<u64>::new(), "nothing selected yet");
 
     cx.simulate_keystrokes(window, "down");
-    cx.run_until_parked();
-    let first = selected(cx);
-    assert_eq!(first.len(), 1, "Down selects the first row");
-    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
-
-    cx.simulate_keystrokes(window, "down");
-    cx.run_until_parked();
-    let second = selected(cx);
-    assert_eq!(second.len(), 1);
-    assert_ne!(first, second, "Down again selects the next one");
-
+    assert_eq!(selected(cx), [3], "Down selects the first row");
+    assert_eq!(tabs(cx, window), [("acme/widget!3".to_owned(), true)], "and opens it");
+    cx.simulate_keystrokes(window, "down down");
+    assert_eq!(selected(cx), [2], "from one group to the next");
     cx.simulate_keystrokes(window, "home");
-    cx.run_until_parked();
-    assert_eq!(selected(cx), first, "Home goes back to the first");
+    assert_eq!(selected(cx), [3], "Home goes back to the first");
+    cx.simulate_keystrokes(window, "end");
+    assert_eq!(selected(cx), [2], "End to the last");
+
+    // Closing the tabs leaves nothing selected: the list follows the active tab. Down opens the
+    // first row again; Enter opens the row it is on, in its tab, not another.
+    for _ in 0..3 {
+        cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    }
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    tab_to(cx, window, &"inbox-rows".into());
+    cx.simulate_keystrokes(window, "down");
+    cx.simulate_keystrokes(window, "enter");
+    assert_eq!(tabs(cx, window), [("acme/widget!3".to_owned(), true)], "Enter opens it");
+
+    // Shift+F10 opens its menu, as a right click: Mark done moves it to Done, through the engine.
+    cx.simulate_keystrokes(window, "shift-f10");
+    wait_until(cx, window, |window, _| window.try_find_by_label("Mark done").is_some());
+    cx.update_window(window, |_, window, cx| {
+        let id = window.find_by_label("Mark done").path().last().unwrap().clone();
+        window.click(id, cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_none());
+    assert_eq!(groups(cx, window)[2].2, "1");
+    wait_until(cx, window, |_, _| fake.done.lock().unwrap().contains(&key(3)));
+
+    // A folded group's rows are passed by.
+    toggle_group(cx, window, "needs-me");
+    tab_to(cx, window, &"inbox-rows".into());
+    cx.simulate_keystrokes(window, "home");
+    assert_eq!(selected(cx), [2], "Home goes to the first open group's first row");
 }
 
 #[gpui_kit::test]
@@ -426,7 +609,7 @@ fn an_engine_that_cannot_start_is_shown(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn ten_thousand_rows_render_only_what_is_visible(cx: &mut TestAppContext) {
+fn ten_thousand_rows_draw_a_page_at_a_time(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
@@ -450,7 +633,8 @@ fn ten_thousand_rows_render_only_what_is_visible(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         let drawn = window.find_all_by_role(Role::ListBoxOption).len();
-        assert!((1..100).contains(&drawn), "{drawn} rows drawn for 10 000");
+        assert_eq!(drawn, 100, "{drawn} rows drawn for 10 000");
+        assert_eq!(window.find("inbox-group-needs-me-more").label(), Some("Show 100 more"));
     })
     .unwrap();
     // A generous bound for debug builds on CI; the frame budget is checked in release by hand.
@@ -459,11 +643,21 @@ fn ten_thousand_rows_render_only_what_is_visible(cx: &mut TestAppContext) {
         "a frame took {:?}",
         started.elapsed()
     );
+
+    // The next page, on demand.
+    cx.update_window(window, |_, window, cx| window.click("inbox-group-needs-me-more", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_role(Role::ListBoxOption).len(), 200);
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
 fn every_label_comes_from_the_translations(cx: &mut TestAppContext) {
-    // A missing key is shown as the key itself (`inbox.bucket.all`): no label may look like one.
+    // A missing key is shown as the key itself (`inbox.group.done`): no label may look like one.
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());

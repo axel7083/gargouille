@@ -54,12 +54,20 @@ details.none:
   en: The details of what is open show here.
 status.label:
   en: Status
-inbox.bucket.needs-me:
+inbox.group.needs-me:
   en: Needs me
-inbox.bucket.later:
+inbox.group.later:
   en: Later
-inbox.bucket.all:
-  en: All
+inbox.group.done:
+  en: Done
+inbox.more:
+  en: "Show %{count} more"
+inbox.open:
+  en: Open
+inbox.done:
+  en: Mark done
+inbox.not_done:
+  en: Mark not done
 inbox.list:
   en: Items
 inbox.loading:

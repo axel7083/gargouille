@@ -22,7 +22,6 @@ const APP: &str = "crates/gargouille/src";
 /// Files of the app still drawn with gpui-kit directly, until they move onto `gargouille-ui`
 /// (#110): exempt from both rules. An entry that no longer breaks a rule is an error: remove it.
 const NOT_YET_MOVED: &[&str] = &[
-    "crates/gargouille/src/inbox/mod.rs",
     "crates/gargouille/src/item/mod.rs",
     "crates/gargouille/src/lib.rs",
     "crates/gargouille/src/settings/feeds.rs",

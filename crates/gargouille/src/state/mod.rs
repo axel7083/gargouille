@@ -12,6 +12,7 @@
 //! on. What the agents are doing (running, waiting for the user, idle) is not stored: it comes
 //! from the engine's agent events, as they say it.
 
+mod git;
 mod sessions;
 
 use std::collections::{HashMap, HashSet};
@@ -25,9 +26,26 @@ use gargouille_model::agent::{SessionKey, SessionState, Update, Window};
 use gargouille_model::{Care, ItemKey, ItemRef, ItemState, ItemType};
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
+pub use self::git::{DiffPair, DiffRead, FileChange};
 pub use self::sessions::{
     SessionList, SessionModel, SessionRow, TRANSCRIPT_PAGE, subagent_state, title as session_title,
 };
+
+/// What went wrong with Gargouille's git, as the user is told: a connection not connected, a
+/// repository it does not reach, git's own words.
+#[must_use]
+pub fn explain_git(error: &gargouille_engine::Error) -> SharedString {
+    use gargouille_engine::Error;
+    match error {
+        Error::NotConnected(connection) => rust_i18n::t!("git.error.not_connected", connection = connection)
+            .into_owned()
+            .into(),
+        Error::NoWorktree(_) => text("git.error.no_worktree"),
+        Error::GitTooLarge { .. } => text("git.error.too_large"),
+        Error::Git(said) => rust_i18n::t!("git.error.git", said = said).into_owned().into(),
+        error => error.to_string().into(),
+    }
+}
 
 use crate::text;
 
@@ -544,6 +562,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             for parent in subagent_reads(&parents, &touched, top.as_ref(), everything) {
                 subagents.push((parent, engine.subagents(parent).await));
             }
+            let missed = everything;
             everything = false;
             first_round = false;
             let applied = bridge.update(cx, |bridge, cx| {
@@ -562,6 +581,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
                 }
                 bridge.apply_sessions(agents, summaries, windows, cx);
                 bridge.apply_subagents(subagents, cx);
+                bridge.refresh_git(&touched, missed, cx);
             });
             if applied.is_err() {
                 return;
@@ -661,7 +681,10 @@ impl Bridge {
             });
             // A first read that failed is tried again next round.
             if loaded {
-                self.unread_windows.remove(&key);
+                // Its git state is read with its first read.
+                if self.unread_windows.remove(&key) {
+                    model.update(cx, |model, cx| model.refresh_git(true, cx));
+                }
             }
         }
     }
@@ -694,6 +717,24 @@ impl Bridge {
             }
             if let Some(model) = self.open_sessions.get(&parent).and_then(WeakEntity::upgrade) {
                 model.update(cx, |model, cx| model.set_subagents(children, cx));
+            }
+        }
+    }
+
+    /// The open sessions whose row changed (a link offered, linked or dismissed; a turn's end)
+    /// read their git state again: every one when changes were missed.
+    fn refresh_git(&mut self, touched: &[Change], missed: bool, cx: &mut Context<Self>) {
+        for (key, model) in &self.open_sessions {
+            let name = key.0.to_string();
+            let changed = missed
+                || touched
+                    .iter()
+                    .any(|change| change.entity == Changed::Session && change.key == name);
+            if changed
+                && !self.unread_windows.contains(key)
+                && let Some(model) = model.upgrade()
+            {
+                model.update(cx, |model, cx| model.refresh_git(false, cx));
             }
         }
     }

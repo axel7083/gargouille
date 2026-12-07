@@ -69,6 +69,9 @@ pub struct Setup {
     pub vault: Arc<dyn Vault>,
     /// How often feeds are read, at least.
     pub poll_interval: Duration,
+    /// Added to the environment of every git process Gargouille runs (never a token): empty for
+    /// the user, the tests' scratch git configuration in tests.
+    pub git_environment: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for Setup {
@@ -101,6 +104,7 @@ impl Setup {
             kinds: kinds(),
             vault: Arc::new(Keychain::new(&app)),
             poll_interval: Duration::from_secs(60),
+            git_environment: Vec::new(),
         })
     }
 
@@ -123,7 +127,10 @@ impl Setup {
             kinds: self.kinds.clone(),
             tokens,
             poll_interval: self.poll_interval,
-            git: GitOptions::new(data),
+            git: GitOptions {
+                environment: self.git_environment.clone(),
+                ..GitOptions::new(data)
+            },
         })?;
         Ok(Arc::new(engine))
     }

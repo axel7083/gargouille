@@ -22,14 +22,26 @@ use gpui_kit::{
     Context, Entity, EventEmitter, Role, SharedString, Subscription, Task, TestSupportExt as _, Window, div,
 };
 
+use super::changes::SessionChanges;
 use super::conversation::{self, ConvRow};
 use super::details::{context_said, cost_said};
+use super::push::open_push;
 use super::{OpenSession, SessionAction, act, agent_state, explain};
-use crate::state::{Bridge, SessionModel};
+use crate::inbox::OpenItem;
+use crate::state::{Bridge, SessionModel, reference};
 use crate::text;
 
 /// The largest tool call body read to show it in the conversation; larger ones are not shown.
 const BODY_SHOWN: u64 = 256 * 1024;
+
+/// What a session's tab shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionView {
+    /// The conversation and the composer.
+    Conversation,
+    /// What its worktree changed (a session working in git).
+    Changes,
+}
 
 /// The tab of one session.
 pub struct SessionPanel {
@@ -69,10 +81,17 @@ pub struct SessionPanel {
     commands: Vec<Command>,
     /// A sub-agent's cancel on its way.
     cancelling_subagent: Option<Task<()>>,
+    /// What it shows.
+    view: SessionView,
+    /// What its worktree changed.
+    changes: Entity<SessionChanges>,
+    /// The last push the user asked for, done.
+    pushed: Option<gargouille_model::agent::Pushed>,
     subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<OpenSession> for SessionPanel {}
+impl EventEmitter<OpenItem> for SessionPanel {}
 
 impl std::fmt::Debug for SessionPanel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -118,6 +137,10 @@ impl SessionPanel {
             }
         });
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
+        let changes = {
+            let model = model.clone();
+            cx.new(|cx| SessionChanges::new(model, cx))
+        };
         let subscriptions = vec![
             cx.observe_in(&model, window, |panel, _, window, cx| panel.model_changed(window, cx)),
             cx.subscribe(&composer, |panel, _, event: &ComposerEvent, cx| match event {
@@ -159,6 +182,9 @@ impl SessionPanel {
             configuring: HashMap::new(),
             commands: Vec::new(),
             cancelling_subagent: None,
+            view: SessionView::Conversation,
+            changes,
+            pushed: None,
             subscriptions,
         };
         panel.model_changed(window, cx);
@@ -175,6 +201,47 @@ impl SessionPanel {
     #[must_use]
     pub fn composer(&self) -> &Entity<ComposerState> {
         &self.composer
+    }
+
+    /// What it shows.
+    #[must_use]
+    pub fn view(&self) -> SessionView {
+        self.view
+    }
+
+    /// Shows `view`: the changes only for a session working in git.
+    pub fn show(&mut self, view: SessionView, cx: &mut Context<Self>) {
+        let view = if self.model.read(cx).worktree().is_some() {
+            view
+        } else {
+            SessionView::Conversation
+        };
+        if view == self.view {
+            return;
+        }
+        self.view = view;
+        self.changes.update(cx, |changes, cx| match view {
+            SessionView::Changes => changes.show(cx),
+            SessionView::Conversation => changes.hide(),
+        });
+        cx.notify();
+    }
+
+    /// Opens the form pushing the session's worktree (and opening a pull request).
+    pub fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = cx.entity().downgrade();
+        open_push(
+            &self.engine,
+            &self.model,
+            Rc::new(move |pushed, _, cx| {
+                let _ = panel.update(cx, |panel, cx| {
+                    panel.pushed = Some(pushed);
+                    cx.notify();
+                });
+            }),
+            window,
+            cx,
+        );
     }
 
     /// How many tool call bodies were read, to show them.
@@ -379,6 +446,8 @@ impl SessionPanel {
                 if let Err(error) = ended {
                     panel.error = Some(explain(&error));
                 }
+                // Its end is done in git (its snapshot, what it opened): read now.
+                panel.model.update(cx, |model, cx| model.refresh_git(true, cx));
                 panel.rebuild_rows(cx);
             });
         }));
@@ -595,6 +664,11 @@ impl SessionPanel {
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> Toolbar {
+        let in_git = {
+            let model = self.model.read(cx);
+            !model.is_subagent() && model.worktree().is_some()
+        };
+        let git = in_git.then(|| self.git_controls(cx));
         let model = self.model.read(cx);
         let summary = model.summary();
         let status = summary.map_or(SessionStatus::Open, |summary| summary.status);
@@ -633,6 +707,9 @@ impl SessionPanel {
             .start(AgentStatus::new("session-state", state, label))
             .when_some(place, |toolbar, place| {
                 toolbar.start(Label::secondary(place).id("session-place").truncate())
+            })
+            .when_some(git, |toolbar, ([conversation, changes], push)| {
+                toolbar.start(conversation).start(changes).end(push)
             })
             .end(act(
                 "session-rename",
@@ -676,6 +753,77 @@ impl SessionPanel {
             text("session.delete"),
             SessionAction::Delete,
         ))
+    }
+
+    /// What the last push did: the branch pushed to, the pull request opened (which opens in
+    /// its tab).
+    fn render_pushed(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let pushed = self.pushed.as_ref()?;
+        let said: SharedString = if let Some(change) = &pushed.change {
+            rust_i18n::t!(
+                "session.pushed.opened",
+                branch = pushed.branch,
+                change = reference(change)
+            )
+        } else {
+            rust_i18n::t!("session.pushed", branch = pushed.branch)
+        }
+        .into_owned()
+        .into();
+        let open = pushed.change.clone().map(|change| {
+            let label = rust_i18n::t!("session.pushed.open", change = reference(&change)).into_owned();
+            Button::new("session-pushed-open", label)
+                .variant(ButtonVariant::Outline)
+                .size(ControlSize::Sm)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenItem(change.clone()))))
+        });
+        Some(
+            // Found by its id and named by its words: the design system's alert is neither.
+            div()
+                .id("session-pushed")
+                .test_support()
+                .role(Role::Status)
+                .aria_label(said.clone())
+                .flex()
+                .flex_col()
+                .gap(Space::Xs)
+                .child(Alert::new("session-pushed-alert", AlertVariant::Success, said))
+                .children(open.map(|open| div().flex().child(open)))
+                .into_any_element(),
+        )
+    }
+
+    /// A session working in git: what its tab shows (its conversation or its changes), and its
+    /// push.
+    fn git_controls(&self, cx: &mut Context<Self>) -> ([Button; 2], Button) {
+        let view = self.view;
+        let toggle = |id: &'static str, icon: IconName, label: &str, shows: SessionView| {
+            Button::new(id, text(label))
+                .leading_icon(icon)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .selected(view == shows)
+                .on_click(cx.listener(move |panel, _, _, cx| panel.show(shows, cx)))
+        };
+        let views = [
+            toggle(
+                "session-view-conversation",
+                IconName::MessageCircle,
+                "session.view.conversation",
+                SessionView::Conversation,
+            ),
+            toggle(
+                "session-view-changes",
+                IconName::FileDiff,
+                "session.view.changes",
+                SessionView::Changes,
+            ),
+        ];
+        let push = Button::icon("session-push", IconName::ArrowUp, text("session.push.title"))
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .on_click(cx.listener(|panel, _, window, cx| panel.push(window, cx)));
+        (views, push)
     }
 
     /// The turn's end, when it failed or stopped short: why.
@@ -727,6 +875,8 @@ impl Render for SessionPanel {
         if let Some(usage) = self.usage(cx) {
             composer = composer.usage(usage);
         }
+        let changes = (self.view == SessionView::Changes).then(|| self.changes.clone());
+        let pushed = self.render_pushed(cx);
         div()
             .id("session-panel")
             .test_support()
@@ -736,7 +886,10 @@ impl Render for SessionPanel {
             .flex()
             .flex_col()
             .child(self.render_toolbar(cx))
-            .child(div().flex_1().min_h_0().child(conversation))
+            .child(div().flex_1().min_h_0().map(|center| match changes {
+                Some(changes) => center.child(changes),
+                None => center.child(conversation),
+            }))
             .child(
                 div()
                     .w_full()
@@ -760,7 +913,8 @@ impl Render for SessionPanel {
                                 problem,
                             ))
                     }))
-                    .child(composer),
+                    .children(pushed)
+                    .when(self.view == SessionView::Conversation, |bottom| bottom.child(composer)),
             )
     }
 }

@@ -13,16 +13,22 @@ use std::sync::Arc;
 use gargouille_engine::Engine;
 use gargouille_model::ItemKey;
 use gargouille_model::agent::{
-    BackgroundWork, Command, ConfigOption, ConfiguredAgent, SessionAbout, SessionKey, SessionState, SessionStatus,
-    SessionSummary, StopReason, SubagentState, SubagentStop, Transcript, TranscriptEntry, TurnError, Usage, Window,
+    BackgroundWork, Command, ConfigOption, ConfiguredAgent, SessionAbout, SessionKey, SessionLink, SessionState,
+    SessionStatus, SessionSummary, Snapshot, SnapshotPoint, StopReason, SubagentState, SubagentStop, Transcript,
+    TranscriptEntry, TurnError, Usage, Window, Worktree,
 };
-use gpui_kit::{Context, SharedString, Task};
+use gpui_kit::{AppContext as _, Context, SharedString, Task};
+
+use super::git::{DiffPair, DiffRead, files};
 
 /// How many entries an open transcript reads at first, and each time the user scrolls to its top.
 pub const TRANSCRIPT_PAGE: usize = 50;
 
 /// How many reads an open session remembers ([`SessionModel::windows_read`]).
 const READS_KEPT: usize = 64;
+
+/// How many diffs an open session keeps (each up to 32 MiB of patch).
+const DIFFS_KEPT: usize = 8;
 
 /// One session in a list, ready to draw: strings converted once, here, not in `render`.
 #[derive(Debug, Clone, PartialEq)]
@@ -193,6 +199,29 @@ impl SessionList {
     }
 }
 
+/// A session's git state, as last read.
+#[derive(Default)]
+struct Git {
+    /// Where it works in git, once read (it never changes).
+    worktree: Option<Worktree>,
+    worktree_read: bool,
+    /// Its snapshots, in order, as last read.
+    snapshots: Vec<Snapshot>,
+    /// The items linked to it, offered or dismissed, as last read.
+    links: Vec<SessionLink>,
+    /// Its git state being read; read again once done when asked meanwhile (with its
+    /// snapshots, when that one asked for them).
+    reading: Option<Task<()>>,
+    again: Option<bool>,
+    /// The diffs between two points, each read once (those to now read again once a snapshot
+    /// is taken, or when the user asks).
+    diffs: Vec<(DiffPair, DiffRead)>,
+    /// The diffs on their way, by pair.
+    diff_tasks: Vec<(DiffPair, Task<()>)>,
+    /// The diffs it read, oldest first (the last few).
+    diff_reads: Vec<DiffPair>,
+}
+
 /// A session open in a tab: shared by every view showing it, kept current by the bridge.
 pub struct SessionModel {
     key: SessionKey,
@@ -217,6 +246,8 @@ pub struct SessionModel {
     subagents: Option<Vec<SessionSummary>>,
     /// The tool calls and terminals its background list names, as last read.
     background: Vec<TranscriptEntry>,
+    /// Where it works in git, its snapshots and links, its diffs.
+    git: Git,
 }
 
 impl std::fmt::Debug for SessionModel {
@@ -249,6 +280,7 @@ impl SessionModel {
             usage: None,
             subagents: None,
             background: Vec::new(),
+            git: Git::default(),
         }
     }
 
@@ -351,6 +383,158 @@ impl SessionModel {
     #[must_use]
     pub fn background_entries(&self) -> &[TranscriptEntry] {
         &self.background
+    }
+
+    /// Where it works in git; `None` when it works in no worktree, or before it is read.
+    #[must_use]
+    pub fn worktree(&self) -> Option<&Worktree> {
+        self.git.worktree.as_ref()
+    }
+
+    /// Its snapshots, in order, as last read: one per turn (or batch of background work) that
+    /// changed its worktree.
+    #[must_use]
+    pub fn snapshots(&self) -> &[Snapshot] {
+        &self.git.snapshots
+    }
+
+    /// The pull and merge requests linked to it, offered for linking, or dismissed, as last
+    /// read.
+    #[must_use]
+    pub fn links(&self) -> &[SessionLink] {
+        &self.git.links
+    }
+
+    /// The diffs it read, oldest first (the last few): each pair once, but those to now, read
+    /// again once a snapshot is taken or when the user asks.
+    #[must_use]
+    pub fn diffs_read(&self) -> &[DiffPair] {
+        &self.git.diff_reads
+    }
+
+    /// The diff from `from` to `to`, as read; asked for now when it was not (it comes as a
+    /// change of the model: [`DiffRead::Reading`] meanwhile).
+    pub fn diff(&mut self, from: SnapshotPoint, to: SnapshotPoint, cx: &mut Context<Self>) -> DiffRead {
+        let pair = (from, to);
+        if let Some((_, read)) = self.git.diffs.iter().find(|(known, _)| *known == pair) {
+            return read.clone();
+        }
+        if self.git.diff_reads.len() == READS_KEPT {
+            self.git.diff_reads.remove(0);
+        }
+        self.git.diff_reads.push(pair);
+        // A few kept: one dropped is read again when asked for.
+        if self.git.diffs.len() == DIFFS_KEPT {
+            let (dropped, _) = self.git.diffs.remove(0);
+            self.git.diff_tasks.retain(|(pair, _)| *pair != dropped);
+        }
+        self.git.diffs.push((pair, DiffRead::Reading));
+        let read = self.engine.snapshot_diff(self.key, from, to);
+        let task = cx.spawn(async move |model, cx| {
+            let read = match read.await {
+                // Split by file away from the main thread: a patch may be large.
+                Ok(patch) => DiffRead::Read(cx.background_spawn(async move { files(&patch) }).await.into()),
+                Err(error) => DiffRead::failed(&error),
+            };
+            let _ = model.update(cx, |model, cx| {
+                model.git.diff_tasks.retain(|(known, _)| *known != pair);
+                // Still wanted: not dropped meanwhile by a new snapshot.
+                if let Some((_, held)) = model.git.diffs.iter_mut().find(|(known, _)| *known == pair)
+                    && *held == DiffRead::Reading
+                {
+                    *held = read;
+                    cx.notify();
+                }
+            });
+        });
+        self.git.diff_tasks.push((pair, task));
+        DiffRead::Reading
+    }
+
+    /// The diffs to now, and those that could not be read, are read again when next asked for;
+    /// the snapshots and links now.
+    pub fn refresh_now(&mut self, cx: &mut Context<Self>) {
+        self.forget_now();
+        self.git.diffs.retain(|(_, read)| !matches!(read, DiffRead::Failed(_)));
+        self.refresh_git(true, cx);
+        cx.notify();
+    }
+
+    /// Forgets the diffs to now (and those on their way).
+    fn forget_now(&mut self) {
+        let to_now = |pair: &DiffPair| pair.0 == SnapshotPoint::Now || pair.1 == SnapshotPoint::Now;
+        self.git.diffs.retain(|(pair, _)| !to_now(pair));
+        self.git.diff_tasks.retain(|(pair, _)| !to_now(pair));
+    }
+
+    /// Reads where it works in git (once), the items linked to it, and with `snapshots` (or
+    /// while its agent does not run: a snapshot is taken at a turn's end) its snapshots. One read
+    /// at a time: one asked meanwhile follows it.
+    pub fn refresh_git(&mut self, snapshots: bool, cx: &mut Context<Self>) {
+        let snapshots = snapshots || !matches!(self.state(), Some(SessionState::Running));
+        if self.git.reading.is_some() {
+            self.git.again = Some(self.git.again.unwrap_or(false) || snapshots);
+            return;
+        }
+        let (engine, key) = (Arc::clone(&self.engine), self.key);
+        let (read, known) = (self.git.worktree_read, self.git.worktree.clone());
+        self.git.reading = Some(cx.spawn(async move |model, cx| {
+            let worktree = if read { Ok(known) } else { engine.worktree(key).await };
+            let links = engine.session_links(key).await;
+            let read = match &worktree {
+                Ok(Some(_)) if snapshots => Some(engine.snapshots(key).await),
+                _ => None,
+            };
+            let _ = model.update(cx, |model, cx| {
+                model.git.reading = None;
+                model.apply_git(worktree, links, read, cx);
+                if let Some(snapshots) = model.git.again.take() {
+                    model.refresh_git(snapshots, cx);
+                }
+            });
+        }));
+    }
+
+    /// What a read of its git state brought.
+    fn apply_git(
+        &mut self,
+        worktree: gargouille_engine::Result<Option<Worktree>>,
+        links: gargouille_engine::Result<Vec<SessionLink>>,
+        snapshots: Option<gargouille_engine::Result<Vec<Snapshot>>>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        match worktree {
+            Ok(worktree) if !self.git.worktree_read => {
+                self.git.worktree = worktree;
+                self.git.worktree_read = true;
+                changed = true;
+            }
+            Ok(_) => {}
+            // Read again next time.
+            Err(error) => tracing::warn!("cannot read where {} works: {error}", self.key),
+        }
+        match links {
+            Ok(links) if links != self.git.links => {
+                self.git.links = links;
+                changed = true;
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!("cannot read {}'s links: {error}", self.key),
+        }
+        match snapshots {
+            Some(Ok(snapshots)) if snapshots != self.git.snapshots => {
+                self.git.snapshots = snapshots;
+                // Now is another state of the worktree.
+                self.forget_now();
+                changed = true;
+            }
+            Some(Err(error)) => tracing::warn!("cannot read {}'s snapshots: {error}", self.key),
+            _ => {}
+        }
+        if changed {
+            cx.notify();
+        }
     }
 
     /// Why its transcript could not be read.
@@ -516,7 +700,12 @@ impl SessionModel {
 
     pub(super) fn set_state(&mut self, state: Option<SessionState>, cx: &mut Context<Self>) {
         if self.state != state {
+            let ended = matches!(state, Some(SessionState::Idle { .. }));
             self.state = state;
+            // A turn's end snapshots the worktree and offers what it opened.
+            if ended && self.git.worktree.is_some() {
+                self.refresh_git(true, cx);
+            }
             cx.notify();
         }
     }

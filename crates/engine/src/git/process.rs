@@ -224,7 +224,7 @@ impl Git {
     pub(crate) async fn status(&self, run: Run<'_>) -> Result<bool> {
         match self.bytes(run).await {
             Ok(_) => Ok(true),
-            Err(Error::Git(_)) => Ok(false),
+            Err(Error::Git(_) | Error::GitTooLarge { .. }) => Ok(false),
             Err(error) => Err(error),
         }
     }
@@ -262,11 +262,10 @@ impl Git {
         if !out_whole {
             let _ = child.start_kill();
             let _ = child.wait().await;
-            return Err(Error::Git(format!(
-                "{} answered more than {} bytes",
-                run.described(),
-                run.limit
-            )));
+            return Err(Error::GitTooLarge {
+                what: run.described(),
+                limit: run.limit,
+            });
         }
         let status = child
             .wait()

@@ -1,31 +1,40 @@
 //! Sessions with coding agents: the Agents place's list ([`SessionsView`]), a session's tab
-//! ([`SessionPanel`]: its conversation, config options, commands and usage) and its details
-//! ([`SessionDetails`]: its sub-agents and background work), starting a session
-//! ([`new_session`]), and what can be done to one ([`act`]: rename, mark done, close, delete). Every change goes through the engine; the views
-//! see it through the bridge.
+//! ([`SessionPanel`]: its conversation, config options, commands and usage; for a session working
+//! in git, its changes ([`SessionChanges`]) and pushing its worktree) and its details
+//! ([`SessionDetails`]: where it works, its sub-agents and background work), the items linked to
+//! it ([`linked_items`]: those its turns opened or pushed offered first), starting a session
+//! ([`new_session`], in a worktree for an item of a repository Gargouille's git reaches), and what
+//! can be done to one ([`act`]: rename, mark done, close, delete). Every change goes through the
+//! engine; the views see it through the bridge.
 
+mod changes;
 mod conversation;
 mod details;
+mod links;
 mod panel;
+mod push;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gargouille_engine::{AgentFailure, Engine, Error};
 use gargouille_model::agent::{
-    ConfiguredAgent, SessionAbout, SessionKey, SessionState, SessionStatus, StartOptions, StopReason,
+    ConfiguredAgent, SessionAbout, SessionKey, SessionState, SessionStatus, StartOptions, StopReason, WorktreeAt,
+    WorktreeRequest,
 };
-use gargouille_model::{ItemKey, ItemState, ItemType, SourceIdentity};
+use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
 use gargouille_ui::{
     AgentState, AlertDialog, AlertVariant, Dialog, Empty, Field, Form, GroupedList, IconName, IndexPath, Input,
-    InputState, ItemMark, ListBox, ListGroup, Menu, MenuItem, Notification, SearchableVec, Select, SelectState,
-    SessionRow as SessionRowView, open_alert_dialog, open_dialog, push_notification,
+    InputState, ItemMark, ListBox, ListGroup, Menu, MenuItem, Notification, RadioGroup, SearchableVec, Select,
+    SelectState, SessionRow as SessionRowView, open_alert_dialog, open_dialog, push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Task, Window, div};
 
+pub use self::changes::SessionChanges;
 pub use self::details::SessionDetails;
-pub use self::panel::SessionPanel;
+pub use self::links::{OpenHandler, linked_items};
+pub use self::panel::{SessionPanel, SessionView};
 use crate::state::{Bridge, SessionList, SessionRow, reference};
 use crate::text;
 
@@ -190,17 +199,72 @@ pub struct StartedSession {
 /// What opens a session once it started.
 type Started = std::rc::Rc<dyn Fn(StartedSession, &mut Window, &mut App)>;
 
-/// The form starting a session: the agent, the folder, what went wrong with each.
+/// Where a session about an item may work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// In git, the folder being a clone: a worktree of its own, or the clone itself.
+    Git(WorktreeAt),
+    /// In the folder, without git.
+    Folder,
+}
+
+impl Place {
+    /// What the choice says.
+    fn label(self) -> SharedString {
+        text(match self {
+            Self::Git(WorktreeAt::Change(_)) => "session.new.where.change",
+            Self::Git(WorktreeAt::DefaultBranch) => "session.new.where.default_branch",
+            Self::Git(WorktreeAt::Clone) => "session.new.where.clone",
+            Self::Folder => "session.new.where.folder",
+        })
+    }
+}
+
+/// Where a session about `about` may work, the first the one chosen at first: for a pull or
+/// merge request, at its head; for another item of a repository, at its default branch; or in
+/// the clone; or, as for any session, in the folder. Nothing in git for an item of no repository.
+fn places(about: &ItemKey) -> Vec<Place> {
+    let start = match about.item() {
+        ItemRef::Change(number) => vec![
+            Place::Git(WorktreeAt::Change(*number)),
+            Place::Git(WorktreeAt::DefaultBranch),
+        ],
+        ItemRef::Issue(_) => vec![Place::Git(WorktreeAt::DefaultBranch)],
+        ItemRef::Ticket(_) => return Vec::new(),
+    };
+    start
+        .into_iter()
+        .chain([Place::Git(WorktreeAt::Clone), Place::Folder])
+        .collect()
+}
+
+/// A session about an item, started from it: the item, and the connection Gargouille's git
+/// reaches its repository through, when it does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct About {
+    /// The item.
+    pub key: ItemKey,
+    /// The connection it is read through, when Gargouille's git reaches its repositories.
+    pub git: Option<String>,
+}
+
+/// The form starting a session: the agent, the folder, where it works, what went wrong with each.
 struct NewSessionForm {
     /// The agents, in the picker's order.
     agents: Vec<ConfiguredAgent>,
     agent: Entity<SelectState<SearchableVec<SharedString>>>,
     folder: Entity<InputState>,
     about: Option<ItemKey>,
+    /// The connection a worktree is made through; where it may work, and the one chosen.
+    git: Option<String>,
+    places: Vec<Place>,
+    place: usize,
     /// What is wrong with the agent: none chosen, or it could not start.
     agent_error: Option<SharedString>,
     /// What is wrong with the folder.
     folder_error: Option<SharedString>,
+    /// What is wrong with where it works: the clone, the worktree.
+    place_error: Option<SharedString>,
     starting: Option<Task<()>>,
     /// Following the list until the agents are read.
     following: Option<Subscription>,
@@ -236,15 +300,22 @@ fn fill_agents(form: &Entity<NewSessionForm>, list: &Entity<SessionList>, window
     });
 }
 
-/// Opens the form starting a session (about `about`, when it is about an item); once it
-/// started, `started` opens it.
+/// Opens the form starting a session (about `about`, when it is about an item: in a worktree
+/// when Gargouille's git reaches its repository); once it started, `started` opens it.
 pub fn new_session(
     bridge: &Entity<Bridge>,
-    about: Option<&ItemKey>,
+    about: Option<About>,
     started: impl Fn(StartedSession, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let git = about.as_ref().and_then(|about| about.git.clone());
+    let places = match (&about, &git) {
+        (Some(about), Some(_)) => places(&about.key),
+        _ => Vec::new(),
+    };
+    let about = about.map(|about| about.key);
+    let about = about.as_ref();
     let (engine, list) = {
         let bridge = bridge.read(cx);
         (Arc::clone(bridge.engine()), bridge.sessions().clone())
@@ -262,8 +333,12 @@ pub fn new_session(
         agent,
         folder,
         about: about.cloned(),
+        git,
+        places,
+        place: 0,
         agent_error: None,
         folder_error: None,
+        place_error: None,
         starting: None,
         following: None,
     });
@@ -288,30 +363,7 @@ pub fn new_session(
         let starting = form.read(cx).starting.is_some();
         Dialog::new(title.clone())
             .description(text("session.new.description"))
-            .body(move |_, cx| {
-                let form = body.read(cx);
-                Form::new("new-session-form", text("session.new.title"))
-                    .field(
-                        Field::new("new-session-agent", text("session.new.agent"))
-                            .error(form.agent_error.clone())
-                            .control(Select::new(
-                                "new-session-agent-select",
-                                &form.agent,
-                                text("session.new.agent"),
-                            )),
-                    )
-                    .field(
-                        Field::new("new-session-folder", text("session.new.folder"))
-                            .description(text("session.new.folder.description"))
-                            .error(form.folder_error.clone())
-                            .control(Input::new(
-                                "new-session-folder-input",
-                                &form.folder,
-                                text("session.new.folder"),
-                            )),
-                    )
-                    .into_any_element()
-            })
+            .body(move |_, cx| render_new_session(&body, cx))
             .action(text("dialog.cancel"), false, |_, _, _| {})
             .checked_action(
                 text(if starting {
@@ -328,6 +380,64 @@ pub fn new_session(
     });
 }
 
+/// The form starting a session: the agent, the folder, and where it works for an item in git.
+fn render_new_session(body: &Entity<NewSessionForm>, cx: &App) -> gpui_kit::AnyElement {
+    let chooser = body.clone();
+    let form = body.read(cx);
+    let place = form.places.get(form.place).copied();
+    let folder_said = match place {
+        Some(Place::Git(WorktreeAt::Clone)) => "session.new.folder.clone",
+        Some(Place::Git(_)) => "session.new.folder.worktree",
+        Some(Place::Folder) | None => "session.new.folder.description",
+    };
+    let fields = Form::new("new-session-form", text("session.new.title"))
+        .field(
+            Field::new("new-session-agent", text("session.new.agent"))
+                .error(form.agent_error.clone())
+                .control(Select::new(
+                    "new-session-agent-select",
+                    &form.agent,
+                    text("session.new.agent"),
+                )),
+        )
+        .field(
+            Field::new("new-session-folder", text("session.new.folder"))
+                .description(text(folder_said))
+                .error(form.folder_error.clone())
+                .control(Input::new(
+                    "new-session-folder-input",
+                    &form.folder,
+                    text("session.new.folder"),
+                )),
+        );
+    if form.places.is_empty() {
+        return fields.into_any_element();
+    }
+    let choice = form
+        .places
+        .iter()
+        .fold(
+            RadioGroup::new("new-session-where", text("session.new.where")),
+            |group, place| group.option(place.label()),
+        )
+        .selected(Some(form.place))
+        .on_change(move |index, window, cx| {
+            chooser.update(cx, |form, cx| {
+                form.place = *index;
+                form.place_error = None;
+                cx.notify();
+            });
+            window.refresh();
+        });
+    fields
+        .field(
+            Field::new("new-session-where-field", text("session.new.where"))
+                .error(form.place_error.clone())
+                .control(choice),
+        )
+        .into_any_element()
+}
+
 /// Starts the session `form` describes; closes the dialog once it started, or says why not.
 fn start_from(
     form: &Entity<NewSessionForm>,
@@ -336,7 +446,7 @@ fn start_from(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (agent, folder, about) = {
+    let (agent, folder, about, worktree) = {
         let state = form.read(cx);
         if state.starting.is_some() {
             return;
@@ -349,7 +459,16 @@ fn start_from(
             .and_then(|chosen| state.agents.get(chosen.row))
             .map(|agent| (agent.id.clone(), SharedString::from(agent.name.clone())));
         let folder = PathBuf::from(state.folder.read(cx).value().trim());
-        (agent, folder, state.about.clone())
+        // In git: through the item's connection, in its repository.
+        let worktree = match (state.places.get(state.place), &state.git, &state.about) {
+            (Some(Place::Git(at)), Some(connection), Some(about)) => Some(WorktreeRequest {
+                connection: connection.clone(),
+                repository: about.path().to_owned(),
+                at: *at,
+            }),
+            _ => None,
+        };
+        (agent, folder, state.about.clone(), worktree)
     };
     let agent_error = agent.is_none().then(|| text("session.new.no_agent"));
     let folder_error = (!folder.is_dir()).then(|| text("session.new.no_folder"));
@@ -361,8 +480,10 @@ fn start_from(
         });
         return;
     };
+    let in_git = worktree.is_some();
     let options = StartOptions {
         about: about.clone().map(SessionAbout::Item),
+        worktree,
         ..StartOptions::default()
     };
     let start = engine.start_session(agent, folder, options);
@@ -372,8 +493,14 @@ fn start_from(
         let _ = cx.update(|window, cx| {
             let _ = weak.update(cx, |form, cx| {
                 form.starting = None;
-                // The folder was checked: what fails now is the agent's start.
-                form.agent_error = outcome.as_ref().err().map(explain);
+                // The folder was checked: what fails now is the agent's start, or, in git, the
+                // clone or the worktree.
+                match outcome.as_ref().err() {
+                    Some(error @ (Error::Agent(_) | Error::UnknownAgent(_))) => form.agent_error = Some(explain(error)),
+                    Some(error) if in_git => form.place_error = Some(crate::state::explain_git(error)),
+                    Some(error) => form.agent_error = Some(explain(error)),
+                    None => {}
+                }
                 cx.notify();
             });
             if let Ok(key) = outcome {
@@ -394,6 +521,7 @@ fn start_from(
     form.update(cx, |form, cx| {
         form.agent_error = None;
         form.folder_error = None;
+        form.place_error = None;
         form.starting = Some(task);
         cx.notify();
     });

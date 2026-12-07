@@ -722,7 +722,12 @@ fn a_git_answering_too_much_is_ended_at_once() {
     let started = std::time::Instant::now();
     let outcome = block_on(git.bytes(Run::new(&dir, ["diff"]).limit(1000)));
     let took = started.elapsed();
-    let error = outcome.unwrap_err().to_string();
+    let error = outcome.unwrap_err();
+    assert!(
+        matches!(error, crate::Error::GitTooLarge { limit: 1000, .. }),
+        "told apart from git failing: {error}"
+    );
+    let error = error.to_string();
     assert!(error.contains("more than 1000 bytes"), "{error}");
     assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
     let pid = std::fs::read_to_string(&pid).unwrap();

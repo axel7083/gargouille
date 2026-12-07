@@ -203,6 +203,7 @@ fn the_keyboard_unfolds_a_turn_and_its_lines(cx: &mut TestAppContext) {
 struct Chat {
     state: gpui_kit::Entity<gpui_kit::component::message_scroller::MessageScrollerState>,
     loaded: usize,
+    label: &'static str,
 }
 
 impl Render for Chat {
@@ -212,9 +213,13 @@ impl Render for Chat {
                 gargouille_ui::Label::new(format!("Message {index}"))
             })
             .earlier(
-                "Load earlier messages",
+                self.label,
                 cx.listener(|chat, _, _, cx| {
                     chat.loaded += 1;
+                    // As the app does: the older page goes in before the rows already there.
+                    chat.state.update(cx, |state, cx| {
+                        state.prepend(5, cx);
+                    });
                     cx.notify();
                 }),
             ),
@@ -227,42 +232,133 @@ fn chat(cx: &mut TestAppContext, rows: usize) -> (gpui_kit::Entity<Chat>, &mut g
         gpui_kit::init(cx);
         gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
     });
-    cx.add_window_view(move |_, cx| Chat {
+    let (chat, cx) = cx.add_window_view(move |_, cx| Chat {
         state: cx.new(|cx| gpui_kit::component::message_scroller::MessageScrollerState::new(rows, cx)),
         loaded: 0,
-    })
+        label: "Load earlier messages",
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    (chat, cx)
 }
 
 fn earlier() -> ElementId {
     (ElementId::from("chat"), "earlier").into()
 }
 
-#[gpui_kit::test]
-fn a_first_page_that_fits_shows_the_button_to_load_earlier_messages(cx: &mut TestAppContext) {
-    let (chat, cx) = chat(cx, 2);
+/// Enter down and up: gpui-kit's button acts as the key comes up.
+fn press_enter(cx: &mut gpui_kit::VisualTestContext) {
+    let enter = gpui_kit::Keystroke::parse("enter").expect("a keystroke");
+    cx.simulate_event(gpui_kit::KeyDownEvent {
+        keystroke: enter.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui_kit::KeyUpEvent { keystroke: enter });
+}
+
+fn shows_earlier(cx: &mut gpui_kit::VisualTestContext) -> bool {
     cx.run_until_parked();
     cx.update(|window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find(earlier()).is_some(), "everything fits: the start shows");
-        window.click(earlier(), cx);
-    });
+        window.try_find(earlier()).is_some()
+    })
+}
+
+#[gpui_kit::test]
+fn a_first_page_that_fits_shows_the_button_to_load_earlier_messages(cx: &mut TestAppContext) {
+    let (chat, cx) = chat(cx, 2);
+    assert!(shows_earlier(cx), "everything fits: the start shows");
+    cx.update(|window, cx| window.click(earlier(), cx));
     assert_eq!(cx.read_entity(&chat, |chat, _| chat.loaded), 1);
 }
 
 #[gpui_kit::test]
-fn the_button_to_load_earlier_messages_shows_only_at_the_start(cx: &mut TestAppContext) {
+fn the_button_to_load_earlier_messages_comes_with_the_start(cx: &mut TestAppContext) {
     let (chat, cx) = chat(cx, 400);
-    cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        window.render_frame(cx);
-        assert!(window.try_find(earlier()).is_none(), "at the latest, not at the start");
-    });
+    assert!(!shows_earlier(cx), "at the latest, not at the start");
     let state = cx.read_entity(&chat, |chat, _| chat.state.clone());
     cx.update(|_, cx| state.update(cx, |state, cx| state.scroll_to_item(0, cx)));
+    assert!(shows_earlier(cx), "scrolled to the top");
+}
+
+#[gpui_kit::test]
+fn home_and_end_scroll_the_conversation_to_its_start_and_its_latest(cx: &mut TestAppContext) {
+    let (_, cx) = chat(cx, 400);
+    cx.update(|window, cx| {
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("chat").focused(), Some(true), "a tab stop");
+    });
+    cx.simulate_keystrokes("home");
+    assert!(shows_earlier(cx), "Home: the start, with its button");
+    cx.simulate_keystrokes("end");
+    assert!(!shows_earlier(cx), "End: the latest");
+}
+
+#[gpui_kit::test]
+fn loading_earlier_messages_keeps_the_reader_where_they_were_and_the_focus_in_the_conversation(
+    cx: &mut TestAppContext,
+) {
+    // Longer than the window, read from its start.
+    let (chat, cx) = chat(cx, 400);
+    let state = cx.read_entity(&chat, |chat, _| chat.state.clone());
+    cx.update(|_, cx| state.update(cx, |state, cx| state.scroll_to_item(0, cx)));
+    assert!(shows_earlier(cx));
+    cx.update(|window, cx| {
+        while window.find(earlier()).focused() != Some(true) {
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+    });
+    press_enter(cx);
+    cx.run_until_parked();
+    assert_eq!(cx.read_entity(&chat, |chat, _| chat.loaded), 1);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(state.read(cx).item_count(), 405);
+        assert_eq!(
+            state.read(cx).logical_scroll_top().item_ix,
+            5,
+            "the messages read before stay where they were"
+        );
+    });
+    // The button out of sight, the focus is on the conversation: Home brings the start back,
+    // Tab its button, Enter the next page.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("chat").focused(),
+            Some(true),
+            "the focus in the conversation"
+        );
+    });
+    cx.simulate_keystrokes("home");
+    assert!(shows_earlier(cx));
+    cx.update(|window, cx| {
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(earlier()).focused(), Some(true));
+    });
+    press_enter(cx);
+    assert_eq!(cx.read_entity(&chat, |chat, _| chat.loaded), 2);
+}
+
+#[gpui_kit::test]
+fn the_button_says_what_it_was_last_given(cx: &mut TestAppContext) {
+    let (chat, cx) = chat(cx, 2);
+    cx.update(|_, cx| {
+        chat.update(cx, |chat, cx| {
+            chat.label = "Load the messages of last week";
+            cx.notify();
+        });
+    });
     cx.run_until_parked();
     cx.update(|window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find(earlier()).is_some(), "scrolled to the top");
+        assert_eq!(window.find(earlier()).label(), Some("Load the messages of last week"));
     });
 }

@@ -57,7 +57,7 @@ pub use items::{
 pub use navigation::{
     AppFrame, Breadcrumb, Collapsible, DocumentHead, GroupedList, ListBox, ListGroup, PanelHeader, Rail, RailItem,
     Resizable, SidePanel, SidePanelWidth, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant,
-    Toolbar,
+    TitleBar, Toolbar, WindowControlLabels,
 };
 pub use overlays::{
     AlertDialog, ContextMenu, Dialog, DropdownMenu, HoverCard, Menu, MenuItem, Notification, Popover, PopoverSide,

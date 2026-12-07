@@ -8,6 +8,7 @@ mod rail;
 mod sidebar;
 mod structure;
 mod tabs;
+mod title_bar;
 
 pub use frame::{AppFrame, DocumentHead, SidePanel, SidePanelWidth};
 pub use grouped::{GroupedList, ListGroup};
@@ -18,3 +19,4 @@ pub use rail::{Rail, RailItem};
 pub use sidebar::{Sidebar, SidebarGroup, SidebarItem};
 pub use structure::{Breadcrumb, Collapsible, Resizable, StatusBar, Toolbar};
 pub use tabs::{Tab, TabBar, TabVariant};
+pub use title_bar::{TitleBar, WindowControlLabels};

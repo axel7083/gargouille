@@ -28,7 +28,7 @@ use crate::{
     AgentState, AgentStatus, AppFrame, Author, Avatar, Button, ButtonVariant, Card, Composer, ComposerState,
     DocumentHead, DropdownMenu, GroupedList, IconName, Island, ItemMark, ItemRow, Label, LineStatus, LinkedItem,
     LinkedItems, ListGroup, Marker, Menu, MenuItem, Message, PanelHeader, Rail, RailItem, SessionRow, SidePanel,
-    SourceMark, Tab, TabBar, TabVariant, Trace, TraceLine,
+    SourceMark, Tab, TabBar, TabVariant, TitleBar, Trace, TraceLine,
 };
 
 /// A whole window, maximized on a 2560 × 1440 screen at 100 % scale under GNOME's top bar:
@@ -56,7 +56,7 @@ pub(super) fn stories() -> Vec<Story> {
     ]
 }
 
-/// The window: an [`AppFrame`] with the rail of `place`, the left panel, the centre, the right
+/// The window: an [`AppFrame`] with the title bar, the rail of `place`, the left panel, the centre, the right
 /// panel and the status bar.
 pub(super) fn frame(
     place: &'static str,
@@ -65,6 +65,11 @@ pub(super) fn frame(
     right: Option<AnyElement>,
 ) -> AnyElement {
     let frame = AppFrame::new("window")
+        .title_bar(TitleBar::new(
+            "window-bar",
+            "Gargouille",
+            super::navigation::window_control_labels(),
+        ))
         .rail(rail(place))
         .center(center)
         .status(fake::status_bar());

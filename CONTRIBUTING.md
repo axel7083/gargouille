@@ -52,9 +52,14 @@ CI builds with the `ci` profile (`Cargo.toml`): no debug info and no optimisatio
 builds and caches small; `Swatinem/rust-cache` (through the toolchain action) restores `target/`
 between runs.
 
-Locally, the `dev` profile keeps file and line numbers for the workspace's crates and no debug
-info for dependencies: a debugger shows our code but can't step into a dependency's. For a full
-debug build of one dependency, add `[profile.dev.package.<name>] debug = true` locally.
+Locally, the `dev` profile keeps only file and line numbers for the workspace's crates (a debugger
+can set breakpoints and step through lines, not inspect variables) and no debug info for
+dependencies. Full debug info, without editing `Cargo.toml`:
+
+```sh
+cargo build --config profile.dev.debug=true --config 'profile.dev.package."*".debug=true'  # everything
+cargo build --config 'profile.dev.package.<name>.debug=true'                                # one dependency
+```
 
 Pull requests also get a dependency review (a new dependency with a known vulnerability fails
 it). [CodeQL](.github/workflows/codeql.yml) scans the Rust code and the workflows, and

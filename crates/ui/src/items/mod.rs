@@ -29,7 +29,7 @@ pub use question::{QuestionEvent, QuestionForm, QuestionFormState, QuestionLabel
 pub use reference::{ItemCard, ItemChip};
 pub use row::ItemRow;
 pub use session::SessionRow;
-pub use settings::{ConfigPicker, ContextUsage};
+pub use settings::{ConfigMenu, ConfigPicker, ContextUsage};
 pub use source::SourceMark;
 pub use trace::{LineStatus, Marker, Questionnaire, Trace, TraceLine};
 pub use turn::{Confirmation, Plan, tool_icon};

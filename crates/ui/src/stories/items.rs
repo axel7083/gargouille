@@ -21,11 +21,11 @@ use crate::samples;
 use crate::tokens::{ControlSize, Space, Width};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, Card, CheckRow, CheckState, ChoiceCard, Comment,
-    Composer, ComposerState, ComposerStatus, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation,
-    DropdownMenu, IconName, InputState, ItemCard, ItemChip, ItemIcon, ItemMark, ItemRow, Label, LabelTag, LineStatus,
-    LinkedItem, Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Plan, QuestionForm, QuestionFormState,
-    QuestionLabels, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark, StateTag, TimelineEvent, Trace,
-    TraceLine,
+    Composer, ComposerState, ComposerStatus, ConfigMenu, ConfigPicker, Confirmation, ContextChip, ContextUsage,
+    Conversation, DropdownMenu, IconName, InputState, ItemCard, ItemChip, ItemIcon, ItemMark, ItemRow, Label, LabelTag,
+    LineStatus, LinkedItem, Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Plan, QuestionForm,
+    QuestionFormState, QuestionLabels, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark, StateTag,
+    TimelineEvent, Trace, TraceLine,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -506,7 +506,7 @@ fn composer(window: &mut Window, cx: &mut App) -> AnyElement {
         )
         .agent(agent_menu())
         .setting(model_picker())
-        .setting(mode_picker())
+        .setting(session_settings())
         .usage(ContextUsage::new("usage", 124_000, 200_000, "62% of the context used").cost("$0.42"))
         .into_any_element()
 }
@@ -543,6 +543,83 @@ fn model_picker() -> ConfigPicker {
         },
         |_, _, _| {},
     )
+}
+
+/// The options of a session but its model, as Claude offers them: a mode, an effort, two
+/// switches.
+fn session_options() -> Vec<ConfigOption> {
+    let choice = |value: &str, name: &str| ConfigChoice {
+        value: value.into(),
+        name: name.into(),
+        description: None,
+    };
+    let select = |id: &str, name: &str, category, current: &str, values: Vec<ConfigChoice>| ConfigOption {
+        id: id.into(),
+        name: name.into(),
+        description: None,
+        category: Some(category),
+        kind: ConfigKind::Select {
+            current: current.into(),
+            options: ConfigChoices::Flat(values),
+        },
+    };
+    let switch = |id: &str, name: &str, category, current| ConfigOption {
+        id: id.into(),
+        name: name.into(),
+        description: None,
+        category: Some(category),
+        kind: ConfigKind::Boolean { current },
+    };
+    vec![
+        select(
+            "mode",
+            "Mode",
+            ConfigCategory::Mode,
+            "auto",
+            vec![
+                choice("default", "Manual"),
+                choice("accept-edits", "Accept edits"),
+                choice("plan", "Plan"),
+                choice("auto", "Auto"),
+                choice("bypass", "Bypass permissions"),
+            ],
+        ),
+        select(
+            "effort",
+            "Effort",
+            ConfigCategory::ThoughtLevel,
+            "default",
+            vec![
+                choice("low", "Low"),
+                choice("default", "Default"),
+                choice("high", "High"),
+            ],
+        ),
+        switch("fast", "Fast mode", ConfigCategory::Speed, false),
+        switch(
+            "ultracode",
+            "Ultracode",
+            ConfigCategory::Other("ultracode".into()),
+            true,
+        ),
+    ]
+}
+
+fn session_settings() -> ConfigMenu {
+    ConfigMenu::new(
+        "session-settings",
+        "Session settings",
+        session_options(),
+        |_, _, _, _| {},
+    )
+}
+
+/// The session's settings, open.
+fn config_menu_open(window: &mut Window, cx: &mut App) -> AnyElement {
+    div()
+        .w(rems(16.))
+        .child(session_settings().preview(window, cx))
+        .into_any_element()
 }
 
 fn mode_picker() -> ConfigPicker {
@@ -777,6 +854,12 @@ fn composer_stories() -> Vec<Story> {
             name: "config-pickers",
             size: size(rems(36.), rems(3.)),
             render: config_pickers,
+        },
+        Story {
+            component: "ConfigMenu",
+            name: "config-menu",
+            size: size(rems(20.), rems(24.)),
+            render: config_menu_open,
         },
         Story {
             component: "ContextUsage",

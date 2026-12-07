@@ -106,6 +106,159 @@ impl std::fmt::Debug for ConfigPicker {
     }
 }
 
+type OptionHandler = Rc<dyn Fn(&str, &ConfigValue, &mut Window, &mut App)>;
+
+/// A session's config options in one menu, opened from one button of the composer's toolbar:
+/// each option with values a titled section, its current value checked; then, after a line, each
+/// one that is on or off as a switch. The button says the first option's value, then those
+/// switched on ("Auto · Ultracode"), so the toolbar keeps its room whatever the agent offers.
+///
+/// The model keeps a [`ConfigPicker`] of its own, before it.
+#[derive(IntoElement)]
+pub struct ConfigMenu {
+    style: StyleRefinement,
+    id: ElementId,
+    label: SharedString,
+    options: Vec<ConfigOption>,
+    on_set: OptionHandler,
+}
+
+impl ConfigMenu {
+    /// `options`, in the agent's order; `label` names the button for assistive technology
+    /// ("Session settings"); `on_set` sets an option, given its id, to a value.
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        options: Vec<ConfigOption>,
+        on_set: impl Fn(&str, &ConfigValue, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            label: label.into(),
+            options,
+            on_set: Rc::new(on_set),
+        }
+    }
+
+    /// What the button says: the first option's value, then the options switched on.
+    fn summary(&self) -> String {
+        let value = self.options.iter().find_map(|option| match &option.kind {
+            ConfigKind::Select { current, options } => choices(options)
+                .into_iter()
+                .find(|choice| choice.value == *current)
+                .map(|choice| choice.name.clone()),
+            ConfigKind::Boolean { .. } => None,
+        });
+        let on = self.options.iter().filter_map(|option| match option.kind {
+            ConfigKind::Boolean { current: true } => Some(option.name.clone()),
+            _ => None,
+        });
+        value.into_iter().chain(on).collect::<Vec<_>>().join(" · ")
+    }
+
+    /// The menu: a section per option with values, lines between them, then a switch per option
+    /// on or off.
+    fn menu(options: &[ConfigOption], on_set: &OptionHandler) -> Menu {
+        let selects = options.iter().filter_map(|option| match &option.kind {
+            ConfigKind::Select {
+                current,
+                options: values,
+            } => Some((option, current, values)),
+            ConfigKind::Boolean { .. } => None,
+        });
+        let mut menu = selects.fold(Menu::new(), |menu, (option, current, values)| {
+            let item = |choice: &ConfigChoice| {
+                let (on_set, id, value) = (on_set.clone(), option.id.clone(), ConfigValue::Id(choice.value.clone()));
+                MenuItem::new(choice.name.clone())
+                    .checked(choice.value == *current)
+                    .on_click(move |_, window, cx| on_set(&id, &value, window, cx))
+            };
+            let menu = if menu.is_empty() { menu } else { menu.separator() }.header(option.name.clone());
+            match values {
+                ConfigChoices::Flat(values) => values.iter().fold(menu, |menu, choice| menu.item(item(choice))),
+                ConfigChoices::Grouped(groups) => groups.iter().enumerate().fold(menu, |menu, (index, group)| {
+                    let menu = if index == 0 { menu } else { menu.separator() };
+                    group.options.iter().fold(menu, |menu, choice| menu.item(item(choice)))
+                }),
+            }
+        });
+        let switches: Vec<_> = options
+            .iter()
+            .filter_map(|option| match option.kind {
+                ConfigKind::Boolean { current } => Some((option, current)),
+                ConfigKind::Select { .. } => None,
+            })
+            .collect();
+        if !switches.is_empty() {
+            menu = menu.separator();
+        }
+        switches.into_iter().fold(menu, |menu, (option, current)| {
+            let (on_set, id) = (on_set.clone(), option.id.clone());
+            menu.switch(option.name.clone(), current, move |on, window, cx| {
+                on_set(&id, &ConfigValue::Boolean(*on), window, cx);
+            })
+        })
+    }
+}
+
+impl ConfigMenu {
+    /// Its menu, drawn open in place: for the stories.
+    #[cfg(feature = "stories")]
+    pub(crate) fn preview(self, window: &mut Window, cx: &mut App) -> gpui_kit::AnyElement {
+        Self::menu(&self.options, &self.on_set).preview(window, cx)
+    }
+}
+
+/// Every value of an option, groups flattened.
+fn choices(options: &ConfigChoices) -> Vec<&ConfigChoice> {
+    match options {
+        ConfigChoices::Flat(choices) => choices.iter().collect(),
+        ConfigChoices::Grouped(groups) => groups.iter().flat_map(|group| &group.options).collect(),
+    }
+}
+
+impl RenderOnce for ConfigMenu {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+
+        let summary = self.summary();
+        let text = if summary.is_empty() {
+            self.label.clone()
+        } else {
+            summary.clone().into()
+        };
+        let name: SharedString = if summary.is_empty() {
+            self.label.clone()
+        } else {
+            format!("{}: {summary}", self.label).into()
+        };
+        let (options, on_set) = (self.options, self.on_set);
+        div().flex().refine_style(&style).child(DropdownMenu::new(
+            Button::new(self.id, text)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .tooltip(name),
+            move |_, _| Self::menu(&options, &on_set),
+        ))
+    }
+}
+
+impl Styled for ConfigMenu {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl std::fmt::Debug for ConfigMenu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfigMenu")
+            .field("id", &self.id)
+            .field("options", &self.options.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// How full a session's context is: a small bar and its share, and what the session cost.
 #[derive(Debug, IntoElement)]
 pub struct ContextUsage {

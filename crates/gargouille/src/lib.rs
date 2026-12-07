@@ -3,6 +3,7 @@
 //! `main.rs` only parses the command line and starts the app; everything else is here, so that
 //! tests drive the same code.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use gpui_kit::{
 
 pub mod inbox;
 pub mod item;
+pub mod live;
 pub mod sessions;
 pub mod settings;
 mod setup;
@@ -229,11 +231,16 @@ impl Workspace {
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.interrupts = None;
         self.engine = None;
+        // The last engine's items and references go with it.
+        live::install(None, cx);
         match self.setup.start_engine() {
             Ok(engine) => {
                 let bridge = Bridge::new(Arc::clone(&engine), cx);
                 let setup = Arc::clone(&self.setup);
                 let shell = cx.new(|cx| Shell::new(setup, bridge.clone(), window, cx));
+                // Set before the bridge's first round applies: the items it reads show at once.
+                let items = Rc::clone(bridge.read(cx).live());
+                live::install(Some((items, Arc::clone(&engine), shell.downgrade())), cx);
                 self.interrupts = Some(cx.subscribe_in(&bridge, window, Workspace::tell));
                 self.content = Content::Running(shell);
                 self.engine = Some(engine);

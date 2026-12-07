@@ -4054,3 +4054,192 @@ fn the_keyboard_reaches_the_changes_the_push_and_a_suggested_link(cx: &mut TestA
         [(key(12), gargouille_model::agent::LinkState::Linked)]
     );
 }
+
+// ----- items shown in text, live (#159) -----
+
+/// The chip of `reference` drawn in the window: its label and its id.
+fn chip_of(window: &Window, reference: &str) -> Option<(String, gpui_kit::ElementId)> {
+    let prefix = format!("{reference}, ");
+    window
+        .find_all_by_role(Role::Link)
+        .into_iter()
+        .filter_map(|node| Some((node.label()?.to_owned(), node.path().last()?.clone())))
+        .find(|(label, _)| label.starts_with(&prefix))
+}
+
+/// The labels of the menu items open.
+fn open_menu(window: &Window) -> Vec<String> {
+    window
+        .find_all_by_role(Role::MenuItem)
+        .iter()
+        .filter_map(|item| item.label().map(str::to_owned))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    let session = start_from_the_form(cx, window, &workspace, &dir.0);
+
+    send(
+        cx,
+        window,
+        &workspace,
+        session,
+        "Look at https://example.com/acme/widget/pull/2 and https://example.com/acme/widget/pull/5",
+    );
+    wait_until(cx, window, |window, _| chip_of(window, "acme/widget!2").is_some());
+    cx.update_window(window, |_, window, _| {
+        let (label, _) = chip_of(window, "acme/widget!2").unwrap();
+        assert_eq!(label, "acme/widget!2, Open, Change 2", "what the engine knows of it");
+        assert!(
+            chip_of(window, "acme/widget!5").is_none(),
+            "an item nobody knows stays text"
+        );
+    })
+    .unwrap();
+
+    // The source says 2 is merged, and 5 arrives: the conversation follows, without reading it again.
+    let mut merged = entry(2, Reason::Author);
+    merged.item.state = ItemState::Merged;
+    merged.item.updated_at = Timestamp(merged.item.updated_at.0 + 100);
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), merged, entry(5, Reason::Mention)];
+    let engine = engine(cx, &workspace);
+    futures::executor::block_on(engine.sync_once()).unwrap();
+    wait_until(cx, window, |window, _| {
+        chip_of(window, "acme/widget!2").is_some_and(|(label, _)| label == "acme/widget!2, Merged, Change 2")
+            && chip_of(window, "acme/widget!5").is_some()
+    });
+
+    // A right click gives the inbox row's menu: Mark done goes through the engine.
+    cx.update_window(window, |_, window, cx| {
+        let (_, chip) = chip_of(window, "acme/widget!2").unwrap();
+        window.right_click(chip, cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        open_menu(window).iter().any(|item| item == "Mark done")
+    });
+    cx.update_window(window, |_, window, cx| {
+        assert_eq!(open_menu(window), ["Open", "Mark done"]);
+        let item = window
+            .find_all_by_role(Role::MenuItem)
+            .into_iter()
+            .find(|item| item.label() == Some("Mark done"))
+            .unwrap();
+        window.click(item.path().last().unwrap().clone(), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| open_menu(window).is_empty());
+    wait_until(cx, window, |_, _| fake.done.lock().unwrap().contains(&key(2)));
+
+    // The keyboard: Shift+F10 on the chip gives the same menu, now saying it is done; Enter opens
+    // the item in its tab.
+    let chip = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            chip_of(window, "acme/widget!2").unwrap().1
+        })
+        .unwrap();
+    tab_to(cx, window, &chip);
+    cx.simulate_keystrokes(window, "shift-f10");
+    wait_until(cx, window, |window, _| {
+        open_menu(window).iter().any(|item| item == "Mark not done")
+    });
+    close_menu(cx, window);
+    tab_to(cx, window, &chip);
+    cx.simulate_keystrokes(window, "enter");
+    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget!2".to_owned(), true)));
+}
+
+#[gpui_kit::test]
+fn the_composer_suggests_the_items_gargouille_knows_after_an_at(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut ticket = entry(3, Reason::Mention);
+    ticket.item.title = "Something else".into();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author), ticket];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
+    let session = start_from_the_form(cx, window, &workspace, &dir.0);
+
+    write_in_composer(cx, window, &workspace, session, "about @change");
+    let suggested = |window: &Window| -> Vec<String> {
+        window
+            .find_all_by_role(Role::ListBoxOption)
+            .iter()
+            .filter_map(|option| option.label().map(str::to_owned))
+            .filter(|label| label.starts_with("acme/widget!"))
+            .collect()
+    };
+    wait_until(cx, window, |window, _| !suggested(window).is_empty());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            suggested(window),
+            ["acme/widget!1, Open, Change 1", "acme/widget!2, Open, Change 2"],
+            "the items whose title matches, as the inbox orders them"
+        );
+    })
+    .unwrap();
+    // Enter puts the first in the message, as itself.
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    let written = cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let panel = shell.session_panel(session).unwrap().read(cx);
+        panel.composer().read(cx).input().read(cx).value().to_string()
+    });
+    assert!(written.contains("acme/widget!1"), "{written}");
+}
+
+#[gpui_kit::test]
+fn texts_are_marked_again_when_a_project_or_a_connection_is_added(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    let setup = setup(&dir, &fake, SOURCES);
+    let sources = setup.sources.clone();
+    let (window, workspace) = open_workspace(cx, setup);
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    let revision = |cx: &mut TestAppContext| cx.update(|cx| gargouille_ui::live::references_revision(cx));
+    cx.run_until_parked();
+    let first = revision(cx);
+
+    // Marking an item done changes nothing a text names.
+    let engine = engine(cx, &workspace);
+    futures::executor::block_on(engine.mark_done(key(1), gargouille_engine::Origin::Click)).unwrap();
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(row_id(1))
+            .is_none_or(|row| row.path().contains(&group("done")))
+    });
+    cx.run_until_parked();
+    assert_eq!(revision(cx), first, "nothing to mark again");
+
+    // An item of another repository: a project texts are read against.
+    let mut other = entry(9, Reason::Mention);
+    other.item.key = ItemKey::change("fake", "example.com", "acme/gadget", 9);
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), other];
+    futures::executor::block_on(engine.sync_once()).unwrap();
+    wait_until(cx, window, |_, cx| {
+        gargouille_ui::live::references_revision(cx) != first
+    });
+    let second = revision(cx);
+
+    // A connection added: the engine starts again, on a resolver of its own.
+    std::fs::write(
+        &sources,
+        format!("{SOURCES}\n[[connection]]\nid = \"other\"\nkind = \"fake\"\nurl = \"https://example.org\"\nauth = \"none\"\n"),
+    )
+    .unwrap();
+    let before = engine_of(cx, &workspace);
+    workspace.update(cx, |workspace, cx| workspace.restart(cx));
+    wait_until(cx, window, |_, _| true);
+    assert_ne!(engine_of(cx, &workspace), before, "restarted");
+    let third = revision(cx);
+    assert_ne!(third, second, "texts are marked again with the new connection");
+    assert_ne!(third, first);
+}

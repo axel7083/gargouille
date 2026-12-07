@@ -13,9 +13,11 @@
 //! from the engine's agent events, as they say it.
 
 mod git;
+mod live;
 mod sessions;
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use futures::StreamExt as _;
@@ -27,6 +29,7 @@ use gargouille_model::{Care, ItemKey, ItemRef, ItemState, ItemType};
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
 pub use self::git::{DiffPair, DiffRead, FileChange};
+pub use self::live::{LiveItems, SUGGESTED};
 pub use self::sessions::{
     SessionList, SessionModel, SessionRow, TRANSCRIPT_PAGE, subagent_state, title as session_title,
 };
@@ -201,6 +204,8 @@ pub struct Bridge {
     unread_windows: HashSet<SessionKey>,
     /// What each session's agent last said it is doing.
     states: HashMap<SessionKey, SessionState>,
+    /// The items shown live, and the references found in text.
+    live: Rc<LiveItems>,
     /// Wakes the task applying changes: a session was opened.
     wake: mpsc::UnboundedSender<()>,
     _changes: Task<()>,
@@ -244,6 +249,7 @@ impl Bridge {
             });
             let status = cx.new(|_| SyncStatus::default());
             let sessions = cx.new(|_| SessionList::default());
+            let live = Rc::new(LiveItems::new(Arc::clone(&engine)));
             let (wake, woken) = mpsc::unbounded();
             let changes = follow_changes(Arc::clone(&engine), woken, cx);
             let status_task = follow_status(&engine, cx);
@@ -260,6 +266,7 @@ impl Bridge {
                 open_sessions: HashMap::new(),
                 unread_windows: HashSet::new(),
                 states: HashMap::new(),
+                live,
                 wake,
                 _changes: changes,
                 _status: status_task,
@@ -279,6 +286,13 @@ impl Bridge {
     #[must_use]
     pub fn inbox(&self) -> &Entity<LiveQuery> {
         &self.inbox
+    }
+
+    /// The items shown live (one entity each, kept current here) and the resolver of
+    /// references: what the app's `live` globals read.
+    #[must_use]
+    pub fn live(&self) -> &Rc<LiveItems> {
+        &self.live
     }
 
     /// Where syncing stands.
@@ -375,6 +389,12 @@ enum SessionRead {
     /// Its row only (config options, commands, usage, background list): a change named no
     /// entry.
     Head,
+}
+
+/// Whether a change of `entity` may change what texts are read against: the containers of the
+/// items known, the connections.
+fn touches_references(entity: Changed) -> bool {
+    matches!(entity, Changed::Item | Changed::Feed | Changed::Connection)
 }
 
 /// The entities a change of `entity` touches in the inbox's list.
@@ -546,6 +566,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             } else {
                 None
             };
+            let context = read_context(&engine, &touched, everything).await;
             let mut items = Vec::new();
             for key in open {
                 let name = key.to_string();
@@ -573,10 +594,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             everything = false;
             first_round = false;
             let applied = bridge.update(cx, |bridge, cx| {
-                if let Some(Ok(rows)) = rows {
-                    let rows = rows.iter().map(Row::from_inbox).collect();
-                    bridge.inbox.update(cx, |inbox, cx| inbox.set(rows, cx));
-                }
+                bridge.apply_inbox(rows, context, cx);
                 for (key, view) in items {
                     let Some(model) = bridge.items.get(&key).and_then(WeakEntity::upgrade) else {
                         continue;
@@ -595,6 +613,50 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             }
         }
     })
+}
+
+/// What texts are read against, read again only when what it holds may have changed (`touched`,
+/// or everything when changes were missed); `None` when not read.
+async fn read_context(
+    engine: &Engine,
+    touched: &[Change],
+    everything: bool,
+) -> Option<gargouille_engine::Result<gargouille_engine::ReferenceContext>> {
+    if everything || touched.iter().any(|change| touches_references(change.entity)) {
+        Some(engine.reference_context(None).await)
+    } else {
+        None
+    }
+}
+
+impl Bridge {
+    /// Applies the inbox's rows and the reference context a round read: the list, and in the
+    /// same update the items shown live; texts are marked again when what finds references
+    /// changed.
+    fn apply_inbox(
+        &mut self,
+        rows: Option<gargouille_engine::Result<Vec<InboxRow>>>,
+        context: Option<gargouille_engine::Result<gargouille_engine::ReferenceContext>>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut references = false;
+        if let Some(Ok(rows)) = rows {
+            let rows: Vec<Row> = rows.iter().map(Row::from_inbox).collect();
+            // The items in text change in the frame their rows do.
+            references |= self.live.set_rows(&rows, cx);
+            self.inbox.update(cx, |inbox, cx| inbox.set(rows, cx));
+        }
+        match context {
+            Some(Ok(context)) => references |= self.live.set_context(context),
+            Some(Err(error)) => tracing::warn!("cannot read what texts are read against: {error}"),
+            None => {}
+        }
+        if references {
+            self.live.bump();
+            // Texts are marked again, and items learned show, wherever they are drawn.
+            cx.refresh_windows();
+        }
+    }
 }
 
 /// What a round read of an open session's transcript.

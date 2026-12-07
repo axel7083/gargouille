@@ -1,0 +1,88 @@
+//! The app's item directory and reference resolver: what `gargouille-ui`'s live items (chips in
+//! Markdown, references in questions and tool output, `@` suggestions in the composer) read,
+//! fed by the engine through the bridge ([`LiveItems`]).
+//!
+//! [`install`] sets both globals when an engine starts, and takes them away before the next one
+//! (or when none starts): they hold the engine, which stops only once nothing holds it.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gargouille_engine::Engine;
+use gargouille_model::ItemKey;
+use gargouille_ui::Menu;
+use gargouille_ui::live::{Directory, ItemDirectory, ItemSnapshot, References};
+use gpui_kit::{App, Entity, WeakEntity, Window};
+
+use crate::inbox::item_menu;
+use crate::shell::Shell;
+use crate::state::LiveItems;
+
+/// The items of the app's engine: one entity each, made by the bridge ([`LiveItems`]); opened in
+/// their tab, with the inbox row's menu.
+pub struct AppDirectory {
+    live: Rc<LiveItems>,
+    engine: Arc<Engine>,
+    shell: WeakEntity<Shell>,
+}
+
+impl std::fmt::Debug for AppDirectory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppDirectory")
+            .field("live", &self.live)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AppDirectory {
+    /// The items of `live`, opened in `shell`'s tabs.
+    #[must_use]
+    pub fn new(live: Rc<LiveItems>, engine: Arc<Engine>, shell: WeakEntity<Shell>) -> Self {
+        Self { live, engine, shell }
+    }
+}
+
+/// Opens `key` in `shell`'s tab: the inbox's own way ([`Shell::open_item`]).
+fn open_in(shell: &WeakEntity<Shell>, key: &ItemKey, cx: &mut App) {
+    let _ = shell.update(cx, |shell, cx| shell.open_item(key.clone(), cx));
+}
+
+impl ItemDirectory for AppDirectory {
+    /// Only looks up: the bridge made the entity when it read the item (no entity is made
+    /// while drawing); an item the inbox does not hold is `None`.
+    fn item(&self, key: &ItemKey, _cx: &mut App) -> Option<Entity<ItemSnapshot>> {
+        self.live.item(key)
+    }
+
+    fn open(&self, key: &ItemKey, _window: &mut Window, cx: &mut App) {
+        open_in(&self.shell, key, cx);
+    }
+
+    fn menu(&self, key: &ItemKey, _window: &mut Window, _cx: &mut App) -> Menu {
+        let Some(done) = self.live.done(key) else {
+            return Menu::new();
+        };
+        let (shell, open) = (self.shell.clone(), key.clone());
+        item_menu(&self.engine, key.clone(), done, move |_, cx| open_in(&shell, &open, cx))
+    }
+
+    fn suggest(&self, query: &str, _cx: &mut App) -> Vec<ItemKey> {
+        self.live.suggest(query)
+    }
+}
+
+/// Sets the `live` globals on the engine `shell` runs on (`live` its bridge's), or takes them
+/// away (`None`: no engine runs).
+pub fn install(running: Option<(Rc<LiveItems>, Arc<Engine>, WeakEntity<Shell>)>, cx: &mut App) {
+    if let Some((live, engine, shell)) = running {
+        cx.set_global(Directory(Rc::new(AppDirectory::new(Rc::clone(&live), engine, shell))));
+        cx.set_global(References(live));
+        return;
+    }
+    if cx.has_global::<Directory>() {
+        cx.remove_global::<Directory>();
+    }
+    if cx.has_global::<References>() {
+        cx.remove_global::<References>();
+    }
+}

@@ -58,6 +58,12 @@ impl Group {
     }
 }
 
+/// Whether `row` is drawn quieter: what is marked done. What is not for the user
+/// ([`Care::Dismissed`]) is in Done too but keeps its colour, so the two stay apart.
+fn muted(row: &Row) -> bool {
+    row.done
+}
+
 /// How many rows of a group are drawn at first, and how many more each "Show more" draws: the
 /// list draws every row it holds, so a long group is drawn a page at a time.
 pub const PAGE: usize = 100;
@@ -190,6 +196,12 @@ impl InboxView {
         })
     }
 
+    /// The item at `place` in `group`, as the list holds it now.
+    fn key_at(&self, group: usize, place: usize, cx: &App) -> Option<ItemKey> {
+        let at = *self.groups.get(group)?.get(place)?;
+        self.inbox.read(cx).rows().get(at).map(|row| row.key.clone())
+    }
+
     fn render_row(&self, row: &Row, keyboard: bool, cx: &mut Context<Self>) -> ItemRow {
         let key = row.key.clone();
         let id: SharedString = format!("row-{}", row.key).into();
@@ -203,8 +215,7 @@ impl InboxView {
             .meta(row.meta.clone())
             .selected(selected)
             .highlighted(selected && keyboard)
-            // Done, or not for the user: quieter, as in its group.
-            .muted(Group::of(row) == Group::Done)
+            .muted(muted(row))
             .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
             .context_menu(move |_, _| {
                 let (view, open) = (weak.clone(), menu_key.clone());
@@ -273,24 +284,28 @@ impl Render for InboxView {
                 .child(Empty::new(id, IconName::Inbox, title).description(description));
         }
         let keyboard = ListBox::shows_focus(&self.focus, window);
-        let rows = inbox.rows().to_vec();
-        let mut grouped = GroupedList::new("inbox-rows", text("inbox.list"));
-        for group in Group::ALL {
+        let selected = self.selected_place(inbox.rows());
+        // Only the rows drawn are copied out of the list: the open groups', up to their page.
+        let drawn: [Vec<Row>; 3] = Group::ALL.map(|group| {
             let at = group as usize;
-            let members = &self.groups[at];
-            let open = self.open[at];
-            // A folded group's rows are neither drawn nor built.
-            let views: Vec<_> = if open {
-                members
+            if self.open[at] {
+                self.groups[at]
                     .iter()
                     .take(self.shown[at])
-                    .filter_map(|&row| rows.get(row))
-                    .map(|row| self.render_row(row, keyboard, cx))
+                    .filter_map(|&row| inbox.rows().get(row).cloned())
                     .collect()
             } else {
                 Vec::new()
-            };
-            let hidden = members.len().saturating_sub(self.shown[at]);
+            }
+        });
+        let mut grouped = GroupedList::new("inbox-rows", text("inbox.list"));
+        for (group, rows) in Group::ALL.into_iter().zip(drawn) {
+            let at = group as usize;
+            let count = self.groups[at].len();
+            let open = self.open[at];
+            // A folded group's rows are neither drawn nor built.
+            let views: Vec<_> = rows.iter().map(|row| self.render_row(row, keyboard, cx)).collect();
+            let hidden = count.saturating_sub(self.shown[at]);
             let more = (open && hidden > 0).then(|| {
                 let label = rust_i18n::t!("inbox.more", count = hidden.min(PAGE)).into_owned();
                 Button::new(
@@ -305,7 +320,7 @@ impl Render for InboxView {
                 ElementId::Name(format!("inbox-group-{}", group.id()).into()),
                 text(&format!("inbox.group.{}", group.id())),
             )
-            .count(members.len())
+            .count(count)
             .open(open)
             .on_toggle(cx.listener(move |view, open: &bool, _, cx| view.set_open(group, *open, cx)))
             .rows(views);
@@ -314,21 +329,48 @@ impl Render for InboxView {
             }
             grouped = grouped.group(part);
         }
-        let selected = self.selected_place(&rows);
-        let places = self.groups.clone();
-        let keys: Vec<ItemKey> = rows.into_iter().map(|row| row.key).collect();
         div().id("inbox").size_full().child(grouped.keys(
             &self.focus,
             selected,
-            cx.listener(move |view, &(group, place): &(usize, usize), _, cx| {
-                if let Some(key) = places
-                    .get(group)
-                    .and_then(|members| members.get(place))
-                    .and_then(|&row| keys.get(row))
-                {
-                    view.select(key.clone(), cx);
+            cx.listener(|view, &(group, place): &(usize, usize), _, cx| {
+                if let Some(key) = view.key_at(group, place, cx) {
+                    view.select(key, cx);
                 }
             }),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gargouille_model::{ItemState, ItemType};
+
+    use super::*;
+
+    fn row(care: Care, done: bool) -> Row {
+        Row {
+            key: ItemKey::change("fake", "example.com", "acme/widget", 1),
+            title: "Change 1".into(),
+            item_type: ItemType::PullRequest,
+            state: ItemState::Open,
+            care,
+            meta: SharedString::default(),
+            done,
+        }
+    }
+
+    #[test]
+    fn only_what_is_marked_done_is_muted() {
+        let dismissed = row(Care::Dismissed, false);
+        let done = row(Care::NeedsMe, true);
+        assert_eq!((Group::of(&dismissed), Group::of(&done)), (Group::Done, Group::Done));
+        assert!(!muted(&dismissed), "not for the user: in Done, its normal colour");
+        assert!(muted(&done), "marked done: quieter");
+        assert!(
+            muted(&row(Care::Dismissed, true)),
+            "a dismissed row marked done is muted"
+        );
+        assert!(!muted(&row(Care::NeedsMe, false)));
+        assert!(!muted(&row(Care::Later, false)));
     }
 }

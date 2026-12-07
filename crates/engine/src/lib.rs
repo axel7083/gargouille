@@ -175,6 +175,14 @@ pub enum Error {
     /// The session does not work in git: it was started without a worktree.
     #[error("{0} does not work in git")]
     NoWorktree(SessionKey),
+    /// Gargouille's git answered more than it reads (a diff over 32 MiB): ended, nothing kept.
+    #[error("git: {what} answered more than {limit} bytes")]
+    GitTooLarge {
+        /// What ran.
+        what: String,
+        /// The most it reads, in bytes.
+        limit: u64,
+    },
 }
 
 impl From<gargouille_agent::Error> for Error {

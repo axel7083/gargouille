@@ -14,8 +14,8 @@ use gargouille_engine::TokenStore;
 use gargouille_model::agent::SessionKey;
 use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Section, Timestamp};
 use gargouille_source::{
-    Account, ConnectionConfig, Connector, FeedConfig, FeedKind, FeedState, Fetched, Poll, Receipt, Secrets, SourceKind,
-    Target, Validator,
+    Account, ChangeRequest, ConnectionConfig, Connector, FeedConfig, FeedKind, FeedState, Fetched, GitAccess, Poll,
+    Receipt, Secrets, SourceKind, Target, Validator,
 };
 use gargouille_ui::SidePanelWidth;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -27,6 +27,10 @@ use gpui_kit::{AnyWindowHandle, App, AppContext as _, Pixels, Rems, Role, TestAp
 struct Fake {
     entries: Mutex<Vec<FeedEntry>>,
     done: Mutex<Vec<ItemKey>>,
+    /// Where its repositories are, for Gargouille's git: a bare repository's `file://` URL.
+    git_base: Mutex<Option<String>>,
+    /// The pull requests opened through it, by repository.
+    opened: Mutex<Vec<(String, ChangeRequest)>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -60,6 +64,20 @@ impl SourceKind for FakeKind {
 
     fn connect(&self, _: &ConnectionConfig, _: &dyn Secrets) -> gargouille_source::Result<Arc<dyn Connector>> {
         Ok(Arc::new(FakeConnector(Arc::clone(&self.0))))
+    }
+
+    fn git_access(&self, _: &ConnectionConfig) -> Option<GitAccess> {
+        self.0.git_base.lock().unwrap().clone().map(|base_url| GitAccess {
+            base_url,
+            username: "x-access-token",
+            change_refs: "refs/pull",
+        })
+    }
+
+    /// `https://example.com/acme/widget/pull/<n>`.
+    fn parse_link(&self, text: &str) -> Option<ItemKey> {
+        let number = text.trim().strip_prefix("https://example.com/acme/widget/pull/")?;
+        number.parse().ok().map(key)
     }
 }
 
@@ -106,6 +124,20 @@ impl Connector for FakeConnector {
     fn perform<'a>(&'a self, target: &'a Target, _: &'a Action) -> BoxFuture<'a, gargouille_source::Result<Receipt>> {
         self.0.done.lock().unwrap().push(target.key.clone());
         Box::pin(async { Ok(Receipt::default()) })
+    }
+
+    /// Pull request 33.
+    fn open_change<'a>(
+        &'a self,
+        repository: &'a str,
+        change: &'a ChangeRequest,
+    ) -> BoxFuture<'a, gargouille_source::Result<Item>> {
+        self.0
+            .opened
+            .lock()
+            .unwrap()
+            .push((repository.to_owned(), change.clone()));
+        Box::pin(async { Ok(entry(33, Reason::Author).item) })
     }
 }
 
@@ -206,6 +238,16 @@ kind = "notifications"
 
 /// The app's files in `dir`, with `sources` as `sources.toml`; the fake source, an in-memory vault.
 fn setup(dir: &TempDir, fake: &Arc<Fake>, sources: &str) -> Arc<Setup> {
+    setup_with_git(dir, fake, sources, Vec::new())
+}
+
+/// [`setup`], Gargouille's git run with `git_environment`.
+fn setup_with_git(
+    dir: &TempDir,
+    fake: &Arc<Fake>,
+    sources: &str,
+    git_environment: Vec<(String, String)>,
+) -> Arc<Setup> {
     let path = dir.0.join("sources.toml");
     std::fs::write(&path, sources).unwrap();
     Arc::new(Setup {
@@ -216,6 +258,7 @@ fn setup(dir: &TempDir, fake: &Arc<Fake>, sources: &str) -> Arc<Setup> {
         kinds: vec![Arc::new(FakeKind(Arc::clone(fake)))],
         vault: Arc::new(FakeVault::default()),
         poll_interval: Duration::from_secs(3600),
+        git_environment,
     })
 }
 
@@ -2965,4 +3008,614 @@ fn the_keyboard_reaches_the_config_options_and_the_background_work(cx: &mut Test
     wait_until(cx, window, |window, _| {
         window.try_find(child(terminal, "text")).is_some()
     });
+}
+
+// ----- sessions working in git: a bare repository as the forge (a `file://` URL), never the
+// network; a scratch `HOME` and git configuration keep the user's out, for the app's git and
+// for the fake agent's -----
+
+/// A scratch git configuration; a forge, bare `acme/widget` with `main` and pull request 1's head
+/// (a commit on top); the user's clone of it.
+struct Forge {
+    dir: TempDir,
+}
+
+impl Forge {
+    fn new() -> Self {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(dir.0.join("home")).unwrap();
+        std::fs::write(
+            dir.0.join("gitconfig"),
+            "[init]\n\tdefaultBranch = main\n[user]\n\tname = Test\n\temail = test@example.com\n\
+             [protocol \"file\"]\n\tallow = always\n[advice]\n\tdetachedHead = false\n",
+        )
+        .unwrap();
+        let forge = Self { dir };
+        let seed = forge.dir.0.join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        forge.run(&seed, &["init", "-q"]);
+        std::fs::write(seed.join("README.md"), "widget\n").unwrap();
+        forge.run(&seed, &["add", "-A"]);
+        forge.run(&seed, &["commit", "-qm", "first"]);
+        let bare = forge.bare();
+        std::fs::create_dir_all(&bare).unwrap();
+        forge.run(&bare, &["init", "-q", "--bare"]);
+        forge.run(&seed, &["push", "-q", bare.to_str().unwrap(), "main"]);
+        std::fs::write(seed.join("fix.txt"), "the fix\n").unwrap();
+        forge.run(&seed, &["add", "-A"]);
+        forge.run(&seed, &["commit", "-qm", "the fix"]);
+        forge.run(&seed, &["push", "-q", bare.to_str().unwrap(), "HEAD:refs/pull/1/head"]);
+        let url = format!("{}acme/widget.git", forge.base_url());
+        forge.run(&forge.dir.0, &["clone", "-q", &url, "clone"]);
+        forge
+    }
+
+    /// What keeps the user's git configuration out.
+    fn environment(&self) -> Vec<(String, String)> {
+        vec![
+            ("HOME".into(), self.dir.0.join("home").display().to_string()),
+            (
+                "GIT_CONFIG_GLOBAL".into(),
+                self.dir.0.join("gitconfig").display().to_string(),
+            ),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ]
+    }
+
+    /// Runs git in `dir`; what it printed.
+    fn run(&self, dir: &std::path::Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .envs(self.environment())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    fn bare(&self) -> PathBuf {
+        self.dir.0.join("remote").join("acme").join("widget.git")
+    }
+
+    fn clone(&self) -> PathBuf {
+        self.dir.0.join("clone")
+    }
+
+    /// Where its repositories are: a `file://` URL ending with `/`.
+    fn base_url(&self) -> String {
+        let path = self.dir.0.join("remote").display().to_string().replace('\\', "/");
+        if path.starts_with('/') {
+            format!("file://{path}/")
+        } else {
+            format!("file:///{path}/")
+        }
+    }
+}
+
+/// The window on the fake source reaching `forge` with git, with `entries`; the fake agent (as
+/// `fake`, with `args`) running git with the scratch configuration.
+fn open_on_forge(
+    cx: &mut TestAppContext,
+    forge: &Forge,
+    entries: Vec<FeedEntry>,
+    args: &[&str],
+) -> (TempDir, Arc<Fake>, AnyWindowHandle, gpui_kit::Entity<Workspace>) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = entries;
+    *fake.git_base.lock().unwrap() = Some(forge.base_url());
+    let mut file = gargouille_engine::AgentsFile::open(&dir.0.join("agents.toml")).unwrap();
+    file.set_agent(&gargouille_engine::NewAgent {
+        id: "fake".into(),
+        name: "Fake".into(),
+        command: fake_agent().display().to_string(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        env: forge.environment(),
+    })
+    .unwrap();
+    file.set_default(Some("fake")).unwrap();
+    file.save().unwrap();
+    let (window, workspace) = open_workspace(cx, setup_with_git(&dir, &fake, SOURCES, forge.environment()));
+    (dir, fake, window, workspace)
+}
+
+/// A session about pull request 1, started through the engine in a worktree of `forge`'s clone
+/// at `at`, opened in its tab.
+fn start_in_git(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &gpui_kit::Entity<Workspace>,
+    forge: &Forge,
+    at: gargouille_model::agent::WorktreeAt,
+) -> SessionKey {
+    use gargouille_model::agent::{SessionAbout, StartOptions, WorktreeRequest};
+    let engine = engine(cx, workspace);
+    let key = futures::executor::block_on(engine.start_session(
+        "fake".into(),
+        forge.clone(),
+        StartOptions {
+            about: Some(SessionAbout::Item(key(1))),
+            worktree: Some(WorktreeRequest {
+                connection: "fake".into(),
+                repository: "acme/widget".into(),
+                at,
+            }),
+            ..StartOptions::default()
+        },
+    ))
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().clone();
+        shell.update(cx, |shell, cx| shell.open_session(key, window, cx));
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    key
+}
+
+/// Where session `key` works.
+fn worktree_of(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>, key: SessionKey) -> PathBuf {
+    futures::executor::block_on(engine(cx, workspace).worktree(key))
+        .unwrap()
+        .expect("it works in a worktree")
+        .path
+}
+
+/// Sends `prompt` from the composer and waits for its turn's end, and the snapshots the session
+/// shows to be `snapshots`.
+fn turn(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &gpui_kit::Entity<Workspace>,
+    key: SessionKey,
+    prompt: &str,
+    snapshots: usize,
+) {
+    let model = session_model(cx, workspace, key);
+    let before = cx.update(|cx| model.read(cx).entries().len());
+    send(cx, window, workspace, key, prompt);
+    wait_until(cx, window, |_, cx| {
+        let model = model.read(cx);
+        model.entries().len() > before
+            && matches!(model.state(), Some(gargouille_model::agent::SessionState::Idle { .. }))
+            && model.snapshots().len() == snapshots
+    });
+}
+
+/// The value of the text field `id`, as last drawn.
+fn value_in(window: &Window, id: &'static str) -> String {
+    let id = gpui_kit::ElementId::from(id);
+    window
+        .elements()
+        .iter()
+        .filter(|element| element.path().contains(&id))
+        .find_map(|element| element.value().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Writes `text` in the text field `id`, over what it holds.
+fn write_in(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str, text: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.click(id, cx);
+        window.press(&format!("{SECONDARY}-a"), cx);
+        window.input(text, cx);
+    })
+    .unwrap();
+}
+
+/// The id of linked item `number`'s row in the details.
+fn link_row(number: u64) -> String {
+    format!("link-{}", key(number))
+}
+
+/// The links of session `key`, as stored: each item's number and where it stands.
+fn links_of(
+    cx: &mut TestAppContext,
+    workspace: &gpui_kit::Entity<Workspace>,
+    key: SessionKey,
+) -> Vec<(ItemKey, gargouille_model::agent::LinkState)> {
+    futures::executor::block_on(engine(cx, workspace).session_links(key))
+        .unwrap()
+        .into_iter()
+        .map(|link| (link.item, link.state))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_session_from_a_pull_request_works_in_a_worktree_at_its_head(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let (_dir, _fake, window, workspace) = open_on_forge(cx, &forge, vec![entry(1, Reason::ReviewRequested)], &[]);
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("item-work").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    cx.update_window(window, |_, window, cx| window.click("item-work", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("new-session-where").is_some());
+    // Where it works: at the pull request's head, unless the user says otherwise.
+    cx.update_window(window, |_, window, _| {
+        let choice = window.find("new-session-where");
+        assert_eq!(choice.role(), Some(Role::RadioGroup));
+        assert_eq!(choice.label(), Some("Where the agent works"));
+        let group = gpui_kit::ElementId::from("new-session-where");
+        let options: Vec<(String, Option<bool>)> = window
+            .elements()
+            .iter()
+            .filter(|element| {
+                element.path().contains(&group)
+                    && matches!(element.path().last(), Some(gpui_kit::ElementId::Integer(_)))
+            })
+            .map(|option| (option.label().unwrap_or_default().to_owned(), option.checked()))
+            .collect();
+        assert_eq!(
+            options,
+            [
+                ("In a worktree at its head".to_owned(), Some(true)),
+                ("In a worktree at the default branch".to_owned(), Some(false)),
+                ("In the clone itself".to_owned(), Some(false)),
+                ("In the folder, without git".to_owned(), Some(false)),
+            ]
+        );
+    })
+    .unwrap();
+    write_in(
+        cx,
+        window,
+        "new-session-folder-input",
+        &forge.clone().display().to_string(),
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .unwrap();
+
+    let worktree = futures::executor::block_on(engine(cx, &workspace).worktree(key))
+        .unwrap()
+        .expect("it works in a worktree");
+    assert!(worktree.created);
+    assert_ne!(worktree.path, worktree.clone);
+    assert_eq!(
+        forge.run(&worktree.path, &["rev-parse", "HEAD"]),
+        forge.run(&forge.bare(), &["rev-parse", "refs/pull/1/head"]),
+        "at the pull request's head"
+    );
+    // Its details say where: the worktree, its branch, the clone.
+    let branch = worktree.branch.clone().unwrap();
+    wait_until(cx, window, |window, _| painted(window).contains(&branch));
+    cx.update_window(window, |_, window, _| {
+        let text = painted(window);
+        assert!(text.contains(&worktree.clone.display().to_string()), "{text}");
+        assert!(text.contains("acme/widget · fake"), "{text}");
+    })
+    .unwrap();
+
+    // The agent runs there.
+    turn(cx, window, &workspace, key, "run git rev-parse --show-toplevel", 0);
+    let model = session_model(cx, &workspace, key);
+    let (seq, ()) = find_entry(cx, &model, |entry| match entry {
+        gargouille_model::agent::Entry::ToolCall(_) => Some(()),
+        _ => None,
+    })
+    .unwrap();
+    let said = futures::executor::block_on(engine(cx, &workspace).tool_call_content(key, seq))
+        .unwrap()
+        .unwrap();
+    let name = worktree.path.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(format!("{said:?}").contains(&name), "{said:?}");
+}
+
+#[gpui_kit::test]
+fn the_changes_view_shows_what_the_turns_changed_from_where_it_started(cx: &mut TestAppContext) {
+    use gargouille_model::agent::SnapshotPoint::{Base, Now, Snapshot};
+    let forge = Forge::new();
+    let (_dir, _fake, window, workspace) = open_on_forge(cx, &forge, Vec::new(), &[]);
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_git(
+        cx,
+        window,
+        &workspace,
+        &forge,
+        gargouille_model::agent::WorktreeAt::Change(1),
+    );
+    let model = session_model(cx, &workspace, key);
+    let path = worktree_of(cx, &workspace, key);
+    let file = |index: usize| child_of(&format!("session-changes-file-{index}"), "row");
+
+    // Nothing changed yet.
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-view-changes").is_some()
+    });
+    cx.update_window(window, |_, window, cx| window.click("session-view-changes", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-changes-none").is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("session-changes").role(), Some(Role::Region));
+        assert_eq!(
+            window.find("session-changes-from").label(),
+            Some("From: where it started")
+        );
+        assert_eq!(window.find("session-changes-to").label(), Some("To: now"));
+    })
+    .unwrap();
+
+    // A turn changes a file: from where it started to now, by default.
+    std::fs::write(path.join("notes.txt"), "the agent's notes\n").unwrap();
+    cx.update_window(window, |_, window, cx| window.click("session-view-conversation", cx))
+        .unwrap();
+    turn(cx, window, &workspace, key, "hello", 1);
+    cx.update_window(window, |_, window, cx| window.click("session-view-changes", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(file(0))
+            .is_some_and(|row| row.label() == Some("notes.txt +1 −0"))
+    });
+    // Read once more when the snapshot appeared; not when the view is shown again.
+    cx.update_window(window, |_, window, cx| {
+        window.click("session-view-conversation", cx);
+        window.render_frame(cx);
+        window.click("session-view-changes", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.update(|cx| model.read(cx).diffs_read().to_vec()),
+        [(Base, Now), (Base, Now)]
+    );
+
+    // Another turn: the view, open, follows.
+    std::fs::write(path.join("README.md"), "widget, cached\n").unwrap();
+    cx.update_window(window, |_, window, cx| window.click("session-view-conversation", cx))
+        .unwrap();
+    turn(cx, window, &workspace, key, "hello", 2);
+    cx.update_window(window, |_, window, cx| window.click("session-view-changes", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(file(0))
+            .is_some_and(|row| row.label() == Some("README.md +1 −1"))
+            && window
+                .try_find(file(1))
+                .is_some_and(|row| row.label() == Some("notes.txt +1 −0"))
+    });
+
+    // From the first snapshot to the second: the second turn's change alone, read once.
+    let from = menu_items(cx, window, "session-changes-from");
+    assert_eq!(labels(&from), ["Where it started", "Snapshot 1", "Snapshot 2"]);
+    cx.update_window(window, |_, window, cx| window.click(from[1].1.clone(), cx))
+        .unwrap();
+    let to = menu_items(cx, window, "session-changes-to");
+    assert_eq!(labels(&to), ["Snapshot 2", "Now"], "only what comes after the start");
+    cx.update_window(window, |_, window, cx| window.click(to[0].1.clone(), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(file(0))
+            .is_some_and(|row| row.label() == Some("README.md +1 −1"))
+            && window.try_find(file(1)).is_none()
+    });
+    let reads = cx.update(|cx| model.read(cx).diffs_read().to_vec());
+    assert_eq!(
+        reads.iter().filter(|pair| **pair == (Snapshot(1), Snapshot(2))).count(),
+        1,
+        "{reads:?}"
+    );
+    // A few files: each shows its patch; a click folds it.
+    let diff = child_of("session-changes-file-0", "diff");
+    assert_eq!(expanded_of(cx, window, file(0)), Some(true));
+    assert!(shown(cx, window, diff.clone()));
+    cx.update_window(window, |_, window, cx| window.click(file(0), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find(diff.clone()).is_none());
+    assert_eq!(expanded_of(cx, window, file(0)), Some(false));
+}
+
+/// Whether element `id` says it is expanded.
+fn expanded_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: gpui_kit::ElementId) -> Option<bool> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.find(id).expanded()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_link_the_agent_suggests_is_linked_or_dismissed_from_the_details(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let session = start_from_the_form(cx, window, &workspace, &dir.0);
+
+    send(
+        cx,
+        window,
+        &workspace,
+        session,
+        "tool opened https://example.com/acme/widget/pull/12 and https://example.com/acme/widget/pull/13",
+    );
+    let (twelve, thirteen) = (link_row(12), link_row(13));
+    wait_until(cx, window, |window, _| {
+        window.try_find(child_of(&twelve, "link")).is_some()
+            && window.try_find(child_of(&thirteen, "dismiss")).is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find(twelve.clone()).label(),
+            Some("acme/widget!12, suggested, named by the agent")
+        );
+        assert_eq!(
+            window.find(child_of(&twelve, "link")).label(),
+            Some("Link acme/widget!12")
+        );
+        assert_eq!(
+            window.find(child_of(&thirteen, "dismiss")).label(),
+            Some("Dismiss acme/widget!13")
+        );
+    })
+    .unwrap();
+    // Nothing is linked without the user.
+    assert!(
+        links_of(cx, &workspace, session)
+            .iter()
+            .all(|(_, state)| *state == gargouille_model::agent::LinkState::Suggested)
+    );
+
+    cx.update_window(window, |_, window, cx| window.click(child_of(&twelve, "link"), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find(child_of(&twelve, "link")).is_none() && window.try_find(twelve.clone()).is_some()
+    });
+    cx.update_window(window, |_, window, cx| window.click(child_of(&thirteen, "dismiss"), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find(thirteen.clone()).is_none());
+    assert_eq!(
+        links_of(cx, &workspace, session),
+        [
+            (key(12), gargouille_model::agent::LinkState::Linked),
+            (key(13), gargouille_model::agent::LinkState::Dismissed),
+        ]
+    );
+    // A linked item opens in its tab.
+    cx.update_window(window, |_, window, cx| window.click(twelve.clone(), cx))
+        .unwrap();
+    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget!12".to_owned(), true)));
+}
+
+#[gpui_kit::test]
+fn a_session_pushes_and_opens_a_pull_request_on_the_users_click(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let (_dir, fake, window, workspace) = open_on_forge(cx, &forge, Vec::new(), &[]);
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_git(
+        cx,
+        window,
+        &workspace,
+        &forge,
+        gargouille_model::agent::WorktreeAt::DefaultBranch,
+    );
+    let path = worktree_of(cx, &workspace, key);
+    std::fs::write(path.join("fix.rs"), "fn fixed() {}\n").unwrap();
+    forge.run(&path, &["add", "-A"]);
+    forge.run(&path, &["commit", "-qm", "the fix"]);
+
+    wait_until(cx, window, |window, _| window.try_find("session-push").is_some());
+    cx.update_window(window, |_, window, cx| window.click("session-push", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("push-branch-input").is_some());
+    // The base: the default branch, as the forge says.
+    wait_until(cx, window, |window, _| !value_in(window, "push-base-input").is_empty());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(value_in(window, "push-base-input"), "main");
+    })
+    .unwrap();
+
+    // A branch git refuses: said on the branch, nothing pushed.
+    write_in(cx, window, "push-branch-input", "-bad");
+    cx.update_window(window, |_, window, cx| {
+        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find(child("push-branch", "error")).is_some()
+    });
+
+    write_in(cx, window, "push-branch-input", "fix-cache");
+    write_in(cx, window, "push-title-input", "Fix the cache");
+    cx.update_window(window, |_, window, cx| {
+        window.click(gpui_kit::ElementId::from(("dialog-action", 2usize)), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-pushed").is_some());
+    cx.update_window(window, |_, window, _| {
+        let pushed = window.find("session-pushed");
+        assert_eq!(pushed.role(), Some(Role::Status));
+        assert_eq!(pushed.label(), Some("Pushed to fix-cache, and opened acme/widget!33"));
+        assert!(window.try_find("push-branch-input").is_none(), "the form closed");
+    })
+    .unwrap();
+    assert_eq!(
+        forge.run(&forge.bare(), &["rev-parse", "refs/heads/fix-cache"]),
+        forge.run(&path, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        fake.opened.lock().unwrap().clone(),
+        [(
+            "acme/widget".to_owned(),
+            ChangeRequest {
+                head: "fix-cache".into(),
+                base: "main".into(),
+                title: "Fix the cache".into(),
+                body: String::new(),
+            }
+        )]
+    );
+    // Linked to the session, and opened in its tab.
+    wait_until(cx, window, |window, _| window.try_find(link_row(33)).is_some());
+    cx.update_window(window, |_, window, cx| window.click("session-pushed-open", cx))
+        .unwrap();
+    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget!33".to_owned(), true)));
+}
+
+#[gpui_kit::test]
+fn the_keyboard_reaches_the_changes_the_push_and_a_suggested_link(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let (_dir, _fake, window, workspace) = open_on_forge(cx, &forge, Vec::new(), &[]);
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let session = start_in_git(
+        cx,
+        window,
+        &workspace,
+        &forge,
+        gargouille_model::agent::WorktreeAt::Change(1),
+    );
+    turn(
+        cx,
+        window,
+        &workspace,
+        session,
+        "tool see https://example.com/acme/widget/pull/12",
+        0,
+    );
+    let twelve = link_row(12);
+    wait_until(cx, window, |window, _| {
+        window.try_find(child_of(&twelve, "link")).is_some()
+    });
+
+    tab_to(cx, window, &"session-view-changes".into());
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-changes").is_some());
+    for id in [
+        gpui_kit::ElementId::from("session-changes-from"),
+        "session-changes-to".into(),
+        "session-changes-refresh".into(),
+        "session-push".into(),
+        child_of(&twelve, "dismiss"),
+    ] {
+        tab_to(cx, window, &id);
+    }
+    tab_to(cx, window, &child_of(&twelve, "link"));
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find(child_of(&twelve, "link")).is_none()
+    });
+    assert_eq!(
+        links_of(cx, &workspace, session),
+        [(key(12), gargouille_model::agent::LinkState::Linked)]
+    );
 }

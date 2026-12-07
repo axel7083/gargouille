@@ -1,5 +1,6 @@
-//! What the details panel says of an open session: where it runs, how full its context is and
-//! what it cost, its sub-agents, and what it runs in the background. Drawn from the session's
+//! What the details panel says of an open session: where it runs (in git: its worktree, its
+//! branch, the clone, its snapshots), how full its context is and what it cost, its sub-agents,
+//! and what it runs in the background. Drawn from the session's
 //! shared [`SessionModel`]; every action goes through the engine.
 //!
 //! A terminal's output is read only when the user opens it (`engine.terminal_output`), again when
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use gargouille_engine::Engine;
 use gargouille_model::agent::{
     BackgroundWork, Entry, ExitStatus, SessionAbout, SessionKey, SessionState, SessionStatus, SessionSummary, Terminal,
-    ToolCall, ToolStatus, TranscriptEntry, Usage,
+    ToolCall, ToolStatus, TranscriptEntry, Usage, Worktree,
 };
 use gargouille_ui::{
     AgentStatus, Alert, AlertVariant, Button, ButtonVariant, Collapsible, DescriptionList, IconName, Item, ItemSize,
@@ -252,7 +253,11 @@ impl SessionDetails {
         self.cancelling(format!("subagent:{}", child.0), call, cx);
     }
 
-    fn render_summary(summary: &SessionSummary, usage: Option<&Usage>) -> DescriptionList {
+    fn render_summary(
+        summary: &SessionSummary,
+        usage: Option<&Usage>,
+        git: Option<(&Worktree, usize)>,
+    ) -> DescriptionList {
         let status = text(match summary.status {
             SessionStatus::Open => "session.status.open",
             SessionStatus::Detached => "session.status.detached",
@@ -264,6 +269,24 @@ impl SessionDetails {
             .item(text("session.details.status"), status);
         if let Some(SessionAbout::Item(key)) = &summary.about {
             list = list.item(text("session.details.about"), reference(key));
+        }
+        if let Some((worktree, snapshots)) = git {
+            list = list
+                .item(
+                    text("session.details.repository"),
+                    format!("{} · {}", worktree.repository, worktree.connection),
+                )
+                .item(
+                    text("session.details.branch"),
+                    worktree
+                        .branch
+                        .clone()
+                        .map_or_else(|| text("session.details.in_clone"), SharedString::from),
+                );
+            if worktree.created {
+                list = list.item(text("session.details.clone"), worktree.clone.display().to_string());
+            }
+            list = list.item(text("session.details.snapshots"), snapshots.to_string());
         }
         if let Some(usage) = usage {
             list = list.item(text("session.details.context"), context_said(usage));
@@ -735,13 +758,17 @@ fn code_block(shown: &str, cut: bool) -> String {
 
 impl Render for SessionDetails {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (summary, usage, children, listed) = {
+        let (summary, usage, children, listed, git) = {
             let model = self.model.read(cx);
             (
                 model.summary().cloned(),
                 model.usage().cloned(),
                 model.subagents().map(<[SessionSummary]>::to_vec),
                 model.background().map(<[BackgroundWork]>::to_vec),
+                model
+                    .worktree()
+                    .cloned()
+                    .map(|worktree| (worktree, model.snapshots().len())),
             )
         };
         div()
@@ -749,7 +776,13 @@ impl Render for SessionDetails {
             .flex()
             .flex_col()
             .gap(Space::Md)
-            .children(summary.map(|summary| Self::render_summary(&summary, usage.as_ref())))
+            .children(summary.map(|summary| {
+                Self::render_summary(
+                    &summary,
+                    usage.as_ref(),
+                    git.as_ref().map(|(worktree, snapshots)| (worktree, *snapshots)),
+                )
+            }))
             .children(
                 children
                     .filter(|children| !children.is_empty())

@@ -394,6 +394,23 @@ fn a_session_works_at_the_default_branch_or_in_the_clone_itself() {
     ));
 }
 
+/// What the app asks before offering git: whether a connection's repositories are reached, and
+/// the default branch a pull request goes into.
+#[test]
+fn the_app_reads_whether_git_reaches_a_connection_and_its_default_branch() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    assert!(engine.reaches_with_git("forge"));
+    assert!(!engine.reaches_with_git("nowhere"));
+    let key = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
+    assert_eq!(block_on(engine.default_branch(key)).unwrap(), "main");
+    let plain = block_on(engine.start_session("fake".into(), setup.clone.clone(), StartOptions::default())).unwrap();
+    assert!(matches!(
+        block_on(engine.default_branch(plain)),
+        Err(crate::Error::NoWorktree(session)) if session == plain
+    ));
+}
+
 /// A start that fails leaves no worktree, branch or ref behind.
 #[test]
 fn a_failed_start_leaves_no_worktree_behind() {

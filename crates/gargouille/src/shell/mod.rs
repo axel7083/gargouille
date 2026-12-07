@@ -24,7 +24,8 @@ use self::tabs::Tabs;
 use crate::inbox::{InboxView, OpenItem};
 use crate::item::ItemPanel;
 use crate::sessions::{
-    OpenSession, SessionDetails, SessionPanel, SessionsView, StartSession, StartedSession, new_session,
+    About, OpenHandler, OpenSession, SessionDetails, SessionPanel, SessionsView, StartSession, StartedSession,
+    linked_items, new_session,
 };
 use crate::state::{Bridge, ItemModel, SessionModel, reference, session_title};
 use crate::status::StatusBarView;
@@ -87,8 +88,9 @@ struct SessionTab {
     /// Its details, on the right: sub-agents, background work.
     details: Entity<SessionDetails>,
     _model: Subscription,
-    /// Its panel and details open sessions too: a sub-agent, a parent.
-    _opens: [Subscription; 2],
+    /// Its panel and details open sessions too: a sub-agent, a parent; its panel an item (a pull
+    /// request opened).
+    _opens: [Subscription; 3],
 }
 
 /// Something open in a tab: an item or a session. Views join them later.
@@ -310,6 +312,7 @@ impl Shell {
             cx.subscribe_in(&details, window, |shell, _, OpenSession(key), window, cx| {
                 shell.open_session(*key, window, cx);
             }),
+            cx.subscribe(&panel, |shell, _, OpenItem(key), cx| shell.open_item(key.clone(), cx)),
         ];
         // Its tab shows the session as it is now; a session deleted closes its tab.
         let observe = cx.observe(&model, |shell, model, cx| {
@@ -338,6 +341,20 @@ impl Shell {
     /// started.
     pub fn new_session(&mut self, about: Option<&ItemKey>, window: &mut Window, cx: &mut Context<Self>) {
         let shell: WeakEntity<Self> = cx.entity().downgrade();
+        // In git when its connection's repositories are reached: the item's tab read it.
+        let about = about.map(|key| {
+            let connection = self.tabs.iter().find_map(|tab| match tab {
+                OpenTab::Item(tab) if &tab.key == key => {
+                    tab.model.read(cx).view().map(|view| view.row.item.connection.clone())
+                }
+                _ => None,
+            });
+            let engine = self.bridge.read(cx).engine();
+            About {
+                key: key.clone(),
+                git: connection.filter(|connection| engine.reaches_with_git(connection)),
+            }
+        });
         new_session(
             &self.bridge,
             about,
@@ -538,7 +555,7 @@ impl Shell {
             )
     }
 
-    fn render_details(&self) -> impl IntoElement {
+    fn render_details(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = text("details.title");
         let panel = SidePanel::new("details", title.clone()).header(PanelHeader::new("details-header", title.clone()));
         let panel = match self.tabs.active() {
@@ -548,15 +565,24 @@ impl Shell {
                     .p(gargouille_ui::tokens::Space::Xs)
                     .child(LinkedItems::new("linked", text("details.linked")).empty(text("details.linked.none"))),
             ),
-            Some(OpenTab::Session(tab)) => panel.child(
-                div()
-                    .p(gargouille_ui::tokens::Space::Xs)
-                    .flex()
-                    .flex_col()
-                    .gap(gargouille_ui::tokens::Space::Md)
-                    .child(LinkedItems::new("linked", text("details.linked")).empty(text("details.linked.none")))
-                    .child(tab.details.clone()),
-            ),
+            Some(OpenTab::Session(tab)) => {
+                let shell = cx.entity().downgrade();
+                let open: OpenHandler = std::rc::Rc::new(move |key, _, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.open_item(key.clone(), cx));
+                });
+                let engine = Arc::clone(self.bridge.read(cx).engine());
+                let (offered, linked) = linked_items(&engine, &tab.model, |key| self.source(key), &open, cx);
+                panel.child(
+                    div()
+                        .p(gargouille_ui::tokens::Space::Xs)
+                        .flex()
+                        .flex_col()
+                        .gap(gargouille_ui::tokens::Space::Md)
+                        .children(offered)
+                        .child(linked)
+                        .child(tab.details.clone()),
+                )
+            }
             None => panel.child(Empty::new("details-none", IconName::PanelRight, text("details.none"))),
         };
         div()
@@ -576,7 +602,7 @@ impl Render for Shell {
             .rail(self.render_rail(cx))
             .left(self.render_list(window, cx))
             .center(self.render_center(cx))
-            .right(self.render_details())
+            .right(self.render_details(cx))
             .status(self.status.read(cx).bar("status", text("status.label"), cx))
     }
 }

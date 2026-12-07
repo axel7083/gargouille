@@ -554,6 +554,128 @@ session.new.no_agent:
   en: Choose an agent.
 session.new.no_folder:
   en: This folder doesn't exist.
+session.new.where:
+  en: Where the agent works
+session.new.where.change:
+  en: In a worktree at its head
+session.new.where.default_branch:
+  en: In a worktree at the default branch
+session.new.where.clone:
+  en: In the clone itself
+session.new.where.folder:
+  en: In the folder, without git
+session.new.folder.worktree:
+  en: "The full path of your clone of the repository. Gargouille makes the worktree from it and leaves the clone as it is."
+session.new.folder.clone:
+  en: "The full path of your clone of the repository. The agent works in it, on its branch."
+session.view.conversation:
+  en: Conversation
+session.view.changes:
+  en: Changes
+session.changes:
+  en: Changes
+session.changes.base:
+  en: Where it started
+session.changes.snapshot:
+  en: "Snapshot %{number}"
+session.changes.now:
+  en: Now
+session.changes.from_base:
+  en: "From: where it started"
+session.changes.from_snapshot:
+  en: "From: snapshot %{number}"
+session.changes.to_snapshot:
+  en: "To: snapshot %{number}"
+session.changes.to_now:
+  en: "To: now"
+session.changes.refresh:
+  en: Read the changes again
+session.changes.reading:
+  en: Reading the changes…
+session.changes.summary:
+  en: "%{files} files changed, +%{added} −%{removed}"
+session.changes.summary_one:
+  en: "1 file changed, +%{added} −%{removed}"
+session.changes.more:
+  en: "%{count} more files changed, not shown here."
+session.changes.none:
+  en: Nothing changed
+session.changes.none.description:
+  en: The worktree is as it was between these two points.
+session.changes.too_large:
+  en: Too large to show
+session.changes.too_large.description:
+  en: These changes are over 32 MiB. Look at them in the worktree, with git.
+session.details.repository:
+  en: Repository
+session.details.branch:
+  en: Branch
+session.details.in_clone:
+  en: The clone itself
+session.details.clone:
+  en: Clone
+session.details.snapshots:
+  en: Snapshots
+session.link.offered:
+  en: Suggested by the agent
+session.link.suggested:
+  en: suggested
+session.link.tool_call:
+  en: named by the agent
+session.link.pushed:
+  en: pushed by the agent
+session.link.opened:
+  en: opened from this session
+session.link.user:
+  en: linked by you
+session.link.link:
+  en: "Link %{item}"
+session.link.dismiss:
+  en: "Dismiss %{item}"
+session.push.title:
+  en: Push
+session.push.description:
+  en: "Gargouille pushes the worktree with your connection's token, now. The agent never gets the token."
+session.push.branch:
+  en: Branch
+session.push.branch.description:
+  en: The branch at the source the worktree goes to. It is created, or moved forward; never forced.
+session.push.change_title:
+  en: Pull request title
+session.push.body:
+  en: Description
+session.push.base:
+  en: Into
+session.push.base.description:
+  en: The branch the pull request goes into.
+session.push.push:
+  en: Push
+session.push.pushing:
+  en: Pushing…
+session.push.open:
+  en: Push and open a pull request
+session.push.no_branch:
+  en: Name the branch.
+session.push.no_title:
+  en: Give the pull request a title.
+session.push.no_base:
+  en: Name the branch it goes into.
+session.push.not_opened:
+  en: "The branch was pushed, but the pull request couldn't be opened: %{why}"
+session.pushed:
+  en: "Pushed to %{branch}"
+session.pushed.opened:
+  en: "Pushed to %{branch}, and opened %{change}"
+session.pushed.open:
+  en: "Open %{change}"
+git.error.not_connected:
+  en: "%{connection} is not connected. Check its token in the settings."
+git.error.no_worktree:
+  en: This session doesn't work in git.
+git.error.too_large:
+  en: Git answered more than Gargouille reads.
+git.error.git:
+  en: "Git: %{said}"
 session.error.not_installed:
   en: "%{command} is not installed."
 session.error.sign_in:

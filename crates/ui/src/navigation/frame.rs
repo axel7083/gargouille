@@ -175,10 +175,6 @@ impl RenderOnce for AppFrame {
         let center_id = (self.id.clone(), "center");
         let right = self.right.map(|panel| {
             div()
-                .id((self.id.clone(), "right"))
-                .test_support()
-                .role(Role::Complementary)
-                .when_some(right_label, StatefulInteractiveElement::aria_label)
                 .flex()
                 .h_full()
                 .flex_shrink_0()
@@ -186,7 +182,17 @@ impl RenderOnce for AppFrame {
                     SidePanelWidth::set_pixels(event.bounds.right() - event.event.position.x, window, cx);
                 })
                 .child(edge((self.id.clone(), "right-edge"), RightEdge))
-                .child(div().w(width).h_full().child(panel))
+                // The landmark is the panel; its resize edge stays outside it.
+                .child(
+                    div()
+                        .id((self.id.clone(), "right"))
+                        .test_support()
+                        .role(Role::Complementary)
+                        .when_some(right_label, StatefulInteractiveElement::aria_label)
+                        .w(width)
+                        .h_full()
+                        .child(panel),
+                )
         });
         (div()
             .id(self.id)

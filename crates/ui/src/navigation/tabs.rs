@@ -3,6 +3,7 @@ use std::rc::Rc;
 use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tab::{Tab as KitTab, TabBar as KitTabBar, TabVariant as KitVariant};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
@@ -280,17 +281,18 @@ fn editor_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &m
         .map(|(index, (tab, (focus, ring)))| {
             let selected = index == chosen;
             let delete = tab.on_close.as_ref().map(|(_, handler)| handler.clone());
+            // The chosen tab shows its close button; the others while hovered or focused.
+            let group: SharedString = format!("{bar_id}-tab-{index}").into();
+            let shown = selected || focus.is_focused(window);
             let close = tab.on_close.map(|(label, handler)| {
-                Button::icon(tab_id(&bar_id, "close", index), IconName::Close, label)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    // Delete on the tab closes it: one tab stop for the bar.
-                    .tab_stop(false)
-                    .on_click(move |event, window, cx| {
-                        // Closing a tab does not also choose it.
-                        cx.stop_propagation();
-                        handler(event, window, cx);
-                    })
+                close_button(
+                    tab_id(&bar_id, "close", index),
+                    label,
+                    handler,
+                    shown,
+                    group.clone(),
+                    cx,
+                )
             });
             let on_select = on_select.clone();
             let keys = (on_select.clone(), handles.clone());
@@ -298,6 +300,7 @@ fn editor_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &m
                 .id(tab_id(&bar_id, "tab", index))
                 .test_support()
                 .role(Role::Tab)
+                .group(group)
                 .aria_label(tab.label.clone())
                 .aria_selected(selected)
                 .h(size.height())
@@ -309,7 +312,7 @@ fn editor_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &m
                 .items_center()
                 .gap(Space::Xs)
                 .pl(Space::Sm)
-                .pr(if close.is_some() { Space::Xxs } else { Space::Sm })
+                .pr(if close.is_some() { Space::Xs } else { Space::Sm })
                 .rounded(radius)
                 .border_1()
                 .border_color(if selected {
@@ -360,6 +363,45 @@ fn editor_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &m
         .child(div().flex_1())
         .children(bar.trailing)
         .refine_style(style)
+}
+
+/// An editor tab's close button, named `label`: a small round mark, as an editor's. Not a tab
+/// stop: Delete on the tab closes it. Unless `shown`, it shows only while its tab (the hover
+/// `group`) is hovered.
+fn close_button(
+    id: ElementId,
+    label: SharedString,
+    handler: CloseHandler,
+    shown: bool,
+    group: SharedString,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let (muted, hover) = (theme.muted_foreground, theme.secondary_active);
+    let tooltip = label.clone();
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .flex_shrink_0()
+        .size(Space::Lg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .hover(move |close| close.bg(hover))
+        .when(!shown, |close| {
+            close.opacity(0.).group_hover(group, |close| close.opacity(1.))
+        })
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .on_click(move |event, window, cx| {
+            // Closing a tab does not also choose it.
+            cx.stop_propagation();
+            handler(event, window, cx);
+        })
+        .child(Icon::new(IconName::Close).size(Space::Md).text_color(muted))
 }
 
 /// The keys of the editor tab `index`: the arrows choose and focus another (`keys`: what choosing

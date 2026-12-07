@@ -190,7 +190,7 @@ impl ConfigMenu {
                 ConfigKind::Select { .. } => None,
             })
             .collect();
-        if !switches.is_empty() {
+        if !switches.is_empty() && !menu.is_empty() {
             menu = menu.separator();
         }
         switches.into_iter().fold(menu, |menu, (option, current)| {

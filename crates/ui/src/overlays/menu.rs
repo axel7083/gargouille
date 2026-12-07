@@ -196,21 +196,24 @@ impl Menu {
 
     /// Fills gpui-kit's menu with the entries.
     pub(crate) fn fill(self, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
-        self.entries.into_iter().fold(menu, |menu, entry| match entry {
-            Entry::Item(item) => menu.item(item.into_kit()),
-            Entry::Header(label) => menu.label(label),
-            Entry::Separator => menu.separator(),
-            Entry::Link(label, href) => menu.link(label, href.to_string()),
-            Entry::Submenu(label, icon, submenu) => {
-                let built = submenu.build(window, cx);
-                let item = PopupMenuItem::submenu(label, built);
-                menu.item(match icon {
-                    Some(icon) => item.icon(Icon::new(icon)),
-                    None => item,
-                })
-            }
-            Entry::Switch(label, on, handler) => menu.item(switch_item(label, on, handler)),
-        })
+        self.entries
+            .into_iter()
+            .enumerate()
+            .fold(menu, |menu, (index, entry)| match entry {
+                Entry::Item(item) => menu.item(item.into_kit()),
+                Entry::Header(label) => menu.label(label),
+                Entry::Separator => menu.separator(),
+                Entry::Link(label, href) => menu.link(label, href.to_string()),
+                Entry::Submenu(label, icon, submenu) => {
+                    let built = submenu.build(window, cx);
+                    let item = PopupMenuItem::submenu(label, built);
+                    menu.item(match icon {
+                        Some(icon) => item.icon(Icon::new(icon)),
+                        None => item,
+                    })
+                }
+                Entry::Switch(label, on, handler) => menu.item(switch_item(index, label, on, handler)),
+            })
     }
 
     /// Drawn open in place: for the stories.
@@ -226,9 +229,11 @@ impl Menu {
 }
 
 /// A switch entry: its label, then the switch, at the far end of the row. The switch only shows
-/// the state (to assistive technology too); the row takes the click, as any entry does.
-fn switch_item(label: SharedString, on: bool, handler: SwitchHandler) -> PopupMenuItem {
-    let id = ElementId::Name(format!("menu-switch-{label}").into());
+/// the state (to assistive technology too); the row takes the click, as any entry does, and the
+/// keyboard stays on the menu: the switch is no tab stop of its own. Keyed by the entry's place, so
+/// two switches of the same label keep their own state.
+fn switch_item(index: usize, label: SharedString, on: bool, handler: SwitchHandler) -> PopupMenuItem {
+    let id = ElementId::NamedInteger("menu-switch".into(), index as u64);
     let name = label.clone();
     PopupMenuItem::element(move |_, _| {
         div()
@@ -247,6 +252,7 @@ fn switch_item(label: SharedString, on: bool, handler: SwitchHandler) -> PopupMe
                 KitSwitch::new(id.clone())
                     .accessibility_label(name.clone())
                     .checked(on)
+                    .tab_stop(false)
                     .with_size(ControlSize::Sm.content()),
             )
     })

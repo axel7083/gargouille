@@ -162,3 +162,28 @@ fn the_keyboard_opens_the_menu_and_switches_an_option(cx: &mut TestAppContext) {
     press(cx, "enter");
     assert_eq!(set(cx, &session), [("fast".to_owned(), ConfigValue::Boolean(true))]);
 }
+
+#[gpui_kit::test]
+fn tab_does_not_stop_on_a_switch_of_the_open_menu(cx: &mut TestAppContext) {
+    let (_, cx) = session(cx);
+    open(cx);
+    // What Tab does: the next tab stop, round the window.
+    for _ in 0..4 {
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            for label in ["Fast mode", "Ultracode"] {
+                let switch = window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(|element| element.role() == Some(Role::Switch))
+                    .unwrap_or_else(|| panic!("a switch {label}"));
+                assert_ne!(
+                    switch.focused(),
+                    Some(true),
+                    "{label}'s switch takes no focus: the menu keeps it"
+                );
+            }
+        });
+    }
+}

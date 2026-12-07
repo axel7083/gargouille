@@ -458,6 +458,44 @@ fn a_turns_end_snapshots_the_worktree() {
     assert_eq!(setup.git(&path, &["status", "--porcelain"]), "?? notes.txt");
 }
 
+/// How many snapshots of `key` were published as changes since `changes` last looked.
+fn snapshots_published(changes: &mut tokio::sync::broadcast::Receiver<crate::Commit>, key: SessionKey) -> usize {
+    let mut published = 0;
+    loop {
+        match changes.try_recv() {
+            Ok(commit) => {
+                published += commit
+                    .changes
+                    .iter()
+                    .filter(|change| change.entity == Changed::Snapshot && change.key == key.0.to_string())
+                    .count();
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => return published,
+            Err(error) => panic!("changes not followed: {error}"),
+        }
+    }
+}
+
+/// A snapshot taken at a turn's end is published as a change, before the snapshots can be read;
+/// a turn that changed nothing publishes none.
+#[test]
+fn a_turns_end_snapshot_is_published() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let key = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
+    let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
+    let mut changes = engine.changes();
+
+    std::fs::write(path.join("notes.txt"), "the agent's notes\n").unwrap();
+    said(&engine, key, "hello");
+    assert_eq!(block_on(engine.snapshots(key)).unwrap().len(), 1);
+    assert_eq!(snapshots_published(&mut changes, key), 1);
+
+    said(&engine, key, "hello");
+    assert_eq!(block_on(engine.snapshots(key)).unwrap().len(), 1, "nothing changed");
+    assert_eq!(snapshots_published(&mut changes, key), 0);
+}
+
 /// Deleting a session removes the worktree Gargouille created, its branch and its snapshots;
 /// never the clone. A session only detached keeps its worktree.
 #[test]
@@ -844,7 +882,8 @@ fn released(engine: &Engine) -> usize {
 }
 
 /// An idle session whose background terminal writes a file in the worktree, then exits, gets a
-/// new snapshot holding it, taken without touching `HEAD`, the index or a branch.
+/// new snapshot holding it, taken without touching `HEAD`, the index or a branch, and published
+/// as a change.
 #[test]
 fn background_work_ending_while_idle_is_snapshotted() {
     let setup = Setup::new();
@@ -862,7 +901,10 @@ fn background_work_ending_while_idle_is_snapshotted() {
     assert!(eventually(|| exited(&engine, key, "write-1") && emptied(&engine, key)));
     assert!(path.join("background-1.txt").exists());
 
+    let mut changes = engine.changes();
     assert_eq!(released(&engine), 1);
+    // Published, while idle: nothing else tells a listener that it was taken.
+    assert_eq!(snapshots_published(&mut changes, key), 1);
     assert_eq!(numbers(&engine, key), [1]);
     let diff = block_on(engine.snapshot_diff(key, SnapshotPoint::Base, SnapshotPoint::Snapshot(1))).unwrap();
     assert!(diff.contains("+written in the background"), "{diff}");
@@ -885,8 +927,10 @@ fn background_work_ending_with_nothing_changed_gives_no_snapshot() {
 
     said(&engine, key, "background-build");
     assert!(eventually(|| exited(&engine, key, "build-1") && emptied(&engine, key)));
-    // Looked at, once: nothing to keep.
+    let mut changes = engine.changes();
+    // Looked at, once: nothing to keep, nothing published.
     assert_eq!(released(&engine), 1);
+    assert_eq!(snapshots_published(&mut changes, key), 0);
     assert_eq!(numbers(&engine, key), Vec::<u64>::new());
 }
 

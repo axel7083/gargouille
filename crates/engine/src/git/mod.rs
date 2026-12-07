@@ -1,6 +1,8 @@
 //! Sessions working in git: a session's worktree, created from a clone (at a pull or merge
 //! request's head, at the repository's default branch, or the clone itself), snapshotted at the
-//! end of each turn and when its background work ends while idle, removed with its session when Gargouille created it (never the clone);
+//! end of each turn and when its background work ends while idle (each snapshot written published
+//! as a [`Changed::Snapshot`](crate::Changed::Snapshot)), removed with its session when Gargouille
+//! created it (never the clone);
 //! pushing its branch and opening a pull or merge request on the user's click, logged like every
 //! write; the pull or merge requests a turn opened or pushed offered for linking.
 //!
@@ -501,9 +503,35 @@ async fn background_ended(shared: Arc<Shared>, key: SessionKey, mut batch: backg
     }
 }
 
-/// Snapshots `worktree`, session `key`'s, its lock held.
+/// Snapshots `worktree`, session `key`'s, its lock held: one written is published
+/// ([`Changed::Snapshot`](crate::Changed::Snapshot)), before its lock goes (whoever reads the
+/// snapshots after the change reads it).
 async fn snapshot_locked(shared: &Shared, key: SessionKey, worktree: &Worktree) -> Result<Option<Snapshot>> {
-    snapshot::take(&shared.git.git, &worktree.path, key).await
+    let taken = snapshot::take(&shared.git.git, &worktree.path, key).await?;
+    if taken.is_some() {
+        snapshot_published(shared, key).await;
+    }
+    Ok(taken)
+}
+
+/// Tells the frontends session `key` has a new snapshot: a change of no write, at the store's
+/// current revision (nothing is recorded: a snapshot is a git ref).
+async fn snapshot_published(shared: &Shared, key: SessionKey) {
+    let revision = match shared.store(|store| store.read(|r| r.revision())).await {
+        Ok(revision) => revision,
+        Err(error) => {
+            tracing::warn!(%key, "cannot read the store's revision: {error}");
+            return;
+        }
+    };
+    shared.publish(gargouille_store::Commit {
+        revision,
+        changes: vec![gargouille_store::Change {
+            entity: gargouille_store::Entity::Snapshot,
+            key: key.0.to_string(),
+            from_seq: None,
+        }],
+    });
 }
 
 /// Session `key`'s worktree, when it has one (it is about to be deleted).
@@ -714,7 +742,9 @@ impl Engine {
     }
 
     /// `session`'s snapshots, one per turn that changed its worktree (and per batch of background
-    /// work that ended while it was idle, ACP v2), in order; once the last turn's end is done. [`Error::NoWorktree`] for a session not working in git.
+    /// work that ended while it was idle, ACP v2), in order; once the last turn's end is done.
+    /// Each new one is published as a [`Changed::Snapshot`](crate::Changed::Snapshot) before it
+    /// can be read. [`Error::NoWorktree`] for a session not working in git.
     pub fn snapshots(&self, session: SessionKey) -> Handle<Vec<Snapshot>> {
         self.spawn(move |shared| {
             Box::pin(async move {
@@ -726,8 +756,8 @@ impl Engine {
         })
     }
 
-    /// Snapshots `session`'s worktree now, as at the end of a turn: `None` when nothing changed
-    /// since the last snapshot.
+    /// Snapshots `session`'s worktree now, as at the end of a turn (published the same way):
+    /// `None` when nothing changed since the last snapshot.
     pub fn snapshot(&self, session: SessionKey) -> Handle<Option<Snapshot>> {
         self.spawn(move |shared| {
             Box::pin(async move {

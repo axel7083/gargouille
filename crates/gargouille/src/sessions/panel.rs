@@ -446,8 +446,6 @@ impl SessionPanel {
                 if let Err(error) = ended {
                     panel.error = Some(explain(&error));
                 }
-                // Its end is done in git (its snapshot, what it opened): read now.
-                panel.model.update(cx, |model, cx| model.refresh_git(true, cx));
                 panel.rebuild_rows(cx);
             });
         }));

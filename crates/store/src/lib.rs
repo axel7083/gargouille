@@ -107,6 +107,12 @@ pub enum Entity {
     ///
     /// [`SessionKey`]: gargouille_model::agent::SessionKey
     Transcript,
+    /// A new snapshot of an agent session's worktree (key: its [`SessionKey`] number). Never
+    /// recorded by the store (a snapshot is a git ref, not a row): published by the engine once
+    /// it is written, so that what lists the session's snapshots reads them again.
+    ///
+    /// [`SessionKey`]: gargouille_model::agent::SessionKey
+    Snapshot,
 }
 
 impl Entity {
@@ -119,6 +125,7 @@ impl Entity {
             Self::Connection => "connection",
             Self::Session => "session",
             Self::Transcript => "transcript",
+            Self::Snapshot => "snapshot",
         }
     }
 
@@ -131,6 +138,7 @@ impl Entity {
             Self::Connection,
             Self::Session,
             Self::Transcript,
+            Self::Snapshot,
         ]
         .into_iter()
         .find(|entity| entity.as_str() == text)

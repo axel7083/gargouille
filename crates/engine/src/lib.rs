@@ -18,8 +18,9 @@
 //! agent, in the store, and set on its next sessions.
 //!
 //! A session can work in git: in a worktree of its own or in a clone ([`Engine::worktree`]),
-//! snapshotted at the end of each turn ([`Engine::snapshots`], [`Engine::snapshot_diff`]),
-//! pushed on the user's click with the connection's token, which the agent never gets
+//! snapshotted at the end of each turn and when its background work ends while idle
+//! ([`Engine::snapshots`], [`Engine::snapshot_diff`]; each snapshot published as a
+//! [`Changed::Snapshot`]), pushed on the user's click with the connection's token, which the agent never gets
 //! ([`Engine::push`]); what a turn opened or pushed is offered for linking
 //! ([`Engine::session_links`]).
 //!

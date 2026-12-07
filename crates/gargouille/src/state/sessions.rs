@@ -467,11 +467,12 @@ impl SessionModel {
         self.git.diff_tasks.retain(|(pair, _)| !to_now(pair));
     }
 
-    /// Reads where it works in git (once), the items linked to it, and with `snapshots` (or
-    /// while its agent does not run: a snapshot is taken at a turn's end) its snapshots. One read
-    /// at a time: one asked meanwhile follows it.
+    /// Reads where it works in git (once), the items linked to it, and with `snapshots` its
+    /// snapshots (the engine says when one is taken: [`Changed::Snapshot`]). One read at a time:
+    /// one asked meanwhile follows it.
+    ///
+    /// [`Changed::Snapshot`]: gargouille_engine::Changed::Snapshot
     pub fn refresh_git(&mut self, snapshots: bool, cx: &mut Context<Self>) {
-        let snapshots = snapshots || !matches!(self.state(), Some(SessionState::Running));
         if self.git.reading.is_some() {
             self.git.again = Some(self.git.again.unwrap_or(false) || snapshots);
             return;
@@ -700,12 +701,7 @@ impl SessionModel {
 
     pub(super) fn set_state(&mut self, state: Option<SessionState>, cx: &mut Context<Self>) {
         if self.state != state {
-            let ended = matches!(state, Some(SessionState::Idle { .. }));
             self.state = state;
-            // A turn's end snapshots the worktree and offers what it opened.
-            if ended && self.git.worktree.is_some() {
-                self.refresh_git(true, cx);
-            }
             cx.notify();
         }
     }

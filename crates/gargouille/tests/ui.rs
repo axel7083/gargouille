@@ -3539,8 +3539,14 @@ fn worktree_of(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>,
         .path
 }
 
-/// Sends `prompt` from the composer and waits for its turn's end, and the snapshots the session
-/// shows to be `snapshots`.
+/// Sends `prompt` from the composer and waits for its turn's end, for the session to show all
+/// that the turn stored, and the snapshots it shows to be `snapshots`.
+///
+/// Neither the state nor the entries alone tell this turn ended: the user's prompt is an entry
+/// before the agent's, and the state the session shows may be an earlier turn's `Idle` (or this
+/// one's, before the entries the turn stored were read again: they come another way). The
+/// composer's stop button does: it shows from the prompt sent until the engine says its turn
+/// ended, written; then the entries stored are what the session must show.
 fn turn(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -3550,11 +3556,19 @@ fn turn(
     snapshots: usize,
 ) {
     let model = session_model(cx, workspace, key);
-    let before = cx.update(|cx| model.read(cx).entries().len());
     send(cx, window, workspace, key, prompt);
+    wait_until(cx, window, |window, _| {
+        window.try_find(child("session-composer", "stop")).is_none()
+    });
+    // The last page: an open session holds at least that.
+    let last = gargouille_model::agent::Window::Last(gargouille::state::TRANSCRIPT_PAGE);
+    let stored = futures::executor::block_on(engine(cx, workspace).session_window(key, last))
+        .unwrap()
+        .expect("the session is stored")
+        .entries;
     wait_until(cx, window, |_, cx| {
         let model = model.read(cx);
-        model.entries().len() > before
+        model.entries().ends_with(&stored)
             && matches!(model.state(), Some(gargouille_model::agent::SessionState::Idle { .. }))
             && model.snapshots().len() == snapshots
     });

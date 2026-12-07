@@ -50,6 +50,9 @@ icon_assets!(
         Pencil,
         // Ending a session for good (closing it, not stopping a turn).
         Power,
+        // Settings: the connections section, the appearance section.
+        Plug,
+        Palette,
     ]
 );
 

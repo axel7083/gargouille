@@ -82,8 +82,16 @@ pedantic = { level = "warn", priority = -1 }
 # which do not type-check: `store.read(|reader| reader.entries())` must stay a closure.
 redundant_closure_for_method_calls = "allow"
 
+# Debug info is most of a dev build's size and link time: file and line numbers only for our
+# crates (backtraces stay readable), none for dependencies (no stepping into them in a debugger).
+# Measured on a clean build of the workspace's tests: target/ 32 GB -> 10 GB, ui test binary
+# 1.1 GB -> 196 MB, rebuild of the ui tests after an edit 32-36 s -> 22-23 s.
+[profile.dev]
+debug = "line-tables-only"
+
 # gpui-kit's recommendation: an optimised UI stack in debug builds, so `cargo run` stays usable.
 [profile.dev.package]
+"*" = { debug = false }
 gpui-pre = { opt-level = 3 }
 gpui-component = { opt-level = 3 }
 gpui-kit = { opt-level = 3 }

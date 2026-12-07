@@ -46,7 +46,7 @@ pub fn register_fonts(cx: &mut App) -> gpui_kit::Result<()> {
 }
 
 /// The surfaces of the Islands look that gpui-kit's theme has no role for.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Surfaces {
     /// The window behind the islands; the status bar and the window's own toolbars sit on it.
     pub canvas: Hsla,
@@ -93,7 +93,7 @@ impl Surfaces {
 
 /// The colours of the theme by role, for what the app draws itself (a status line, a failure's
 /// text): the components take theirs from the theme already.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Colors {
     /// Behind everything: the window.
     pub background: Hsla,

@@ -16,6 +16,7 @@ fn the_colours_are_the_themes_and_follow_its_mode(cx: &mut TestAppContext) {
         set_mode(ThemeMode::Dark, cx);
         let dark = cx.colors();
         assert_eq!(dark.foreground, cx.theme().foreground);
-        assert_ne!(dark.background, light.background, "the dark mode's own");
+        assert_ne!(dark, light, "the dark mode's own");
+        assert_ne!(dark.background, light.background);
     });
 }

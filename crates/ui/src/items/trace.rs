@@ -2,12 +2,12 @@ use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::marker::{
     Marker as KitMarker, MarkerAlignment, MarkerContent, MarkerIcon, MarkerLoadingStyle, MarkerVariant,
 };
 use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
@@ -369,7 +369,8 @@ impl std::fmt::Debug for Trace {
 }
 
 /// Something that happened in a conversation, on a line of its own: the item moved, the
-/// conversation was compacted, the agent is working.
+/// conversation was compacted, the agent is working. With [`Marker::on_click`], a button: "Scroll
+/// up for earlier messages".
 ///
 /// Follows [shadcn-svelte's marker](https://www.shadcn-svelte.com/docs/components/marker), on
 /// gpui-kit's.
@@ -383,6 +384,7 @@ pub struct Marker {
     time: Option<SharedString>,
     divider: bool,
     working: bool,
+    on_click: Option<ClickHandler>,
 }
 
 impl Marker {
@@ -397,6 +399,7 @@ impl Marker {
             time: None,
             divider: false,
             working: false,
+            on_click: None,
         }
     }
 
@@ -411,6 +414,7 @@ impl Marker {
             time: None,
             divider: true,
             working: false,
+            on_click: None,
         }
     }
 
@@ -426,6 +430,7 @@ impl Marker {
             time: None,
             divider: false,
             working: true,
+            on_click: None,
         }
     }
 
@@ -442,13 +447,26 @@ impl Marker {
         self.time = Some(time.into());
         self
     }
+
+    /// What a click does: the marker is a button, a tab stop that Enter or Space presses.
+    #[must_use]
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
 }
 
 impl RenderOnce for Marker {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
-        let muted = cx.theme().muted_foreground;
+        let (muted, hover) = (cx.theme().muted_foreground, cx.theme().list_hover);
+        let wrapper: ElementId = (self.id.clone(), "marker").into();
+        let stop = self
+            .on_click
+            .is_some()
+            .then(|| keyboard::tab_stop(&wrapper, window, cx));
+        let ring = stop.as_ref().is_some_and(|(_, ring)| *ring);
         let marker = KitMarker::new()
             .id(self.id.clone())
             .role(if self.working { Role::Status } else { Role::Note })
@@ -468,13 +486,44 @@ impl RenderOnce for Marker {
             .when_some(self.time, |marker, time| {
                 marker.child(Label::secondary(time).id((self.id.clone(), "time")))
             });
-        (div()
-            .id((self.id, "marker"))
+        let role = if self.on_click.is_some() {
+            Role::Button
+        } else {
+            Role::Group
+        };
+        let clickable = self.on_click.is_some();
+        let element = div()
+            .id(wrapper)
             .test_support()
-            .role(Role::Group)
+            .role(role)
             .aria_label(self.text)
-            .child(marker))
-        .refine_style(&style)
+            .when_some(self.on_click.zip(stop), |marker, (handler, (focus, _))| {
+                let key = handler.clone();
+                // Padded for its hover and ring, its icon still in line with the other markers'.
+                marker
+                    .track_focus(&focus)
+                    .px(Space::Xs)
+                    .ml(Space::Xs.negative())
+                    .rounded(Radius::Md.get(cx))
+                    .cursor_pointer()
+                    .hover(move |marker| marker.bg(hover))
+                    .on_click(move |event, window, cx| handler(event, window, cx))
+                    .on_key_down(move |event, window, cx| {
+                        if keyboard::activates(event) {
+                            cx.stop_propagation();
+                            key(&ClickEvent::default(), window, cx);
+                        }
+                    })
+            })
+            .when(ring, |marker| marker.focus_ring_style(window, cx))
+            .child(marker);
+        // A button is as wide as what it says, whatever holds it (a block, as a conversation's
+        // row): a flex row around it, which it does not grow into.
+        if clickable {
+            div().flex().child(element).refine_style(&style).into_any_element()
+        } else {
+            element.refine_style(&style).into_any_element()
+        }
     }
 }
 

@@ -162,7 +162,7 @@ fn agent_stories() -> Vec<Story> {
         Story {
             component: "Marker",
             name: "markers",
-            size: size(rems(36.), rems(11.)),
+            size: size(rems(36.), rems(13.)),
             render: markers,
         },
         Story {
@@ -1273,6 +1273,7 @@ fn markers(_: &mut Window, _: &mut App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(Space::Md)
+        .child(Marker::new("earlier", IconName::ArrowUp, "Scroll up for earlier messages").on_click(|_, _, _| {}))
         .child(Marker::new("branch", IconName::GitBranch, "Switched to cache-1.3"))
         .child(Marker::new("pushed", IconName::GitCommitHorizontal, "Ada pushed 1 commit").time("20m"))
         .child(Marker::divider("compacted", "Conversation compacted"))

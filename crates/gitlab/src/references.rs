@@ -68,7 +68,7 @@ pub(crate) fn find(kind: &dyn SourceKind, text: &str, context: &ReferenceContext
 
 #[cfg(test)]
 mod tests {
-    use gargouille_source::SourceHost;
+    use gargouille_source::{Container, SourceHost};
 
     use super::*;
     use crate::GitLab;
@@ -123,5 +123,42 @@ mod tests {
     #[test]
     fn an_exclamation_after_a_word_is_not_a_reference() {
         assert_eq!(spans("wow!3", &context()), []);
+    }
+
+    #[test]
+    fn an_issue_is_written_with_a_hash_a_merge_request_with_a_bang_and_read_back() {
+        let context = ReferenceContext {
+            hosts: vec![SourceHost {
+                kind: KIND.into(),
+                host: "gitlab.acme.com".into(),
+            }],
+            containers: vec![Container {
+                kind: KIND.into(),
+                host: "gitlab.acme.com".into(),
+                path: "group/sub/app".into(),
+            }],
+            ..ReferenceContext::default()
+        };
+        for (key, expected) in [
+            (
+                ItemKey::issue(KIND, "gitlab.acme.com", "group/sub/app", 12),
+                "group/sub/app#12",
+            ),
+            (
+                ItemKey::change(KIND, "gitlab.acme.com", "group/sub/app", 34),
+                "group/sub/app!34",
+            ),
+        ] {
+            let written = GitLab.reference(&key);
+            assert_eq!(written, expected, "{key}");
+            let found = GitLab.find_references(&written, &context);
+            assert_eq!(found.len(), 1, "{written}");
+            assert_eq!(found[0].range, 0..written.len());
+            assert_eq!(
+                found[0].candidates,
+                std::slice::from_ref(&key),
+                "{key} read back from {written}"
+            );
+        }
     }
 }

@@ -415,6 +415,14 @@ impl Engine {
         gargouille_source::find_references(&self.shared.kinds, text, context)
     }
 
+    /// How `key` is written where it is shown and in a text an agent reads (`acme/widget#12`,
+    /// `group/app!34`, `KEY-7`): as its source writes it ([`gargouille_source::reference`]), so
+    /// [`find_references`](Self::find_references) reads it back.
+    #[must_use]
+    pub fn reference(&self, key: &ItemKey) -> String {
+        gargouille_source::reference(&self.shared.kinds, key)
+    }
+
     /// What texts are read against: the configured connections' hosts, the containers of the
     /// items known, and `home`, the item they are about.
     pub fn reference_context(&self, home: Option<ItemKey>) -> Handle<ReferenceContext> {

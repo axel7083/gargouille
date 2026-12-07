@@ -27,7 +27,7 @@ use crate::sessions::{
     About, OpenHandler, OpenSession, SessionDetails, SessionPanel, SessionsView, StartSession, StartedSession,
     linked_items, new_session,
 };
-use crate::state::{Bridge, ItemModel, SessionModel, reference, session_title};
+use crate::state::{Bridge, ItemModel, SessionModel, session_title};
 use crate::status::StatusBarView;
 use crate::{OpenSettings, Setup, text};
 
@@ -507,7 +507,7 @@ impl Shell {
             let on_close = cx.listener(move |shell, _: &ClickEvent, _, cx| shell.close(index, cx));
             let view = match tab {
                 OpenTab::Item(tab) => {
-                    let name = reference(&tab.key);
+                    let name = self.bridge.read(cx).engine().reference(&tab.key);
                     let (item_type, state, source) = self.mark(tab, cx);
                     let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
                     Tab::new(name)
@@ -518,7 +518,7 @@ impl Shell {
                         .on_close(close, on_close)
                 }
                 OpenTab::Session(tab) => {
-                    let name = session_tab_name(&tab.model, cx);
+                    let name = session_tab_name(self.bridge.read(cx).engine(), &tab.model, cx);
                     let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
                     Tab::new(name).icon(IconName::Bot).on_close(close, on_close)
                 }
@@ -607,11 +607,12 @@ impl Render for Shell {
     }
 }
 
-/// What a session's tab is called: its title, as stored.
-fn session_tab_name(model: &Entity<SessionModel>, cx: &App) -> SharedString {
+/// What a session's tab is called: its title, as stored (an item it is about as `engine`'s
+/// sources write it).
+fn session_tab_name(engine: &gargouille_engine::Engine, model: &Entity<SessionModel>, cx: &App) -> SharedString {
     let model = model.read(cx);
     match model.summary() {
-        Some(summary) => session_title(summary).into(),
+        Some(summary) => session_title(engine, summary).into(),
         None => rust_i18n::t!("session.title.untitled", number = model.key().0)
             .into_owned()
             .into(),

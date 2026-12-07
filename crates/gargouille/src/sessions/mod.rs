@@ -35,7 +35,7 @@ pub use self::changes::SessionChanges;
 pub use self::details::SessionDetails;
 pub use self::links::{OpenHandler, linked_items};
 pub use self::panel::{SessionPanel, SessionView};
-use crate::state::{Bridge, SessionList, SessionRow, reference};
+use crate::state::{Bridge, SessionList, SessionRow};
 use crate::text;
 
 /// What can be done to a session, from its tab or its row.
@@ -355,7 +355,7 @@ pub fn new_session(
     form.update(cx, |form, _| form.following = Some(following));
     let started: Started = std::rc::Rc::new(started);
     let title = match about {
-        Some(key) => rust_i18n::t!("session.new.title_about", item = reference(key)).into_owned(),
+        Some(key) => rust_i18n::t!("session.new.title_about", item = engine.reference(key)).into_owned(),
         None => text("session.new.title").to_string(),
     };
     open_dialog(window, cx, move |_, cx| {

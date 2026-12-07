@@ -66,7 +66,7 @@ pub(crate) fn find(kind: &dyn SourceKind, text: &str, context: &ReferenceContext
 
 #[cfg(test)]
 mod tests {
-    use gargouille_source::SourceHost;
+    use gargouille_source::{Container, SourceHost};
 
     use super::*;
     use crate::GitHub;
@@ -148,5 +148,32 @@ mod tests {
         };
         let found = spans("acme/widget#1", &context);
         assert!(found[0].1.iter().all(|key| key.contains("acme.ghe.com")));
+    }
+
+    #[test]
+    fn an_issue_and_a_pull_request_are_written_with_a_hash_and_read_back() {
+        let context = ReferenceContext {
+            hosts: vec![SourceHost {
+                kind: KIND.into(),
+                host: "acme.ghe.com".into(),
+            }],
+            containers: vec![Container {
+                kind: KIND.into(),
+                host: "acme.ghe.com".into(),
+                path: "acme/widget".into(),
+            }],
+            ..ReferenceContext::default()
+        };
+        for key in [
+            ItemKey::issue(KIND, "acme.ghe.com", "acme/widget", 12),
+            ItemKey::change(KIND, "acme.ghe.com", "acme/widget", 12),
+        ] {
+            let written = GitHub.reference(&key);
+            assert_eq!(written, "acme/widget#12", "{key}");
+            let found = GitHub.find_references(&written, &context);
+            assert_eq!(found.len(), 1, "{written}");
+            assert_eq!(found[0].range, 0..written.len());
+            assert!(found[0].candidates.contains(&key), "{key} read back from {written}");
+        }
     }
 }

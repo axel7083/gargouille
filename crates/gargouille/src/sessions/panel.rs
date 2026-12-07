@@ -28,7 +28,7 @@ use super::details::{context_said, cost_said};
 use super::push::open_push;
 use super::{OpenSession, SessionAction, act, agent_state, explain};
 use crate::inbox::OpenItem;
-use crate::state::{Bridge, SessionModel, reference};
+use crate::state::{Bridge, SessionModel};
 use crate::text;
 
 /// The largest tool call body read to show it in the conversation; larger ones are not shown.
@@ -122,7 +122,7 @@ impl SessionPanel {
             rust_i18n::t!(
                 "session.composer.placeholder_about",
                 agent = agent,
-                item = crate::state::reference(key)
+                item = engine.reference(key)
             )
         } else {
             rust_i18n::t!("session.composer.placeholder", agent = agent)
@@ -372,7 +372,7 @@ impl SessionPanel {
             return;
         };
         let name: SharedString = if summary.parent.is_some() {
-            crate::state::session_title(summary).into()
+            crate::state::session_title(&self.engine, summary).into()
         } else {
             let id = summary.agent.clone();
             let list = self.bridge.read(cx).sessions().read(cx);
@@ -692,7 +692,11 @@ impl SessionPanel {
                 )
         });
         let place = summary.map(|summary| format!("{} · {}", self.agent, summary.folder.display()));
-        let title: SharedString = summary.map_or_else(String::new, crate::state::session_title).into();
+        let title: SharedString = summary
+            .map_or_else(String::new, |summary| {
+                crate::state::session_title(&self.engine, summary)
+            })
+            .into();
         let (engine, key) = (Arc::clone(&self.engine), model.key());
         let act = |id: &'static str, icon: IconName, label: SharedString, action: SessionAction| {
             let (engine, title) = (Arc::clone(&engine), title.clone());
@@ -761,7 +765,7 @@ impl SessionPanel {
             rust_i18n::t!(
                 "session.pushed.opened",
                 branch = pushed.branch,
-                change = reference(change)
+                change = self.engine.reference(change)
             )
         } else {
             rust_i18n::t!("session.pushed", branch = pushed.branch)
@@ -769,7 +773,7 @@ impl SessionPanel {
         .into_owned()
         .into();
         let open = pushed.change.clone().map(|change| {
-            let label = rust_i18n::t!("session.pushed.open", change = reference(&change)).into_owned();
+            let label = rust_i18n::t!("session.pushed.open", change = self.engine.reference(&change)).into_owned();
             Button::new("session-pushed-open", label)
                 .variant(ButtonVariant::Outline)
                 .size(ControlSize::Sm)

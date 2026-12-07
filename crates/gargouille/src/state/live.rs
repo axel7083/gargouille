@@ -29,7 +29,7 @@ use gargouille_model::{ItemKey, SourceIdentity};
 use gargouille_ui::live::{ItemSnapshot, ReferenceResolver};
 use gpui_kit::{App, AppContext as _, Entity};
 
-use super::{Row, reference};
+use super::Row;
 use crate::inbox::Group;
 use crate::text;
 
@@ -194,7 +194,7 @@ impl LiveItems {
             item_type: row.item_type,
             state: row.state,
             title: row.title.clone(),
-            reference: reference(&row.key).into(),
+            reference: self.engine.reference(&row.key).into(),
             state_label: text(&format!("state.{}", row.state.as_str())),
             source,
         })
@@ -304,11 +304,11 @@ mod tests {
             key("acme/gadget", 5),
         );
         let items = [
-            (&one, "acme/widget!1 fix the gadget", Group::Done),
-            (&two, "acme/widget!2 add a cache", Group::Later),
-            (&three, "acme/gadget!3 read pages", Group::Later),
-            (&four, "acme/gadget!4 more", Group::Done),
-            (&five, "acme/gadget!5 needs me", Group::NeedsMe),
+            (&one, "acme/widget#1 fix the gadget", Group::Done),
+            (&two, "acme/widget#2 add a cache", Group::Later),
+            (&three, "acme/gadget#3 read pages", Group::Later),
+            (&four, "acme/gadget#4 more", Group::Done),
+            (&five, "acme/gadget#5 needs me", Group::NeedsMe),
         ];
         assert_eq!(
             suggest("Gadget", items.iter().copied()),
@@ -328,7 +328,7 @@ mod tests {
         let keys: Vec<ItemKey> = (0..100).map(|number| key("acme/widget", number)).collect();
         let items: Vec<(&ItemKey, String)> = keys
             .iter()
-            .map(|key| (key, format!("{} change", reference(key))))
+            .map(|key| (key, format!("{} change", gargouille_source::plain_reference(key))))
             .collect();
         let suggested = suggest(
             "acme",

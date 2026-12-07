@@ -25,7 +25,10 @@ use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, Section, SourceId
 
 pub use config::{Auth, ConnectionConfig, FeedConfig, Secrets, TokenUse};
 pub use error::{Error, Result};
-pub use references::{Container, Found, ReferenceContext, SourceHost, find_references, links, starts_reference};
+pub use references::{
+    Container, Found, ReferenceContext, SourceHost, find_references, links, plain_reference, reference,
+    starts_reference,
+};
 
 /// A source kind: GitHub, GitLab, Jira. Registered once; connects each configured connection.
 pub trait SourceKind: Send + Sync {
@@ -56,6 +59,15 @@ pub trait SourceKind: Send + Sync {
     /// The item a pasted link or reference names, if it belongs to this kind.
     fn parse_link(&self, _text: &str) -> Option<ItemKey> {
         None
+    }
+
+    /// How `key`, one of its items, is written where it is shown and in a text an agent reads,
+    /// without its source and host: the notation [`find_references`](Self::find_references)
+    /// reads back. By default `owner/repo#12` for an issue and a pull request alike (GitHub,
+    /// Gitea, Forgejo), and a ticket's own key; a kind writing otherwise (GitLab's
+    /// `group/project!34` for a merge request) says so here.
+    fn reference(&self, key: &ItemKey) -> String {
+        plain_reference(key)
     }
 
     /// How its items are shown: its name, its mark, its colours.

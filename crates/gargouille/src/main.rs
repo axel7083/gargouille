@@ -42,18 +42,26 @@ fn main() -> ExitCode {
         .init();
 
     gpui_kit::application().with_assets(gargouille_ui::Assets).run(|cx| {
-        let opened = gargouille::init(cx)
-            .and_then(|()| gargouille::Setup::detect())
-            .and_then(|setup| gargouille::open_main_window(std::sync::Arc::new(setup), cx));
-        match opened {
+        // The event loop may never hand control back (macOS ends the process itself): a start that
+        // fails exits here, with a failure.
+        let fail = |error: anyhow::Error| -> ! {
+            tracing::error!("cannot start: {error:#}");
+            std::process::exit(1);
+        };
+        let opening = match gargouille::init(cx).and_then(|()| gargouille::Setup::detect()) {
+            Ok(setup) => gargouille::open_main_window(std::sync::Arc::new(setup), cx),
+            Err(error) => fail(error),
+        };
+        // The window opens asynchronously.
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "one-shot: the app's start, which owns nothing to hold it"
+        )]
+        cx.spawn(async move |_| match opening.await {
             Ok(_) => tracing::info!("window opened"),
-            Err(error) => {
-                tracing::error!("cannot start: {error:#}");
-                // The event loop may never hand control back (macOS ends the process itself):
-                // exit here, with a failure.
-                std::process::exit(1);
-            }
-        }
+            Err(error) => fail(error),
+        })
+        .detach();
     });
     ExitCode::SUCCESS
 }

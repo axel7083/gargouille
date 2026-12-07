@@ -11,7 +11,7 @@ use std::sync::Arc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
-use gpui_kit::{Bounds, Context, HeadlessAppContext, Render, Window, WindowBounds, WindowOptions, div};
+use gpui_kit::{Context, HeadlessAppContext, Render, Window, div};
 use image::{Rgba, RgbaImage};
 
 use crate::stories::Story;
@@ -43,22 +43,18 @@ pub fn headless_app() -> HeadlessAppContext {
 ///
 /// When the window cannot be opened or the renderer is missing.
 pub fn render_story(cx: &mut HeadlessAppContext, story: &Story, mode: ThemeMode) -> anyhow::Result<RgbaImage> {
-    let handle = cx.update(|cx| {
+    let size = cx.update(|cx| {
         crate::theme::set_mode(mode, cx);
-        let size = story.size.map(|length| length.to_pixels(cx.theme().font_size));
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds {
-                origin: gpui_kit::Point::default(),
-                size,
-            })),
-            focus: false,
-            show: false,
-            ..WindowOptions::default()
-        };
-        let render = story.render;
-        gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| StoryView { render }))
-    })?;
-    let (handle, _) = handle;
+        story.size.map(|length| length.to_pixels(cx.theme().font_size))
+    });
+    let render = story.render;
+    // In a Base `Root`, as `gpui_kit::open_window` opens a window: synchronously here.
+    let handle: gpui_kit::AnyWindowHandle = cx
+        .open_window(size, move |window, cx| {
+            let view = cx.new(|_| StoryView { render });
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })?
+        .into();
     cx.run_until_parked();
     let image = cx.capture_screenshot(handle);
     cx.update_window(handle, |_, window, _| window.remove_window())?;

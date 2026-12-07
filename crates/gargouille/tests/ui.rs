@@ -272,14 +272,19 @@ fn open_workspace(cx: &mut TestAppContext, setup: Arc<Setup>) -> (AnyWindowHandl
     // The engine answers from its own threads, in real time: the test is not deterministic in
     // that, and says so.
     cx.executor().allow_parking();
-    cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gargouille::init(cx).expect("the app sets up");
         // No motion: toasts appear at once instead of sliding in on the test clock.
         cx.set_reduce_motion(true);
-        let (window, workspace) = gargouille::open_main_window(setup, cx).expect("the main window opens");
-        assert!(window.downcast::<Root>().is_some(), "a gpui-kit Root");
-        (window, workspace)
-    })
+        gargouille::open_main_window(setup, cx)
+    });
+    // The window opens asynchronously: it is open once the executor settles.
+    cx.run_until_parked();
+    let (window, workspace) = futures::FutureExt::now_or_never(opening)
+        .expect("the main window opened")
+        .expect("the main window opens");
+    assert!(window.downcast::<Root>().is_some(), "a gpui-kit Root");
+    (window, workspace)
 }
 
 /// Renders until `check` holds; the engine answers from its own threads, in real time.
@@ -860,10 +865,10 @@ fn open_settings(
     setup: Arc<Setup>,
 ) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>, AnyWindowHandle) {
     let (main, workspace) = open_workspace(cx, setup);
-    let settings = cx.update(|cx| {
-        workspace.update(cx, |workspace, cx| workspace.open_settings(cx));
-        workspace.read(cx).settings_window().expect("the settings window opens")
-    });
+    cx.update(|cx| workspace.update(cx, |workspace, cx| workspace.open_settings(cx)));
+    // The window opens asynchronously.
+    cx.run_until_parked();
+    let settings = cx.update(|cx| workspace.read(cx).settings_window().expect("the settings window opens"));
     (main, workspace, settings)
 }
 
@@ -980,6 +985,8 @@ fn settings_open_from_a_failed_start(cx: &mut TestAppContext) {
     let (main, workspace) = open_workspace(cx, setup(&dir, &fake, "[[connection]]\nid = \"x\"\n"));
     cx.update_window(main, |_, window, cx| window.click("engine-failed-settings", cx))
         .unwrap();
+    // The window opens asynchronously.
+    cx.run_until_parked();
     let settings = cx.update(|cx| workspace.read(cx).settings_window());
     let settings = settings.expect("the settings window opens");
     wait_until(cx, settings, |window, _| {
@@ -3248,10 +3255,7 @@ fn a_session_from_a_pull_request_works_in_a_worktree_at_its_head(cx: &mut TestAp
         let options: Vec<(String, Option<bool>)> = window
             .elements()
             .iter()
-            .filter(|element| {
-                element.path().contains(&group)
-                    && matches!(element.path().last(), Some(gpui_kit::ElementId::Integer(_)))
-            })
+            .filter(|element| element.path().contains(&group) && element.role() == Some(Role::RadioButton))
             .map(|option| (option.label().unwrap_or_default().to_owned(), option.checked()))
             .collect();
         assert_eq!(

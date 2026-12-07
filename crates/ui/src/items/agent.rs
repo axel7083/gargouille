@@ -560,6 +560,11 @@ impl Conversation {
 
     /// Whether the start of the conversation `state` scrolls shows: scrolled to the top, or
     /// everything fits without scrolling. While it does, the older messages are the next to read.
+    ///
+    /// For a `state` aligned to the top, the default. One aligned to the bottom
+    /// (`MessageScrollerState::with_alignment`) reports no row at its top while it shows its end,
+    /// so a short conversation there does not count as showing its start; the button of
+    /// [`Conversation::earlier`] shows in its first row all the same.
     #[must_use]
     pub fn shows_start(state: &Entity<MessageScrollerState>, cx: &App) -> bool {
         let top = state.read(cx).logical_scroll_top();

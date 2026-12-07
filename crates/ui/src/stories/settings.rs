@@ -2,7 +2,7 @@
 //!
 //! Settings is a place of the rail (frame B, chosen over one Settings tab holding its own list of
 //! sections): its side panel lists the sections, each opening its own tab, and what a section
-//! opens (a connection, an agent) gets a tab too, the head saying where it comes from. A page is
+//! opens (a connection, an agent) gets a tab too. No path: the tab says what is open. A page is
 //! quiet: titled sections with a rule hold rows on one muted surface, each row with one action; a
 //! form is a dialog.
 //!
@@ -109,26 +109,6 @@ fn section_tab(section: &str) -> Tab {
         .on_close(format!("Close {name}"), |_, _, _| {})
 }
 
-/// The head of the centre: the tabs, then, for a page a section opened, where it comes from. A
-/// section's own page says nothing more: its tab and the side panel already do.
-fn head(tabs: TabBar, parts: &[&'static str]) -> DocumentHead {
-    let head = DocumentHead::new("head", tabs);
-    if parts.len() < 2 {
-        return head;
-    }
-    parts.iter().enumerate().fold(head, |head, (index, part)| {
-        let icon = if index == 0 {
-            SECTIONS
-                .iter()
-                .find(|(_, _, name)| name == part)
-                .map_or(IconName::Settings, |(_, icon, _)| *icon)
-        } else {
-            IconName::ChevronRight
-        };
-        head.part(Icon::new(icon), *part)
-    })
-}
-
 /// The Settings place's side panel: its sections, the one of the active tab highlighted.
 fn sections_panel(selected: &str) -> SidePanel {
     let list = SECTIONS.iter().fold(column().p(Space::Xs), |list, (id, icon, name)| {
@@ -187,20 +167,17 @@ fn note(id: ElementId, text: &'static str) -> Label {
     Label::secondary(text).id(id)
 }
 
-/// The Settings place: its sections in the side panel, `tab` open after the others (or alone),
-/// its page in the centre. `parts` say where the page is: its section, then what it opened.
-fn frame_b(tab: Tab, others: bool, parts: &[&'static str], page: Div) -> AnyElement {
-    let selected = SECTIONS
-        .iter()
-        .find(|(_, _, name)| parts.first() == Some(name))
-        .map_or("connections", |(id, ..)| *id);
+/// The Settings place: its sections in the side panel, `section`'s highlighted, `tab` open after
+/// the others (or alone) and its page in the centre. No path: the tab says what is open, the side
+/// panel which section it belongs to.
+fn frame_b(tab: Tab, others: bool, section: &str, page: Div) -> AnyElement {
     let center = Island::new("settings", "Settings")
         .size_full()
-        .child(head(tabs(tab, others), parts))
+        .child(DocumentHead::new("head", tabs(tab, others)))
         .child(div().flex().flex_1().min_h_0().child(page));
     frame(
         "settings",
-        Some(sections_panel(selected).into_any_element()),
+        Some(sections_panel(section).into_any_element()),
         center,
         None,
     )
@@ -334,7 +311,7 @@ fn connections_page(cx: &App) -> Div {
 
 /// The connections, in their section's tab beside the other open tabs.
 fn connections(_: &mut Window, cx: &mut App) -> AnyElement {
-    frame_b(section_tab("connections"), true, &["Connections"], connections_page(cx))
+    frame_b(section_tab("connections"), true, "connections", connections_page(cx))
 }
 
 /// The states of adding a connection that the stories draw.
@@ -446,7 +423,7 @@ fn first_connection(window: &mut Window, cx: &mut App) -> AnyElement {
             .child(div().flex().child(add_connection_button())),
         cx,
     )]);
-    let frame = frame_b(section_tab("connections"), false, &["Connections"], page);
+    let frame = frame_b(section_tab("connections"), false, "connections", page);
     let dialog = add_dialog(window, cx, Adding::GhLogin);
     with_dialog(frame, dialog, cx)
 }
@@ -536,7 +513,7 @@ fn connection(_: &mut Window, cx: &mut App) -> AnyElement {
     let tab = Tab::new("github.com")
         .leading(|_, _| SourceMark::new("tab-mark", samples::GITHUB).into_any_element())
         .on_close("Close github.com", |_, _, _| {});
-    frame_b(tab, true, &["Connections", "github.com"], connection_page(cx))
+    frame_b(tab, true, "connections", connection_page(cx))
 }
 
 /// Adding a feed to a connection: what to read, its name, the kind's own options.
@@ -711,12 +688,12 @@ fn providers_page(window: &mut Window, cx: &mut App, empty: bool) -> Div {
 
 fn providers_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     let page = providers_page(window, cx, false);
-    frame_b(section_tab("providers"), true, &["AI providers"], page)
+    frame_b(section_tab("providers"), true, "providers", page)
 }
 
 fn providers_empty(window: &mut Window, cx: &mut App) -> AnyElement {
     let page = providers_page(window, cx, true);
-    frame_b(section_tab("providers"), true, &["AI providers"], page)
+    frame_b(section_tab("providers"), true, "providers", page)
 }
 
 /// One line of a provider's test: an API form, and what it answered.
@@ -873,7 +850,7 @@ fn agents_page(cx: &App) -> Div {
 }
 
 fn agents(_: &mut Window, cx: &mut App) -> AnyElement {
-    frame_b(section_tab("agents"), true, &["Agents"], agents_page(cx))
+    frame_b(section_tab("agents"), true, "agents", agents_page(cx))
 }
 
 /// An agent's tab, opened from the agents.
@@ -966,7 +943,7 @@ fn claude_page(own: bool, cx: &App) -> Div {
 }
 
 fn agent_claude(_: &mut Window, cx: &mut App) -> AnyElement {
-    frame_b(agent_tab("Claude"), true, &["Agents", "Claude"], claude_page(false, cx))
+    frame_b(agent_tab("Claude"), true, "agents", claude_page(false, cx))
 }
 
 /// The agent of `opencode`: it takes no provider and reports no sign-in state; it speaks ACP 1.
@@ -1016,12 +993,12 @@ fn agent_opencode(_: &mut Window, cx: &mut App) -> AnyElement {
             cx,
         ),
     ]);
-    frame_b(agent_tab("OpenCode"), true, &["Agents", "OpenCode"], page)
+    frame_b(agent_tab("OpenCode"), true, "agents", page)
 }
 
 /// Signing in to Claude: its methods, the one chosen run in a terminal (#258).
 fn agent_sign_in(window: &mut Window, cx: &mut App) -> AnyElement {
-    let frame = frame_b(agent_tab("Claude"), true, &["Agents", "Claude"], claude_page(true, cx));
+    let frame = frame_b(agent_tab("Claude"), true, "agents", claude_page(true, cx));
     let dialog = Dialog::new("Sign in to Claude")
         .description("Claude signs in by running its own login in a terminal; Gargouille connects again after.")
         .body(|_, cx| {

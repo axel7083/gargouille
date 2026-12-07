@@ -164,7 +164,7 @@ and behave the same. Every link and card has a `ContextMenu`.
 | `GroupedList`, `ListGroup` | A list in groups that fold, each with its count and a trailing note: the agent's groups, a task's status, what a change waits on, views by group | | open, closed, empty; a `ListBox`, its rows options: with `keys`, one tab stop whose arrows move the selection through the rows of the open groups |
 | `AppFrame` | The window: the rail, a side panel on each side (one width for both, `SidePanelWidth`, resized by dragging either edge; collapsed when left out), the centre, the status bar | JetBrains' Islands frame | left or right collapsed; the centre is the main landmark, the right panel the complementary one, each named (`center_label`, `right_label`) |
 | `SidePanel` | A side panel: an `Island` under its `PanelHeader`, its content scrolling | | |
-| `DocumentHead` | The head of the centre: the open tabs, where the open thing lives, the agent's state, then a rule | an editor's tab bar and breadcrumb | |
+| `DocumentHead` | The head of the centre: the open tabs, where the open thing lives, the agent's state, then a rule | an editor's tab bar and breadcrumb | without parts, status or trailing actions, no row for them: the rule right under the tabs |
 | `StatusBar` | The line at the bottom of the window | gpui-kit's status bar | |
 | `Resizable` | Panels with handles between them | [Resizable](https://www.shadcn-svelte.com/docs/components/resizable) | horizontal, vertical |
 

@@ -52,7 +52,8 @@ island colours gpui-kit has no role for (`ActiveSurfaces`).
 
 Colours are the theme's roles, in background and foreground pairs (`primary`,
 `primary_foreground`; `muted`, `muted_foreground`; …). A colour Gargouille adds is a theme role
-too, never a literal. Shadows only for what floats above the window: popovers, menus,
+too, never a literal. The app reads the roles it draws with itself (a status line, a failure's
+text) through `ActiveColors` (`cx.colors().danger`), never gpui-kit's `ActiveTheme`. Shadows only for what floats above the window: popovers, menus,
 notifications, dialogs, sheets.
 
 ## Rules
@@ -152,15 +153,16 @@ and behave the same. Every link and card has a `ContextMenu`.
 
 | Component | For | Follows | Variants and states |
 |---|---|---|---|
-| `TabBar`, `Tab` | The open things of a window, or the views of a panel; a tab has an icon, a suffix (a count) and a close button | [Tabs](https://www.shadcn-svelte.com/docs/components/tabs) | `Editor`, `Underline`, `Segmented` |
+| `TabBar`, `Tab` | The open things of a window, or the views of a panel; a tab has an icon, a suffix (a count) and a close button | [Tabs](https://www.shadcn-svelte.com/docs/components/tabs) | `Editor`, `Underline`, `Segmented`. `Editor` follows the [WAI-ARIA tabs](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/), the choice following the keys: the chosen tab is the bar's one tab stop (its close buttons are not tab stops), Left, Right, Home, End choose and focus a tab, Delete (and Backspace on macOS) closes the one focused, the focus staying in the bar |
+| `Rail`, `RailItem` | The places of a window: icons with their names under them, a dot when something waits | JetBrains' tool window bar | active, a dot; a place that goes somewhere is a link and a tab stop, its ring when the keyboard focused it, Enter goes there |
 | `Sidebar`, `SidebarGroup`, `SidebarItem` | The navigation of a window: a header, groups of entries with counts, a footer | [Sidebar](https://www.shadcn-svelte.com/docs/components/sidebar) | active, a count, a group's trailing action |
 | `Breadcrumb` | Where the user is, as a path | [Breadcrumb](https://www.shadcn-svelte.com/docs/components/breadcrumb) | |
 | `Collapsible` | A titled part that opens and closes, the chevron before the title: a group of a list, a section of an item's details | [Collapsible](https://www.shadcn-svelte.com/docs/components/collapsible) | open, a count, a description ("1 failed · 10 passed"), trailing actions. Without `on_toggle` it keeps its own state, starting from `open`. Its header is a disclosure: a tab stop, Enter or Space folds it |
 | `Toolbar` | Controls at the top of a panel, at its start and end | gpui-kit's toolbar | |
-| `PanelHeader` | A panel's title and count; its actions and collapse button show only while the pointer is over the panel | JetBrains' tool windows | forced visible with the focus |
+| `PanelHeader` | A panel's title and count; its actions and collapse button show only while the pointer is over the panel or the focus is in it | JetBrains' tool windows | shown at rest for a story. Hidden, the actions stay tab stops; they show while one of them has the focus, and a `SidePanel` shows them while anything in it has the focus |
 | `ListBox` | A list the keyboard moves a selection through: an inbox, a list of sessions | [WAI-ARIA listbox](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/), the selection following the keys | one tab stop (its owner's focus handle); Up, Down, Home, End select, Enter or Space select again, Shift+F10 opens the menu of the option selected, by the keys or a click (at its corner, the focus back on the list once closed), modified keys left to the shortcuts; holds what draws the options (rows, a virtual list) and knows only their count; without a focus handle, no keys |
 | `GroupedList`, `ListGroup` | A list in groups that fold, each with its count and a trailing note: the agent's groups, a task's status, what a change waits on, views by group | | open, closed, empty; a `ListBox`, its rows options: with `keys`, one tab stop whose arrows move the selection through the rows of the open groups |
-| `AppFrame` | The window: the rail, a side panel on each side (one width for both, `SidePanelWidth`, resized by dragging either edge; collapsed when left out), the centre, the status bar | JetBrains' Islands frame | left or right collapsed |
+| `AppFrame` | The window: the rail, a side panel on each side (one width for both, `SidePanelWidth`, resized by dragging either edge; collapsed when left out), the centre, the status bar | JetBrains' Islands frame | left or right collapsed; the centre is the main landmark, the right panel the complementary one, each named (`center_label`, `right_label`) |
 | `SidePanel` | A side panel: an `Island` under its `PanelHeader`, its content scrolling | | |
 | `DocumentHead` | The head of the centre: the open tabs, where the open thing lives, the agent's state, then a rule | an editor's tab bar and breadcrumb | |
 | `StatusBar` | The line at the bottom of the window | gpui-kit's status bar | |
@@ -175,14 +177,14 @@ Gargouille's own components, built from the catalogue only.
 | `ItemIcon` | What an item is, in the colour of its state: the one place an item's kind and state become a picture | Pull request or merge request (open, draft, merged, closed), issue (open, done, closed), ticket; with a `label`, an image of that name |
 | `StateTag` | An item's state as a word: the one place a state becomes a word | Outlined, in the forges' colours; role `Status` |
 | `ItemRow` | One item in a list: its `ItemMark` (kind and source), title, reference and why it is there (or the agent's headline); when it changed and its labels at the end | An `Item` of size `Xs`, an `option` of its list, the density's `TwoLines` height so virtual lists can draw only what is visible; unread (a bold title), selected, done (dimmed); a context menu; its kind and state in words (`state_label`) join its accessible name. highlighted (the focus ring) while its `ListBox` has the keyboard; rows take no focus of their own, their list does |
-| `SessionRow` | One session with an agent: what it is about, its name, the agent's state, what it said last | An `Item` of size `Xs`, an `option` of its list, the `TwoLines` height; selected, highlighted while its `ListBox` has the keyboard; a context menu |
+| `SessionRow` | One session with an agent: what it is about, its name, the agent's state, what it said last | An `Item` of size `Xs`, an `option` of its list, the `TwoLines` height; unread (its name in bold, nothing else), muted (ended); selected, highlighted while its `ListBox` has the keyboard; a context menu |
 | `LabelTag` | A label of an item: a dot of the forge's colour and its name | The colour is a value of the data |
 | `RelativeTime` | When: short, with the full date as tooltip | Role `Time` |
 | `CheckRow` | One check of a change: its state, name, a detail at the end (how long, how long left), an action; its job's steps as a bar | Success, failure, pending (with the usual duration), skipped; with `on_click` a link to its log (a tab stop), its `context_menu` on right click |
 | `Comment` | What someone wrote: avatar, name, role, when, the text (a `Markdown`) | Actions at the end of its first line on hover and focus (reply, its menu); `Sm` in a narrow panel |
 | `TimelineEvent` | Something that happened, on one line: icon, who, what, when | `Sm` lines up with a small `Comment` |
 | `SourceMark` | Where an item comes from, at a glance: a source's mark in its colour | The source is data (`SourceIdentity`: name, mark, colours), given by its crate; no component knows a source by name |
-| `AgentStatus` | What an agent is doing: a dot and a word | Needs you, working, done, failed |
+| `AgentStatus` | What an agent is doing: a dot and a word | Needs you, working, done, failed, idle (not running, nothing to show: waiting for a prompt, detached, closed; muted) |
 | `Brief` | What the agent made of an item, written onto it: headline, summary, why, suggested actions, who wrote it, 👍/👎 | In the agent's colours; nothing it suggests runs before a click |
 | `Message` | One message of a conversation with an agent | [Message](https://www.shadcn-svelte.com/docs/components/message), [Bubble](https://www.shadcn-svelte.com/docs/components/bubble), on gpui-kit's. The user's in a muted bubble at the end; the agent's under its name, the full width, its parts one under the other (`Markdown`, `Trace`, `Plan`, `Confirmation`). Its actions (copy, rate) show on hover, in a row kept for them so nothing moves |
 | `Conversation` | A conversation, scrolling: its rows centred at the reading width | [Message Scroller](https://www.shadcn-svelte.com/docs/components/message-scroller), on gpui-kit's: follows the end while the reader is there, a button jumps back to it, draws only what is visible; a tab stop, Home and End scroll to its start and its latest; with `earlier`, the first thing above the oldest message is a button that loads older messages, scrolling with it (`earlier_loading` while they load; pressed, it gives the focus to the conversation, which keeps the reader's place); `shows_start` tells whether the start is in view, to load them without a click |
@@ -203,7 +205,7 @@ Gargouille's own components, built from the catalogue only.
 | `TraceLine` | One line of a turn: a thought, a tool call, a step; what it gave folds under it | Pending, running (shimmering), paused, done, failed, cancelled. `TraceLine::tool_call` draws the agent's tool call: its kind's icon (`tool_icon`, the one place a tool kind becomes a picture), its files, its command and words as `Markdown`, its changes as `DiffStat`s. A line with a detail is a disclosure: a tab stop, Enter or Space shows it. |
 | `Plan` | What the agent plans to do, step by step, and how far it is | The plan of shadcn-svelte's AI elements: pending, in progress, done |
 | `Confirmation` | The agent asks to run something and waits: the tool call, the agent's options | The confirmation of shadcn-svelte's AI elements. Allowing once is the primary option; answered, it says what was chosen |
-| `Marker` | Something that happened in a conversation, on a line; a divider; what the agent is doing | [Marker](https://www.shadcn-svelte.com/docs/components/marker), on gpui-kit's: an icon or an avatar, the text, when; `divider`; `working` (a spinner, a status) |
+| `Marker` | Something that happened in a conversation, on a line; a divider; what the agent is doing | [Marker](https://www.shadcn-svelte.com/docs/components/marker), on gpui-kit's: an icon or an avatar, the text, when; `divider`; `working` (a spinner, a status); `on_click` makes it a button ("Scroll up for earlier messages"): as wide as its text, a tab stop, Enter or Space |
 | `Questionnaire` | A question an agent asks: choices with keys, an answer of one's own | [Questionnaire](https://www.shadcn-svelte.com/docs/components/questionnaire) |
 | `QuestionForm`, `QuestionFormState` | A question an agent asks, as a form, from the agent model: text, numbers, yes or no, choices; the agent's own check of the answer | Each field with its catalogue control (`Input`, `Switch`, `ChoiceCard`s); errors under their fields; send, decline, dismiss; a field this version cannot show leaves only declining; answered, what was sent |
 | `Card` | A bordered group of related content | Role `Group`, labelled |
@@ -213,3 +215,6 @@ Gargouille's own components, built from the catalogue only.
 gpui-kit embeds the icons its own components use. The others come from the same Lucide set,
 selected one by one in `gargouille_ui::Assets` (`icon_assets!`), so the app embeds only what it
 draws. Register `gargouille_ui::Assets`, never gpui-kit's alone.
+
+One icon per action, everywhere: `Pencil` renames (a session, a view), `Power` ends a session for
+good (closing it, not stopping a turn), `Trash` deletes, `Close` closes a tab or a dialog.

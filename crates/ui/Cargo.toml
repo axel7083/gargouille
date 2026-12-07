@@ -59,9 +59,29 @@ required-features = ["test-support"]
 name = "lists"
 required-features = ["test-support"]
 
+# The theme's colours, by role, for what the app draws.
+[[test]]
+name = "theme"
+required-features = ["test-support"]
+
+# The window's frame, its panels reached from the keyboard in a window.
+[[test]]
+name = "frame"
+required-features = ["test-support"]
+
 # The parts of an agent's turn, clicked in a window.
 [[test]]
 name = "turns"
+required-features = ["test-support"]
+
+# The window's landmarks, as assistive technology finds them.
+[[test]]
+name = "landmarks"
+required-features = ["test-support"]
+
+# The rail and the editor tabs, reached and used from the keyboard in a window.
+[[test]]
+name = "navigation"
 required-features = ["test-support"]
 
 [lints]

@@ -20,6 +20,7 @@ use gpui_kit::{
 
 pub mod inbox;
 pub mod item;
+pub mod sessions;
 pub mod settings;
 mod setup;
 pub mod shell;
@@ -232,7 +233,7 @@ impl Workspace {
             Ok(engine) => {
                 let bridge = Bridge::new(Arc::clone(&engine), cx);
                 let setup = Arc::clone(&self.setup);
-                let shell = cx.new(|cx| Shell::new(setup, bridge.clone(), cx));
+                let shell = cx.new(|cx| Shell::new(setup, bridge.clone(), window, cx));
                 self.interrupts = Some(cx.subscribe_in(&bridge, window, Workspace::tell));
                 self.content = Content::Running(shell);
                 self.engine = Some(engine);

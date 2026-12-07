@@ -47,7 +47,7 @@ use gargouille_model::SourceIdentity;
 use gargouille_model::agent::{
     AgentDeletion, AgentReport, AgentSession, AnswerError, ConfigError, ConfigOption, ConfigValue, ConfiguredAgent,
     PermissionAnswer, PromptContent, PromptError, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionKey,
-    SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, Window,
+    SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, TranscriptEntry, Window,
 };
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
 use gargouille_source::{Account, Connector, Fetched, Quota, Receipt, SourceKind};
@@ -175,6 +175,14 @@ pub enum Error {
     /// The session does not work in git: it was started without a worktree.
     #[error("{0} does not work in git")]
     NoWorktree(SessionKey),
+    /// Gargouille's git answered more than it reads (a diff over 32 MiB): ended, nothing kept.
+    #[error("git: {what} answered more than {limit} bytes")]
+    GitTooLarge {
+        /// What ran.
+        what: String,
+        /// The most it reads, in bytes.
+        limit: u64,
+    },
 }
 
 impl From<gargouille_agent::Error> for Error {
@@ -667,6 +675,21 @@ impl Engine {
     /// its exit status confirms; its output stays.
     pub fn cancel_terminal(&self, session: SessionKey, id: String) -> Handle<()> {
         self.spawn(move |shared| Box::pin(async move { agents::cancel_terminal(&shared, session, id).await }))
+    }
+
+    /// The entries of the tool calls and terminals `session`'s background list names
+    /// ([`SessionSummary::background`]), in its order, without their body: each item's status
+    /// and what the user may do with it, wherever it is in the transcript (a window may not hold
+    /// it). Empty when the list is not reported or names neither; sub-agents are listed by
+    /// [`Engine::subagents`].
+    pub fn background_entries(&self, session: SessionKey) -> Handle<Vec<TranscriptEntry>> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                shared
+                    .store(move |store| store.read(|r| r.background_entries(session)))
+                    .await
+            })
+        })
     }
 
     /// The output kept of the terminal that is entry `seq` of `session`'s transcript: its last

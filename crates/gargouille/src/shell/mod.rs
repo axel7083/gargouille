@@ -9,18 +9,25 @@ mod tabs;
 
 use std::sync::Arc;
 
+use gargouille_model::agent::SessionKey;
 use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
 use gargouille_ui::{
     AppFrame, Button, ButtonVariant, DocumentHead, Empty, IconName, Island, ItemIcon, ItemMark, LinkedItems,
-    PanelHeader, Rail, RailItem, SidePanel, SourceMark, Tab, TabBar, TabVariant,
+    PanelHeader, Rail, RailItem, SidePanel, SourceMark, Tab, TabBar, TabVariant, tokens::ControlSize,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClickEvent, Context, Entity, Role, SharedString, Subscription, TestSupportExt as _, Window, div};
+use gpui_kit::{
+    App, ClickEvent, Context, Entity, Role, SharedString, Subscription, TestSupportExt as _, WeakEntity, Window, div,
+};
 
 use self::tabs::Tabs;
 use crate::inbox::{InboxView, OpenItem};
 use crate::item::ItemPanel;
-use crate::state::{Bridge, ItemModel, reference};
+use crate::sessions::{
+    About, OpenHandler, OpenSession, SessionDetails, SessionPanel, SessionsView, StartSession, StartedSession,
+    linked_items, new_session,
+};
+use crate::state::{Bridge, ItemModel, SessionModel, reference, session_title};
 use crate::status::StatusBarView;
 use crate::{OpenSettings, Setup, text};
 
@@ -73,16 +80,54 @@ struct ItemTab {
     _model: Subscription,
 }
 
-/// Something open in a tab. Sessions and views join items later (#177).
+/// An open session: its tab (the conversation), shared model.
+struct SessionTab {
+    key: SessionKey,
+    model: Entity<SessionModel>,
+    panel: Entity<SessionPanel>,
+    /// Its details, on the right: sub-agents, background work.
+    details: Entity<SessionDetails>,
+    _model: Subscription,
+    /// Its panel and details open sessions too: a sub-agent, a parent; its panel an item (a pull
+    /// request opened).
+    _opens: [Subscription; 3],
+}
+
+/// Something open in a tab: an item or a session. Views join them later.
 enum OpenTab {
     Item(ItemTab),
+    Session(SessionTab),
+}
+
+/// What a tab shows, to find it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Opened {
+    Item(ItemKey),
+    Session(SessionKey),
 }
 
 impl OpenTab {
-    /// The item it shows.
-    fn item(&self) -> &ItemKey {
+    /// What it shows.
+    fn opened(&self) -> Opened {
         match self {
-            Self::Item(tab) => &tab.key,
+            Self::Item(tab) => Opened::Item(tab.key.clone()),
+            Self::Session(tab) => Opened::Session(tab.key),
+        }
+    }
+
+    /// The item it shows, if it shows one.
+    fn item(&self) -> Option<&ItemKey> {
+        match self {
+            Self::Item(tab) => Some(&tab.key),
+            Self::Session(_) => None,
+        }
+    }
+
+    /// The session it shows, if it shows one.
+    fn session(&self) -> Option<SessionKey> {
+        match self {
+            Self::Item(_) => None,
+            Self::Session(tab) => Some(tab.key),
         }
     }
 }
@@ -93,6 +138,7 @@ pub struct Shell {
     bridge: Entity<Bridge>,
     place: Place,
     inbox: Entity<InboxView>,
+    sessions: Entity<SessionsView>,
     status: Entity<StatusBarView>,
     tabs: Tabs<OpenTab>,
     _subscriptions: Vec<Subscription>,
@@ -102,29 +148,38 @@ impl std::fmt::Debug for Shell {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Shell")
             .field("place", &self.place)
-            .field("tabs", &self.tabs.iter().map(OpenTab::item).collect::<Vec<_>>())
+            .field("tabs", &self.tabs.iter().map(OpenTab::opened).collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
 }
 
 impl Shell {
     /// The frame on `bridge`'s engine, on the inbox, nothing open.
-    pub fn new(setup: Arc<Setup>, bridge: Entity<Bridge>, cx: &mut Context<Self>) -> Self {
-        let sources = setup.kinds.iter().map(|kind| kind.identity()).collect();
-        let inbox = cx.new(|cx| InboxView::new(&bridge, sources, cx));
+    pub fn new(setup: Arc<Setup>, bridge: Entity<Bridge>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let sources: Vec<SourceIdentity> = setup.kinds.iter().map(|kind| kind.identity()).collect();
+        let inbox = cx.new(|cx| InboxView::new(&bridge, sources.clone(), cx));
+        let sessions = cx.new(|cx| SessionsView::new(&bridge, sources, cx));
         let status = cx.new(|cx| StatusBarView::new(bridge.clone(), cx));
         let subscriptions = vec![
             cx.subscribe(&inbox, |shell, _, OpenItem(key), cx| shell.open_item(key.clone(), cx)),
+            cx.subscribe_in(&sessions, window, |shell, _, OpenSession(key), window, cx| {
+                shell.open_session(*key, window, cx);
+            }),
+            cx.subscribe_in(&sessions, window, |shell, _, StartSession, window, cx| {
+                shell.new_session(None, window, cx);
+            }),
             // Its count and whether something needs the user show in the frame.
             cx.observe(&inbox, |_, _, cx| cx.notify()),
             // The frame draws the status bar it says.
             cx.observe(&status, |_, _, cx| cx.notify()),
+            cx.observe(&sessions, |_, _, cx| cx.notify()),
         ];
         Self {
             setup,
             bridge,
             place: Place::Inbox,
             inbox,
+            sessions,
             status,
             tabs: Tabs::default(),
             _subscriptions: subscriptions,
@@ -135,6 +190,36 @@ impl Shell {
     #[must_use]
     pub fn inbox(&self) -> &Entity<InboxView> {
         &self.inbox
+    }
+
+    /// The Agents place's list.
+    #[must_use]
+    pub fn sessions(&self) -> &Entity<SessionsView> {
+        &self.sessions
+    }
+
+    /// The tab of session `key`, when it is open.
+    #[must_use]
+    pub fn session_panel(&self, key: SessionKey) -> Option<&Entity<SessionPanel>> {
+        self.tabs.iter().find_map(|tab| match tab {
+            OpenTab::Session(tab) if tab.key == key => Some(&tab.panel),
+            _ => None,
+        })
+    }
+
+    /// The details of session `key`, when its tab is open.
+    #[must_use]
+    pub fn session_details(&self, key: SessionKey) -> Option<&Entity<SessionDetails>> {
+        self.tabs.iter().find_map(|tab| match tab {
+            OpenTab::Session(tab) if tab.key == key => Some(&tab.details),
+            _ => None,
+        })
+    }
+
+    /// The session the active tab shows, if it shows one.
+    #[must_use]
+    pub fn active_session(&self) -> Option<SessionKey> {
+        self.tabs.active().and_then(OpenTab::session)
     }
 
     /// The place shown.
@@ -153,15 +238,20 @@ impl Shell {
 
     /// Opens `key` in a tab, or brings its tab forward when it is open.
     pub fn open_item(&mut self, key: ItemKey, cx: &mut Context<Self>) {
-        if let Some(index) = self.tabs.find(|tab| tab.item() == &key) {
+        if let Some(index) = self.tabs.find(|tab| tab.item() == Some(&key)) {
             self.activate(index, cx);
             return;
         }
         let model = self.bridge.update(cx, |bridge, cx| bridge.open(key.clone(), cx));
         let bridge = self.bridge.clone();
+        let shell = cx.entity().downgrade();
         let panel = {
             let model = model.clone();
-            cx.new(|cx| ItemPanel::new(bridge, model, cx))
+            cx.new(|cx| {
+                ItemPanel::new(bridge, model, cx).on_work_with_agent(move |key, window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.new_session(Some(key), window, cx));
+                })
+            })
         };
         let known = {
             let inbox = self.inbox.read(cx).live_query().read(cx);
@@ -181,6 +271,129 @@ impl Shell {
             _model: observe,
         }));
         self.follow_active(cx);
+    }
+
+    /// Opens session `key` in a tab, or brings its tab forward when it is open.
+    pub fn open_session(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab_of(key, None, window, cx);
+    }
+
+    /// Opens session `key` in a tab (`started` just now, when it was), or brings its tab forward.
+    fn open_tab_of(
+        &mut self,
+        key: SessionKey,
+        started: Option<StartedSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.tabs.find(|tab| tab.session() == Some(key)) {
+            self.activate(index, cx);
+            return;
+        }
+        let model = self.bridge.update(cx, |bridge, cx| bridge.open_session(key, cx));
+        // Just started: its agent and item are known before the session is read.
+        let (agent, about) = match started {
+            Some(started) => (started.agent, started.about),
+            None => (self.agent_name(&model, cx), None),
+        };
+        let bridge = self.bridge.clone();
+        let panel = {
+            let model = model.clone();
+            cx.new(|cx| SessionPanel::new(&bridge, model, agent, about, window, cx))
+        };
+        let details = {
+            let (engine, model) = (Arc::clone(self.bridge.read(cx).engine()), model.clone());
+            cx.new(|cx| SessionDetails::new(engine, model, cx))
+        };
+        let opens = [
+            cx.subscribe_in(&panel, window, |shell, _, OpenSession(key), window, cx| {
+                shell.open_session(*key, window, cx);
+            }),
+            cx.subscribe_in(&details, window, |shell, _, OpenSession(key), window, cx| {
+                shell.open_session(*key, window, cx);
+            }),
+            cx.subscribe(&panel, |shell, _, OpenItem(key), cx| shell.open_item(key.clone(), cx)),
+        ];
+        // Its tab shows the session as it is now; a session deleted closes its tab.
+        let observe = cx.observe(&model, |shell, model, cx| {
+            if model.read(cx).deleted() {
+                let key = model.read(cx).key();
+                if let Some(index) = shell.tabs.find(|tab| tab.session() == Some(key)) {
+                    shell.close(index, cx);
+                }
+                return;
+            }
+            shell.mark_read(cx);
+            cx.notify();
+        });
+        self.tabs.push(OpenTab::Session(SessionTab {
+            key,
+            model,
+            panel,
+            details,
+            _model: observe,
+            _opens: opens,
+        }));
+        self.follow_active(cx);
+    }
+
+    /// Opens the form starting a session (about `about`); the session opens in a tab once it
+    /// started.
+    pub fn new_session(&mut self, about: Option<&ItemKey>, window: &mut Window, cx: &mut Context<Self>) {
+        let shell: WeakEntity<Self> = cx.entity().downgrade();
+        // In git when its connection's repositories are reached: the item's tab read it.
+        let about = about.map(|key| {
+            let connection = self.tabs.iter().find_map(|tab| match tab {
+                OpenTab::Item(tab) if &tab.key == key => {
+                    tab.model.read(cx).view().map(|view| view.row.item.connection.clone())
+                }
+                _ => None,
+            });
+            let engine = self.bridge.read(cx).engine();
+            About {
+                key: key.clone(),
+                git: connection.filter(|connection| engine.reaches_with_git(connection)),
+            }
+        });
+        new_session(
+            &self.bridge,
+            about,
+            move |started, window, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.show(Place::Agents, cx);
+                    shell.open_tab_of(started.key, Some(started), window, cx);
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The name of the agent of `model`'s session.
+    fn agent_name(&self, model: &Entity<SessionModel>, cx: &App) -> SharedString {
+        let list = self.bridge.read(cx).sessions().read(cx);
+        let id = model
+            .read(cx)
+            .summary()
+            .map(|summary| summary.agent.clone())
+            .or_else(|| list.summary(model.read(cx).key()).map(|summary| summary.agent.clone()))
+            .unwrap_or_default();
+        list.agents()
+            .iter()
+            .find(|agent| agent.id == id)
+            .map_or_else(|| id.clone().into(), |agent| agent.name.clone().into())
+    }
+
+    /// The active session's agent replied while the user looks at it: it is read.
+    fn mark_read(&self, cx: &mut Context<Self>) {
+        let Some(OpenTab::Session(tab)) = self.tabs.active() else {
+            return;
+        };
+        let model = tab.model.read(cx);
+        if model.summary().is_some_and(|summary| summary.unread) {
+            // One-shot: the change comes back through the bridge.
+            drop(self.bridge.read(cx).engine().mark_session_read(model.key()));
+        }
     }
 
     /// Makes the tab at `index` the active one.
@@ -212,8 +425,12 @@ impl Shell {
 
     /// The list selects what the active tab shows.
     fn follow_active(&mut self, cx: &mut Context<Self>) {
-        let key = self.tabs.active().map(OpenTab::item).cloned();
-        self.inbox.update(cx, |inbox, cx| inbox.set_selected(key, cx));
+        let item = self.tabs.active().and_then(OpenTab::item).cloned();
+        let session = self.tabs.active().and_then(OpenTab::session);
+        self.inbox.update(cx, |inbox, cx| inbox.set_selected(item, cx));
+        self.sessions
+            .update(cx, |sessions, cx| sessions.set_selected(session, cx));
+        self.mark_read(cx);
         cx.notify();
     }
 
@@ -235,20 +452,21 @@ impl Shell {
 
     fn render_rail(&self, cx: &mut Context<Self>) -> Rail {
         let needs_me = self.inbox.read(cx).needs_me() > 0;
+        let agents_need_me = self.sessions.read(cx).needs_me(cx) > 0;
         Place::ALL
             .into_iter()
             .fold(rail(), |rail, place| {
                 rail.item(
                     RailItem::new(format!("place-{}", place.id()), place.icon(), place.name())
                         .active(place == self.place)
-                        .dot(place == Place::Inbox && needs_me)
+                        .dot((place == Place::Inbox && needs_me) || (place == Place::Agents && agents_need_me))
                         .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| shell.show(place, cx))),
                 )
             })
             .bottom(settings_entry())
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> SidePanel {
+    fn render_list(&self, window: &Window, cx: &mut Context<Self>) -> SidePanel {
         let place = self.place;
         let header = PanelHeader::new(format!("{}-header", place.id()), place.name());
         let panel = SidePanel::new(format!("{}-panel", place.id()), place.name());
@@ -256,10 +474,22 @@ impl Shell {
             Place::Inbox => panel
                 .header(header.count(self.inbox.read(cx).count()))
                 .child(self.inbox.clone()),
-            Place::Agents => panel.header(header).child(
-                Empty::new("agents-empty", IconName::Bot, text("agents.empty.title"))
-                    .description(text("agents.empty.description")),
-            ),
+            Place::Agents => panel
+                .header(
+                    header
+                        .count(self.sessions.read(cx).count())
+                        // The keyboard sees what the pointer does.
+                        .show_actions(self.sessions.read(cx).has_focus(window, cx))
+                        .action(
+                            Button::icon("new-session", IconName::Plus, text("session.new.title"))
+                                .variant(ButtonVariant::Ghost)
+                                .size(ControlSize::Sm)
+                                .on_click(cx.listener(|shell, _: &ClickEvent, window, cx| {
+                                    shell.new_session(None, window, cx);
+                                })),
+                        ),
+                )
+                .child(self.sessions.clone()),
             Place::Views => panel.header(header).child(
                 Empty::new("views-empty", IconName::LayoutDashboard, text("views.empty.title"))
                     .description(text("views.empty.description")),
@@ -274,21 +504,26 @@ impl Shell {
             .selected(self.tabs.active_index().unwrap_or_default())
             .on_select(cx.listener(|shell, index: &usize, _, cx| shell.activate(*index, cx)));
         for (index, tab) in self.tabs.iter().enumerate() {
-            let OpenTab::Item(tab) = tab;
-            let name = reference(&tab.key);
-            let (item_type, state, source) = self.mark(tab, cx);
-            let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
-            bar = bar.tab(
-                Tab::new(name)
-                    .leading(move |_, _| match source {
-                        Some(source) => ItemMark::new(item_type, state, source).into_any_element(),
-                        None => ItemIcon::new(item_type, state).into_any_element(),
-                    })
-                    .on_close(
-                        close,
-                        cx.listener(move |shell, _: &ClickEvent, _, cx| shell.close(index, cx)),
-                    ),
-            );
+            let on_close = cx.listener(move |shell, _: &ClickEvent, _, cx| shell.close(index, cx));
+            let view = match tab {
+                OpenTab::Item(tab) => {
+                    let name = reference(&tab.key);
+                    let (item_type, state, source) = self.mark(tab, cx);
+                    let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
+                    Tab::new(name)
+                        .leading(move |_, _| match source {
+                            Some(source) => ItemMark::new(item_type, state, source).into_any_element(),
+                            None => ItemIcon::new(item_type, state).into_any_element(),
+                        })
+                        .on_close(close, on_close)
+                }
+                OpenTab::Session(tab) => {
+                    let name = session_tab_name(&tab.model, cx);
+                    let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
+                    Tab::new(name).icon(IconName::Bot).on_close(close, on_close)
+                }
+            };
+            bar = bar.tab(view);
         }
         let mut head = DocumentHead::new("head", bar);
         let content = match self.tabs.active() {
@@ -301,6 +536,7 @@ impl Shell {
                 }
                 tab.panel.clone().into_any_element()
             }
+            Some(OpenTab::Session(tab)) => tab.panel.clone().into_any_element(),
             None => Empty::new("center-none", IconName::Inbox, text("center.none.title"))
                 .description(text("center.none.description"))
                 .into_any_element(),
@@ -319,7 +555,7 @@ impl Shell {
             )
     }
 
-    fn render_details(&self) -> impl IntoElement {
+    fn render_details(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = text("details.title");
         let panel = SidePanel::new("details", title.clone()).header(PanelHeader::new("details-header", title.clone()));
         let panel = match self.tabs.active() {
@@ -329,6 +565,24 @@ impl Shell {
                     .p(gargouille_ui::tokens::Space::Xs)
                     .child(LinkedItems::new("linked", text("details.linked")).empty(text("details.linked.none"))),
             ),
+            Some(OpenTab::Session(tab)) => {
+                let shell = cx.entity().downgrade();
+                let open: OpenHandler = std::rc::Rc::new(move |key, _, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.open_item(key.clone(), cx));
+                });
+                let engine = Arc::clone(self.bridge.read(cx).engine());
+                let (offered, linked) = linked_items(&engine, &tab.model, |key| self.source(key), &open, cx);
+                panel.child(
+                    div()
+                        .p(gargouille_ui::tokens::Space::Xs)
+                        .flex()
+                        .flex_col()
+                        .gap(gargouille_ui::tokens::Space::Md)
+                        .children(offered)
+                        .child(linked)
+                        .child(tab.details.clone()),
+                )
+            }
             None => panel.child(Empty::new("details-none", IconName::PanelRight, text("details.none"))),
         };
         div()
@@ -342,14 +596,25 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         AppFrame::new("window")
             .label(text("app.name"))
             .rail(self.render_rail(cx))
-            .left(self.render_list(cx))
+            .left(self.render_list(window, cx))
             .center(self.render_center(cx))
-            .right(self.render_details())
+            .right(self.render_details(cx))
             .status(self.status.read(cx).bar("status", text("status.label"), cx))
+    }
+}
+
+/// What a session's tab is called: its title, as stored.
+fn session_tab_name(model: &Entity<SessionModel>, cx: &App) -> SharedString {
+    let model = model.read(cx);
+    match model.summary() {
+        Some(summary) => session_title(summary).into(),
+        None => rust_i18n::t!("session.title.untitled", number = model.key().0)
+            .into_owned()
+            .into(),
     }
 }
 

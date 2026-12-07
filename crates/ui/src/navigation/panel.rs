@@ -14,8 +14,9 @@ use crate::{Button, ButtonVariant, ISLAND_GROUP, Label};
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// The head of a panel: its title and count, then its actions and a button to collapse it.
-/// The actions show only while the pointer is over the panel, as in the tool windows of an IDE: a
-/// panel at rest is its title and its content, nothing else.
+/// The actions show only while the pointer is over the panel or the focus is in it, as in the
+/// tool windows of an IDE: a panel at rest is its title and its content, nothing else. Hidden,
+/// they are still tab stops: Tab reaches them, and they show as it does.
 #[derive(IntoElement)]
 pub struct PanelHeader {
     style: StyleRefinement,
@@ -66,7 +67,8 @@ impl PanelHeader {
         self
     }
 
-    /// Shows the actions without hover: the panel has the keyboard focus, or a story draws them.
+    /// Shows the actions without hover or focus in them: the panel holds the focus (a
+    /// [`SidePanel`](crate::SidePanel) does this), or a story draws them.
     #[must_use]
     pub fn show_actions(mut self, show: bool) -> Self {
         self.show_actions = show;
@@ -75,8 +77,11 @@ impl PanelHeader {
 }
 
 impl RenderOnce for PanelHeader {
-    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
+        // The actions' own focus, around them: one of them focused, they show.
+        let within = window.use_keyed_state((self.id.clone(), "actions"), cx, |_, cx| cx.focus_handle());
+        let within = within.read(cx).clone();
 
         let collapse = self.collapse.map(|(label, handler)| {
             Button::icon((self.id.clone(), "collapse"), IconName::Minus, label)
@@ -84,7 +89,7 @@ impl RenderOnce for PanelHeader {
                 .size(ControlSize::Sm)
                 .on_click(move |event, window, cx| handler(event, window, cx))
         });
-        let show = self.show_actions;
+        let show = self.show_actions || within.contains_focused(window, cx);
         (div()
             .id(self.id.clone())
             .test_support()
@@ -103,18 +108,21 @@ impl RenderOnce for PanelHeader {
             )
             .children(self.count.map(|count| {
                 Label::new(count.to_string())
-                    .id((self.id, "count"))
+                    .id((self.id.clone(), "count"))
                     .typography(Typography::Sm)
                     .muted(true)
             }))
             .child(div().flex_1())
             .child(
                 div()
+                    .id((self.id.clone(), "actions"))
+                    .track_focus(&within)
                     .flex()
                     .items_center()
                     .gap(Space::Xxs)
+                    // Transparent at rest, not hidden: still painted, so still tab stops.
                     .when(!show, |actions| {
-                        actions.invisible().group_hover(ISLAND_GROUP, |style| style.visible())
+                        actions.opacity(0.).group_hover(ISLAND_GROUP, |style| style.opacity(1.))
                     })
                     .children(self.actions)
                     .children(collapse),

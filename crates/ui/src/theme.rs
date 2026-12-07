@@ -46,7 +46,7 @@ pub fn register_fonts(cx: &mut App) -> gpui_kit::Result<()> {
 }
 
 /// The surfaces of the Islands look that gpui-kit's theme has no role for.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Surfaces {
     /// The window behind the islands; the status bar and the window's own toolbars sit on it.
     pub canvas: Hsla,
@@ -87,6 +87,53 @@ impl Surfaces {
             inline: pick(0x21_23_26, 0xF7_F8_F9),
             agent: pick(0x26_1E_3C, 0xED_E8_FD),
             agent_border: pick(0x4A_38_7B, 0xA8_94_F6),
+        }
+    }
+}
+
+/// The colours of the theme by role, for what the app draws itself (a status line, a failure's
+/// text): the components take theirs from the theme already.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Colors {
+    /// Behind everything: the window.
+    pub background: Hsla,
+    /// Text.
+    pub foreground: Hsla,
+    /// Text that says less: a count, a date, a hint.
+    pub muted_foreground: Hsla,
+    /// A line between parts.
+    pub border: Hsla,
+    /// The accent: what is chosen, what to do.
+    pub primary: Hsla,
+    /// Success: a check passed, something done.
+    pub success: Hsla,
+    /// Something to watch: a quota running low, a connection retrying.
+    pub warning: Hsla,
+    /// Something wrong: a failure, an error.
+    pub danger: Hsla,
+    /// A neutral notice.
+    pub info: Hsla,
+}
+
+/// The colours in use.
+pub trait ActiveColors {
+    /// The colours of the current theme, by role.
+    fn colors(&self) -> Colors;
+}
+
+impl ActiveColors for App {
+    fn colors(&self) -> Colors {
+        let theme = self.theme();
+        Colors {
+            background: theme.background,
+            foreground: theme.foreground,
+            muted_foreground: theme.muted_foreground,
+            border: theme.border,
+            primary: theme.primary,
+            success: theme.success,
+            warning: theme.warning,
+            danger: theme.danger,
+            info: theme.info,
         }
     }
 }

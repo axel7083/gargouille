@@ -114,7 +114,7 @@ fn agent_stories() -> Vec<Story> {
         Story {
             component: "SessionRow",
             name: "session-rows",
-            size: size(rems(32.), rems(14.)),
+            size: size(rems(32.), rems(17.)),
             render: session_rows,
         },
         Story {
@@ -162,7 +162,7 @@ fn agent_stories() -> Vec<Story> {
         Story {
             component: "Marker",
             name: "markers",
-            size: size(rems(36.), rems(11.)),
+            size: size(rems(36.), rems(13.)),
             render: markers,
         },
         Story {
@@ -408,6 +408,7 @@ fn agent_statuses(_: &mut Window, _: &mut App) -> AnyElement {
         .child(AgentStatus::new("working", AgentState::Working, "Working"))
         .child(AgentStatus::new("done", AgentState::Done, "Ready"))
         .child(AgentStatus::new("failed", AgentState::Failed, "Failed"))
+        .child(AgentStatus::new("idle", AgentState::Idle, "Idle"))
         .into_any_element()
 }
 
@@ -1305,6 +1306,7 @@ fn markers(_: &mut Window, _: &mut App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(Space::Md)
+        .child(Marker::new("earlier", IconName::ArrowUp, "Scroll up for earlier messages").on_click(|_, _, _| {}))
         .child(Marker::new("branch", IconName::GitBranch, "Switched to cache-1.3"))
         .child(Marker::new("pushed", IconName::GitCommitHorizontal, "Ada pushed 1 commit").time("20m"))
         .child(Marker::divider("compacted", "Conversation compacted"))
@@ -1342,6 +1344,7 @@ fn session_rows(_: &mut Window, _: &mut App) -> AnyElement {
             SessionRow::new("needs", "acme/infra!88", AgentState::NeedsYou, "Needs you")
                 .about(ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB))
                 .last("Shall I fix acme/infra!103?")
+                .unread(true)
                 .selected(true),
         )
         .child(
@@ -1356,7 +1359,14 @@ fn session_rows(_: &mut Window, _: &mut App) -> AnyElement {
         )
         .child(
             SessionRow::new("failed", "Mirror's e2e tests", AgentState::Failed, "Failed")
-                .last("The worktree could not be created"),
+                .last("The worktree could not be created")
+                .unread(true),
+        )
+        .child(
+            SessionRow::new("ended", "Triage of last week", AgentState::Done, "Ended")
+                .about(gpui_kit::component::Icon::new(IconName::Bot))
+                .last("Nine items labelled")
+                .muted(true),
         )
         .into_any_element()
 }

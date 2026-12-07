@@ -1,9 +1,11 @@
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ClickEvent, ElementId, SharedString, Window, div};
+use gpui_kit::{AnyElement, App, ClickEvent, ElementId, FontWeight, SharedString, Window, div};
 
+use super::row::Selection;
 use super::{AgentState, AgentStatus};
 use crate::tokens::{ActiveDensity as _, Row, Space};
 use crate::{Item, ItemSize, Label, Menu};
@@ -22,8 +24,9 @@ pub struct SessionRow {
     state: AgentState,
     state_label: SharedString,
     last: Option<SharedString>,
-    selected: bool,
-    highlighted: bool,
+    selection: Selection,
+    unread: bool,
+    muted: bool,
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
 }
@@ -44,8 +47,9 @@ impl SessionRow {
             state,
             state_label: state_label.into(),
             last: None,
-            selected: false,
-            highlighted: false,
+            selection: Selection::None,
+            unread: false,
+            muted: false,
             on_click: None,
             menu: None,
         }
@@ -66,10 +70,24 @@ impl SessionRow {
         self
     }
 
+    /// Something new in it since the user last looked: its name in bold. Nothing else marks it.
+    #[must_use]
+    pub fn unread(mut self, unread: bool) -> Self {
+        self.unread = unread;
+        self
+    }
+
+    /// Nothing more to come from it (ended, closed): its name dimmed.
+    #[must_use]
+    pub fn muted(mut self, muted: bool) -> Self {
+        self.muted = muted;
+        self
+    }
+
     /// Whether it is the selected row.
     #[must_use]
     pub fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
+        self.selection = self.selection.selected(selected);
         self
     }
 
@@ -78,7 +96,7 @@ impl SessionRow {
     /// The keys are on the selected row: this selects it.
     #[must_use]
     pub fn highlighted(mut self, highlighted: bool) -> Self {
-        self.highlighted = highlighted;
+        self.selection = self.selection.highlighted(highlighted);
         self
     }
 
@@ -102,6 +120,8 @@ impl RenderOnce for SessionRow {
         let style = std::mem::take(&mut self.style);
 
         let height = cx.density().row_height(Row::TwoLines);
+        let theme = cx.theme();
+        let (fg, muted) = (theme.foreground, theme.muted_foreground);
         let id = self.id.clone();
         let name: SharedString = format!("{}, {}", self.title, self.state_label).into();
         // One slot for what it is about, whatever its mark, so names line up.
@@ -117,16 +137,23 @@ impl RenderOnce for SessionRow {
             .flex()
             .items_center()
             .gap(Space::Sm)
-            .child(Label::new(self.title).id((id.clone(), "title")).flex_1().truncate())
+            .child(
+                Label::new(self.title)
+                    .id((id.clone(), "title"))
+                    .flex_1()
+                    .truncate()
+                    .text_color(if self.muted { muted } else { fg })
+                    // Unread is bold; nothing else marks it.
+                    .when(self.unread, |title| title.font_weight(FontWeight::SEMIBOLD)),
+            )
             .child(AgentStatus::new((id.clone(), "state"), self.state, self.state_label));
         // An `Item` of a list, always the same height so virtual lists draw only what shows.
         let mut row = Item::new(id.clone())
             .size(ItemSize::Xs)
             .option()
             .label(name)
-            // The keys are on the selected row: highlighted, it is selected.
-            .selected(self.selected || self.highlighted)
-            .highlighted(self.highlighted)
+            .selected(self.selection != Selection::None)
+            .highlighted(self.selection == Selection::Highlighted)
             .media(about)
             .title_element(title)
             .when_some(self.last, |row, last| {

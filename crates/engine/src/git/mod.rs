@@ -666,6 +666,42 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { clone_repository(&shared, &connection, &repository).await }))
     }
 
+    /// Whether Gargouille's git reaches the repositories of `connection` (its kind says how): a
+    /// session about one of its items can work in a worktree. Whether it connected is not said.
+    #[must_use]
+    pub fn reaches_with_git(&self, connection: &str) -> bool {
+        let shared = &self.shared;
+        shared
+            .sources
+            .connections
+            .iter()
+            .find(|config| config.id == connection)
+            .is_some_and(|config| {
+                shared
+                    .kinds
+                    .iter()
+                    .find(|kind| kind.id() == config.kind)
+                    .is_some_and(|kind| kind.git_access(config).is_some())
+            })
+    }
+
+    /// The default branch of the repository `session` works on, as the source has it (`main`),
+    /// asked with the connection's read token. [`Error::NoWorktree`] for a session not working in
+    /// git.
+    pub fn default_branch(&self, session: SessionKey) -> Handle<String> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let worktree = required(&shared, session).await?;
+                crate::ready(&shared).await?;
+                let forge = forge(&shared, &worktree.connection, &worktree.repository, TokenUse::Read)?;
+                let branch =
+                    repo::default_branch(&shared.git.git, &worktree.path, &forge.url, forge.credentials.as_ref())
+                        .await?;
+                Ok(branch.strip_prefix("refs/heads/").unwrap_or(&branch).to_owned())
+            })
+        })
+    }
+
     /// Where `session` works in git; `None` when it was started without a worktree.
     pub fn worktree(&self, session: SessionKey) -> Handle<Option<Worktree>> {
         self.spawn(move |shared| {

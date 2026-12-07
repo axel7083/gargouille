@@ -1118,8 +1118,9 @@ fn a_connection_added_in_the_settings_is_saved_its_token_kept_and_the_engine_res
     );
 }
 
-/// A `fake-cli` in the test's `bin`: `token <host>` prints `token` for `host`, nothing for another.
-fn fake_login_cli(dir: &TempDir, host: &str, token: &str) {
+/// A `fake-cli` in the test's `bin`: `token <host>` prints `token` for `host` (after `delay`
+/// seconds), nothing for another; each run leaves a file `ran` next to it.
+fn fake_login_cli(dir: &TempDir, host: &str, token: &str, delay: u32) {
     let bin = dir.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     #[cfg(unix)]
@@ -1128,7 +1129,9 @@ fn fake_login_cli(dir: &TempDir, host: &str, token: &str) {
         let path = bin.join("fake-cli");
         std::fs::write(
             &path,
-            format!("#!/bin/sh\n[ \"$*\" = \"token {host}\" ] && echo {token}\nexit 0\n"),
+            format!(
+                "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\nsleep {delay}\n[ \"$*\" = \"token {host}\" ] && echo {token}\nexit 0\n"
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1136,15 +1139,23 @@ fn fake_login_cli(dir: &TempDir, host: &str, token: &str) {
     #[cfg(windows)]
     std::fs::write(
         bin.join("fake-cli.cmd"),
-        format!("@echo off\r\nif \"%*\"==\"token {host}\" echo {token}\r\nexit /b 0\r\n"),
+        format!(
+            "@echo off\r\necho.>\"%~dp0ran\"\r\nif {delay} GTR 0 ping -n {} 127.0.0.1 >nul\r\nif \"%*\"==\"token {host}\" echo {token}\r\nexit /b 0\r\n",
+            delay + 1
+        ),
     )
     .unwrap();
+}
+
+/// Whether the fake login tool ran.
+fn login_cli_ran(dir: &TempDir) -> bool {
+    dir.0.join("bin").join("ran").exists()
 }
 
 #[gpui_kit::test]
 fn a_connection_takes_its_token_from_the_login_of_the_forges_cli(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    fake_login_cli(&dir, "example.org", "cli-t0ken");
+    fake_login_cli(&dir, "example.org", "cli-t0ken", 0);
     let setup = setup(&dir, &fake, "version = 1\n");
     let (sources, vault) = (setup.sources.clone(), Arc::clone(&setup.vault));
     let (_, _, window) = open_settings(cx, setup);
@@ -1177,7 +1188,7 @@ fn a_connection_takes_its_token_from_the_login_of_the_forges_cli(cx: &mut TestAp
 #[gpui_kit::test]
 fn a_cli_without_a_login_for_the_host_adds_nothing(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    fake_login_cli(&dir, "elsewhere.org", "cli-t0ken");
+    fake_login_cli(&dir, "elsewhere.org", "cli-t0ken", 0);
     let setup = setup(&dir, &fake, "version = 1\n");
     let sources = setup.sources.clone();
     let (_, _, window) = open_settings(cx, setup);
@@ -1200,6 +1211,60 @@ fn a_cli_without_a_login_for_the_host_adds_nothing(cx: &mut TestAppContext) {
         "version = 1\n",
         "nothing written"
     );
+}
+
+#[gpui_kit::test]
+fn the_token_read_from_the_cli_goes_to_the_connection_it_was_read_for(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    fake_login_cli(&dir, "example.org", "cli-t0ken", 1);
+    let setup = setup(&dir, &fake, "version = 1\n");
+    let (sources, vault) = (setup.sources.clone(), Arc::clone(&setup.vault));
+    let (_, _, window) = open_settings(cx, setup);
+    cx.update_window(window, |_, window, cx| {
+        window.click("add-url", cx);
+        window.input("example.org", cx);
+        window.click("add-from-login-cli", cx);
+        // Changed while the tool answers: the token read for example.org goes nowhere else.
+        window.click("add-url", cx);
+        window.input(".evil", cx);
+    })
+    .unwrap();
+
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("token-fake")
+            .is_some_and(|token| token.value() == Some("Token in the keychain"))
+    });
+    let written = std::fs::read_to_string(&sources).unwrap();
+    assert!(written.contains("url = \"https://example.org\""), "{written}");
+    assert!(!written.contains("evil"), "{written}");
+    let stored = cx.update(|_| futures::executor::block_on(vault.get("fake"))).unwrap();
+    assert_eq!(stored.as_deref(), Some("cli-t0ken"));
+}
+
+#[gpui_kit::test]
+fn an_invalid_connection_is_refused_before_the_cli_is_asked(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    fake_login_cli(&dir, "example.org", "cli-t0ken", 0);
+    let setup = setup(&dir, &fake, "version = 1\n");
+    let (_, _, window) = open_settings(cx, setup);
+    cx.update_window(window, |_, window, cx| {
+        window.click("add-url", cx);
+        window.input("example.org", cx);
+        window.click("add-id", cx);
+        window.input(" two", cx);
+        window.click("add-from-login-cli", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("add-error").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("add-error").value(),
+            Some("The name takes letters, digits, - and _.")
+        );
+    })
+    .unwrap();
+    assert!(!login_cli_ran(&dir), "the tool is not asked for an invalid connection");
 }
 
 #[gpui_kit::test]

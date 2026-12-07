@@ -66,7 +66,7 @@ pub use gargouille_store::{Change, Commit, Entity as Changed, Origin};
 pub use git::GitOptions;
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
-pub use login_cli::{FoundLoginCli, LoginCliError, find_login_cli};
+pub use login_cli::{FoundLoginCli, LoginCliError, LoginClis};
 pub use sources_file::{NewConnection, NewFeed, SourcesFile};
 pub use tokens::{TokenStore, account};
 /// Why receiving a notification or a change failed: missed some (`Lagged`), or the engine stopped.

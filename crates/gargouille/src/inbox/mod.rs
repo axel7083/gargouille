@@ -219,31 +219,43 @@ impl InboxView {
             .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
             .context_menu(move |_, _| {
                 let (view, open) = (weak.clone(), menu_key.clone());
-                let (engine, toggled) = (Arc::clone(&engine), menu_key.clone());
-                Menu::new()
-                    .item(
-                        MenuItem::new(text("inbox.open"))
-                            .icon(IconName::PanelRight)
-                            .on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |view, cx| view.select(open.clone(), cx));
-                            }),
-                    )
-                    .separator()
-                    .item(
-                        MenuItem::new(text(if done { "inbox.not_done" } else { "inbox.done" }))
-                            .icon(IconName::Check)
-                            .on_click(move |_, window, cx| {
-                                let key = toggled.clone();
-                                let call = if done {
-                                    engine.reopen(key)
-                                } else {
-                                    engine.mark_done(key, Origin::Click)
-                                };
-                                run(call, window, cx);
-                            }),
-                    )
+                item_menu(&engine, menu_key.clone(), done, move |_, cx| {
+                    let _ = view.update(cx, |view, cx| view.select(open.clone(), cx));
+                })
             })
     }
+}
+
+/// What can be done with `key` (marked done or not: `done`), wherever it is shown: the inbox's
+/// row, and the item in a text ([`crate::live`]). Open does `open`; Mark done and Mark not done
+/// go through the engine, their result shown through the bridge.
+pub fn item_menu(
+    engine: &Arc<Engine>,
+    key: ItemKey,
+    done: bool,
+    open: impl Fn(&mut Window, &mut App) + 'static,
+) -> Menu {
+    let engine = Arc::clone(engine);
+    Menu::new()
+        .item(
+            MenuItem::new(text("inbox.open"))
+                .icon(IconName::PanelRight)
+                .on_click(move |_, window, cx| open(window, cx)),
+        )
+        .separator()
+        .item(
+            MenuItem::new(text(if done { "inbox.not_done" } else { "inbox.done" }))
+                .icon(IconName::Check)
+                .on_click(move |_, window, cx| {
+                    let key = key.clone();
+                    let call = if done {
+                        engine.reopen(key)
+                    } else {
+                        engine.mark_done(key, Origin::Click)
+                    };
+                    run(call, window, cx);
+                }),
+        )
 }
 
 /// Waits for `call`; tells what went wrong. What it changes shows through the bridge.

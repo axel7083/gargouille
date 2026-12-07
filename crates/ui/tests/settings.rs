@@ -1,0 +1,189 @@
+//! A session's settings in one menu: its button says what is set, its values and switches set
+//! the options, with the pointer and with the keyboard.
+
+use gargouille_model::agent::{ConfigCategory, ConfigChoice, ConfigChoices, ConfigKind, ConfigOption, ConfigValue};
+use gargouille_ui::ConfigMenu;
+use gpui_kit::component::theme::ThemeMode;
+use gpui_kit::prelude::*;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{Context, Entity, Role, TestAppContext, VisualTestContext, Window, div};
+
+struct Session {
+    set: Vec<(String, ConfigValue)>,
+}
+
+fn options() -> Vec<ConfigOption> {
+    let choice = |value: &str, name: &str| ConfigChoice {
+        value: value.into(),
+        name: name.into(),
+        description: None,
+    };
+    vec![
+        ConfigOption {
+            id: "mode".into(),
+            name: "Mode".into(),
+            description: None,
+            category: Some(ConfigCategory::Mode),
+            kind: ConfigKind::Select {
+                current: "auto".into(),
+                options: ConfigChoices::Flat(vec![choice("plan", "Plan"), choice("auto", "Auto")]),
+            },
+        },
+        ConfigOption {
+            id: "fast".into(),
+            name: "Fast mode".into(),
+            description: None,
+            category: Some(ConfigCategory::Speed),
+            kind: ConfigKind::Boolean { current: false },
+        },
+        ConfigOption {
+            id: "ultracode".into(),
+            name: "Ultracode".into(),
+            description: None,
+            category: None,
+            kind: ConfigKind::Boolean { current: true },
+        },
+    ]
+}
+
+impl Render for Session {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(ConfigMenu::new("settings", "Session settings", options(), {
+                let session = cx.entity().downgrade();
+                move |id, value, _, cx| {
+                    let _ = session.update(cx, |session, cx| {
+                        session.set.push((id.to_owned(), value.clone()));
+                        cx.notify();
+                    });
+                }
+            }))
+    }
+}
+
+fn session(cx: &mut TestAppContext) -> (Entity<Session>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    cx.add_window_view(|_, _| Session { set: Vec::new() })
+}
+
+fn set(cx: &mut VisualTestContext, session: &Entity<Session>) -> Vec<(String, ConfigValue)> {
+    cx.read_entity(session, |session, _| session.set.clone())
+}
+
+/// Opens the menu with a click on its button.
+fn open(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("settings", cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Clicks the menu's entry `label`.
+fn choose(cx: &mut VisualTestContext, label: &str) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let entry = window
+            .find_all_by_label(label)
+            .into_iter()
+            .find(|entry| entry.role() == Some(Role::MenuItem))
+            .unwrap_or_else(|| panic!("an entry {label}"));
+        let id = entry.path().last().expect("an id").clone();
+        window.click(id, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_button_says_the_mode_and_the_switches_on(cx: &mut TestAppContext) {
+    let (_, cx) = session(cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("settings").label(), Some("Auto · Ultracode"));
+    });
+}
+
+#[gpui_kit::test]
+fn a_value_of_the_menu_sets_its_option(cx: &mut TestAppContext) {
+    let (session, cx) = session(cx);
+    open(cx);
+    choose(cx, "Plan");
+    assert_eq!(set(cx, &session), [("mode".to_owned(), ConfigValue::Id("plan".into()))]);
+}
+
+#[gpui_kit::test]
+fn a_switch_of_the_menu_switches_its_option(cx: &mut TestAppContext) {
+    let (session, cx) = session(cx);
+    open(cx);
+    choose(cx, "Fast mode");
+    assert_eq!(set(cx, &session), [("fast".to_owned(), ConfigValue::Boolean(true))]);
+    open(cx);
+    choose(cx, "Ultracode");
+    assert_eq!(
+        set(cx, &session)[1],
+        ("ultracode".to_owned(), ConfigValue::Boolean(false))
+    );
+}
+
+/// A key down and up: gpui-kit's button acts as the key comes up.
+fn press(cx: &mut VisualTestContext, key: &'static str) {
+    let keystroke = gpui_kit::Keystroke::parse(key).expect("a keystroke");
+    cx.simulate_event(gpui_kit::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_keyboard_opens_the_menu_and_switches_an_option(cx: &mut TestAppContext) {
+    let (session, cx) = session(cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("settings").focused(), Some(true), "a tab stop");
+    });
+    press(cx, "enter");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find_by_label("Plan").is_some(), "Enter opens the menu");
+    });
+    // From the top: Plan, Auto, Fast mode.
+    for _ in 0..3 {
+        press(cx, "down");
+    }
+    press(cx, "enter");
+    assert_eq!(set(cx, &session), [("fast".to_owned(), ConfigValue::Boolean(true))]);
+}
+
+#[gpui_kit::test]
+fn tab_does_not_stop_on_a_switch_of_the_open_menu(cx: &mut TestAppContext) {
+    let (_, cx) = session(cx);
+    open(cx);
+    // What Tab does: the next tab stop, round the window.
+    for _ in 0..4 {
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            for label in ["Fast mode", "Ultracode"] {
+                let switch = window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(|element| element.role() == Some(Role::Switch))
+                    .unwrap_or_else(|| panic!("a switch {label}"));
+                assert_ne!(
+                    switch.focused(),
+                    Some(true),
+                    "{label}'s switch takes no focus: the menu keeps it"
+                );
+            }
+        });
+    }
+}

@@ -1,18 +1,20 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::switch::Switch as KitSwitch;
+use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Role, SharedString,
     TestSupportExt as _, Window, div,
 };
 
-use crate::Button;
-use crate::tokens::ActiveDensity as _;
+use crate::tokens::{ActiveDensity as _, ControlSize, Space, Typography, TypographyExt as _};
+use crate::{Button, Label};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type SwitchHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 /// One entry of a [`Menu`].
@@ -111,6 +113,7 @@ enum Entry {
     Separator,
     Link(SharedString, SharedString),
     Submenu(SharedString, Option<IconName>, Menu),
+    Switch(SharedString, bool, SwitchHandler),
 }
 
 /// The entries of a dropdown or context menu. Every menu of the app is built from this, so they
@@ -135,6 +138,12 @@ impl Menu {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether it has no entry yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     /// Adds an entry.
@@ -165,6 +174,19 @@ impl Menu {
         self
     }
 
+    /// Adds a setting that is on or off: `label`, then a switch showing whether it is `on`.
+    /// Choosing it (a click, Enter) switches it: `handler` gets the new state.
+    #[must_use]
+    pub fn switch(
+        mut self,
+        label: impl Into<SharedString>,
+        on: bool,
+        handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.entries.push(Entry::Switch(label.into(), on, Rc::new(handler)));
+        self
+    }
+
     /// Adds an entry opening `menu` beside it.
     #[must_use]
     pub fn submenu(mut self, label: impl Into<SharedString>, icon: Option<IconName>, menu: Menu) -> Self {
@@ -174,20 +196,24 @@ impl Menu {
 
     /// Fills gpui-kit's menu with the entries.
     pub(crate) fn fill(self, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
-        self.entries.into_iter().fold(menu, |menu, entry| match entry {
-            Entry::Item(item) => menu.item(item.into_kit()),
-            Entry::Header(label) => menu.label(label),
-            Entry::Separator => menu.separator(),
-            Entry::Link(label, href) => menu.link(label, href.to_string()),
-            Entry::Submenu(label, icon, submenu) => {
-                let built = submenu.build(window, cx);
-                let item = PopupMenuItem::submenu(label, built);
-                menu.item(match icon {
-                    Some(icon) => item.icon(Icon::new(icon)),
-                    None => item,
-                })
-            }
-        })
+        self.entries
+            .into_iter()
+            .enumerate()
+            .fold(menu, |menu, (index, entry)| match entry {
+                Entry::Item(item) => menu.item(item.into_kit()),
+                Entry::Header(label) => menu.label(label),
+                Entry::Separator => menu.separator(),
+                Entry::Link(label, href) => menu.link(label, href.to_string()),
+                Entry::Submenu(label, icon, submenu) => {
+                    let built = submenu.build(window, cx);
+                    let item = PopupMenuItem::submenu(label, built);
+                    menu.item(match icon {
+                        Some(icon) => item.icon(Icon::new(icon)),
+                        None => item,
+                    })
+                }
+                Entry::Switch(label, on, handler) => menu.item(switch_item(index, label, on, handler)),
+            })
     }
 
     /// Drawn open in place: for the stories.
@@ -200,6 +226,38 @@ impl Menu {
     pub(crate) fn build(self, window: &mut Window, cx: &mut App) -> Entity<PopupMenu> {
         PopupMenu::build(window, cx, |menu, window, cx| self.fill(menu, window, cx))
     }
+}
+
+/// A switch entry: its label, then the switch, at the far end of the row. The switch only shows
+/// the state (to assistive technology too); the row takes the click, as any entry does, and the
+/// keyboard stays on the menu: the switch is no tab stop of its own. Keyed by the entry's place, so
+/// two switches of the same label keep their own state.
+fn switch_item(index: usize, label: SharedString, on: bool, handler: SwitchHandler) -> PopupMenuItem {
+    let id = ElementId::NamedInteger("menu-switch".into(), index as u64);
+    let name = label.clone();
+    PopupMenuItem::element(move |_, _| {
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(Space::Lg)
+            // The size gpui-kit draws its entries at.
+            .child(
+                Label::new(name.clone())
+                    .id((id.clone(), "label"))
+                    .typography(Typography::Sm),
+            )
+            .child(
+                KitSwitch::new(id.clone())
+                    .accessibility_label(name.clone())
+                    .checked(on)
+                    .tab_stop(false)
+                    .with_size(ControlSize::Sm.content()),
+            )
+    })
+    .accessibility_label(label)
+    .on_click(move |_, window, cx| handler(&!on, window, cx))
 }
 
 impl std::fmt::Debug for Menu {

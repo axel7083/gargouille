@@ -84,5 +84,10 @@ required-features = ["test-support"]
 name = "navigation"
 required-features = ["test-support"]
 
+# A session's settings in one menu, chosen with the pointer and the keyboard in a window.
+[[test]]
+name = "settings"
+required-features = ["test-support"]
+
 [lints]
 workspace = true

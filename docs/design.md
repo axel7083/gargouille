@@ -52,7 +52,8 @@ island colours gpui-kit has no role for (`ActiveSurfaces`).
 
 Colours are the theme's roles, in background and foreground pairs (`primary`,
 `primary_foreground`; `muted`, `muted_foreground`; …). A colour Gargouille adds is a theme role
-too, never a literal. Shadows only for what floats above the window: popovers, menus,
+too, never a literal. The app reads the roles it draws with itself (a status line, a failure's
+text) through `ActiveColors` (`cx.colors().danger`), never gpui-kit's `ActiveTheme`. Shadows only for what floats above the window: popovers, menus,
 notifications, dialogs, sheets.
 
 ## Rules

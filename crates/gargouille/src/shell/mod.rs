@@ -245,10 +245,11 @@ impl Shell {
         let model = self.bridge.update(cx, |bridge, cx| bridge.open(key.clone(), cx));
         let bridge = self.bridge.clone();
         let shell = cx.entity().downgrade();
+        let source = self.source(&key);
         let panel = {
             let model = model.clone();
             cx.new(|cx| {
-                ItemPanel::new(bridge, model, cx).on_work_with_agent(move |key, window, cx| {
+                ItemPanel::new(bridge, model, source, cx).on_work_with_agent(move |key, window, cx| {
                     let _ = shell.update(cx, |shell, cx| shell.new_session(Some(key), window, cx));
                 })
             })

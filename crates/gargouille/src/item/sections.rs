@@ -1,0 +1,778 @@
+//! An item's sections as the design system draws them: each [`Section`] mapped once to the
+//! words and states its components take ([`Part`]), then drawn with them.
+//!
+//! What the source wrote (descriptions, comments, reasons) is shown as plain text, as written:
+//! never as Markdown, never followed.
+
+use gargouille_engine::Engine;
+use gargouille_model::{
+    Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemRef, ItemState, ItemType, Link, MergeStatus,
+    Mergeability, Relation, Review, Section, Timestamp,
+};
+use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
+use gargouille_ui::{
+    CheckRow, CheckState, Collapsible, DescriptionList, Item, ItemGroup, ItemIcon, ItemSize, Label, MergeBox,
+    RelativeTime, ReviewState, Reviewer,
+};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, ElementId, SharedString, div};
+
+use crate::text;
+
+/// The description lines shown; the rest is in the browser.
+const DESCRIPTION_LINES: usize = 40;
+
+/// The lines of a comment shown; the rest is in the browser.
+const COMMENT_LINES: usize = 20;
+
+/// A section, in the words and states its components take.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Part {
+    /// Its checks, in the source's order.
+    Checks(Vec<CheckShown>),
+    /// Whether it can merge.
+    Merge(MergeShown),
+    /// Its reviewers.
+    Reviews(Vec<ReviewShown>),
+    /// Its conversation.
+    Discussion(Vec<CommentShown>),
+    /// The items it names.
+    Links(Vec<LinkShown>),
+    /// Names and values.
+    Facts(Vec<(SharedString, SharedString)>),
+    /// The lines of its description, as written.
+    Description(Vec<SharedString>),
+}
+
+/// A check, as a [`CheckRow`] takes it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CheckShown {
+    pub(crate) name: SharedString,
+    pub(crate) state: CheckState,
+    /// Its state in words: "failed".
+    pub(crate) word: SharedString,
+    /// How long it ran, or its state while it has not ended.
+    pub(crate) detail: SharedString,
+    pub(crate) url: Option<SharedString>,
+}
+
+/// A merge box: its state, title and why, and what it waits on.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MergeShown {
+    pub(crate) state: CheckState,
+    pub(crate) title: SharedString,
+    pub(crate) description: Option<SharedString>,
+    pub(crate) requirements: Vec<(CheckState, SharedString)>,
+}
+
+/// A reviewer, as a [`Reviewer`] takes them.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ReviewShown {
+    pub(crate) name: SharedString,
+    pub(crate) state: ReviewState,
+    pub(crate) word: SharedString,
+}
+
+/// A comment, as a [`gargouille_ui::Comment`] takes it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CommentShown {
+    pub(crate) author: SharedString,
+    pub(crate) bot: bool,
+    pub(crate) time: TimeShown,
+    pub(crate) body: SharedString,
+}
+
+/// A linked item: its kind, its reference, how it relates.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LinkShown {
+    pub(crate) item_type: ItemType,
+    pub(crate) reference: SharedString,
+    pub(crate) relation: SharedString,
+}
+
+/// A time, short and in full, as a [`RelativeTime`] takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TimeShown {
+    pub(crate) short: SharedString,
+    pub(crate) full: SharedString,
+}
+
+impl TimeShown {
+    /// `at`, seen at `now`.
+    pub(crate) fn new(at: Timestamp, now: Timestamp) -> Self {
+        Self {
+            short: short_time(at, now),
+            full: full_time(at),
+        }
+    }
+
+    pub(crate) fn element(&self, id: impl Into<ElementId>) -> RelativeTime {
+        RelativeTime::new(id, self.short.clone(), self.full.clone())
+    }
+}
+
+/// `sections` in the words their components take, seen at `now`.
+pub(crate) fn parts(sections: &[Section], engine: &Engine, now: Timestamp) -> Vec<Part> {
+    let checks = sections.iter().find_map(|section| match section {
+        Section::Checks(checks) => Some(checks.as_slice()),
+        _ => None,
+    });
+    let reviews = sections.iter().find_map(|section| match section {
+        Section::Reviews(reviews) => Some(reviews.as_slice()),
+        _ => None,
+    });
+    sections
+        .iter()
+        .map(|section| match section {
+            Section::Checks(checks) => Part::Checks(checks.iter().map(check_shown).collect()),
+            Section::Merge(merge) => Part::Merge(merge_shown(merge, checks, reviews)),
+            Section::Reviews(reviews) => Part::Reviews(reviews.iter().map(review_shown).collect()),
+            Section::Discussion(comments) => {
+                Part::Discussion(comments.iter().map(|comment| comment_shown(comment, now)).collect())
+            }
+            Section::Links(links) => Part::Links(links.iter().map(|link| link_shown(link, engine)).collect()),
+            Section::Facts(facts) => Part::Facts(facts.iter().map(fact_shown).collect()),
+            Section::Description(text) => Part::Description(description_lines(text)),
+        })
+        .collect()
+}
+
+/// A check's state: queued and running are pending; cancelled and neutral read as skipped;
+/// failed, timed out, or ended without saying how, as failed.
+pub(crate) fn check_state(status: CheckStatus, conclusion: Option<CheckConclusion>) -> CheckState {
+    match (status, conclusion) {
+        (CheckStatus::Queued | CheckStatus::InProgress, _) => CheckState::Pending,
+        (CheckStatus::Completed, Some(CheckConclusion::Success)) => CheckState::Success,
+        (
+            CheckStatus::Completed,
+            Some(CheckConclusion::Skipped | CheckConclusion::Neutral | CheckConclusion::Cancelled),
+        ) => CheckState::Skipped,
+        (CheckStatus::Completed, Some(CheckConclusion::Failure | CheckConclusion::TimedOut) | None) => {
+            CheckState::Failure
+        }
+    }
+}
+
+/// A check's state in a word.
+fn check_word(status: CheckStatus, conclusion: Option<CheckConclusion>) -> SharedString {
+    text(match (status, conclusion) {
+        (CheckStatus::Queued, _) => "check.queued",
+        (CheckStatus::InProgress, _) => "check.running",
+        (CheckStatus::Completed, Some(CheckConclusion::Success)) => "check.success",
+        (CheckStatus::Completed, Some(CheckConclusion::Skipped | CheckConclusion::Neutral)) => "check.skipped",
+        (CheckStatus::Completed, Some(CheckConclusion::Cancelled)) => "check.cancelled",
+        (CheckStatus::Completed, _) => "check.failure",
+    })
+}
+
+fn check_shown(check: &Check) -> CheckShown {
+    let word = check_word(check.status, check.conclusion);
+    let ran = check
+        .started_at
+        .zip(check.completed_at)
+        .map(|(started, completed)| duration(completed.0 - started.0));
+    CheckShown {
+        name: check.name.clone().into(),
+        state: check_state(check.status, check.conclusion),
+        detail: ran.unwrap_or_else(|| word.clone()),
+        word,
+        url: check.url.clone().map(Into::into),
+    }
+}
+
+/// How long something ran: "45s", "6m 03s", "1h 05m".
+pub(crate) fn duration(millis: i64) -> SharedString {
+    let seconds = millis.max(0) / 1000;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}h {minutes:02}m").into()
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds:02}s").into()
+    } else {
+        format!("{seconds}s").into()
+    }
+}
+
+/// A review's verdict, as a reviewer's state.
+pub(crate) fn review_state(state: gargouille_model::ReviewState) -> ReviewState {
+    use gargouille_model::ReviewState as Verdict;
+    match state {
+        Verdict::Requested => ReviewState::Pending,
+        Verdict::Commented => ReviewState::Commented,
+        Verdict::Approved => ReviewState::Approved,
+        Verdict::ChangesRequested => ReviewState::ChangesRequested,
+        Verdict::Dismissed => ReviewState::Dismissed,
+    }
+}
+
+fn review_word(state: gargouille_model::ReviewState) -> SharedString {
+    use gargouille_model::ReviewState as Verdict;
+    text(match state {
+        Verdict::Requested => "review.requested",
+        Verdict::Commented => "review.commented",
+        Verdict::Approved => "review.approved",
+        Verdict::ChangesRequested => "review.changes_requested",
+        Verdict::Dismissed => "review.dismissed",
+    })
+}
+
+fn review_shown(review: &Review) -> ReviewShown {
+    ReviewShown {
+        name: review.reviewer.clone().into(),
+        state: review_state(review.state),
+        word: review_word(review.state),
+    }
+}
+
+/// Where a merge stands, as a merge box's state and title: ready (even with failing checks
+/// that are not required) is success; a draft is skipped; checking is pending; blocked,
+/// behind and in conflict are failures.
+pub(crate) fn merge_state(status: &MergeStatus) -> (CheckState, SharedString) {
+    match status {
+        MergeStatus::Clean => (CheckState::Success, text("merge.clean")),
+        MergeStatus::Unstable => (CheckState::Success, text("merge.unstable")),
+        MergeStatus::Blocked(_) => (CheckState::Failure, text("merge.blocked")),
+        MergeStatus::Behind => (CheckState::Failure, text("merge.behind")),
+        MergeStatus::Conflicts => (CheckState::Failure, text("merge.conflicts")),
+        MergeStatus::Draft => (CheckState::Skipped, text("merge.draft")),
+        MergeStatus::Checking => (CheckState::Pending, text("merge.checking")),
+    }
+}
+
+/// The merge box: its state, the source's reason, and what it waits on (the checks, the
+/// reviews) when the item has them.
+pub(crate) fn merge_shown(merge: &Mergeability, checks: Option<&[Check]>, reviews: Option<&[Review]>) -> MergeShown {
+    let (state, title) = merge_state(&merge.status);
+    let description = match &merge.status {
+        MergeStatus::Blocked(reason) if !reason.trim().is_empty() => Some(reason.clone().into()),
+        _ => None,
+    };
+    let mut requirements = Vec::new();
+    if let Some(checks) = checks.filter(|checks| !checks.is_empty()) {
+        requirements.push(checks_requirement(checks));
+    }
+    if let Some(reviews) = reviews.filter(|reviews| !reviews.is_empty()) {
+        requirements.push(reviews_requirement(reviews));
+    }
+    MergeShown {
+        state,
+        title,
+        description,
+        requirements,
+    }
+}
+
+fn checks_requirement(checks: &[Check]) -> (CheckState, SharedString) {
+    let count = |wanted: CheckState| {
+        checks
+            .iter()
+            .filter(|check| check_state(check.status, check.conclusion) == wanted)
+            .count()
+    };
+    let (failed, running) = (count(CheckState::Failure), count(CheckState::Pending));
+    if failed > 0 {
+        let line = rust_i18n::t!("merge.requirement.checks_failed", count = failed);
+        (CheckState::Failure, line.into_owned().into())
+    } else if running > 0 {
+        let line = rust_i18n::t!("merge.requirement.checks_running", count = running);
+        (CheckState::Pending, line.into_owned().into())
+    } else {
+        (CheckState::Success, text("merge.requirement.checks_passed"))
+    }
+}
+
+fn reviews_requirement(reviews: &[Review]) -> (CheckState, SharedString) {
+    use gargouille_model::ReviewState as Verdict;
+    let count = |wanted: Verdict| reviews.iter().filter(|review| review.state == wanted).count();
+    let (changes, approved) = (count(Verdict::ChangesRequested), count(Verdict::Approved));
+    if changes > 0 {
+        (CheckState::Failure, text("merge.requirement.changes_requested"))
+    } else if approved > 0 {
+        let line = rust_i18n::t!("merge.requirement.approved", count = approved);
+        (CheckState::Success, line.into_owned().into())
+    } else {
+        (CheckState::Pending, text("merge.requirement.review_pending"))
+    }
+}
+
+fn comment_shown(comment: &Comment, now: Timestamp) -> CommentShown {
+    CommentShown {
+        author: comment.author.clone().into(),
+        bot: comment.author_is_bot,
+        time: TimeShown::new(comment.at, now),
+        body: plain_lines(&comment.body, COMMENT_LINES).join("\n").into(),
+    }
+}
+
+fn link_shown(link: &Link, engine: &Engine) -> LinkShown {
+    LinkShown {
+        item_type: item_type_of(&link.key),
+        reference: engine.reference(&link.key).into(),
+        relation: relation_word(link.relation),
+    }
+}
+
+/// What a key names, before it is read.
+fn item_type_of(key: &ItemKey) -> ItemType {
+    match key.item() {
+        ItemRef::Issue(_) => ItemType::Issue,
+        ItemRef::Change(_) => ItemType::PullRequest,
+        ItemRef::Ticket(_) => ItemType::Ticket,
+    }
+}
+
+fn relation_word(relation: Relation) -> SharedString {
+    text(match relation {
+        Relation::Fixes => "relation.fixes",
+        Relation::Closes => "relation.closes",
+        Relation::Blocks => "relation.blocks",
+        Relation::BlockedBy => "relation.blocked_by",
+        Relation::Parent => "relation.parent",
+        Relation::Child => "relation.child",
+        Relation::Related => "relation.related",
+        Relation::FollowUp => "relation.follow_up",
+        Relation::PartOf => "relation.part_of",
+        Relation::BackportOf => "relation.backport_of",
+    })
+}
+
+/// A fact, its name starting with a capital: "base" is "Base".
+fn fact_shown(fact: &Fact) -> (SharedString, SharedString) {
+    let mut chars = fact.label.chars();
+    let name: String = chars
+        .next()
+        .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect());
+    (name.into(), fact.value.clone().into())
+}
+
+/// A description as written, its blank lines left out, cut after [`DESCRIPTION_LINES`].
+fn description_lines(text: &str) -> Vec<SharedString> {
+    plain_lines(text, DESCRIPTION_LINES)
+        .into_iter()
+        .map(SharedString::from)
+        .collect()
+}
+
+/// The first `most` lines of `text` that are not blank, as written.
+fn plain_lines(text: &str, most: usize) -> Vec<String> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .take(most)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// How long ago `at` was, short: "now", "5m", "3h", "2d", "4mo", "1y".
+pub(crate) fn short_time(at: Timestamp, now: Timestamp) -> SharedString {
+    let minutes = (now.0 - at.0).max(0) / 60_000;
+    let (key, count) = match minutes {
+        0 => return text("time.now"),
+        1..=59 => ("time.minutes", minutes),
+        60..=1439 => ("time.hours", minutes / 60),
+        1440..=43_199 => ("time.days", minutes / 1440),
+        43_200..=525_599 => ("time.months", minutes / 43_200),
+        _ => ("time.years", minutes / 525_600),
+    };
+    rust_i18n::t!(key, count = count).into_owned().into()
+}
+
+/// `at` in full, in UTC: "2026-11-24 12:13 UTC".
+pub(crate) fn full_time(at: Timestamp) -> SharedString {
+    let rfc = at.to_rfc3339();
+    match rfc.split_once('T') {
+        Some((date, time)) => format!("{date} {} UTC", time.get(..5).unwrap_or(time)).into(),
+        None => rfc.into(),
+    }
+}
+
+/// `part`, the `index`th section, drawn with its component.
+pub(crate) fn render(index: usize, part: &Part) -> AnyElement {
+    match part {
+        Part::Checks(checks) => render_checks(checks),
+        Part::Merge(merge) => render_merge(merge),
+        Part::Reviews(reviews) => render_reviews(reviews),
+        Part::Discussion(comments) => render_discussion(comments),
+        Part::Links(links) => render_links(index, links),
+        Part::Facts(facts) => render_facts(index, facts),
+        Part::Description(lines) => render_description(index, lines),
+    }
+}
+
+/// A section that folds, open, titled `title` and holding `content`.
+fn section(id: impl Into<ElementId>, title: &str, count: Option<usize>, content: impl IntoElement) -> Collapsible {
+    let section = Collapsible::new(id, text(title)).open(true).content(content);
+    match count {
+        Some(count) => section.count(count),
+        None => section,
+    }
+}
+
+/// One under the other, the step between them `gap`.
+fn column(gap: Space) -> gpui_kit::Div {
+    div().flex().flex_col().gap(gap)
+}
+
+fn check_row(index: usize, check: &CheckShown) -> CheckRow {
+    let row = CheckRow::new(
+        ElementId::Name(format!("check-{index}").into()),
+        check.state,
+        check.name.clone(),
+    )
+    .state_label(check.word.clone())
+    .detail(check.detail.clone());
+    match check.url.clone() {
+        Some(url) => row.on_click(move |_, _, cx| cx.open_url(&url)),
+        None => row,
+    }
+}
+
+/// The checks: the ones to look at first, the passed ones folded under them.
+fn render_checks(checks: &[CheckShown]) -> AnyElement {
+    let count = |state: CheckState| checks.iter().filter(|check| check.state == state).count();
+    let summary: Vec<String> = [
+        (CheckState::Failure, "checks.failed"),
+        (CheckState::Pending, "checks.running"),
+        (CheckState::Success, "checks.passed"),
+        (CheckState::Skipped, "checks.skipped"),
+    ]
+    .into_iter()
+    .filter_map(|(state, key)| {
+        let count = count(state);
+        (count > 0).then(|| rust_i18n::t!(key, count = count).into_owned())
+    })
+    .collect();
+    let rows = |passed: bool| {
+        checks
+            .iter()
+            .enumerate()
+            .filter(move |(_, check)| (check.state == CheckState::Success) == passed)
+            .map(|(index, check)| check_row(index, check))
+            .collect::<Vec<_>>()
+    };
+    let passed = rows(true);
+    let folded = (!passed.is_empty()).then(|| {
+        Collapsible::new("item-checks-passed", text("checks.passed_title"))
+            .count(passed.len())
+            .content(column(Space::Xxs).children(passed))
+    });
+    let mut checks_section = section(
+        "item-checks",
+        "section.checks",
+        Some(checks.len()),
+        column(Space::Xxs).children(rows(false)).children(folded),
+    );
+    if !summary.is_empty() {
+        checks_section = checks_section.description(summary.join(", "));
+    }
+    checks_section.into_any_element()
+}
+
+fn render_merge(merge: &MergeShown) -> AnyElement {
+    let mut merge_box = MergeBox::new("item-merge", merge.state, merge.title.clone());
+    if let Some(description) = &merge.description {
+        merge_box = merge_box.description(description.clone());
+    }
+    merge
+        .requirements
+        .iter()
+        .fold(merge_box, |merge_box, (state, line)| {
+            merge_box.requirement(*state, line.clone())
+        })
+        .into_any_element()
+}
+
+fn render_reviews(reviews: &[ReviewShown]) -> AnyElement {
+    let group = ItemGroup::new("item-reviewers", text("item.reviewers")).items(reviews.iter().enumerate().map(
+        |(index, review)| {
+            Reviewer::new(
+                ElementId::Name(format!("reviewer-{index}").into()),
+                review.name.clone(),
+                review.state,
+                review.word.clone(),
+            )
+        },
+    ));
+    section("item-reviews", "section.reviews", Some(reviews.len()), group).into_any_element()
+}
+
+fn render_discussion(comments: &[CommentShown]) -> AnyElement {
+    let count = comments.len();
+    let comments = comments.iter().enumerate().map(|(index, comment)| {
+        let id = format!("comment-{index}");
+        let view = gargouille_ui::Comment::new(ElementId::Name(id.clone().into()), comment.author.clone())
+            .size(ControlSize::Sm)
+            .time(comment.time.element(ElementId::Name(format!("{id}-time").into())))
+            .body(
+                Label::new(comment.body.clone())
+                    .id(ElementId::Name(format!("{id}-body").into()))
+                    .typography(Typography::Sm),
+            );
+        if comment.bot {
+            view.role(text("comment.bot"))
+        } else {
+            view
+        }
+    });
+    section(
+        "item-discussion",
+        "section.discussion",
+        Some(count),
+        column(Space::Md).children(comments),
+    )
+    .into_any_element()
+}
+
+fn render_links(index: usize, links: &[LinkShown]) -> AnyElement {
+    let group = ItemGroup::new(("item-links-list", index), text("item.links")).items(links.iter().enumerate().map(
+        |(at, link)| {
+            Item::new(ElementId::Name(format!("link-{at}").into()))
+                .size(ItemSize::Xs)
+                .label(format!("{} {}", link.relation, link.reference))
+                .media(ItemIcon::new(link.item_type, ItemState::Unknown))
+                .title(link.reference.clone())
+                .description(link.relation.clone())
+        },
+    ));
+    let empty = links
+        .is_empty()
+        .then(|| Label::secondary(text("section.empty")).id(("item-links-empty", index)));
+    section(
+        ("item-links", index),
+        "section.links",
+        Some(links.len()),
+        column(Space::Xxs).child(group).children(empty),
+    )
+    .into_any_element()
+}
+
+fn render_facts(index: usize, facts: &[(SharedString, SharedString)]) -> AnyElement {
+    facts
+        .iter()
+        .fold(
+            DescriptionList::new(("item-facts", index), text("section.facts")),
+            |list, (name, value)| list.item(name.clone(), value.clone()),
+        )
+        .into_any_element()
+}
+
+fn render_description(index: usize, lines: &[SharedString]) -> AnyElement {
+    let lines = lines.iter().enumerate().map(|(at, line)| {
+        Label::new(line.clone())
+            .id(ElementId::Name(format!("description-{index}-{at}").into()))
+            .typography(Typography::Sm)
+    });
+    section(
+        ("item-description", index),
+        "section.description",
+        None,
+        column(Space::Sm).children(lines),
+    )
+    .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use gargouille_model::ReviewState as Verdict;
+
+    use super::*;
+
+    fn check(status: CheckStatus, conclusion: Option<CheckConclusion>) -> Check {
+        Check {
+            name: "test".into(),
+            status,
+            conclusion,
+            url: None,
+            run_id: None,
+            job_id: None,
+            started_at: Some(Timestamp(0)),
+            completed_at: conclusion.map(|_| Timestamp(363_000)),
+        }
+    }
+
+    fn review(state: Verdict) -> Review {
+        Review {
+            reviewer: "grace".into(),
+            state,
+            body: None,
+            at: None,
+        }
+    }
+
+    fn mergeability(status: MergeStatus) -> Mergeability {
+        Mergeability {
+            status,
+            can_merge: false,
+            can_bypass: false,
+            can_update_branch: false,
+            methods: Vec::new(),
+            head_sha: "abc".into(),
+            auto_merge: false,
+            queue: None,
+        }
+    }
+
+    #[test]
+    fn a_check_reads_as_its_state() {
+        use CheckConclusion as C;
+        use CheckStatus as S;
+        let cases = [
+            (S::Queued, None, CheckState::Pending),
+            (S::InProgress, None, CheckState::Pending),
+            (S::Completed, Some(C::Success), CheckState::Success),
+            (S::Completed, Some(C::Failure), CheckState::Failure),
+            (S::Completed, Some(C::TimedOut), CheckState::Failure),
+            (S::Completed, None, CheckState::Failure),
+            (S::Completed, Some(C::Skipped), CheckState::Skipped),
+            (S::Completed, Some(C::Cancelled), CheckState::Skipped),
+            (S::Completed, Some(C::Neutral), CheckState::Skipped),
+        ];
+        for (status, conclusion, state) in cases {
+            assert_eq!(check_state(status, conclusion), state, "{status:?} {conclusion:?}");
+        }
+    }
+
+    #[test]
+    fn a_check_says_how_long_it_ran_or_where_it_stands() {
+        let ended = check_shown(&check(CheckStatus::Completed, Some(CheckConclusion::Failure)));
+        assert_eq!(ended.detail, "6m 03s");
+        assert_eq!(ended.word, "failed");
+        let running = check_shown(&check(CheckStatus::InProgress, None));
+        assert_eq!(running.detail, "running");
+        assert_eq!(duration(45_000), "45s");
+        assert_eq!(duration(3_900_000), "1h 05m");
+    }
+
+    #[test]
+    fn a_review_reads_as_a_reviewers_state() {
+        let cases = [
+            (Verdict::Requested, ReviewState::Pending),
+            (Verdict::Commented, ReviewState::Commented),
+            (Verdict::Approved, ReviewState::Approved),
+            (Verdict::ChangesRequested, ReviewState::ChangesRequested),
+            (Verdict::Dismissed, ReviewState::Dismissed),
+        ];
+        for (verdict, state) in cases {
+            assert_eq!(review_state(verdict), state, "{verdict:?}");
+        }
+    }
+
+    #[test]
+    fn a_merge_status_reads_as_a_merge_box() {
+        let cases = [
+            (MergeStatus::Clean, CheckState::Success, "Ready to merge"),
+            (
+                MergeStatus::Unstable,
+                CheckState::Success,
+                "Can merge; some checks failed",
+            ),
+            (
+                MergeStatus::Blocked("review required".into()),
+                CheckState::Failure,
+                "Blocked",
+            ),
+            (MergeStatus::Behind, CheckState::Failure, "Behind its base branch"),
+            (MergeStatus::Conflicts, CheckState::Failure, "Has conflicts"),
+            (MergeStatus::Draft, CheckState::Skipped, "Draft"),
+            (MergeStatus::Checking, CheckState::Pending, "Checking…"),
+        ];
+        for (status, state, title) in cases {
+            assert_eq!(merge_state(&status), (state, title.into()), "{status:?}");
+        }
+    }
+
+    #[test]
+    fn a_merge_box_says_why_and_what_it_waits_on() {
+        let blocked = mergeability(MergeStatus::Blocked("review required".into()));
+        let checks = [
+            check(CheckStatus::Completed, Some(CheckConclusion::Failure)),
+            check(CheckStatus::InProgress, None),
+        ];
+        let reviews = [review(Verdict::Approved), review(Verdict::Requested)];
+        let shown = merge_shown(&blocked, Some(&checks), Some(&reviews));
+        assert_eq!(shown.description.as_deref(), Some("review required"));
+        assert_eq!(
+            shown.requirements,
+            [
+                (CheckState::Failure, "Checks: 1 failed".into()),
+                (CheckState::Success, "Approved by 1".into()),
+            ]
+        );
+
+        let running = [check(CheckStatus::InProgress, None)];
+        let changes = [review(Verdict::ChangesRequested), review(Verdict::Approved)];
+        let shown = merge_shown(&mergeability(MergeStatus::Clean), Some(&running), Some(&changes));
+        assert_eq!(shown.description, None, "only a block has a reason");
+        assert_eq!(
+            shown.requirements,
+            [
+                (CheckState::Pending, "Checks: 1 running".into()),
+                (CheckState::Failure, "Changes requested".into()),
+            ]
+        );
+
+        let passed = [check(CheckStatus::Completed, Some(CheckConclusion::Success))];
+        let asked = [review(Verdict::Requested)];
+        let shown = merge_shown(&mergeability(MergeStatus::Clean), Some(&passed), Some(&asked));
+        assert_eq!(
+            shown.requirements,
+            [
+                (CheckState::Success, "Checks passed".into()),
+                (CheckState::Pending, "Review requested".into()),
+            ]
+        );
+        let alone = merge_shown(&mergeability(MergeStatus::Clean), None, Some(&[]));
+        assert!(
+            alone.requirements.is_empty(),
+            "nothing to wait on without checks or reviews"
+        );
+    }
+
+    #[test]
+    fn comments_and_descriptions_stay_plain_text_and_are_cut() {
+        let long = (0..60).fold(String::new(), |long, line| long + &format!("line {line}\n\n"));
+        let comment = comment_shown(
+            &Comment {
+                author: "ci-bot".into(),
+                author_is_bot: true,
+                body: format!("**bold** [link](https://example.com)\n{long}"),
+                at: Timestamp(0),
+            },
+            Timestamp(2 * 3_600_000),
+        );
+        assert!(comment.bot);
+        assert_eq!(comment.time.short, "2h");
+        assert_eq!(comment.time.full, "1970-01-01 00:00 UTC");
+        assert!(
+            comment.body.starts_with("**bold** [link](https://example.com)\nline 0"),
+            "as written"
+        );
+        assert_eq!(comment.body.lines().count(), COMMENT_LINES);
+        assert_eq!(description_lines(&long).len(), DESCRIPTION_LINES);
+    }
+
+    #[test]
+    fn times_are_short() {
+        let now = Timestamp(400 * 24 * 3_600_000);
+        let ago = |minutes: i64| short_time(Timestamp(now.0 - minutes * 60_000), now);
+        assert_eq!(ago(0), "now");
+        assert_eq!(ago(5), "5m");
+        assert_eq!(ago(3 * 60), "3h");
+        assert_eq!(ago(2 * 1440), "2d");
+        assert_eq!(ago(65 * 1440), "2mo");
+        assert_eq!(ago(399 * 1440), "1y");
+        assert_eq!(
+            short_time(Timestamp(now.0 + 60_000), now),
+            "now",
+            "a clock ahead is now"
+        );
+    }
+
+    #[test]
+    fn a_fact_starts_with_a_capital() {
+        let fact = Fact {
+            label: "fix version".into(),
+            value: "1.3".into(),
+        };
+        assert_eq!(fact_shown(&fact), ("Fix version".into(), "1.3".into()));
+    }
+}

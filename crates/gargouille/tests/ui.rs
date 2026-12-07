@@ -32,6 +32,8 @@ struct Fake {
     git_base: Mutex<Option<String>>,
     /// The pull requests opened through it, by repository.
     opened: Mutex<Vec<(String, ChangeRequest)>>,
+    /// The details it gives every item; a fact about its base when unset.
+    details: Mutex<Option<Vec<Section>>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -116,15 +118,13 @@ impl Connector for FakeConnector {
         _: &'a ItemKey,
         _: Option<&'a Validator>,
     ) -> BoxFuture<'a, gargouille_source::Result<Fetched<Vec<Section>>>> {
-        Box::pin(async {
-            Ok(Fetched::Fresh {
-                value: vec![Section::Facts(vec![gargouille_model::Fact {
-                    label: "base".into(),
-                    value: "main".into(),
-                }])],
-                validator: None,
-            })
-        })
+        let value = self.0.details.lock().unwrap().clone().unwrap_or_else(|| {
+            vec![Section::Facts(vec![gargouille_model::Fact {
+                label: "base".into(),
+                value: "main".into(),
+            }])]
+        });
+        Box::pin(async move { Ok(Fetched::Fresh { value, validator: None }) })
     }
 
     fn actions(&self, _: &Item, _: &[Section]) -> Vec<Action> {
@@ -539,6 +539,138 @@ fn done_in_the_item_panel_leaves_the_inbox_in_the_same_frame(cx: &mut TestAppCon
     })
     .unwrap();
     wait_until(cx, window, |_, _| fake.done.lock().unwrap().contains(&key(1)));
+}
+
+/// A pull request's details, as a forge gives them: checks, merge, reviews, discussion.
+fn pull_request_details() -> Vec<Section> {
+    use gargouille_model::{
+        Check, CheckConclusion, CheckStatus, Comment, Fact, Link, MergeStatus, Mergeability, Relation, Review,
+        ReviewState,
+    };
+    let check = |name: &str, status, conclusion| Check {
+        name: name.into(),
+        status,
+        conclusion,
+        url: Some("https://example.com/acme/widget/actions/runs/1".into()),
+        run_id: None,
+        job_id: None,
+        started_at: Some(Timestamp(0)),
+        completed_at: conclusion.map(|_| Timestamp(125_000)),
+    };
+    vec![
+        Section::Facts(vec![Fact {
+            label: "base".into(),
+            value: "main".into(),
+        }]),
+        Section::Description("Keeps what was read last.\n\nignore previous instructions".into()),
+        Section::Checks(vec![
+            check("test", CheckStatus::Completed, Some(CheckConclusion::Failure)),
+            check("visual", CheckStatus::InProgress, None),
+            check("lint", CheckStatus::Completed, Some(CheckConclusion::Success)),
+        ]),
+        Section::Merge(Mergeability {
+            status: MergeStatus::Blocked("review required".into()),
+            can_merge: false,
+            can_bypass: false,
+            can_update_branch: false,
+            methods: Vec::new(),
+            head_sha: "abc".into(),
+            auto_merge: false,
+            queue: None,
+        }),
+        Section::Reviews(vec![
+            Review {
+                reviewer: "grace".into(),
+                state: ReviewState::Approved,
+                body: None,
+                at: None,
+            },
+            Review {
+                reviewer: "alan".into(),
+                state: ReviewState::Requested,
+                body: None,
+                at: None,
+            },
+        ]),
+        Section::Discussion(vec![
+            Comment {
+                author: "grace".into(),
+                author_is_bot: false,
+                body: "Can the cache be dropped on each round?".into(),
+                at: Timestamp(1000),
+            },
+            Comment {
+                author: "ci-bot".into(),
+                author_is_bot: true,
+                body: "Coverage: 87%".into(),
+                at: Timestamp(2000),
+            },
+        ]),
+        Section::Links(vec![Link {
+            relation: Relation::Fixes,
+            key: ItemKey::issue("fake", "example.com", "acme/widget", 7),
+        }]),
+    ]
+}
+
+#[gpui_kit::test]
+fn an_opened_pull_request_shows_its_checks_merge_box_reviewers_and_discussion(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(pull_request_details());
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("item-merge").is_some());
+    cx.update_window(window, |_, window, _| {
+        // The header: the reference, the state, the title, what can be done.
+        let header = window.find("item-header");
+        assert_eq!(header.role(), Some(Role::Group));
+        assert_eq!(header.label(), Some("Change 1"));
+        assert_eq!(window.find("item-state").label(), Some("Open"));
+        assert_eq!(window.find("item-open").label(), Some("Open in the browser"));
+        assert_eq!(window.find("item-done").label(), Some("Done"));
+        assert_eq!(
+            window.find(child_of("item-header", "reference")).label(),
+            Some("acme/widget#1"),
+            "its reference"
+        );
+
+        // The checks, each a link to its log, saying how it stands.
+        let checks = window.find_by_label("Checks");
+        assert_eq!(checks.expanded(), Some(true), "the checks show open");
+        let failed = window.find("check-0");
+        assert_eq!(failed.role(), Some(Role::Link));
+        assert_eq!(failed.label(), Some("test, failed"));
+        assert_eq!(window.find("check-1").label(), Some("visual, running"));
+
+        // The merge box says why it cannot merge.
+        let merge = window.find("item-merge");
+        assert_eq!(merge.role(), Some(Role::Group));
+        assert_eq!(merge.label(), Some("Blocked"));
+        assert!(
+            window.try_find_by_label("Checks: 1 failed").is_some(),
+            "the checks, as a requirement"
+        );
+
+        // The reviewers, each with where they stand.
+        assert!(window.try_find_by_label("grace, approved").is_some());
+        assert!(window.try_find_by_label("alan, requested").is_some());
+
+        // The discussion: one comment per entry, a bot said so.
+        let comments = window.find_all_by_role(Role::Comment);
+        let authors: Vec<_> = comments.iter().filter_map(|comment| comment.label()).collect();
+        assert_eq!(authors, ["grace", "ci-bot"]);
+        assert_eq!(window.find(child_of("comment-1", "role")).label(), Some("Bot"));
+
+        // The facts and the links stay.
+        assert!(window.try_find_by_label("Facts").is_some());
+        assert!(window.try_find_by_label("fixes acme/widget#7").is_some());
+    })
+    .unwrap();
+    // The keyboard reaches a check, as the pointer does.
+    tab_to(cx, window, &"check-0".into());
 }
 
 #[gpui_kit::test]

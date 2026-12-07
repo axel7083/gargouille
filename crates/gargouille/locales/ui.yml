@@ -182,6 +182,70 @@ check.cancelled:
   en: cancelled
 check.failure:
   en: failed
+item.reviewers:
+  en: Reviewers
+item.links:
+  en: Linked items
+item.byline.change:
+  en: "%{author} wants to merge %{head} into %{base}"
+item.byline.opened:
+  en: "opened by %{author}"
+comment.bot:
+  en: Bot
+checks.failed:
+  en: "%{count} failed"
+checks.running:
+  en: "%{count} running"
+checks.passed:
+  en: "%{count} passed"
+checks.skipped:
+  en: "%{count} skipped"
+checks.passed_title:
+  en: Passed
+merge.requirement.checks_failed:
+  en: "Checks: %{count} failed"
+merge.requirement.checks_running:
+  en: "Checks: %{count} running"
+merge.requirement.checks_passed:
+  en: Checks passed
+merge.requirement.changes_requested:
+  en: Changes requested
+merge.requirement.approved:
+  en: "Approved by %{count}"
+merge.requirement.review_pending:
+  en: Review requested
+relation.fixes:
+  en: fixes
+relation.closes:
+  en: closes
+relation.blocks:
+  en: blocks
+relation.blocked_by:
+  en: blocked by
+relation.parent:
+  en: parent
+relation.child:
+  en: child
+relation.related:
+  en: related
+relation.follow_up:
+  en: follows up
+relation.part_of:
+  en: part of
+relation.backport_of:
+  en: backport of
+time.now:
+  en: now
+time.minutes:
+  en: "%{count}m"
+time.hours:
+  en: "%{count}h"
+time.days:
+  en: "%{count}d"
+time.months:
+  en: "%{count}mo"
+time.years:
+  en: "%{count}y"
 notification.needs_you:
   en: Needs you
 status.connecting:

@@ -64,5 +64,10 @@ required-features = ["test-support"]
 name = "turns"
 required-features = ["test-support"]
 
+# The window's landmarks, as assistive technology finds them.
+[[test]]
+name = "landmarks"
+required-features = ["test-support"]
+
 [lints]
 workspace = true

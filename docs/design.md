@@ -182,7 +182,7 @@ Gargouille's own components, built from the catalogue only.
 | `Comment` | What someone wrote: avatar, name, role, when, the text (a `Markdown`) | Actions at the end of its first line on hover and focus (reply, its menu); `Sm` in a narrow panel |
 | `TimelineEvent` | Something that happened, on one line: icon, who, what, when | `Sm` lines up with a small `Comment` |
 | `SourceMark` | Where an item comes from, at a glance: a source's mark in its colour | The source is data (`SourceIdentity`: name, mark, colours), given by its crate; no component knows a source by name |
-| `AgentStatus` | What an agent is doing: a dot and a word | Needs you, working, done, failed |
+| `AgentStatus` | What an agent is doing: a dot and a word | Needs you, working, done, failed, idle (not running, nothing to show: waiting for a prompt, detached, closed; muted) |
 | `Brief` | What the agent made of an item, written onto it: headline, summary, why, suggested actions, who wrote it, 👍/👎 | In the agent's colours; nothing it suggests runs before a click |
 | `Message` | One message of a conversation with an agent | [Message](https://www.shadcn-svelte.com/docs/components/message), [Bubble](https://www.shadcn-svelte.com/docs/components/bubble), on gpui-kit's. The user's in a muted bubble at the end; the agent's under its name, the full width, its parts one under the other (`Markdown`, `Trace`, `Plan`, `Confirmation`). Its actions (copy, rate) show on hover, in a row kept for them so nothing moves |
 | `Conversation` | A conversation, scrolling: its rows centred at the reading width | [Message Scroller](https://www.shadcn-svelte.com/docs/components/message-scroller), on gpui-kit's: follows the end while the reader is there, a button jumps back to it, draws only what is visible |

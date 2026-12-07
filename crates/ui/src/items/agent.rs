@@ -30,6 +30,9 @@ pub enum AgentState {
     Done,
     /// Stopped on an error.
     Failed,
+    /// Not running, and nothing to show for it: waiting for the next prompt, detached, closed.
+    /// Drawn quietly, neither good nor bad news.
+    Idle,
 }
 
 /// An agent's state as a dot and a word: on a row, a tab, a session.
@@ -63,6 +66,7 @@ impl RenderOnce for AgentStatus {
             AgentState::Working => theme.primary,
             AgentState::Done => theme.success,
             AgentState::Failed => theme.danger,
+            AgentState::Idle => theme.muted_foreground,
         };
         (div()
             .id(self.id.clone())

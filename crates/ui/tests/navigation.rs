@@ -143,3 +143,48 @@ fn the_tabs_are_one_tab_stop_the_arrows_choose_and_delete_closes(cx: &mut TestAp
         "Delete closes the tab focused"
     );
 }
+
+#[gpui_kit::test]
+fn closing_the_last_tab_leaves_the_focus_on_the_one_before(cx: &mut TestAppContext) {
+    let (frame, cx) = frame(cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        while window.find("tabs-tab-1").focused() != Some(true) {
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+    });
+    cx.simulate_keystrokes("end delete");
+    assert_eq!(
+        cx.read_entity(&frame, |frame, _| frame.tabs.clone()),
+        ["Inbox", "acme/widget#42"]
+    );
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("tabs-tab-1").focused(), Some(true), "still in the bar");
+    });
+    cx.simulate_keystrokes("left");
+    assert_eq!(cx.read_entity(&frame, |frame, _| frame.tab), 0, "its keys still work");
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_tab_gives_it_the_focus_with_the_choice(cx: &mut TestAppContext) {
+    let (frame, cx) = frame(cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        while window.find("tabs-tab-1").focused() != Some(true) {
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+        window.click("tabs-tab-2", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("tabs-tab-2").focused(), Some(true));
+    });
+    assert_eq!(cx.read_entity(&frame, |frame, _| frame.tab), 2);
+    cx.simulate_keystrokes("delete");
+    assert_eq!(
+        cx.read_entity(&frame, |frame, _| frame.tabs.clone()),
+        ["Inbox", "acme/widget#42"],
+        "Delete closes the tab clicked"
+    );
+}

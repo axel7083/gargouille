@@ -270,13 +270,15 @@ fn editor_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &m
         .map(|index| keyboard::tab_stop(&tab_id(&bar_id, "tab", index), window, cx))
         .collect();
     let handles: Rc<Vec<FocusHandle>> = Rc::new(stops.iter().map(|(focus, _)| focus.clone()).collect());
+    // A choice past the end (the tabs changed) counts as the last: a tab stays reachable.
+    let chosen = bar.selected.min(count.saturating_sub(1));
     let tabs: Vec<_> = bar
         .tabs
         .into_iter()
         .zip(stops)
         .enumerate()
         .map(|(index, (tab, (focus, ring)))| {
-            let selected = index == bar.selected;
+            let selected = index == chosen;
             let delete = tab.on_close.as_ref().map(|(_, handler)| handler.clone());
             let close = tab.on_close.map(|(label, handler)| {
                 Button::icon(tab_id(&bar_id, "close", index), IconName::Close, label)
@@ -371,6 +373,9 @@ fn tab_keys(
         let (on_select, handles) = &keys;
         if let Some(to) = keyboard::moves_across(event).map(|to| to.from(index, handles.len())) {
             cx.stop_propagation();
+            if to == index {
+                return;
+            }
             if let Some(handler) = on_select {
                 handler(&to, window, cx);
             }
@@ -378,6 +383,11 @@ fn tab_keys(
         } else if let Some(handler) = delete.as_ref().filter(|_| keyboard::deletes(event)) {
             cx.stop_propagation();
             handler(&ClickEvent::default(), window, cx);
+            // The tabs after it move up a place, the next one onto its focus; the last gone,
+            // the focus goes to the one before it, still in the bar.
+            if index > 0 && index + 1 == handles.len() {
+                window.focus(&handles[index - 1], cx);
+            }
         }
     }
 }

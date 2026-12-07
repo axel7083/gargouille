@@ -87,9 +87,14 @@ impl Move {
     }
 }
 
-/// Whether `event` closes what has the focus (a tab): Delete, once, without a modifier.
+/// Whether `event` closes what has the focus (a tab): Delete, once, without a modifier. On macOS
+/// also the key a laptop labels Delete, which sends Backspace.
 pub(crate) fn deletes(event: &KeyDownEvent) -> bool {
-    pressed(event, &["delete"])
+    if cfg!(target_os = "macos") {
+        pressed(event, &["delete", "backspace"])
+    } else {
+        pressed(event, &["delete"])
+    }
 }
 
 fn pressed(event: &KeyDownEvent, keys: &[&str]) -> bool {

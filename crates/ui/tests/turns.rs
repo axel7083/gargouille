@@ -240,10 +240,14 @@ fn a_marker_with_a_click_is_a_button_the_keyboard_presses(cx: &mut TestAppContex
         window.render_frame(cx);
         assert_eq!(window.find(button.clone()).role(), Some(gpui_kit::Role::Button));
         assert_eq!(
-            window.find(note).role(),
+            window.find(note.clone()).role(),
             Some(gpui_kit::Role::Group),
             "a marker without one stays a note"
         );
+        // In a block, as a conversation's rows are: as wide as what it says, not the row.
+        let button_width = window.find(button.clone()).bounds().size.width;
+        let row_width = window.find(note).bounds().size.width;
+        assert!(button_width < row_width / 2., "{button_width:?} of {row_width:?}");
         window.focus_next(cx);
         window.render_frame(cx);
         assert_eq!(window.find(button).focused(), Some(true), "a tab stop");

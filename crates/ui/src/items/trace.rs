@@ -491,18 +491,17 @@ impl RenderOnce for Marker {
         } else {
             Role::Group
         };
-        (div()
+        let clickable = self.on_click.is_some();
+        let element = div()
             .id(wrapper)
             .test_support()
             .role(role)
             .aria_label(self.text)
             .when_some(self.on_click.zip(stop), |marker, (handler, (focus, _))| {
                 let key = handler.clone();
-                // As wide as what it says, padded for its hover and ring, its icon still in line
-                // with the other markers'.
+                // Padded for its hover and ring, its icon still in line with the other markers'.
                 marker
                     .track_focus(&focus)
-                    .self_start()
                     .px(Space::Xs)
                     .ml(Space::Xs.negative())
                     .rounded(Radius::Md.get(cx))
@@ -517,8 +516,14 @@ impl RenderOnce for Marker {
                     })
             })
             .when(ring, |marker| marker.focus_ring_style(window, cx))
-            .child(marker))
-        .refine_style(&style)
+            .child(marker);
+        // A button is as wide as what it says, whatever holds it (a block, as a conversation's
+        // row): a flex row around it, which it does not grow into.
+        if clickable {
+            div().flex().child(element).refine_style(&style).into_any_element()
+        } else {
+            element.refine_style(&style).into_any_element()
+        }
     }
 }
 

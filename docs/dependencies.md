@@ -25,7 +25,7 @@ outside it, such as a new major version or a new gpui-kit.
 | `futures` | `gargouille-source`: boxed futures in the source traits; `gargouille-github`: concurrent reads | rust-lang organisation |
 | `jiff` (`std` only) | `gargouille-model`: the forges' RFC 3339 times | Already in the graph through gpui-component, same version. One publisher (BurntSushi, who also maintains `regex`) |
 | `keyring` | `gargouille-platform` on macOS and Windows: the Keychain and the Credential Manager | Two publishers; the standard cross-platform keyring |
-| `gpui-kit` (`=0.12.0`) | `gargouille-ui`: GPUI, its components, icons | The kit the app is built on. Pinned exactly: it pins `gpui-pre`, and a bump is reviewed by hand |
+| `gpui-kit` (`=0.13.0`) | `gargouille-ui`: GPUI, its components, icons | The kit the app is built on. Pinned exactly: it pins `gpui-pre`, and a bump is reviewed by hand |
 | `image` (PNG only) | `gargouille-ui` feature `test-support`: reading and writing golden images | Already in the graph through gpui, same version |
 | `etcetera` | `gargouille-platform`: the platform's data, config, state and cache directories | Follows XDG (so the Flatpak sandbox), Apple and Windows conventions; two publishers, released within the year. `directories` and `dirs` have one publisher, and `directories` no release since January 2025 |
 | `markdown` | `gargouille-ui`: finding the plain text of Markdown, where references to items are looked for | Already in the graph through gpui-kit, same version: the parser gpui-kit draws Markdown with, so both read a text alike. Maintained by wooorm (micromark, remark) |

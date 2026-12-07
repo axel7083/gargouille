@@ -29,10 +29,13 @@ use crate::{Setup, Workspace, text};
 
 /// Opens the settings window on `setup`; changes restart `workspace`'s engine.
 ///
-/// # Errors
-///
-/// When the platform cannot open a window.
-pub fn open(setup: Arc<Setup>, workspace: WeakEntity<Workspace>, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
+/// The window opens asynchronously: the task resolves to it once it is open, or to an error when
+/// the platform cannot open one. Dropping the task cancels the window.
+pub fn open(
+    setup: Arc<Setup>,
+    workspace: WeakEntity<Workspace>,
+    cx: &mut App,
+) -> Task<anyhow::Result<AnyWindowHandle>> {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some(text("settings.title")),
@@ -40,10 +43,10 @@ pub fn open(setup: Arc<Setup>, workspace: WeakEntity<Workspace>, cx: &mut App) -
         }),
         ..WindowOptions::default()
     };
-    let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
+    let opening = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| SettingsView::new(setup, workspace, window, cx))
-    })?;
-    Ok(handle)
+    });
+    cx.spawn(async move |_| Ok(opening.await?.0))
 }
 
 /// Whether a connection has a token in the vault.

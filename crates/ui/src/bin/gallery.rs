@@ -5,6 +5,7 @@
 //! cargo run -p gargouille-ui --features stories --bin gallery -- --dark  # dark
 //! ```
 
+use gpui_kit::TaskExt as _;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -55,9 +56,14 @@ fn main() {
             gpui_kit::init(cx);
             gargouille_ui::theme::register_fonts(cx).expect("the bundled fonts load");
             gargouille_ui::theme::set_mode(mode, cx);
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "one-shot: the gallery's only window, nothing to show a failure in"
+            )]
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|_| Gallery { stories: stories() })
             })
-            .expect("the gallery window opens");
+            // The window opens asynchronously; a failure is logged.
+            .detach_and_log_err(cx);
         });
 }

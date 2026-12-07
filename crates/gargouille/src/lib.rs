@@ -135,10 +135,9 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
 /// Opens the main window on `setup`: its engine starts here; when it cannot, the window says
 /// why and offers the settings.
 ///
-/// # Errors
-///
-/// When the platform cannot open a window.
-pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> anyhow::Result<(AnyWindowHandle, Entity<Workspace>)> {
+/// The window opens asynchronously: the task resolves to it once it is open, or to an error when
+/// the platform cannot open one. Dropping the task cancels the window.
+pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>> {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some(text("app.name")),
@@ -164,6 +163,7 @@ pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> anyhow::Result<(AnyW
                 content: Content::Failed(SharedString::default()),
                 engine: None,
                 settings: None,
+                settings_opening: None,
                 window: window.window_handle(),
                 focus: cx.focus_handle(),
                 interrupts: None,
@@ -193,6 +193,8 @@ pub struct Workspace {
     engine: Option<Arc<Engine>>,
     /// The settings window, while it is open.
     settings: Option<AnyWindowHandle>,
+    /// The settings window on its way: held, since dropping it would cancel the window.
+    settings_opening: Option<Task<()>>,
     /// The main window, which `restart` starts again in.
     window: AnyWindowHandle,
     focus: FocusHandle,
@@ -287,10 +289,21 @@ impl Workspace {
         {
             return;
         }
-        match settings::open(Arc::clone(&self.setup), cx.entity().downgrade(), cx) {
-            Ok(handle) => self.settings = Some(handle),
-            Err(error) => tracing::error!("cannot open the settings: {error:#}"),
+        // Already on its way: it comes to the front as it opens.
+        if self.settings_opening.is_some() {
+            return;
         }
+        let opening = settings::open(Arc::clone(&self.setup), cx.entity().downgrade(), cx);
+        self.settings_opening = Some(cx.spawn(async move |workspace, cx| {
+            let opened = opening.await;
+            let _ = workspace.update(cx, |workspace, _| {
+                workspace.settings_opening = None;
+                match opened {
+                    Ok(handle) => workspace.settings = Some(handle),
+                    Err(error) => tracing::error!("cannot open the settings: {error:#}"),
+                }
+            });
+        }));
     }
 
     /// The settings window, while it is open.

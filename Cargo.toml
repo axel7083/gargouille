@@ -24,7 +24,7 @@ cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
 etcetera = "0.11"
 # Exact: gpui-kit pins gpui-pre, and every gpui crate must come from its pins.
-gpui-kit = "=0.12.0"
+gpui-kit = "=0.13.0"
 gargouille-agent = { path = "crates/agent" }
 gargouille-engine = { path = "crates/engine" }
 gargouille-github = { path = "crates/github" }

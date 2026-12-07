@@ -3432,6 +3432,196 @@ fn expanded_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: gpui_kit::E
     .unwrap()
 }
 
+/// Chooses the point labelled `label` in the changes' picker `picker` (from or to).
+fn pick_point(cx: &mut TestAppContext, window: AnyWindowHandle, picker: &str, label: &str) {
+    let items = menu_items(cx, window, picker);
+    let (_, id) = items
+        .iter()
+        .find(|(said, _)| said == label)
+        .unwrap_or_else(|| panic!("no {label:?} in {:?}", labels(&items)))
+        .clone();
+    cx.update_window(window, |_, window, cx| window.click(id, cx)).unwrap();
+}
+
+/// Waits for the changes to list `count` files.
+fn wait_for_files(cx: &mut TestAppContext, window: AnyWindowHandle, count: usize) {
+    let row = |index: usize| child_of(&format!("session-changes-file-{index}"), "row");
+    wait_until(cx, window, |window, _| {
+        window.try_find(row(count - 1)).is_some() && window.try_find(row(count)).is_none()
+    });
+}
+
+#[gpui_kit::test]
+fn each_diff_opens_its_files_by_its_own_count_and_keeps_its_own_folds(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let (_dir, _fake, window, workspace) = open_on_forge(cx, &forge, Vec::new(), &[]);
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let first = start_in_git(
+        cx,
+        window,
+        &workspace,
+        &forge,
+        gargouille_model::agent::WorktreeAt::Change(1),
+    );
+    let path = worktree_of(cx, &workspace, first);
+    let file = |index: usize| child_of(&format!("session-changes-file-{index}"), "row");
+    // One file in the first turn, six more in the second.
+    std::fs::write(path.join("a.txt"), "a\n").unwrap();
+    turn(cx, window, &workspace, first, "hello", 1);
+    for name in ["b", "c", "d", "e", "f", "g"] {
+        std::fs::write(path.join(format!("{name}.txt")), format!("{name}\n")).unwrap();
+    }
+    turn(cx, window, &workspace, first, "hello", 2);
+
+    // Each pair read once: from where it started to now (7 files), from the first snapshot to
+    // now (6), from where it started to the first snapshot (1).
+    cx.update_window(window, |_, window, cx| window.click("session-view-changes", cx))
+        .unwrap();
+    wait_for_files(cx, window, 7);
+    assert_eq!(expanded_of(cx, window, file(0)), Some(false), "many files: folded");
+    pick_point(cx, window, "session-changes-from", "Snapshot 1");
+    wait_for_files(cx, window, 6);
+    pick_point(cx, window, "session-changes-from", "Where it started");
+    pick_point(cx, window, "session-changes-to", "Snapshot 1");
+    wait_for_files(cx, window, 1);
+    assert_eq!(expanded_of(cx, window, file(0)), Some(true), "a few files: open");
+
+    // Back and forth between pairs already read: each keeps its own rule.
+    pick_point(cx, window, "session-changes-to", "Now");
+    wait_for_files(cx, window, 7);
+    assert_eq!(
+        expanded_of(cx, window, file(0)),
+        Some(false),
+        "many files: folded again"
+    );
+    pick_point(cx, window, "session-changes-to", "Snapshot 1");
+    wait_for_files(cx, window, 1);
+    assert_eq!(expanded_of(cx, window, file(0)), Some(true), "a few files: open again");
+
+    // A file opened by hand in one pair stays folded in another.
+    pick_point(cx, window, "session-changes-to", "Now");
+    wait_for_files(cx, window, 7);
+    cx.update_window(window, |_, window, cx| window.click(file(0), cx))
+        .unwrap();
+    assert_eq!(expanded_of(cx, window, file(0)), Some(true));
+    pick_point(cx, window, "session-changes-from", "Snapshot 1");
+    wait_for_files(cx, window, 6);
+    assert_eq!(
+        expanded_of(cx, window, file(0)),
+        Some(false),
+        "not the other pair's fold"
+    );
+    pick_point(cx, window, "session-changes-from", "Where it started");
+    wait_for_files(cx, window, 7);
+
+    // A file folded by hand in one session is open in another's few files.
+    pick_point(cx, window, "session-changes-to", "Snapshot 1");
+    wait_for_files(cx, window, 1);
+    cx.update_window(window, |_, window, cx| window.click(file(0), cx))
+        .unwrap();
+    assert_eq!(expanded_of(cx, window, file(0)), Some(false));
+    let second = start_in_git(
+        cx,
+        window,
+        &workspace,
+        &forge,
+        gargouille_model::agent::WorktreeAt::DefaultBranch,
+    );
+    std::fs::write(worktree_of(cx, &workspace, second).join("z.txt"), "z\n").unwrap();
+    turn(cx, window, &workspace, second, "hello", 1);
+    cx.update_window(window, |_, window, cx| window.click("session-view-changes", cx))
+        .unwrap();
+    wait_for_files(cx, window, 1);
+    assert_eq!(
+        expanded_of(cx, window, file(0)),
+        Some(true),
+        "not the other session's fold"
+    );
+}
+
+#[gpui_kit::test]
+fn refresh_reads_again_a_diff_that_could_not_be_read(cx: &mut TestAppContext) {
+    use gargouille_model::agent::SnapshotPoint::{Base, Snapshot};
+    let forge = Forge::new();
+    let (_dir, _fake, window, workspace) = open_on_forge(cx, &forge, Vec::new(), &[]);
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_git(
+        cx,
+        window,
+        &workspace,
+        &forge,
+        gargouille_model::agent::WorktreeAt::Change(1),
+    );
+    let model = session_model(cx, &workspace, key);
+    let path = worktree_of(cx, &workspace, key);
+
+    // Asked for before its first snapshot exists: it cannot be read.
+    cx.update(|cx| model.update(cx, |model, cx| model.diff(Base, Snapshot(1), cx)));
+    wait_until(cx, window, |_, cx| {
+        let read = model.update(cx, |model, cx| model.diff(Base, Snapshot(1), cx));
+        matches!(read, gargouille::state::DiffRead::Failed(_))
+    });
+    std::fs::write(path.join("notes.txt"), "the agent's notes\n").unwrap();
+    turn(cx, window, &workspace, key, "hello", 1);
+    cx.update_window(window, |_, window, cx| window.click("session-view-changes", cx))
+        .unwrap();
+    pick_point(cx, window, "session-changes-to", "Snapshot 1");
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-changes-failed").is_some()
+    });
+
+    // Refresh reads it again: it exists now.
+    cx.update_window(window, |_, window, cx| window.click("session-changes-refresh", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(child_of("session-changes-file-0", "row"))
+            .is_some_and(|row| row.label() == Some("notes.txt +1 −0"))
+    });
+}
+
+#[gpui_kit::test]
+fn the_changes_shown_again_do_not_say_the_old_summary_while_reading(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let (_dir, _fake, window, workspace) = open_on_forge(cx, &forge, Vec::new(), &[]);
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_git(
+        cx,
+        window,
+        &workspace,
+        &forge,
+        gargouille_model::agent::WorktreeAt::Change(1),
+    );
+    let path = worktree_of(cx, &workspace, key);
+    std::fs::write(path.join("notes.txt"), "the agent's notes\n").unwrap();
+    turn(cx, window, &workspace, key, "hello", 1);
+    cx.update_window(window, |_, window, cx| window.click("session-view-changes", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-changes-summary").is_some()
+    });
+
+    // Hidden, a turn changes the worktree: shown again, it reads now again, without the old
+    // summary meanwhile.
+    cx.update_window(window, |_, window, cx| window.click("session-view-conversation", cx))
+        .unwrap();
+    std::fs::write(path.join("README.md"), "widget, cached\n").unwrap();
+    turn(cx, window, &workspace, key, "hello", 2);
+    cx.update_window(window, |_, window, cx| {
+        window.click("session-view-changes", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("session-changes-reading").is_some());
+        assert!(
+            window.try_find("session-changes-summary").is_none(),
+            "no summary of what it showed before"
+        );
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-changes-summary").is_some() && painted(window).contains("2 files changed")
+    });
+}
+
 #[gpui_kit::test]
 fn a_link_the_agent_suggests_is_linked_or_dismissed_from_the_details(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

@@ -451,9 +451,11 @@ impl SessionModel {
         DiffRead::Reading
     }
 
-    /// The diffs to now are read again when next asked for, and the snapshots and links now.
+    /// The diffs to now, and those that could not be read, are read again when next asked for;
+    /// the snapshots and links now.
     pub fn refresh_now(&mut self, cx: &mut Context<Self>) {
         self.forget_now();
+        self.git.diffs.retain(|(_, read)| !matches!(read, DiffRead::Failed(_)));
         self.refresh_git(true, cx);
         cx.notify();
     }

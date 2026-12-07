@@ -74,9 +74,10 @@ impl SessionChanges {
         self.ask(cx);
     }
 
-    /// It is hidden: nothing is read until it shows again.
+    /// It is hidden: nothing is read until it shows again (and nothing said of what it showed).
     pub fn hide(&mut self) {
         self.shown = None;
+        self.said = None;
     }
 
     /// Shows the changes from `from` to `to`.
@@ -87,7 +88,7 @@ impl SessionChanges {
         cx.notify();
     }
 
-    /// The diffs to now are read again.
+    /// The diffs to now are read again, and those that could not be read.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.model.update(cx, SessionModel::refresh_now);
     }
@@ -183,17 +184,27 @@ impl SessionChanges {
         )
     }
 
-    fn render_files(files: &[FileChange]) -> gpui_kit::Div {
+    /// The rows of `files`, each folded or open as its own: the row of a file is keyed by the
+    /// session, the pair shown and the file, so a fold never carries over to another one.
+    fn render_files(&self, files: &[FileChange], cx: &Context<Self>) -> gpui_kit::Div {
         let open = files.len() <= FILES_OPEN;
+        let session = self.model.read(cx).key();
+        let (from, to) = (self.from, self.to);
         let rows = files.iter().take(FILES_SHOWN).enumerate().map(|(index, file)| {
-            DiffStat::counted(
-                ElementId::Name(format!("session-changes-file-{index}").into()),
-                file.path.clone(),
-                file.added,
-                file.removed,
-            )
-            .patch(file.patch.clone())
-            .default_open(open)
+            div()
+                .id(ElementId::Name(
+                    format!("session-changes-{}-{from:?}-{to:?}-{}", session.0, file.path).into(),
+                ))
+                .child(
+                    DiffStat::counted(
+                        ElementId::Name(format!("session-changes-file-{index}").into()),
+                        file.path.clone(),
+                        file.added,
+                        file.removed,
+                    )
+                    .patch(file.patch.clone())
+                    .default_open(open),
+                )
         });
         let more = files.len().saturating_sub(FILES_SHOWN);
         div()
@@ -279,7 +290,7 @@ impl Render for SessionChanges {
                     .description(text("session.changes.none.description"))
                     .into_any_element()
             }
-            DiffRead::Read(files) => Self::render_files(&files).into_any_element(),
+            DiffRead::Read(files) => self.render_files(&files, cx).into_any_element(),
         };
         div()
             .id("session-changes")

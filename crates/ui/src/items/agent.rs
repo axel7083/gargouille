@@ -1,14 +1,15 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Role, SharedString, StyleRefinement,
+    AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, FontWeight, Role, SharedString, StyleRefinement,
     TestSupportExt as _, Window, div,
 };
 
+use crate::keyboard;
 use crate::theme::ActiveSurfaces as _;
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::message::{
@@ -498,6 +499,14 @@ type RowRenderer = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement>;
 /// width. It follows what the agent writes while the reader is at the end; scrolled up, a
 /// button jumps back to the latest. Only what is visible is drawn.
 ///
+/// A tab stop: Home scrolls to its start, End to the latest.
+///
+/// With older messages not loaded yet ([`Conversation::earlier`]), a button to load them comes
+/// first, above the oldest message: it scrolls with the conversation, so it shows exactly while
+/// the start does. [`Conversation::shows_start`] tells the same, to load them without a click.
+/// Loaded with [`MessageScrollerState::prepend`], they keep the reader where they were; pressing
+/// the button gives the focus to the conversation, as the button scrolls out of sight.
+///
 /// Follows [shadcn-svelte's message scroller](https://www.shadcn-svelte.com/docs/components/message-scroller), on gpui-kit's.
 #[derive(IntoElement)]
 pub struct Conversation {
@@ -506,6 +515,8 @@ pub struct Conversation {
     state: Entity<MessageScrollerState>,
     jump: SharedString,
     row: RowRenderer,
+    earlier: Option<(SharedString, ClickHandler)>,
+    earlier_loading: bool,
 }
 
 impl Conversation {
@@ -523,14 +534,85 @@ impl Conversation {
             state: state.clone(),
             jump: jump.into(),
             row: Box::new(move |index, window, cx| row(index, window, cx).into_any_element()),
+            earlier: None,
+            earlier_loading: false,
         }
+    }
+
+    /// Older messages are left to load: a button named `label` ("Load earlier messages"), above
+    /// the oldest message, loads them.
+    #[must_use]
+    pub fn earlier(
+        mut self,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.earlier = Some((label.into(), Rc::new(handler)));
+        self
+    }
+
+    /// The older messages are loading: the button shows a spinner and takes no click.
+    #[must_use]
+    pub fn earlier_loading(mut self, loading: bool) -> Self {
+        self.earlier_loading = loading;
+        self
+    }
+
+    /// Whether the start of the conversation `state` scrolls shows: scrolled to the top, or
+    /// everything fits without scrolling. While it does, the older messages are the next to read.
+    #[must_use]
+    pub fn shows_start(state: &Entity<MessageScrollerState>, cx: &App) -> bool {
+        let top = state.read(cx).logical_scroll_top();
+        top.item_ix == 0 && top.offset_in_item <= gpui_kit::Pixels::ZERO
+    }
+}
+
+/// The button that loads a conversation's older messages, above its oldest message.
+#[derive(Clone, IntoElement)]
+struct EarlierButton {
+    id: ElementId,
+    label: SharedString,
+    handler: ClickHandler,
+    loading: bool,
+    /// The conversation's focus.
+    log: FocusHandle,
+}
+
+impl RenderOnce for EarlierButton {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let (handler, log) = (self.handler, self.log);
+        div().flex().justify_center().pt(Space::Sm).pb(Space::Md).child(
+            Button::new(self.id, self.label)
+                .leading_icon(IconName::ArrowUp)
+                .variant(ButtonVariant::Outline)
+                .size(ControlSize::Sm)
+                .loading(self.loading)
+                .on_click(move |event, window, cx| {
+                    // The older messages go in above, the reader staying where they were: the
+                    // button scrolls out of sight, and out of the drawn rows. The focus stays in
+                    // the conversation; Home brings the button back.
+                    window.focus(&log, cx);
+                    handler(event, window, cx);
+                }),
+        )
     }
 }
 
 impl RenderOnce for Conversation {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
+        let (focus, ring) = keyboard::tab_stop(&self.id, window, cx);
+        // Drawn with the rows, each time: the button always says and does what it was last given.
+        let earlier_id: ElementId = (self.id.clone(), "earlier").into();
+        let earlier = self.earlier.map(|(label, handler)| EarlierButton {
+            id: earlier_id,
+            label,
+            handler,
+            loading: self.earlier_loading,
+            log: focus.clone(),
+        });
+        let keys = self.state.clone();
         let mut row = self.row;
         let background = cx.surfaces().island;
         (div()
@@ -538,6 +620,21 @@ impl RenderOnce for Conversation {
             .test_support()
             .role(Role::Log)
             .size_full()
+            .track_focus(&focus)
+            .on_key_down(move |event, _, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "home" => keys.update(cx, |state, cx| {
+                        state.scroll_to_item(0, cx);
+                    }),
+                    "end" => keys.update(cx, |state, cx| state.scroll_to_end(cx)),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            })
+            .when(ring, |log| log.focus_ring_style(window, cx))
             .child(
                 MessageScroller::new((self.id, "scroller"), self.state, move |index, window, cx| {
                     div()
@@ -545,6 +642,10 @@ impl RenderOnce for Conversation {
                         .max_w(Width::Reading)
                         .mx_auto()
                         .px(Space::Xl)
+                        // The button that loads earlier messages comes first, above the oldest.
+                        .when_some(earlier.clone().filter(|_| index == 0), |first, button| {
+                            first.child(button)
+                        })
                         .child(row(index, window, cx))
                 })
                 // One gap of the spacing scale between rows, instead of the kit's.

@@ -73,7 +73,15 @@ How claude-agent-acp applies a provider (code, `dist/providers.js`): it clears t
 credential variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`…),
 then for `anthropic` sets `ANTHROPIC_BASE_URL`, the headers as `ANTHROPIC_CUSTOM_HEADERS`, and a
 placeholder token so Claude Code skips its own login. It lists the gateway's models
-(`GET /v1/models`) when the provider is set; a failed listing fails `providers/set`.
+(`GET /v1/models`, paged) during `providers/set`, and the listing decides three outcomes:
+
+- a network error, a status other than 2xx or 4xx, a body that is not a listing, or the 10 s
+  timeout fails `providers/set`;
+- a 4xx answer is taken as "this gateway has no listing": `providers/set` succeeds and the model
+  picker is not narrowed;
+- a listing is kept, and at `session/new` the picker is narrowed to the Claude models it names;
+  when it names none, `session/new` fails ("The selected provider offers no compatible Claude
+  models").
 
 ## Spike: claude-agent-acp through a gateway
 
@@ -156,12 +164,11 @@ A company's LiteLLM behind claude-agent-acp, run on 2026-12-07 (run):
 - `providers/set` with `{"x-api-key": <key>}` (the adapter adds `Authorization: Bearer
   acp-proxy`; the gateway accepts both): the adapter listed the 13 models, the picker offered
   `default, opus, sonnet, haiku`, and a prompt was answered through the gateway.
-- Against the mock, a listing without Claude models fails `session/new` ("The selected provider
-  offers no compatible Claude models"); a 4xx listing narrows nothing.
-- So one provider can serve both forms, with other models and another header in each: a
-  provider in Gargouille is a base URL, a key and the API forms it speaks, and its check lists
-  the models of each form. The header follows the form (`x-api-key` for Anthropic's, a bearer
-  key for OpenAI's), not the provider.
+- Against the mock, a listing without Claude models let `providers/set` succeed and failed
+  `session/new`, as the code above says.
+- So one endpoint can serve both forms, with other models and another auth header in each: the
+  header goes with the form (`x-api-key` for Anthropic's, a bearer key for OpenAI's), not with
+  the endpoint, and each form has its own listing.
 
 ## What follows
 

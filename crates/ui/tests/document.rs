@@ -6,7 +6,7 @@ use gargouille_ui::{Button, ButtonVariant, Composer, ComposerState, ContextChip,
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{Context, Entity, Role, TestAppContext, VisualTestContext, Window, div};
+use gpui_kit::{Context, Entity, Role, TestAppContext, TestSupportExt as _, VisualTestContext, Window, div};
 
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -174,4 +174,65 @@ fn a_chip_s_button_leaves_it_out_from_the_keyboard_too(cx: &mut TestAppContext) 
         cx.read_entity(&start, |start, _| start.chips.clone()),
         ["acme/infra#57"]
     );
+}
+
+/// A wide document (a view's list), its margin hidden: the content and its edges.
+struct Wide;
+
+impl Render for Wide {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            Document::new("wide", "My tasks")
+                .wide(true)
+                .child(div().id("wide-content").test_support().w_full().h_8()),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_wide_document_without_its_margin_keeps_no_gutter(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Wide);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let page = window.find("wide").bounds();
+        let content = window.find("wide-content").bounds();
+        let (left, right) = (content.left() - page.left(), page.right() - content.right());
+        assert_eq!(left, right, "the same room on both sides: {left:?} and {right:?}");
+    });
+}
+
+/// A conversation's start in a column shorter than it.
+struct Short {
+    composer: Entity<ComposerState>,
+}
+
+impl Render for Short {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let composer = Composer::new("short-box", &self.composer, "Message to Claude", "Send", "Stop");
+        div().id("short").test_support().h_24().child(
+            ConversationStart::new("short-start", "Start a conversation", composer)
+                .context_label("Claude reads")
+                .context(ContextChip::new("short-chip", "acme/infra#57")),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_start_taller_than_its_column_scrolls_from_its_top(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| Short {
+        composer: cx.new(|cx| ComposerState::new("Ask Claude", window, cx)),
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let column = window.find("short").bounds();
+        let chip = window.find("short-chip").bounds();
+        assert!(
+            chip.top() >= column.top(),
+            "the first chip is in the column, not above it: {:?} over {:?}",
+            chip.top(),
+            column.top()
+        );
+    });
 }

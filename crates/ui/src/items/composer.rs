@@ -398,6 +398,12 @@ impl Composer {
         self
     }
 
+    /// [`Composer::min_lines`] unless its owner set them.
+    pub(crate) fn min_lines_or(mut self, lines: u16) -> Self {
+        self.min_lines.get_or_insert(lines);
+        self
+    }
+
     /// Where the session stands.
     #[must_use]
     pub fn status(mut self, status: ComposerStatus) -> Self {

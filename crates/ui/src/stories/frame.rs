@@ -115,7 +115,6 @@ pub(super) fn panel(
     })
 }
 
-/// The details on the right: its header, then what the frame puts in it.
 /// The views, in groups instead of workspaces: "Work", "Personal". Tasks are views too.
 fn views_list(selected: &'static str) -> SidePanel {
     let view = |id: &'static str, icon, label: &'static str, count: usize| {

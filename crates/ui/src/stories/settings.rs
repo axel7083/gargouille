@@ -23,9 +23,9 @@ use crate::samples;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{
     Button, ButtonVariant, ChoiceCard, Collapsible, DescriptionList, Dialog, DocumentHead, DropdownMenu, Field,
-    IconName, IndexPath, Input, InputState, Island, Item, ItemGroup, ItemMark, ItemSize, Label, Menu, MenuItem,
-    RadioGroup, SearchableVec, Select, SelectState, Separator, SidePanel, SidebarItem, SourceMark, Tab, TabBar,
-    TabVariant, Toggle, ToggleGroup,
+    IconName, IndexPath, Input, InputState, Item, ItemGroup, ItemMark, ItemSize, Label, Menu, MenuItem, RadioGroup,
+    SearchableVec, Select, SelectState, Separator, SidePanel, SidebarItem, SourceMark, Tab, TabBar, TabVariant, Toggle,
+    ToggleGroup,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -171,9 +171,9 @@ fn note(id: ElementId, text: &'static str) -> Label {
 /// the others (or alone) and its page in the centre. No path: the tab says what is open, the side
 /// panel which section it belongs to.
 fn frame_b(tab: Tab, others: bool, section: &str, page: Div) -> AnyElement {
-    let center = Island::new("settings", "Settings")
-        .size_full()
-        .child(DocumentHead::new("head", tabs(tab, others)))
+    let center = crate::Document::new("settings", "Settings")
+        .wide(true)
+        .head(DocumentHead::new("head", tabs(tab, others)))
         .child(div().flex().flex_1().min_h_0().child(page));
     frame(
         "settings",

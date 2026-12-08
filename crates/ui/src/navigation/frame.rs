@@ -356,6 +356,8 @@ impl RenderOnce for Document {
                 )
         });
         let wide = self.wide;
+        // A wide page's right gutter is the margin's room: none once the margin is hidden.
+        let gutter = wide && margin.is_some();
         (Island::new(self.id, self.label)
             .size_full()
             .children(self.head.map(|head| match self.toggle {
@@ -368,7 +370,7 @@ impl RenderOnce for Document {
                     .min_h_0()
                     .flex()
                     .when(!wide, |page| page.justify_center().px(Space::Xl))
-                    .when(wide, |page| page.pr(Space::Xl))
+                    .when(gutter, |page| page.pr(Space::Xl))
                     .gap(Space::Xl)
                     .child(
                         div()

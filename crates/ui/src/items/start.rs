@@ -8,6 +8,7 @@ use crate::{Composer, Label};
 /// Where a conversation starts, before its first message: the composer in the middle of the
 /// reading column (as a new session starts in an IDE's agent), what the agent will read above
 /// it (its [`ContextChip`](crate::ContextChip)s, each removable), a few things to ask under it.
+/// The composer is three lines tall, unless given [`Composer::min_lines`](crate::Composer::min_lines).
 /// Once a message is sent, the conversation takes its place and the composer moves to its foot.
 ///
 /// To assistive technology it is a group named by `label` ("Start a conversation about
@@ -77,19 +78,29 @@ impl RenderOnce for ConversationStart {
         });
         let suggestions =
             (!self.suggestions.is_empty()).then(|| div().flex().flex_wrap().gap(Space::Xs).children(self.suggestions));
+        // Centred while there is room; taller than the column (a short window, a long prompt),
+        // it scrolls from its top instead of spilling past both edges.
         (div()
             .id(self.id)
             .test_support()
             .role(Role::Group)
             .aria_label(self.label)
             .size_full()
+            .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .justify_center()
-            .gap(Space::Sm)
-            .children(context)
-            .child(self.composer.min_lines(3))
-            .children(suggestions))
+            .child(
+                div()
+                    .my_auto()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(Space::Sm)
+                    .children(context)
+                    .child(self.composer.min_lines_or(3))
+                    .children(suggestions),
+            ))
         .refine_style(&style)
     }
 }

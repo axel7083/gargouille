@@ -188,6 +188,32 @@ impl Settings {
         cx.notify();
     }
 
+    /// What opens a settings page from a page or the side panel: through the workspace, which
+    /// outlives every frame the tabs are carried to.
+    pub(crate) fn opener(&self) -> OpenPage {
+        let workspace = self.workspace.clone();
+        Rc::new(move |page, _, cx| {
+            let _ = workspace.update(cx, |workspace, cx| workspace.open_page(page, cx));
+        })
+    }
+
+    /// Where, among tabs showing `pages` in order, those of connections no longer in
+    /// `sources.toml` are: to close them.
+    pub(crate) fn gone<'a>(&self, pages: impl Iterator<Item = Option<&'a SettingsPage>>) -> Vec<usize> {
+        pages
+            .enumerate()
+            .filter_map(|(index, page)| match page {
+                Some(SettingsPage::Connection(id)) if self.connection(id).is_none() => Some(index),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The running engine, when it started.
+    pub(crate) fn engine(&self) -> Option<Arc<Engine>> {
+        self.engine.as_ref().map(|(engine, _)| Arc::clone(engine))
+    }
+
     /// The app's files, tokens and source kinds.
     pub(crate) fn setup(&self) -> &Arc<Setup> {
         &self.setup
@@ -467,13 +493,15 @@ impl SettingsTab {
         match &self.page {
             SettingsPage::Section(section) => Tab::new(name).icon(section.icon()),
             SettingsPage::Connection(id) => {
+                let id = id.clone();
                 let source = settings
-                    .connection(id)
+                    .connection(&id)
                     .and_then(|connection| settings.setup.kind(&connection.kind))
                     .map(|kind| kind.identity());
                 match source {
-                    Some(source) => Tab::new(name)
-                        .leading(move |_, _| SourceMark::new("settings-tab-mark", source).into_any_element()),
+                    Some(source) => Tab::new(name).leading(move |_, _| {
+                        SourceMark::new(format!("settings-tab-mark-{id}"), source).into_any_element()
+                    }),
                     None => Tab::new(name).icon(IconName::Plug),
                 }
             }

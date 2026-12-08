@@ -10,7 +10,6 @@
 mod stopped;
 mod tabs;
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use gargouille_model::agent::SessionKey;
@@ -210,15 +209,7 @@ impl Shell {
             }),
             // A connection removed takes its tab with it; the tabs say what the settings say.
             cx.observe(&settings, |shell, settings, cx| {
-                let gone: Vec<usize> = shell
-                    .tabs
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, tab)| match tab.settings() {
-                        Some(SettingsPage::Connection(id)) if settings.read(cx).connection(id).is_none() => Some(index),
-                        _ => None,
-                    })
-                    .collect();
+                let gone = settings.read(cx).gone(shell.tabs.iter().map(OpenTab::settings));
                 for index in gone.into_iter().rev() {
                     shell.close(index, cx);
                 }
@@ -238,6 +229,10 @@ impl Shell {
         ];
         let mut tabs = Tabs::default();
         let active = carry.active;
+        if !carry.tabs.is_empty() {
+            // The pages carried over show who each connection signs in as, asked to this engine.
+            settings.update(cx, |settings, cx| settings.check_all_once(cx));
+        }
         for tab in carry.tabs {
             tabs.push(OpenTab::Settings(tab));
         }
@@ -276,12 +271,9 @@ impl Shell {
         carry
     }
 
-    /// What opens a settings page in this frame, from a page or the side panel.
-    fn opener(cx: &Context<Self>) -> OpenPage {
-        let shell = cx.entity().downgrade();
-        Rc::new(move |page, _, cx| {
-            let _ = shell.update(cx, |shell, cx| shell.open_page(page, cx));
-        })
+    /// What opens a settings page, from a page or the side panel.
+    fn opener(&self, cx: &App) -> OpenPage {
+        self.settings.read(cx).opener()
     }
 
     /// Opens settings page `page` in a tab, or brings its tab forward when it is open.
@@ -290,7 +282,7 @@ impl Shell {
             self.activate(index, cx);
             return;
         }
-        let open = Self::opener(cx);
+        let open = self.opener(cx);
         let tab = SettingsTab::new(&self.settings, page, open, cx);
         self.tabs.push(OpenTab::Settings(tab));
         self.follow_active(cx);
@@ -627,7 +619,7 @@ impl Shell {
             ),
             Place::Settings => {
                 let active = self.active_settings_page().map(SettingsPage::section);
-                sections_panel(active, &Self::opener(cx))
+                sections_panel(active, &self.opener(cx))
             }
         }
     }

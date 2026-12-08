@@ -310,6 +310,15 @@ impl Workspace {
         }
     }
 
+    /// Opens settings page `page` in a tab of the frame shown, or brings its tab forward.
+    pub fn open_page(&mut self, page: settings::SettingsPage, cx: &mut Context<Self>) {
+        match &self.content {
+            Content::Running(shell) => shell.update(cx, |shell, cx| shell.open_page(page, cx)),
+            Content::Failed(stopped) => stopped.update(cx, |stopped, cx| stopped.open_page(page, cx)),
+            Content::Starting => {}
+        }
+    }
+
     /// The frame of an engine that could not start, when it could not.
     #[must_use]
     pub fn stopped(&self) -> Option<&Entity<Stopped>> {

@@ -1,10 +1,8 @@
 //! The frame when the engine could not start: why, and the Settings place, which may fix it.
 
-use std::rc::Rc;
-
 use gargouille_ui::{AppFrame, Button, ButtonVariant, DocumentHead, Empty, IconName, Island, TabBar, TabVariant};
 use gpui_kit::prelude::*;
-use gpui_kit::{ClickEvent, Context, Entity, Role, SharedString, Subscription, TestSupportExt as _, Window, div};
+use gpui_kit::{App, ClickEvent, Context, Entity, Role, SharedString, Subscription, TestSupportExt as _, Window, div};
 
 use super::tabs::Tabs;
 use super::{SettingsCarry, rail, settings_entry};
@@ -34,7 +32,14 @@ impl std::fmt::Debug for Stopped {
 impl Stopped {
     /// The frame saying `error`, with `settings` and the settings' tabs `carry` brings.
     pub fn new(error: SharedString, settings: Entity<Settings>, carry: SettingsCarry, cx: &mut Context<Self>) -> Self {
-        let observe = cx.observe(&settings, |_, _, cx| cx.notify());
+        // A connection removed takes its tab with it, as in a running frame.
+        let observe = cx.observe(&settings, |frame, settings, cx| {
+            let gone = settings.read(cx).gone(frame.tabs.iter().map(|tab| Some(tab.page())));
+            for index in gone.into_iter().rev() {
+                frame.tabs.close(index);
+            }
+            cx.notify();
+        });
         let mut tabs = Tabs::default();
         let active = carry.active;
         for tab in carry.tabs {
@@ -62,11 +67,9 @@ impl Stopped {
         }
     }
 
-    fn opener(cx: &Context<Self>) -> OpenPage {
-        let frame = cx.entity().downgrade();
-        Rc::new(move |page, _, cx| {
-            let _ = frame.update(cx, |frame, cx| frame.open_page(page, cx));
-        })
+    /// What opens a settings page, from a page or the side panel.
+    fn opener(&self, cx: &App) -> OpenPage {
+        self.settings.read(cx).opener()
     }
 
     /// Opens settings page `page` in a tab, or brings its tab forward when it is open.
@@ -74,7 +77,7 @@ impl Stopped {
         if let Some(index) = self.tabs.find(|tab| *tab.page() == page) {
             self.tabs.activate(index);
         } else {
-            let open = Self::opener(cx);
+            let open = self.opener(cx);
             let tab = SettingsTab::new(&self.settings, page, open, cx);
             self.tabs.push(tab);
         }
@@ -143,7 +146,7 @@ impl Render for Stopped {
             .rail(rail().bottom(settings_entry(self.showing)));
         let frame = if self.showing {
             let active = self.tabs.active().map(|tab| tab.page().section());
-            frame.left(sections_panel(active, &Self::opener(cx)))
+            frame.left(sections_panel(active, &self.opener(cx)))
         } else {
             frame
         };

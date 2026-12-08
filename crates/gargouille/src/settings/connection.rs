@@ -7,14 +7,14 @@ use std::sync::Arc;
 use gargouille_engine::{FoundLoginCli, LoginCliError, LoginClis, NewConnection, SourcesFile, account};
 use gargouille_source::{Auth, TokenUse};
 use gargouille_ui::theme::ActiveColors as _;
-use gargouille_ui::tokens::{Space, Typography, TypographyExt as _};
+use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
-    Collapsible, Dialog, Field, Input, InputEvent, InputState, Label, RadioGroup, Toggle, ToggleGroup, close_dialog,
-    open_dialog,
+    Button, Collapsible, Dialog, Field, Input, InputEvent, InputState, Label, RadioGroup, Toggle, ToggleGroup,
+    close_dialog, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, Focusable as _, SharedString, Subscription, Task, WeakEntity, Window,
+    AnyElement, App, Context, Entity, Focusable as _, SharedString, Subscription, Task, WeakEntity, Window, div,
 };
 
 use super::layout::column;
@@ -37,6 +37,14 @@ enum TokenFrom {
     Typed(String),
     LoginCli { cli: FoundLoginCli, host: String },
     Nowhere,
+}
+
+/// A token read from the login tool for a test: the one added after, for the same kind and
+/// address, so the tool runs once.
+struct ReadToken {
+    kind: String,
+    url: String,
+    token: String,
 }
 
 /// A connection being added, checked: written to `sources.toml` once its token is kept.
@@ -116,6 +124,12 @@ struct ConnectionForm {
     error: Option<SharedString>,
     /// Reading the token and saving; the dialog waits for it.
     saving: Option<Task<()>>,
+    /// What the last test said: who it signs in as and whether it can act, or why not.
+    tested: Option<Result<(SharedString, bool), SharedString>>,
+    /// Testing the connection as the form describes it.
+    testing: Option<Task<()>>,
+    /// The token the login tool gave for the last test.
+    read_token: Option<ReadToken>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -135,14 +149,27 @@ impl ConnectionForm {
         })
     }
 
-    /// The ways to sign in offered: the login tool first, when it is installed.
+    /// The ways to sign in offered, as a choice: the login tool and a token when the tool is
+    /// installed; a token or no account for a kind read without one; none, a token being the
+    /// only way, otherwise.
     fn offered(&self) -> Vec<SignIn> {
-        self.login_cli
-            .as_ref()
-            .map(|_| SignIn::LoginCli)
-            .into_iter()
-            .chain([SignIn::Token, SignIn::NoAccount])
-            .collect()
+        let public = self
+            .setup
+            .kind(self.kind_id())
+            .is_some_and(|kind| kind.reads_without_account());
+        if self.login_cli.is_some() {
+            vec![SignIn::LoginCli, SignIn::Token]
+        } else if public {
+            vec![SignIn::Token, SignIn::NoAccount]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The form changed: what a test said no longer holds.
+    fn forget_test(&mut self) {
+        self.tested = None;
+        self.testing = None;
     }
 
     /// The address changed, or the kind: a name made from it, unless the user wrote one; the
@@ -159,10 +186,11 @@ impl ConnectionForm {
         self.login_cli = self.find_login_cli(cx);
         if self.login_cli.is_some() && !self.sign_in_chosen {
             self.sign_in = SignIn::LoginCli;
-        } else if self.login_cli.is_none() && self.sign_in == SignIn::LoginCli {
+        } else if !self.offered().contains(&self.sign_in) {
             self.sign_in = SignIn::Token;
         }
         self.url_error = None;
+        self.forget_test();
         cx.notify();
     }
 
@@ -187,6 +215,25 @@ impl ConnectionForm {
     /// The connection the form describes, checked against `sources.toml`, and where its token
     /// comes from; `None` with the reasons shown when it cannot be added.
     fn adding(&mut self, cx: &mut Context<Self>) -> Option<Adding> {
+        let (connection, token) = self.checked(cx)?;
+        let id = connection.id.clone();
+        // Checked now; written once the token is kept, so no connection is ever without its token.
+        let file = SourcesFile::open(&self.setup.sources).and_then(|mut file| {
+            file.add_connection(&connection)?;
+            Ok(file)
+        });
+        match file {
+            Ok(file) => Some(Adding { id, file, token }),
+            Err(error) => {
+                self.error = Some(error.to_string().into());
+                None
+            }
+        }
+    }
+
+    /// The connection the form describes, its fields checked, and where its token comes from;
+    /// `None` with the reasons shown when they are wrong.
+    fn checked(&mut self, cx: &mut Context<Self>) -> Option<(NewConnection, TokenFrom)> {
         let read = |input: &Entity<InputState>, cx: &App| input.read(cx).value().trim().to_owned();
         let kind = self.kind_id().to_owned();
         let (url, id, email, token) = (
@@ -212,14 +259,19 @@ impl ConnectionForm {
         let token = match self.sign_in {
             SignIn::Token => TokenFrom::Typed(token),
             SignIn::NoAccount => TokenFrom::Nowhere,
-            SignIn::LoginCli => {
-                // Asked for the address as it is now: the one shown may have been found for another.
-                let Some(cli) = self.find_login_cli(cx) else {
-                    self.sign_in = SignIn::Token;
-                    return None;
-                };
-                TokenFrom::LoginCli { cli, host: host(&url) }
-            }
+            SignIn::LoginCli => match &self.read_token {
+                // Read for a test of this very connection: the tool is not asked twice.
+                Some(read) if read.kind == kind && read.url == url => TokenFrom::Typed(read.token.clone()),
+                _ => {
+                    // Asked for the address as it is now: the one shown may have been found for
+                    // another.
+                    let Some(cli) = self.find_login_cli(cx) else {
+                        self.sign_in = SignIn::Token;
+                        return None;
+                    };
+                    TokenFrom::LoginCli { cli, host: host(&url) }
+                }
+            },
         };
         let mut options = Vec::new();
         let kind_options = self.setup.kind(&kind).map_or(&[][..], |kind| kind.connection_options());
@@ -227,7 +279,7 @@ impl ConnectionForm {
             options.push(("email".to_owned(), email));
         }
         let connection = NewConnection {
-            id: id.clone(),
+            id,
             kind,
             url,
             auth: if self.sign_in == SignIn::NoAccount {
@@ -237,18 +289,7 @@ impl ConnectionForm {
             },
             options,
         };
-        // Checked now; written once the token is kept, so no connection is ever without its token.
-        let file = SourcesFile::open(&self.setup.sources).and_then(|mut file| {
-            file.add_connection(&connection)?;
-            Ok(file)
-        });
-        match file {
-            Ok(file) => Some(Adding { id, file, token }),
-            Err(error) => {
-                self.error = Some(error.to_string().into());
-                None
-            }
-        }
+        Some((connection, token))
     }
 }
 
@@ -336,6 +377,73 @@ fn submit(form: &Entity<ConnectionForm>, window: &mut Window, cx: &mut App) {
     window.refresh();
 }
 
+/// Tests the connection `form` describes, as it is: reads its token (the login tool's once, kept
+/// for the Add that follows), asks the running engine who it signs in as, and says it. Nothing
+/// is written.
+fn test(form: &Entity<ConnectionForm>, window: &mut Window, cx: &mut App) {
+    if form.read(cx).testing.is_some() || form.read(cx).saving.is_some() {
+        return;
+    }
+    let engine = form
+        .read(cx)
+        .settings
+        .upgrade()
+        .and_then(|settings| settings.read(cx).engine());
+    let Some((connection, token)) = form.update(cx, |form, cx| form.checked(cx)) else {
+        window.refresh();
+        return;
+    };
+    let Some(engine) = engine else {
+        form.update(cx, |form, cx| {
+            form.tested = Some(Err(text("settings.check.no_engine")));
+            cx.notify();
+        });
+        window.refresh();
+        return;
+    };
+    let config = connection.config();
+    let (kind, url) = (connection.kind, connection.url);
+    let weak = form.downgrade();
+    let task = window.spawn(cx, async move |cx| {
+        let from_cli = matches!(token, TokenFrom::LoginCli { .. });
+        let token = match token {
+            TokenFrom::Typed(token) => Ok(Some(token)),
+            TokenFrom::Nowhere => Ok(None),
+            TokenFrom::LoginCli { cli, host } => cx
+                .background_spawn(async move { cli.read_token().map_err(|error| (cli.program(), error)) })
+                .await
+                .map(Some)
+                .map_err(|(program, error)| login_cli_failed(program, &host, error)),
+        };
+        let read = token.as_ref().ok().cloned().flatten().filter(|_| from_cli);
+        let tested = match token {
+            Ok(token) => engine
+                .test_connection(config, token)
+                .await
+                .map(|account| (SharedString::from(account.login), account.can_write))
+                .map_err(|error| SharedString::from(error.to_string())),
+            Err(error) => Err(error),
+        };
+        let _ = cx.update(|window, cx| {
+            let _ = weak.update(cx, |form, cx| {
+                form.testing = None;
+                if let Some(token) = read {
+                    form.read_token = Some(ReadToken { kind, url, token });
+                }
+                form.tested = Some(tested);
+                cx.notify();
+            });
+            window.refresh();
+        });
+    });
+    form.update(cx, |form, cx| {
+        form.tested = None;
+        form.testing = Some(task);
+        cx.notify();
+    });
+    window.refresh();
+}
+
 /// Opens the "add a connection" dialog over the window; once added, the connection is in
 /// `sources.toml` and the engine starts again on it.
 pub fn add_connection(settings: &Entity<Settings>, window: &mut Window, cx: &mut App) {
@@ -366,8 +474,9 @@ pub fn add_connection(settings: &Entity<Settings>, window: &mut Window, cx: &mut
                 &token,
                 window,
                 |form: &mut ConnectionForm, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) && form.sign_in_error.is_some() {
+                    if matches!(event, InputEvent::Change) {
                         form.sign_in_error = None;
+                        form.forget_test();
                         cx.notify();
                     }
                 },
@@ -393,6 +502,9 @@ pub fn add_connection(settings: &Entity<Settings>, window: &mut Window, cx: &mut
             sign_in_error: None,
             error: None,
             saving: None,
+            tested: None,
+            testing: None,
+            read_token: None,
             _subscriptions: subscriptions,
         };
         form.address_changed(window, cx);
@@ -455,73 +567,129 @@ fn kind_toggles(form: &Entity<ConnectionForm>, state: &ConnectionForm) -> Toggle
     )
 }
 
+/// What to say of a kind's token under its field: the scopes it needs, when the kind says.
+fn token_hint(kind: &str) -> SharedString {
+    let key = format!("settings.token.hint.{kind}");
+    let hint = rust_i18n::t!(&key).into_owned();
+    if hint == key {
+        text("settings.token.description")
+    } else {
+        hint.into()
+    }
+}
+
+/// How the connection signs in: the choice offered (if any), what it means, the token and the
+/// email it needs.
+fn sign_in_fields(form: &Entity<ConnectionForm>, state: &ConnectionForm) -> Vec<AnyElement> {
+    let program = state.login_cli.as_ref().map_or("", FoundLoginCli::program);
+    let offered = state.offered();
+    let token = state.sign_in == SignIn::Token;
+    let mut fields = Vec::new();
+    if !offered.is_empty() {
+        let choice = offered
+            .iter()
+            .fold(
+                RadioGroup::new("add-auth-choice", text("settings.sign_in")),
+                |group, way| group.option(sign_in_label(*way, program)),
+            )
+            .selected(offered.iter().position(|way| *way == state.sign_in))
+            .on_change({
+                let (form, offered) = (form.clone(), offered.clone());
+                move |index, window, cx| {
+                    if let Some(way) = offered.get(*index).copied() {
+                        form.update(cx, |form, cx| {
+                            form.sign_in = way;
+                            form.sign_in_chosen = true;
+                            form.sign_in_error = None;
+                            form.forget_test();
+                            cx.notify();
+                        });
+                    }
+                    window.refresh();
+                }
+            });
+        let field = Field::new("add-auth", text("settings.sign_in"))
+            .error(state.sign_in_error.clone().filter(|_| !token))
+            .control(choice);
+        let field = match state.sign_in {
+            SignIn::LoginCli => {
+                field.description(rust_i18n::t!("settings.sign_in.cli.description", program = program).into_owned())
+            }
+            SignIn::NoAccount => field.description(text("settings.sign_in.none.description")),
+            SignIn::Token => field,
+        };
+        fields.push(field.into_any_element());
+    }
+    if token {
+        fields.push(
+            Field::new("add-token-field", text("settings.token"))
+                .description(token_hint(state.kind_id()))
+                .error(state.sign_in_error.clone())
+                .control(Input::new("add-token-input", &state.token, text("settings.token")))
+                .into_any_element(),
+        );
+        let wants_email = state
+            .setup
+            .kind(state.kind_id())
+            .is_some_and(|kind| kind.connection_options().contains(&"email"));
+        if wants_email {
+            fields.push(
+                Field::new("add-email-field", text("settings.email"))
+                    .description(text("settings.email.description"))
+                    .control(Input::new("add-email-input", &state.email, text("settings.email")))
+                    .into_any_element(),
+            );
+        }
+    }
+    fields
+}
+
+/// Testing the connection before adding it, and what the test said.
+fn test_row(form: &Entity<ConnectionForm>, state: &ConnectionForm, cx: &App) -> AnyElement {
+    let said = state.tested.clone().map(|tested| match tested {
+        Ok((login, can_write)) => {
+            let access = text(if can_write {
+                "settings.test.write"
+            } else {
+                "settings.test.read"
+            });
+            Label::new(rust_i18n::t!("settings.test.signed", login = login, access = access).into_owned())
+                .id("add-test-result")
+                .typography(Typography::Sm)
+        }
+        Err(error) => Label::new(error)
+            .id("add-test-result")
+            .typography(Typography::Sm)
+            .text_color(cx.colors().danger),
+    });
+    let form = form.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap(Space::Md)
+        .child(
+            Button::new("add-test", text("settings.check"))
+                .size(ControlSize::Sm)
+                .loading(state.testing.is_some())
+                .on_click(move |_, window, cx| test(&form, window, cx)),
+        )
+        .children(said)
+        .into_any_element()
+}
+
 /// The dialog's fields.
 fn render_form(form: &Entity<ConnectionForm>, cx: &App) -> AnyElement {
     let state = form.read(cx);
-    let program = state.login_cli.as_ref().map_or("", FoundLoginCli::program);
-    let kinds = kind_toggles(form, state);
-    let offered = state.offered();
-    let sign_in_description = match state.sign_in {
-        SignIn::LoginCli => rust_i18n::t!("settings.sign_in.cli.description", program = program)
-            .into_owned()
-            .into(),
-        SignIn::Token => text("settings.token.description"),
-        SignIn::NoAccount => text("settings.sign_in.none.description"),
-    };
-    let choice = offered
-        .iter()
-        .fold(
-            RadioGroup::new("add-auth-choice", text("settings.sign_in")),
-            |group, way| group.option(sign_in_label(*way, program)),
-        )
-        .selected(offered.iter().position(|way| *way == state.sign_in))
-        .on_change({
-            let (form, offered) = (form.clone(), offered.clone());
-            move |index, window, cx| {
-                if let Some(way) = offered.get(*index).copied() {
-                    form.update(cx, |form, cx| {
-                        form.sign_in = way;
-                        form.sign_in_chosen = true;
-                        form.sign_in_error = None;
-                        cx.notify();
-                    });
-                }
-                window.refresh();
-            }
-        });
-    let wants_email = state
-        .setup
-        .kind(state.kind_id())
-        .is_some_and(|kind| kind.connection_options().contains(&"email"));
-    let token = state.sign_in == SignIn::Token;
     column()
         .gap(Space::Lg)
-        .child(Field::new("add-kind-field", text("settings.kind")).control(kinds))
+        .child(Field::new("add-kind-field", text("settings.kind")).control(kind_toggles(form, state)))
         .child(
             Field::new("add-url-field", text("settings.url"))
                 .error(state.url_error.clone())
                 .control(Input::new("add-url-input", &state.url, text("settings.url"))),
         )
-        .child(
-            Field::new("add-auth", text("settings.sign_in"))
-                .description(sign_in_description)
-                .error(state.sign_in_error.clone().filter(|_| !token))
-                .control(choice),
-        )
-        .when(token, |fields| {
-            fields.child(
-                Field::new("add-token-field", text("settings.token"))
-                    .error(state.sign_in_error.clone())
-                    .control(Input::new("add-token-input", &state.token, text("settings.token"))),
-            )
-        })
-        .when(token && wants_email, |fields| {
-            fields.child(
-                Field::new("add-email-field", text("settings.email"))
-                    .description(text("settings.email.description"))
-                    .control(Input::new("add-email-input", &state.email, text("settings.email"))),
-            )
-        })
+        .children(sign_in_fields(form, state))
+        .child(test_row(form, state, cx))
         .child(
             Collapsible::new("add-advanced", text("settings.advanced"))
                 .open(state.advanced)
@@ -576,7 +744,7 @@ fn submit_token(form: &Entity<TokenForm>, window: &mut Window, cx: &mut App) {
     let cli = state.login_cli.clone().filter(|_| state.use_login_cli);
     if cli.is_none() && token.is_empty() {
         form.update(cx, |form, cx| {
-            form.error = Some(text("settings.error.token_only"));
+            form.error = Some(text("settings.error.token"));
             cx.notify();
         });
         window.refresh();
@@ -649,6 +817,7 @@ pub fn replace_token(settings: &Entity<Settings>, id: &str, window: &mut Window,
         error: None,
         saving: None,
     });
+    let pasted_only = !form.read(cx).use_login_cli;
     let title: SharedString = rust_i18n::t!("settings.token.replace.title", connection = host)
         .into_owned()
         .into();
@@ -662,8 +831,12 @@ pub fn replace_token(settings: &Entity<Settings>, id: &str, window: &mut Window,
                 false
             })
     });
-    let focus = token.read(cx).focus_handle(cx);
-    window.focus(&focus, cx);
+    // The token field has the focus when it is shown; with the login tool chosen, the dialog
+    // keeps it.
+    if pasted_only {
+        let focus = token.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
 }
 
 fn render_token_form(form: &Entity<TokenForm>, cx: &App) -> AnyElement {

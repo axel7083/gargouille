@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gargouille_source::Auth;
+use gargouille_source::{Auth, ConnectionConfig};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 
 use crate::config::SOURCES_VERSION;
@@ -22,6 +22,25 @@ pub struct NewConnection {
     pub auth: Auth,
     /// The kind's own settings (`email` for Jira Cloud).
     pub options: Vec<(String, String)>,
+}
+
+impl NewConnection {
+    /// The connection as a source reads it, before it is written: to test it
+    /// ([`crate::Engine::test_connection`]).
+    #[must_use]
+    pub fn config(&self) -> ConnectionConfig {
+        ConnectionConfig {
+            id: self.id.clone(),
+            kind: self.kind.clone(),
+            url: self.url.clone(),
+            auth: self.auth,
+            options: self
+                .options
+                .iter()
+                .map(|(option, value)| (option.clone(), serde_json::Value::String(value.clone())))
+                .collect(),
+        }
+    }
 }
 
 /// A feed to add.

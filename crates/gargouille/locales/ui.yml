@@ -356,6 +356,14 @@ settings.token:
   en: Token
 settings.token.description:
   en: Kept in the system keychain, never in a file.
+settings.token.hint.gitlab:
+  en: Kept in the system keychain. api to act, read_api to read only.
+settings.test.signed:
+  en: "Signed in as %{login} · %{access}"
+settings.test.write:
+  en: can write
+settings.test.read:
+  en: read only
 settings.token.from_cli:
   en: "Use your %{program} login"
 settings.email:
@@ -373,8 +381,6 @@ settings.error.id:
 settings.error.url:
   en: The address starts with https://
 settings.error.token:
-  en: A token is needed, or choose No account.
-settings.error.token_only:
   en: A token is needed.
 settings.error.keychain:
   en: The token could not be stored

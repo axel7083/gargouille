@@ -196,7 +196,11 @@ impl SettingsPageView {
                 item.action(
                     Button::new(eid("connection-fix", id), text("settings.token.replace"))
                         .size(ControlSize::Sm)
-                        .on_click(move |_, window, cx| super::replace_token(&entity, &key, window, cx)),
+                        .on_click(move |_, window, cx| {
+                            // The button's, not the row's: the connection's tab stays closed.
+                            cx.stop_propagation();
+                            super::replace_token(&entity, &key, window, cx);
+                        }),
                 )
             }
         } else {
@@ -237,7 +241,11 @@ impl SettingsPageView {
             )
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm)
-            .on_click(move |_, window, cx| open(window, cx)),
+            .on_click(move |_, window, cx| {
+                // Opened once: not again by the row.
+                cx.stop_propagation();
+                open(window, cx);
+            }),
         )
     }
 

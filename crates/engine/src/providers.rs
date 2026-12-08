@@ -3,7 +3,7 @@
 //! keychain are changed together under one lock.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use gargouille_llm::{
     ApiKey, NewProvider, ProviderConfig, ProviderTest, ProvidersConfig, ProvidersFile, account, probe,
@@ -85,11 +85,31 @@ fn known(config: &ProvidersConfig, id: &str) -> Result<()> {
         .ok_or_else(|| Error::UnknownProvider(id.to_owned()))
 }
 
+/// Provider `id`'s revision: bumped by every change to it (its entry or its key), so a test
+/// that a change overtook does not record what it found with what is no longer there.
+fn revision(shared: &Shared, id: &str) -> u64 {
+    let revisions = shared.provider_revisions.lock().unwrap_or_else(PoisonError::into_inner);
+    revisions.get(id).copied().unwrap_or_default()
+}
+
+fn bump(shared: &Shared, id: &str) {
+    let mut revisions = shared.provider_revisions.lock().unwrap_or_else(PoisonError::into_inner);
+    *revisions.entry(id.to_owned()).or_default() += 1;
+}
+
+/// Sets provider `id`'s key as `key` says (none: removed).
+async fn set_key(shared: &Shared, id: &str, key: Option<&ApiKey>) -> Result<()> {
+    match key {
+        Some(key) => shared.tokens.put(&account(id), key.expose()).await,
+        None => shared.tokens.remove(&account(id)).await,
+    }
+}
+
 pub(crate) async fn list(shared: &Shared) -> Result<Vec<ConfiguredProvider>> {
     let config = config(shared).await?;
     let mut providers = Vec::with_capacity(config.providers.len());
     for provider in config.providers {
-        let has_key = shared.tokens.get(&account(&provider.id)).await?.is_some();
+        let has_key = given(shared.tokens.get(&account(&provider.id)).await?.map(ApiKey::from)).is_some();
         providers.push(ConfiguredProvider { provider, has_key });
     }
     Ok(providers)
@@ -99,6 +119,7 @@ pub(crate) async fn add(shared: Arc<Shared>, provider: NewProvider, key: Option<
     let _changing = shared.providers_lock.lock().await;
     let id = provider.id.clone();
     let changed = changed(&shared, move |file, _| Ok(file.add_provider(&provider)?)).await?;
+    bump(&shared, &id);
     // The key first: a provider in the file never misses the key it was added with.
     let key = given(key);
     if let Some(key) = &key {
@@ -121,15 +142,21 @@ pub(crate) async fn edit(shared: Arc<Shared>, provider: NewProvider, key: KeyCha
         Ok(file.edit_provider(&provider)?)
     })
     .await?;
-    save(&shared, changed).await?;
-    match key {
-        KeyChange::Keep => Ok(()),
-        KeyChange::Replace(key) => match given(Some(key)) {
-            Some(key) => shared.tokens.put(&account(&id), key.expose()).await,
-            None => shared.tokens.remove(&account(&id)).await,
-        },
-        KeyChange::Remove => shared.tokens.remove(&account(&id)).await,
+    bump(&shared, &id);
+    let key = match key {
+        KeyChange::Keep => return save(&shared, changed).await,
+        KeyChange::Replace(key) => given(Some(key)),
+        KeyChange::Remove => None,
+    };
+    // The key first, then the file: a new URL never goes with the old URL's key. When the file
+    // cannot be saved, the old key is put back.
+    let old = shared.tokens.get(&account(&id)).await?.map(ApiKey::from);
+    set_key(&shared, &id, key.as_ref()).await?;
+    if let Err(error) = save(&shared, changed).await {
+        let _ = set_key(&shared, &id, old.as_ref()).await;
+        return Err(error);
     }
+    Ok(())
 }
 
 pub(crate) async fn remove(shared: Arc<Shared>, id: String) -> Result<()> {
@@ -140,21 +167,30 @@ pub(crate) async fn remove(shared: Arc<Shared>, id: String) -> Result<()> {
         Ok(file.remove_provider(&removed)?)
     })
     .await?;
+    bump(&shared, &id);
     save(&shared, changed).await?;
     // Nothing is left in the keychain for a provider that is gone.
     shared.tokens.remove(&account(&id)).await
 }
 
 pub(crate) async fn test(shared: Arc<Shared>, id: String) -> Result<ProviderTest> {
-    let config = config(&shared).await?;
-    let provider = config
-        .provider(&id)
-        .cloned()
-        .ok_or_else(|| Error::UnknownProvider(id.clone()))?;
-    let key = shared.tokens.get(&account(&id)).await?.map(ApiKey::from);
+    // The provider and its key as one change left them: none is half done.
+    let (provider, key, tested_revision) = {
+        let _changing = shared.providers_lock.lock().await;
+        let config = config(&shared).await?;
+        let provider = config
+            .provider(&id)
+            .cloned()
+            .ok_or_else(|| Error::UnknownProvider(id.clone()))?;
+        let key = given(shared.tokens.get(&account(&id)).await?.map(ApiKey::from));
+        (provider, key, revision(&shared, &id))
+    };
     let test = probe(shared.llm.as_ref(), &provider.url, key.as_ref()).await;
-    // What it found is recorded, if the provider is still the one tested.
+    // What it found is recorded, if no change overtook it.
     let _changing = shared.providers_lock.lock().await;
+    if revision(&shared, &id) != tested_revision {
+        return Ok(test);
+    }
     let tested = test.clone();
     file(&shared, move |path| {
         let mut file = ProvidersFile::open(&path)?;
@@ -163,6 +199,7 @@ pub(crate) async fn test(shared: Arc<Shared>, id: String) -> Result<ProviderTest
             return Ok(());
         };
         let forms = tested.recorded(&current.forms);
+        // A change by hand to the file is not counted: its URL is checked too.
         if current.url == provider.url && forms != current.forms {
             file.set_forms(&id, &forms)?;
             file.save()?;

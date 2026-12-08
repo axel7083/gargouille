@@ -305,6 +305,8 @@ pub(crate) struct Shared {
     tokens: Arc<dyn TokenStore>,
     /// Held while `providers.toml` and the keychain change together.
     providers_lock: tokio::sync::Mutex<()>,
+    /// Each provider's revision, bumped by every change to it.
+    provider_revisions: std::sync::Mutex<HashMap<String, u64>>,
     connectors: RwLock<HashMap<String, Arc<dyn Connector>>>,
     changes: broadcast::Sender<Commit>,
     notifications: broadcast::Sender<Notification>,
@@ -407,6 +409,7 @@ impl Engine {
             llm: options.llm,
             tokens: Arc::clone(&options.tokens),
             providers_lock: tokio::sync::Mutex::new(()),
+            provider_revisions: std::sync::Mutex::new(HashMap::new()),
             connectors: RwLock::new(HashMap::new()),
             changes,
             notifications: broadcast::channel(64).0,

@@ -271,11 +271,12 @@ fn failed(failure: Failure, key: Option<&ApiKey>) -> FormTest {
     }
 }
 
-/// `message` without `key`: what a provider answers may repeat it.
+/// `message` without `key`, whole or cut: what a provider answers may repeat it, and a
+/// transport may have cut its answer short in the middle of it.
 fn redact(message: &str, key: Option<&ApiKey>) -> String {
-    match key.map(ApiKey::expose) {
-        Some(key) if !key.is_empty() => message.replace(key, "…"),
-        _ => message.to_owned(),
+    match key {
+        Some(key) => gargouille_source::http::redact(message, key.expose()),
+        None => message.to_owned(),
     }
 }
 
@@ -500,6 +501,44 @@ mod tests {
         );
         assert_eq!(test.forms(), []);
         assert!(!format!("{test:?}").contains(KEY));
+    }
+
+    #[test]
+    fn a_long_key_echoed_whole_or_cut_is_never_repeated() {
+        let key = ApiKey::new(format!("sk-ant-api03-{}", "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7".repeat(6)));
+        assert!(key.expose().len() >= 164);
+        let bodies = [
+            format!(
+                r#"{{"error":{{"message":"Incorrect API key provided: {}","type":"invalid_request_error"}}}}"#,
+                key.expose()
+            ),
+            format!(
+                r#"{{"type":"error","error":{{"type":"authentication_error","message":"invalid x-api-key {}"}}}}"#,
+                key.expose()
+            ),
+            format!("<html>refused: {}</html>", key.expose()),
+        ];
+        for body in bodies {
+            let gateway = Arc::new(Gateway::default());
+            for replay in [&gateway.openai, &gateway.anthropic] {
+                replay.on(
+                    Method::Get,
+                    "/v1/models",
+                    Response {
+                        status: 401,
+                        headers: Vec::new(),
+                        body: body.clone().into_bytes(),
+                    },
+                );
+            }
+            let test = block_on(probe(&gateway, "https://llm.example.com", Some(&key)));
+            for found in [&test.openai, &test.anthropic] {
+                let FormTest::KeyRefused { message } = found else {
+                    panic!("{found:?}")
+                };
+                assert!(!message.contains(&key.expose()[..12]), "{message}");
+            }
+        }
     }
 
     #[test]

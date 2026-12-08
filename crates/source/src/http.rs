@@ -193,6 +193,17 @@ pub enum Authorization {
     },
 }
 
+impl Authorization {
+    /// What must never be repeated: the token, the header's value, the password.
+    fn secret(&self) -> &str {
+        match self {
+            Self::Bearer(token) => token,
+            Self::Header { value, .. } => value,
+            Self::Basic { password, .. } => password,
+        }
+    }
+}
+
 impl std::fmt::Debug for Authorization {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never print a token.
@@ -423,7 +434,8 @@ impl Http {
             .await
             .map_err(|error| Error::Unreachable(error.without_url().to_string()))?
             .to_vec();
-        check(Response { status, headers, body })
+        let secret = self.authorization.as_ref().map(Authorization::secret);
+        check_with(Response { status, headers, body }, secret.as_slice())
     }
 }
 
@@ -433,24 +445,62 @@ impl Transport for Http {
     }
 }
 
+/// `text` without `secret`, nor what is left of it where `text` was cut (a prefix of it, three
+/// characters or more, at the end).
+#[must_use]
+pub fn redact(text: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        return text.to_owned();
+    }
+    let mut text = text.replace(secret, "…");
+    let cut = secret
+        .char_indices()
+        .map(|(at, c)| at + c.len_utf8())
+        .rev()
+        .filter(|&len| secret[..len].chars().count() >= 3)
+        .find(|&len| text.ends_with(&secret[..len]));
+    if let Some(len) = cut {
+        text.truncate(text.len() - len);
+        text.push('…');
+    }
+    text
+}
+
+/// What an error answer says: its `message`, or its `error.message` (OpenAI's and Anthropic's
+/// shapes), or the start of its body; without any of `secrets`, removed before the body is cut.
+fn error_message(response: &Response, secrets: &[&str]) -> String {
+    let parsed = response.json::<serde_json::Value>().ok().and_then(|body| {
+        body.get("message")
+            .or_else(|| body.get("error").and_then(|error| error.get("message")))
+            .and_then(|message| message.as_str().map(str::to_owned))
+    });
+    let mut message = parsed.unwrap_or_else(|| String::from_utf8_lossy(&response.body).into_owned());
+    for secret in secrets {
+        message = redact(&message, secret);
+    }
+    let mut message: String = message.chars().take(200).collect();
+    for secret in secrets {
+        message = redact(&message, secret);
+    }
+    message
+}
+
 /// Turns an error status into an [`Error`]; passes 2xx and 304 through.
 ///
 /// # Errors
 ///
 /// For any other status.
 pub fn check(response: Response) -> Result<Response> {
+    check_with(response, &[])
+}
+
+/// [`check`], with `secrets` (the client's credential) left out of the error's message.
+fn check_with(response: Response, secrets: &[&str]) -> Result<Response> {
     let status = response.status;
     if (200..300).contains(&status) || status == 304 {
         return Ok(response);
     }
-    let message = response
-        .json::<serde_json::Value>()
-        .ok()
-        .and_then(|body| {
-            body.get("message")
-                .and_then(|message| message.as_str().map(str::to_owned))
-        })
-        .unwrap_or_else(|| String::from_utf8_lossy(&response.body).chars().take(200).collect());
+    let message = error_message(&response, secrets);
     let quota = response.quota();
     // GitHub answers 403 both when the token may not and when a limit is hit: the primary limit
     // (no requests left), or a secondary one (`Retry-After`, or only a message saying so).
@@ -892,6 +942,49 @@ mod tests {
             MAX_REDIRECTS + 1,
             "the sixth redirect is not followed"
         );
+    }
+
+    /// A key as long as real ones (164 characters): longer than what a raw body is cut to.
+    fn long_key() -> String {
+        format!("sk-proj-{}", "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7".repeat(6))
+    }
+
+    #[test]
+    fn an_error_nested_as_openai_and_anthropic_write_it_is_read() {
+        let openai = r#"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error"}}"#;
+        assert!(
+            matches!(check(response(401, &[], openai)), Err(Error::Unauthorized(m)) if m == "Incorrect API key provided")
+        );
+        let anthropic = r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#;
+        assert!(
+            matches!(check(response(401, &[], anthropic)), Err(Error::Unauthorized(m)) if m == "invalid x-api-key")
+        );
+    }
+
+    #[test]
+    fn redacting_takes_the_secret_and_what_a_cut_left_of_it() {
+        let key = long_key();
+        assert_eq!(redact(&format!("bad key {key}!"), &key), "bad key …!");
+        assert_eq!(redact(&format!("bad key {}", &key[..40]), &key), "bad key …");
+        assert_eq!(redact("nothing here", &key), "nothing here");
+        assert_eq!(
+            redact("ends with s", "sk-x"),
+            "ends with s",
+            "a letter or two is not a key"
+        );
+    }
+
+    #[test]
+    fn a_client_never_repeats_its_own_key_in_an_error() {
+        let key = long_key();
+        let raw = format!("{}{key}", "x".repeat(100));
+        let json = format!(r#"{{"error":{{"message":"Incorrect API key provided: {key}"}}}}"#);
+        for body in [raw, json] {
+            let api = Server::start("127.0.0.1", move |_| reply("401 Unauthorized", &[], &body));
+            let http = client(&api, Authorization::Bearer(key.clone()));
+            let error = send(&http, "/v1/models").unwrap_err().to_string();
+            assert!(!error.contains(&key[..12]), "{error}");
+        }
     }
 
     #[test]

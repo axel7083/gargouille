@@ -13,6 +13,8 @@ futures.workspace = true
 # Its HTTP client (proxy and trust store aware) and `Transport`, replaced by recorded responses
 # in tests.
 gargouille-source.workspace = true
+# Its `Url`: a provider's URL parsed as the HTTP client will (already in the graph).
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

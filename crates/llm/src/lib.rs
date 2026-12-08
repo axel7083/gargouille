@@ -114,34 +114,42 @@ pub fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// `url` as stored: trimmed, without a trailing `/` nor `/v1` (requests add `/v1/models`).
-/// `https://openrouter.ai/api/v1/` is `https://openrouter.ai/api`.
+/// `url` as stored: trimmed, the host in lower case, without a trailing `/` nor `/v1` (requests
+/// add `/v1/models`). `https://openrouter.ai/api/v1/` is `https://openrouter.ai/api`.
 ///
 /// # Errors
 ///
-/// When it is not an `http://` or `https://` URL with a host, or has a query, a fragment, a user
-/// name or a password.
+/// When it is not an `http://` or `https://` URL with a valid host and port, or has a query, a
+/// fragment, a user name or a password. The error never repeats those: they may hold a secret.
 pub fn normalize_url(url: &str) -> Result<String> {
-    let trimmed = url.trim().trim_end_matches('/');
-    let trimmed = trimmed.strip_suffix("/v1").unwrap_or(trimmed).trim_end_matches('/');
-    let invalid = |why: &str| Error::Config(format!("{url:?} is not a provider's URL: {why}"));
-    let rest = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .ok_or_else(|| invalid("it starts with neither https:// nor http://"))?;
-    let host = rest.split('/').next().unwrap_or_default();
-    if host.is_empty() {
-        return Err(invalid("it has no host"));
+    let invalid = |why: String| Error::Config(format!("not a provider's URL: {why}"));
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|error| invalid(format!("{error}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(invalid(format!(
+            "{}:// is neither https:// nor http://",
+            parsed.scheme()
+        )));
     }
-    if host.contains('@') {
-        return Err(invalid(
-            "it carries a user name or password: the key goes in the keychain",
-        ));
+    // `https:///v1` parses with `v1` as its host: the slashes are forgiven, not here.
+    let written_host = url
+        .trim()
+        .split_once("://")
+        .is_some_and(|(_, rest)| !rest.starts_with('/'));
+    if !written_host || parsed.host_str().is_none_or(str::is_empty) {
+        return Err(invalid("it has no host".to_owned()));
     }
-    if rest.contains(['?', '#']) || rest.contains(char::is_whitespace) {
-        return Err(invalid("it has a query, a fragment or spaces"));
+    let origin = parsed.origin().ascii_serialization();
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(invalid(format!(
+            "{origin} carries a user name or password: the key goes in the keychain"
+        )));
     }
-    Ok(trimmed.to_owned())
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(invalid(format!("{origin}… has a query or a fragment")));
+    }
+    let path = parsed.path().trim_end_matches('/');
+    let path = path.strip_suffix("/v1").unwrap_or(path).trim_end_matches('/');
+    Ok(format!("{origin}{path}"))
 }
 
 #[cfg(test)]
@@ -158,6 +166,10 @@ mod tests {
             ("  https://openrouter.ai/api/v1  ", "https://openrouter.ai/api"),
             ("http://localhost:11434/v1", "http://localhost:11434"),
             ("https://llm.example.com/v1beta", "https://llm.example.com/v1beta"),
+            ("http://v1", "http://v1"),
+            ("http://v1/v1", "http://v1"),
+            ("https://LLM.example.com:8443/api/", "https://llm.example.com:8443/api"),
+            ("http://[::1]:11434/v1", "http://[::1]:11434"),
         ] {
             assert_eq!(normalize_url(given).unwrap(), stored, "{given}");
         }
@@ -174,8 +186,23 @@ mod tests {
             "https://me:pw@llm.example.com",
             "https://llm.example.com/v1?key=x",
             "https://llm.example.com/#x",
+            "https://:1234",
+            "https://example.com:bad",
+            "http://",
         ] {
             assert!(normalize_url(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_refused_url_is_not_repeated_with_its_secrets() {
+        for (url, secret) in [
+            ("https://me:pw-s3cret@llm.example.com", "pw-s3cret"),
+            ("https://llm.example.com/v1?api_key=sk-s3cret", "sk-s3cret"),
+            ("https://llm.example.com/v1#sk-s3cret", "sk-s3cret"),
+        ] {
+            let error = normalize_url(url).unwrap_err().to_string();
+            assert!(!error.contains(secret), "{error}");
         }
     }
 

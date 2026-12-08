@@ -2,6 +2,8 @@
 //! tests against recorded answers. No network, no real key.
 
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,9 +20,9 @@ use crate::{
 
 const KEY: &str = "sk-test-s3cret";
 
-/// The keychain, in memory.
+/// The keychain, in memory; refuses to store while `refuse` is set.
 #[derive(Default)]
-struct Keys(Mutex<HashMap<String, String>>);
+struct Keys(Mutex<HashMap<String, String>>, AtomicBool);
 
 impl Keys {
     fn get(&self, account: &str) -> Option<String> {
@@ -34,6 +36,9 @@ impl TokenStore for Keys {
     }
 
     fn put<'a>(&'a self, account: &'a str, secret: &'a str) -> BoxFuture<'a, crate::Result<()>> {
+        if self.1.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(Error::Secrets("the keychain is locked".into())) });
+        }
         self.0.lock().unwrap().insert(account.to_owned(), secret.to_owned());
         Box::pin(async { Ok(()) })
     }
@@ -51,17 +56,25 @@ struct Provider {
     openai: Replay,
     anthropic: Replay,
     reached: Mutex<Vec<(String, Option<Authorization>)>>,
+    /// When set, answers wait until it is `true`.
+    gate: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
 }
 
 struct Via(Arc<Provider>);
 
 impl Transport for Via {
     fn send(&self, request: Request) -> BoxFuture<'_, gargouille_source::Result<Response>> {
-        if request.headers.iter().any(|(name, _)| name == "anthropic-version") {
-            self.0.anthropic.send(request)
-        } else {
-            self.0.openai.send(request)
-        }
+        let gate = self.0.gate.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some(mut gate) = gate {
+                gate.wait_for(|open| *open).await.unwrap();
+            }
+            if request.headers.iter().any(|(name, _)| name == "anthropic-version") {
+                self.0.anthropic.send(request).await
+            } else {
+                self.0.openai.send(request).await
+            }
+        })
     }
 }
 
@@ -89,11 +102,15 @@ impl Provider {
 }
 
 fn start(dir: &TempDir, provider: &Arc<Provider>, keys: &Arc<Keys>) -> Engine {
+    start_with(dir, &dir.0.join("providers.toml"), provider, keys)
+}
+
+fn start_with(dir: &TempDir, providers: &Path, provider: &Arc<Provider>, keys: &Arc<Keys>) -> Engine {
     Engine::start(EngineOptions {
         database: dir.0.join("gargouille.db"),
         sources: SourcesConfig::parse("version = 1\n").unwrap(),
         agents: AgentsConfig::default(),
-        providers: dir.0.join("providers.toml"),
+        providers: providers.to_owned(),
         llm: Arc::new(Reach(Arc::clone(provider))),
         kinds: Vec::new(),
         tokens: Arc::clone(keys) as Arc<dyn TokenStore>,
@@ -281,4 +298,120 @@ fn a_providers_file_is_checked_at_start_and_its_unknown_keys_are_warnings() {
         git: crate::GitOptions::new(dir.0.join("data")),
     };
     assert!(Engine::start(options).is_err(), "no version, no fallback");
+}
+
+#[test]
+fn an_edit_the_keychain_refuses_changes_nothing() {
+    let dir = TempDir::new();
+    let (provider, keys) = (Arc::new(Provider::default()), Arc::new(Keys::default()));
+    let engine = start(&dir, &provider, &keys);
+    block_on(engine.add_provider(company(), Some(ApiKey::new(KEY)))).unwrap();
+    keys.1.store(true, Ordering::SeqCst);
+
+    let moved = NewProvider {
+        url: "https://elsewhere.example.com".into(),
+        ..company()
+    };
+    let refused = block_on(engine.edit_provider(moved, KeyChange::Replace(ApiKey::new("sk-test-new"))));
+
+    assert!(matches!(refused, Err(Error::Secrets(_))), "{refused:?}");
+    let listed = block_on(engine.providers()).unwrap();
+    assert_eq!(
+        listed[0].provider.url, "https://litellm.example.com",
+        "the old key never goes with a new URL"
+    );
+    assert_eq!(keys.get("provider/company").as_deref(), Some(KEY));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_edit_whose_file_cannot_be_saved_puts_the_old_key_back() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = TempDir::new();
+    let config = dir.0.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let (provider, keys) = (Arc::new(Provider::default()), Arc::new(Keys::default()));
+    let engine = start_with(&dir, &config.join("providers.toml"), &provider, &keys);
+    block_on(engine.add_provider(company(), Some(ApiKey::new(KEY)))).unwrap();
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(config.join("probe"), "").is_ok() {
+        // Running as root: nothing is read-only, nothing to test.
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+
+    let moved = NewProvider {
+        url: "https://elsewhere.example.com".into(),
+        ..company()
+    };
+    let failed = block_on(engine.edit_provider(moved, KeyChange::Replace(ApiKey::new("sk-test-new"))));
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(matches!(failed, Err(Error::Config(_))), "{failed:?}");
+    assert_eq!(
+        keys.get("provider/company").as_deref(),
+        Some(KEY),
+        "the old key is back"
+    );
+    assert_eq!(
+        block_on(engine.providers()).unwrap()[0].provider.url,
+        "https://litellm.example.com"
+    );
+}
+
+#[test]
+fn a_test_overtaken_by_an_edit_records_nothing() {
+    let dir = TempDir::new();
+    let (provider, keys) = (Arc::new(Provider::default()), Arc::new(Keys::default()));
+    let engine = start(&dir, &provider, &keys);
+    block_on(engine.add_provider(
+        NewProvider {
+            forms: Vec::new(),
+            ..company()
+        },
+        Some(ApiKey::new(KEY)),
+    ))
+    .unwrap();
+    provider.openai_only();
+    let (open, gate) = tokio::sync::watch::channel(false);
+    *provider.gate.lock().unwrap() = Some(gate);
+
+    let test = engine.test_provider("company".into());
+    super::eventually(|| provider.reached.lock().unwrap().len() == 2);
+    block_on(engine.edit_provider(
+        NewProvider {
+            forms: vec![ApiForm::Anthropic],
+            ..company()
+        },
+        KeyChange::Replace(ApiKey::new("sk-test-new")),
+    ))
+    .unwrap();
+    open.send(true).unwrap();
+
+    assert!(block_on(test).unwrap().openai.speaks(), "the old key's answer");
+    assert_eq!(
+        block_on(engine.providers()).unwrap()[0].provider.forms,
+        [ApiForm::Anthropic],
+        "what the edit says stays"
+    );
+}
+
+#[test]
+fn an_empty_stored_key_is_no_key() {
+    let dir = TempDir::new();
+    let (provider, keys) = (Arc::new(Provider::default()), Arc::new(Keys::default()));
+    let engine = start(&dir, &provider, &keys);
+    block_on(engine.add_provider(company(), None)).unwrap();
+    keys.0.lock().unwrap().insert("provider/company".into(), String::new());
+    provider.openai_only();
+
+    block_on(engine.test_provider("company".into())).unwrap();
+
+    let reached = provider.reached.lock().unwrap().clone();
+    assert!(
+        reached.iter().all(|(_, authorization)| authorization.is_none()),
+        "{reached:?}"
+    );
+    assert!(!block_on(engine.providers()).unwrap()[0].has_key);
 }

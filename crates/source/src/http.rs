@@ -24,6 +24,9 @@ pub struct Request {
     pub etag: Option<String>,
     /// A JSON body.
     pub body: Option<serde_json::Value>,
+    /// Headers of its own (`anthropic-version`). Never a secret: a request prints whole; the
+    /// credentials are the client's ([`Authorization`]).
+    pub headers: Vec<(String, String)>,
 }
 
 /// An HTTP method.
@@ -57,7 +60,15 @@ impl Request {
             query: Vec::new(),
             etag: None,
             body: None,
+            headers: Vec::new(),
         }
+    }
+
+    /// Adds a header of its own, never a secret (it prints with the request).
+    #[must_use]
+    pub fn header(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.headers.push((name.to_owned(), value.into()));
+        self
     }
 
     /// Adds a query parameter.
@@ -252,6 +263,44 @@ impl Http {
         Self::build(base, authorization)
     }
 
+    /// A client for an endpoint the user configured (an LLM provider): like [`Http::new`], but
+    /// plain HTTP is taken where no secret leaves the machine: without `authorization`, or on the
+    /// loopback interface (`localhost`, `127.0.0.1`, `::1`: a model server on this machine).
+    ///
+    /// # Errors
+    ///
+    /// When `base` is not an `http://` or `https://` URL, sends a key over plain HTTP to another
+    /// machine, carries a user name or password, or the HTTP client cannot be built.
+    pub fn for_endpoint(base: &str, authorization: Option<Authorization>) -> Result<Self> {
+        let url = reqwest::Url::parse(base.trim_end_matches('/'))
+            .map_err(|error| Error::Other(format!("not a URL: {base:?} ({error})")))?;
+        let loopback = url.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|address| address.is_loopback())
+        });
+        match url.scheme() {
+            "https" => Self::new(base, authorization),
+            "http" if authorization.is_none() || loopback => {
+                if has_userinfo(&url) {
+                    return Err(Error::Other(format!(
+                        "{} carries a user name or password: credentials are given apart from the URL",
+                        url.origin().ascii_serialization()
+                    )));
+                }
+                Self::build(url, authorization)
+            }
+            "http" => Err(Error::Other(format!(
+                "{} is not HTTPS: a key is only sent over HTTPS, or to this machine",
+                url.origin().ascii_serialization()
+            ))),
+            scheme => Err(Error::Other(format!("{scheme}:// is not HTTP: {base:?}"))),
+        }
+    }
+
     /// A client for `base`, whatever its scheme: [`Http::new`] checks it is HTTPS; the tests
     /// talk plain HTTP to servers on the loopback interface.
     fn build(base: reqwest::Url, authorization: Option<Authorization>) -> Result<Self> {
@@ -340,6 +389,9 @@ impl Http {
             Some(Authorization::Basic { user, password }) => builder.basic_auth(user, Some(password)),
             None => builder,
         };
+        for (name, value) in &request.headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
         if let Some(etag) = &request.etag {
             builder = builder.header("if-none-match", etag.as_str());
         }
@@ -840,6 +892,48 @@ mod tests {
             MAX_REDIRECTS + 1,
             "the sixth redirect is not followed"
         );
+    }
+
+    #[test]
+    fn a_requests_own_headers_are_sent() {
+        let api = Server::start("127.0.0.1", |_| reply("200 OK", &[], "{}"));
+        let http = client(&api, Authorization::Bearer("s3cret".into()));
+        let request = Request::get("/v1/models").header("anthropic-version", "2023-06-01");
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(http.send(request))
+            .unwrap();
+        let heads = api.heads();
+        assert!(heads[0].contains("anthropic-version: 2023-06-01"), "{heads:?}");
+    }
+
+    #[test]
+    fn an_endpoint_takes_plain_http_only_where_no_key_leaves_the_machine() {
+        let key = || Some(Authorization::Bearer("s3cret".into()));
+        for local in ["http://localhost:11434", "http://127.0.0.1:4000/", "http://[::1]:8080"] {
+            assert!(Http::for_endpoint(local, key()).is_ok(), "{local}");
+        }
+        assert!(Http::for_endpoint("https://llm.example.com", key()).is_ok());
+        assert!(
+            Http::for_endpoint("http://ollama.example.com:11434", None).is_ok(),
+            "no key, nothing secret goes over plain HTTP"
+        );
+        let refused = Http::for_endpoint("http://llm.example.com", key())
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("not HTTPS"), "{refused}");
+        assert!(Http::for_endpoint("ftp://llm.example.com", None).is_err());
+        assert!(Http::for_endpoint("https://me:pw@llm.example.com", None).is_err());
+    }
+
+    #[test]
+    fn an_endpoint_on_this_machine_is_reached_over_plain_http_with_its_key() {
+        let api = Server::start("127.0.0.1", |_| reply("200 OK", &[], "{}"));
+        let http = Http::for_endpoint(&api.origin, Some(Authorization::Bearer("s3cret".into()))).unwrap();
+        send(&http, "/v1/models").unwrap();
+        assert!(api.heads()[0].contains("authorization: bearer s3cret"));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{Space, Width};
-use crate::{Island, Label, PanelHeader, StatusBar, TabBar};
+use crate::{Island, Label, PanelHeader, StatusBar, TabBar, TitleBar};
 
 /// The width of both side panels, one for the whole app: dragging the edge of either resizes
 /// both, so switching places moves nothing. Save it with the app's settings and set it back at
@@ -50,8 +50,8 @@ struct RightEdge;
 
 /// The whole window: a rail of places, a side panel on the left (the list of the place), the
 /// centre (what is open, in tabs), a side panel on the right (the details of what is chosen),
-/// the status bar under them. The side panels share one width ([`SidePanelWidth`]); either can be
-/// collapsed, by leaving it out.
+/// the status bar under them, the title bar over them where the app draws it. The side panels
+/// share one width ([`SidePanelWidth`]); either can be collapsed, by leaving it out.
 ///
 /// To assistive technology the centre is the window's main landmark and the right panel its
 /// complementary one, named by [`AppFrame::center_label`] and [`AppFrame::right_label`].
@@ -60,6 +60,7 @@ pub struct AppFrame {
     style: StyleRefinement,
     id: ElementId,
     label: Option<SharedString>,
+    title_bar: Option<TitleBar>,
     rail: Option<AnyElement>,
     left: Option<AnyElement>,
     center: Option<AnyElement>,
@@ -76,6 +77,7 @@ impl AppFrame {
             style: StyleRefinement::default(),
             id: id.into(),
             label: None,
+            title_bar: None,
             rail: None,
             left: None,
             center: None,
@@ -90,6 +92,13 @@ impl AppFrame {
     #[must_use]
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// The title bar, at the top: where the window has client-side decorations.
+    #[must_use]
+    pub fn title_bar(mut self, title_bar: TitleBar) -> Self {
+        self.title_bar = Some(title_bar);
         self
     }
 
@@ -203,6 +212,7 @@ impl RenderOnce for AppFrame {
             .flex()
             .flex_col()
             .bg(cx.surfaces().canvas)
+            .children(self.title_bar)
             .child(
                 div()
                     .flex_1()

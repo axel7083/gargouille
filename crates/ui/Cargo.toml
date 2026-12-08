@@ -91,3 +91,7 @@ required-features = ["test-support"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "title_bar"
+required-features = ["test-support"]

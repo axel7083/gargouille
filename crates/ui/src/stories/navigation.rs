@@ -16,7 +16,7 @@ use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
     AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, GroupedList, IconName, Island, ItemRow,
     Label, ListGroup, PanelHeader, Rail, RailItem, Resizable, SidePanel, Sidebar, SidebarGroup, SidebarItem, StatusBar,
-    Tab, TabBar, TabVariant, Toolbar,
+    Tab, TabBar, TabVariant, TitleBar, Toolbar, WindowControlLabels,
 };
 
 #[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
@@ -111,6 +111,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "toolbar",
             size: size(rems(44.), rems(3.5)),
             render: toolbar,
+        },
+        Story {
+            component: "TitleBar",
+            name: "title-bar",
+            size: size(rems(44.), rems(2.5)),
+            render: title_bar,
         },
         Story {
             component: "StatusBar",
@@ -302,6 +308,20 @@ fn toolbar(_: &mut Window, _: &mut App) -> AnyElement {
                 .size(ControlSize::Sm),
         )
         .into_any_element()
+}
+
+/// The window buttons' names, in English.
+pub(super) fn window_control_labels() -> WindowControlLabels {
+    WindowControlLabels {
+        minimize: "Minimise".into(),
+        maximize: "Maximise".into(),
+        restore: "Restore".into(),
+        close: "Close".into(),
+    }
+}
+
+fn title_bar(_: &mut Window, _: &mut App) -> AnyElement {
+    TitleBar::new("window-bar", "Gargouille", window_control_labels()).into_any_element()
 }
 
 fn status_bar(_: &mut Window, _: &mut App) -> AnyElement {

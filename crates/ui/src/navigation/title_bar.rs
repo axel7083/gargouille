@@ -159,18 +159,18 @@ fn controls(
         };
         let on_close = on_close.cloned();
         div()
-            // On Windows the system takes the pointer over these (snap layouts); the click
-            // handler is for the keyboard there.
+            // On Windows the system's hit test names these areas (snap layouts show over
+            // maximise); the press itself stops at the group, so the click still comes here.
             .when(cfg!(target_os = "windows"), |this| this.window_control_area(area))
             .child(
                 Button::icon((id.clone(), name), icon, label.clone())
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Sm)
-                    .on_click(move |_, window, cx| match button {
+                    .on_click(move |event, window, cx| match button {
                         WindowButton::Minimize => window.minimize_window(),
                         WindowButton::Maximize => window.zoom_window(),
                         WindowButton::Close => match &on_close {
-                            Some(on_close) => on_close(&ClickEvent::default(), window, cx),
+                            Some(on_close) => on_close(event, window, cx),
                             None => window.remove_window(),
                         },
                     }),
@@ -184,6 +184,10 @@ fn controls(
             .flex()
             .items_center()
             .gap(Space::Xs)
+            .flex_shrink_0()
+            // Over the bar's drag area: the system's hit test finds the buttons' areas, not a
+            // drag.
+            .occlude()
             // A press here is a button's, never the start of a move or a double click.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(children)
@@ -219,6 +223,7 @@ impl RenderOnce for TitleBar {
             .role(Role::TitleBar)
             .aria_label(self.title.clone())
             .w_full()
+            .flex_shrink_0()
             .child(
                 KitTitleBar::new()
                     .window_controls(false)
@@ -227,7 +232,12 @@ impl RenderOnce for TitleBar {
                     .bg(cx.surfaces().canvas)
                     .border_color(cx.surfaces().canvas)
                     .child(
+                        // A long title shrinks and truncates; the buttons keep their place. No
+                        // width of its own: its text's would widen gpui-kit's bar past the window.
                         div()
+                            .flex_1()
+                            .w_0()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(Space::Sm)
@@ -235,6 +245,7 @@ impl RenderOnce for TitleBar {
                             .child(img(APP_ICON.clone()).size(Typography::Md.line_height()).flex_shrink_0())
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_color(foreground)
                                     .typography(Typography::Sm)
                                     .truncate()
@@ -243,6 +254,7 @@ impl RenderOnce for TitleBar {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap(Space::Sm)

@@ -12,6 +12,7 @@ use gpui_kit::{Context, Modifiers, MouseButton, Role, TestAppContext, VisualTest
 
 struct Window_ {
     closed: Rc<Cell<usize>>,
+    title: String,
 }
 
 impl Render for Window_ {
@@ -20,7 +21,7 @@ impl Render for Window_ {
         div().size_full().child(
             TitleBar::new(
                 "window-bar",
-                "Gargouille",
+                self.title.clone(),
                 WindowControlLabels {
                     minimize: "Minimise".into(),
                     maximize: "Maximise".into(),
@@ -34,6 +35,10 @@ impl Render for Window_ {
 }
 
 fn window(cx: &mut TestAppContext) -> (Rc<Cell<usize>>, &mut VisualTestContext) {
+    window_titled(cx, "Gargouille")
+}
+
+fn window_titled<'a>(cx: &'a mut TestAppContext, title: &str) -> (Rc<Cell<usize>>, &'a mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
@@ -41,7 +46,8 @@ fn window(cx: &mut TestAppContext) -> (Rc<Cell<usize>>, &mut VisualTestContext) 
     let closed = Rc::new(Cell::new(0));
     let (_, cx) = cx.add_window_view({
         let closed = closed.clone();
-        |_, _| Window_ { closed }
+        let title = title.to_owned();
+        |_, _| Window_ { closed, title }
     });
     cx.update(|window, cx| window.render_frame(cx));
     (closed, cx)
@@ -178,4 +184,26 @@ fn a_double_click_on_a_window_button_is_not_the_bar_s(cx: &mut TestAppContext) {
         });
     }
     assert_eq!(closed.get(), 2, "two clicks on Close");
+}
+
+/// A title longer than the bar truncates: the window's buttons stay in the window.
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+fn a_long_title_leaves_the_window_buttons_in_view(cx: &mut TestAppContext) {
+    let title = "A very long window title ".repeat(40);
+    let (_, cx) = window_titled(cx, &title);
+    cx.update(|window, _| {
+        let width = window.viewport_size().width;
+        let close = window
+            .find_all_by_label("Close")
+            .into_iter()
+            .find(|element| element.role() == Some(Role::Button))
+            .map(|button| button.bounds())
+            .expect("Close is drawn");
+        assert!(
+            close.right() <= width,
+            "Close ends at {:?}, in a {width:?} window",
+            close.right()
+        );
+    });
 }

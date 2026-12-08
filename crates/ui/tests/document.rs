@@ -1,0 +1,238 @@
+//! What is open, as a page: the reading column, and the margin beside it, its linked items on
+//! top, in place whatever the chosen item's length; a conversation's start, its composer in the
+//! middle, what the agent reads removable.
+
+use gargouille_ui::{Button, ButtonVariant, Composer, ComposerState, ContextChip, ConversationStart, Document, Label};
+use gpui_kit::component::theme::ThemeMode;
+use gpui_kit::prelude::*;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{Context, Entity, Role, TestAppContext, TestSupportExt as _, VisualTestContext, Window, div};
+
+fn init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+}
+
+/// A document with a margin: the chosen item short or long.
+struct Page {
+    long: bool,
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let paragraphs = if self.long { 30 } else { 1 };
+        div().size_full().child(
+            Document::new("doc", "acme/infra!88")
+                .child(Button::new("in-reading", "Reply").variant(ButtonVariant::Outline))
+                .margin(
+                    "Linked to acme/infra!88",
+                    div().child(Button::new("linked-first", "acme/widget#42")),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .children((0..paragraphs).map(|n| Label::new(format!("Paragraph {n}"))))
+                        .child(Button::new("in-item", "Review code")),
+                ),
+        )
+    }
+}
+
+fn page(cx: &mut TestAppContext) -> (Entity<Page>, &mut VisualTestContext) {
+    init(cx);
+    let (page, cx) = cx.add_window_view(|_, _| Page { long: false });
+    cx.update(|window, cx| window.render_frame(cx));
+    (page, cx)
+}
+
+#[gpui_kit::test]
+fn the_margin_is_a_complementary_landmark_named_by_its_label(cx: &mut TestAppContext) {
+    let (_, cx) = page(cx);
+    cx.update(|window, _| {
+        let margin = window
+            .find_all_by_label("Linked to acme/infra!88")
+            .into_iter()
+            .find(|element| element.role() == Some(Role::Complementary));
+        assert!(margin.is_some(), "the margin is named, as a complementary landmark");
+    });
+}
+
+#[gpui_kit::test]
+fn the_linked_items_stay_in_place_whatever_the_chosen_items_length(cx: &mut TestAppContext) {
+    let (page, cx) = page(cx);
+    let short = cx.update(|window, _| window.find("linked-first").bounds());
+    cx.update(|_, cx| {
+        page.update(cx, |page, cx| {
+            page.long = true;
+            cx.notify();
+        });
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    let long = cx.update(|window, _| window.find("linked-first").bounds());
+    assert_eq!(short, long, "choosing a longer item moves nothing above it");
+}
+
+#[gpui_kit::test]
+fn tab_goes_through_the_reading_column_then_the_margin(cx: &mut TestAppContext) {
+    let (_, cx) = page(cx);
+    let order: Vec<_> = cx.update(|window, cx| {
+        (0..3)
+            .filter_map(|_| {
+                window.focus_next(cx);
+                window.render_frame(cx);
+                ["in-reading", "linked-first", "in-item"]
+                    .into_iter()
+                    .find(|id| window.find(*id).focused() == Some(true))
+            })
+            .collect()
+    });
+    assert_eq!(order, ["in-reading", "linked-first", "in-item"]);
+}
+
+/// A conversation's start, its chips removed by their buttons.
+struct Start {
+    composer: Entity<ComposerState>,
+    chips: Vec<&'static str>,
+    min_lines: bool,
+}
+
+impl Render for Start {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let composer = Composer::new("box", &self.composer, "Message to Claude", "Send", "Stop");
+        let start = self.chips.iter().fold(
+            ConversationStart::new("start", "Start a conversation about acme/infra#57", composer)
+                .context_label("Claude reads")
+                .suggestion(Button::new("suggestion", "Sum up the discussion").variant(ButtonVariant::Ghost)),
+            |start, reference| {
+                let reference = *reference;
+                start.context(ContextChip::new(reference, reference).on_remove(
+                    format!("Leave out {reference}"),
+                    cx.listener(move |start, _, _, cx| {
+                        start.chips.retain(|chip| *chip != reference);
+                        cx.notify();
+                    }),
+                ))
+            },
+        );
+        let plain = Composer::new("plain", &self.composer, "Plain composer", "Send", "Stop");
+        div()
+            .size_full()
+            .flex()
+            .child(div().flex_1().child(start))
+            .when(self.min_lines, |row| row.child(div().w_64().child(plain)))
+    }
+}
+
+fn start(cx: &mut TestAppContext, min_lines: bool) -> (Entity<Start>, &mut VisualTestContext) {
+    init(cx);
+    let (start, cx) = cx.add_window_view(move |window, cx| Start {
+        composer: cx.new(|cx| ComposerState::new("Ask Claude", window, cx)),
+        chips: vec!["acme/infra#57", "KEY-1288"],
+        min_lines,
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    (start, cx)
+}
+
+#[gpui_kit::test]
+fn the_start_is_a_named_group_its_composer_taller_than_a_plain_one(cx: &mut TestAppContext) {
+    let (_, cx) = start(cx, true);
+    cx.update(|window, _| {
+        let group = window.find("start");
+        assert_eq!(group.role(), Some(Role::Group));
+        assert_eq!(group.label(), Some("Start a conversation about acme/infra#57"));
+        let started = window.find("box").bounds().size.height;
+        let plain = window.find("plain").bounds().size.height;
+        assert!(started > plain, "three lines at least: {started:?} over {plain:?}");
+    });
+}
+
+#[gpui_kit::test]
+fn a_chip_s_button_leaves_it_out_from_the_keyboard_too(cx: &mut TestAppContext) {
+    let (start, cx) = start(cx, false);
+    let reached = cx.update(|window, cx| {
+        (0..8).any(|_| {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            window
+                .find_all_by_label("Leave out KEY-1288")
+                .into_iter()
+                .any(|button| button.role() == Some(Role::Button) && button.focused() == Some(true))
+        })
+    });
+    assert!(reached, "Tab reaches the chip's remove button");
+    let enter = gpui_kit::Keystroke::parse("enter").expect("a keystroke");
+    cx.simulate_event(gpui_kit::KeyDownEvent {
+        keystroke: enter.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui_kit::KeyUpEvent { keystroke: enter });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_entity(&start, |start, _| start.chips.clone()),
+        ["acme/infra#57"]
+    );
+}
+
+/// A wide document (a view's list), its margin hidden: the content and its edges.
+struct Wide;
+
+impl Render for Wide {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            Document::new("wide", "My tasks")
+                .wide(true)
+                .child(div().id("wide-content").test_support().w_full().h_8()),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_wide_document_without_its_margin_keeps_no_gutter(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Wide);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let page = window.find("wide").bounds();
+        let content = window.find("wide-content").bounds();
+        let (left, right) = (content.left() - page.left(), page.right() - content.right());
+        assert_eq!(left, right, "the same room on both sides: {left:?} and {right:?}");
+    });
+}
+
+/// A conversation's start in a column shorter than it.
+struct Short {
+    composer: Entity<ComposerState>,
+}
+
+impl Render for Short {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let composer = Composer::new("short-box", &self.composer, "Message to Claude", "Send", "Stop");
+        div().id("short").test_support().h_24().child(
+            ConversationStart::new("short-start", "Start a conversation", composer)
+                .context_label("Claude reads")
+                .context(ContextChip::new("short-chip", "acme/infra#57")),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_start_taller_than_its_column_scrolls_from_its_top(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| Short {
+        composer: cx.new(|cx| ComposerState::new("Ask Claude", window, cx)),
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let column = window.find("short").bounds();
+        let chip = window.find("short-chip").bounds();
+        assert!(
+            chip.top() >= column.top(),
+            "the first chip is in the column, not above it: {:?} over {:?}",
+            chip.top(),
+            column.top()
+        );
+    });
+}

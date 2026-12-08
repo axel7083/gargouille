@@ -360,6 +360,7 @@ pub struct Composer {
     settings: Vec<AnyElement>,
     usage: Option<AnyElement>,
     hint: Option<SharedString>,
+    min_lines: Option<u16>,
 }
 
 impl Composer {
@@ -385,7 +386,22 @@ impl Composer {
             settings: Vec::new(),
             usage: None,
             hint: None,
+            min_lines: None,
         }
+    }
+
+    /// The lines its field takes at least, empty: a taller box where a conversation starts.
+    /// A click anywhere in them writes in the field.
+    #[must_use]
+    pub fn min_lines(mut self, lines: u16) -> Self {
+        self.min_lines = Some(lines);
+        self
+    }
+
+    /// [`Composer::min_lines`] unless its owner set them.
+    pub(crate) fn min_lines_or(mut self, lines: u16) -> Self {
+        self.min_lines.get_or_insert(lines);
+        self
     }
 
     /// Where the session stands.
@@ -515,7 +531,7 @@ impl RenderOnce for Composer {
                         },
                         |composer, text| composer.child(waiting_line(&id, text, warning)),
                     )
-                    .child(div().relative().child(field).children(list))
+                    .child(field_area(field, list, self.min_lines, &focus))
                     .child(
                         div()
                             .flex()
@@ -571,6 +587,24 @@ fn suggestion_popover(
             });
         },
     )
+}
+
+/// The field, and the `@` list over it; with `min_lines`, at least that tall, a click anywhere
+/// in it writing in the field.
+fn field_area(field: Textarea, list: Option<Div>, min_lines: Option<u16>, focus: &FocusHandle) -> Div {
+    let focus = focus.clone();
+    div()
+        .relative()
+        .when_some(min_lines, move |area, lines| {
+            area.min_h(Typography::Md.lines(lines)).cursor_text().on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                move |_, window, cx| {
+                    window.focus(&focus, cx);
+                },
+            )
+        })
+        .child(field)
+        .children(list)
 }
 
 /// Why the agent cannot be written to, and what fixes it.

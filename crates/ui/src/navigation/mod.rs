@@ -10,7 +10,7 @@ mod structure;
 mod tabs;
 mod title_bar;
 
-pub use frame::{AppFrame, DocumentHead, SidePanel, SidePanelWidth};
+pub use frame::{AppFrame, Document, DocumentHead, SidePanel, SidePanelWidth};
 pub use grouped::{GroupedList, ListGroup};
 pub use list_box::ListBox;
 pub(crate) use list_box::offer_menu;

@@ -18,14 +18,14 @@ use gpui_kit::{AnyElement, App, Div, Window, rems, size};
 
 use super::Story;
 use super::fake::{column, item_menu, tool};
-use super::frame::{details_island, frame, inbox_list, item_chat};
+use super::frame::{frame, inbox_list, item_chat};
 use super::panel::{branch, check, editor, editor_with, forge_color, line, person, reviewer};
 use crate::samples;
 use crate::tokens::{ControlSize, Space};
 use crate::{
     Avatar, AvatarGroup, Button, ButtonVariant, CheckState, Collapsible, Comment, DescriptionList, DropdownMenu,
     IconName, ItemGroup, ItemHeader, ItemMark, Label, LabelTag, LinkedItem, LinkedItems, Markdown, Menu, MenuItem,
-    MergeBox, RelativeTime, ReviewState, Segment, Separator, StateTag, TextLink, TimelineEvent,
+    MergeBox, RelativeTime, ReviewState, Segment, StateTag, TextLink, TimelineEvent,
 };
 
 fn window_size() -> gpui_kit::Size<gpui_kit::Rems> {
@@ -43,19 +43,20 @@ pub(super) fn stories() -> Vec<Story> {
         story("item-panel-pull-request", pull_request_frame),
         story("item-panel-gitlab-issue", gitlab_issue_frame),
         story("item-panel-jira-ticket", jira_ticket_frame),
+        story("item-panel-issue-start", issue_start_frame),
     ]
 }
 
 /// Which linked item the panel shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Shown {
+pub(super) enum Shown {
     PullRequest,
     Issue,
     Ticket,
 }
 
 /// The work linked to the session: what is going on, then what is over, folded.
-fn linked(shown: Shown, cx: &App) -> LinkedItems {
+pub(super) fn linked(shown: Shown, cx: &App) -> LinkedItems {
     let danger = cx.theme().danger;
     let link = |id: &'static str, mark, reference: &'static str, relation: &'static str, title: &'static str| {
         let item = LinkedItem::new(id, mark, reference, title)
@@ -128,18 +129,12 @@ fn linked(shown: Shown, cx: &App) -> LinkedItems {
         )
 }
 
-/// The details panel: the linked work at the top, a rule, the chosen item under it.
-fn details(shown: Shown, body: Div, cx: &App) -> AnyElement {
-    details_island()
-        .child(
-            column()
-                .gap(Space::Md)
-                .pb(Space::Lg)
-                .child(column().px(Space::Xs).pt(Space::Xs).child(linked(shown, cx)))
-                .child(Separator::horizontal())
-                .child(body.px(Space::Md)),
-        )
-        .into_any_element()
+/// The margin: the linked work at the top, the chosen item under it.
+fn details(shown: Shown, body: Div, cx: &App) -> (AnyElement, AnyElement) {
+    (
+        column().px(Space::Xs).child(linked(shown, cx)).into_any_element(),
+        body.into_any_element(),
+    )
 }
 
 /// A section of the details: a part that folds, its count and what it holds in a few words.
@@ -157,11 +152,10 @@ fn header_tools(header: ItemHeader, id: &'static str) -> ItemHeader {
         ))
 }
 
-fn pull_request_frame(window: &mut Window, cx: &mut App) -> AnyElement {
-    let chat = item_chat(window, cx);
+pub(super) fn pull_request_body(window: &mut Window, cx: &mut App) -> Div {
     let state = editor_with("pr-editor", "acme/widget#42", "", window, cx);
     let home = super::live::key("acme/widget#42");
-    let body = column()
+    column()
         .gap(Space::Lg)
         .child(header_tools(
             ItemHeader::new(
@@ -196,6 +190,22 @@ fn pull_request_frame(window: &mut Window, cx: &mut App) -> AnyElement {
             ),
             "pr-open",
         ))
+        .child(
+            section("pr-description", "Description").content(
+                Markdown::new(
+                    "pr-text",
+                    "Reading the notifications of a large inbox fetched every page on each round: \
+                     about 4 s for 600 items.\n\n\
+                     This keeps a cache per account, filled on the first read and **dropped on each sync \
+                     round**, so a round reads each page once.\n\n\
+                     - `Cache::get_or` around `fetch`\n\
+                     - dropped in `sync::round`\n\
+                     - fixes #7 (notifications read twice after a restart)\n\n\
+                     Measured on 600 items: 4.1 s → 0.6 s.",
+                )
+                .home(home.clone()),
+            ),
+        )
         .child(
             MergeBox::new("pr-merge", CheckState::Failure, "Merging is blocked")
                 .description("Alan asked for changes; a required check failed")
@@ -351,7 +361,12 @@ fn pull_request_frame(window: &mut Window, cx: &mut App) -> AnyElement {
                         )
                         .child(editor("pr-comment", &state)),
                 ),
-        );
+        )
+}
+
+fn pull_request_frame(window: &mut Window, cx: &mut App) -> AnyElement {
+    let chat = item_chat(window, cx);
+    let body = pull_request_body(window, cx);
     frame(
         "inbox",
         Some(inbox_list(false).into_any_element()),
@@ -369,11 +384,10 @@ fn changes(cx: &App) -> Div {
         .child(TextLink::new("changes-files", "in 7 files").on_click(|_, _, _| {}))
 }
 
-fn gitlab_issue_frame(window: &mut Window, cx: &mut App) -> AnyElement {
-    let chat = item_chat(window, cx);
+pub(super) fn issue_body(window: &mut Window, cx: &mut App) -> Div {
     let state = editor_with("issue-editor", "acme/infra!88", "", window, cx);
     let home = super::live::key("acme/infra!88");
-    let body = column()
+    column()
         .gap(Space::Lg)
         .child(header_tools(
             ItemHeader::new(
@@ -474,7 +488,12 @@ fn gitlab_issue_frame(window: &mut Window, cx: &mut App) -> AnyElement {
                     )
                     .child(editor("issue-comment", &state)),
             ),
-        );
+        )
+}
+
+fn gitlab_issue_frame(window: &mut Window, cx: &mut App) -> AnyElement {
+    let chat = item_chat(window, cx);
+    let body = issue_body(window, cx);
     frame(
         "inbox",
         Some(inbox_list(false).into_any_element()),
@@ -609,5 +628,122 @@ fn jira_ticket_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         Some(inbox_list(false).into_any_element()),
         chat,
         Some(details(Shown::Ticket, body, cx)),
+    )
+}
+
+/// An issue opened from the inbox, no conversation yet: laid out as its session will be, the
+/// issue already in the margin, where it stays; the composer waits in the middle of the reading
+/// column, what Claude reads above it, a few things to ask under it.
+fn issue_start_frame(window: &mut Window, cx: &mut App) -> AnyElement {
+    let body = issue_body(window, cx);
+    let input = window.use_keyed_state("issue-start-composer", cx, |window, cx| {
+        crate::ComposerState::new("Ask Claude about acme/infra#57", window, cx)
+    });
+    let chip = |id: &'static str, mark: ItemMark, reference: &'static str| {
+        crate::ContextChip::new(id, reference)
+            .leading(mark)
+            .on_remove(format!("Leave out {reference}"), |_, _, _| {})
+    };
+    let suggestion = |id: &'static str, text: &'static str| {
+        Button::new(id, text)
+            .leading_icon(IconName::Sparkles)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+    };
+    let start = crate::ConversationStart::new(
+        "start",
+        "Start a conversation about acme/infra#57",
+        crate::Composer::new("start-box", &input, "Message to Claude", "Send", "Stop").agent(DropdownMenu::new(
+            Button::new("start-agent", "Claude · Opus")
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+            |_, _| Menu::new().item(MenuItem::new("Claude").checked(true)),
+        )),
+    )
+    .context_label("Claude reads")
+    .context(chip(
+        "start-57",
+        ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITLAB),
+        "acme/infra#57",
+    ))
+    .context(chip(
+        "start-88",
+        ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB),
+        "acme/infra!88",
+    ))
+    .context(chip(
+        "start-1288",
+        ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
+        "KEY-1288",
+    ))
+    .suggestion(suggestion("start-why", "Find why the files are missing"))
+    .suggestion(suggestion("start-draft", "Draft the release files"))
+    .suggestion(suggestion("start-sum", "Sum up the discussion"));
+    let tabs = crate::TabBar::new("tabs")
+        .variant(crate::TabVariant::Editor)
+        .selected(1)
+        .tab(
+            crate::Tab::new("acme/infra!88")
+                .leading(|_, _| {
+                    ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB).into_any_element()
+                })
+                .on_close("Close acme/infra!88", |_, _, _| {}),
+        )
+        .tab(
+            crate::Tab::new("acme/infra#57")
+                .leading(|_, _| ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITLAB).into_any_element())
+                .on_close("Close acme/infra#57", |_, _, _| {}),
+        )
+        .tab(
+            crate::Tab::new("Cache for the reader")
+                .icon(IconName::Bot)
+                .on_close("Close the session", |_, _, _| {}),
+        )
+        .trailing(tool("new-tab", IconName::Plus, "New tab"));
+    let head = super::frame::chat_head(
+        tabs,
+        super::frame::context(
+            vec![(
+                crate::SourceMark::new("ctx-mark", samples::GITLAB).into_any_element(),
+                "acme/infra",
+            )],
+            None,
+        ),
+        cx,
+    );
+    let linked = LinkedItems::new("issue-linked", "Linked")
+        .action(tool("issue-link-add", IconName::Plus, "Link an item"))
+        .item(
+            LinkedItem::new(
+                "il-88",
+                ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB),
+                "acme/infra!88",
+                "Add the 1.3 release files",
+            )
+            .relation("closed by")
+            .on_click(|_, _, _| {})
+            .context_menu(item_menu),
+        )
+        .item(
+            LinkedItem::new(
+                "il-1288",
+                ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
+                "KEY-1288",
+                "Release the extension for the 1.3 stream",
+            )
+            .relation("part of")
+            .on_click(|_, _, _| {})
+            .context_menu(item_menu),
+        );
+    frame(
+        "inbox",
+        Some(inbox_list(false).into_any_element()),
+        crate::Document::new("issue", "acme/infra#57")
+            .head(head)
+            .child(start.pb(Space::Xl)),
+        Some((
+            column().px(Space::Xs).child(linked).into_any_element(),
+            body.into_any_element(),
+        )),
     )
 }

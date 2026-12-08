@@ -95,3 +95,7 @@ workspace = true
 [[test]]
 name = "title_bar"
 required-features = ["test-support"]
+
+[[test]]
+name = "document"
+required-features = ["test-support"]

@@ -15,6 +15,7 @@ mod row;
 mod session;
 mod settings;
 mod source;
+mod start;
 mod trace;
 mod turn;
 
@@ -31,5 +32,6 @@ pub use row::ItemRow;
 pub use session::SessionRow;
 pub use settings::{ConfigMenu, ConfigPicker, ContextUsage};
 pub use source::SourceMark;
+pub use start::ConversationStart;
 pub use trace::{LineStatus, Marker, Questionnaire, Trace, TraceLine};
 pub use turn::{Confirmation, Plan, tool_icon};

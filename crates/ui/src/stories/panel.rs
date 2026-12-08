@@ -223,7 +223,7 @@ fn linked(index: usize) -> LinkedItem {
 
 fn item_group(_: &mut Window, _: &mut App) -> AnyElement {
     div()
-        .w(Width::Side)
+        .w(Width::Margin)
         .child(
             ItemGroup::new("group", "Linked items")
                 .item(linked(0).selected(true))
@@ -289,7 +289,7 @@ pub(super) fn forge_color(hue: f32) -> Hsla {
 
 fn item_headers(_: &mut Window, _: &mut App) -> AnyElement {
     column()
-        .w(Width::Side)
+        .w(Width::Margin)
         .gap(Space::Xl)
         .child(
             ItemHeader::new(
@@ -348,7 +348,7 @@ fn item_headers(_: &mut Window, _: &mut App) -> AnyElement {
 fn linked_items_section(_: &mut Window, cx: &mut App) -> AnyElement {
     let danger = cx.theme().danger;
     div()
-        .w(Width::Side)
+        .w(Width::Margin)
         .child(
             LinkedItems::new("linked-section", "Linked")
                 .action(tool("linked-add", IconName::Plus, "Link an item"))
@@ -362,7 +362,7 @@ fn linked_items_section(_: &mut Window, cx: &mut App) -> AnyElement {
 
 fn linked_items_empty(_: &mut Window, _: &mut App) -> AnyElement {
     div()
-        .w(Width::Side)
+        .w(Width::Margin)
         .child(
             LinkedItems::new("linked-none", "Linked")
                 .action(tool("linked-none-add", IconName::Plus, "Link an item"))
@@ -373,7 +373,7 @@ fn linked_items_empty(_: &mut Window, _: &mut App) -> AnyElement {
 
 fn merge_boxes(_: &mut Window, _: &mut App) -> AnyElement {
     column()
-        .w(Width::Side)
+        .w(Width::Margin)
         .gap(Space::Md)
         .child(
             MergeBox::new("merge-blocked", CheckState::Failure, "Merging is blocked")
@@ -416,7 +416,7 @@ pub(super) fn reviewer(id: &'static str, name: &'static str, state: ReviewState,
 
 fn reviewers(_: &mut Window, _: &mut App) -> AnyElement {
     div()
-        .w(Width::Side)
+        .w(Width::Margin)
         .child(
             ItemGroup::new("reviewers", "Reviewers")
                 .item(
@@ -451,7 +451,7 @@ pub(super) fn check(id: &'static str, state: CheckState, name: &'static str, det
 
 fn checks_section(_: &mut Window, _: &mut App) -> AnyElement {
     div()
-        .w(Width::Side)
+        .w(Width::Margin)
         .child(
             Collapsible::new("checks", "Checks")
                 .count(12)
@@ -500,7 +500,7 @@ fn discussion(_: &mut Window, cx: &mut App) -> AnyElement {
     super::live::install(cx);
     let home = super::live::key("acme/widget#42");
     column()
-        .w(Width::Side)
+        .w(Width::Margin)
         .gap(Space::Md)
         .child(
             Comment::new("disc-grace", "Grace Hopper")
@@ -548,7 +548,7 @@ fn discussion(_: &mut Window, cx: &mut App) -> AnyElement {
 fn facts_with_elements(_: &mut Window, cx: &mut App) -> AnyElement {
     let added = cx.theme().success;
     div()
-        .w(Width::Side)
+        .w(Width::Margin)
         .child(
             DescriptionList::new("facts-elements", "Details")
                 .entry(
@@ -637,7 +637,7 @@ pub(super) fn editor(id: &'static str, state: &Entity<CommentEditorState>) -> Co
 fn comment_editor(window: &mut Window, cx: &mut App) -> AnyElement {
     let state = editor_with("comment-editor-state", "acme/widget#42", "", window, cx);
     div()
-        .w(Width::Side)
+        .w(Width::Margin)
         .child(editor("comment-editor", &state))
         .into_any_element()
 }
@@ -655,7 +655,7 @@ fn comment_editor_people(window: &mut Window, cx: &mut App) -> AnyElement {
         .flex()
         .flex_col()
         .justify_end()
-        .child(div().w(Width::Side).child(editor("comment-editor-people", &state)))
+        .child(div().w(Width::Margin).child(editor("comment-editor-people", &state)))
         .into_any_element()
 }
 
@@ -666,6 +666,6 @@ fn comment_editor_items(window: &mut Window, cx: &mut App) -> AnyElement {
         .flex()
         .flex_col()
         .justify_end()
-        .child(div().w(Width::Side).child(editor("comment-editor-items", &state)))
+        .child(div().w(Width::Margin).child(editor("comment-editor-items", &state)))
         .into_any_element()
 }

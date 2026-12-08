@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{Space, Width};
-use crate::{Island, Label, PanelHeader, StatusBar, TabBar, TitleBar};
+use crate::{Island, Label, PanelHeader, Separator, StatusBar, TabBar, TitleBar};
 
 /// The width of both side panels, one for the whole app: dragging the edge of either resizes
 /// both, so switching places moves nothing. Save it with the app's settings and set it back at
@@ -250,6 +250,153 @@ impl Styled for AppFrame {
 impl std::fmt::Debug for AppFrame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AppFrame").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+/// What is open in the centre, in an [`Island`]: its head (the tabs, where it lives), then its
+/// reading column, and its margin beside it, centred together as one page. The reading column
+/// spreads to [`Width::Reading`] (a view's list or board takes the width: [`Document::wide`]);
+/// the margin is [`Width::Margin`] wide: the items it links on top, always in the same place, so
+/// that choosing one moves nothing, and the chosen one's facts under them, scrolling on their own.
+///
+/// To assistive technology the margin is a complementary landmark, named by
+/// [`Document::margin`].
+#[derive(IntoElement)]
+pub struct Document {
+    style: StyleRefinement,
+    id: ElementId,
+    label: SharedString,
+    head: Option<DocumentHead>,
+    toggle: Option<AnyElement>,
+    wide: bool,
+    children: Vec<AnyElement>,
+    margin: Option<(SharedString, AnyElement, AnyElement)>,
+}
+
+impl Document {
+    /// An empty document; `label` names its island (the open tab's title).
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            label: label.into(),
+            head: None,
+            toggle: None,
+            wide: false,
+            children: Vec::new(),
+            margin: None,
+        }
+    }
+
+    /// Its head: the tabs, where it lives.
+    #[must_use]
+    pub fn head(mut self, head: DocumentHead) -> Self {
+        self.head = Some(head);
+        self
+    }
+
+    /// Its content takes the width the margin leaves: a view's list or board, not a
+    /// conversation.
+    #[must_use]
+    pub fn wide(mut self, wide: bool) -> Self {
+        self.wide = wide;
+        self
+    }
+
+    /// The button that shows or hides the margin, at the end of the head: a tab keeps whether
+    /// its margin shows.
+    #[must_use]
+    pub fn margin_toggle(mut self, toggle: impl IntoElement) -> Self {
+        self.toggle = Some(toggle.into_any_element());
+        self
+    }
+
+    /// Its margin, beside the reading column: `top` stays in place (the items it links: a
+    /// [`LinkedItems`](crate::LinkedItems)), `item` scrolls under it (the chosen one's facts);
+    /// `label` names it ("Linked to acme/infra!88").
+    #[must_use]
+    pub fn margin(mut self, label: impl Into<SharedString>, top: impl IntoElement, item: impl IntoElement) -> Self {
+        self.margin = Some((label.into(), top.into_any_element(), item.into_any_element()));
+        self
+    }
+}
+
+impl ParentElement for Document {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Document {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+        let id = self.id.clone();
+        let margin = self.margin.map(|(label, top, item)| {
+            div()
+                .id((id.clone(), "margin"))
+                .test_support()
+                .role(Role::Complementary)
+                .aria_label(label)
+                .w(Width::Margin)
+                .h_full()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .child(div().flex_shrink_0().pt(Space::Md).pb(Space::Sm).child(top))
+                .child(Separator::horizontal())
+                .child(
+                    div()
+                        .id((id.clone(), "margin-item"))
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .pt(Space::Md)
+                        .pb(Space::Xl)
+                        .child(item),
+                )
+        });
+        let wide = self.wide;
+        // A wide page's right gutter is the margin's room: none once the margin is hidden.
+        let gutter = wide && margin.is_some();
+        (Island::new(self.id, self.label)
+            .size_full()
+            .children(self.head.map(|head| match self.toggle {
+                Some(toggle) => head.trailing(toggle),
+                None => head,
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .when(!wide, |page| page.justify_center().px(Space::Xl))
+                    .when(gutter, |page| page.pr(Space::Xl))
+                    .gap(Space::Xl)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .when(!wide, |column| column.max_w(Width::Reading))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .children(self.children),
+                    )
+                    .children(margin),
+            ))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for Document {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl std::fmt::Debug for Document {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Document").field("id", &self.id).finish_non_exhaustive()
     }
 }
 

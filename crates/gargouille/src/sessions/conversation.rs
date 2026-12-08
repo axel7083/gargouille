@@ -14,8 +14,8 @@ use gargouille_model::agent::{
     PromptBlock, Question, QuestionAnswer, RequestId, ToolCall, ToolCallContent, ToolKind, TranscriptEntry,
 };
 use gargouille_ui::{
-    Author, Confirmation, IconName, LineStatus, Markdown, Marker, Message, QuestionForm, QuestionFormState,
-    QuestionLabels, Trace, TraceLine, tool_icon,
+    Author, Confirmation, ContextChip, IconName, ItemMark, LineStatus, Markdown, Marker, Message, QuestionForm,
+    QuestionFormState, QuestionLabels, Trace, TraceLine, tool_icon,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -33,8 +33,13 @@ pub(crate) enum ConvRow {
         /// They are being read.
         loading: bool,
     },
-    /// The user's message.
-    User { seq: i64, text: SharedString },
+    /// The user's message, and the items it gave the agent (links to their pages: each one's
+    /// name and address).
+    User {
+        seq: i64,
+        text: SharedString,
+        links: Vec<(SharedString, SharedString)>,
+    },
     /// The agent's message.
     Agent { seq: i64, text: SharedString },
     /// What the agent did between two messages: its thoughts, tool calls, terminals.
@@ -179,8 +184,22 @@ fn row_of(entry: &TranscriptEntry, forms: &HashMap<RequestId, Entity<QuestionFor
             role, text, content, ..
         } => {
             let mut shown = text.clone();
-            // What a prompt held besides text, named: its payload is read apart.
-            for named in content.iter().filter_map(block_name) {
+            // The items given, as chips under it; what else a prompt held besides text, named:
+            // its payload is read apart.
+            let links: Vec<(SharedString, SharedString)> = content
+                .iter()
+                .filter_map(|block| match block {
+                    PromptBlock::ResourceLink { name, uri, .. } => {
+                        Some((SharedString::from(name.clone()), SharedString::from(uri.clone())))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for named in content
+                .iter()
+                .filter(|block| !matches!(block, PromptBlock::ResourceLink { .. }))
+                .filter_map(block_name)
+            {
                 shown.push_str("\n\n_");
                 shown.push_str(&named);
                 shown.push('_');
@@ -189,6 +208,7 @@ fn row_of(entry: &TranscriptEntry, forms: &HashMap<RequestId, Entity<QuestionFor
                 MessageRole::User => ConvRow::User {
                     seq,
                     text: shown.into(),
+                    links,
                 },
                 _ => ConvRow::Agent {
                     seq,
@@ -254,6 +274,37 @@ fn row_of(entry: &TranscriptEntry, forms: &HashMap<RequestId, Entity<QuestionFor
     }
 }
 
+/// The items a message gave the agent, as the chips the conversation's start showed: each with
+/// its mark when the app knows the item.
+fn given(seq: i64, links: &[(SharedString, SharedString)], cx: &mut App) -> impl IntoElement + use<> {
+    let chips: Vec<ContextChip> = links
+        .iter()
+        .enumerate()
+        .map(|(index, (name, uri))| {
+            let chip = ContextChip::new(ElementId::Name(format!("given-{seq}-{index}").into()), name.clone());
+            // The item it names, by its reference or its page.
+            let known = [name, uri]
+                .into_iter()
+                .find_map(|said| {
+                    gargouille_ui::live::find_references(said, None, cx)
+                        .into_iter()
+                        .find(|(range, _)| range.len() == said.len())
+                })
+                .and_then(|(_, key)| gargouille_ui::live::snapshot(&key, cx));
+            match known {
+                Some(item) => chip.leading(ItemMark::new(item.item_type, item.state, item.source)),
+                None => chip,
+            }
+        })
+        .collect();
+    gpui_kit::div()
+        .flex()
+        .flex_wrap()
+        .gap(gargouille_ui::tokens::Space::Xs)
+        .pt(gargouille_ui::tokens::Space::Xs)
+        .children(chips)
+}
+
 /// What a prompt's block other than text is, in a few words: its kind and name.
 fn block_name(block: &PromptBlock) -> Option<String> {
     let (kind, name) = match block {
@@ -314,7 +365,7 @@ pub(crate) struct Context {
 }
 
 /// Draws `row`.
-pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window, _cx: &mut App) -> AnyElement {
+pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window, cx: &mut App) -> AnyElement {
     match row {
         ConvRow::Earlier { loading } => Marker::divider(
             "session-earlier",
@@ -325,9 +376,15 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
             }),
         )
         .into_any_element(),
-        ConvRow::User { seq, text: said } => Message::new(entry_id("message", *seq), Author::You, text("session.you"))
-            .body(markdown(*seq, said, context))
-            .into_any_element(),
+        ConvRow::User { seq, text: said, links } => {
+            let message = Message::new(entry_id("message", *seq), Author::You, text("session.you"))
+                .body(markdown(*seq, said, context));
+            if links.is_empty() {
+                message.into_any_element()
+            } else {
+                message.body(given(*seq, links, cx)).into_any_element()
+            }
+        }
         ConvRow::Agent { seq, text: said } => {
             Message::new(entry_id("message", *seq), Author::Agent, context.agent.clone())
                 .body(markdown(*seq, said, context))
@@ -657,6 +714,7 @@ mod tests {
         let a = ConvRow::User {
             seq: 1,
             text: "a".into(),
+            links: Vec::new(),
         };
         let b = ConvRow::Agent {
             seq: 2,
@@ -683,7 +741,11 @@ mod tests {
 
     #[test]
     fn earlier_rows_keep_the_readers_place() {
-        let user = |seq| ConvRow::User { seq, text: "a".into() };
+        let user = |seq| ConvRow::User {
+            seq,
+            text: "a".into(),
+            links: Vec::new(),
+        };
         let earlier = ConvRow::Earlier { loading: false };
         let old = [earlier.clone(), user(10), user(11)];
         let new = [earlier, user(1), user(2), user(10), user(11)];

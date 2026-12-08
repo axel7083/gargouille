@@ -13,7 +13,7 @@ use gargouille_model::agent::{
 };
 use gargouille_ui::{
     AgentStatus, Alert, AlertVariant, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ComposerStatus,
-    ConfigPicker, ContextUsage, Conversation, IconName, Label, MessageScrollerState, QuestionEvent, QuestionFormState,
+    ConfigPicker, ContextUsage, Conversation, IconName, MessageScrollerState, QuestionEvent, QuestionFormState,
     Toolbar,
     tokens::{ControlSize, Space, Width},
 };
@@ -252,7 +252,7 @@ impl SessionPanel {
 
     /// Whether a turn runs: the agent said so, or a prompt was sent and its turn has not ended
     /// (the agent may not have said it runs yet). Not while it waits for the user.
-    fn running(&self, cx: &Context<Self>) -> bool {
+    fn running(&self, cx: &gpui_kit::App) -> bool {
         let model = self.model.read(cx);
         let state = model.state();
         if model.is_subagent() {
@@ -667,6 +667,22 @@ impl SessionPanel {
         }
     }
 
+    /// Where its agent stands, in a word: for the head of the page it shows in (its folder is
+    /// in the margin's details).
+    #[must_use]
+    pub fn agent_status(&self, cx: &gpui_kit::App) -> AgentStatus {
+        let model = self.model.read(cx);
+        let status = model.summary().map_or(SessionStatus::Open, |summary| summary.status);
+        // A prompt sent runs before its agent says so.
+        let state = if self.running(cx) {
+            Some(SessionState::Running)
+        } else {
+            model.state()
+        };
+        let (state, label) = agent_state(status, state.as_ref(), false);
+        AgentStatus::new("session-state", state, label)
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> Toolbar {
         let in_git = {
             let model = self.model.read(cx);
@@ -675,14 +691,6 @@ impl SessionPanel {
         let git = in_git.then(|| self.git_controls(cx));
         let model = self.model.read(cx);
         let summary = model.summary();
-        let status = summary.map_or(SessionStatus::Open, |summary| summary.status);
-        // A prompt sent runs before its agent says so.
-        let state = if self.running(cx) {
-            Some(SessionState::Running)
-        } else {
-            model.state()
-        };
-        let (state, label) = agent_state(status, state.as_ref(), false);
         let done = summary.is_some_and(|summary| summary.done_at.is_some());
         let child = summary.and_then(|summary| summary.parent.is_some().then_some(summary));
         // A sub-agent is closed and deleted with its parent, and cancelled only when allowed.
@@ -697,7 +705,6 @@ impl SessionPanel {
                     Some(SessionState::Running | SessionState::RequiresAction)
                 )
         });
-        let place = summary.map(|summary| format!("{} · {}", self.agent, summary.folder.display()));
         let title: SharedString = summary
             .map_or_else(String::new, |summary| {
                 crate::state::session_title(&self.engine, summary)
@@ -712,10 +719,6 @@ impl SessionPanel {
                 .on_click(move |_, window, cx| act(&engine, key, title.clone(), done, action, window, cx))
         };
         let mut toolbar = Toolbar::new("session-toolbar", text("session.toolbar"))
-            .start(AgentStatus::new("session-state", state, label))
-            .when_some(place, |toolbar, place| {
-                toolbar.start(Label::secondary(place).id("session-place").truncate())
-            })
             .when_some(git, |toolbar, ([conversation, changes], push)| {
                 toolbar.start(conversation).start(changes).end(push)
             })

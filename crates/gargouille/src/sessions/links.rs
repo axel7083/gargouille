@@ -142,7 +142,8 @@ impl Margin<'_> {
                 continue;
             };
             match (link.state, model) {
-                (LinkState::Suggested, Some(model)) => {
+                // Listed already (the tab's item links it): not offered again.
+                (LinkState::Suggested, Some(model)) if !listed.contains(&&link.item) => {
                     any_offered = true;
                     offered = offered.item(self.offered(link, source, model.key()));
                 }

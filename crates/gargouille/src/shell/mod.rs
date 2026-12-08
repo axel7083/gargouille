@@ -114,6 +114,8 @@ struct Conversation {
     /// Its details, in the margin: sub-agents, background work.
     details: Entity<SessionDetails>,
     _model: Subscription,
+    /// The head says where its agent stands, as its panel does.
+    _panel: Subscription,
     /// Its panel and details open sessions too: a sub-agent, a parent; its panel an item (a pull
     /// request opened).
     _opens: [Subscription; 3],
@@ -125,8 +127,6 @@ struct Start {
     composer: Entity<ComposerState>,
     /// The items the user left out of what the agent reads.
     left_out: Vec<ItemKey>,
-    /// The first message, sent once the session it starts has.
-    waiting: Option<Prompt>,
     _send: Subscription,
 }
 
@@ -522,7 +522,6 @@ impl Shell {
             start: Start {
                 composer,
                 left_out: Vec::new(),
-                waiting: None,
                 _send: send,
             },
             page: Page::default(),
@@ -542,8 +541,7 @@ impl Shell {
         })
     }
 
-    /// Shows in item `key`'s tab the latest session about it, when it shows none and none is
-    /// starting there.
+    /// Shows in item `key`'s tab the latest session about it, when it shows none.
     fn show_latest(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
         let latest = self
             .bridge
@@ -555,9 +553,7 @@ impl Shell {
             .find(|row| row.about.as_ref() == Some(key))
             .map(|row| row.key);
         let Some(latest) = latest else { return };
-        let free = self
-            .item_tab(key)
-            .is_some_and(|tab| tab.conversation.is_none() && tab.start.waiting.is_none());
+        let free = self.item_tab(key).is_some_and(|tab| tab.conversation.is_none());
         if free {
             let conversation = self.conversation(latest, None, window, cx);
             if let Some(tab) = self.item_tab(key) {
@@ -569,14 +565,14 @@ impl Shell {
 
     /// The user wrote the first message about item `key`: the session about it starts (the
     /// agent and the folder chosen as for any session), then the message goes, with the items
-    /// the agent reads. Until then the message stays in the field.
+    /// the agent reads. Until then the message stays in the field; the form dismissed, nothing
+    /// waits.
     fn start_about(&mut self, key: &ItemKey, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.item_tab(key) else { return };
         let input = tab.start.composer.read(cx).input().clone();
         let written = prompt.text.clone();
         input.update(cx, |input, cx| input.set_value(written, window, cx));
-        tab.start.waiting = Some(prompt);
-        self.new_session(Some(key), window, cx);
+        self.start_session(Some(key), Some(prompt), window, cx);
     }
 
     /// Leaves `item` out of what the agent reads about item `key`, or puts it back.
@@ -602,12 +598,18 @@ impl Shell {
             })
     }
 
-    /// Sends the first message waiting in item `key`'s tab, with the items the agent reads (and
-    /// those it mentions) as links to their pages.
-    fn send_waiting(&mut self, key: &ItemKey, cx: &mut Context<Self>) {
+    /// Sends `prompt`, the first message, in item `key`'s conversation, with the items the agent
+    /// reads (and those it mentions) as links to their pages; the start's field is emptied.
+    fn send_first(&mut self, key: &ItemKey, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
         let engine = Arc::clone(self.bridge.read(cx).engine());
         let Some(tab) = self.item_tab(key) else { return };
-        let (Some(prompt), Some(conversation)) = (tab.start.waiting.take(), tab.conversation.as_ref()) else {
+        if tab.conversation.is_none() {
+            return;
+        }
+        let input = tab.start.composer.read(cx).input().clone();
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        let Some(tab) = self.item_tab(key) else { return };
+        let Some(conversation) = tab.conversation.as_ref() else {
             return;
         };
         let mut items = Self::reads(tab, cx);
@@ -642,7 +644,7 @@ impl Shell {
 
     /// Opens session `key` in a tab, or brings forward the tab showing it.
     pub fn open_session(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tab_of(key, None, window, cx);
+        self.open_tab_of(key, None, None, window, cx);
     }
 
     /// Session `key`'s conversation, for a tab (`started` just now, when it was).
@@ -689,12 +691,14 @@ impl Shell {
             shell.mark_read(cx);
             cx.notify();
         });
+        let shown = cx.observe(&panel, |_, _, cx| cx.notify());
         Conversation {
             key,
             model,
             panel,
             details,
             _model: observe,
+            _panel: shown,
             _opens: opens,
         }
     }
@@ -722,15 +726,21 @@ impl Shell {
 
     /// Opens session `key` (`started` just now, when it was) in a tab, or brings forward the tab
     /// showing it. One just started about an item whose tab is open goes in that tab, its first
-    /// message sent.
+    /// message (`first`) sent there.
     fn open_tab_of(
         &mut self,
         key: SessionKey,
         started: Option<StartedSession>,
+        first: Option<Prompt>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(index) = self.tabs.find(|tab| tab.session() == Some(key)) {
+            // Shown already: the list said so before the form did.
+            let item = self.tabs.iter().nth(index).and_then(OpenTab::item).cloned();
+            if let (Some(item), Some(first)) = (item, first) {
+                self.send_first(&item, first, window, cx);
+            }
             self.activate(index, cx);
             return;
         }
@@ -744,7 +754,9 @@ impl Shell {
             if let Some(tab) = self.item_tab(item) {
                 tab.conversation = Some(conversation);
             }
-            self.send_waiting(item, cx);
+            if let Some(first) = first {
+                self.send_first(item, first, window, cx);
+            }
             self.activate(index, cx);
             return;
         }
@@ -773,15 +785,27 @@ impl Shell {
     /// Opens the form starting a session (about `about`); the session opens in a tab once it
     /// started: the item's, when it is open.
     pub fn new_session(&mut self, about: Option<&ItemKey>, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_session(about, None, window, cx);
+    }
+
+    /// Opens the form starting a session (about `about`), whose first message, once it started,
+    /// is `first`: only this form's, nothing kept once it is dismissed.
+    fn start_session(
+        &mut self,
+        about: Option<&ItemKey>,
+        first: Option<Prompt>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let shell: WeakEntity<Self> = cx.entity().downgrade();
-        // In git when its connection's repositories are reached: the item's tab read it.
+        // In git when its connection's repositories are reached: as the item was read, wherever
+        // it shows (its tab, a margin).
         let about = about.map(|key| {
-            let connection = self.tabs.iter().find_map(|tab| match tab {
-                OpenTab::Item(tab) if &tab.key == key => {
-                    tab.model.read(cx).view().map(|view| view.row.item.connection.clone())
-                }
-                _ => None,
-            });
+            let connection = self
+                .bridge
+                .read(cx)
+                .item_model(key)
+                .and_then(|model| model.read(cx).view().map(|view| view.row.item.connection.clone()));
             let engine = self.bridge.read(cx).engine();
             About {
                 key: key.clone(),
@@ -793,7 +817,7 @@ impl Shell {
             about,
             move |started, window, cx| {
                 let _ = shell.update(cx, |shell, cx| {
-                    shell.open_tab_of(started.key, Some(started), window, cx);
+                    shell.open_tab_of(started.key, Some(started), first.clone(), window, cx);
                 });
             },
             window,
@@ -1078,6 +1102,10 @@ impl Shell {
                     .description(text("center.none.description")),
             ),
         };
+        // Where its agent stands, at the head's end, as the frame's mockups show it.
+        if let Some(conversation) = self.tabs.active().and_then(OpenTab::conversation) {
+            head = head.status(conversation.panel.read(cx).agent_status(cx));
+        }
         div()
             .id("center")
             .test_support()

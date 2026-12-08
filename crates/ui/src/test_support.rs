@@ -211,6 +211,25 @@ fn compare(golden: &RgbaImage, actual: &RgbaImage, tolerance: Tolerance) -> Resu
     Ok(())
 }
 
+/// Presses `key` on the focused element as a hand does: on a window drawn since the focus last
+/// moved, down, then up, then lets the window settle. gpui clicks the focused control as Enter or
+/// Space comes up, so a test that sends only the key down never sees what a real press does.
+///
+/// # Panics
+///
+/// If `key` is not a keystroke ("enter", "space", "ctrl-a").
+pub fn press(cx: &mut gpui_kit::VisualTestContext, key: &'static str) {
+    cx.update(gpui_kit::test::TestWindowExt::render_frame);
+    let keystroke = gpui_kit::Keystroke::parse(key).expect("a keystroke");
+    cx.simulate_event(gpui_kit::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

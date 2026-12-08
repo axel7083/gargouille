@@ -98,15 +98,12 @@ impl RenderOnce for RailItem {
             .when(self.active, |item| item.bg(active))
             .when(!self.active, |item| item.hover(move |item| item.bg(hover)))
             .when_some(on_click.zip(stop), |item, (handler, (focus, _))| {
-                let key = handler.clone();
-                item.track_focus(&focus)
-                    .on_click(move |event, window, cx| handler(event, window, cx))
-                    .on_key_down(move |event, window, cx| {
-                        if keyboard::acts(Role::Link, event) {
-                            cx.stop_propagation();
-                            key(&ClickEvent::default(), window, cx);
-                        }
-                    })
+                item.track_focus(&focus).on_click(move |event, window, cx| {
+                    // A link: Space is left to scroll.
+                    if keyboard::clicks(Role::Link, event) {
+                        handler(event, window, cx);
+                    }
+                })
             })
             .when(ring, |item| item.focus_ring_style(window, cx))
             .child(

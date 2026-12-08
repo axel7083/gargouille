@@ -508,7 +508,7 @@ fn a_group_folds_and_opens(cx: &mut TestAppContext) {
 
     // The keyboard opens it again: its title is a disclosure.
     tab_to(cx, window, &child_of("inbox-group-needs-me", "header"));
-    cx.simulate_keystrokes(window, "enter");
+    press(cx, window, "enter");
     assert_eq!(groups(cx, window)[0].3, [1]);
 }
 
@@ -2819,6 +2819,27 @@ fn tab_to(cx: &mut TestAppContext, window: AnyWindowHandle, id: &gpui_kit::Eleme
     panic!("Tab never reached {id:?}");
 }
 
+/// Presses `key` as a hand does: on a window drawn since the focus last moved, down, then up.
+/// gpui clicks the focused control as Enter or Space comes up: a disclosure, a chip, a button.
+fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &'static str) {
+    let keystroke = gpui_kit::Keystroke::parse(key).expect("a keystroke");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let down = gpui_kit::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        window.dispatch_event(gpui_kit::InputEvent::to_platform_input(down), cx);
+        window.dispatch_event(
+            gpui_kit::InputEvent::to_platform_input(gpui_kit::KeyUpEvent { keystroke }),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
 fn child_of(id: &str, part: &'static str) -> gpui_kit::ElementId {
     gpui_kit::ElementId::from((gpui_kit::ElementId::Name(id.to_owned().into()), part))
 }
@@ -5099,7 +5120,7 @@ fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAp
     });
     close_menu(cx, window);
     tab_to(cx, window, &chip);
-    cx.simulate_keystrokes(window, "enter");
+    press(cx, window, "enter");
     assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#2".to_owned(), true)));
 }
 

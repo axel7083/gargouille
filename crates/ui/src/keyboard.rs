@@ -2,12 +2,19 @@
 //! and a focus ring when focus came from the keyboard (as CSS's `:focus-visible`), the ring
 //! gpui-kit's own controls draw.
 //!
+//! Enter and Space come from gpui: it clicks the focused control as the key comes up, once, not
+//! a held key's repeats. A control acts in its click handler only; handling the keys as well
+//! would act twice (on the key down, then on its click). A link ignores the click of Space
+//! ([`clicks`]): Space scrolls.
+//!
 //! Lists are not built with this: a list is one tab stop and arrows move within it (the
 //! listbox pattern of the WAI-ARIA Authoring Practices).
 
 use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Entity, FocusHandle, KeyDownEvent, Role, Window};
+use gpui_kit::{
+    App, ClickEvent, ElementId, Entity, FocusHandle, KeyDownEvent, KeyboardButton, KeyboardClickEvent, Role, Window,
+};
 
 /// A tab stop of the control `id`: its focus handle, kept with it, and whether the keyboard
 /// focused it (a ring shows then, not after a click).
@@ -24,20 +31,21 @@ pub(crate) fn activates(event: &KeyDownEvent) -> bool {
     pressed(event, &["enter", "space"])
 }
 
-/// Whether `event` follows a focused link: Enter only, once, as a link takes no Space (it
-/// scrolls).
-pub(crate) fn follows(event: &KeyDownEvent) -> bool {
-    pressed(event, &["enter"])
+/// Whether a click acts on an element of `role`: a link follows a click or Enter, not Space
+/// (which scrolls); anything else acts on any click.
+pub(crate) fn clicks(role: Role, event: &ClickEvent) -> bool {
+    role != Role::Link || !from_space(event)
 }
 
-/// Whether a key down acts on an element of `role`: a link follows on Enter only, anything else
-/// activates on Enter or Space.
-pub(crate) fn acts(role: Role, event: &KeyDownEvent) -> bool {
-    if role == Role::Link {
-        follows(event)
-    } else {
-        activates(event)
-    }
+/// Whether a click is gpui's for Space on the focused control.
+fn from_space(event: &ClickEvent) -> bool {
+    matches!(
+        event,
+        ClickEvent::Keyboard(KeyboardClickEvent {
+            button: KeyboardButton::Space,
+            ..
+        })
+    )
 }
 
 /// A move in a list: Up, Down, Home, End.
@@ -123,7 +131,7 @@ where
     )
 }
 
-/// Makes `element` a control that `toggle` acts for: a click, Enter or Space; a tab stop, with
+/// Makes `element` a control that `toggle` acts for: a click, Enter or Space (gpui's click); a tab stop, with
 /// its ring when the keyboard focused it. For a disclosure whose state is not a plain flag.
 pub(crate) fn toggling<E>(
     element: E,
@@ -136,17 +144,8 @@ where
     E: StatefulInteractiveElement + ParentElement + Styled,
 {
     let (focus, ring) = tab_stop(id, window, cx);
-    let toggle = std::rc::Rc::new(toggle);
-    let key = toggle.clone();
-    let element = element
-        .track_focus(&focus)
-        .on_click(move |_, _, cx| toggle(cx))
-        .on_key_down(move |event, _, cx| {
-            if activates(event) {
-                cx.stop_propagation();
-                key(cx);
-            }
-        });
+    // A click, and Enter or Space on the focused control: gpui clicks it as the key comes up.
+    let element = element.track_focus(&focus).on_click(move |_, _, cx| toggle(cx));
     if ring {
         element.focus_ring_style(window, cx)
     } else {
@@ -169,18 +168,25 @@ mod tests {
     }
 
     #[test]
-    fn enter_and_space_activate_once_and_a_link_takes_enter_only() {
+    fn enter_and_space_activate_once_and_a_link_ignores_space() {
         assert!(activates(&key("enter", false)));
         assert!(activates(&key("space", false)));
         assert!(!activates(&key("enter", true)), "a held key's repeats do nothing");
         assert!(!activates(&key("ctrl-enter", false)), "nor a modified key");
         assert!(!activates(&key("a", false)));
-        assert!(follows(&key("enter", false)));
-        assert!(!follows(&key("space", false)), "a link takes no Space");
-        assert!(!follows(&key("enter", true)));
-        assert!(acts(Role::Link, &key("enter", false)));
-        assert!(!acts(Role::Link, &key("space", false)));
-        assert!(acts(Role::Button, &key("space", false)));
+        let click = |button| {
+            ClickEvent::Keyboard(KeyboardClickEvent {
+                button,
+                ..Default::default()
+            })
+        };
+        assert!(clicks(Role::Link, &click(KeyboardButton::Enter)));
+        assert!(
+            !clicks(Role::Link, &click(KeyboardButton::Space)),
+            "a link takes no Space"
+        );
+        assert!(clicks(Role::Button, &click(KeyboardButton::Space)));
+        assert!(clicks(Role::Link, &ClickEvent::default()), "nor anything else");
         assert_eq!(moves(&key("down", false)), Some(Move::Next));
         assert_eq!(moves(&key("home", false)), Some(Move::First));
         assert_eq!(moves(&key("ctrl-home", false)), None, "a shortcut, not a move");

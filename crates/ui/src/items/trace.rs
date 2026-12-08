@@ -498,7 +498,6 @@ impl RenderOnce for Marker {
             .role(role)
             .aria_label(self.text)
             .when_some(self.on_click.zip(stop), |marker, (handler, (focus, _))| {
-                let key = handler.clone();
                 // Padded for its hover and ring, its icon still in line with the other markers'.
                 marker
                     .track_focus(&focus)
@@ -508,12 +507,6 @@ impl RenderOnce for Marker {
                     .cursor_pointer()
                     .hover(move |marker| marker.bg(hover))
                     .on_click(move |event, window, cx| handler(event, window, cx))
-                    .on_key_down(move |event, window, cx| {
-                        if keyboard::activates(event) {
-                            cx.stop_propagation();
-                            key(&ClickEvent::default(), window, cx);
-                        }
-                    })
             })
             .when(ring, |marker| marker.focus_ring_style(window, cx))
             .child(marker);

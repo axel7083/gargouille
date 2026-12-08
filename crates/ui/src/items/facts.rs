@@ -311,16 +311,14 @@ impl RenderOnce for CheckRow {
             .child(row)
             .children(bar)
             .when_some(on_click.zip(stop), |check, (handler, (focus, ring))| {
-                let key = handler.clone();
                 check
                     .cursor_pointer()
                     .hover(move |check| check.bg(hover))
                     .track_focus(&focus)
-                    .on_click(move |event, window, cx| handler(event, window, cx))
-                    .on_key_down(move |event, window, cx| {
-                        if crate::keyboard::follows(event) {
-                            cx.stop_propagation();
-                            key(&gpui_kit::ClickEvent::default(), window, cx);
+                    .on_click(move |event, window, cx| {
+                        // A link: Space is left to scroll.
+                        if crate::keyboard::clicks(Role::Link, event) {
+                            handler(event, window, cx);
                         }
                     })
                     .when(ring, |check| {

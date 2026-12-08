@@ -449,7 +449,7 @@ impl RenderOnce for ChoiceCard {
                 .border_color(if selected { accent } else { muted })
                 .when(selected, |dot| dot.border_4())
         };
-        let (click, key_down) = (self.on_click.clone(), self.on_click);
+        let click = self.on_click;
         div()
             .id(self.id.clone())
             .test_support()
@@ -472,14 +472,6 @@ impl RenderOnce for ChoiceCard {
             .when(selected, |card| card.bg(active))
             .when_some(click, |card, handler| {
                 card.cursor_pointer().on_click(move |_, window, cx| handler(window, cx))
-            })
-            .when_some(key_down, |card, handler| {
-                card.on_key_down(move |event, window, cx| {
-                    if keyboard::activates(event) {
-                        cx.stop_propagation();
-                        handler(window, cx);
-                    }
-                })
             })
             .child(mark)
             .child(

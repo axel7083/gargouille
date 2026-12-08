@@ -756,7 +756,6 @@ impl RenderOnce for ContextChip {
                 // A button of its own: a tab stop, Enter or Space removes the chip.
                 let remove_id = ElementId::from((self.id, "remove"));
                 let (focus, ring) = keyboard::tab_stop(&remove_id, window, cx);
-                let key_handler = handler.clone();
                 div()
                     .id(remove_id)
                     .test_support()
@@ -767,12 +766,6 @@ impl RenderOnce for ContextChip {
                     .text_color(muted)
                     .hover(move |button| button.bg(hover).text_color(foreground))
                     .track_focus(&focus)
-                    .on_key_down(move |event, window, cx| {
-                        if keyboard::activates(event) {
-                            cx.stop_propagation();
-                            key_handler(&ClickEvent::default(), window, cx);
-                        }
-                    })
                     .when(ring, |button| button.focus_ring_style(window, cx))
                     .on_click(move |event, window, cx| handler(event, window, cx))
                     .child(Icon::new(IconName::Close).size(Space::Md))

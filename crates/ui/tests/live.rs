@@ -144,9 +144,9 @@ fn the_keyboard_reaches_an_item_in_a_text_and_opens_it(cx: &mut TestAppContext) 
             window.render_frame(cx);
             window.focus_next(cx);
         });
-        cx.simulate_keystrokes("space");
+        gargouille_ui::test_support::press(cx, "space");
         assert!(opened.borrow().is_empty(), "Space does not follow a link");
-        cx.simulate_keystrokes("enter");
+        gargouille_ui::test_support::press(cx, "enter");
         if !opened.borrow().is_empty() {
             break;
         }

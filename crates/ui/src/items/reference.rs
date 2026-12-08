@@ -133,7 +133,6 @@ impl RenderOnce for ItemChip {
         // A link in a text: a tab stop of its own, Enter opens it. Plain, in a text being
         // written, it stays out of the tab order.
         let stop = (!self.plain).then(|| keyboard::tab_stop(&chip_id, window, cx));
-        let key_open = self.key.clone();
         let chip = div()
             .id(chip_id)
             .test_support()
@@ -149,17 +148,15 @@ impl RenderOnce for ItemChip {
             .bg(surface)
             .when(!self.plain, |chip| chip.hover(move |chip| chip.bg(hover)))
             .when(!self.plain, |chip| {
-                chip.on_click(move |_, window, cx| live::open(&open, window, cx))
+                chip.on_click(move |event, window, cx| {
+                    // A link: a click or Enter follows it; Space is left to scroll.
+                    if keyboard::clicks(Role::Link, event) {
+                        live::open(&open, window, cx);
+                    }
+                })
             })
             .when_some(stop, |chip, (focus, ring)| {
                 chip.track_focus(&focus)
-                    .on_key_down(move |event, window, cx| {
-                        // A link: Enter follows it; Space is left to scroll.
-                        if keyboard::follows(event) {
-                            cx.stop_propagation();
-                            live::open(&key_open, window, cx);
-                        }
-                    })
                     .when(ring, |chip| chip.focus_ring_style(window, cx))
             })
             .child(ItemIcon::new(item.item_type, item.state))

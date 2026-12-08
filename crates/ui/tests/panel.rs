@@ -150,12 +150,12 @@ fn tab_reaches_a_section_and_enter_folds_it(cx: &mut TestAppContext) {
             "Tab reaches the header"
         );
     });
-    cx.simulate_keystrokes("enter");
+    gargouille_ui::test_support::press(cx, "enter");
     cx.update(|window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find(header("section")).expanded(), Some(false), "Enter folds it");
     });
-    cx.simulate_keystrokes("space");
+    gargouille_ui::test_support::press(cx, "space");
     cx.update(|window, cx| {
         window.render_frame(cx);
         assert_eq!(
@@ -231,7 +231,7 @@ fn the_comment_editor_mentions_people_and_posts(cx: &mut TestAppContext) {
     cx.simulate_input("Thanks @gr");
     cx.run_until_parked();
     cx.read(|cx| assert!(discussion.read(cx).editor.read(cx).is_choosing(), "@ lists people"));
-    cx.simulate_keystrokes("enter");
+    gargouille_ui::test_support::press(cx, "enter");
     cx.run_until_parked();
     cx.read(|cx| {
         let editor = discussion.read(cx).editor.read(cx);
@@ -240,7 +240,7 @@ fn the_comment_editor_mentions_people_and_posts(cx: &mut TestAppContext) {
         assert!(discussion.read(cx).posted.is_empty(), "picking posts nothing");
     });
 
-    cx.simulate_keystrokes("enter");
+    gargouille_ui::test_support::press(cx, "enter");
     cx.simulate_input("done");
     cx.simulate_keystrokes("secondary-enter");
     cx.run_until_parked();

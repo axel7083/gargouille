@@ -89,7 +89,7 @@ fn the_keyboard_reaches_every_place_and_enter_goes_there(cx: &mut TestAppContext
     let order = tab_order(cx, &["place-0", "place-1", "place-2"], 3);
     assert_eq!(order, ["place-0", "place-1", "place-2"], "each place is a tab stop");
 
-    cx.simulate_keystrokes("enter");
+    gargouille_ui::test_support::press(cx, "enter");
     assert_eq!(
         cx.read_entity(&frame, |frame, _| frame.place),
         2,

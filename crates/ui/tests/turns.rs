@@ -181,7 +181,7 @@ fn the_keyboard_unfolds_a_turn_and_its_lines(cx: &mut TestAppContext) {
     cx.run_until_parked();
     // Tab reaches the folded turn's header: Enter unfolds it.
     cx.update(|window, cx| window.focus_next(cx));
-    cx.simulate_keystrokes("enter");
+    gargouille_ui::test_support::press(cx, "enter");
     cx.update(|window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find(header()).expanded(), Some(true), "Enter unfolds the turn");
@@ -189,7 +189,7 @@ fn the_keyboard_unfolds_a_turn_and_its_lines(cx: &mut TestAppContext) {
     });
     // Tab reaches its line: Space shows what it gave.
     cx.update(|window, cx| window.focus_next(cx));
-    cx.simulate_keystrokes("space");
+    gargouille_ui::test_support::press(cx, "space");
     cx.update(|window, cx| {
         window.render_frame(cx);
         assert_eq!(
@@ -252,8 +252,8 @@ fn a_marker_with_a_click_is_a_button_the_keyboard_presses(cx: &mut TestAppContex
         window.render_frame(cx);
         assert_eq!(window.find(button).focused(), Some(true), "a tab stop");
     });
-    cx.simulate_keystrokes("enter");
-    cx.simulate_keystrokes("space");
+    gargouille_ui::test_support::press(cx, "enter");
+    gargouille_ui::test_support::press(cx, "space");
     assert_eq!(cx.read_entity(&earlier, |earlier, _| earlier.pressed), 2);
 }
 

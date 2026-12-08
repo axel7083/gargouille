@@ -230,16 +230,9 @@ impl RenderOnce for Collapsible {
             (Some(own), _) => keyboard::disclosure(toggle, &own, &header_id, window, cx).into_any_element(),
             (None, Some(handler)) => {
                 let (focus, ring) = keyboard::tab_stop(&header_id, window, cx);
-                let key = handler.clone();
                 toggle
                     .track_focus(&focus)
                     .on_click(move |_, window, cx| handler(&!open, window, cx))
-                    .on_key_down(move |event, window, cx| {
-                        if keyboard::activates(event) {
-                            cx.stop_propagation();
-                            key(&!open, window, cx);
-                        }
-                    })
                     .when(ring, |toggle| toggle.focus_ring_style(window, cx))
                     .into_any_element()
             }

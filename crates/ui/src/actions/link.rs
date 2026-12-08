@@ -132,7 +132,6 @@ impl RenderOnce for TextLink {
         let on_click = self.on_click;
         let stop = on_click.as_ref().map(|_| keyboard::tab_stop(&self.id, window, cx));
         let ring = stop.as_ref().is_some_and(|(_, ring)| *ring);
-        let key = on_click.clone();
         let link = div()
             .id(self.id.clone())
             .test_support()
@@ -150,15 +149,12 @@ impl RenderOnce for TextLink {
             })
             .when(ring, |link| link.underline().focus_ring_style(window, cx))
             .when_some(on_click, |link, handler| {
-                link.on_click(move |event, window, cx| handler(event, window, cx))
-            })
-            .on_key_down(move |event, window, cx| {
-                if keyboard::follows(event)
-                    && let Some(handler) = &key
-                {
-                    cx.stop_propagation();
-                    handler(&gpui_kit::ClickEvent::default(), window, cx);
-                }
+                link.on_click(move |event, window, cx| {
+                    // Space is left to scroll.
+                    if keyboard::clicks(Role::Link, event) {
+                        handler(event, window, cx);
+                    }
+                })
             })
             .child(self.text)
             .refine_style(&style);

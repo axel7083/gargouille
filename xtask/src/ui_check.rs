@@ -24,8 +24,6 @@ const APP: &str = "crates/gargouille/src";
 const NOT_YET_MOVED: &[&str] = &[
     "crates/gargouille/src/item/mod.rs",
     "crates/gargouille/src/lib.rs",
-    "crates/gargouille/src/settings/feeds.rs",
-    "crates/gargouille/src/settings/mod.rs",
     "crates/gargouille/src/status/mod.rs",
 ];
 

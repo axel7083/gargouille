@@ -79,6 +79,13 @@ pub trait SourceKind: Send + Sync {
         None
     }
 
+    /// Whether a connection of this kind is worth adding without an account, for public data
+    /// only (a public Jira): the settings offer it then. False by default: a forge is read with
+    /// the user's account.
+    fn reads_without_account(&self) -> bool {
+        false
+    }
+
     /// The forge's own command-line tool whose login can give a connection at `url` its token
     /// (`gh`, `glab`), if it has one. Gargouille only describes it here: the app looks for it on
     /// `PATH` and runs it once, when the user asks.

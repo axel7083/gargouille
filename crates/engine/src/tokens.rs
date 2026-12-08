@@ -51,6 +51,14 @@ impl std::fmt::Debug for Tokens {
 }
 
 impl Tokens {
+    /// A token given, to read and write with: a connection being tested, not stored.
+    pub(crate) fn given(token: Option<String>) -> Self {
+        Self {
+            read: token,
+            write: None,
+        }
+    }
+
     pub(crate) async fn load(store: &dyn TokenStore, connection: &str) -> Result<Self> {
         Ok(Self {
             read: store.get(&account(connection, TokenUse::Read)).await?,

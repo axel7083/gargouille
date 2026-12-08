@@ -1,19 +1,20 @@
-//! Adding a feed to a connection: its kind, a name, and the kind's own settings.
+//! Adding a feed to a connection, in a dialog: what to read, its name, and the kind's own
+//! settings.
 
 use std::sync::Arc;
 
 use gargouille_engine::{NewFeed, SourcesFile};
 use gargouille_source::{ConnectionConfig, SourceKind};
-use gargouille_ui::Card;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::form::{field, v_form};
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::{ActiveTheme as _, IndexPath};
+use gargouille_ui::tokens::Space;
+use gargouille_ui::{
+    Dialog, Field, IndexPath, Input, InputState, SearchableListItem, SearchableVec, Select, SelectEvent, SelectState,
+    close_dialog, open_dialog,
+};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, ElementId, Entity, EventEmitter, SharedString, Subscription, Window, div};
+use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, WeakEntity, Window};
 
+use super::layout::{column, field_row};
+use super::{Check, Settings, host};
 use crate::{Setup, text};
 
 /// A choice whose label is not its value: a feed kind's label and id.
@@ -23,7 +24,7 @@ pub(super) struct Choice {
     title: SharedString,
 }
 
-impl SelectItem for Choice {
+impl SearchableListItem for Choice {
     type Value = SharedString;
 
     fn title(&self) -> SharedString {
@@ -32,37 +33,6 @@ impl SelectItem for Choice {
 
     fn value(&self) -> &SharedString {
         &self.value
-    }
-}
-
-/// What the form tells the settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum FeedFormEvent {
-    /// A feed was written to `sources.toml`.
-    Added,
-    /// The user gave up.
-    Cancelled,
-}
-
-/// The "add a feed" form of one connection.
-pub(super) struct FeedForm {
-    setup: Arc<Setup>,
-    connection: ConnectionConfig,
-    kind: Entity<SelectState<SearchableVec<Choice>>>,
-    name: Entity<InputState>,
-    /// The kind's settings, in the order it declares them.
-    options: Vec<(&'static str, Entity<InputState>)>,
-    error: Option<SharedString>,
-    _subscription: Subscription,
-}
-
-impl EventEmitter<FeedFormEvent> for FeedForm {}
-
-impl std::fmt::Debug for FeedForm {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FeedForm")
-            .field("connection", &self.connection.id)
-            .finish_non_exhaustive()
     }
 }
 
@@ -76,6 +46,17 @@ fn option_label(option: &str) -> SharedString {
         label.into()
     }
 }
+
+/// A setting's `part` (`description`, said under it; `placeholder`, in it while empty), when
+/// it has one.
+fn option_text(option: &str, part: &str) -> Option<SharedString> {
+    let key = format!("settings.option.{option}.{part}");
+    let said = rust_i18n::t!(&key).into_owned();
+    (said != key).then(|| said.into())
+}
+
+/// The settings shown side by side: a project's owner and number.
+const SIDE_BY_SIDE: [&str; 2] = ["owner", "number"];
 
 /// An id for a feed called `name`, not among `taken`: `Team bugs` → `team-bugs`, `team-bugs-2`…
 fn feed_id(name: &str, taken: &[String]) -> String {
@@ -100,52 +81,22 @@ fn feed_id(name: &str, taken: &[String]) -> String {
     id
 }
 
+/// The "add a feed" dialog's state, for one connection.
+struct FeedForm {
+    settings: WeakEntity<Settings>,
+    setup: Arc<Setup>,
+    connection: ConnectionConfig,
+    kind: Entity<SelectState<SearchableVec<Choice>>>,
+    name: Entity<InputState>,
+    /// The kind's settings, in the order it declares them.
+    options: Vec<(&'static str, Entity<InputState>)>,
+    name_error: Option<SharedString>,
+    /// What went wrong writing the feed.
+    error: Option<SharedString>,
+    _subscription: Option<Subscription>,
+}
+
 impl FeedForm {
-    /// A form adding a feed to `connection`.
-    pub(super) fn new(
-        setup: Arc<Setup>,
-        connection: ConnectionConfig,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let kinds: Vec<Choice> = setup
-            .kind(&connection.kind)
-            .map_or(&[][..], |kind| kind.feed_kinds())
-            .iter()
-            .map(|feed| Choice {
-                value: feed.id.into(),
-                title: feed.label.into(),
-            })
-            .collect();
-        let kind = cx.new(|cx| SelectState::new(SearchableVec::new(kinds), Some(IndexPath::new(0)), window, cx));
-        let name = cx.new(|cx| InputState::new(window, cx));
-        let subscription = cx.subscribe_in(
-            &kind,
-            window,
-            |form, _, event: &SelectEvent<SearchableVec<Choice>>, window, cx| {
-                if matches!(event, SelectEvent::Confirm(Some(_))) {
-                    form.kind_changed(window, cx);
-                }
-            },
-        );
-        let mut form = Self {
-            setup,
-            connection,
-            kind,
-            name,
-            options: Vec::new(),
-            error: None,
-            _subscription: subscription,
-        };
-        form.kind_changed(window, cx);
-        form
-    }
-
-    /// The connection the feed is added to.
-    pub(super) fn connection_id(&self) -> &str {
-        &self.connection.id
-    }
-
     fn source_kind(&self) -> Option<&Arc<dyn SourceKind>> {
         self.setup.kind(&self.connection.kind)
     }
@@ -160,20 +111,33 @@ impl FeedForm {
         let names = self.source_kind().map_or(&[][..], |kind| kind.feed_options(&feed));
         self.options = names
             .iter()
-            .map(|&name| (name, cx.new(|cx| InputState::new(window, cx))))
+            .map(|&name| {
+                let placeholder = option_text(name, "placeholder");
+                let input = cx.new(|cx| {
+                    let input = InputState::new(window, cx);
+                    match placeholder {
+                        Some(placeholder) => input.placeholder(placeholder),
+                        None => input,
+                    }
+                });
+                (name, input)
+            })
             .collect();
         self.error = None;
         cx.notify();
     }
 
-    /// Writes the feed to `sources.toml`.
-    fn add(&mut self, cx: &mut Context<Self>) {
-        let Some(kind) = self.selected_kind(cx) else { return };
+    /// Writes the feed to `sources.toml`; true once it is there.
+    fn add(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(kind) = self.selected_kind(cx) else {
+            return false;
+        };
         let name = self.name.read(cx).value().trim().to_owned();
-        if name.is_empty() {
-            self.error = Some(text("settings.error.feed_name"));
-            cx.notify();
-            return;
+        self.error = None;
+        self.name_error = name.is_empty().then(|| text("settings.error.feed_name"));
+        cx.notify();
+        if self.name_error.is_some() {
+            return false;
         }
         let options: Vec<(String, String)> = self
             .options
@@ -193,67 +157,143 @@ impl FeedForm {
             file.save()
         });
         match added {
-            Ok(()) => cx.emit(FeedFormEvent::Added),
+            Ok(()) => {
+                let _ = self.settings.update(cx, |settings, cx| settings.changed(cx));
+                true
+            }
             Err(error) => {
                 self.error = Some(error.to_string().into());
-                cx.notify();
+                false
             }
         }
     }
 }
 
-impl Render for FeedForm {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let id = &self.connection.id;
-        let title: SharedString = rust_i18n::t!("settings.feed.add.title", connection = id)
-            .into_owned()
-            .into();
-        Card::new(ElementId::Name(format!("add-feed-{id}").into()))
-            .label(title.clone())
-            .child(Label::new(title).font_weight(gpui_kit::FontWeight::SEMIBOLD))
-            .child(
-                v_form()
-                    .child(
-                        field()
-                            .label(text("settings.feed.kind"))
-                            .child(Select::new(&self.kind).id("feed-kind")),
-                    )
-                    .child(
-                        field()
-                            .label(text("settings.feed.name"))
-                            .child(Input::new(&self.name).id("feed-name")),
-                    )
-                    .children(self.options.iter().map(|(option, input)| {
-                        field()
-                            .label(option_label(option))
-                            .child(Input::new(input).id(ElementId::Name(format!("feed-option-{option}").into())))
-                    })),
-            )
-            .children(self.error.clone().map(|error| {
-                Label::new(error)
-                    .id("feed-error")
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-            }))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("feed-cancel")
-                            .label(text("settings.feed.cancel"))
-                            .ghost()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(FeedFormEvent::Cancelled))),
-                    )
-                    .child(
-                        Button::new("feed-add")
-                            .label(text("settings.add.button"))
-                            .primary()
-                            .on_click(cx.listener(|form, _, _, cx| form.add(cx))),
-                    ),
-            )
+/// Opens the "add a feed" dialog for connection `id`; once added, the feed is in `sources.toml`
+/// and the engine starts again on it.
+pub fn add_feed(settings: &Entity<Settings>, id: &str, window: &mut Window, cx: &mut App) {
+    let (setup, connection, login) = {
+        let settings = settings.read(cx);
+        let login = match settings.checks.get(id) {
+            Some(Check::Signed { login, .. }) => Some(login.clone()),
+            _ => None,
+        };
+        (Arc::clone(settings.setup()), settings.connection(id).cloned(), login)
+    };
+    let Some(connection) = connection else { return };
+    let kinds: Vec<Choice> = setup
+        .kind(&connection.kind)
+        .map_or(&[][..], |kind| kind.feed_kinds())
+        .iter()
+        .map(|feed| Choice {
+            value: feed.id.into(),
+            title: feed.label.into(),
+        })
+        .collect();
+    let kind = cx.new(|cx| SelectState::new(SearchableVec::new(kinds), Some(IndexPath::new(0)), window, cx));
+    let name = cx.new(|cx| InputState::new(window, cx));
+    let host = host(&connection.url);
+    let form = cx.new(|cx| {
+        let subscription = cx.subscribe_in(
+            &kind,
+            window,
+            |form: &mut FeedForm, _, event: &SelectEvent<SearchableVec<Choice>>, window, cx| {
+                if matches!(event, SelectEvent::Confirm(Some(_))) {
+                    form.kind_changed(window, cx);
+                }
+            },
+        );
+        let mut form = FeedForm {
+            settings: settings.downgrade(),
+            setup,
+            connection,
+            kind: kind.clone(),
+            name,
+            options: Vec::new(),
+            name_error: None,
+            error: None,
+            _subscription: Some(subscription),
+        };
+        form.kind_changed(window, cx);
+        form
+    });
+    let description: SharedString = if let Some(login) = login {
+        rust_i18n::t!("settings.feed.add.from_as", host = host, login = login)
+    } else {
+        rust_i18n::t!("settings.feed.add.from", host = host)
     }
+    .into_owned()
+    .into();
+    open_dialog(window, cx, move |_, _| {
+        let (body, add) = (form.clone(), form.clone());
+        Dialog::new(text("settings.feed.add.title"))
+            .description(description.clone())
+            .body(move |_, cx| render_form(&body, cx))
+            .action(text("dialog.cancel"), false, |_, _, _| {})
+            .checked_action(text("settings.feed.add.button"), true, move |_, window, cx| {
+                let added = add.update(cx, |form, cx| form.add(cx));
+                if added {
+                    close_dialog(window, cx);
+                }
+                window.refresh();
+                false
+            })
+    });
+    // The first field has the focus.
+    kind.update(cx, |kind, cx| kind.focus(window, cx));
+}
+
+/// The dialog's fields.
+fn render_form(form: &Entity<FeedForm>, cx: &App) -> AnyElement {
+    let state = form.read(cx);
+    let option_field = |option: &str, input: &Entity<InputState>| {
+        let label = option_label(option);
+        let field = Field::new(
+            ElementId::Name(format!("feed-option-{option}-field").into()),
+            label.clone(),
+        )
+        .control(Input::new(
+            ElementId::Name(format!("feed-option-{option}").into()),
+            input,
+            label,
+        ));
+        match option_text(option, "description") {
+            Some(description) => field.description(description),
+            None => field,
+        }
+        .into_any_element()
+    };
+    let side: Vec<AnyElement> = state
+        .options
+        .iter()
+        .filter(|(option, _)| SIDE_BY_SIDE.contains(option))
+        .map(|(option, input)| option_field(option, input))
+        .collect();
+    let side_by_side = side.len() == SIDE_BY_SIDE.len();
+    let side = side_by_side.then(|| field_row(side));
+    let rest: Vec<AnyElement> = state
+        .options
+        .iter()
+        .filter(|(option, _)| !side_by_side || !SIDE_BY_SIDE.contains(option))
+        .map(|(option, input)| option_field(option, input))
+        .collect();
+    column()
+        .gap(Space::Lg)
+        .child(
+            Field::new("feed-kind-field", text("settings.feed.kind")).control(Select::new(
+                "feed-kind",
+                &state.kind,
+                text("settings.feed.kind"),
+            )),
+        )
+        .child(
+            Field::new("feed-name-field", text("settings.feed.name"))
+                .error(state.name_error.clone().or_else(|| state.error.clone()))
+                .control(Input::new("feed-name", &state.name, text("settings.feed.name"))),
+        )
+        .children(side)
+        .children(rest)
+        .into_any_element()
 }
 
 #[cfg(test)]

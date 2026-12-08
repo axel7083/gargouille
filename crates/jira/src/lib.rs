@@ -92,6 +92,11 @@ impl SourceKind for Jira {
         ]
     }
 
+    fn reads_without_account(&self) -> bool {
+        // Public projects are read without signing in.
+        true
+    }
+
     fn connection_options(&self) -> &'static [&'static str] {
         // The Atlassian account a Jira Cloud token belongs to.
         &["email"]

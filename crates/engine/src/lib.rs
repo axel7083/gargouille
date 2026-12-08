@@ -52,7 +52,7 @@ use gargouille_model::agent::{
     SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, TranscriptEntry, Window,
 };
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
-use gargouille_source::{Account, Connector, Fetched, Quota, Receipt, SourceKind};
+use gargouille_source::{Account, ConnectionConfig, Connector, Fetched, Quota, Receipt, SourceKind};
 use gargouille_store::Store;
 use tokio::sync::{broadcast, watch};
 
@@ -499,6 +499,25 @@ impl Engine {
             Box::pin(async move {
                 ready(&shared).await?;
                 Ok(shared.connector(&connection)?.account().await?)
+            })
+        })
+    }
+
+    /// Who `token` signs in as on `connection`, a connection that is not in `sources.toml` (yet):
+    /// its kind connects with the token and the source is asked, then both are dropped. Nothing
+    /// is stored, connected or logged; `token` is `None` for public data.
+    pub fn test_connection(&self, connection: ConnectionConfig, token: Option<String>) -> Handle<Account> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let kind = shared
+                    .kinds
+                    .iter()
+                    .find(|kind| kind.id() == connection.kind)
+                    .cloned()
+                    .ok_or_else(|| Error::Config(format!("unknown source kind {:?}", connection.kind)))?;
+                let tokens = tokens::Tokens::given(token);
+                let connector = kind.connect(&connection, &tokens)?;
+                Ok(connector.account().await?)
             })
         })
     }

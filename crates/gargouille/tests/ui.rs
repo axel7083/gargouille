@@ -32,6 +32,8 @@ struct Fake {
     git_base: Mutex<Option<String>>,
     /// The pull requests opened through it, by repository.
     opened: Mutex<Vec<(String, ChangeRequest)>>,
+    /// What connecting says when it fails; it connects when there is nothing.
+    refuse: Mutex<Option<String>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -63,7 +65,14 @@ impl SourceKind for FakeKind {
         &["days"]
     }
 
+    fn reads_without_account(&self) -> bool {
+        true
+    }
+
     fn connect(&self, _: &ConnectionConfig, _: &dyn Secrets) -> gargouille_source::Result<Arc<dyn Connector>> {
+        if let Some(refused) = self.0.refuse.lock().unwrap().clone() {
+            return Err(gargouille_source::Error::Other(refused));
+        }
         Ok(Arc::new(FakeConnector(Arc::clone(&self.0))))
     }
 
@@ -93,7 +102,13 @@ impl SourceKind for FakeKind {
 
 impl Connector for FakeConnector {
     fn account(&self) -> BoxFuture<'_, gargouille_source::Result<Account>> {
-        Box::pin(async { Err(gargouille_source::Error::Unsupported) })
+        Box::pin(async {
+            Ok(Account {
+                login: "octo-dev".into(),
+                scopes: Vec::new(),
+                can_write: true,
+            })
+        })
     }
 
     fn poll<'a>(&'a self, _: &'a FeedConfig, state: &'a FeedState) -> BoxFuture<'a, gargouille_source::Result<Poll>> {
@@ -1063,23 +1078,69 @@ fn a_ui_state_file_of_a_newer_gargouille_is_not_read_and_left_alone(cx: &mut Tes
     starts_without_reading(cx, "version = 2\nside_panel_width = 25.0\n", false);
 }
 
-// ----- the settings window -----
+// ----- the Settings place -----
 
-/// Opens the main window on `sources`, then the settings; both windows.
-fn open_settings(
-    cx: &mut TestAppContext,
-    setup: Arc<Setup>,
-) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>, AnyWindowHandle) {
-    let (main, workspace) = open_workspace(cx, setup);
-    cx.update(|cx| workspace.update(cx, |workspace, cx| workspace.open_settings(cx)));
-    // The window opens asynchronously.
-    cx.run_until_parked();
-    let settings = cx.update(|cx| workspace.read(cx).settings_window().expect("the settings window opens"));
-    (main, workspace, settings)
+/// Opens the main window on `setup`, then the Settings place: its Connections tab.
+fn open_settings(cx: &mut TestAppContext, setup: Arc<Setup>) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>) {
+    let (window, workspace) = open_workspace(cx, setup);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("place-settings", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("connections-page").is_some() || window.try_find("settings-unreadable").is_some()
+    });
+    (window, workspace)
 }
 
 fn engine_of(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>) -> Option<usize> {
     cx.update(|cx| workspace.read(cx).engine().map(|engine| Arc::as_ptr(engine) as usize))
+}
+
+/// Clicks `id`, after a frame.
+fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<gpui_kit::ElementId>) {
+    let id = id.into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Opens the "add a connection" dialog from the Connections tab.
+fn open_add_dialog(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    click(cx, window, "add-connection");
+    wait_until(cx, window, |window, _| window.try_find("add-url-input").is_some());
+}
+
+/// Types `text` at the end of the text field `id`.
+fn type_in(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str, text: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+        window.input(text, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// The dialog's action at `index`: Cancel is 0, what it is for 1.
+fn dialog_action(index: usize) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::from(("dialog-action", index))
+}
+
+/// The value the element `id` says, once it is drawn.
+fn said(window: &Window, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
+    window
+        .try_find(id)
+        .and_then(|element| element.value().map(str::to_owned))
+}
+
+/// The row of connection `id` in the Connections tab.
+fn connection_row(id: &str) -> String {
+    format!("connection-{id}")
 }
 
 #[gpui_kit::test]
@@ -1087,24 +1148,18 @@ fn a_connection_added_in_the_settings_is_saved_its_token_kept_and_the_engine_res
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let setup = setup(&dir, &fake, "# Mine.\nversion = 1\n");
     let (sources, vault) = (setup.sources.clone(), Arc::clone(&setup.vault));
-    let (_, workspace, window) = open_settings(cx, setup);
+    let (window, workspace) = open_settings(cx, setup);
     let before = engine_of(cx, &workspace);
-    wait_until(cx, window, |window, _| window.try_find("settings-none").is_some());
+    wait_until(cx, window, |window, _| window.try_find("connections-none").is_some());
 
-    cx.update_window(window, |_, window, cx| {
-        // The kind proposes its id, `fake`; the address is completed.
-        window.click("add-url", cx);
-        window.input("example.org", cx);
-        window.click("add-token", cx);
-        window.input("s3cret", cx);
-        window.click("add-connection-button", cx);
-    })
-    .unwrap();
+    open_add_dialog(cx, window);
+    // The name is made from the address; a token is pasted.
+    type_in(cx, window, "add-url-input", "example.org");
+    type_in(cx, window, "add-token-input", "s3cret");
+    click(cx, window, dialog_action(1));
 
     wait_until(cx, window, |window, _| {
-        window
-            .try_find("token-fake")
-            .is_some_and(|token| token.value() == Some("Token in the keychain"))
+        window.try_find(connection_row("example")).is_some() && window.try_find("add-url-input").is_none()
     });
     let written = std::fs::read_to_string(&sources).unwrap();
     assert!(
@@ -1112,14 +1167,29 @@ fn a_connection_added_in_the_settings_is_saved_its_token_kept_and_the_engine_res
         "what was there stays: {written}"
     );
     assert!(written.contains("url = \"https://example.org\""), "{written}");
+    assert!(written.contains("id = \"example\""), "{written}");
     assert!(!written.contains("s3cret"), "the token is not in the file");
-    let stored = cx.update(|_| futures::executor::block_on(vault.get("fake"))).unwrap();
+    let stored = cx
+        .update(|_| futures::executor::block_on(vault.get("example")))
+        .unwrap();
     assert_eq!(stored.as_deref(), Some("s3cret"));
     cx.run_until_parked();
     assert_ne!(
         engine_of(cx, &workspace),
         before,
         "the main window runs on the new sources"
+    );
+    assert_eq!(
+        tabs(cx, window),
+        [("Connections".to_owned(), true)],
+        "the settings stay as they were"
+    );
+    // The tab carried over to the new engine's frame still opens what it shows.
+    click(cx, window, connection_row("example"));
+    wait_until(cx, window, |window, _| window.try_find("account-row").is_some());
+    assert_eq!(
+        tabs(cx, window),
+        [("Connections".to_owned(), false), ("example.org".to_owned(), true)]
     );
 }
 
@@ -1163,30 +1233,31 @@ fn a_connection_takes_its_token_from_the_login_of_the_forges_cli(cx: &mut TestAp
     fake_login_cli(&dir, "example.org", "cli-t0ken", 0);
     let setup = setup(&dir, &fake, "version = 1\n");
     let (sources, vault) = (setup.sources.clone(), Arc::clone(&setup.vault));
-    let (_, _, window) = open_settings(cx, setup);
-    wait_until(cx, window, |window, _| window.try_find("settings-none").is_some());
+    let (window, _) = open_settings(cx, setup);
+    open_add_dialog(cx, window);
 
     cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
         assert_eq!(
-            window.find("add-from-login-cli").label(),
+            window.find("add-auth-choice-0").label(),
             Some("Use your fake-cli login"),
+            "offered first, and chosen"
         );
-        window.click("add-url", cx);
-        window.input("example.org", cx);
-        // Nothing typed in the token field.
-        window.click("add-from-login-cli", cx);
+        assert!(window.try_find("add-token-input").is_none(), "nothing to paste");
     })
     .unwrap();
+    type_in(cx, window, "add-url-input", "example.org");
+    click(cx, window, dialog_action(1));
 
     wait_until(cx, window, |window, _| {
-        window
-            .try_find("token-fake")
-            .is_some_and(|token| token.value() == Some("Token in the keychain"))
+        window.try_find(connection_row("example")).is_some()
     });
     let written = std::fs::read_to_string(&sources).unwrap();
     assert!(written.contains("url = \"https://example.org\""), "{written}");
     assert!(!written.contains("cli-t0ken"), "the token is not in the file");
-    let stored = cx.update(|_| futures::executor::block_on(vault.get("fake"))).unwrap();
+    let stored = cx
+        .update(|_| futures::executor::block_on(vault.get("example")))
+        .unwrap();
     assert_eq!(stored.as_deref(), Some("cli-t0ken"));
 }
 
@@ -1196,19 +1267,18 @@ fn a_cli_without_a_login_for_the_host_adds_nothing(cx: &mut TestAppContext) {
     fake_login_cli(&dir, "elsewhere.org", "cli-t0ken", 0);
     let setup = setup(&dir, &fake, "version = 1\n");
     let sources = setup.sources.clone();
-    let (_, _, window) = open_settings(cx, setup);
-    cx.update_window(window, |_, window, cx| {
-        window.click("add-url", cx);
-        window.input("example.org", cx);
-        window.click("add-from-login-cli", cx);
-    })
-    .unwrap();
-    wait_until(cx, window, |window, _| window.try_find("add-error").is_some());
+    let (window, _) = open_settings(cx, setup);
+    open_add_dialog(cx, window);
+    type_in(cx, window, "add-url-input", "example.org");
+    click(cx, window, dialog_action(1));
+    let error = child_of("add-auth", "error");
+    wait_until(cx, window, |window, _| window.try_find(error.clone()).is_some());
     cx.update_window(window, |_, window, _| {
         assert_eq!(
-            window.find("add-error").value(),
+            said(window, error.clone()).as_deref(),
             Some("fake-cli has no login for example.org. Log in with fake-cli first, or paste a token.")
         );
+        assert!(window.try_find("add-url-input").is_some(), "the dialog stays open");
     })
     .unwrap();
     assert_eq!(
@@ -1224,26 +1294,27 @@ fn the_token_read_from_the_cli_goes_to_the_connection_it_was_read_for(cx: &mut T
     fake_login_cli(&dir, "example.org", "cli-t0ken", 1);
     let setup = setup(&dir, &fake, "version = 1\n");
     let (sources, vault) = (setup.sources.clone(), Arc::clone(&setup.vault));
-    let (_, _, window) = open_settings(cx, setup);
+    let (window, _) = open_settings(cx, setup);
+    open_add_dialog(cx, window);
+    type_in(cx, window, "add-url-input", "example.org");
     cx.update_window(window, |_, window, cx| {
-        window.click("add-url", cx);
-        window.input("example.org", cx);
-        window.click("add-from-login-cli", cx);
+        window.render_frame(cx);
+        window.click(dialog_action(1), cx);
         // Changed while the tool answers: the token read for example.org goes nowhere else.
-        window.click("add-url", cx);
+        window.click("add-url-input", cx);
         window.input(".evil", cx);
     })
     .unwrap();
 
     wait_until(cx, window, |window, _| {
-        window
-            .try_find("token-fake")
-            .is_some_and(|token| token.value() == Some("Token in the keychain"))
+        window.try_find(connection_row("example")).is_some()
     });
     let written = std::fs::read_to_string(&sources).unwrap();
     assert!(written.contains("url = \"https://example.org\""), "{written}");
     assert!(!written.contains("evil"), "{written}");
-    let stored = cx.update(|_| futures::executor::block_on(vault.get("fake"))).unwrap();
+    let stored = cx
+        .update(|_| futures::executor::block_on(vault.get("example")))
+        .unwrap();
     assert_eq!(stored.as_deref(), Some("cli-t0ken"));
 }
 
@@ -1252,19 +1323,18 @@ fn an_invalid_connection_is_refused_before_the_cli_is_asked(cx: &mut TestAppCont
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     fake_login_cli(&dir, "example.org", "cli-t0ken", 0);
     let setup = setup(&dir, &fake, "version = 1\n");
-    let (_, _, window) = open_settings(cx, setup);
-    cx.update_window(window, |_, window, cx| {
-        window.click("add-url", cx);
-        window.input("example.org", cx);
-        window.click("add-id", cx);
-        window.input(" two", cx);
-        window.click("add-from-login-cli", cx);
-    })
-    .unwrap();
-    wait_until(cx, window, |window, _| window.try_find("add-error").is_some());
+    let (window, _) = open_settings(cx, setup);
+    open_add_dialog(cx, window);
+    type_in(cx, window, "add-url-input", "example.org");
+    // The name is under Advanced.
+    click(cx, window, child_of("add-advanced", "header"));
+    type_in(cx, window, "add-name-input", " two");
+    click(cx, window, dialog_action(1));
+    let error = child_of("add-name-field", "error");
+    wait_until(cx, window, |window, _| window.try_find(error.clone()).is_some());
     cx.update_window(window, |_, window, _| {
         assert_eq!(
-            window.find("add-error").value(),
+            said(window, error.clone()).as_deref(),
             Some("The name takes letters, digits, - and _.")
         );
     })
@@ -1275,11 +1345,92 @@ fn an_invalid_connection_is_refused_before_the_cli_is_asked(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn no_login_cli_is_offered_when_it_is_not_installed(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let (_, _, window) = open_settings(cx, setup(&dir, &fake, "version = 1\n"));
-    wait_until(cx, window, |window, _| window.try_find("settings-none").is_some());
+    let (window, _) = open_settings(cx, setup(&dir, &fake, "version = 1\n"));
+    open_add_dialog(cx, window);
     cx.update_window(window, |_, window, _| {
-        assert!(window.try_find("add-token").is_some());
-        assert!(window.try_find("add-from-login-cli").is_none());
+        assert_eq!(window.find("add-auth-choice-0").label(), Some("Paste a token"));
+        assert_eq!(window.find("add-auth-choice-1").label(), Some("No account"));
+        assert!(window.try_find("add-auth-choice-2").is_none());
+        assert!(window.try_find("add-token-input").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_connection_is_tested_before_it_is_added_and_the_cli_runs_once(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    fake_login_cli(&dir, "example.org", "cli-t0ken", 0);
+    let setup = setup(&dir, &fake, SOURCES);
+    let (sources, vault) = (setup.sources.clone(), Arc::clone(&setup.vault));
+    let (window, _) = open_settings(cx, setup);
+    open_add_dialog(cx, window);
+    type_in(cx, window, "add-url-input", "example.org");
+    click(cx, window, "add-test");
+    wait_until(cx, window, |window, _| {
+        said(window, "add-test-result").as_deref() == Some("Signed in as octo-dev · can write")
+    });
+    assert!(login_cli_ran(&dir), "the token was read to test it");
+    std::fs::remove_file(dir.0.join("bin").join("ran")).unwrap();
+    assert!(
+        !std::fs::read_to_string(&sources).unwrap().contains("example.org"),
+        "a test writes nothing"
+    );
+
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find(connection_row("example")).is_some()
+    });
+    assert!(!login_cli_ran(&dir), "the token read for the test is the one added");
+    let stored = cx
+        .update(|_| futures::executor::block_on(vault.get("example")))
+        .unwrap();
+    assert_eq!(stored.as_deref(), Some("cli-t0ken"));
+}
+
+/// A forge read only with an account: the fake kind, under another id, without public data.
+struct Private(FakeKind);
+
+impl SourceKind for Private {
+    fn identity(&self) -> gargouille_model::SourceIdentity {
+        gargouille_model::SourceIdentity {
+            id: "private",
+            ..self.0.identity()
+        }
+    }
+
+    fn id(&self) -> &'static str {
+        "private"
+    }
+
+    fn feed_kinds(&self) -> &'static [FeedKind] {
+        self.0.feed_kinds()
+    }
+
+    fn connect(
+        &self,
+        connection: &ConnectionConfig,
+        secrets: &dyn Secrets,
+    ) -> gargouille_source::Result<Arc<dyn Connector>> {
+        self.0.connect(connection, secrets)
+    }
+}
+
+#[gpui_kit::test]
+fn a_forge_read_with_an_account_offers_no_public_data(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, "version = 1\n");
+    let mut setup = Arc::try_unwrap(setup).ok().unwrap();
+    setup.kinds.push(Arc::new(Private(FakeKind(Arc::clone(&fake)))));
+    let (window, _) = open_settings(cx, Arc::new(setup));
+    open_add_dialog(cx, window);
+    click(cx, window, gpui_kit::ElementId::from(("add-kind", 1usize)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("add-auth-choice-0").is_none(),
+            "nothing to choose: a token"
+        );
+        assert!(window.try_find("add-token-input").is_some());
     })
     .unwrap();
 }
@@ -1289,19 +1440,14 @@ fn a_connection_without_a_token_is_refused(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let setup = setup(&dir, &fake, "version = 1\n");
     let sources = setup.sources.clone();
-    let (_, _, window) = open_settings(cx, setup);
-    cx.update_window(window, |_, window, cx| {
-        window.click("add-url", cx);
-        window.input("example.org", cx);
-        window.click("add-connection-button", cx);
-    })
-    .unwrap();
-    wait_until(cx, window, |window, _| window.try_find("add-error").is_some());
+    let (window, _) = open_settings(cx, setup);
+    open_add_dialog(cx, window);
+    type_in(cx, window, "add-url-input", "example.org");
+    click(cx, window, dialog_action(1));
+    let error = child_of("add-token-field", "error");
+    wait_until(cx, window, |window, _| window.try_find(error.clone()).is_some());
     cx.update_window(window, |_, window, _| {
-        assert_eq!(
-            window.find("add-error").value(),
-            Some("A token is needed, or choose public data only.")
-        );
+        assert_eq!(said(window, error.clone()).as_deref(), Some("A token is needed."));
     })
     .unwrap();
     assert_eq!(
@@ -1312,30 +1458,71 @@ fn a_connection_without_a_token_is_refused(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_public_connection_is_added_without_a_token(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, "version = 1\n");
+    let (sources, vault) = (setup.sources.clone(), Arc::clone(&setup.vault));
+    let (window, _) = open_settings(cx, setup);
+    open_add_dialog(cx, window);
+    type_in(cx, window, "add-url-input", "example.org");
+    click(cx, window, "add-auth-choice-1");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find(connection_row("example")).is_some()
+    });
+    let written = std::fs::read_to_string(&sources).unwrap();
+    assert!(written.contains("auth = \"none\""), "{written}");
+    let stored = cx
+        .update(|_| futures::executor::block_on(vault.get("example")))
+        .unwrap();
+    assert_eq!(stored, None);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said(window, "connection-access-example").as_deref(),
+            Some("Read only"),
+            "public data only"
+        );
+    })
+    .unwrap();
+}
+
+/// Opens connection `id`'s tab from its row in the Connections tab.
+fn open_connection(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    wait_until(cx, window, |window, _| window.try_find(connection_row(id)).is_some());
+    click(cx, window, connection_row(id));
+    wait_until(cx, window, |window, _| window.try_find("account-row").is_some());
+}
+
+#[gpui_kit::test]
 fn removing_a_connection_removes_its_feeds_and_tokens_once_confirmed(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let setup = setup(&dir, &fake, SOURCES);
     let (sources, vault) = (setup.sources.clone(), Arc::clone(&setup.vault));
     cx.update(|_| futures::executor::block_on(vault.set("fake:write".into(), "w".into())))
         .unwrap();
-    let (_, _, window) = open_settings(cx, setup);
-    wait_until(cx, window, |window, _| {
-        window
-            .try_find("token-fake")
-            .is_some_and(|token| token.value() == Some("Public data, no token"))
-    });
+    let (window, _) = open_settings(cx, setup);
+    open_connection(cx, window, "fake");
 
-    cx.update_window(window, |_, window, cx| window.click("remove-fake", cx))
-        .unwrap();
+    let items = menu_items(cx, window, "account-more");
+    assert_eq!(
+        labels(&items),
+        ["Remove connection…"],
+        "a public connection has no token to replace"
+    );
+    click(cx, window, items[0].1.clone());
     wait_until(cx, window, |window, _| window.try_find("ok").is_some());
     assert!(
         std::fs::read_to_string(&sources).unwrap().contains("[[connection]]"),
         "not before confirming"
     );
-    cx.update_window(window, |_, window, cx| window.click("ok", cx))
-        .unwrap();
+    click(cx, window, "ok");
 
-    wait_until(cx, window, |window, _| window.try_find("settings-none").is_some());
+    wait_until(cx, window, |window, _| window.try_find("account-row").is_none());
+    assert_eq!(
+        tabs(cx, window),
+        [("Connections".to_owned(), true)],
+        "its tab goes with it"
+    );
     let written = std::fs::read_to_string(&sources).unwrap();
     assert!(
         !written.contains("[[connection]]") && !written.contains("[[feed]]"),
@@ -1349,37 +1536,278 @@ fn removing_a_connection_removes_its_feeds_and_tokens_once_confirmed(cx: &mut Te
 #[gpui_kit::test]
 fn settings_open_from_a_failed_start(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let (main, workspace) = open_workspace(cx, setup(&dir, &fake, "[[connection]]\nid = \"x\"\n"));
-    cx.update_window(main, |_, window, cx| window.click("engine-failed-settings", cx))
-        .unwrap();
-    // The window opens asynchronously.
-    cx.run_until_parked();
-    let settings = cx.update(|cx| workspace.read(cx).settings_window());
-    let settings = settings.expect("the settings window opens");
-    wait_until(cx, settings, |window, _| {
-        window.try_find("settings-unreadable").is_some()
-    });
+    let (window, _) = open_workspace(cx, setup(&dir, &fake, "[[connection]]\nid = \"x\"\n"));
+    click(cx, window, "engine-failed-settings");
+    wait_until(cx, window, |window, _| window.try_find("settings-unreadable").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("place-settings").selected(),
+            Some(true),
+            "the Settings place"
+        );
+        assert!(window.try_find("settings-panel").is_some(), "its sections");
+    })
+    .unwrap();
+    assert_eq!(tabs(cx, window), [("Connections".to_owned(), true)]);
 }
 
 #[gpui_kit::test]
-fn the_settings_shortcut_opens_one_settings_window(cx: &mut TestAppContext) {
+fn the_settings_shortcut_shows_the_settings_place(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let (main, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    let (window, _) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     let windows = cx.update(|cx| cx.windows().len());
     for _ in 0..2 {
-        cx.update_window(main, |_, window, cx| {
+        cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             window.dispatch_action(Box::new(OpenSettings), cx);
         })
         .unwrap();
         cx.run_until_parked();
     }
-    assert!(cx.update(|cx| workspace.read(cx).settings_window()).is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("place-settings").selected(), Some(true));
+    })
+    .unwrap();
     assert_eq!(
-        cx.update(|cx| cx.windows().len()),
-        windows + 1,
-        "the second time brings it forward"
+        tabs(cx, window),
+        [("Connections".to_owned(), true)],
+        "the second time opens nothing more"
     );
+    assert_eq!(cx.update(|cx| cx.windows().len()), windows, "no other window");
+}
+
+#[gpui_kit::test]
+fn the_side_panels_sections_open_their_tabs(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    let sections = ["connections", "providers", "agents", "appearance", "notifications"];
+    cx.update_window(window, |_, window, _| {
+        let names: Vec<_> = sections
+            .iter()
+            .map(|id| {
+                window
+                    .find(format!("settings-section-{id}"))
+                    .label()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            names,
+            ["Connections", "AI providers", "Agents", "Appearance", "Notifications"]
+        );
+        assert_eq!(window.find("settings-section-connections").selected(), Some(true));
+    })
+    .unwrap();
+    for (id, name) in [
+        ("providers", "AI providers"),
+        ("agents", "Agents"),
+        ("appearance", "Appearance"),
+    ] {
+        click(cx, window, format!("settings-section-{id}"));
+        cx.update_window(window, |_, window, _| {
+            assert!(
+                window.try_find(format!("settings-{id}-later")).is_some(),
+                "{id}: comes later"
+            );
+            assert_eq!(window.find(format!("settings-section-{id}")).selected(), Some(true));
+            assert_eq!(window.find("settings-section-connections").selected(), Some(false));
+        })
+        .unwrap();
+        assert_eq!(
+            tabs(cx, window).last(),
+            Some(&(name.to_owned(), true)),
+            "{id}: its own tab"
+        );
+    }
+    click(cx, window, "settings-section-connections");
+    assert_eq!(
+        tabs(cx, window),
+        [
+            ("Connections".to_owned(), true),
+            ("AI providers".to_owned(), false),
+            ("Agents".to_owned(), false),
+            ("Appearance".to_owned(), false)
+        ],
+        "chosen again: its tab, not another"
+    );
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find("details-region").is_none(),
+            "a settings page has no details"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_connections_row_opens_its_tab(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| {
+        window.try_find(connection_row("fake")).is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        let row = window.find(connection_row("fake"));
+        assert_eq!(row.label(), Some("example.com"), "named by its host");
+        assert!(
+            said(window, "connection-access-fake").as_deref() == Some("Read only"),
+            "public data only"
+        );
+    })
+    .unwrap();
+    open_connection(cx, window, "fake");
+    assert_eq!(
+        tabs(cx, window),
+        [("Connections".to_owned(), false), ("example.com".to_owned(), true)]
+    );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("settings-section-connections").selected(),
+            Some(true),
+            "its section"
+        );
+        assert_eq!(window.find("feed-inbox").label(), Some("inbox"), "its feeds");
+    })
+    .unwrap();
+    // Its chevron opens the same tab.
+    click(cx, window, "settings-section-connections");
+    click(cx, window, "connection-open-fake");
+    assert_eq!(
+        tabs(cx, window),
+        [("Connections".to_owned(), false), ("example.com".to_owned(), true)]
+    );
+}
+
+#[gpui_kit::test]
+fn an_empty_inbox_offers_to_add_a_connection(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, _) = open_workspace(cx, setup(&dir, &fake, "version = 1\n"));
+    wait_until(cx, window, |window, _| {
+        window.try_find("inbox-add-connection").is_some()
+    });
+    click(cx, window, "inbox-add-connection");
+    wait_until(cx, window, |window, _| window.try_find("add-url-input").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("place-settings").selected(),
+            Some(true),
+            "the Settings place"
+        );
+        assert!(
+            window.try_find("connections-none").is_some(),
+            "the Connections under it"
+        );
+    })
+    .unwrap();
+    assert_eq!(tabs(cx, window), [("Connections".to_owned(), true)]);
+    assert!(
+        focused(cx, window, &"add-url-input".into()),
+        "the first field to type in has the focus"
+    );
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("add-url-input").is_none());
+}
+
+#[gpui_kit::test]
+fn a_connections_error_shows_in_its_row_and_its_token_is_replaced(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.refuse.lock().unwrap() = Some("the token was refused".into());
+    let setup = setup(
+        &dir,
+        &fake,
+        "version = 1\n\n[[connection]]\nid = \"fake\"\nkind = \"fake\"\nurl = \"https://example.com\"\n",
+    );
+    let vault = Arc::clone(&setup.vault);
+    cx.update(|_| futures::executor::block_on(vault.set("fake".into(), "old".into())))
+        .unwrap();
+    let (window, workspace) = open_settings(cx, setup);
+    wait_until(cx, window, |window, _| {
+        said(window, "connection-problem-fake").as_deref() == Some("the token was refused")
+    });
+    let before = engine_of(cx, &workspace);
+    *fake.refuse.lock().unwrap() = None;
+    click(cx, window, "connection-fix-fake");
+    wait_until(cx, window, |window, _| window.try_find("token-input").is_some());
+    assert!(focused(cx, window, &"token-input".into()));
+    assert_eq!(
+        tabs(cx, window),
+        [("Connections".to_owned(), true)],
+        "the button does not open the connection too"
+    );
+    type_in(cx, window, "token-input", "new");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find("token-input").is_none() && window.try_find("connection-problem-fake").is_none()
+    });
+    let stored = cx.update(|_| futures::executor::block_on(vault.get("fake"))).unwrap();
+    assert_eq!(stored.as_deref(), Some("new"));
+    assert_ne!(engine_of(cx, &workspace), before, "the engine connects again with it");
+}
+
+#[gpui_kit::test]
+fn the_replace_token_dialog_closes_on_escape_with_the_login_tool_chosen(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    fake_login_cli(&dir, "example.com", "cli-t0ken", 0);
+    *fake.refuse.lock().unwrap() = Some("the token was refused".into());
+    let setup = setup(&dir, &fake, TOKEN_SOURCES);
+    let vault = Arc::clone(&setup.vault);
+    cx.update(|_| futures::executor::block_on(vault.set("fake".into(), "old".into())))
+        .unwrap();
+    let (window, _) = open_settings(cx, setup);
+    wait_until(cx, window, |window, _| window.try_find("connection-fix-fake").is_some());
+    click(cx, window, "connection-fix-fake");
+    wait_until(cx, window, |window, _| window.try_find("token-choice").is_some());
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("token-choice").is_none());
+}
+
+/// A connection with a token, as the add dialog writes it.
+const TOKEN_SOURCES: &str =
+    "version = 1\n\n[[connection]]\nid = \"fake\"\nkind = \"fake\"\nurl = \"https://example.com\"\n";
+
+#[gpui_kit::test]
+fn a_connection_keeps_its_login_after_a_change(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, TOKEN_SOURCES);
+    let vault = Arc::clone(&setup.vault);
+    cx.update(|_| futures::executor::block_on(vault.set("fake".into(), "t".into())))
+        .unwrap();
+    let (window, _) = open_settings(cx, setup);
+    let signed = |window: &Window| {
+        said(window, child_of("connection-fake", "description")).is_some_and(|about| about.starts_with("octo-dev"))
+            && said(window, "connection-access-fake").as_deref() == Some("Can write")
+    };
+    wait_until(cx, window, |window, _| signed(window));
+    open_connection(cx, window, "fake");
+    click(cx, window, "add-feed");
+    wait_until(cx, window, |window, _| window.try_find("feed-name").is_some());
+    type_in(cx, window, "feed-name", "Team inbox");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("feed-team-inbox").is_some());
+    click(cx, window, "settings-section-connections");
+    wait_until(cx, window, |window, _| signed(window));
+}
+
+#[gpui_kit::test]
+fn two_connection_tabs_show_each_its_own_mark(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let sources = format!(
+        "{SOURCES}\n[[connection]]\nid = \"other\"\nkind = \"fake\"\nurl = \"https://example.net\"\nauth = \"none\"\n"
+    );
+    let (window, _) = open_settings(cx, setup(&dir, &fake, &sources));
+    open_connection(cx, window, "fake");
+    click(cx, window, "settings-section-connections");
+    open_connection(cx, window, "other");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-tab-mark-fake").is_some());
+        assert!(window.try_find("settings-tab-mark-other").is_some());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -1387,39 +1815,26 @@ fn a_feed_added_in_the_settings_is_saved_with_its_settings(cx: &mut TestAppConte
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let setup = setup(&dir, &fake, SOURCES);
     let sources = setup.sources.clone();
-    let (_, workspace, window) = open_settings(cx, setup);
+    let (window, workspace) = open_settings(cx, setup);
     let before = engine_of(cx, &workspace);
-    wait_until(cx, window, |window, _| window.try_find("add-feed-fake").is_some());
+    open_connection(cx, window, "fake");
 
-    cx.update_window(window, |_, window, cx| window.click("add-feed-fake", cx))
-        .unwrap();
+    click(cx, window, "add-feed");
     wait_until(cx, window, |window, _| window.try_find("feed-name").is_some());
-    cx.update_window(window, |_, window, cx| {
-        window.click("feed-add", cx);
-    })
-    .unwrap();
+    click(cx, window, dialog_action(1));
+    let error = child_of("feed-name-field", "error");
     wait_until(cx, window, |window, _| {
-        window
-            .try_find("feed-error")
-            .and_then(|error| error.value().map(str::to_owned))
-            .as_deref()
-            == Some("The feed needs a name.")
+        said(window, error.clone()).as_deref() == Some("The feed needs a name.")
     });
 
-    cx.update_window(window, |_, window, cx| {
-        window.click("feed-name", cx);
-        window.input("Team inbox", cx);
-        window.click("feed-option-days", cx);
-        window.input("7", cx);
-        window.click("feed-add", cx);
+    type_in(cx, window, "feed-name", "Team inbox");
+    type_in(cx, window, "feed-option-days", "7");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("feed-team-inbox").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("feed-name").is_none(), "the dialog closes");
     })
     .unwrap();
-    wait_until(cx, window, |window, _| window.try_find("feed-team-inbox").is_some());
-    assert!(
-        cx.update_window(window, |_, window, _| window.try_find("feed-name").is_none())
-            .unwrap(),
-        "the form closes"
-    );
     let written = std::fs::read_to_string(&sources).unwrap();
     assert!(written.contains("id = \"team-inbox\""), "{written}");
     assert!(written.contains("name = \"Team inbox\""), "{written}");
@@ -1433,9 +1848,8 @@ fn a_feed_removed_in_the_settings_leaves_its_connection(cx: &mut TestAppContext)
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let setup = setup(&dir, &fake, SOURCES);
     let sources = setup.sources.clone();
-    let (_, _, window) = open_settings(cx, setup);
-    wait_until(cx, window, |window, _| window.try_find("remove-feed-inbox").is_some());
-
+    let (window, _) = open_settings(cx, setup);
+    open_connection(cx, window, "fake");
     cx.update_window(window, |_, window, _| {
         assert_eq!(
             window.find("feed-inbox").label(),
@@ -1444,8 +1858,9 @@ fn a_feed_removed_in_the_settings_leaves_its_connection(cx: &mut TestAppContext)
         );
     })
     .unwrap();
-    cx.update_window(window, |_, window, cx| window.click("remove-feed-inbox", cx))
-        .unwrap();
+    let items = menu_items(cx, window, "feed-more-inbox");
+    assert_eq!(labels(&items), ["Remove"]);
+    click(cx, window, items[0].1.clone());
     wait_until(cx, window, |window, _| window.try_find("feed-inbox").is_none());
     let written = std::fs::read_to_string(&sources).unwrap();
     assert!(
@@ -1455,11 +1870,6 @@ fn a_feed_removed_in_the_settings_leaves_its_connection(cx: &mut TestAppContext)
 }
 
 // ----- review of #182: shortcuts across transitions, saving the width, breadcrumbs -----
-
-/// The settings window, while it is open.
-fn settings_window(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>) -> Option<AnyWindowHandle> {
-    cx.update(|cx| workspace.read(cx).settings_window())
-}
 
 /// The window's shortcuts reach the workspace: the places, the tabs (with two open), closing a
 /// tab, the settings.
@@ -1483,11 +1893,16 @@ fn the_shortcuts_work(cx: &mut TestAppContext, window: AnyWindowHandle, workspac
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
     assert_eq!(tabs(cx, window).len(), open.len() - 1, "closing the tab");
 
-    assert!(settings_window(cx, workspace).is_none());
     let settings = if cfg!(target_os = "macos") { "cmd-," } else { "ctrl-," };
     cx.simulate_keystrokes(window, settings);
     cx.run_until_parked();
-    assert!(settings_window(cx, workspace).is_some(), "the settings' shortcut");
+    let shown = cx.update(|cx| {
+        workspace
+            .read(cx)
+            .shell()
+            .is_some_and(|shell| shell.read(cx).place() == gargouille::shell::Place::Settings)
+    });
+    assert!(shown, "the settings' shortcut");
 }
 
 /// Opens items 1 and 3 from the inbox, in two tabs: the inbox's list has the focus.
@@ -4327,6 +4742,12 @@ fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAp
     .unwrap();
     wait_until(cx, window, |window, _| open_menu(window).is_empty());
     wait_until(cx, window, |_, _| fake.done.lock().unwrap().contains(&key(2)));
+    // A menu is made when it opens: wait until the window knows the item is done (the inbox and
+    // the conversation's items change in the same batch), or it may still offer "Mark done".
+    wait_until(cx, window, |_, cx| {
+        let inbox = workspace.read(cx).inbox(cx).unwrap().read(cx).live_query().read(cx);
+        inbox.rows().iter().any(|row| row.key == key(2) && row.done)
+    });
 
     // The keyboard: Shift+F10 on the chip gives the same menu, now saying it is done; Enter opens
     // the item in its tab.

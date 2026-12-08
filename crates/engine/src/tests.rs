@@ -606,6 +606,40 @@ fn the_account_of_a_connection_is_asked_to_its_source() {
 }
 
 #[test]
+fn a_connection_not_saved_is_tested_with_the_token_given_and_left_out() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start_idle(&dir, &script);
+    // Its own connections connected first: they tell the fake their token too.
+    futures::executor::block_on(engine.account("fake".into())).unwrap();
+    let connection: ConnectionConfig =
+        toml::from_str("id = \"new\"\nkind = \"fake\"\nurl = \"https://example.org\"\n").unwrap();
+    let account =
+        futures::executor::block_on(engine.test_connection(connection.clone(), Some("t0ken".into()))).unwrap();
+    assert_eq!(account.login, "me");
+    assert_eq!(
+        script.tokens_seen.lock().unwrap().as_deref(),
+        Some("t0ken"),
+        "connected with it"
+    );
+    assert!(
+        matches!(
+            futures::executor::block_on(engine.account("new".into())),
+            Err(Error::NotConnected(_))
+        ),
+        "nothing is kept of it"
+    );
+    let unknown = ConnectionConfig {
+        kind: "nope".into(),
+        ..connection
+    };
+    assert!(matches!(
+        futures::executor::block_on(engine.test_connection(unknown, None)),
+        Err(Error::Config(_))
+    ));
+}
+
+#[test]
 fn done_on_an_item_no_feed_lists_with_a_thread_tells_the_source_nothing() {
     let dir = TempDir::new();
     let script = Arc::new(Script::default());

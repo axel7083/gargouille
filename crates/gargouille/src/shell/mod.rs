@@ -229,10 +229,13 @@ impl Shell {
         ];
         let mut tabs = Tabs::default();
         let active = carry.active;
-        if !carry.tabs.is_empty() {
-            // The pages carried over show who each connection signs in as, asked to this engine.
-            settings.update(cx, |settings, cx| settings.check_all_once(cx));
-        }
+        // The pages carried over show what this engine says: who each connection signs in as,
+        // what the agents say of themselves.
+        settings.update(cx, |settings, cx| {
+            for tab in &carry.tabs {
+                settings.shown(tab.page(), cx);
+            }
+        });
         for tab in carry.tabs {
             tabs.push(OpenTab::Settings(tab));
         }

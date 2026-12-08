@@ -1,5 +1,5 @@
-//! A settings tab's page: the connections, one connection (its account and feeds), or a section
-//! still to come.
+//! A settings tab's page: the connections, one connection (its account and feeds), the agents
+//! and one agent (in `agents_page`), or a section still to come.
 
 use std::rc::Rc;
 
@@ -19,9 +19,9 @@ use crate::text;
 
 /// The page of a settings tab, drawn from the shared [`Settings`].
 pub struct SettingsPageView {
-    settings: Entity<Settings>,
+    pub(super) settings: Entity<Settings>,
     page: SettingsPage,
-    open: OpenPage,
+    pub(super) open: OpenPage,
     _settings: Subscription,
 }
 
@@ -47,17 +47,17 @@ impl SettingsPageView {
 }
 
 /// An element id made of a name and a connection's or a feed's id.
-fn eid(name: &str, id: &str) -> ElementId {
+pub(super) fn eid(name: &str, id: &str) -> ElementId {
     ElementId::Name(format!("{name}-{id}").into())
 }
 
 /// A quiet fact at the end of a row: "Read only".
-fn note(id: ElementId, line: SharedString) -> Label {
+pub(super) fn note(id: ElementId, line: SharedString) -> Label {
     Label::secondary(line).id(id)
 }
 
 /// A line saying what is wrong, in the row it is about.
-fn problem_line(id: ElementId, line: SharedString, cx: &App) -> Label {
+pub(super) fn problem_line(id: ElementId, line: SharedString, cx: &App) -> Label {
     Label::new(line)
         .id(id)
         .typography(Typography::Sm)
@@ -454,6 +454,8 @@ impl Render for SettingsPageView {
         let content = match &self.page {
             SettingsPage::Section(Section::Connections) => self.connections(settings, cx),
             SettingsPage::Connection(id) => self.connection(settings, id, cx),
+            SettingsPage::Section(Section::Agents) => self.agents(settings, cx),
+            SettingsPage::Agent(id) => self.agent(settings, id, cx),
             SettingsPage::Section(section) => {
                 let id = section.id();
                 div()

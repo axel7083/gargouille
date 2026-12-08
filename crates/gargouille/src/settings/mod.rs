@@ -1,21 +1,25 @@
 //! The Settings place: its side panel lists the sections ([`Section`]), each opening its own tab
-//! ([`SettingsPage`]), and a connection opened from the Connections gets a tab of its own.
+//! ([`SettingsPage`]), and a connection opened from the Connections, or an agent from the
+//! Agents, gets a tab of its own.
 //!
 //! What the pages show comes from [`Settings`]: `sources.toml`, which tokens the keychain holds,
-//! what the running engine says of each connection and who its token belongs to. A change (a
-//! connection added in its dialog, a feed removed) is written through `SourcesFile` and the vault,
-//! then the engine starts again on it; the settings and their tabs stay.
+//! what the running engine says of each connection and who its token belongs to; `agents.toml`,
+//! and what each agent says of itself. A change (a connection added in its dialog, a feed removed,
+//! a default agent) is written through `SourcesFile`, `AgentsFile` and the vault, then the engine
+//! starts again on it; the settings and their tabs stay.
 
+mod agents;
+mod agents_page;
 mod connection;
 mod feeds;
 mod layout;
 mod page;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gargouille_engine::{ConnectionStatus, Engine, SourcesConfig, SourcesFile, account};
+use gargouille_engine::{AgentsConfig, ConnectionStatus, Engine, SourcesConfig, SourcesFile, account};
 use gargouille_model::Timestamp;
 use gargouille_source::{Auth, ConnectionConfig, FeedConfig, TokenUse};
 use gargouille_ui::{
@@ -25,6 +29,8 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, SharedString, Subscription, Task, WeakEntity, Window, div};
 
+use self::agents::AgentCheck;
+pub use self::agents::{add_agent, confirm_remove_agent};
 pub use self::connection::{add_connection, replace_token};
 pub use self::feeds::add_feed;
 pub use self::page::SettingsPageView;
@@ -85,13 +91,15 @@ impl Section {
     }
 }
 
-/// What a settings tab shows: a section, or one connection.
+/// What a settings tab shows: a section, one connection or one agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsPage {
     /// A section's page.
     Section(Section),
     /// The connection with this id: its account and feeds.
     Connection(String),
+    /// The agent with this id: how it reaches its model, what it supports.
+    Agent(String),
 }
 
 impl SettingsPage {
@@ -101,6 +109,7 @@ impl SettingsPage {
         match self {
             Self::Section(section) => *section,
             Self::Connection(_) => Section::Connections,
+            Self::Agent(_) => Section::Agents,
         }
     }
 }
@@ -129,7 +138,8 @@ enum Check {
 }
 
 /// What the settings show, shared by every settings tab, whatever the engine: `sources.toml`,
-/// the tokens kept, and what the running engine says of each connection.
+/// the tokens kept, and what the running engine says of each connection; `agents.toml`, and what
+/// each agent says of itself.
 pub struct Settings {
     setup: Arc<Setup>,
     workspace: WeakEntity<Workspace>,
@@ -148,6 +158,14 @@ pub struct Settings {
     removing: Option<Task<()>>,
     /// Following the running engine's status.
     status_changes: Option<Subscription>,
+    /// What `agents.toml` says, with Gargouille's own agents, or why it cannot be read.
+    agents: Result<AgentsConfig, SharedString>,
+    /// The agents whose program was found.
+    installed: HashSet<String>,
+    /// What each agent said about itself, asked to the running engine.
+    agent_checks: HashMap<String, AgentCheck>,
+    /// The agent checks in flight, by agent; a new one replaces (cancels) the last.
+    agent_checking: HashMap<String, Task<()>>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -172,6 +190,10 @@ impl Settings {
             lookup: None,
             removing: None,
             status_changes: None,
+            agents: Err(SharedString::default()),
+            installed: HashSet::new(),
+            agent_checks: HashMap::new(),
+            agent_checking: HashMap::new(),
         };
         settings.reload(cx);
         settings
@@ -185,6 +207,8 @@ impl Settings {
         self.engine = engine;
         self.checks.clear();
         self.checking.clear();
+        self.agent_checks.clear();
+        self.agent_checking.clear();
         cx.notify();
     }
 
@@ -198,12 +222,13 @@ impl Settings {
     }
 
     /// Where, among tabs showing `pages` in order, those of connections no longer in
-    /// `sources.toml` are: to close them.
+    /// `sources.toml`, and of agents no longer configured, are: to close them.
     pub(crate) fn gone<'a>(&self, pages: impl Iterator<Item = Option<&'a SettingsPage>>) -> Vec<usize> {
         pages
             .enumerate()
             .filter_map(|(index, page)| match page {
                 Some(SettingsPage::Connection(id)) if self.connection(id).is_none() => Some(index),
+                Some(SettingsPage::Agent(id)) if self.agents.is_ok() && self.agent(id).is_none() => Some(index),
                 _ => None,
             })
             .collect()
@@ -240,9 +265,11 @@ impl Settings {
             .filter(move |feed| feed.connection == id)
     }
 
-    /// Reads `sources.toml` again, and which tokens are stored.
+    /// Reads `sources.toml` and `agents.toml` again, which tokens are stored and which agents
+    /// are installed.
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.sources = SourcesConfig::load(&self.setup.sources).map_err(|error| error.to_string().into());
+        self.reload_agents();
         let asks: Vec<(String, bool)> = self
             .connections()
             .iter()
@@ -271,7 +298,8 @@ impl Settings {
         cx.notify();
     }
 
-    /// `sources.toml` or a token changed: read them again, and start the engine again on them.
+    /// `sources.toml`, `agents.toml` or a token changed: read them again, and start the engine
+    /// again on them.
     pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
         self.reload(cx);
         let _ = self.workspace.update(cx, |workspace, cx| workspace.restart(cx));
@@ -310,7 +338,7 @@ impl Settings {
 
     /// Asks who each connection with a token signs in as, once per engine: the connections'
     /// pages show the login and whether it can act.
-    pub(crate) fn check_all_once(&mut self, cx: &mut Context<Self>) {
+    fn check_all_once(&mut self, cx: &mut Context<Self>) {
         if self.engine.is_none() {
             return;
         }
@@ -323,6 +351,13 @@ impl Settings {
         for id in unasked {
             self.check(&id, cx);
         }
+    }
+
+    /// `page` is shown, in a tab: what it shows is asked to the running engine, once per engine
+    /// (who each connection signs in as; what the agents say of themselves).
+    pub(crate) fn shown(&mut self, page: &SettingsPage, cx: &mut Context<Self>) {
+        self.check_all_once(cx);
+        self.check_agents_once(page, cx);
     }
 
     /// What the running engine says of connection `id`.
@@ -457,7 +492,7 @@ pub type OpenPage = Rc<dyn Fn(SettingsPage, &mut Window, &mut App)>;
 impl SettingsTab {
     /// A tab showing `page` of `settings`; its page opens others through `open`.
     pub fn new(settings: &Entity<Settings>, page: SettingsPage, open: OpenPage, cx: &mut App) -> Self {
-        settings.update(cx, |settings, cx| settings.check_all_once(cx));
+        settings.update(cx, |settings, cx| settings.shown(&page, cx));
         let view = cx.new(|cx| SettingsPageView::new(settings.clone(), page.clone(), open, cx));
         Self { page, view }
     }
@@ -474,11 +509,15 @@ impl SettingsTab {
         &self.view
     }
 
-    /// Its name: the section's, or the connection's host.
+    /// Its name: the section's, the connection's host, or the agent's.
     #[must_use]
     pub fn name(&self, settings: &Settings) -> SharedString {
         match &self.page {
             SettingsPage::Section(section) => section.name(),
+            SettingsPage::Agent(id) => settings
+                .agent(id)
+                .map_or_else(|| id.clone(), |agent| agent.name.clone())
+                .into(),
             SettingsPage::Connection(id) => settings
                 .connection(id)
                 .map_or_else(|| id.clone(), |connection| host(&connection.url))
@@ -486,12 +525,14 @@ impl SettingsTab {
         }
     }
 
-    /// Its tab, as its row in the side panel shows it: the section's icon, the connection's mark.
+    /// Its tab, as its row in the side panel shows it: the section's icon, the connection's mark,
+    /// an agent's icon.
     #[must_use]
     pub fn tab(&self, settings: &Settings) -> Tab {
         let name = self.name(settings);
         match &self.page {
             SettingsPage::Section(section) => Tab::new(name).icon(section.icon()),
+            SettingsPage::Agent(_) => Tab::new(name).icon(IconName::Bot),
             SettingsPage::Connection(id) => {
                 let id = id.clone();
                 let source = settings

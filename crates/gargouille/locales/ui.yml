@@ -388,6 +388,110 @@ settings.error.no_login:
   en: "%{program} has no login for %{host}. Log in with %{program} first, or paste a token."
 settings.error.login_cli:
   en: "The token could not be read: %{error}"
+settings.agents.unreadable:
+  en: agents.toml cannot be read
+settings.agent.open:
+  en: "Open %{agent}"
+settings.agent.gone:
+  en: This agent is no longer configured
+settings.agent.default:
+  en: Default
+settings.agent.not_installed:
+  en: Not installed
+settings.agent.not_found:
+  en: "%{command} not found"
+settings.agent.checking:
+  en: Checking…
+settings.agent.no_engine:
+  en: Gargouille is not running, so the agent cannot be checked
+settings.agent.check:
+  en: Check again
+settings.agent.make_default:
+  en: Make default
+settings.agent.remove.open:
+  en: Remove…
+settings.agent.remove.title:
+  en: "Remove %{agent}?"
+settings.agent.remove.description:
+  en: It is taken out of agents.toml.
+settings.agent.add.open:
+  en: Add an agent…
+settings.agent.add.title:
+  en: Add an agent
+settings.agent.add.description:
+  en: A program speaking the Agent Client Protocol on its standard input and output. It is written to agents.toml.
+settings.agent.name:
+  en: Name
+settings.agent.command:
+  en: Command
+settings.agent.command.description:
+  en: A program on PATH, or its path.
+settings.agent.args:
+  en: Arguments
+settings.agent.args.description:
+  en: Separated by spaces.
+settings.agent.error.name:
+  en: The agent needs a name.
+settings.agent.error.command:
+  en: The agent needs a command.
+settings.agent.access:
+  en: Model access
+settings.agent.access.own:
+  en: "Its own sign-in: %{methods}"
+settings.agent.access.managed:
+  en: "Sign-in managed by %{agent}"
+settings.agent.own_sign_in:
+  en: Its own sign-in
+settings.agent.own_sign_in.description:
+  en: "Managed by %{agent}: its providers and logins are set up in %{agent}."
+settings.agent.sign_in.agent:
+  en: The agent signs in itself
+settings.agent.sign_in.terminal:
+  en: Sign in from a terminal
+settings.agent.unchecked:
+  en: Not checked yet
+settings.agent.about:
+  en: About
+settings.agent.facts:
+  en: What it supports
+settings.agent.program:
+  en: Program
+settings.agent.protocol:
+  en: Protocol
+settings.agent.acp:
+  en: "ACP %{version}"
+settings.agent.acp1:
+  en: ACP 1, deprecated
+settings.agent.deprecated:
+  en: deprecated
+settings.agent.prompts:
+  en: Prompts
+settings.agent.sessions:
+  en: Sessions
+settings.agent.prompt.text:
+  en: Text
+settings.agent.prompt.image:
+  en: images
+settings.agent.prompt.audio:
+  en: audio
+settings.agent.prompt.embedded:
+  en: embedded files
+settings.agent.session.load:
+  en: load
+settings.agent.session.resume:
+  en: resume
+settings.agent.session.list:
+  en: list
+settings.agent.session.close:
+  en: close
+settings.agent.session.delete:
+  en: delete
+settings.agent.session.system_prompt:
+  en: system prompt
+settings.agent.session.directories:
+  en: more folders
+settings.agent.session.none:
+  en: New sessions only
 inbox.no_connections.title:
   en: No connections yet
 inbox.no_connections.description:

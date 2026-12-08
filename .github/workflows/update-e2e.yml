@@ -1,5 +1,5 @@
 # The update end-to-end test on Windows, nightly and on demand, until it is stable enough to be
-# required in ci.yml (as on macOS). docs/testing.md
+# required in ci.yml. docs/testing.md
 name: Update end-to-end
 
 on:

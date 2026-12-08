@@ -7,10 +7,14 @@
 //! as a list in groups, or as a board when a board feed gives the columns.
 //!
 //! Each view opens in its own tab (chosen over a view's list in the side panel, the inbox's title
-//! switching views, and an overview page): the Views place lists the views in groups; a view's
-//! tab shows its query as chips, then a list in groups or a board, the selected item's facts on
-//! the right. Making one: a dialog of sources, filters, grouping and display; the same filled in
-//! from a sentence by the model (with a provider, #40); a filter bar that suggests as you type.
+//! switching views, and an overview page). The Views place lists the views in groups. A view's
+//! tab says what the view reads in its head's second row, where an item's tab says where the
+//! item lives, the view's menu at its end; a filter field as wide as the list (or the board) sits
+//! over it. A list and the selected item's preview are one page, like an item's tab; a board
+//! takes the width. The preview is the item's own head (`ItemHeader`: "Start a session", "Open",
+//! × to close), then its description and details. Making one: a dialog of feeds, filters,
+//! grouping and display; the same filled in from a sentence by the model (with a provider, #40);
+//! typing in the filter field, with suggestions.
 //!
 //! The items are real (gargouille's pull requests, glab's merge requests, Apache Kafka's
 //! tickets, GitHub's public roadmap board, read on 2026-12-08); third parties' usernames are left
@@ -472,7 +476,7 @@ fn view_groups() -> [(&'static str, Vec<ViewEntry>); 3] {
 }
 
 /// The Views place's side panel: the views in their groups, `selected` highlighted.
-fn views_panel(selected: &str, with_overview: bool) -> SidePanel {
+fn views_panel(selected: &str) -> SidePanel {
     let item = |entry: ViewEntry| {
         let row = SidebarItem::new(entry.id, entry.name)
             .icon(entry.icon)
@@ -483,25 +487,15 @@ fn views_panel(selected: &str, with_overview: bool) -> SidePanel {
             None => row,
         }
     };
-    let start = GroupedList::new("views", "Views");
-    let start = if with_overview {
-        start.group(
-            ListGroup::new("g-overview", "Overview").open(true).row(
-                SidebarItem::new("overview", "Overview")
-                    .icon(IconName::LayoutDashboard)
-                    .active(selected == "overview"),
-            ),
-        )
-    } else {
-        start
-    };
-    let list = view_groups().into_iter().fold(start, |list, (group, entries)| {
-        list.group(
-            ListGroup::new(eid("g", group), group)
-                .open(true)
-                .rows(entries.into_iter().map(item)),
-        )
-    });
+    let list = view_groups()
+        .into_iter()
+        .fold(GroupedList::new("views", "Views"), |list, (group, entries)| {
+            list.group(
+                ListGroup::new(eid("g", group), group)
+                    .open(true)
+                    .rows(entries.into_iter().map(item)),
+            )
+        });
     SidePanel::new("views", "Views")
         .header(panel(
             "views-header",
@@ -782,12 +776,7 @@ fn a_list(window: &mut Window, cx: &mut App) -> AnyElement {
         preview(&PREVIEW_266),
         false,
     );
-    frame(
-        "views",
-        Some(views_panel("gargouille", false).into_any_element()),
-        page,
-        None,
-    )
+    frame("views", Some(views_panel("gargouille").into_any_element()), page, None)
 }
 
 /// A Jira query as a view: 665 tickets in the query's own order, as the feed gives them (a query
@@ -820,12 +809,7 @@ fn a_query(window: &mut Window, cx: &mut App) -> AnyElement {
         preview(&PREVIEW_KAFKA),
         false,
     );
-    frame(
-        "views",
-        Some(views_panel("kafka", false).into_any_element()),
-        page,
-        None,
-    )
+    frame("views", Some(views_panel("kafka").into_any_element()), page, None)
 }
 
 /// GitLab's merge requests to review as a view, by state: ready first, drafts after.
@@ -862,7 +846,7 @@ fn a_reviews(window: &mut Window, cx: &mut App) -> AnyElement {
         preview(&PREVIEW_GLAB),
         false,
     );
-    frame("views", Some(views_panel("glab", false).into_any_element()), page, None)
+    frame("views", Some(views_panel("glab").into_any_element()), page, None)
 }
 
 fn board_card(id: &str, card: &Roadmap, selected: bool, cx: &App) -> Card {
@@ -964,12 +948,7 @@ fn a_board(window: &mut Window, cx: &mut App) -> AnyElement {
         .child(filter)
         .child(div().flex().gap(Space::Md).children(columns).child(no_status));
     let page = view_page("GitHub roadmap", head, content, preview(&PREVIEW_ROADMAP), true);
-    frame(
-        "views",
-        Some(views_panel("roadmap", false).into_any_element()),
-        page,
-        None,
-    )
+    frame("views", Some(views_panel("roadmap").into_any_element()), page, None)
 }
 
 // Making a view.
@@ -1187,10 +1166,5 @@ fn filter_bar(window: &mut Window, cx: &mut App) -> AnyElement {
         preview(&PREVIEW_266),
         false,
     );
-    frame(
-        "views",
-        Some(views_panel("gargouille", false).into_any_element()),
-        page,
-        None,
-    )
+    frame("views", Some(views_panel("gargouille").into_any_element()), page, None)
 }

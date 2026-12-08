@@ -4742,6 +4742,12 @@ fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAp
     .unwrap();
     wait_until(cx, window, |window, _| open_menu(window).is_empty());
     wait_until(cx, window, |_, _| fake.done.lock().unwrap().contains(&key(2)));
+    // A menu is made when it opens: wait until the window knows the item is done (the inbox and
+    // the conversation's items change in the same batch), or it may still offer "Mark done".
+    wait_until(cx, window, |_, cx| {
+        let inbox = workspace.read(cx).inbox(cx).unwrap().read(cx).live_query().read(cx);
+        inbox.rows().iter().any(|row| row.key == key(2) && row.done)
+    });
 
     // The keyboard: Shift+F10 on the chip gives the same menu, now saying it is done; Enter opens
     // the item in its tab.

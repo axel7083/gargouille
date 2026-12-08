@@ -8,7 +8,9 @@ use gargouille_ui::{TitleBar, WindowControlLabels};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{Context, Modifiers, MouseButton, Role, TestAppContext, VisualTestContext, Window, div, point};
+use gpui_kit::{Context, Role, TestAppContext, VisualTestContext, Window, div};
+#[cfg(not(target_os = "macos"))]
+use gpui_kit::{Modifiers, MouseButton, point};
 
 struct Window_ {
     closed: Rc<Cell<usize>>,

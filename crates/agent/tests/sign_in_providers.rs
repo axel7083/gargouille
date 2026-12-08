@@ -426,3 +426,58 @@ async fn an_agent_speaking_v1_is_asked_neither_even_advertising_them() {
     assert!(error.to_string().contains("ACP v2 only"), "{error}");
     assert!(methods(&asked).is_empty(), "{:?}", methods(&asked));
 }
+
+#[tokio::test]
+async fn a_provider_refused_as_signed_out_is_refused_with_its_reason() {
+    let auth = fake::Auth {
+        providers: Some(providers()),
+        set_fails: Some("the gateway asks for a login".into()),
+        set_fails_code: Some(-32000),
+        ..fake::Auth::default()
+    };
+    let (connection, _, _) = connected(auth, true).await;
+
+    let error = connection.set_provider(&gateway()).await.unwrap_err();
+
+    let Error::Failure(AgentFailure::ProviderRefused {
+        provider,
+        code,
+        message,
+    }) = &error
+    else {
+        panic!("{error:?}");
+    };
+    assert_eq!(provider, "main");
+    assert_eq!(*code, Some(-32000));
+    assert!(message.contains("the gateway asks for a login"), "{message}");
+    assert!(!format!("{error} {error:?}").contains(KEY), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_form_of_a_later_version_is_shown_never_set() {
+    let auth = fake::Auth {
+        providers: Some(json!([{ "providerId": "next", "supported": ["gemini"], "required": false, "current": null }])),
+        ..fake::Auth::default()
+    };
+    let (connection, _, asked) = connected(auth, true).await;
+    let gemini = ProviderForm::Other("gemini".into());
+    assert_eq!(
+        connection.report().providers.as_ref().unwrap()[0].forms,
+        std::slice::from_ref(&gemini)
+    );
+
+    let error = connection
+        .set_provider(&ProviderSetting {
+            provider: "next".into(),
+            form: gemini,
+            ..gateway()
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error, Error::Failure(AgentFailure::Unsupported { .. })),
+        "{error:?}"
+    );
+    assert_eq!(methods(&asked), ["providers/list"]);
+}

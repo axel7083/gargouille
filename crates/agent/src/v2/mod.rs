@@ -506,9 +506,9 @@ impl Wire {
         Ok(listed.providers.into_iter().map(provider).collect())
     }
 
-    /// Sets a provider (`providers/set`): its form, base URL and whole header map. The agent's
-    /// failure is [`AgentFailure::ProviderRefused`], every header's value taken out of what it
-    /// said.
+    /// Sets a provider (`providers/set`): its form, base URL and whole header map. Any error the
+    /// agent answers (`-32000` too) is [`AgentFailure::ProviderRefused`], every header's value
+    /// taken out of what it said.
     pub(crate) async fn set_provider(&self, setting: &ProviderSetting) -> Result<()> {
         let headers: IndexMap<String, String> = setting
             .headers
@@ -521,15 +521,17 @@ impl Wire {
             setting.base_url.as_str(),
         )
         .headers(headers);
-        match self.request(request, None).await {
+        // Whatever the agent answers (a sign-in it requires too), the provider is refused, with its
+        // reason.
+        match self.acp.send_request(request).block_task().await {
             Ok(_) => Ok(()),
-            Err(Error::Failure(AgentFailure::Other { code, message })) => Err(AgentFailure::ProviderRefused {
+            Err(_) if Self::ended(&self.acp) => Err(Error::Stopped),
+            Err(error) => Err(AgentFailure::ProviderRefused {
                 provider: setting.provider.clone(),
-                code,
-                message: without_header_values(&message, setting),
+                code: Some(i32::from(error.code).into()),
+                message: without_header_values(&error.to_string(), setting),
             }
             .into()),
-            Err(error) => Err(error),
         }
     }
 
@@ -967,24 +969,54 @@ fn llm_protocol(form: &ProviderForm) -> LlmProtocol {
     }
 }
 
-/// `message` with every header value of `setting` replaced by `…`, as sent and as JSON writes it:
-/// an agent may repeat what it was sent.
+/// `message` with every header value of `setting` taken out, an agent may repeat what it was
+/// sent: each value, and the credential after its scheme (`Bearer <token>`, any scheme, any
+/// case), as sent and as JSON writes them; and what is left of one where the message was cut (a
+/// prefix of three characters or more, at the end), as `gargouille_source::http::redact` does.
 fn without_header_values(message: &str, setting: &ProviderSetting) -> String {
-    let mut message = message.to_owned();
+    let mut secrets: Vec<String> = Vec::new();
     for (_, value) in &setting.headers {
-        let value = value.expose();
-        if value.is_empty() {
-            continue;
-        }
-        let quoted = serde_json::to_string(value).unwrap_or_default();
-        let escaped = quoted.get(1..quoted.len().saturating_sub(1)).unwrap_or_default();
-        for written in [value, escaped] {
-            if !written.is_empty() {
-                message = message.replace(written, "…");
+        let value = value.expose().trim();
+        let credential = value
+            .split_once(char::is_whitespace)
+            .filter(|(scheme, _)| !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+            .map(|(_, credential)| credential.trim());
+        for secret in std::iter::once(value).chain(credential) {
+            let quoted = serde_json::to_string(secret).unwrap_or_default();
+            let escaped = quoted.get(1..quoted.len().saturating_sub(1)).unwrap_or_default();
+            for written in [secret, escaped] {
+                if !written.is_empty() && !secrets.iter().any(|known| known == written) {
+                    secrets.push(written.to_owned());
+                }
             }
         }
     }
+    // The longest first: a value holds its credential.
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    let mut message = message.to_owned();
+    for secret in &secrets {
+        message = message.replace(secret.as_str(), "…");
+    }
+    for secret in &secrets {
+        message = without_cut_secret(message, secret);
+    }
     message
+}
+
+/// `text` without what is left of `secret` where `text` was cut: its longest prefix of three
+/// characters or more at the end.
+fn without_cut_secret(mut text: String, secret: &str) -> String {
+    let cut = secret
+        .char_indices()
+        .map(|(at, c)| at + c.len_utf8())
+        .rev()
+        .filter(|&len| secret[..len].chars().count() >= 3)
+        .find(|&len| text.ends_with(&secret[..len]));
+    if let Some(len) = cut {
+        text.truncate(text.len() - len);
+        text.push('…');
+    }
+    text
 }
 
 /// A system prompt: `append`, one text block (never empty: the caller checks).
@@ -1082,3 +1114,63 @@ impl JsonRpcMessage for SessionUpdateNotification {
 }
 
 impl JsonRpcNotification for SessionUpdateNotification {}
+
+#[cfg(test)]
+mod tests {
+    use gargouille_model::agent::{HeaderValue, ProviderForm, ProviderSetting};
+
+    use super::without_header_values;
+
+    fn setting(headers: &[(&str, &str)]) -> ProviderSetting {
+        ProviderSetting {
+            provider: "main".into(),
+            form: ProviderForm::OpenAi,
+            base_url: "https://gateway.example.com".into(),
+            headers: headers
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), HeaderValue::new(*value)))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_token_echoed_without_its_scheme_is_taken_out() {
+        for scheme in ["Bearer", "bearer", "BASIC", "Token"] {
+            let setting = setting(&[("Authorization", &format!("{scheme} sk-live-abcdef123456"))]);
+
+            let message = without_header_values(
+                "401 Incorrect API key provided: sk-live-abcdef123456. See your account.",
+                &setting,
+            );
+
+            assert!(!message.contains("abcdef"), "{message}");
+            assert!(message.contains("Incorrect API key provided"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_value_cut_at_the_end_of_the_message_is_taken_out() {
+        let setting = setting(&[
+            ("x-api-key", "sk-ant-abcdef123456"),
+            ("Authorization", "Bearer tok-987654321"),
+        ]);
+
+        for message in ["gateway said: invalid key sk-ant-abcd", "gateway said: tok-98765"] {
+            let redacted = without_header_values(message, &setting);
+            assert_eq!(redacted, format!("{}…", &message[..=message.rfind(' ').unwrap()]));
+        }
+    }
+
+    #[test]
+    fn a_value_as_json_writes_it_is_taken_out() {
+        let setting = setting(&[("Authorization", r#"Bearer ab"cd\ef12345"#)]);
+
+        let message = without_header_values(
+            r#"{"error": "bad header \"Bearer ab\"cd\\ef12345\"", "token": "ab\"cd\\ef12345", "end": 1}"#,
+            &setting,
+        );
+
+        assert!(!message.contains("cd"), "{message}");
+        assert!(message.contains(r#""end": 1"#), "{message}");
+    }
+}

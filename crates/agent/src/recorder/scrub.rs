@@ -169,34 +169,47 @@ impl Scrubber {
     }
 }
 
-/// Who an agent's accounts belong to (an `accounts` list answered or told), and a provider's
-/// headers' values (`providers/set`), whatever they look like: placeholders.
-fn accounts_and_headers(message: &mut Value, summary: &mut Summary) {
+/// Who an agent's accounts belong to (every `accounts` list, wherever it is: a vendor's copy in
+/// `_meta` too), and the values of every `headers` map (a provider's, set with `providers/set`),
+/// whatever they look like: placeholders.
+fn accounts_and_headers(value: &mut Value, summary: &mut Summary) {
     let mut replace = |value: &mut Value, placeholder: &'static str| {
         if value.as_str().is_some_and(|text| text != placeholder) {
             *value = Value::String(placeholder.to_owned());
             *summary.replaced.entry(placeholder).or_default() += 1;
         }
     };
-    let setting_provider = message["method"] == "providers/set";
-    for part in ["result", "params"] {
-        let Some(part) = message.get_mut(part) else {
-            continue;
-        };
-        if let Some(Value::Array(accounts)) = part.get_mut("accounts") {
-            for account in accounts {
-                for field in ACCOUNT_FIELDS {
-                    if let Some(value) = account.get_mut(*field) {
-                        replace(value, ACCOUNT);
+    match value {
+        Value::Object(object) => {
+            for (key, value) in object.iter_mut() {
+                match (key.as_str(), &mut *value) {
+                    ("accounts", Value::Array(accounts)) => {
+                        for account in accounts.iter_mut().filter_map(Value::as_object_mut) {
+                            for field in ACCOUNT_FIELDS {
+                                if let Some(value) = account.get_mut(*field) {
+                                    replace(value, ACCOUNT);
+                                }
+                            }
+                        }
                     }
+                    ("headers", Value::Object(headers)) => {
+                        for value in headers.values_mut() {
+                            replace(value, SECRET);
+                        }
+                    }
+                    _ => {}
                 }
             }
-        }
-        if setting_provider && let Some(Value::Object(headers)) = part.get_mut("headers") {
-            for value in headers.values_mut() {
-                replace(value, SECRET);
+            for value in object.values_mut() {
+                accounts_and_headers(value, summary);
             }
         }
+        Value::Array(values) => {
+            for value in values {
+                accounts_and_headers(value, summary);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -373,6 +386,32 @@ mod tests {
         assert_eq!(messages[2]["params"]["baseUrl"], "https://gateway.example.com");
         assert_eq!(summary.replaced[ACCOUNT], 6);
         assert_eq!(summary.replaced[SECRET], 2);
+    }
+
+    #[test]
+    fn copies_of_accounts_and_headers_anywhere_in_a_message_become_placeholders() {
+        let account = json!({ "label": "Claude Max", "name": "Grace Hopper", "email": "grace@example.com", "organization": "Navy" });
+        let mut recording = recording(vec![
+            json!({ "jsonrpc": "2.0", "id": 1, "result": {
+                "state": "authenticated",
+                "_meta": { "authStatus": { "accounts": [account] }, "vendor": { "deep": [{ "accounts": [account] }] } },
+            } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "providers/set", "params": {
+                "providerId": "main",
+                "_meta": { "copy": { "headers": { "x-api-key": "plain-key-no-known-format" } } },
+            } }),
+        ]);
+
+        let summary = scrubber().scrub(&mut recording);
+
+        let text =
+            serde_json::to_string(&recording.lines.iter().map(|line| &line.message).collect::<Vec<_>>()).unwrap();
+        for hidden in ["Grace", "grace@example.com", "Navy", "plain-key-no-known-format"] {
+            assert!(!text.contains(hidden), "{text}");
+        }
+        assert!(text.contains("Claude Max"), "{text}");
+        assert_eq!(summary.replaced[ACCOUNT], 6);
+        assert_eq!(summary.replaced[SECRET], 1);
     }
 
     #[test]

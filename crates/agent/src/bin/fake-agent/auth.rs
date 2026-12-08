@@ -35,6 +35,8 @@ pub struct Auth {
     /// `providers/set` fails with this message, as an agent that cannot list the gateway's
     /// models.
     pub set_fails: Option<String>,
+    /// The error code `providers/set` fails with (`-32603` when `None`).
+    pub set_fails_code: Option<i32>,
     /// It answers the methods above without advertising them.
     pub unadvertised: bool,
     /// The requests above it received, method and params, in order.
@@ -96,8 +98,11 @@ impl Auth {
                 .flatten()
                 .filter_map(|(_, value)| value.as_str())
                 .collect();
-            return Err(agent_client_protocol::Error::internal_error()
-                .data(format!("{message} (sent with {})", values.join(", "))));
+            let error = match self.set_fails_code {
+                Some(code) => agent_client_protocol::Error::new(code, "providers/set failed"),
+                None => agent_client_protocol::Error::internal_error(),
+            };
+            return Err(error.data(format!("{message} (sent with {})", values.join(", "))));
         }
         Ok(json!({}))
     }

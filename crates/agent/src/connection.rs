@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use gargouille_model::agent::{
     AgentFailure, AgentProvider, AgentReport, AgentSession, CloseReason, ConfigError, ConfigOption, ConfigValue, Event,
-    PermissionAnswer, PromptContent, ProviderSetting, QuestionAnswer, RequestId, SessionId, SignInKind, SignInStatus,
-    StopReason, TurnError,
+    PermissionAnswer, PromptContent, ProviderForm, ProviderSetting, QuestionAnswer, RequestId, SessionId, SignInKind,
+    SignInStatus, StopReason, TurnError,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -230,8 +230,8 @@ impl Connection {
     /// # Errors
     ///
     /// [`AgentFailure::Unsupported`] when the agent did not advertise `providers` (or speaks ACP
-    /// v1, deprecated), did not list the provider at `initialize`, or the provider does not take
-    /// the form: nothing is sent. [`AgentFailure::ProviderRefused`] when the agent refuses it or
+    /// v1, deprecated), did not list the provider at `initialize`, the provider does not take the
+    /// form, or the form is one of a later version ([`ProviderForm::Other`]): nothing is sent. [`AgentFailure::ProviderRefused`] when the agent refuses it or
     /// cannot use it (its gateway unreachable, failing, or not answering in time, say): the
     /// provider is not set. Another failure when the agent stopped.
     pub async fn set_provider(&self, setting: &ProviderSetting) -> Result<()> {
@@ -242,7 +242,8 @@ impl Connection {
             .iter()
             .find(|provider| provider.id == setting.provider)
             .ok_or_else(|| unsupported(format!("an LLM provider {:?}: it does not list it", setting.provider)))?;
-        if !provider.forms.contains(&setting.form) {
+        // A form of a later version is shown, never set: what it means is not known here.
+        if matches!(setting.form, ProviderForm::Other(_)) || !provider.forms.contains(&setting.form) {
             return Err(unsupported(format!(
                 "the API form {} for LLM provider {:?}",
                 setting.form, setting.provider

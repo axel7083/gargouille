@@ -447,7 +447,9 @@ settings.agent.own_sign_in.description:
 settings.agent.sign_in.agent:
   en: The agent signs in itself
 settings.agent.sign_in.terminal:
-  en: "Run in a terminal: %{command}"
+  en: Sign in from a terminal
+settings.agent.unchecked:
+  en: Not checked yet
 settings.agent.about:
   en: About
 settings.agent.facts:

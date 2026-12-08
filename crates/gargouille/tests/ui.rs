@@ -2004,10 +2004,9 @@ fn an_agents_row_opens_its_tab_with_what_it_supports(cx: &mut TestAppContext) {
         assert!(window.try_find("agent-deprecated").is_none());
         let program = said(window, "agent-program").unwrap_or_default();
         assert!(program.starts_with("fake-agent "), "{program}");
-        let command = said(window, "agent-command").unwrap_or_default();
         assert!(
-            command.contains("fake-agent") && command.contains("--protocol 2"),
-            "{command}"
+            window.try_find("agent-command").is_none(),
+            "no command line: a path is long and local"
         );
         assert_eq!(said(window, "agent-prompts").as_deref(), Some("Text, images"));
         assert_eq!(said(window, "agent-sessions").as_deref(), Some("Resume, list, close"));
@@ -2016,10 +2015,10 @@ fn an_agents_row_opens_its_tab_with_what_it_supports(cx: &mut TestAppContext) {
             said(window, child_of("sign-in-fake-login", "description")).as_deref(),
             Some("In the agent")
         );
-        let terminal = said(window, child_of("sign-in-fake-terminal", "description")).unwrap_or_default();
-        assert!(
-            terminal.contains("--login") && terminal.contains("FAKE_LOGIN=1"),
-            "{terminal}"
+        assert_eq!(
+            said(window, child_of("sign-in-fake-terminal", "description")).as_deref(),
+            Some("Sign in from a terminal"),
+            "no command line, no environment"
         );
         assert!(window.try_find("agent-make-default").is_none(), "it is the default");
         assert!(window.try_find("agent-check").is_some());
@@ -2137,7 +2136,7 @@ fn an_agent_is_added_in_a_dialog_and_removed_from_its_tab(cx: &mut TestAppContex
     );
     assert!(!std::fs::read_to_string(&path).unwrap().contains("\"mine\""));
 
-    // Gargouille's own agents and the default are not removed from their tab.
+    // The user's agents can be removed from their tab, the default too; Gargouille's own cannot.
     click(cx, window, agent_row("fake"));
     wait_until(cx, window, |window, _| window.try_find("agent-check").is_some());
     cx.update_window(window, |_, window, _| {
@@ -2154,6 +2153,55 @@ fn an_agent_is_added_in_a_dialog_and_removed_from_its_tab(cx: &mut TestAppContex
         assert!(window.try_find("agent-remove").is_none(), "comes with Gargouille");
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_agent_that_could_not_be_removed_keeps_what_it_said(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let path = write_settings_agents(&dir);
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_agents(cx, window);
+    click(cx, window, agent_row("old"));
+    wait_until(cx, window, |window, _| said(window, "agent-protocol").is_some());
+    // agents.toml can no longer be changed: removing fails.
+    std::fs::write(&path, "version = 1\n[[agent]]\nid = \"broken\"\n").unwrap();
+    click(cx, window, "agent-remove");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    click(cx, window, "ok");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_none());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said(window, "agent-protocol").as_deref(),
+            Some("ACP 1"),
+            "its tab still shows what it said"
+        );
+    })
+    .unwrap();
+    click(cx, window, "settings-section-agents");
+    cx.update_window(window, |_, window, _| {
+        let about = agent_about(window, "old");
+        assert!(about.starts_with("Sign-in managed by Old"), "{about}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn removing_the_default_agent_leaves_no_default(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let path = write_settings_agents(&dir);
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_agents(cx, window);
+    click(cx, window, agent_row("fake"));
+    wait_until(cx, window, |window, _| window.try_find("agent-remove").is_some());
+    click(cx, window, "agent-remove");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    click(cx, window, "ok");
+    wait_until(cx, window, |window, _| window.try_find(agent_row("fake")).is_none());
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !written.contains("\"fake\"") && !written.contains("default"),
+        "{written}"
+    );
 }
 
 // ----- review of #182: shortcuts across transitions, saving the width, breadcrumbs -----

@@ -14,7 +14,7 @@ use gargouille_ui::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, SharedString, Window, div};
 
-use super::agents::{AgentCheck, agent_about, agent_command, model_access, program, prompts, sessions, sign_in_about};
+use super::agents::{AgentCheck, agent_about, model_access, program, prompts, sessions, sign_in_about};
 use super::layout::{column, form_section, page, surface};
 use super::page::{eid, note, problem_line};
 use super::{Settings, SettingsPage, SettingsPageView, add_agent, confirm_remove_agent};
@@ -131,7 +131,7 @@ impl SettingsPageView {
                 item.description_element(problem_line(eid("agent-problem", id), error.clone(), cx))
             }
             Some(AgentCheck::Said(report)) => item.description(agent_about(report, &agent.name)),
-            None => item.description(agent_command(agent)),
+            None => item.description(text("settings.agent.unchecked")),
         };
         let notes: Vec<String> = [
             is_default.then(|| text("settings.agent.default")),
@@ -192,7 +192,7 @@ impl SettingsPageView {
             text("settings.agent.about"),
             column()
                 .gap(Space::Md)
-                .child(Self::facts(agent, report, cx))
+                .children(report.map(|report| Self::facts(report, cx)))
                 .children(state)
                 .child(self.agent_actions(settings, agent, matches!(check, Some(AgentCheck::Checking)))),
         ));
@@ -216,55 +216,46 @@ impl SettingsPageView {
                 .sign_in
                 .iter()
                 .fold(ItemGroup::new("model-access", label), |group, method| {
-                    group.item(
-                        Item::new(eid("sign-in", &method.id))
-                            .size(ItemSize::Sm)
-                            .title(method.name.clone())
-                            .description(sign_in_about(method, agent)),
-                    )
+                    let row = Item::new(eid("sign-in", &method.id))
+                        .size(ItemSize::Sm)
+                        .title(method.name.clone());
+                    group.item(match sign_in_about(method) {
+                        Some(about) => row.description(about),
+                        None => row,
+                    })
                 })
         };
         surface("model-access", text("settings.agent.access"), rows, cx)
     }
 
-    /// What an agent is and what it supports, as it said when it was checked, two by two; then
-    /// its command, whatever it said, on a line of its own (a path is long).
-    fn facts(agent: &AgentConfig, report: Option<&AgentReport>, cx: &App) -> impl IntoElement {
-        let said = report.map(|report| {
-            let list = DescriptionList::new("agent-facts", text("settings.agent.facts")).columns(2);
-            let list = match program(report) {
-                Some(program) => list.entry(text("settings.agent.program"), fact("agent-program", program)),
-                None => list,
-            };
-            let protocol = div()
-                .flex()
-                .items_center()
-                .gap(Space::Xs)
-                .child(fact(
-                    "agent-protocol",
-                    rust_i18n::t!("settings.agent.acp", version = report.protocol_version).into_owned(),
-                ))
-                .when(report.deprecated_protocol(), |protocol| {
-                    protocol.child(
-                        fact("agent-deprecated", text("settings.agent.deprecated")).text_color(cx.colors().warning),
-                    )
-                });
-            list.entry(text("settings.agent.protocol"), protocol)
-                .entry(
-                    text("settings.agent.prompts"),
-                    fact("agent-prompts", prompts(report.prompt)),
-                )
-                .entry(
-                    text("settings.agent.sessions"),
-                    fact("agent-sessions", sessions(report.sessions)),
-                )
-        });
-        column().gap(Space::Xxs).children(said).child(
-            DescriptionList::new("agent-command-facts", text("settings.agent.command")).entry(
-                text("settings.agent.command"),
-                fact("agent-command", agent_command(agent)),
-            ),
-        )
+    /// What an agent is and what it supports, as it said when it was checked.
+    fn facts(report: &AgentReport, cx: &App) -> DescriptionList {
+        let list = DescriptionList::new("agent-facts", text("settings.agent.facts")).columns(2);
+        let list = match program(report) {
+            Some(program) => list.entry(text("settings.agent.program"), fact("agent-program", program)),
+            None => list,
+        };
+        let protocol = div()
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
+            .child(fact(
+                "agent-protocol",
+                rust_i18n::t!("settings.agent.acp", version = report.protocol_version).into_owned(),
+            ))
+            .when(report.deprecated_protocol(), |protocol| {
+                protocol
+                    .child(fact("agent-deprecated", text("settings.agent.deprecated")).text_color(cx.colors().warning))
+            });
+        list.entry(text("settings.agent.protocol"), protocol)
+            .entry(
+                text("settings.agent.prompts"),
+                fact("agent-prompts", prompts(report.prompt)),
+            )
+            .entry(
+                text("settings.agent.sessions"),
+                fact("agent-sessions", sessions(report.sessions)),
+            )
     }
 
     /// Checking `agent` again (`checking` while it is), making it the default, removing it when

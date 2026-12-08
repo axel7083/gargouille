@@ -126,40 +126,47 @@ impl Settings {
     }
 
     /// Changes `agents.toml` with `change`, saves it and starts the engine again on it; or says
-    /// why not.
+    /// why not. Whether it was saved.
     fn change_agents(
         &mut self,
         change: impl FnOnce(&mut AgentsFile) -> gargouille_engine::Result<()>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let changed = AgentsFile::open(&self.setup.agents).and_then(|mut file| {
             change(&mut file)?;
             file.save()
         });
         match changed {
-            Ok(()) => self.changed(cx),
-            Err(error) => push_notification(
-                window,
-                cx,
-                Notification::new(AlertVariant::Destructive, error.to_string()),
-            ),
+            Ok(()) => {
+                self.changed(cx);
+                true
+            }
+            Err(error) => {
+                push_notification(
+                    window,
+                    cx,
+                    Notification::new(AlertVariant::Destructive, error.to_string()),
+                );
+                false
+            }
         }
     }
 
     /// Makes agent `id` the one a session starts with when none is chosen.
     pub(super) fn make_default(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let id = id.to_owned();
-        self.change_agents(|file| file.set_default(Some(&id)), window, cx);
+        let _ = self.change_agents(|file| file.set_default(Some(&id)), window, cx);
     }
 
-    /// Removes agent `id`, one the user added: no longer the default if it was.
+    /// Removes agent `id`, one the user added: no longer the default if it was. What it said
+    /// goes only once it is gone from the file.
     fn remove_agent(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let was_default = self.is_default_agent(id);
         let key = id.to_owned();
-        self.change_agents(
+        let removed = self.change_agents(
             |file| {
-                if was_default {
+                // The file's default, not the one read before: it may have changed since.
+                if file.config()?.default.as_deref() == Some(key.as_str()) {
                     file.set_default(None)?;
                 }
                 file.remove_agent(&key)
@@ -167,8 +174,11 @@ impl Settings {
             window,
             cx,
         );
-        self.agent_checks.remove(id);
-        self.agent_checking.remove(id);
+        if removed {
+            self.agent_checks.remove(id);
+            self.agent_checking.remove(id);
+            cx.notify();
+        }
     }
 }
 
@@ -318,26 +328,6 @@ fn split_args(args: &str) -> Vec<String> {
     args.split_whitespace().map(str::to_owned).collect()
 }
 
-/// A command line as one reads it: `program arg…`, an argument with a space quoted.
-fn command_line<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
-    parts
-        .into_iter()
-        .map(|part| {
-            if part.is_empty() || part.contains(char::is_whitespace) {
-                format!("{part:?}")
-            } else {
-                part.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// How agent `agent` is started: its program and arguments.
-pub(super) fn agent_command(agent: &AgentConfig) -> String {
-    command_line(std::iter::once(agent.command.as_str()).chain(agent.args.iter().map(String::as_str)))
-}
-
 /// How the agent called `name` reaches its model, as far as it said: the sign-in methods it
 /// advertises, or none (it manages it).
 pub(super) fn model_access(report: &AgentReport, name: &str) -> String {
@@ -413,53 +403,26 @@ pub(super) fn sessions(support: SessionSupport) -> String {
     }
 }
 
-/// How sign-in method `method` of agent `agent` is done: what the agent says of it, and the
-/// command to run in a terminal for one run there.
-pub(super) fn sign_in_about(method: &SignInMethod, agent: &AgentConfig) -> String {
-    match &method.kind {
-        SignInKind::Agent => method
-            .description
-            .clone()
-            .unwrap_or_else(|| text("settings.agent.sign_in.agent").to_string()),
-        SignInKind::Terminal { args, env } => {
-            let line = command_line(
-                env.iter()
-                    .map(|(name, value)| format!("{name}={value}"))
-                    .collect::<Vec<_>>()
-                    .iter()
-                    .map(String::as_str)
-                    .chain(std::iter::once(agent.command.as_str()))
-                    .chain(agent.args.iter().map(String::as_str))
-                    .chain(args.iter().map(String::as_str)),
-            );
-            let run = rust_i18n::t!("settings.agent.sign_in.terminal", command = line).into_owned();
-            match &method.description {
-                Some(description) => format!("{description} · {run}"),
-                None => run,
-            }
-        }
-        SignInKind::Other => method.description.clone().unwrap_or_default(),
-    }
+/// How sign-in method `method` is done, in a few words: what the agent says of it, or who signs
+/// in; nothing for a kind this version does not know, of which the agent said nothing. A
+/// terminal's command is not shown: running it waits for the sign-in flow (#264).
+pub(super) fn sign_in_about(method: &SignInMethod) -> Option<String> {
+    let who = match &method.kind {
+        SignInKind::Agent => Some("settings.agent.sign_in.agent"),
+        SignInKind::Terminal { .. } => Some("settings.agent.sign_in.terminal"),
+        SignInKind::Other => None,
+    };
+    method
+        .description
+        .clone()
+        .or_else(|| who.map(|who| text(who).to_string()))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use gargouille_model::agent::AgentInfo;
 
     use super::*;
-
-    fn agent(args: &[&str]) -> AgentConfig {
-        AgentConfig {
-            id: "mine".into(),
-            name: "Mine".into(),
-            command: "mine-acp".into(),
-            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-            env: BTreeMap::new(),
-            built_in: false,
-        }
-    }
 
     fn method(id: &str, kind: SignInKind, description: Option<&str>) -> SignInMethod {
         SignInMethod {
@@ -537,17 +500,12 @@ mod tests {
     }
 
     #[test]
-    fn a_command_line_quotes_what_has_spaces() {
-        assert_eq!(agent_command(&agent(&[])), "mine-acp");
-        assert_eq!(
-            agent_command(&agent(&["--acp", "a b", ""])),
-            "mine-acp --acp \"a b\" \"\""
-        );
+    fn arguments_are_separated_by_spaces() {
         assert_eq!(split_args("  --acp   --x 2 "), ["--acp", "--x", "2"]);
     }
 
     #[test]
-    fn a_sign_in_in_a_terminal_says_what_to_run() {
+    fn a_sign_in_in_a_terminal_says_so_without_its_command() {
         let terminal = method(
             "t",
             SignInKind::Terminal {
@@ -556,13 +514,15 @@ mod tests {
             },
             None,
         );
-        assert_eq!(
-            sign_in_about(&terminal, &agent(&["--acp"])),
-            "Run in a terminal: LOGIN=1 mine-acp --acp --login"
-        );
+        assert_eq!(sign_in_about(&terminal).as_deref(), Some("Sign in from a terminal"));
         let agent_method = method("a", SignInKind::Agent, Some("With a browser"));
-        assert_eq!(sign_in_about(&agent_method, &agent(&[])), "With a browser");
+        assert_eq!(sign_in_about(&agent_method).as_deref(), Some("With a browser"));
+        assert_eq!(
+            sign_in_about(&method("o", SignInKind::Other, None)),
+            None,
+            "nothing to say: no empty line"
+        );
         let plain = method("a", SignInKind::Agent, None);
-        assert_eq!(sign_in_about(&plain, &agent(&[])), "The agent signs in itself");
+        assert_eq!(sign_in_about(&plain).as_deref(), Some("The agent signs in itself"));
     }
 }

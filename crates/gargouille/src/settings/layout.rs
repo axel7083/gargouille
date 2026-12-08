@@ -1,4 +1,4 @@
-//! How a settings page is laid out: sections one under the other at reading width, each a quiet
+//! How a settings page is laid out: sections one under the other at a page's width, each a quiet
 //! label and a rule over its rows on one muted surface. Two of these the catalogue lacks; each is
 //! one helper here, built from `gargouille-ui` components, until the catalogue has it.
 
@@ -12,7 +12,7 @@ pub(super) fn column() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
 
-/// A page of settings `id`, named `label`: its sections one under the other, at reading width,
+/// A page of settings `id`, named `label`: its sections one under the other, at a page's width,
 /// scrolling when they are taller than the window.
 pub(super) fn page(
     id: impl Into<ElementId>,
@@ -30,7 +30,7 @@ pub(super) fn page(
             .child(
                 column()
                     .w_full()
-                    .max_w(Width::Reading)
+                    .max_w(Width::Page)
                     .px(Space::Xl)
                     .py(Space::Lg)
                     .gap(Space::Xl)

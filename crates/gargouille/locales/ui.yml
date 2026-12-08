@@ -208,46 +208,106 @@ status.quota:
   en: "%{connection}: %{remaining} of %{limit} requests left"
 status.read_now:
   en: Read now
-settings.title:
-  en: Gargouille settings
-settings.connections:
+settings.section.connections:
   en: Connections
+settings.section.providers:
+  en: AI providers
+settings.section.agents:
+  en: Agents
+settings.section.appearance:
+  en: Appearance
+settings.section.notifications:
+  en: Notifications
+settings.later:
+  en: These settings come in a later version of Gargouille.
 settings.unreadable:
   en: sources.toml cannot be read
 settings.none:
-  en: No connections yet
-settings.none.description:
-  en: Add GitHub, GitLab or Jira below.
+  en: No connections yet.
+settings.add.open:
+  en: Add a connection…
+settings.connection.open:
+  en: "Open %{connection}"
+settings.connection.gone:
+  en: This connection is no longer in sources.toml
+settings.access.write:
+  en: Can write
+settings.access.read:
+  en: Read only
+settings.account:
+  en: Account
+settings.account.none:
+  en: No account
+settings.account.public:
+  en: Public data
+settings.offline:
+  en: Cannot be reached
+settings.more:
+  en: More
 settings.token.stored:
-  en: Token in the keychain
+  en: token in the keychain
 settings.token.missing:
-  en: "No token in the keychain: add the connection again with one"
-settings.token.none:
-  en: Public data, no token
-settings.token.unknown:
-  en: Looking in the keychain…
+  en: No token in the keychain
+settings.token.replace:
+  en: Replace token…
+settings.token.replace.title:
+  en: "Replace the token of %{connection}"
+settings.token.replace.save:
+  en: Replace
+settings.tested.now:
+  en: tested just now
+settings.tested.minutes:
+  en: "tested %{minutes} min ago"
+settings.tested.hours:
+  en: "tested %{hours} h ago"
+settings.feeds:
+  en: Feeds
 settings.feeds.none:
-  en: "No feeds yet: nothing is read from this connection"
+  en: "No feeds yet: nothing is read from this connection."
+settings.feeds.none.short:
+  en: No feeds yet
+settings.feed.more:
+  en: "More about %{feed}"
 settings.feed.add:
-  en: Add a feed
+  en: Add a feed…
 settings.feed.add.title:
-  en: "A new feed from %{connection}"
+  en: Add a feed
+settings.feed.add.from:
+  en: "From %{host}."
+settings.feed.add.from_as:
+  en: "From %{host}, as %{login}."
+settings.feed.add.button:
+  en: Add feed
 settings.feed.kind:
   en: What to read
 settings.feed.name:
   en: Name
-settings.feed.cancel:
-  en: Cancel
+settings.feed.about.days:
+  en: "%{kind} of the last %{days} days"
+settings.feed.about.project:
+  en: "Project board %{owner}/%{number}"
+settings.feed.about.project_by:
+  en: "Project board %{owner}/%{number}, by %{status}"
+settings.feed.about.query:
+  en: "Issues matching %{query}"
+settings.feed.about.filter:
+  en: "Saved filter %{filter}"
+settings.feed.about.board:
+  en: "Board %{board}"
 settings.error.feed_name:
   en: The feed needs a name.
 settings.option.days:
   en: Days of notifications to read
 settings.option.owner:
-  en: Project owner (user or organisation)
+  en: Project owner
 settings.option.number:
-  en: Project number
+  en: Number
 settings.option.status_field:
   en: Status field
+settings.option.status_field.placeholder:
+  en: Status
+settings.option.status_field.description:
+  en: "Optional: the board's column field."
 settings.option.query:
   en: JQL query
 settings.option.filter:
@@ -255,17 +315,17 @@ settings.option.filter:
 settings.option.board:
   en: Board id
 settings.check:
-  en: Check token
+  en: Test connection
 settings.check.checking:
-  en: Checking…
+  en: Testing…
 settings.check.no_engine:
-  en: Gargouille is not running, so the token cannot be checked
-settings.check.reads:
-  en: "Signed in as %{login}, read only"
-settings.check.writes:
-  en: "Signed in as %{login}, can act"
+  en: Gargouille is not running, so the connection cannot be tested
 settings.remove:
   en: Remove
+settings.remove.open:
+  en: Remove…
+settings.remove.connection:
+  en: Remove connection…
 settings.remove.title:
   en: "Remove %{connection}?"
 settings.remove.description:
@@ -276,38 +336,56 @@ settings.add:
   en: Add a connection
 settings.add.button:
   en: Add
+settings.add.adding:
+  en: Adding…
 settings.kind:
   en: Kind
-settings.id:
-  en: Name
-settings.id.description:
-  en: Letters, digits, - and _. It names the connection in sources.toml and the keychain.
 settings.url:
   en: Address
-settings.public:
-  en: Public data only, without an account
-settings.email:
-  en: Email
-settings.email.description:
-  en: Your Atlassian account, for Jira Cloud.
+settings.sign_in:
+  en: Sign in
+settings.sign_in.token:
+  en: Paste a token
+settings.sign_in.none:
+  en: No account
+settings.sign_in.cli.description:
+  en: "The token is read once from %{program}, then kept in the system keychain."
+settings.sign_in.none.description:
+  en: Without an account, Gargouille reads public data and cannot act.
 settings.token:
   en: Token
 settings.token.description:
   en: Kept in the system keychain, never in a file.
+settings.token.from_cli:
+  en: "Use your %{program} login"
+settings.email:
+  en: Email
+settings.email.description:
+  en: Your Atlassian account, for Jira Cloud.
+settings.advanced:
+  en: Advanced
+settings.id:
+  en: Name
+settings.id.description:
+  en: "Letters, digits, - and _. It names the connection in sources.toml and the keychain."
 settings.error.id:
   en: "The name takes letters, digits, - and _."
 settings.error.url:
   en: The address starts with https://
 settings.error.token:
-  en: A token is needed, or choose public data only.
+  en: A token is needed, or choose No account.
+settings.error.token_only:
+  en: A token is needed.
 settings.error.keychain:
   en: The token could not be stored
-settings.token.from_cli:
-  en: "Use your %{program} login"
 settings.error.no_login:
   en: "%{program} has no login for %{host}. Log in with %{program} first, or paste a token."
 settings.error.login_cli:
   en: "The token could not be read: %{error}"
+inbox.no_connections.title:
+  en: No connections yet
+inbox.no_connections.description:
+  en: Add GitHub, GitLab or Jira to read their items here.
 dialog.cancel:
   en: Cancel
 session.panel:

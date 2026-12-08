@@ -33,7 +33,8 @@ pub mod update;
 
 pub use setup::{Setup, Vault};
 
-use crate::shell::{Place, Shell};
+use crate::settings::Settings;
+use crate::shell::{Place, SettingsCarry, Shell, Stopped};
 use crate::state::{Bridge, Interrupt};
 use crate::ui_state::{UiState, UiStateFile};
 
@@ -44,7 +45,7 @@ gpui_kit::actions!(
     [
         /// Quits the app.
         Quit,
-        /// Opens the settings.
+        /// Shows the Settings place.
         OpenSettings,
         /// Shows the Inbox place.
         ShowInbox,
@@ -133,7 +134,7 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
 }
 
 /// Opens the main window on `setup`: its engine starts here; when it cannot, the window says
-/// why and offers the settings.
+/// why and offers the Settings place.
 ///
 /// The window opens asynchronously: the task resolves to it once it is open, or to an error when
 /// the platform cannot open one. Dropping the task cancels the window.
@@ -158,12 +159,13 @@ pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> Task<anyhow::Result<
             // When what had the focus goes (the list of a place left, a tab closed, the frame of a
             // restart), the workspace takes it back: its shortcuts would stop reaching it.
             let focus_lost = cx.on_focus_lost(window, |workspace, window, cx| window.focus(&workspace.focus, cx));
+            let weak = cx.weak_entity();
+            let settings = cx.new(|cx| Settings::new(Arc::clone(&setup), weak, cx));
             let mut workspace = Workspace {
                 setup,
-                content: Content::Failed(SharedString::default()),
+                content: Content::Starting,
                 engine: None,
-                settings: None,
-                settings_opening: None,
+                settings,
                 window: window.window_handle(),
                 focus: cx.focus_handle(),
                 interrupts: None,
@@ -191,10 +193,8 @@ pub struct Workspace {
     setup: Arc<Setup>,
     content: Content,
     engine: Option<Arc<Engine>>,
-    /// The settings window, while it is open.
-    settings: Option<AnyWindowHandle>,
-    /// The settings window on its way: held, since dropping it would cancel the window.
-    settings_opening: Option<Task<()>>,
+    /// What the settings show, whatever the engine: kept across restarts.
+    settings: Entity<Settings>,
     /// The main window, which `restart` starts again in.
     window: AnyWindowHandle,
     focus: FocusHandle,
@@ -221,25 +221,39 @@ impl std::fmt::Debug for Workspace {
 
 #[derive(Debug)]
 enum Content {
+    /// Before the first start.
+    Starting,
     Running(Entity<Shell>),
-    Failed(SharedString),
+    Failed(Entity<Stopped>),
 }
 
 /// Groups the notifications of one item, so a newer one replaces the older.
 struct ItemNotification;
 
 impl Workspace {
-    /// Starts the engine on the setup's files and shows the frame, or why it could not start.
+    /// Starts the engine on the setup's files and shows the frame, or why it could not start; the
+    /// settings' tabs of the last frame stay.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let carry = match std::mem::replace(&mut self.content, Content::Starting) {
+            Content::Starting => SettingsCarry::default(),
+            Content::Running(shell) => shell.update(cx, |shell, _| shell.take_settings()),
+            Content::Failed(stopped) => stopped.update(cx, |stopped, _| stopped.take_settings()),
+        };
         self.interrupts = None;
         self.engine = None;
+        self.settings.update(cx, |settings, cx| settings.set_engine(None, cx));
         // The last engine's items and references go with it.
         live::install(None, cx);
         match self.setup.start_engine() {
             Ok(engine) => {
                 let bridge = Bridge::new(Arc::clone(&engine), cx);
+                let status = bridge.read(cx).status().clone();
+                self.settings.update(cx, |settings, cx| {
+                    settings.set_engine(Some((Arc::clone(&engine), status)), cx);
+                });
                 let setup = Arc::clone(&self.setup);
-                let shell = cx.new(|cx| Shell::new(setup, bridge.clone(), window, cx));
+                let settings = self.settings.clone();
+                let shell = cx.new(|cx| Shell::new(setup, bridge.clone(), settings, carry, window, cx));
                 // Set before the bridge's first round applies: the items it reads show at once.
                 let items = Rc::clone(bridge.read(cx).live());
                 live::install(Some((items, Arc::clone(&engine), shell.downgrade())), cx);
@@ -249,7 +263,9 @@ impl Workspace {
             }
             Err(error) => {
                 tracing::error!("cannot start the engine: {error:#}");
-                self.content = Content::Failed(format!("{error:#}").into());
+                let settings = self.settings.clone();
+                let error: SharedString = format!("{error:#}").into();
+                self.content = Content::Failed(cx.new(|cx| Stopped::new(error, settings, carry, cx)));
             }
         }
         cx.notify();
@@ -261,11 +277,8 @@ impl Workspace {
         let (handle, workspace) = (self.window, cx.entity());
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    // The old engine stops when its last holder (this, the bridge, the views) lets go.
-                    workspace.content = Content::Failed(SharedString::default());
-                    workspace.start(window, cx);
-                });
+                // The old engine stops when its last holder (this, the bridge, the views) lets go.
+                workspace.update(cx, |workspace, cx| workspace.start(window, cx));
             });
         });
     }
@@ -282,34 +295,28 @@ impl Workspace {
         &self.setup
     }
 
-    /// Opens the settings window, or brings it forward when it is open.
-    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.settings
-            && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
-        {
-            return;
-        }
-        // Already on its way: it comes to the front as it opens.
-        if self.settings_opening.is_some() {
-            return;
-        }
-        let opening = settings::open(Arc::clone(&self.setup), cx.entity().downgrade(), cx);
-        self.settings_opening = Some(cx.spawn(async move |workspace, cx| {
-            let opened = opening.await;
-            let _ = workspace.update(cx, |workspace, _| {
-                workspace.settings_opening = None;
-                match opened {
-                    Ok(handle) => workspace.settings = Some(handle),
-                    Err(error) => tracing::error!("cannot open the settings: {error:#}"),
-                }
-            });
-        }));
+    /// What the settings show.
+    #[must_use]
+    pub fn settings(&self) -> &Entity<Settings> {
+        &self.settings
     }
 
-    /// The settings window, while it is open.
+    /// Shows the Settings place, the Connections open when no settings page is.
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        match &self.content {
+            Content::Running(shell) => shell.update(cx, Shell::show_settings),
+            Content::Failed(stopped) => stopped.update(cx, Stopped::show_settings),
+            Content::Starting => {}
+        }
+    }
+
+    /// The frame of an engine that could not start, when it could not.
     #[must_use]
-    pub fn settings_window(&self) -> Option<AnyWindowHandle> {
-        self.settings
+    pub fn stopped(&self) -> Option<&Entity<Stopped>> {
+        match &self.content {
+            Content::Failed(stopped) => Some(stopped),
+            Content::Running(_) | Content::Starting => None,
+        }
     }
 
     /// The frame, when the engine started.
@@ -317,7 +324,7 @@ impl Workspace {
     pub fn shell(&self) -> Option<&Entity<Shell>> {
         match &self.content {
             Content::Running(shell) => Some(shell),
-            Content::Failed(_) => None,
+            Content::Failed(_) | Content::Starting => None,
         }
     }
 
@@ -398,7 +405,8 @@ impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.content {
             Content::Running(shell) => shell.clone().into_any_element(),
-            Content::Failed(error) => shell::failed(error.clone()).into_any_element(),
+            Content::Failed(stopped) => stopped.clone().into_any_element(),
+            Content::Starting => div().into_any_element(),
         };
         div()
             .id("workspace")

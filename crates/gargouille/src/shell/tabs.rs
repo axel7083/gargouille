@@ -68,6 +68,16 @@ impl<T> Tabs<T> {
         Some(closed)
     }
 
+    /// The tabs, in order, and where the active one is.
+    pub(crate) fn into_parts(self) -> (Vec<T>, Option<usize>) {
+        (self.tabs, self.active)
+    }
+
+    /// Whether no tab is open.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
     /// Activates the next tab (`forward`) or the previous one, round from the ends.
     pub(crate) fn step(&mut self, forward: bool) {
         let count = self.tabs.len();

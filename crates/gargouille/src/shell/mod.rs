@@ -3,10 +3,14 @@
 //! `gargouille-ui`'s navigation ([`AppFrame`]); switching places changes only the list.
 //!
 //! The list has one width for every place ([`SidePanelWidth`], stored in `ui.toml` by the
-//! workspace), and the tabs are the same whatever the place: anything opened is a tab.
+//! workspace), and the tabs are the same whatever the place: anything opened is a tab, a settings
+//! page too. The settings' tabs outlive the engine: when it starts again after a change, or fails
+//! to ([`Stopped`]), they are carried over ([`SettingsCarry`]).
 
+mod stopped;
 mod tabs;
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gargouille_model::agent::SessionKey;
@@ -20,13 +24,15 @@ use gpui_kit::{
     App, ClickEvent, Context, Entity, Role, SharedString, Subscription, TestSupportExt as _, WeakEntity, Window, div,
 };
 
+pub use self::stopped::Stopped;
 use self::tabs::Tabs;
-use crate::inbox::{InboxView, OpenItem};
+use crate::inbox::{AddConnection, InboxView, OpenItem};
 use crate::item::ItemPanel;
 use crate::sessions::{
     About, OpenHandler, OpenSession, SessionDetails, SessionPanel, SessionsView, StartSession, StartedSession,
     linked_items, new_session,
 };
+use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, add_connection, sections_panel};
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
 use crate::status::StatusBarView;
 use crate::{OpenSettings, Setup, text};
@@ -43,10 +49,12 @@ pub enum Place {
     Agents,
     /// Saved views of items.
     Views,
+    /// The settings: their sections in the list, each opening its tab.
+    Settings,
 }
 
 impl Place {
-    /// Every place, in the rail's order.
+    /// The places at the top of the rail, in its order; the settings are at its bottom.
     pub const ALL: [Self; 3] = [Self::Inbox, Self::Agents, Self::Views];
 
     fn id(self) -> &'static str {
@@ -54,6 +62,7 @@ impl Place {
             Self::Inbox => "inbox",
             Self::Agents => "agents",
             Self::Views => "views",
+            Self::Settings => "settings",
         }
     }
 
@@ -62,6 +71,7 @@ impl Place {
             Self::Inbox => IconName::Inbox,
             Self::Agents => IconName::Bot,
             Self::Views => IconName::LayoutDashboard,
+            Self::Settings => IconName::Settings,
         }
     }
 
@@ -93,10 +103,11 @@ struct SessionTab {
     _opens: [Subscription; 3],
 }
 
-/// Something open in a tab: an item or a session. Views join them later.
+/// Something open in a tab: an item, a session or a settings page. Views join them later.
 enum OpenTab {
     Item(ItemTab),
     Session(SessionTab),
+    Settings(SettingsTab),
 }
 
 /// What a tab shows, to find it again.
@@ -104,6 +115,7 @@ enum OpenTab {
 enum Opened {
     Item(ItemKey),
     Session(SessionKey),
+    Settings(SettingsPage),
 }
 
 impl OpenTab {
@@ -112,6 +124,7 @@ impl OpenTab {
         match self {
             Self::Item(tab) => Opened::Item(tab.key.clone()),
             Self::Session(tab) => Opened::Session(tab.key),
+            Self::Settings(tab) => Opened::Settings(tab.page().clone()),
         }
     }
 
@@ -119,23 +132,44 @@ impl OpenTab {
     fn item(&self) -> Option<&ItemKey> {
         match self {
             Self::Item(tab) => Some(&tab.key),
-            Self::Session(_) => None,
+            Self::Session(_) | Self::Settings(_) => None,
         }
     }
 
     /// The session it shows, if it shows one.
     fn session(&self) -> Option<SessionKey> {
         match self {
-            Self::Item(_) => None,
+            Self::Item(_) | Self::Settings(_) => None,
             Self::Session(tab) => Some(tab.key),
         }
     }
+
+    /// The settings page it shows, if it shows one.
+    fn settings(&self) -> Option<&SettingsPage> {
+        match self {
+            Self::Settings(tab) => Some(tab.page()),
+            Self::Item(_) | Self::Session(_) => None,
+        }
+    }
+}
+
+/// The settings' tabs and whether the Settings place is shown, carried from one frame to the
+/// next when the engine starts again.
+#[derive(Debug, Default)]
+pub struct SettingsCarry {
+    /// The Settings place is the one shown.
+    pub showing: bool,
+    /// The settings' tabs, in order.
+    pub tabs: Vec<SettingsTab>,
+    /// Which of them was the active tab, if one was.
+    pub active: Option<usize>,
 }
 
 /// The frame of a running engine: the places, their lists, the tabs.
 pub struct Shell {
     setup: Arc<Setup>,
     bridge: Entity<Bridge>,
+    settings: Entity<Settings>,
     place: Place,
     inbox: Entity<InboxView>,
     sessions: Entity<SessionsView>,
@@ -154,14 +188,42 @@ impl std::fmt::Debug for Shell {
 }
 
 impl Shell {
-    /// The frame on `bridge`'s engine, on the inbox, nothing open.
-    pub fn new(setup: Arc<Setup>, bridge: Entity<Bridge>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The frame on `bridge`'s engine, with `settings` and the settings' tabs `carry` brings
+    /// (on the inbox, nothing open, when it brings none).
+    pub fn new(
+        setup: Arc<Setup>,
+        bridge: Entity<Bridge>,
+        settings: Entity<Settings>,
+        carry: SettingsCarry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let sources: Vec<SourceIdentity> = setup.kinds.iter().map(|kind| kind.identity()).collect();
-        let inbox = cx.new(|cx| InboxView::new(&bridge, sources.clone(), cx));
+        let no_connections = settings.read(cx).connections().is_empty();
+        let inbox = cx.new(|cx| InboxView::new(&bridge, sources.clone(), no_connections, cx));
         let sessions = cx.new(|cx| SessionsView::new(&bridge, sources, cx));
         let status = cx.new(|cx| StatusBarView::new(bridge.clone(), cx));
         let subscriptions = vec![
             cx.subscribe(&inbox, |shell, _, OpenItem(key), cx| shell.open_item(key.clone(), cx)),
+            cx.subscribe_in(&inbox, window, |shell, _, AddConnection, window, cx| {
+                shell.add_connection(window, cx);
+            }),
+            // A connection removed takes its tab with it; the tabs say what the settings say.
+            cx.observe(&settings, |shell, settings, cx| {
+                let gone: Vec<usize> = shell
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, tab)| match tab.settings() {
+                        Some(SettingsPage::Connection(id)) if settings.read(cx).connection(id).is_none() => Some(index),
+                        _ => None,
+                    })
+                    .collect();
+                for index in gone.into_iter().rev() {
+                    shell.close(index, cx);
+                }
+                cx.notify();
+            }),
             cx.subscribe_in(&sessions, window, |shell, _, OpenSession(key), window, cx| {
                 shell.open_session(*key, window, cx);
             }),
@@ -174,16 +236,85 @@ impl Shell {
             cx.observe(&status, |_, _, cx| cx.notify()),
             cx.observe(&sessions, |_, _, cx| cx.notify()),
         ];
+        let mut tabs = Tabs::default();
+        let active = carry.active;
+        for tab in carry.tabs {
+            tabs.push(OpenTab::Settings(tab));
+        }
+        if let Some(active) = active {
+            tabs.activate(active);
+        }
         Self {
             setup,
             bridge,
-            place: Place::Inbox,
+            settings,
+            place: if carry.showing { Place::Settings } else { Place::Inbox },
             inbox,
             sessions,
             status,
-            tabs: Tabs::default(),
+            tabs,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Takes the settings' tabs, to carry them to the next frame.
+    pub fn take_settings(&mut self) -> SettingsCarry {
+        let active = self.tabs.active_index();
+        let (tabs, _) = std::mem::take(&mut self.tabs).into_parts();
+        let mut carry = SettingsCarry {
+            showing: self.place == Place::Settings,
+            ..SettingsCarry::default()
+        };
+        for (index, tab) in tabs.into_iter().enumerate() {
+            if let OpenTab::Settings(tab) = tab {
+                if active == Some(index) {
+                    carry.active = Some(carry.tabs.len());
+                }
+                carry.tabs.push(tab);
+            }
+        }
+        carry
+    }
+
+    /// What opens a settings page in this frame, from a page or the side panel.
+    fn opener(cx: &Context<Self>) -> OpenPage {
+        let shell = cx.entity().downgrade();
+        Rc::new(move |page, _, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.open_page(page, cx));
+        })
+    }
+
+    /// Opens settings page `page` in a tab, or brings its tab forward when it is open.
+    pub fn open_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        if let Some(index) = self.tabs.find(|tab| tab.settings() == Some(&page)) {
+            self.activate(index, cx);
+            return;
+        }
+        let open = Self::opener(cx);
+        let tab = SettingsTab::new(&self.settings, page, open, cx);
+        self.tabs.push(OpenTab::Settings(tab));
+        self.follow_active(cx);
+    }
+
+    /// Shows the Settings place; the Connections open in a tab when no settings page is.
+    pub fn show_settings(&mut self, cx: &mut Context<Self>) {
+        self.show(Place::Settings, cx);
+        if self.tabs.find(|tab| tab.settings().is_some()).is_none() {
+            self.open_page(SettingsPage::Section(Section::Connections), cx);
+        }
+    }
+
+    /// Adds a connection: the Settings place, its Connections tab, the dialog over it.
+    pub fn add_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Place::Settings, cx);
+        self.open_page(SettingsPage::Section(Section::Connections), cx);
+        add_connection(&self.settings, window, cx);
+    }
+
+    /// The settings page the active tab shows, if it shows one.
+    #[must_use]
+    pub fn active_settings_page(&self) -> Option<&SettingsPage> {
+        self.tabs.active().and_then(OpenTab::settings)
     }
 
     /// The inbox's list.
@@ -463,7 +594,7 @@ impl Shell {
                         .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| shell.show(place, cx))),
                 )
             })
-            .bottom(settings_entry())
+            .bottom(settings_entry(self.place == Place::Settings))
     }
 
     fn render_list(&self, window: &Window, cx: &mut Context<Self>) -> SidePanel {
@@ -494,6 +625,10 @@ impl Shell {
                 Empty::new("views-empty", IconName::LayoutDashboard, text("views.empty.title"))
                     .description(text("views.empty.description")),
             ),
+            Place::Settings => {
+                let active = self.active_settings_page().map(SettingsPage::section);
+                sections_panel(active, &Self::opener(cx))
+            }
         }
     }
 
@@ -522,6 +657,11 @@ impl Shell {
                     let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
                     Tab::new(name).icon(IconName::Bot).on_close(close, on_close)
                 }
+                OpenTab::Settings(tab) => {
+                    let settings = self.settings.read(cx);
+                    let close = rust_i18n::t!("tabs.close", tab = tab.name(settings)).into_owned();
+                    tab.tab(settings).on_close(close, on_close)
+                }
             };
             bar = bar.tab(view);
         }
@@ -537,6 +677,7 @@ impl Shell {
                 tab.panel.clone().into_any_element()
             }
             Some(OpenTab::Session(tab)) => tab.panel.clone().into_any_element(),
+            Some(OpenTab::Settings(tab)) => tab.view().clone().into_any_element(),
             None => Empty::new("center-none", IconName::Inbox, text("center.none.title"))
                 .description(text("center.none.description"))
                 .into_any_element(),
@@ -583,7 +724,9 @@ impl Shell {
                         .child(tab.details.clone()),
                 )
             }
-            None => panel.child(Empty::new("details-none", IconName::PanelRight, text("details.none"))),
+            Some(OpenTab::Settings(_)) | None => {
+                panel.child(Empty::new("details-none", IconName::PanelRight, text("details.none")))
+            }
         };
         div()
             .id("details-region")
@@ -597,13 +740,18 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        AppFrame::new("window")
+        let frame = AppFrame::new("window")
             .label(text("app.name"))
             .rail(self.render_rail(cx))
             .left(self.render_list(window, cx))
-            .center(self.render_center(cx))
-            .right(self.render_details(cx))
-            .status(self.status.read(cx).bar("status", text("status.label"), cx))
+            .center(self.render_center(cx));
+        // A settings page has no details: it takes the room.
+        let frame = if self.active_settings_page().is_some() {
+            frame
+        } else {
+            frame.right(self.render_details(cx))
+        };
+        frame.status(self.status.read(cx).bar("status", text("status.label"), cx))
     }
 }
 
@@ -633,33 +781,9 @@ fn rail() -> Rail {
     Rail::new("rail", text("rail.label"))
 }
 
-/// The settings, at the bottom of the rail.
-fn settings_entry() -> RailItem {
-    RailItem::new("place-settings", IconName::Settings, text("place.settings"))
+/// The Settings place, at the bottom of the rail; `active` when it is the place shown.
+fn settings_entry(active: bool) -> RailItem {
+    RailItem::new("place-settings", Place::Settings.icon(), Place::Settings.name())
+        .active(active)
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
-}
-
-/// The frame when the engine could not start: why, and the settings, which may fix it.
-pub(crate) fn failed(error: SharedString) -> AppFrame {
-    let center = Island::new("document", text("engine.failed")).size_full().child(
-        Empty::new("engine-failed", IconName::CircleAlert, text("engine.failed"))
-            .description(error)
-            .action(
-                Button::new("engine-failed-settings", text("menu.settings"))
-                    .variant(ButtonVariant::Primary)
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
-            ),
-    );
-    AppFrame::new("window")
-        .label(text("app.name"))
-        .rail(rail().bottom(settings_entry()))
-        .center(
-            div()
-                .id("center")
-                .test_support()
-                .role(Role::Main)
-                .aria_label(text("engine.failed"))
-                .size_full()
-                .child(center),
-        )
 }

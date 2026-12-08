@@ -1,6 +1,6 @@
 //! The inbox's list, in the Inbox place: the engine's items in groups that fold, by care (Needs
 //! me, Later, Done), as the Agents place groups its sessions; choosing one opens it in a tab
-//! ([`OpenItem`]).
+//! ([`OpenItem`]). Without a connection, its empty state offers to add one ([`AddConnection`]).
 
 use std::sync::Arc;
 
@@ -72,6 +72,10 @@ pub const PAGE: usize = 100;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenItem(pub ItemKey);
 
+/// The user asked to add a connection, from an inbox that has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddConnection;
+
 /// The inbox's list.
 pub struct InboxView {
     engine: Arc<Engine>,
@@ -88,6 +92,8 @@ pub struct InboxView {
     selected: Option<ItemKey>,
     /// The list's: one tab stop whose arrows move the selection through the open groups.
     focus: FocusHandle,
+    /// No connection is set up: the empty inbox offers to add one.
+    no_connections: bool,
     _inbox: Subscription,
 }
 
@@ -102,10 +108,17 @@ impl std::fmt::Debug for InboxView {
 }
 
 impl EventEmitter<OpenItem> for InboxView {}
+impl EventEmitter<AddConnection> for InboxView {}
 
 impl InboxView {
-    /// The inbox of `bridge`; its rows show the mark of their source among `sources`.
-    pub fn new(bridge: &Entity<Bridge>, sources: Vec<SourceIdentity>, cx: &mut Context<Self>) -> Self {
+    /// The inbox of `bridge`; its rows show the mark of their source among `sources`. With
+    /// `no_connections`, its empty state offers to add one.
+    pub fn new(
+        bridge: &Entity<Bridge>,
+        sources: Vec<SourceIdentity>,
+        no_connections: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (engine, inbox) = {
             let bridge = bridge.read(cx);
             (Arc::clone(bridge.engine()), bridge.inbox().clone())
@@ -123,6 +136,7 @@ impl InboxView {
             shown: [PAGE; 3],
             selected: None,
             focus: cx.focus_handle(),
+            no_connections,
             _inbox: observe,
         };
         view.regroup(cx);
@@ -280,6 +294,22 @@ fn run(call: gargouille_engine::Handle<()>, window: &mut Window, cx: &mut App) {
 impl Render for InboxView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let inbox = self.inbox.read(cx);
+        if inbox.rows().is_empty() && self.no_connections {
+            return div().id("inbox").size_full().child(
+                Empty::new(
+                    "inbox-no-connections",
+                    IconName::Inbox,
+                    text("inbox.no_connections.title"),
+                )
+                .description(text("inbox.no_connections.description"))
+                .action(
+                    Button::new("inbox-add-connection", text("settings.add.open"))
+                        .variant(ButtonVariant::Primary)
+                        .leading_icon(IconName::Plus)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(AddConnection))),
+                ),
+            );
+        }
         if inbox.rows().is_empty() {
             let (id, title, description) = if inbox.loaded() {
                 (

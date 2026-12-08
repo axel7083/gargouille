@@ -2,6 +2,7 @@
 //! catalogue only.
 
 mod agent;
+mod background;
 mod comment_editor;
 mod composer;
 mod details;
@@ -20,6 +21,7 @@ mod trace;
 mod turn;
 
 pub use agent::{AgentState, AgentStatus, Author, Brief, ContextChip, Conversation, Message};
+pub use background::{BackgroundTask, BackgroundTasks};
 pub use comment_editor::{CommentEditor, CommentEditorEvent, CommentEditorState, Person};
 pub use composer::{Composer, ComposerEvent, ComposerState, ComposerStatus, Prompt};
 pub use details::{ItemHeader, LinkedItems, MergeBox, ReviewState, Reviewer};

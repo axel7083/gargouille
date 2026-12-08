@@ -100,6 +100,7 @@ pub struct Collapsible {
     title: SharedString,
     count: Option<usize>,
     description: Option<SharedString>,
+    status: Option<AnyElement>,
     open: bool,
     trailing: Option<AnyElement>,
     content: Option<AnyElement>,
@@ -116,6 +117,7 @@ impl Collapsible {
             count: None,
             description: None,
             open: false,
+            status: None,
             trailing: None,
             content: None,
             on_toggle: None,
@@ -141,6 +143,13 @@ impl Collapsible {
     #[must_use]
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
+        self
+    }
+
+    /// Something right after the description, in the header: a spinner while it works.
+    #[must_use]
+    pub fn status(mut self, status: impl IntoElement) -> Self {
+        self.status = Some(status.into_any_element());
         self
     }
 
@@ -224,7 +233,8 @@ impl RenderOnce for Collapsible {
                 Label::secondary(description)
                     .id((self.id.clone(), "description"))
                     .truncate()
-            }));
+            }))
+            .children(self.status.map(|status| div().flex_shrink_0().child(status)));
         // A disclosure: a click, a tab stop, Enter or Space opens or closes it.
         let toggle = match (own, on_toggle) {
             (Some(own), _) => keyboard::disclosure(toggle, &own, &header_id, window, cx).into_any_element(),

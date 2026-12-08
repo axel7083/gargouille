@@ -66,7 +66,7 @@ pub use attention::{Facts, care};
 pub use config::{SOURCES_VERSION, SourcesConfig};
 pub use gargouille_llm::{
     ApiForm, ApiKey, Connect, FormTest, HttpConnect, NewProvider, PROVIDERS_VERSION, ProviderConfig, ProviderTest,
-    ProvidersConfig,
+    ProvidersConfig, normalize_url,
 };
 pub use gargouille_model::agent::AgentFailure;
 /// Finding the items a text names.

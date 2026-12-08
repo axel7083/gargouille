@@ -455,6 +455,7 @@ impl Render for SettingsPageView {
             SettingsPage::Section(Section::Connections) => self.connections(settings, cx),
             SettingsPage::Connection(id) => self.connection(settings, id, cx),
             SettingsPage::Section(Section::Agents) => self.agents(settings, cx),
+            SettingsPage::Section(Section::Providers) => self.providers(settings, cx),
             SettingsPage::Agent(id) => self.agent(settings, id, cx),
             SettingsPage::Section(section) => {
                 let id = section.id();

@@ -414,6 +414,82 @@ settings.agent.remove.title:
   en: "Remove %{agent}?"
 settings.agent.remove.description:
   en: It is taken out of agents.toml.
+settings.providers.none:
+  en: No AI provider. Agents use their own sign-in; briefs and suggestions are off.
+settings.providers.reading:
+  en: Reading the AI providers…
+settings.providers.no_engine:
+  en: Gargouille is not running, so its AI providers cannot be read
+settings.providers.unreadable:
+  en: providers.toml cannot be read
+settings.provider.add.open:
+  en: Add a provider…
+settings.provider.add.title:
+  en: Add an AI provider
+settings.provider.add.description:
+  en: "An endpoint serving models: a LiteLLM, OpenRouter, Ollama…"
+settings.provider.edit.open:
+  en: Edit…
+settings.provider.edit.title:
+  en: "Edit %{provider}"
+settings.provider.edit.save:
+  en: Save
+settings.provider.saving:
+  en: Saving…
+settings.provider.name:
+  en: Name
+settings.provider.url:
+  en: Address
+settings.provider.key:
+  en: Key
+settings.provider.key.description:
+  en: Kept in the system keychain. Empty for an endpoint without one.
+settings.provider.key.kept:
+  en: Kept in the system keychain. Empty keeps the key.
+settings.provider.key.unchanged:
+  en: Unchanged
+settings.provider.key.remove:
+  en: "Remove the key: the endpoint takes none"
+settings.provider.key.replace:
+  en: Replace key…
+settings.provider.error.name:
+  en: The provider needs a name.
+settings.provider.error.key_again:
+  en: "A new address takes its key again: type it, or remove the key."
+settings.provider.form.openai:
+  en: OpenAI API
+settings.provider.form.anthropic:
+  en: Anthropic API
+settings.provider.models.one:
+  en: "%{count} model"
+settings.provider.models.other:
+  en: "%{count} models"
+settings.provider.no_key:
+  en: no key
+settings.provider.not_used:
+  en: Not used
+settings.provider.testing:
+  en: testing…
+settings.provider.more:
+  en: "More for %{provider}"
+settings.provider.test.no_engine:
+  en: Gargouille is not running, so the provider cannot be tested
+settings.provider.test.key_refused:
+  en: the key was refused
+settings.provider.test.not_found:
+  en: not spoken at this address
+settings.provider.test.rate_limited:
+  en: "too many requests: try again later"
+settings.provider.test.unreachable:
+  en: "cannot be reached: %{error}"
+settings.provider.test.unexpected:
+  en: "unexpected answer: %{error}"
+settings.provider.test.not_tried:
+  en: "not tried: %{error}"
+settings.provider.remove.title:
+  en: "Remove %{provider}?"
+settings.provider.remove.description:
+  en: Its key is removed from the system keychain too.
 settings.agent.add.open:
   en: Add an agent…
 settings.agent.add.title:

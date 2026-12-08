@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use futures::future::BoxFuture;
-use gargouille_engine::{AgentsConfig, Engine, EngineOptions, GitOptions, HttpConnect, SourcesConfig, TokenStore};
+use gargouille_engine::{
+    AgentsConfig, Connect, Engine, EngineOptions, GitOptions, HttpConnect, SourcesConfig, TokenStore,
+};
 use gargouille_platform::{AppIdentity, Keychain, Paths, ProgramPath};
 use gargouille_source::SourceKind;
 
@@ -67,8 +69,10 @@ pub struct Setup {
     pub ui_state: PathBuf,
     /// The source kinds this build knows.
     pub kinds: Vec<Arc<dyn SourceKind>>,
-    /// Where tokens are kept.
+    /// Where tokens, and the AI providers' keys, are kept.
     pub vault: Arc<dyn Vault>,
+    /// How AI providers are reached when tested: HTTP for the user, a fake in tests.
+    pub llm: Arc<dyn Connect>,
     /// How often feeds are read, at least.
     pub poll_interval: Duration,
     /// Added to the environment of every git process Gargouille runs (never a token): empty for
@@ -110,6 +114,7 @@ impl Setup {
             ui_state: paths.state().join("ui.toml"),
             kinds: kinds(),
             vault: Arc::new(Keychain::new(&app)),
+            llm: Arc::new(HttpConnect),
             poll_interval: Duration::from_secs(60),
             git_environment: Vec::new(),
             programs: ProgramPath::from_env(),
@@ -133,7 +138,7 @@ impl Setup {
             sources: SourcesConfig::load(&self.sources)?,
             agents: AgentsConfig::load(&self.agents)?,
             providers: self.providers.clone(),
-            llm: Arc::new(HttpConnect),
+            llm: Arc::clone(&self.llm),
             kinds: self.kinds.clone(),
             tokens,
             poll_interval: self.poll_interval,

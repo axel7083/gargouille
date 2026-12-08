@@ -14,12 +14,16 @@ mod connection;
 mod feeds;
 mod layout;
 mod page;
+mod providers;
+mod providers_page;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gargouille_engine::{AgentsConfig, ConnectionStatus, Engine, SourcesConfig, SourcesFile, account};
+use gargouille_engine::{
+    AgentsConfig, ConfiguredProvider, ConnectionStatus, Engine, SourcesConfig, SourcesFile, account,
+};
 use gargouille_model::Timestamp;
 use gargouille_source::{Auth, ConnectionConfig, FeedConfig, TokenUse};
 use gargouille_ui::{
@@ -34,6 +38,8 @@ pub use self::agents::{add_agent, confirm_remove_agent};
 pub use self::connection::{add_connection, replace_token};
 pub use self::feeds::add_feed;
 pub use self::page::SettingsPageView;
+use self::providers::ProviderCheck;
+pub use self::providers::{add_provider, confirm_remove_provider};
 use crate::state::SyncStatus;
 use crate::{Setup, Workspace, text};
 
@@ -166,6 +172,17 @@ pub struct Settings {
     agent_checks: HashMap<String, AgentCheck>,
     /// The agent checks in flight, by agent; a new one replaces (cancels) the last.
     agent_checking: HashMap<String, Task<()>>,
+    /// The AI providers, as the running engine read them, or why it could not; `None` until it
+    /// answered.
+    providers: Option<Result<Vec<ConfiguredProvider>, SharedString>>,
+    /// Asking the running engine for the providers.
+    listing_providers: Option<Task<()>>,
+    /// What each provider's last test found, with the running engine.
+    provider_checks: HashMap<String, ProviderCheck>,
+    /// The provider tests in flight, by provider; a new one replaces (cancels) the last.
+    provider_testing: HashMap<String, Task<()>>,
+    /// Removing a provider.
+    removing_provider: Option<Task<()>>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -194,6 +211,11 @@ impl Settings {
             installed: HashSet::new(),
             agent_checks: HashMap::new(),
             agent_checking: HashMap::new(),
+            providers: None,
+            listing_providers: None,
+            provider_checks: HashMap::new(),
+            provider_testing: HashMap::new(),
+            removing_provider: None,
         };
         settings.reload(cx);
         settings
@@ -209,6 +231,12 @@ impl Settings {
         self.checking.clear();
         self.agent_checks.clear();
         self.agent_checking.clear();
+        self.providers = None;
+        self.listing_providers = None;
+        self.provider_checks.clear();
+        self.provider_testing.clear();
+        // A removal the old engine did not finish says nothing: it stopped with it.
+        self.removing_provider = None;
         cx.notify();
     }
 
@@ -354,10 +382,12 @@ impl Settings {
     }
 
     /// `page` is shown, in a tab: what it shows is asked to the running engine, once per engine
-    /// (who each connection signs in as; what the agents say of themselves).
+    /// (who each connection signs in as; what the agents say of themselves; the AI providers and
+    /// what each speaks).
     pub(crate) fn shown(&mut self, page: &SettingsPage, cx: &mut Context<Self>) {
         self.check_all_once(cx);
         self.check_agents_once(page, cx);
+        self.providers_once(page, cx);
     }
 
     /// What the running engine says of connection `id`.

@@ -28,10 +28,10 @@ use super::frame::{frame, panel, window_size};
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    Button, ButtonVariant, Card, Checkbox, DescriptionList, Dialog, Document, DocumentHead, Field, GroupedList,
-    IconName, IndexPath, Input, InputState, ItemMark, ItemRow, Label, LabelTag, LinkedItem, LinkedItems, ListGroup,
-    Popover, RelativeTime, SearchableVec, Select, SelectState, Separator, SidePanel, SidebarItem, SourceMark,
-    Suggestion, SuggestionList, Tab, TabBar, TabVariant, Tag, Toggle, ToggleGroup,
+    Button, ButtonVariant, Card, Checkbox, Composer, ComposerState, DescriptionList, Dialog, Document, DocumentHead,
+    DropdownMenu, Field, GroupedList, IconName, IndexPath, Input, InputState, ItemMark, ItemRow, Label, LabelTag,
+    ListGroup, Menu, MenuItem, Popover, RelativeTime, SearchableVec, Select, SelectState, Separator, SidePanel,
+    SidebarItem, SourceMark, Suggestion, SuggestionList, Tab, TabBar, TabVariant, Tag, Toggle, ToggleGroup,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -601,70 +601,128 @@ fn view_bar(id: &'static str, chips: &[(&'static str, Option<SourceIdentity>)], 
         )
 }
 
-/// A linked item of the selected one, as the margin lists it.
-struct Link {
-    mark: ItemMark,
+/// The selected item, as a view's margin previews it: what it is, the start of its
+/// description, its facts.
+struct Preview {
+    key: &'static str,
+    item_type: ItemType,
+    source: SourceIdentity,
     reference: &'static str,
     title: &'static str,
-    relation: &'static str,
+    /// The start of its description, as its author wrote it (read on 2026-12-08).
+    excerpt: &'static str,
+    facts: &'static [(&'static str, &'static str)],
 }
 
-/// The margin of a view's tab: the selected item's linked items on top (or none), its facts
-/// under them, as an item's own tab shows them.
-fn margin(
-    links: Vec<Link>,
-    mark: ItemMark,
-    reference: &'static str,
-    title: &'static str,
-    facts: &[(&'static str, &'static str)],
-) -> (AnyElement, AnyElement) {
-    let none = links.is_empty();
-    let linked = links.into_iter().enumerate().fold(
-        LinkedItems::new("linked", "Linked").action(tool("link-add", IconName::Plus, "Link an item")),
-        |list, (index, link)| {
-            list.item(
-                LinkedItem::new(("linked", index), link.mark, link.reference, link.title)
-                    .relation(link.relation)
-                    .on_click(|_, _, _| {}),
-            )
-        },
-    );
-    let linked = if none { linked.empty("Nothing linked.") } else { linked };
-    let item = column()
+const PREVIEW_266: Preview = Preview {
+    key: "266",
+    item_type: ItemType::PullRequest,
+    source: samples::GITHUB,
+    reference: "axel7083/gargouille#266",
+    title: "feat(app): an item's tab with the design system's panel (#176)",
+    excerpt: "An item opened in a tab is now drawn with gargouille-ui's item components instead of the app's own Cards.",
+    facts: &[("State", "Open"), ("Opened by", "You"), ("Updated", "Yesterday")],
+};
+
+const PREVIEW_KAFKA: Preview = Preview {
+    key: "kafka",
+    item_type: ItemType::Ticket,
+    source: samples::JIRA,
+    reference: "KAFKA-21188",
+    title: "Merging topics with different partition counts leaves some records unprocessed under the Streams Rebalance Protocol",
+    excerpt: "With group.protocol=streams, merging two topics with different partition counts includes nonexistent partitions in the tasks' inputs, leaving some records unprocessed.",
+    facts: &[
+        ("State", "Open"),
+        ("Why it is here", "The Kafka Streams query"),
+        ("Updated", "6 December 2026"),
+    ],
+};
+
+const PREVIEW_GLAB: Preview = Preview {
+    key: "glab",
+    item_type: ItemType::MergeRequest,
+    source: samples::GITLAB,
+    reference: "gitlab-org/cli!4676",
+    title: "feat(token): add --update-variable to token rotate",
+    excerpt: "This MR adds --update-variable <KEY> to glab token rotate. After rotating a project or group access token, glab writes the new value into that existing CI/CD variable of the same project or group, so a rotated token used by CI no longer needs a second command.",
+    facts: &[
+        ("State", "Open"),
+        ("Why it is here", "Review requested"),
+        ("Labels", "type::feature, workflow::ready for review"),
+    ],
+};
+
+const PREVIEW_ROADMAP: Preview = Preview {
+    key: "roadmap",
+    item_type: ItemType::Issue,
+    source: samples::GITHUB,
+    reference: "github/roadmap#1086",
+    title: "Cross-repository milestones [GA]",
+    excerpt: "Milestones are a key component of planning and tracking work on GitHub, allowing you to organise issues in a time-based group. Today milestones only work against the repository they are created in.",
+    facts: &[("Column", "Exploring"), ("Labels", "Enterprise, Free, Team, GHES 3.23")],
+};
+
+/// A view's margin: a quick preview of the selected item, and a session one message away.
+/// On top, staying in place: what the item is and a composer that starts a session about it (in
+/// a new tab). Under it: the start of its description and its facts. No linked items: a view
+/// previews; the item's own tab is a click away.
+fn preview(window: &mut Window, cx: &mut App, item: &Preview) -> (AnyElement, AnyElement) {
+    let reference = item.reference;
+    let state = window.use_keyed_state(eid("preview-ask", item.key), cx, move |window, cx| {
+        ComposerState::new(format!("Ask Claude about {reference}"), window, cx)
+    });
+    let top = column()
         .gap(Space::Md)
         .p(Space::Md)
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(Space::Xs)
-                .child(mark)
-                .child(Label::secondary(reference).id("details-ref")),
+                .justify_between()
+                .gap(Space::Sm)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Space::Xs)
+                        .child(ItemMark::new(item.item_type, ItemState::Open, item.source))
+                        .child(Label::secondary(item.reference).id("preview-ref")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(Space::Xxs)
+                        .child(tool("preview-open", IconName::SquarePlus, "Open in a tab"))
+                        .child(tool("preview-browser", IconName::ExternalLink, "Open in browser")),
+                ),
         )
         .child(
-            Label::new(title)
+            Label::new(item.title)
                 .typography(Typography::Lg)
                 .font_weight(FontWeight::SEMIBOLD),
         )
-        .child(facts.iter().fold(
-            DescriptionList::new("details-facts", "Facts").vertical(true),
-            |list, (name, value)| list.item(*name, *value),
-        ))
         .child(
-            div()
-                .flex()
-                .gap(Space::Sm)
-                .child(
-                    Button::new("details-open-tab", "Open")
-                        .variant(ButtonVariant::Primary)
-                        .size(ControlSize::Sm),
-                )
-                .child(Button::new("details-ask", "Ask the agent").size(ControlSize::Sm)),
+            Composer::new("preview-composer", &state, "Start a session", "Start", "Stop").agent(DropdownMenu::new(
+                Button::new("preview-agent", "Claude")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm),
+                |_, _| {
+                    Menu::new()
+                        .item(MenuItem::new("Claude").checked(true))
+                        .item(MenuItem::new("Codex"))
+                        .item(MenuItem::new("OpenCode"))
+                },
+            )),
         );
-    (
-        column().p(Space::Xs).child(linked).into_any_element(),
-        item.into_any_element(),
-    )
+    let details = column()
+        .gap(Space::Md)
+        .p(Space::Md)
+        .child(Label::new(item.excerpt).muted(true).line_clamp(4).id("preview-excerpt"))
+        .child(item.facts.iter().fold(
+            DescriptionList::new("preview-facts", "Facts").vertical(true),
+            |list, (name, value)| list.item(*name, *value),
+        ));
+    (top.into_any_element(), details.into_any_element())
 }
 
 /// A view's tab: wide, its bar then its content.
@@ -674,20 +732,6 @@ fn view_document(label: &'static str, tab: Tab, bar: Div, content: impl IntoElem
         .head(DocumentHead::new("head", tabs(tab)))
         .child(bar)
         .child(content)
-}
-
-/// What #266 links: the issue it builds and that issue's epic (both named in its description).
-fn links_266() -> Vec<Link> {
-    let issue = |reference, title| Link {
-        mark: ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITHUB),
-        reference,
-        title,
-        relation: "part of",
-    };
-    vec![
-        issue("axel7083/gargouille#176", "App: an item's tab and panel"),
-        issue("axel7083/gargouille#173", "[Epic] The app on real data"),
-    ]
 }
 
 // A: each view in its tab.
@@ -710,7 +754,7 @@ fn gargouille_list() -> GroupedList {
 
 /// A: the Views place lists the views; "gargouille" is open as a tab: its pull requests,
 /// grouped by who opened them, the selected one's facts on the right.
-fn a_list(_: &mut Window, cx: &mut App) -> AnyElement {
+fn a_list(window: &mut Window, cx: &mut App) -> AnyElement {
     let center = view_document(
         "gargouille",
         view_tab("gargouille", IconName::FolderGit2),
@@ -736,18 +780,7 @@ fn a_list(_: &mut Window, cx: &mut App) -> AnyElement {
         "views",
         Some(views_panel("gargouille", false).into_any_element()),
         center,
-        Some(margin(
-            links_266(),
-            ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
-            "axel7083/gargouille#266",
-            "feat(app): an item's tab with the design system's panel (#176)",
-            &[
-                ("State", "Open"),
-                ("Opened by", "You"),
-                ("Updated", "Yesterday"),
-                ("In views", "gargouille, Authored by me"),
-            ],
-        )),
+        Some(preview(window, cx, &PREVIEW_266)),
     )
 }
 
@@ -780,7 +813,7 @@ fn list_view(
 
 /// A Jira query as a view: 665 tickets in the query's own order, as the feed gives them (a query
 /// gives no status names, so no columns and no status groups).
-fn a_query(_: &mut Window, cx: &mut App) -> AnyElement {
+fn a_query(window: &mut Window, cx: &mut App) -> AnyElement {
     list_view(
         "kafka",
         view_tab("Kafka Streams", IconName::Ticket),
@@ -805,41 +838,12 @@ fn a_query(_: &mut Window, cx: &mut App) -> AnyElement {
                 false,
             )),
         ),
-        margin(
-            vec![
-                Link {
-                    mark: ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
-                    reference: "KAFKA-20172",
-                    title: "Support online migration between classic and streams rebalance protocols",
-                    relation: "Blocked",
-                },
-                Link {
-                    mark: ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
-                    reference: "KAFKA-21696",
-                    title: "Update input partitions for existing standby and warm-up tasks on reassignment",
-                    relation: "relates to",
-                },
-                Link {
-                    mark: ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
-                    reference: "KAFKA-21526",
-                    title: "Streams Group Coordinator returns topic id, partition count and client use them.",
-                    relation: "relates to",
-                },
-            ],
-            ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
-            "KAFKA-21188",
-            "Merging topics with different partition counts leaves some records unprocessed under the Streams Rebalance Protocol",
-            &[
-                ("State", "Open"),
-                ("Why it is here", "The Kafka Streams query"),
-                ("Updated", "6 December 2026"),
-            ],
-        ),
+        preview(window, cx, &PREVIEW_KAFKA),
     )
 }
 
 /// GitLab's merge requests to review as a view, grouped by state: ready first, drafts after.
-fn a_reviews(_: &mut Window, cx: &mut App) -> AnyElement {
+fn a_reviews(window: &mut Window, cx: &mut App) -> AnyElement {
     list_view(
         "glab",
         view_tab("glab reviews", IconName::GitMerge),
@@ -866,23 +870,7 @@ fn a_reviews(_: &mut Window, cx: &mut App) -> AnyElement {
                 None,
                 true,
             ))),
-        margin(
-            vec![Link {
-                mark: ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITLAB),
-                reference: "gitlab-org/cli#7435",
-                title: "Add support for rotating project access tokens",
-                relation: "closes",
-            }],
-            ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB),
-            "gitlab-org/cli!4676",
-            "feat(token): add --update-variable to token rotate",
-            &[
-                ("State", "Open"),
-                ("Why it is here", "Review requested"),
-                ("Labels", "type::feature, workflow::ready for review"),
-                ("Updated", "Today"),
-            ],
-        ),
+        preview(window, cx, &PREVIEW_GLAB),
     )
 }
 
@@ -919,7 +907,8 @@ fn board_card(id: &str, card: &Roadmap, selected: bool, cx: &App) -> Card {
 
 /// A: a board view: GitHub's public roadmap, its columns and their order from the Project; the
 /// cards without a status folded in a narrow column at the end.
-fn a_board(_: &mut Window, cx: &mut App) -> AnyElement {
+fn a_board(window: &mut Window, cx: &mut App) -> AnyElement {
+    let details = preview(window, cx, &PREVIEW_ROADMAP);
     let cx = &*cx;
     let columns = ROADMAP.iter().enumerate().map(|(index, (name, count, cards))| {
         column()
@@ -982,18 +971,6 @@ fn a_board(_: &mut Window, cx: &mut App) -> AnyElement {
             .p(Space::Md)
             .children(columns)
             .child(no_status),
-    );
-    // The card links nothing: its margin says so.
-    let details = margin(
-        Vec::new(),
-        ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITHUB),
-        "github/roadmap#1086",
-        "Cross-repository milestones [GA]",
-        &[
-            ("Column", "Exploring"),
-            ("Labels", "Enterprise, Free, Team, GHES 3.23"),
-            ("Board", "GitHub Public Roadmap"),
-        ],
     );
     frame(
         "views",
@@ -1236,12 +1213,6 @@ fn filter_bar(window: &mut Window, cx: &mut App) -> AnyElement {
         "views",
         Some(views_panel("gargouille", false).into_any_element()),
         center,
-        Some(margin(
-            links_266(),
-            ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
-            "axel7083/gargouille#266",
-            "feat(app): an item's tab with the design system's panel (#176)",
-            &[("State", "Open"), ("Opened by", "You"), ("Updated", "Yesterday")],
-        )),
+        Some(preview(window, cx, &PREVIEW_266)),
     )
 }

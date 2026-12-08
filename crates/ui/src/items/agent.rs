@@ -720,7 +720,7 @@ impl ContextChip {
 }
 
 impl RenderOnce for ContextChip {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
         let theme = cx.theme();
@@ -753,8 +753,12 @@ impl RenderOnce for ContextChip {
             )
             .when(self.remove.is_some(), |chip| chip.pr(Space::Xs))
             .children(self.remove.map(|(label, handler)| {
+                // A button of its own: a tab stop, Enter or Space removes the chip.
+                let remove_id = ElementId::from((self.id, "remove"));
+                let (focus, ring) = keyboard::tab_stop(&remove_id, window, cx);
+                let key_handler = handler.clone();
                 div()
-                    .id((self.id, "remove"))
+                    .id(remove_id)
                     .test_support()
                     .role(Role::Button)
                     .aria_label(label)
@@ -762,6 +766,14 @@ impl RenderOnce for ContextChip {
                     .rounded(Radius::Sm.get(cx))
                     .text_color(muted)
                     .hover(move |button| button.bg(hover).text_color(foreground))
+                    .track_focus(&focus)
+                    .on_key_down(move |event, window, cx| {
+                        if keyboard::activates(event) {
+                            cx.stop_propagation();
+                            key_handler(&ClickEvent::default(), window, cx);
+                        }
+                    })
+                    .when(ring, |button| button.focus_ring_style(window, cx))
                     .on_click(move |event, window, cx| handler(event, window, cx))
                     .child(Icon::new(IconName::Close).size(Space::Md))
             })))

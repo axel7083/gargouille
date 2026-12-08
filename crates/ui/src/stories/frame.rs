@@ -25,10 +25,10 @@ use super::fake::{self, column, tool};
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    AgentState, AgentStatus, AppFrame, Author, Avatar, Button, ButtonVariant, Card, Composer, ComposerState,
-    DocumentHead, DropdownMenu, GroupedList, IconName, Island, ItemMark, ItemRow, Label, LineStatus, LinkedItem,
-    LinkedItems, ListGroup, Marker, Menu, MenuItem, Message, PanelHeader, Rail, RailItem, SessionRow, SidePanel,
-    SourceMark, Tab, TabBar, TabVariant, TitleBar, Trace, TraceLine,
+    AgentState, AgentStatus, AppFrame, Author, Avatar, Button, ButtonVariant, Card, Composer, ComposerState, Document,
+    DocumentHead, DropdownMenu, GroupedList, IconName, ItemMark, ItemRow, Label, LineStatus, LinkedItem, LinkedItems,
+    ListGroup, Marker, Menu, MenuItem, Message, PanelHeader, Rail, RailItem, SessionRow, SidePanel, SourceMark, Tab,
+    TabBar, TabVariant, TitleBar, Trace, TraceLine,
 };
 
 /// A whole window, maximized on a 2560 × 1440 screen at 100 % scale under GNOME's top bar:
@@ -61,9 +61,18 @@ pub(super) fn stories() -> Vec<Story> {
 pub(super) fn frame(
     place: &'static str,
     left: Option<AnyElement>,
-    center: impl IntoElement,
-    right: Option<AnyElement>,
+    center: Document,
+    margin: Option<(AnyElement, AnyElement)>,
 ) -> AnyElement {
+    // The margin, beside the reading column: what the open tab links, the chosen one's facts.
+    let center = match margin {
+        Some((linked, item)) => center.margin("Linked", linked, item).margin_toggle(tool(
+            "hide-margin",
+            IconName::PanelRight,
+            "Hide the margin",
+        )),
+        None => center,
+    };
     let frame = AppFrame::new("window")
         .title_bar(TitleBar::new(
             "window-bar",
@@ -77,16 +86,12 @@ pub(super) fn frame(
         Some(left) => frame.left(left),
         None => frame,
     };
-    match right {
-        Some(right) => frame.right(right),
-        None => frame,
-    }
-    .into_any_element()
+    frame.into_any_element()
 }
 
 /// The centre: an island taking what the side panels leave.
-fn center(id: &'static str, label: &'static str) -> Island {
-    Island::new(id, label).size_full()
+fn center(id: &'static str, label: &'static str) -> Document {
+    Document::new(id, label)
 }
 
 /// A panel's header: its actions and collapse button show on hover; `show` draws them as when
@@ -111,16 +116,6 @@ pub(super) fn panel(
 }
 
 /// The details on the right: its header, then what the frame puts in it.
-pub(super) fn details_island() -> SidePanel {
-    SidePanel::new("details", "Details").header(panel(
-        "details-header",
-        "Details",
-        None,
-        &[("details-open", IconName::ExternalLink, "Open in browser")],
-        false,
-    ))
-}
-
 /// The views, in groups instead of workspaces: "Work", "Personal". Tasks are views too.
 fn views_list(selected: &'static str) -> SidePanel {
     let view = |id: &'static str, icon, label: &'static str, count: usize| {
@@ -159,7 +154,7 @@ fn views_list(selected: &'static str) -> SidePanel {
 
 /// The places: an icon over its name, with a dot where something waits. No workspace: views
 /// group what belongs together.
-fn rail(place: &'static str) -> Rail {
+pub(super) fn rail(place: &'static str) -> Rail {
     let item = |id: &'static str, icon, label| RailItem::new(id, icon, label).active(id == place);
     Rail::new("rail", "Places")
         .item(item("inbox", IconName::Inbox, "Inbox").dot(true))
@@ -169,7 +164,7 @@ fn rail(place: &'static str) -> Rail {
 }
 
 /// Where the open thing lives, its agent's state, and what follows them.
-struct Context {
+pub(super) struct Context {
     parts: Vec<(AnyElement, &'static str)>,
     state: Option<(AgentState, &'static str)>,
     trailing: Vec<AnyElement>,
@@ -183,7 +178,7 @@ impl Context {
 }
 
 /// The head of the centre: the open tabs, then where the open thing lives, then a rule.
-fn chat_head(tabs: TabBar, context: Context, _cx: &App) -> DocumentHead {
+pub(super) fn chat_head(tabs: TabBar, context: Context, _cx: &App) -> DocumentHead {
     let head = context
         .parts
         .into_iter()
@@ -198,7 +193,7 @@ fn chat_head(tabs: TabBar, context: Context, _cx: &App) -> DocumentHead {
 }
 
 /// Where an item lives, as an editor shows a file's project and branch.
-fn context(parts: Vec<(AnyElement, &'static str)>, state: Option<(AgentState, &'static str)>) -> Context {
+pub(super) fn context(parts: Vec<(AnyElement, &'static str)>, state: Option<(AgentState, &'static str)>) -> Context {
     Context {
         parts,
         state,
@@ -206,7 +201,7 @@ fn context(parts: Vec<(AnyElement, &'static str)>, state: Option<(AgentState, &'
     }
 }
 
-fn item_context() -> Context {
+pub(super) fn item_context() -> Context {
     context(
         vec![
             (
@@ -223,14 +218,14 @@ fn item_context() -> Context {
 }
 
 /// A linked item, and whether it is the one the details show.
-struct Link {
-    mark: ItemMark,
+pub(super) struct Link {
+    pub(super) mark: ItemMark,
     reference: &'static str,
     title: &'static str,
     relation: &'static str,
 }
 
-fn links() -> Vec<Link> {
+pub(super) fn links() -> Vec<Link> {
     vec![
         Link {
             mark: ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB),
@@ -260,7 +255,7 @@ fn links() -> Vec<Link> {
 }
 
 /// The linked items as a list at the top of the details, the chosen one highlighted.
-fn linked_list(links: Vec<Link>, selected: usize, _cx: &App) -> Div {
+pub(super) fn linked_list(links: Vec<Link>, selected: usize, _cx: &App) -> Div {
     let list = links
         .into_iter()
         .enumerate()
@@ -290,7 +285,7 @@ fn linked_list(links: Vec<Link>, selected: usize, _cx: &App) -> Div {
 }
 
 /// The details of the chosen linked item: its heading, merge box, checks and facts.
-fn details_of_item() -> Div {
+pub(super) fn details_of_item() -> Div {
     column().gap(Space::Md).pb(Space::Md).child(fake::item_heading()).child(
         column()
             .gap(Space::Md)
@@ -317,9 +312,9 @@ pub(super) fn inbox_list(show: bool) -> SidePanel {
         .child(fake::triage(true))
 }
 
-pub(super) fn item_chat(window: &mut Window, cx: &mut App) -> Island {
+pub(super) fn item_chat(window: &mut Window, cx: &mut App) -> Document {
     center("chat", "Conversation")
-        .child(chat_head(open_tabs(0), item_context(), cx))
+        .head(chat_head(open_tabs(0), item_context(), cx))
         .child(fake::conversation(window, cx))
 }
 
@@ -327,23 +322,16 @@ pub(super) fn item_chat(window: &mut Window, cx: &mut App) -> Island {
 /// details.
 fn inbox_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     let chat = item_chat(window, cx);
-    let details = details_island().child(linked_list(links(), 0, cx)).child(
-        div()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(details_of_item()),
+    let details = (
+        linked_list(links(), 0, cx).into_any_element(),
+        div().child(details_of_item()).into_any_element(),
     );
-    frame(
-        "inbox",
-        Some(inbox_list(true).into_any_element()),
-        chat,
-        Some(details.into_any_element()),
-    )
+    frame("inbox", Some(inbox_list(true).into_any_element()), chat, Some(details))
 }
 
 /// The open tabs: the same in every place, whatever the rail shows. An item, a task, a session,
 /// a view: anything opened is a tab.
-fn open_tabs(selected: usize) -> TabBar {
+pub(super) fn open_tabs(selected: usize) -> TabBar {
     TabBar::new("tabs")
         .variant(TabVariant::Editor)
         .selected(selected)
@@ -448,7 +436,7 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         Some((AgentState::Working, "Working")),
     );
     let chat = center("chat", "Conversation")
-        .child(chat_head(open_tabs(2), context, cx))
+        .head(chat_head(open_tabs(2), context, cx))
         .child(conversation);
     let made_links = vec![
         Link {
@@ -470,10 +458,9 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
             relation: "filed",
         },
     ];
-    let details = details_island().child(linked_list(made_links, 0, cx)).child(
+    let details = (
+        linked_list(made_links, 0, cx).into_any_element(),
         column()
-            .border_t_1()
-            .border_color(cx.theme().border)
             .gap(Space::Md)
             .p(Space::Md)
             .child(
@@ -489,18 +476,14 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
                     .typography(Typography::Lg)
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(fake::checks()),
+            .child(fake::checks())
+            .into_any_element(),
     );
-    frame(
-        "agents",
-        Some(sessions_list(1).into_any_element()),
-        chat,
-        Some(details.into_any_element()),
-    )
+    frame("agents", Some(sessions_list(1).into_any_element()), chat, Some(details))
 }
 
 /// The Agents place: every session, by what it needs.
-fn sessions_list(selected: usize) -> SidePanel {
+pub(super) fn sessions_list(selected: usize) -> SidePanel {
     let mark = |item_type, source| ItemMark::new(item_type, ItemState::Open, source);
     let session = |id: &'static str,
                    title: &'static str,
@@ -583,10 +566,9 @@ fn sessions_list(selected: usize) -> SidePanel {
 /// The Agents place: the sessions, one open, its linked work beside it.
 fn agents_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     let chat = item_chat(window, cx);
-    let details = details_island().child(linked_list(links(), 2, cx)).child(
+    let details = (
+        linked_list(links(), 2, cx).into_any_element(),
         column()
-            .border_t_1()
-            .border_color(cx.theme().border)
             .gap(Space::Md)
             .p(Space::Md)
             .child(
@@ -602,14 +584,10 @@ fn agents_frame(window: &mut Window, cx: &mut App) -> AnyElement {
                     .typography(Typography::Lg)
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(fake::checks()),
+            .child(fake::checks())
+            .into_any_element(),
     );
-    frame(
-        "agents",
-        Some(sessions_list(0).into_any_element()),
-        chat,
-        Some(details.into_any_element()),
-    )
+    frame("agents", Some(sessions_list(0).into_any_element()), chat, Some(details))
 }
 
 /// A step of a task's plan.
@@ -712,7 +690,7 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
         ],
         Some((AgentState::NeedsYou, "2 steps need you")),
     );
-    let chat = center("chat", "Task").child(chat_head(tabs, context, cx)).child(
+    let chat = center("chat", "Task").head(chat_head(tabs, context, cx)).child(
         column()
             .size_full()
             .child(
@@ -734,22 +712,16 @@ fn tasks_frame(window: &mut Window, cx: &mut App) -> AnyElement {
             .child(div().w_full().max_w(Width::Reading).mx_auto().px(Space::Lg).pb(Space::Md).child(Composer::new("task-box", &input, "Message to Claude", "Send", "Stop"))),
     );
     let details = ticket_details(cx);
-    frame(
-        "views",
-        Some(list.into_any_element()),
-        chat,
-        Some(details.into_any_element()),
-    )
+    frame("views", Some(list.into_any_element()), chat, Some(details))
 }
 
 /// KEY-1288's details: its linked work at the top, the ticket under it.
-fn ticket_details(cx: &App) -> SidePanel {
+fn ticket_details(cx: &App) -> (AnyElement, AnyElement) {
     let mut task_links = links();
     task_links.rotate_left(1);
-    details_island().child(linked_list(task_links, 0, cx)).child(
+    (
+        linked_list(task_links, 0, cx).into_any_element(),
         column()
-            .border_t_1()
-            .border_color(cx.theme().border)
             .gap(Space::Md)
             .p(Space::Md)
             .child(
@@ -771,7 +743,8 @@ fn ticket_details(cx: &App) -> SidePanel {
                     .item("Sprint", "Sprint 12")
                     .item("Fix version", "1.3.0")
                     .item("Reporter", "Grace Hopper"),
-            ),
+            )
+            .into_any_element(),
     )
 }
 
@@ -907,7 +880,8 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
         None,
     );
     let board = center("board", "Sprint 12")
-        .child(chat_head(open_tabs(3), board_context, cx))
+        .wide(true)
+        .head(chat_head(open_tabs(3), board_context, cx))
         .child(
             div()
                 .flex()
@@ -976,12 +950,7 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                     )],
                 )),
         );
-    frame(
-        "views",
-        Some(list.into_any_element()),
-        board,
-        Some(ticket_details(cx).into_any_element()),
-    )
+    frame("views", Some(list.into_any_element()), board, Some(ticket_details(cx)))
 }
 
 /// Both side panels collapsed: the chat takes the window. The rail brings the list back; the
@@ -989,7 +958,7 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
 fn collapsed_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     let context = item_context().child(tool("show-details", IconName::PanelRight, "Show the details"));
     let chat = center("chat", "Conversation")
-        .child(chat_head(open_tabs(0), context, cx))
+        .head(chat_head(open_tabs(0), context, cx))
         .child(fake::conversation(window, cx));
     frame("inbox", None, chat, None)
 }
@@ -1008,13 +977,14 @@ fn view_tasks_frame(_: &mut Window, cx: &mut App) -> AnyElement {
         None,
     );
     let view = center("view", "My tasks")
-        .child(chat_head(open_tabs(4), context, cx))
+        .wide(true)
+        .head(chat_head(open_tabs(4), context, cx))
         .child(task_rows());
     frame(
         "views",
         Some(views_list("v-tasks").into_any_element()),
         view,
-        Some(ticket_details(cx).into_any_element()),
+        Some(ticket_details(cx)),
     )
 }
 
@@ -1101,7 +1071,8 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
         None,
     );
     let view = center("view", "Authored by me")
-        .child(chat_head(open_tabs(5), context, cx))
+        .wide(true)
+        .head(chat_head(open_tabs(5), context, cx))
         .child(rows);
     let own = vec![
         Link {
@@ -1123,10 +1094,9 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
             relation: "part of",
         },
     ];
-    let details = details_island().child(linked_list(own, 0, cx)).child(
+    let details = (
+        linked_list(own, 0, cx).into_any_element(),
         column()
-            .border_t_1()
-            .border_color(cx.theme().border)
             .gap(Space::Md)
             .p(Space::Md)
             .child(
@@ -1142,12 +1112,13 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                     .typography(Typography::Lg)
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(fake::checks()),
+            .child(fake::checks())
+            .into_any_element(),
     );
     frame(
         "views",
         Some(views_list("v-authored").into_any_element()),
         view,
-        Some(details.into_any_element()),
+        Some(details),
     )
 }

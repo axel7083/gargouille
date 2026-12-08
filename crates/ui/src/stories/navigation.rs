@@ -47,6 +47,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: side_panel,
         },
         Story {
+            component: "Document",
+            name: "document",
+            size: size(rems(90.), rems(24.)),
+            render: document,
+        },
+        Story {
             component: "DocumentHead",
             name: "document-head",
             size: size(rems(52.), rems(6.)),
@@ -448,6 +454,72 @@ fn side_panel(_: &mut Window, _: &mut App) -> AnyElement {
                 .show_actions(true),
         )
         .child(placeholder("Its content scrolls under the header."))
+        .into_any_element()
+}
+
+/// A page: the reading column, the margin beside it, the linked items on top of it.
+fn document(_: &mut Window, _: &mut App) -> AnyElement {
+    let tabs = TabBar::new("doc-tabs").selected(0).tab(
+        Tab::new("acme/infra!88")
+            .icon(IconName::GitPullRequest)
+            .on_close("Close acme/infra!88", |_, _, _| {}),
+    );
+    let linked = crate::LinkedItems::new("doc-linked", "Linked")
+        .item(
+            crate::LinkedItem::new(
+                "doc-l-42",
+                crate::ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
+                "acme/widget#42",
+                "Add a cache in front of the notifications reader",
+            )
+            .relation("needs")
+            .selected(true),
+        )
+        .item(
+            crate::LinkedItem::new(
+                "doc-l-1288",
+                crate::ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
+                "KEY-1288",
+                "Release the extension for the 1.3 stream",
+            )
+            .relation("part of"),
+        );
+    crate::Document::new("doc", "acme/infra!88")
+        .head(
+            DocumentHead::new("doc-head", tabs)
+                .part(gpui_kit::component::Icon::new(IconName::FolderGit2), "acme/infra"),
+        )
+        .margin_toggle(
+            Button::icon("doc-margin", IconName::PanelRight, "Hide the margin")
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+        )
+        .margin(
+            "Linked to acme/infra!88",
+            div().px(Space::Xs).child(linked),
+            div()
+                .flex()
+                .flex_col()
+                .gap(Space::Xs)
+                .child(
+                    Label::new("Add a cache in front of the notifications reader")
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD),
+                )
+                .child(Label::secondary("Ada Lovelace wants to merge 3 commits into main")),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(Space::Sm)
+                .pt(Space::Lg)
+                .child(Label::new(
+                    "The reading column: the conversation, at most 80 characters a line.",
+                ))
+                .child(Label::secondary(
+                    "The margin beside it holds what the open tab links, and the chosen one.",
+                )),
+        )
         .into_any_element()
 }
 

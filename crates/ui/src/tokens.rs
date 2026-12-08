@@ -231,12 +231,14 @@ pub enum Width {
     Rail,
     /// A dock of facts beside what it describes: 300 px.
     Dock,
-    /// The most a conversation spreads, centred in what it is given: 1100 px, as in an IDE's
-    /// agent chat. Wider lines are hard to read.
+    /// The most a conversation spreads: 760 px, about 80 characters a line. Wider lines are hard
+    /// to read.
     Reading,
-    /// A side panel of the window, the list beside the rail or the details on the right, until
-    /// the user resizes them: 420 px.
+    /// The side panel of the window, the list beside the rail, until the user resizes it: 320 px.
     Side,
+    /// The margin of what is open, beside its reading column: the items it links, the chosen
+    /// one's facts: 400 px.
+    Margin,
     /// A card shown on hover: what an item or a person is, at a glance: 360 px.
     HoverCard,
 }
@@ -246,13 +248,15 @@ impl Width {
     #[must_use]
     pub fn rems(self) -> Rems {
         at_base(match self {
-            Self::ListPane | Self::Side => 420.,
+            Self::ListPane => 420.,
+            Self::Side => 320.,
+            Self::Margin => 400.,
             Self::Dialog => 480.,
             Self::Sheet => 560.,
             Self::Sidebar => 240.,
             Self::Rail => 64.,
             Self::Dock => 300.,
-            Self::Reading => 1100.,
+            Self::Reading => 760.,
             Self::HoverCard => 360.,
         })
     }

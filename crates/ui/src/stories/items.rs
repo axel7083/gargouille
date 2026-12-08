@@ -491,6 +491,37 @@ fn agent_menu() -> DropdownMenu {
     )
 }
 
+/// Before the first message: the composer in the middle, what Claude reads above it, things to
+/// ask under it.
+fn conversation_start(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = composer_with("start-state", "", window, cx);
+    let chip = |id: &'static str, source, reference: &'static str| {
+        ContextChip::new(id, reference)
+            .leading(SourceMark::new(
+                gpui_kit::ElementId::Name(format!("{id}-mark").into()),
+                source,
+            ))
+            .on_remove(format!("Leave out {reference}"), |_, _, _| {})
+    };
+    let suggestion = |id: &'static str, text: &'static str| {
+        Button::new(id, text)
+            .leading_icon(IconName::Sparkles)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+    };
+    crate::ConversationStart::new(
+        "start",
+        "Start a conversation about acme/infra#57",
+        Composer::new("start-composer", &state, "Message to Claude", "Send", "Stop").agent(agent_menu()),
+    )
+    .context_label("Claude reads")
+    .context(chip("start-57", samples::GITLAB, "acme/infra#57"))
+    .context(chip("start-1288", samples::JIRA, "KEY-1288"))
+    .suggestion(suggestion("start-why", "Find why the files are missing"))
+    .suggestion(suggestion("start-sum", "Sum up the discussion"))
+    .into_any_element()
+}
+
 fn composer(window: &mut Window, cx: &mut App) -> AnyElement {
     let state = composer_with(
         "composer-state",
@@ -866,6 +897,12 @@ fn composer_stories() -> Vec<Story> {
             name: "context-usage",
             size: size(rems(20.), rems(7.)),
             render: context_usage,
+        },
+        Story {
+            component: "ConversationStart",
+            name: "conversation-start",
+            size: size(rems(48.), rems(18.)),
+            render: conversation_start,
         },
         Story {
             component: "Composer",

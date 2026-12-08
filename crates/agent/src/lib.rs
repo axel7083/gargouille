@@ -80,9 +80,22 @@
 //! refuses it, naming the blocks the agent does not take ([`PromptError`]): the turn does not
 //! start. Binary data goes as base64, as ACP says.
 //!
+//! Over ACP v2 only, the agent's sign-in state and accounts (`auth/status`) and its LLM providers
+//! (`providers/list`) are asked right after `initialize`, each only when the agent advertised it
+//! (`auth.status`, `providers`), and reported
+//! ([`AgentReport::sign_in_status`](gargouille_model::agent::AgentReport::sign_in_status),
+//! [`AgentReport::providers`](gargouille_model::agent::AgentReport::providers)); its changes of
+//! state come as [`Update::SignInStatus`](gargouille_model::agent::Update::SignInStatus), about no
+//! session. An agent speaking v1 is asked neither, even advertising them: new features are v2's.
+//! [`Connection::set_provider`] sets a provider it listed (`providers/set`: the form, base URL and
+//! whole header map), as the client must after each start, before any session; the agent's
+//! failure is [`AgentFailure::ProviderRefused`]. Accounts are for display only, never logged; a
+//! header's value is never logged nor in an error.
+//!
 //! What goes wrong is an [`AgentFailure`]: the program not installed, a sign-in required
-//! (`-32000`), an unknown session (`-32002`), another protocol version, the process crashed (with
-//! the end of its standard error), or anything else with the agent's code and message.
+//! (`-32000`), an unknown session (`-32002`), another protocol version, a provider refused, the
+//! process crashed (with the end of its standard error), or anything else with the agent's code and
+//! message.
 
 mod connection;
 mod process;

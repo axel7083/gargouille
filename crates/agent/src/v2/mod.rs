@@ -22,6 +22,12 @@
 //!   needs (`$/cancel_request`); a request answered `cancelled` declines that operation only.
 //! - Listing, resuming and closing sessions come with `session`; signing out with any sign-in
 //!   method.
+//! - **The agent's sign-in state and LLM providers** (ACP's unstable `auth/status` and
+//!   `providers/*`, v2 only here): asked right after `initialize`, each only when advertised
+//!   (`auth.status`, `providers`); `auth/status_update` is given on only from an agent that
+//!   advertised `auth.status`. An answer that fails is a state `unknown`, or no providers, logged:
+//!   never a failure to connect. A provider is set with its whole header map, whose values never
+//!   reach a log or an error.
 
 mod prompt;
 mod request;
@@ -31,26 +37,28 @@ pub(crate) use prompt::blocks as prompt_blocks;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::schema::{IndexMap, ProtocolVersion};
 use agent_client_protocol::v2::ConnectionTo;
 use agent_client_protocol::v2::schema::{
-    AuthMethod, CancelSessionNotification, CancelTerminalRequest, CancelToolCallRequest, ClientCapabilities,
-    CloseSessionRequest, ContentBlock, CreateElicitationResponse, DeleteSessionRequest, ElicitationCapabilities,
-    ElicitationFormCapabilities, Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest,
-    LoginAuthRequest, LogoutAuthRequest, NewSessionRequest, PromptRequest, RequestPermissionRequest,
-    ResumeSessionRequest, SessionConfigOptionValue, SetSessionConfigOptionRequest, SystemPrompt, TextContent,
-    UpdateSessionNotification,
+    AuthAccount, AuthMethod, AuthState, AuthStatusRequest, AuthStatusUpdateNotification, CancelSessionNotification,
+    CancelTerminalRequest, CancelToolCallRequest, ClientCapabilities, CloseSessionRequest, ContentBlock,
+    CreateElicitationResponse, DeleteSessionRequest, ElicitationCapabilities, ElicitationFormCapabilities,
+    Implementation, InitializeRequest, InitializeResponse, ListProvidersRequest, ListSessionsRequest, LlmProtocol,
+    LoginAuthRequest, LogoutAuthRequest, NewSessionRequest, PromptRequest, ProviderInfo, RequestPermissionRequest,
+    ResumeSessionRequest, SessionConfigOptionValue, SetProviderRequest, SetSessionConfigOptionRequest, SystemPrompt,
+    TextContent, UpdateSessionNotification,
 };
 use agent_client_protocol::{
     Client, ConnectTo, ErrorCode, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, UntypedMessage,
 };
 use gargouille_model::Timestamp;
 use gargouille_model::agent::{
-    AgentFailure, AgentInfo, AgentReport, AgentSession, ConfigOption, ConfigValue, Event, MessageChunk, MessageRole,
-    PromptContent, PromptSupport, SessionId, SessionState, SessionSupport, SignInKind, SignInMethod, StopReason,
-    TurnError, Update,
+    Account, AgentFailure, AgentInfo, AgentProvider, AgentReport, AgentSession, ConfigOption, ConfigValue, Event,
+    MessageChunk, MessageRole, PromptContent, PromptSupport, ProviderForm, ProviderRoute, ProviderSetting, SessionId,
+    SessionState, SessionSupport, SignInKind, SignInMethod, SignInState, SignInStatus, StopReason, TurnError, Update,
 };
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -78,10 +86,14 @@ pub(crate) struct Wire {
     turns: Arc<Turns>,
 }
 
-/// The prompts sent and what the agent tells about their turns, shared with the dispatch loop.
+/// The prompts sent and what the agent tells about their turns, shared with the dispatch loop;
+/// and whether it tells its sign-in state.
 #[derive(Default)]
 pub(crate) struct Turns {
     inner: Mutex<TurnsInner>,
+    /// The agent advertised `auth.status`: its `auth/status_update` is given on (ignored before
+    /// `initialize` answered, and without it).
+    tells_sign_in: AtomicBool,
 }
 
 #[derive(Default)]
@@ -286,6 +298,7 @@ async fn drive(
     stopped: CancellationToken,
 ) -> agent_client_protocol::Result<()> {
     let (on_permission, on_question) = (Arc::clone(&requests), Arc::clone(&requests));
+    let (on_sign_in, sign_in_told) = (Arc::clone(&requests), Arc::clone(&turns));
     let _end_turns = EndTurns(Arc::clone(&turns));
     Client
         .v2()
@@ -294,6 +307,19 @@ async fn drive(
             async move |notification: SessionUpdateNotification, _cx| {
                 for event in notification.events() {
                     turns.arrived(&requests, event);
+                }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_notification(
+            async move |notification: AuthStatusUpdateNotification, _cx| {
+                // Connection-wide: about no session.
+                if sign_in_told.tells_sign_in.load(Ordering::Acquire) {
+                    on_sign_in.emit(Event {
+                        session: None,
+                        update: Update::SignInStatus(sign_in_status(&notification.state, notification.accounts)),
+                    });
                 }
                 Ok(())
             },
@@ -398,10 +424,41 @@ impl Wire {
             }
             .into());
         }
-        let report = report(*initialized);
+        let tells_sign_in = initialized
+            .capabilities
+            .auth
+            .as_ref()
+            .is_some_and(|auth| auth.status.is_some());
+        let lists_providers = initialized.capabilities.providers.is_some();
+        let mut report = report(*initialized);
         wire.sign_in.clone_from(&report.sign_in);
         wire.prompt = report.prompt;
         wire.requests.told_by_the_agent();
+        if tells_sign_in {
+            // Its changes from now on: told after its answer, they replace it.
+            wire.turns.tells_sign_in.store(true, Ordering::Release);
+            report.sign_in_status = Some(match wire.sign_in_status().await {
+                Ok(status) => status,
+                Err(Error::Stopped) => return Err(Error::Stopped),
+                Err(error) => {
+                    tracing::warn!("the agent did not tell its sign-in state: {error}");
+                    SignInStatus {
+                        state: SignInState::Unknown,
+                        accounts: Vec::new(),
+                    }
+                }
+            });
+        }
+        if lists_providers {
+            report.providers = Some(match wire.list_providers().await {
+                Ok(providers) => providers,
+                Err(Error::Stopped) => return Err(Error::Stopped),
+                Err(error) => {
+                    tracing::warn!("the agent did not list its LLM providers: {error}");
+                    Vec::new()
+                }
+            });
+        }
         Ok(Initialized::V2(Box::new(wire), report))
     }
 
@@ -435,6 +492,45 @@ impl Wire {
     pub(crate) async fn logout(&self) -> Result<()> {
         self.request(LogoutAuthRequest::new(), None).await?;
         Ok(())
+    }
+
+    /// The agent's sign-in state and accounts (`auth/status`).
+    pub(crate) async fn sign_in_status(&self) -> Result<SignInStatus> {
+        let status = self.request(AuthStatusRequest::new(), None).await?;
+        Ok(sign_in_status(&status.state, status.accounts))
+    }
+
+    /// The agent's LLM providers (`providers/list`), in its order.
+    pub(crate) async fn list_providers(&self) -> Result<Vec<AgentProvider>> {
+        let listed = self.request(ListProvidersRequest::new(), None).await?;
+        Ok(listed.providers.into_iter().map(provider).collect())
+    }
+
+    /// Sets a provider (`providers/set`): its form, base URL and whole header map. The agent's
+    /// failure is [`AgentFailure::ProviderRefused`], every header's value taken out of what it
+    /// said.
+    pub(crate) async fn set_provider(&self, setting: &ProviderSetting) -> Result<()> {
+        let headers: IndexMap<String, String> = setting
+            .headers
+            .iter()
+            .map(|(name, value)| (name.clone(), value.expose().to_owned()))
+            .collect();
+        let request = SetProviderRequest::new(
+            setting.provider.as_str(),
+            llm_protocol(&setting.form),
+            setting.base_url.as_str(),
+        )
+        .headers(headers);
+        match self.request(request, None).await {
+            Ok(_) => Ok(()),
+            Err(Error::Failure(AgentFailure::Other { code, message })) => Err(AgentFailure::ProviderRefused {
+                provider: setting.provider.clone(),
+                code,
+                message: without_header_values(&message, setting),
+            }
+            .into()),
+            Err(error) => Err(error),
+        }
     }
 
     /// Opens a session in `folder`, with these directories and this system prompt when given. Its
@@ -767,6 +863,8 @@ fn report(initialized: InitializeResponse) -> AgentReport {
         },
         sign_out: !sign_in.is_empty(),
         sign_in,
+        sign_in_status: None,
+        providers: None,
     }
 }
 
@@ -807,6 +905,86 @@ fn sign_in_method(method: AuthMethod) -> SignInMethod {
             }
         }
     }
+}
+
+/// A sign-in state and accounts, as the model's: a state this version does not know (of a later
+/// version, or the agent's own `_…`) is unknown.
+fn sign_in_status(state: &AuthState, accounts: Vec<AuthAccount>) -> SignInStatus {
+    let state = serde_json::to_value(state).unwrap_or_default();
+    SignInStatus {
+        state: SignInState::from_acp(state.as_str().unwrap_or_default()),
+        accounts: accounts
+            .into_iter()
+            .map(|account| Account {
+                label: account.label,
+                description: account.description,
+                name: account.name,
+                email: account.email,
+                organisation: account.organization,
+                active: account.active,
+            })
+            .collect(),
+    }
+}
+
+/// A provider, as the model's: the agent's own forms (`_…`) left out of those it takes; its
+/// current one kept as it is, for display.
+fn provider(info: ProviderInfo) -> AgentProvider {
+    AgentProvider {
+        id: info.provider_id.0.to_string(),
+        forms: info
+            .supported
+            .iter()
+            .filter_map(|form| ProviderForm::from_acp(&protocol_name(form)))
+            .collect(),
+        required: info.required,
+        current: info.current.map(|current| {
+            let name = protocol_name(&current.api_type);
+            ProviderRoute {
+                form: ProviderForm::from_acp(&name).unwrap_or(ProviderForm::Other(name)),
+                base_url: current.base_url,
+            }
+        }),
+    }
+}
+
+/// How ACP names `protocol`.
+fn protocol_name(protocol: &LlmProtocol) -> String {
+    match serde_json::to_value(protocol) {
+        Ok(serde_json::Value::String(name)) => name,
+        _ => String::new(),
+    }
+}
+
+fn llm_protocol(form: &ProviderForm) -> LlmProtocol {
+    match form {
+        ProviderForm::Anthropic => LlmProtocol::Anthropic,
+        ProviderForm::OpenAi => LlmProtocol::OpenAi,
+        ProviderForm::Azure => LlmProtocol::Azure,
+        ProviderForm::Vertex => LlmProtocol::Vertex,
+        ProviderForm::Bedrock => LlmProtocol::Bedrock,
+        ProviderForm::Other(other) => LlmProtocol::Other(other.clone()),
+    }
+}
+
+/// `message` with every header value of `setting` replaced by `…`, as sent and as JSON writes it:
+/// an agent may repeat what it was sent.
+fn without_header_values(message: &str, setting: &ProviderSetting) -> String {
+    let mut message = message.to_owned();
+    for (_, value) in &setting.headers {
+        let value = value.expose();
+        if value.is_empty() {
+            continue;
+        }
+        let quoted = serde_json::to_string(value).unwrap_or_default();
+        let escaped = quoted.get(1..quoted.len().saturating_sub(1)).unwrap_or_default();
+        for written in [value, escaped] {
+            if !written.is_empty() {
+                message = message.replace(written, "…");
+            }
+        }
+    }
+    message
 }
 
 /// A system prompt: `append`, one text block (never empty: the caller checks).

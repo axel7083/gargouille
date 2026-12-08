@@ -16,7 +16,8 @@ use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::{ByteStreams, Client};
 use gargouille_model::agent::{
-    AgentFailure, AgentReport, AgentSession, ConfigOption, ConfigValue, PromptContent, SessionId, StopReason,
+    AgentFailure, AgentProvider, AgentReport, AgentSession, ConfigOption, ConfigValue, PromptContent, ProviderSetting,
+    SessionId, SignInStatus, StopReason,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
@@ -65,6 +66,30 @@ impl Wire {
 
     pub(crate) async fn logout(&self) -> Result<()> {
         either!(self, wire => wire.logout().await)
+    }
+
+    /// `auth/status`, v2 only here (nothing is sent over v1).
+    pub(crate) async fn sign_in_status(&self) -> Result<SignInStatus> {
+        match self {
+            Self::V2(wire) => wire.sign_in_status().await,
+            Self::V1(_) => Err(v2_only("telling its sign-in state")),
+        }
+    }
+
+    /// `providers/list`, v2 only here (nothing is sent over v1).
+    pub(crate) async fn list_providers(&self) -> Result<Vec<AgentProvider>> {
+        match self {
+            Self::V2(wire) => wire.list_providers().await,
+            Self::V1(_) => Err(v2_only("listing LLM providers")),
+        }
+    }
+
+    /// `providers/set`, v2 only here (nothing is sent over v1).
+    pub(crate) async fn set_provider(&self, setting: &ProviderSetting) -> Result<()> {
+        match self {
+            Self::V2(wire) => wire.set_provider(setting).await,
+            Self::V1(_) => Err(v2_only("setting an LLM provider")),
+        }
     }
 
     pub(crate) async fn new_session(
@@ -159,8 +184,9 @@ impl Wire {
     }
 }
 
-/// What only ACP v2 has: unsupported by an agent speaking v1 (deprecated).
-fn v2_only(what: &str) -> Error {
+/// What only ACP v2 has (or Gargouille speaks only in v2): unsupported by an agent speaking v1
+/// (deprecated).
+pub(crate) fn v2_only(what: &str) -> Error {
     AgentFailure::Unsupported {
         what: format!("{what} (ACP v2 only: the agent speaks v1)"),
     }

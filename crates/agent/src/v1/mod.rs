@@ -510,6 +510,8 @@ fn report(initialized: InitializeResponse) -> AgentReport {
         },
         sign_in: initialized.auth_methods.into_iter().map(sign_in_method).collect(),
         sign_out: capabilities.auth.logout.is_some(),
+        sign_in_status: None,
+        providers: None,
     }
 }
 

@@ -11,13 +11,16 @@
 //! `subagent`. Background work (ACP v2 only: the list of what runs independently of a session's
 //! foreground work, tool calls that outlive their turn, the agent's terminals) is in `background`.
 //! A session working in git (its worktree, snapshots, pushing, linked pull or merge requests) is in
-//! `worktree`.
+//! `worktree`. Whether an agent is signed in and its accounts (ACP `auth/status`) are in
+//! `sign_in`; the LLM providers it lets the client configure (ACP `providers/*`) in `provider`.
 
 mod background;
 mod config;
 mod info;
 mod prompt;
+mod provider;
 mod requests;
+mod sign_in;
 mod stored;
 mod subagent;
 mod worktree;
@@ -36,10 +39,12 @@ pub use prompt::{
     Data, MAX_BLOCK_BYTES, MAX_PROMPT_BYTES, PromptBlock, PromptContent, PromptError, PromptKind, ResourceBody,
     Unsupported,
 };
+pub use provider::{AgentProvider, HeaderValue, ProviderForm, ProviderRoute, ProviderSetting};
 pub use requests::{
     AnswerError, ChoiceOption, CloseReason, Field, FieldKind, PermissionAnswer, PermissionCommand, PermissionKind,
     PermissionOption, PermissionRequest, Question, QuestionAnswer, RequestId, TextFormat, Value,
 };
+pub use sign_in::{Account, SignInState, SignInStatus};
 pub use stored::{
     AgentDeletion, AgentSession, Entry, SessionAbout, SessionEvent, SessionKey, SessionStatus, SessionSummary,
     StartOptions, SystemPromptSent, ToolCallContent, Transcript, TranscriptEntry, Usage, Window,
@@ -189,6 +194,10 @@ pub enum Update {
         /// Why.
         why: CloseReason,
     },
+    /// The agent's sign-in state and accounts changed (ACP `auth/status_update`, only from an
+    /// agent that advertised `auth.status`): a snapshot replacing the one before. About the agent,
+    /// not a session: its event has none.
+    SignInStatus(SignInStatus),
     /// Anything else (modes, which are not used; non-text content; updates of a later version…):
     /// not shown yet.
     Other,
@@ -533,6 +542,13 @@ pub struct AgentReport {
     pub sign_in: Vec<SignInMethod>,
     /// It signs out on request.
     pub sign_out: bool,
+    /// Whether it is signed in, and its accounts (ACP `auth/status`, asked right after
+    /// initialising), when it advertised `auth.status` over ACP v2; `None` otherwise. Its changes
+    /// come as [`Update::SignInStatus`].
+    pub sign_in_status: Option<SignInStatus>,
+    /// The LLM providers the client may set (ACP `providers/list`, asked right after
+    /// initialising), when it advertised `providers` over ACP v2; `None` otherwise.
+    pub providers: Option<Vec<AgentProvider>>,
 }
 
 impl AgentReport {
@@ -639,6 +655,17 @@ pub enum AgentFailure {
     Unsupported {
         /// What it does not do.
         what: String,
+    },
+    /// The agent could not use the provider it was set to (ACP `providers/set`): its gateway did
+    /// not answer, or not as expected, say. The provider is not set.
+    #[error("the agent cannot use provider {provider}: {message}")]
+    ProviderRefused {
+        /// The provider's id.
+        provider: String,
+        /// The JSON-RPC error code, when the agent answered with one.
+        code: Option<i64>,
+        /// What it said, a header's value never in it.
+        message: String,
     },
     /// The agent's process ended while it was asked something.
     #[error("the agent crashed ({status})")]

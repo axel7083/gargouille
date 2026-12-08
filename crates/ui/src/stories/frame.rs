@@ -33,7 +33,7 @@ use crate::{
 
 /// A whole window, maximized on a 2560 × 1440 screen at 100 % scale under GNOME's top bar:
 /// 2560 × 1408 px, in rems at the base.
-fn window_size() -> gpui_kit::Size<gpui_kit::Rems> {
+pub(super) fn window_size() -> gpui_kit::Size<gpui_kit::Rems> {
     size(rems(2560. / 14.), rems(1408. / 14.))
 }
 
@@ -160,7 +160,7 @@ fn rail(place: &'static str) -> Rail {
         .item(item("inbox", IconName::Inbox, "Inbox").dot(true))
         .item(item("agents", IconName::Bot, "Agents").dot(true))
         .item(item("views", IconName::LayoutDashboard, "Views"))
-        .bottom(RailItem::new("settings", IconName::Settings, "Settings"))
+        .bottom(item("settings", IconName::Settings, "Settings"))
 }
 
 /// Where the open thing lives, its agent's state, and what follows them.

@@ -6,16 +6,11 @@
 //! whether a bot, labels, why a feed brought it, its care, its board column) and shows the result
 //! as a list in groups, or as a board when a board feed gives the columns.
 //!
-//! Four ideas of where views live, and three ways to make one:
-//! - **A, each view in its tab:** the Views place lists them; a view opens as a tab, a list or a
-//!   board, the selected item's facts on the right.
-//! - **B, a view is a list like the inbox:** opening a view turns the side panel into its list;
-//!   the centre keeps the open item.
-//! - **C, views switch the inbox:** the inbox's title is a menu of views, the pinned ones a row
-//!   of toggles under it.
-//! - **D, an overview:** every view as a short section of one page.
-//! - Making one: a dialog of sources, filters, grouping and display; the same filled in from a
-//!   sentence by the model (with a provider, #40); a filter bar that suggests as you type.
+//! Each view opens in its own tab (chosen over a view's list in the side panel, the inbox's title
+//! switching views, and an overview page): the Views place lists the views in groups; a view's
+//! tab shows its query as chips, then a list in groups or a board, the selected item's facts on
+//! the right. Making one: a dialog of sources, filters, grouping and display; the same filled in
+//! from a sentence by the model (with a provider, #40); a filter bar that suggests as you type.
 //!
 //! The items are real (gargouille's pull requests, glab's merge requests, Apache Kafka's
 //! tickets, GitHub's public roadmap board, read on 2026-12-08); third parties' usernames are left
@@ -33,10 +28,10 @@ use super::frame::{frame, panel, window_size};
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    Button, ButtonVariant, Card, Checkbox, DescriptionList, Dialog, DocumentHead, DropdownMenu, Field, GroupedList,
-    IconName, IndexPath, Input, InputState, Island, ItemMark, ItemRow, Label, LabelTag, ListGroup, Menu, MenuItem,
-    Popover, RelativeTime, SearchableVec, Select, SelectState, Separator, SidePanel, SidebarItem, SourceMark,
-    Suggestion, SuggestionList, Tab, TabBar, TabVariant, Tag, Toggle, ToggleGroup,
+    Button, ButtonVariant, Card, Checkbox, DescriptionList, Dialog, DocumentHead, Field, GroupedList, IconName,
+    IndexPath, Input, InputState, Island, ItemMark, ItemRow, Label, LabelTag, ListGroup, Popover, RelativeTime,
+    SearchableVec, Select, SelectState, Separator, SidePanel, SidebarItem, SourceMark, Suggestion, SuggestionList, Tab,
+    TabBar, TabVariant, Tag, Toggle, ToggleGroup,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -49,10 +44,8 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         story("views-a-list", a_list),
         story("views-a-board", a_board),
-        story("views-b-list-in-panel", b_list_in_panel),
-        story("views-c-inbox-switch", c_inbox_switch),
-        story("views-c-inbox-switch-open", c_inbox_switch_open),
-        story("views-d-overview", d_overview),
+        story("views-a-query", a_query),
+        story("views-a-reviews", a_reviews),
         story("views-new", new_view),
         story("views-new-described", new_view_described),
         story("views-filter-bar", filter_bar),
@@ -721,6 +714,110 @@ fn a_list(_: &mut Window, cx: &mut App) -> AnyElement {
     )
 }
 
+/// A list view's tab: its bar, its list at reading width, the selected item's facts on the right.
+fn list_view(selected: &'static str, tab: Tab, bar: Div, list: GroupedList, details: SidePanel) -> AnyElement {
+    let center = Island::new("view", "View")
+        .size_full()
+        .child(DocumentHead::new("head", tabs(tab)))
+        .child(bar)
+        .child(
+            column()
+                .w_full()
+                .max_w(Width::Reading)
+                .mx_auto()
+                .p(Space::Md)
+                .child(list),
+        );
+    frame(
+        "views",
+        Some(views_panel(selected, false).into_any_element()),
+        center,
+        Some(details.into_any_element()),
+    )
+}
+
+/// A Jira query as a view: 665 tickets in the query's own order, as the feed gives them (a query
+/// gives no status names, so no columns and no status groups).
+fn a_query(_: &mut Window, cx: &mut App) -> AnyElement {
+    list_view(
+        "kafka",
+        view_tab("Kafka Streams", IconName::Ticket),
+        view_bar(
+            "kafka",
+            &[
+                ("issues.apache.org", Some(samples::JIRA)),
+                (
+                    "project = KAFKA AND component = streams AND resolution = Unresolved",
+                    None,
+                ),
+                ("In the query's order", None),
+            ],
+            false,
+            cx,
+        ),
+        GroupedList::new("kafka-list", "Kafka Streams").group(
+            ListGroup::new("g-kafka", "Unresolved").count(665).open(true).rows(rows(
+                "kafka",
+                &KAFKA_STREAMS,
+                Some("KAFKA-21188"),
+                false,
+            )),
+        ),
+        facts_panel(
+            ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
+            "KAFKA-21188",
+            "Merging topics with different partition counts leaves some records unprocessed under the Streams Rebalance Protocol",
+            &[
+                ("State", "Open"),
+                ("Why it is here", "The Kafka Streams query"),
+                ("Updated", "6 December 2026"),
+            ],
+        ),
+    )
+}
+
+/// GitLab's merge requests to review as a view, grouped by state: ready first, drafts after.
+fn a_reviews(_: &mut Window, cx: &mut App) -> AnyElement {
+    list_view(
+        "glab",
+        view_tab("glab reviews", IconName::GitMerge),
+        view_bar(
+            "glab",
+            &[
+                ("gitlab.com · Merge requests to review", Some(samples::GITLAB)),
+                ("Project: gitlab-org/cli", None),
+                ("By state", None),
+            ],
+            false,
+            cx,
+        ),
+        GroupedList::new("glab-list", "glab reviews")
+            .group(
+                ListGroup::new("g-ready", "Ready for review")
+                    .count(4)
+                    .open(true)
+                    .rows(rows("ready", &GLAB_REVIEWS[..4], Some("gitlab-org/cli!4676"), false)),
+            )
+            .group(ListGroup::new("g-drafts", "Drafts").count(2).open(true).rows(rows(
+                "drafts",
+                &GLAB_REVIEWS[4..],
+                None,
+                true,
+            ))),
+        facts_panel(
+            ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB),
+            "gitlab-org/cli!4676",
+            "feat(token): add --update-variable to token rotate",
+            &[
+                ("State", "Open"),
+                ("Why it is here", "Review requested"),
+                ("Labels", "type::feature, workflow::ready for review"),
+                ("Updated", "Today"),
+            ],
+        ),
+    )
+}
+
 /// A board's card: the item's mark and reference, its title, its labels.
 fn board_card(id: &str, card: &Roadmap, selected: bool, cx: &App) -> Card {
     let accent = cx.theme().primary;
@@ -837,348 +934,6 @@ fn a_board(_: &mut Window, cx: &mut App) -> AnyElement {
         Some(views_panel("roadmap", false).into_any_element()),
         center,
         Some(details.into_any_element()),
-    )
-}
-
-// B: a view is a list, like the inbox.
-
-/// B: opening "Kafka Streams" turns the side panel into its list, a way back to the views at its
-/// top; the centre keeps the open ticket, as the inbox does.
-fn b_list_in_panel(_: &mut Window, _: &mut App) -> AnyElement {
-    let list = SidePanel::new("view-list", "Kafka Streams")
-        .header(panel(
-            "view-list-header",
-            "Kafka Streams",
-            Some(665),
-            &[
-                ("view-edit", IconName::Settings2, "Edit view"),
-                ("view-filter", IconName::ListFilter, "Filter"),
-            ],
-            true,
-        ))
-        .child(
-            column()
-                .gap(Space::Xs)
-                .px(Space::Sm)
-                .pb(Space::Sm)
-                .child(
-                    div().flex().child(
-                        Button::new("back-to-views", "All views")
-                            .leading_icon(IconName::ChevronLeft)
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Sm),
-                    ),
-                )
-                .child(
-                    Label::secondary("project = KAFKA AND component = streams AND resolution = Unresolved")
-                        .id("view-query")
-                        .typography(Typography::Sm),
-                ),
-        )
-        .child(
-            GroupedList::new("kafka-list", "Kafka Streams").group(
-                ListGroup::new("g-kafka", "In the query's order")
-                    .count(665)
-                    .open(true)
-                    .rows(rows("kafka", &KAFKA_STREAMS, Some("KAFKA-21188"), false)),
-            ),
-        );
-    let page = column()
-        .w_full()
-        .max_w(Width::Reading)
-        .mx_auto()
-        .px(Space::Xl)
-        .py(Space::Lg)
-        .gap(Space::Lg)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(Space::Xs)
-                .child(ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA))
-                .child(Label::secondary("KAFKA-21188 · Bug · In Progress").id("ticket-ref")),
-        )
-        .child(
-            Label::new("Merging topics with different partition counts leaves some records unprocessed under the Streams Rebalance Protocol")
-                .typography(Typography::Xl)
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .child(
-            DescriptionList::new("ticket-facts", "Facts")
-                .columns(2)
-                .item("Priority", "Major")
-                .item("Components", "clients, streams")
-                .item("Updated", "6 December 2026")
-                .item("In views", "Kafka Streams"),
-        );
-    let center = Island::new("ticket", "KAFKA-21188")
-        .size_full()
-        .child(DocumentHead::new(
-            "head",
-            TabBar::new("tabs")
-                .variant(TabVariant::Editor)
-                .tab(
-                    Tab::new("#266")
-                        .leading(|_, _| {
-                            ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB).into_any_element()
-                        })
-                        .on_close("Close #266", |_, _, _| {}),
-                )
-                .tab(
-                    Tab::new("KAFKA-21188")
-                        .leading(|_, _| {
-                            ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA).into_any_element()
-                        })
-                        .on_close("Close KAFKA-21188", |_, _, _| {}),
-                )
-                .selected(1)
-                .trailing(tool("new-tab", IconName::Plus, "New tab")),
-        ))
-        .child(page);
-    frame("views", Some(list.into_any_element()), center, None)
-}
-
-// C: views switch the inbox.
-
-/// The inbox's side panel when views switch it: its title a menu of views, the pinned ones a row
-/// of toggles, then the list of the chosen one.
-fn switching_panel(cx: &App) -> SidePanel {
-    let title = DropdownMenu::new(
-        Button::new("view-switch", "Review requests")
-            .leading_icon(IconName::Eye)
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm),
-        views_menu,
-    );
-    SidePanel::new("inbox", "Inbox")
-        .child(
-            column()
-                .gap(Space::Sm)
-                .px(Space::Sm)
-                .pt(Space::Sm)
-                .pb(Space::Xs)
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(div().flex().items_center().justify_between().child(title).child(tool(
-                    "inbox-filter",
-                    IconName::ListFilter,
-                    "Filter",
-                )))
-                .child(
-                    ToggleGroup::new("pinned-views", "Pinned views")
-                        .single(true)
-                        .child(Toggle::new("pin-inbox", "Inbox").size(ControlSize::Sm))
-                        .child(
-                            Toggle::new("pin-reviews", "Reviews")
-                                .checked(true)
-                                .size(ControlSize::Sm),
-                        )
-                        .child(Toggle::new("pin-kafka", "Kafka").size(ControlSize::Sm))
-                        .child(Toggle::new("pin-gargouille", "gargouille").size(ControlSize::Sm)),
-                ),
-        )
-        .child(
-            GroupedList::new("reviews-list", "Review requests")
-                .group(
-                    ListGroup::new("g-ready", "Ready for review")
-                        .count(4)
-                        .open(true)
-                        .rows(rows("ready", &GLAB_REVIEWS[..4], Some("gitlab-org/cli!4676"), false)),
-                )
-                .group(ListGroup::new("g-drafts", "Drafts").count(2).open(true).rows(rows(
-                    "drafts",
-                    &GLAB_REVIEWS[4..],
-                    None,
-                    true,
-                ))),
-        )
-}
-
-fn views_menu(_: &mut Window, _: &mut App) -> Menu {
-    view_groups()
-        .into_iter()
-        .fold(
-            Menu::new().item(MenuItem::new("Inbox").icon(IconName::Inbox)),
-            |menu, (group, entries)| {
-                entries.into_iter().fold(menu.separator().header(group), |menu, entry| {
-                    let label = match entry.count {
-                        Some(count) => format!("{} · {count}", entry.name),
-                        None => entry.name.to_owned(),
-                    };
-                    menu.item(
-                        MenuItem::new(label)
-                            .icon(entry.icon)
-                            .checked(entry.id == "review-requests"),
-                    )
-                })
-            },
-        )
-        .separator()
-        .item(MenuItem::new("New view…").icon(IconName::Plus))
-        .item(MenuItem::new("Edit views…"))
-}
-
-fn mr_page() -> Div {
-    column()
-        .w_full()
-        .max_w(Width::Reading)
-        .mx_auto()
-        .px(Space::Xl)
-        .py(Space::Lg)
-        .gap(Space::Lg)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(Space::Xs)
-                .child(ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB))
-                .child(Label::secondary("gitlab-org/cli!4676 · Open · review requested").id("mr-ref")),
-        )
-        .child(
-            Label::new("feat(token): add --update-variable to token rotate")
-                .typography(Typography::Xl)
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .child(
-            DescriptionList::new("mr-facts", "Facts")
-                .columns(2)
-                .item("Labels", "type::feature, workflow::ready for review")
-                .item("Updated", "Today"),
-        )
-}
-
-fn mr_center() -> Island {
-    Island::new("mr", "gitlab-org/cli!4676")
-        .size_full()
-        .child(DocumentHead::new(
-            "head",
-            TabBar::new("tabs")
-                .variant(TabVariant::Editor)
-                .tab(
-                    Tab::new("!4676")
-                        .leading(|_, _| {
-                            ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB).into_any_element()
-                        })
-                        .on_close("Close !4676", |_, _, _| {}),
-                )
-                .selected(0)
-                .trailing(tool("new-tab", IconName::Plus, "New tab")),
-        ))
-}
-
-/// C: no Views place to go to: the inbox's title switches between the inbox and the views,
-/// the pinned ones a click away under it.
-fn c_inbox_switch(_: &mut Window, cx: &mut App) -> AnyElement {
-    frame(
-        "inbox",
-        Some(switching_panel(cx).into_any_element()),
-        mr_center().child(mr_page()),
-        None,
-    )
-}
-
-/// C: the menu of views open, hanging from the title it opens from.
-fn c_inbox_switch_open(window: &mut Window, cx: &mut App) -> AnyElement {
-    let frame = c_inbox_switch(window, cx);
-    let menu = views_menu(window, cx).preview(window, cx);
-    div()
-        .relative()
-        .size_full()
-        .child(frame)
-        .child(div().absolute().top(rems(5.6)).left(rems(5.8)).child(menu))
-        .into_any_element()
-}
-
-// D: an overview.
-
-/// One view on the overview: its name and count over a rule, its first rows, a way to all.
-fn overview_section(id: &'static str, title: &'static str, count: usize, rows: Vec<AnyElement>, cx: &App) -> Div {
-    column()
-        .gap(Space::Xs)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(Space::Sm)
-                .child(Label::new(title).font_weight(FontWeight::SEMIBOLD).id(eid(id, "title")))
-                .child(Label::secondary(SharedString::from(count.to_string())).id(eid(id, "count")))
-                .child(Separator::horizontal().id(eid(id, "rule")).flex_1())
-                .child(
-                    Button::new(eid(id, "all"), "Open")
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Sm),
-                ),
-        )
-        .children(rows)
-        .child(div().h(Space::Xs).bg(cx.theme().background))
-}
-
-/// D: the Views place opens on an overview: each view's first rows on one page, so a glance
-/// covers them all; a view's own tab is a click away.
-fn d_overview(_: &mut Window, cx: &mut App) -> AnyElement {
-    let roadmap_rows = ROADMAP[0]
-        .2
-        .iter()
-        .map(|card| {
-            ItemRow::new(
-                eid("ov-roadmap", card.number),
-                ItemType::Issue,
-                ItemState::Open,
-                card.title,
-            )
-            .source(samples::GITHUB)
-            .reference(card.number)
-            .meta("Up Next")
-            .into_any_element()
-        })
-        .collect();
-    let page = column()
-        .w_full()
-        .max_w(Width::Reading)
-        .mx_auto()
-        .px(Space::Xl)
-        .py(Space::Lg)
-        .gap(Space::Lg)
-        .child(overview_section(
-            "ov-reviews",
-            "Review requests",
-            6,
-            rows("ov-rr", &GLAB_REVIEWS[..3], None, false),
-            cx,
-        ))
-        .child(overview_section(
-            "ov-authored",
-            "Authored by me",
-            4,
-            rows("ov-au", &GARGOUILLE_MINE[..3], None, false),
-            cx,
-        ))
-        .child(overview_section(
-            "ov-kafka",
-            "Kafka Streams",
-            665,
-            rows("ov-ka", &KAFKA_STREAMS[..3], None, false),
-            cx,
-        ))
-        .child(overview_section(
-            "ov-roadmap",
-            "GitHub roadmap · Up Next",
-            115,
-            roadmap_rows,
-            cx,
-        ));
-    let center = Island::new("overview", "Overview")
-        .size_full()
-        .child(DocumentHead::new(
-            "head",
-            tabs(view_tab("Overview", IconName::LayoutDashboard)),
-        ))
-        .child(page);
-    frame(
-        "views",
-        Some(views_panel("overview", true).into_any_element()),
-        center,
-        None,
     )
 }
 

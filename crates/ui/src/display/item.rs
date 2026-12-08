@@ -426,15 +426,11 @@ impl RenderOnce for Item {
             .when_some(on_click.clone(), |item, handler| {
                 item.cursor_pointer()
                     .when(!self.selected, |item| item.hover(move |item| item.bg(hover)))
-                    .on_click(move |event, window, cx| handler(event, window, cx))
-            })
-            .when_some(stop.and(on_click), |item, handler| {
-                item.on_key_down(move |event, window, cx| {
-                    if keyboard::acts(role, event) {
-                        cx.stop_propagation();
-                        handler(&ClickEvent::default(), window, cx);
-                    }
-                })
+                    .on_click(move |event, window, cx| {
+                        if keyboard::clicks(role, event) {
+                            handler(event, window, cx);
+                        }
+                    })
             })
             .when(ring, |item| item.focus_ring_style(window, cx))
             .children(self.header)

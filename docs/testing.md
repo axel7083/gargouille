@@ -10,6 +10,15 @@
 | Update | `cargo xtask update-e2e`: version 0.0.1 and 0.0.2 are built, packaged and signed with the test key; 0.0.1 is installed and must refuse a package signed for another file, and one signed as another version than the manifest advertises; then `gargouille update --yes` must leave 0.0.2 installed ([updates](updates.md)) | macOS (CI job `update`, required); Windows (workflow `update-e2e.yml`, nightly and on demand) |
 | Flatpak | `cargo xtask flatpak`: the Flatpak builds, passes `flatpak-builder-lint` (manifest and repository), installs, and the installed app reports its version, `install Flatpak` and `updater off` ([packaging](packaging.md#the-flatpak)) | Linux (CI job `flatpak`) |
 
+## Pressing keys
+
+Press Enter and Space as a hand does: down, then up (`gargouille_ui::test_support::press`, or the
+app's `press` in `crates/gargouille/tests/ui.rs`). gpui clicks the focused control as the key comes
+up, and controls act in their click handler only; `simulate_keystrokes("enter")` sends the key
+down alone, so it misses what a real press does (a control acting twice went unseen that way).
+Keys a control handles itself (the arrows, Delete, a text field's Enter) can be simulated as
+before.
+
 ## Agent recordings
 
 Agent sessions are tested on recordings of real ones, without an API key. A recording is JSONL

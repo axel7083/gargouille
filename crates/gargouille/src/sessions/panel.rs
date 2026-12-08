@@ -8,8 +8,8 @@ use std::sync::Arc;
 use gargouille_engine::{Engine, Error};
 use gargouille_model::ItemKey;
 use gargouille_model::agent::{
-    Command, ConfigCategory, ConfigOption, ConfigValue, PermissionAnswer, QuestionAnswer, RequestId, SessionAbout,
-    SessionState, SessionStatus, ToolCallContent,
+    Command, ConfigCategory, ConfigOption, ConfigValue, PermissionAnswer, PromptContent, QuestionAnswer, RequestId,
+    SessionAbout, SessionState, SessionStatus, ToolCallContent,
 };
 use gargouille_ui::{
     AgentStatus, Alert, AlertVariant, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ComposerStatus,
@@ -436,8 +436,14 @@ impl SessionPanel {
 
     /// Sends `prompt` to the agent.
     pub fn send(&mut self, prompt: String, cx: &mut Context<Self>) {
+        self.send_prompt(vec![PromptContent::Text(prompt)], cx);
+    }
+
+    /// Sends `prompt`, its blocks in order (the text, the items it is about as links), to the
+    /// agent.
+    pub fn send_prompt(&mut self, prompt: Vec<PromptContent>, cx: &mut Context<Self>) {
         let key = self.model.read(cx).key();
-        let turn = self.engine.prompt_text(key, prompt);
+        let turn = self.engine.prompt(key, prompt);
         self.error = None;
         self.prompting = Some(cx.spawn(async move |panel, cx| {
             let ended = turn.await;

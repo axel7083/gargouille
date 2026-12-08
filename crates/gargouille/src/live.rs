@@ -43,8 +43,8 @@ impl AppDirectory {
 }
 
 /// Opens `key` in `shell`'s tab: the inbox's own way ([`Shell::open_item`]).
-fn open_in(shell: &WeakEntity<Shell>, key: &ItemKey, cx: &mut App) {
-    let _ = shell.update(cx, |shell, cx| shell.open_item(key.clone(), cx));
+fn open_in(shell: &WeakEntity<Shell>, key: &ItemKey, window: &mut Window, cx: &mut App) {
+    let _ = shell.update(cx, |shell, cx| shell.open_item(key.clone(), window, cx));
 }
 
 impl ItemDirectory for AppDirectory {
@@ -54,8 +54,8 @@ impl ItemDirectory for AppDirectory {
         self.live.item(key)
     }
 
-    fn open(&self, key: &ItemKey, _window: &mut Window, cx: &mut App) {
-        open_in(&self.shell, key, cx);
+    fn open(&self, key: &ItemKey, window: &mut Window, cx: &mut App) {
+        open_in(&self.shell, key, window, cx);
     }
 
     fn menu(&self, key: &ItemKey, _window: &mut Window, _cx: &mut App) -> Menu {
@@ -63,7 +63,9 @@ impl ItemDirectory for AppDirectory {
             return Menu::new();
         };
         let (shell, open) = (self.shell.clone(), key.clone());
-        item_menu(&self.engine, key.clone(), done, move |_, cx| open_in(&shell, &open, cx))
+        item_menu(&self.engine, key.clone(), done, move |window, cx| {
+            open_in(&shell, &open, window, cx);
+        })
     }
 
     fn suggest(&self, query: &str, _cx: &mut App) -> Vec<ItemKey> {

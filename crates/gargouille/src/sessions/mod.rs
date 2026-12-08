@@ -2,7 +2,7 @@
 //! ([`SessionPanel`]: its conversation, config options, commands and usage; for a session working
 //! in git, its changes ([`SessionChanges`]) and pushing its worktree) and its details
 //! ([`SessionDetails`]: where it works, its sub-agents and background work), the items linked to
-//! it ([`linked_items`]: those its turns opened or pushed offered first), starting a session
+//! it ([`Margin`]: those its turns opened or pushed offered first), starting a session
 //! ([`new_session`], in a worktree for an item of a repository Gargouille's git reaches), and what
 //! can be done to one ([`act`]: rename, mark done, close, delete). Every change goes through the
 //! engine; the views see it through the bridge.
@@ -33,7 +33,7 @@ use gpui_kit::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Su
 
 pub use self::changes::SessionChanges;
 pub use self::details::SessionDetails;
-pub use self::links::{OpenHandler, linked_items};
+pub use self::links::{Listed, Margin, OpenHandler};
 pub use self::panel::{SessionPanel, SessionView};
 use crate::state::{Bridge, SessionList, SessionRow};
 use crate::text;

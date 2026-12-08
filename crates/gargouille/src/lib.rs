@@ -392,7 +392,7 @@ impl Workspace {
             .in_app_and_system()
             .on_click(move |_, window, cx| {
                 window.activate_window();
-                shell.update(cx, |shell, cx| shell.open_item(key.clone(), cx));
+                shell.update(cx, |shell, cx| shell.open_item(key.clone(), window, cx));
             });
         window.push_notification(note, cx);
     }

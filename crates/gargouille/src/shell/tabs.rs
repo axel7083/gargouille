@@ -32,6 +32,16 @@ impl<T> Tabs<T> {
         self.tabs.get(self.active?)
     }
 
+    /// The active tab, to change it.
+    pub(crate) fn active_mut(&mut self) -> Option<&mut T> {
+        self.tabs.get_mut(self.active?)
+    }
+
+    /// The tabs, in order, to change them.
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.tabs.iter_mut()
+    }
+
     /// Where the first tab `is` holds is.
     pub(crate) fn find(&self, is: impl Fn(&T) -> bool) -> Option<usize> {
         self.tabs.iter().position(is)

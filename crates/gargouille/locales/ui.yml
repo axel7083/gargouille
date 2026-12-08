@@ -44,14 +44,36 @@ center.none.title:
   en: Nothing open
 center.none.description:
   en: "Choose an item in a list: it opens in a tab here."
-details.title:
-  en: Details
 details.linked:
   en: Linked
 details.linked.none:
   en: Nothing linked yet
-details.none:
-  en: The details of what is open show here.
+details.linked.done:
+  en: Merged or closed
+margin.label:
+  en: "Linked to %{item}"
+margin.hide:
+  en: Hide the margin
+margin.show:
+  en: Show the margin
+start.label:
+  en: "Start a conversation about %{item}"
+start.reads:
+  en: "%{agent} reads"
+start.composer:
+  en: Message to the agent
+start.reads_unknown:
+  en: The agent reads
+start.leave_out:
+  en: "Leave out %{item}"
+start.suggest.sum_up:
+  en: Sum up the discussion
+start.suggest.left:
+  en: What is left to do?
+start.suggest.review:
+  en: Review the changes
+start.suggest.checks:
+  en: Find why the checks fail
 status.label:
   en: Status
 inbox.group.needs-me:
@@ -134,6 +156,8 @@ section.description:
   en: Description
 section.facts:
   en: Facts
+section.details:
+  en: Details
 section.merge:
   en: Merge
 section.reviews:
@@ -144,8 +168,6 @@ section.discussion:
   en: Discussion
 section.links:
   en: Links
-section.empty:
-  en: None
 merge.clean:
   en: Ready to merge
 merge.unstable:
@@ -182,6 +204,70 @@ check.cancelled:
   en: cancelled
 check.failure:
   en: failed
+item.reviewers:
+  en: Reviewers
+item.links:
+  en: Linked items
+item.byline.change:
+  en: "%{author} wants to merge %{head} into %{base}"
+item.byline.opened:
+  en: "opened by %{author}"
+comment.bot:
+  en: Bot
+checks.failed:
+  en: "%{count} failed"
+checks.running:
+  en: "%{count} running"
+checks.passed:
+  en: "%{count} passed"
+checks.skipped:
+  en: "%{count} skipped"
+checks.passed_title:
+  en: Passed
+merge.requirement.checks_failed:
+  en: "Checks: %{count} failed"
+merge.requirement.checks_running:
+  en: "Checks: %{count} running"
+merge.requirement.checks_passed:
+  en: Checks passed
+merge.requirement.changes_requested:
+  en: Changes requested
+merge.requirement.approved:
+  en: "Approved by %{count}"
+merge.requirement.review_pending:
+  en: Review requested
+relation.fixes:
+  en: fixes
+relation.closes:
+  en: closes
+relation.blocks:
+  en: blocks
+relation.blocked_by:
+  en: blocked by
+relation.parent:
+  en: parent
+relation.child:
+  en: child
+relation.related:
+  en: related
+relation.follow_up:
+  en: follows up
+relation.part_of:
+  en: part of
+relation.backport_of:
+  en: backport of
+time.now:
+  en: now
+time.minutes:
+  en: "%{count}m"
+time.hours:
+  en: "%{count}h"
+time.days:
+  en: "%{count}d"
+time.months:
+  en: "%{count}mo"
+time.years:
+  en: "%{count}y"
 notification.needs_you:
   en: Needs you
 status.connecting:

@@ -24,6 +24,10 @@
 //! ([`Engine::push`]); what a turn opened or pushed is offered for linking
 //! ([`Engine::session_links`]).
 //!
+//! The LLM providers are in `providers.toml` ([`ProvidersConfig`]), their keys in the keychain:
+//! listed ([`Engine::providers`]), added, edited, removed, and tested per API form
+//! ([`Engine::test_provider`], [`Engine::test_new_provider`] for one not saved yet).
+//!
 //! Every call returns a [`Handle`]: the work runs on the engine's runtime, and the handle can be
 //! awaited on any executor (gpui's, a test's), so a UI thread never waits on the network or the
 //! database.
@@ -35,6 +39,7 @@ mod git;
 mod handle;
 mod inbox;
 mod login_cli;
+mod providers;
 mod sources_file;
 mod sync;
 mod tokens;
@@ -59,6 +64,10 @@ use tokio::sync::{broadcast, watch};
 pub use agents::{AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, NewAgent};
 pub use attention::{Facts, care};
 pub use config::{SOURCES_VERSION, SourcesConfig};
+pub use gargouille_llm::{
+    ApiForm, ApiKey, Connect, FormTest, HttpConnect, NewProvider, PROVIDERS_VERSION, ProviderConfig, ProviderTest,
+    ProvidersConfig,
+};
 pub use gargouille_model::agent::AgentFailure;
 /// Finding the items a text names.
 pub use gargouille_source::{Container, Found, ReferenceContext, SourceHost};
@@ -67,6 +76,7 @@ pub use git::GitOptions;
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
 pub use login_cli::{FoundLoginCli, LoginCliError, LoginClis};
+pub use providers::{ConfiguredProvider, KeyChange};
 pub use sources_file::{NewConnection, NewFeed, SourcesFile};
 pub use tokens::{TokenStore, account};
 /// Why receiving a notification or a change failed: missed some (`Lagged`), or the engine stopped.
@@ -80,9 +90,13 @@ pub struct EngineOptions {
     pub sources: SourcesConfig,
     /// The coding agents (`agents.toml`, over Gargouille's own).
     pub agents: AgentsConfig,
+    /// `providers.toml`: the LLM providers, read when asked and changed in place.
+    pub providers: PathBuf,
+    /// How a provider is reached when tested ([`HttpConnect`]; recorded answers in tests).
+    pub llm: Arc<dyn Connect>,
     /// The source kinds this build knows (GitHub, GitLab, Jira…).
     pub kinds: Vec<Arc<dyn SourceKind>>,
-    /// Where tokens come from (the system keychain; a fake in tests).
+    /// Where tokens come from, and providers' keys go (the system keychain; a fake in tests).
     pub tokens: Arc<dyn TokenStore>,
     /// How often feeds are polled, at least (sources may ask for longer). Feeds are read once
     /// [`Engine::sync_in_background`] is called, after subscribing: a notification sent before
@@ -98,6 +112,7 @@ impl std::fmt::Debug for EngineOptions {
             .field("database", &self.database)
             .field("sources", &self.sources)
             .field("agents", &self.agents)
+            .field("providers", &self.providers)
             .field("kinds", &self.kinds.iter().map(|kind| kind.id()).collect::<Vec<_>>())
             .field("poll_interval", &self.poll_interval)
             .field("git", &self.git)
@@ -135,6 +150,9 @@ pub enum Error {
     /// No agent with this id in `agents.toml`.
     #[error("unknown agent {0:?}")]
     UnknownAgent(String),
+    /// No provider with this id in `providers.toml`.
+    #[error("unknown provider {0:?}")]
+    UnknownProvider(String),
     /// No such stored session (never started, or deleted).
     #[error("unknown agent {0}")]
     UnknownSession(SessionKey),
@@ -279,6 +297,14 @@ pub(crate) struct Shared {
     kinds: Vec<Arc<dyn SourceKind>>,
     sources: SourcesConfig,
     agents: AgentsConfig,
+    /// `providers.toml`.
+    providers: PathBuf,
+    /// How providers are reached when tested.
+    llm: Arc<dyn Connect>,
+    /// Where tokens are read and providers' keys written.
+    tokens: Arc<dyn TokenStore>,
+    /// Held while `providers.toml` and the keychain change together.
+    providers_lock: tokio::sync::Mutex<()>,
     connectors: RwLock<HashMap<String, Arc<dyn Connector>>>,
     changes: broadcast::Sender<Commit>,
     notifications: broadcast::Sender<Notification>,
@@ -369,6 +395,7 @@ impl Engine {
         let mut config_warnings = options.sources.warnings.clone();
         config_warnings.extend(options.sources.unknown_options(&options.kinds));
         config_warnings.extend(options.agents.warnings.iter().cloned());
+        config_warnings.extend(ProvidersConfig::load(&options.providers)?.warnings);
         for warning in &config_warnings {
             tracing::warn!("{warning}");
         }
@@ -376,6 +403,10 @@ impl Engine {
             store,
             sources: options.sources,
             agents: options.agents,
+            providers: options.providers,
+            llm: options.llm,
+            tokens: Arc::clone(&options.tokens),
+            providers_lock: tokio::sync::Mutex::new(()),
             connectors: RwLock::new(HashMap::new()),
             changes,
             notifications: broadcast::channel(64).0,
@@ -522,8 +553,8 @@ impl Engine {
         })
     }
 
-    /// What looks wrong in `sources.toml` and `agents.toml` without stopping them from loading:
-    /// keys this build or a source kind does not know.
+    /// What looks wrong in `sources.toml`, `agents.toml` and `providers.toml` (as it was at
+    /// start) without stopping them from loading: keys this build or a source kind does not know.
     #[must_use]
     pub fn config_warnings(&self) -> &[String] {
         &self.shared.config_warnings
@@ -615,6 +646,45 @@ impl Engine {
     #[must_use]
     pub fn status(&self) -> watch::Receiver<Status> {
         self.shared.status.subscribe()
+    }
+
+    /// The LLM providers of `providers.toml`, in its order, and whether each one's key is in the
+    /// keychain. Read anew at each call.
+    pub fn providers(&self) -> Handle<Vec<ConfiguredProvider>> {
+        self.spawn(|shared| Box::pin(async move { providers::list(&shared).await }))
+    }
+
+    /// Adds `provider` to `providers.toml` (its URL stored without `/v1`), its `key` in the
+    /// keychain (none, or an empty one: the provider takes none). Nothing changes when it is
+    /// refused (its id taken, its URL not a provider's…).
+    pub fn add_provider(&self, provider: NewProvider, key: Option<ApiKey>) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(providers::add(shared, provider, key)))
+    }
+
+    /// Changes provider `provider.id`'s name, URL and forms where it is in `providers.toml` (the
+    /// user's comments stay), and its key as `key` says. [`Error::UnknownProvider`] when there is
+    /// none.
+    pub fn edit_provider(&self, provider: NewProvider, key: KeyChange) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(providers::edit(shared, provider, key)))
+    }
+
+    /// Removes provider `id` from `providers.toml`, and its key from the keychain.
+    /// [`Error::UnknownProvider`] when there is none.
+    pub fn remove_provider(&self, id: String) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(providers::remove(shared, id)))
+    }
+
+    /// Tests provider `id` with its stored key: its models in each API form. The forms it got an
+    /// answer for are recorded in `providers.toml` (one it could not reach stays as it was).
+    /// [`Error::UnknownProvider`] when there is none.
+    pub fn test_provider(&self, id: String) -> Handle<ProviderTest> {
+        self.spawn(move |shared| Box::pin(providers::test(shared, id)))
+    }
+
+    /// Tests a provider that is not in `providers.toml` (yet): at `url` (with or without `/v1`),
+    /// with `key`. Nothing is stored or logged.
+    pub fn test_new_provider(&self, url: String, key: Option<ApiKey>) -> Handle<ProviderTest> {
+        self.spawn(move |shared| Box::pin(providers::test_new(shared, url, key)))
     }
 
     /// Every configured agent: Gargouille's own and the user's, whether each is installed (its

@@ -2517,6 +2517,7 @@ dependencies = [
  "base64 0.23.1",
  "futures",
  "gargouille-agent",
+ "gargouille-llm",
  "gargouille-model",
  "gargouille-platform",
  "gargouille-source",
@@ -2567,6 +2568,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+]
+
+[[package]]
+name = "gargouille-llm"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gargouille-source",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+ "toml_edit 0.25.21+spec-1.1.0",
 ]
 
 [[package]]

@@ -24,3 +24,6 @@ disallowed-methods = [
     # The updater only accepts HTTPS in builds users get; never turn that off (docs/updates.md).
     { path = "cargo_packager_updater::UpdaterBuilder::dangerous_insecure_transport_protocol", reason = "updates are fetched over HTTPS only (docs/updates.md)", allow-invalid = true },
 ]
+
+# Names of products, not code: written as their makers do, without backticks.
+doc-valid-idents = ["OpenAI", "OpenRouter", "LiteLLM", "vLLM", ".."]

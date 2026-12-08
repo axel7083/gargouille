@@ -238,6 +238,8 @@ impl Setup {
             database: self.dir.0.join("gargouille.db"),
             sources: SourcesConfig::parse(sources).unwrap(),
             agents: AgentsConfig::load(&path).unwrap(),
+            providers: self.dir.0.join("providers.toml"),
+            llm: Arc::new(gargouille_llm::HttpConnect),
             kinds: vec![Arc::new(ForgeKind(Arc::clone(&self.forge)))],
             tokens,
             poll_interval: Duration::from_secs(3600),

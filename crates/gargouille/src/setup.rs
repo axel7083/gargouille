@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use futures::future::BoxFuture;
-use gargouille_engine::{AgentsConfig, Engine, EngineOptions, GitOptions, SourcesConfig, TokenStore};
+use gargouille_engine::{AgentsConfig, Engine, EngineOptions, GitOptions, HttpConnect, SourcesConfig, TokenStore};
 use gargouille_platform::{AppIdentity, Keychain, Paths, ProgramPath};
 use gargouille_source::SourceKind;
 
@@ -59,6 +59,8 @@ pub struct Setup {
     pub sources: PathBuf,
     /// `agents.toml`: the user's coding agents, over Gargouille's own.
     pub agents: PathBuf,
+    /// `providers.toml`: the LLM providers.
+    pub providers: PathBuf,
     /// The database.
     pub database: PathBuf,
     /// `ui.toml`: how the user left the window ([`crate::ui_state`]).
@@ -82,6 +84,7 @@ impl std::fmt::Debug for Setup {
         f.debug_struct("Setup")
             .field("sources", &self.sources)
             .field("agents", &self.agents)
+            .field("providers", &self.providers)
             .field("database", &self.database)
             .field("ui_state", &self.ui_state)
             .field("kinds", &self.kinds.iter().map(|kind| kind.id()).collect::<Vec<_>>())
@@ -90,7 +93,7 @@ impl std::fmt::Debug for Setup {
 }
 
 impl Setup {
-    /// The user's: `sources.toml` and `agents.toml` in the config directory, the database in the data directory,
+    /// The user's: `sources.toml`, `agents.toml` and `providers.toml` in the config directory, the database in the data directory,
     /// `ui.toml` in the state directory, tokens in the system keychain, every source kind of this build.
     ///
     /// # Errors
@@ -102,6 +105,7 @@ impl Setup {
         Ok(Self {
             sources: paths.config().join("sources.toml"),
             agents: paths.config().join("agents.toml"),
+            providers: paths.config().join("providers.toml"),
             database: paths.data().join("gargouille.db"),
             ui_state: paths.state().join("ui.toml"),
             kinds: kinds(),
@@ -117,8 +121,8 @@ impl Setup {
     ///
     /// # Errors
     ///
-    /// When the data directory cannot be created, `sources.toml` or `agents.toml` is invalid, or
-    /// the database cannot be opened.
+    /// When the data directory cannot be created, `sources.toml`, `agents.toml` or
+    /// `providers.toml` is invalid, or the database cannot be opened.
     pub fn start_engine(&self) -> anyhow::Result<Arc<Engine>> {
         // The data directory: the database's, and Gargouille's clones and sessions' worktrees.
         let data = self.database.parent().map_or_default(Path::to_path_buf);
@@ -128,6 +132,8 @@ impl Setup {
             database: self.database.clone(),
             sources: SourcesConfig::load(&self.sources)?,
             agents: AgentsConfig::load(&self.agents)?,
+            providers: self.providers.clone(),
+            llm: Arc::new(HttpConnect),
             kinds: self.kinds.clone(),
             tokens,
             poll_interval: self.poll_interval,

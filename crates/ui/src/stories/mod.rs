@@ -27,6 +27,7 @@ mod navigation;
 mod overlays;
 mod panel;
 mod settings;
+mod views;
 
 /// One state of one component.
 #[derive(Debug, Clone, Copy)]
@@ -55,6 +56,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(frame::stories());
     stories.extend(item_panel::stories());
     stories.extend(settings::stories());
+    stories.extend(views::stories());
     stories
 }
 

@@ -128,3 +128,18 @@ fn output_and_stop_are_buttons_the_keyboard_reaches(cx: &mut TestAppContext) {
     assert_eq!(opened, ["tests"]);
     assert_eq!(stopped, ["tests"]);
 }
+
+#[gpui_kit::test]
+fn a_running_tasks_spinner_is_named_after_the_task(cx: &mut TestAppContext) {
+    let (_, cx) = session(cx);
+    assert!(tab_to(cx, "Background"));
+    press(cx, "enter");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let spinner = window
+            .find_all_by_label("cargo test")
+            .into_iter()
+            .any(|element| element.role() == Some(Role::ProgressIndicator));
+        assert!(spinner, "the spinner says which task runs, in the app's words");
+    });
+}

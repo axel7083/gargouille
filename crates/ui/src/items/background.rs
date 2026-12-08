@@ -80,7 +80,7 @@ impl RenderOnce for BackgroundTask {
         let (muted, danger) = (theme.muted_foreground, theme.danger);
         let running = self.running();
         let status = match self.status {
-            LineStatus::Running => Spinner::new((self.id.clone(), "spinner"), "Running")
+            LineStatus::Running => Spinner::new((self.id.clone(), "spinner"), self.name.clone())
                 .size(ControlSize::Sm)
                 .into_any_element(),
             status => {

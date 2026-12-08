@@ -144,8 +144,6 @@ section.discussion:
   en: Discussion
 section.links:
   en: Links
-section.empty:
-  en: None
 merge.clean:
   en: Ready to merge
 merge.unstable:

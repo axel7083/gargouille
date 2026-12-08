@@ -674,6 +674,39 @@ fn an_opened_pull_request_shows_its_checks_merge_box_reviewers_and_discussion(cx
 }
 
 #[gpui_kit::test]
+fn an_items_empty_sections_are_left_out(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    // As GitHub and GitLab give them: every section, some of them empty.
+    *fake.details.lock().unwrap() = Some(vec![
+        Section::Facts(vec![gargouille_model::Fact {
+            label: "base".into(),
+            value: "main".into(),
+        }]),
+        Section::Description(" \n\n".into()),
+        Section::Checks(Vec::new()),
+        Section::Reviews(Vec::new()),
+        Section::Discussion(Vec::new()),
+        Section::Links(Vec::new()),
+    ]);
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find_by_label("Facts").is_some());
+    cx.update_window(window, |_, window, _| {
+        for title in ["Description", "Checks", "Reviews", "Discussion", "Links"] {
+            assert!(
+                window.try_find_by_label(title).is_none(),
+                "an empty {title} is left out"
+            );
+        }
+        assert!(window.try_find_by_label("None").is_none(), "nor said to be empty");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn the_keyboard_moves_through_the_groups_and_opens_what_it_is_on(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![

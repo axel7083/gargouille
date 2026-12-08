@@ -72,7 +72,8 @@ struct Shown {
     reference: SharedString,
     title: SharedString,
     state_word: SharedString,
-    url: SharedString,
+    /// Its page, when it is on the web.
+    url: Option<SharedString>,
     /// Who opened it, and what it wants.
     byline: Option<SharedString>,
     created: Option<TimeShown>,
@@ -91,7 +92,7 @@ impl Shown {
             reference: engine.reference(&item.key).into(),
             title: item.title.clone().into(),
             state_word: text(&format!("state.{}", item.state.as_str())),
-            url: item.url.clone().into(),
+            url: sections::web_url(&item.url),
             byline: byline(item.author.as_deref(), sections),
             created: item.created_at.map(|at| TimeShown::new(at, now)),
             labels: item
@@ -222,16 +223,18 @@ impl ItemPanel {
     }
 
     fn render_header(&self, shown: &Shown, cx: &mut Context<Self>) -> ItemHeader {
-        let url = shown.url.clone();
         let mark = ItemMark::new(shown.item_type, shown.state, self.source);
         let mut header = ItemHeader::new("item-header", mark, shown.reference.clone(), shown.title.clone())
-            .state(StateTag::new("item-state", shown.state, shown.state_word.clone()))
-            .tool(
+            .state(StateTag::new("item-state", shown.state, shown.state_word.clone()));
+        // Only a page on the web opens: never what another scheme would start.
+        if let Some(url) = shown.url.clone() {
+            header = header.tool(
                 Button::icon("item-open", IconName::ExternalLink, text("item.open"))
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Sm)
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             );
+        }
         if shown.byline.is_some() || shown.created.is_some() {
             header = header.byline(
                 div()

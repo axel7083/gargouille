@@ -44,6 +44,21 @@ pub(crate) enum Part {
     Description(Vec<SharedString>),
 }
 
+impl Part {
+    /// Whether it holds nothing: an empty section is not shown at all.
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            Self::Checks(checks) => checks.is_empty(),
+            Self::Merge(_) => false,
+            Self::Reviews(reviews) => reviews.is_empty(),
+            Self::Discussion(comments) => comments.is_empty(),
+            Self::Links(links) => links.is_empty(),
+            Self::Facts(facts) => facts.is_empty(),
+            Self::Description(lines) => lines.is_empty(),
+        }
+    }
+}
+
 /// A check, as a [`CheckRow`] takes it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CheckShown {
@@ -111,7 +126,7 @@ impl TimeShown {
     }
 }
 
-/// `sections` in the words their components take, seen at `now`.
+/// `sections` in the words their components take, seen at `now`; the empty ones left out.
 pub(crate) fn parts(sections: &[Section], engine: &Engine, now: Timestamp) -> Vec<Part> {
     let checks = sections.iter().find_map(|section| match section {
         Section::Checks(checks) => Some(checks.as_slice()),
@@ -134,6 +149,7 @@ pub(crate) fn parts(sections: &[Section], engine: &Engine, now: Timestamp) -> Ve
             Section::Facts(facts) => Part::Facts(facts.iter().map(fact_shown).collect()),
             Section::Description(text) => Part::Description(description_lines(text)),
         })
+        .filter(|part| !part.is_empty())
         .collect()
 }
 
@@ -176,7 +192,7 @@ fn check_shown(check: &Check) -> CheckShown {
         state: check_state(check.status, check.conclusion),
         detail: ran.unwrap_or_else(|| word.clone()),
         word,
-        url: check.url.clone().map(Into::into),
+        url: check.url.as_deref().and_then(web_url),
     }
 }
 
@@ -251,9 +267,7 @@ pub(crate) fn merge_shown(merge: &Mergeability, checks: Option<&[Check]>, review
     if let Some(checks) = checks.filter(|checks| !checks.is_empty()) {
         requirements.push(checks_requirement(checks));
     }
-    if let Some(reviews) = reviews.filter(|reviews| !reviews.is_empty()) {
-        requirements.push(reviews_requirement(reviews));
-    }
+    requirements.extend(reviews.and_then(reviews_requirement));
     MergeShown {
         state,
         title,
@@ -281,18 +295,32 @@ fn checks_requirement(checks: &[Check]) -> (CheckState, SharedString) {
     }
 }
 
-fn reviews_requirement(reviews: &[Review]) -> (CheckState, SharedString) {
+/// What the reviews ask of a merge: changes, else approvals, else a review asked for; nothing
+/// when they are only comments or dismissed.
+fn reviews_requirement(reviews: &[Review]) -> Option<(CheckState, SharedString)> {
     use gargouille_model::ReviewState as Verdict;
     let count = |wanted: Verdict| reviews.iter().filter(|review| review.state == wanted).count();
     let (changes, approved) = (count(Verdict::ChangesRequested), count(Verdict::Approved));
     if changes > 0 {
-        (CheckState::Failure, text("merge.requirement.changes_requested"))
+        Some((CheckState::Failure, text("merge.requirement.changes_requested")))
     } else if approved > 0 {
         let line = rust_i18n::t!("merge.requirement.approved", count = approved);
-        (CheckState::Success, line.into_owned().into())
+        Some((CheckState::Success, line.into_owned().into()))
+    } else if count(Verdict::Requested) > 0 {
+        Some((CheckState::Pending, text("merge.requirement.review_pending")))
     } else {
-        (CheckState::Pending, text("merge.requirement.review_pending"))
+        None
     }
+}
+
+/// `url` when it is a web page (`http://` or `https://`, with a host): the only links a click
+/// may open. What a source or its CI sends may point anywhere else (`file:`, `javascript:`, an
+/// app's scheme).
+pub(crate) fn web_url(url: &str) -> Option<SharedString> {
+    let (scheme, rest) = url.split_once("://")?;
+    let web = scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http");
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    (web && !host.is_empty() && !url.chars().any(char::is_whitespace)).then(|| SharedString::from(url.to_owned()))
 }
 
 fn comment_shown(comment: &Comment, now: Timestamp) -> CommentShown {
@@ -533,16 +561,7 @@ fn render_links(index: usize, links: &[LinkShown]) -> AnyElement {
                 .description(link.relation.clone())
         },
     ));
-    let empty = links
-        .is_empty()
-        .then(|| Label::secondary(text("section.empty")).id(("item-links-empty", index)));
-    section(
-        ("item-links", index),
-        "section.links",
-        Some(links.len()),
-        column(Space::Xxs).child(group).children(empty),
-    )
-    .into_any_element()
+    section(("item-links", index), "section.links", Some(links.len()), group).into_any_element()
 }
 
 fn render_facts(index: usize, facts: &[(SharedString, SharedString)]) -> AnyElement {
@@ -774,5 +793,81 @@ mod tests {
             value: "1.3".into(),
         };
         assert_eq!(fact_shown(&fact), ("Fix version".into(), "1.3".into()));
+    }
+
+    #[test]
+    fn only_web_links_open() {
+        for url in [
+            "https://github.com/acme/widget/actions/runs/1",
+            "http://ci.example.com/job/7",
+            "HTTPS://Example.com",
+        ] {
+            assert_eq!(web_url(url).as_deref(), Some(url), "{url}");
+        }
+        for url in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "ftp://example.com/log",
+            "vscode://open?file=x",
+            "https:",
+            "https://",
+            " https://example.com",
+            "",
+        ] {
+            assert_eq!(web_url(url), None, "{url:?}");
+        }
+        let mut local = check(CheckStatus::Completed, Some(CheckConclusion::Failure));
+        local.url = Some("file:///tmp/log".into());
+        assert_eq!(
+            check_shown(&local).url,
+            None,
+            "a check elsewhere than the web is not a link"
+        );
+        local.url = Some("https://ci.example.com/1".into());
+        assert_eq!(check_shown(&local).url.as_deref(), Some("https://ci.example.com/1"));
+    }
+
+    #[test]
+    fn a_review_requirement_only_when_one_applies() {
+        assert_eq!(
+            reviews_requirement(&[review(Verdict::Commented), review(Verdict::Dismissed)]),
+            None,
+            "comments and dismissed reviews ask for nothing"
+        );
+        assert_eq!(
+            reviews_requirement(&[review(Verdict::Commented), review(Verdict::Requested)]),
+            Some((CheckState::Pending, "Review requested".into()))
+        );
+        assert_eq!(
+            reviews_requirement(&[review(Verdict::Approved), review(Verdict::Dismissed)]),
+            Some((CheckState::Success, "Approved by 1".into()))
+        );
+        assert_eq!(
+            reviews_requirement(&[review(Verdict::ChangesRequested), review(Verdict::Requested)]),
+            Some((CheckState::Failure, "Changes requested".into()))
+        );
+        let commented = merge_shown(
+            &mergeability(MergeStatus::Clean),
+            None,
+            Some(&[review(Verdict::Commented)]),
+        );
+        assert!(commented.requirements.is_empty(), "a comment asks nothing of a merge");
+    }
+
+    #[test]
+    fn an_empty_section_is_left_out() {
+        let empty = [
+            Part::Checks(Vec::new()),
+            Part::Reviews(Vec::new()),
+            Part::Discussion(Vec::new()),
+            Part::Links(Vec::new()),
+            Part::Facts(Vec::new()),
+            Part::Description(description_lines("  \n\n \t\n")),
+        ];
+        for part in empty {
+            assert!(part.is_empty(), "{part:?}");
+        }
+        assert!(!Part::Description(description_lines("text")).is_empty());
+        assert!(!Part::Merge(merge_shown(&mergeability(MergeStatus::Clean), None, None)).is_empty());
     }
 }

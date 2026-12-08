@@ -234,6 +234,8 @@ pub enum Width {
     /// The most a conversation spreads: 760 px, about 80 characters a line. Wider lines are hard
     /// to read.
     Reading,
+    /// The most a page of rows spreads (settings, a form), not read line by line: 1100 px.
+    Page,
     /// The side panel of the window, the list beside the rail, until the user resizes it: 320 px.
     Side,
     /// The margin of what is open, beside its reading column: the items it links, the chosen
@@ -257,6 +259,7 @@ impl Width {
             Self::Rail => 64.,
             Self::Dock => 300.,
             Self::Reading => 760.,
+            Self::Page => 1100.,
             Self::HoverCard => 360.,
         })
     }

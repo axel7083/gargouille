@@ -23,7 +23,7 @@ and stored in rems, so the whole interface scales with the base.
 | `Space` | `Xxs` 2, `Xs` 4, `Sm` 8, `Md` 12, `Lg` 16, `Xl` 24, `Xxl` 32 | Padding, gaps, margins: `.p(Space::Lg).gap(Space::Sm)` |
 | `Typography` | `Xs` 11/16, `Sm` 12/16, `Md` 14/20, `Lg` 16/24, `Xl` 20/28, `Mono` 13/20 (size/line height) | `.typography(Typography::Md)`; the weight is set where the text is used (below) |
 | `Radius` | `Sm` 3, `Md` 4, `Lg` 8, `Xl` 10, `Full` | `Sm` inside controls, `Md` controls, `Lg` cards, popovers and menus, `Xl` islands and dialogs, `Full` pills and circles only |
-| `Width` | `Sidebar` 240, `Side` 320 (the list beside the rail), `Margin` 400, `ListPane` 420, `Dialog` 480, `Sheet` 560, `Reading` 760 (about 80 characters a line) | Regions of the window, dialogs and sheets |
+| `Width` | `Sidebar` 240, `Side` 320 (the list beside the rail), `Margin` 400, `ListPane` 420, `Dialog` 480, `Sheet` 560, `Reading` 760 (about 80 characters a line), `Page` 1100 (a page of rows: settings, a form) | Regions of the window, dialogs and sheets |
 | `ControlSize` | `Sm`, `Md`, `Lg` | A control's text, icon, padding and hit target together |
 | `Density` | `Compact` (default), `Comfortable` | The controls' default `ControlSize` (`Md`, `Lg`) and row heights: `OneLine` 28 or 32, `TwoLines` 44 or 52 |
 

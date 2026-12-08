@@ -124,12 +124,12 @@ fn sections_panel(selected: &str) -> SidePanel {
         .child(list)
 }
 
-/// A page of settings: its sections one under the other, at reading width.
+/// A page of settings: its sections one under the other, at a page's width.
 fn page(sections: impl IntoIterator<Item = Div>) -> Div {
     column().flex_1().h_full().overflow_hidden().child(
         column()
             .w_full()
-            .max_w(Width::Reading)
+            .max_w(Width::Page)
             .px(Space::Xl)
             .py(Space::Lg)
             .gap(Space::Xl)

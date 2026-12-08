@@ -1607,10 +1607,12 @@ fn the_side_panels_sections_open_their_tabs(cx: &mut TestAppContext) {
     ] {
         click(cx, window, format!("settings-section-{id}"));
         cx.update_window(window, |_, window, _| {
-            assert!(
-                window.try_find(format!("settings-{id}-later")).is_some(),
-                "{id}: comes later"
-            );
+            let shown = if id == "agents" {
+                window.try_find("agents-page").is_some()
+            } else {
+                window.try_find(format!("settings-{id}-later")).is_some()
+            };
+            assert!(shown, "{id}: its page, or that it comes later");
             assert_eq!(window.find(format!("settings-section-{id}")).selected(), Some(true));
             assert_eq!(window.find("settings-section-connections").selected(), Some(false));
         })
@@ -1867,6 +1869,291 @@ fn a_feed_removed_in_the_settings_leaves_its_connection(cx: &mut TestAppContext)
         !written.contains("[[feed]]") && written.contains("[[connection]]"),
         "{written}"
     );
+}
+
+// ----- the Agents of the settings, on the fake agent -----
+
+/// An agent's answer to `initialize` that fails it.
+const BROKEN: &str = r#"{"error": {"code": -32603, "message": "it broke"}}"#;
+
+/// Writes `agents.toml` in `dir` for the Agents' tests: `fake` (ACP 2, signing in, the default),
+/// `old` (ACP 1), `broken` (fails to start), all on the fake agent, and `missing`, not installed.
+/// Gargouille's own agents are looked up in the test's `bin` only: never installed, never run.
+fn write_settings_agents(dir: &TempDir) -> PathBuf {
+    let path = dir.0.join("agents.toml");
+    let signed_in = dir.0.join("signed-in").display().to_string();
+    let mut file = gargouille_engine::AgentsFile::open(&path).unwrap();
+    let fake = fake_agent().display().to_string();
+    for (id, name, command, args) in [
+        (
+            "fake",
+            "Fake",
+            fake.as_str(),
+            vec![
+                "--protocol",
+                "2",
+                "--sign-in",
+                signed_in.as_str(),
+                "--resume",
+                "--list",
+                "--image",
+            ],
+        ),
+        ("old", "Old", fake.as_str(), Vec::new()),
+        ("broken", "Broken", fake.as_str(), vec!["--initialize-answer", BROKEN]),
+        ("missing", "Missing", "gargouille-no-such-agent", Vec::new()),
+    ] {
+        file.set_agent(&gargouille_engine::NewAgent {
+            id: id.into(),
+            name: name.into(),
+            command: command.into(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            env: Vec::new(),
+        })
+        .unwrap();
+    }
+    file.set_default(Some("fake")).unwrap();
+    file.save().unwrap();
+    path
+}
+
+/// The row of agent `id` in the Agents tab.
+fn agent_row(id: &str) -> String {
+    format!("agent-{id}")
+}
+
+/// Opens the Agents tab, and waits until each installed agent said what it is.
+fn open_agents(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    click(cx, window, "settings-section-agents");
+    wait_until(cx, window, |window, _| {
+        window.try_find("agents-page").is_some()
+            && ["fake", "old", "broken"]
+                .iter()
+                .all(|id| window.try_find(format!("agent-checking-{id}")).is_none())
+    });
+}
+
+/// What the description of agent `id`'s row says.
+fn agent_about(window: &Window, id: &str) -> String {
+    said(window, child_of(&agent_row(id), "description")).unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn the_agents_tab_lists_the_agents_with_what_each_said(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_settings_agents(&dir);
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_agents(cx, window);
+    assert_eq!(
+        tabs(cx, window),
+        [("Connections".to_owned(), false), ("Agents".to_owned(), true)]
+    );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("settings-section-agents").selected(), Some(true));
+        assert_eq!(window.find(agent_row("fake")).label(), Some("Fake"));
+        let about = agent_about(window, "fake");
+        assert!(
+            about.starts_with("Its own sign-in: Fake login, Fake terminal login · fake-agent "),
+            "how it reaches its model, its version: {about}"
+        );
+        assert!(!about.contains("ACP"), "ACP 2 goes without saying: {about}");
+        assert_eq!(said(window, "agent-note-fake").as_deref(), Some("Default"));
+
+        let about = agent_about(window, "old");
+        assert!(about.starts_with("Sign-in managed by Old · fake-agent "), "{about}");
+        assert!(about.ends_with(" · ACP 1, deprecated"), "{about}");
+        assert!(window.try_find("agent-note-old").is_none(), "not the default");
+
+        let problem = said(window, "agent-problem-broken").unwrap_or_default();
+        assert!(problem.contains("it broke"), "{problem}");
+
+        assert_eq!(agent_about(window, "missing"), "gargouille-no-such-agent not found");
+        assert_eq!(said(window, "agent-note-missing").as_deref(), Some("Not installed"));
+        assert_eq!(
+            window.find(agent_row("claude")).label(),
+            Some("Claude"),
+            "Gargouille's own agents too"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_agents_row_opens_its_tab_with_what_it_supports(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_settings_agents(&dir);
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_agents(cx, window);
+    click(cx, window, agent_row("fake"));
+    wait_until(cx, window, |window, _| said(window, "agent-protocol").is_some());
+    assert_eq!(
+        tabs(cx, window),
+        [
+            ("Connections".to_owned(), false),
+            ("Agents".to_owned(), false),
+            ("Fake".to_owned(), true)
+        ]
+    );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("settings-section-agents").selected(),
+            Some(true),
+            "its section"
+        );
+        assert_eq!(said(window, "agent-protocol").as_deref(), Some("ACP 2"));
+        assert!(window.try_find("agent-deprecated").is_none());
+        let program = said(window, "agent-program").unwrap_or_default();
+        assert!(program.starts_with("fake-agent "), "{program}");
+        let command = said(window, "agent-command").unwrap_or_default();
+        assert!(
+            command.contains("fake-agent") && command.contains("--protocol 2"),
+            "{command}"
+        );
+        assert_eq!(said(window, "agent-prompts").as_deref(), Some("Text, images"));
+        assert_eq!(said(window, "agent-sessions").as_deref(), Some("Resume, list, close"));
+        assert_eq!(window.find("sign-in-fake-login").label(), Some("Fake login"));
+        assert_eq!(
+            said(window, child_of("sign-in-fake-login", "description")).as_deref(),
+            Some("In the agent")
+        );
+        let terminal = said(window, child_of("sign-in-fake-terminal", "description")).unwrap_or_default();
+        assert!(
+            terminal.contains("--login") && terminal.contains("FAKE_LOGIN=1"),
+            "{terminal}"
+        );
+        assert!(window.try_find("agent-make-default").is_none(), "it is the default");
+        assert!(window.try_find("agent-check").is_some());
+    })
+    .unwrap();
+
+    // Its chevron opens an ACP 1 agent's tab, said deprecated; the row stays closed.
+    click(cx, window, "settings-section-agents");
+    click(cx, window, "agent-open-old");
+    wait_until(cx, window, |window, _| said(window, "agent-protocol").is_some());
+    assert_eq!(tabs(cx, window).last(), Some(&("Old".to_owned(), true)));
+    assert_eq!(tabs(cx, window).len(), 4, "opened once");
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(said(window, "agent-protocol").as_deref(), Some("ACP 1"));
+        assert!(window.try_find("agent-deprecated").is_some());
+        assert_eq!(
+            window.find("agent-own-sign-in").label(),
+            Some("Its own sign-in"),
+            "no methods advertised: the agent manages it"
+        );
+    })
+    .unwrap();
+
+    // An agent that fails to start says why in its tab.
+    click(cx, window, "settings-section-agents");
+    click(cx, window, agent_row("broken"));
+    wait_until(cx, window, |window, _| said(window, "agent-problem").is_some());
+    cx.update_window(window, |_, window, _| {
+        let problem = said(window, "agent-problem").unwrap_or_default();
+        assert!(problem.contains("it broke"), "{problem}");
+        assert!(window.try_find("agent-protocol").is_none(), "nothing it did not say");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_agent_is_made_the_default_in_agents_toml(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let path = write_settings_agents(&dir);
+    let (window, workspace) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_agents(cx, window);
+    click(cx, window, agent_row("old"));
+    wait_until(cx, window, |window, _| window.try_find("agent-make-default").is_some());
+    let before = engine_of(cx, &workspace);
+    click(cx, window, "agent-make-default");
+    wait_until(cx, window, |window, _| window.try_find("agent-make-default").is_none());
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.contains("default = \"old\""), "{written}");
+    cx.run_until_parked();
+    assert_ne!(engine_of(cx, &workspace), before, "the engine starts again on it");
+    click(cx, window, "settings-section-agents");
+    wait_until(cx, window, |window, _| {
+        said(window, "agent-note-old").as_deref() == Some("Default")
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("agent-note-fake").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_agent_is_added_in_a_dialog_and_removed_from_its_tab(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let path = write_settings_agents(&dir);
+    let (window, workspace) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    open_agents(cx, window);
+
+    click(cx, window, "add-agent");
+    wait_until(cx, window, |window, _| window.try_find("add-agent-name").is_some());
+    assert!(
+        focused(cx, window, &"add-agent-name".into()),
+        "the first field has the focus"
+    );
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("add-agent-name").is_none());
+
+    click(cx, window, "add-agent");
+    wait_until(cx, window, |window, _| window.try_find("add-agent-name").is_some());
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| {
+        said(window, child_of("add-agent-name-field", "error")).is_some()
+            && said(window, child_of("add-agent-command-field", "error")).is_some()
+    });
+    let before = engine_of(cx, &workspace);
+    type_in(cx, window, "add-agent-name", "Mine");
+    type_in(cx, window, "add-agent-command", &fake_agent().display().to_string());
+    type_in(cx, window, "add-agent-args", "--protocol 2");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find("add-agent-name").is_none()
+            && agent_about(window, "mine").starts_with("Sign-in managed by Mine · fake-agent ")
+    });
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.contains("id = \"mine\""), "{written}");
+    assert!(written.contains("args = [\"--protocol\", \"2\"]"), "{written}");
+    assert_ne!(engine_of(cx, &workspace), before, "the engine starts again with it");
+
+    click(cx, window, agent_row("mine"));
+    wait_until(cx, window, |window, _| window.try_find("agent-remove").is_some());
+    click(cx, window, "agent-remove");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    assert!(
+        std::fs::read_to_string(&path).unwrap().contains("\"mine\""),
+        "not before confirming"
+    );
+    click(cx, window, "ok");
+    wait_until(cx, window, |window, _| {
+        window.try_find(agent_row("mine")).is_none() && window.try_find("agent-remove").is_none()
+    });
+    assert_eq!(
+        tabs(cx, window),
+        [("Connections".to_owned(), false), ("Agents".to_owned(), true)],
+        "its tab goes with it"
+    );
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("\"mine\""));
+
+    // Gargouille's own agents and the default are not removed from their tab.
+    click(cx, window, agent_row("fake"));
+    wait_until(cx, window, |window, _| window.try_find("agent-check").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find("agent-remove").is_some(),
+            "the user's, even the default"
+        );
+    })
+    .unwrap();
+    click(cx, window, "settings-section-agents");
+    click(cx, window, agent_row("claude"));
+    wait_until(cx, window, |window, _| window.try_find("agent-check").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("agent-remove").is_none(), "comes with Gargouille");
+    })
+    .unwrap();
 }
 
 // ----- review of #182: shortcuts across transitions, saving the width, breadcrumbs -----

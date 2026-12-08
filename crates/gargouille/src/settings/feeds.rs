@@ -60,6 +60,12 @@ const SIDE_BY_SIDE: [&str; 2] = ["owner", "number"];
 
 /// An id for a feed called `name`, not among `taken`: `Team bugs` → `team-bugs`, `team-bugs-2`…
 fn feed_id(name: &str, taken: &[String]) -> String {
+    id_from(name, "feed", taken)
+}
+
+/// An id made of `name`, or `fallback` when it has no letter or digit, not among `taken`:
+/// `Team bugs` → `team-bugs`, `team-bugs-2`…
+pub(super) fn id_from(name: &str, fallback: &str, taken: &[String]) -> String {
     let mut base = String::new();
     for c in name.trim().chars() {
         if c.is_ascii_alphanumeric() {
@@ -69,7 +75,7 @@ fn feed_id(name: &str, taken: &[String]) -> String {
         }
     }
     let base = match base.trim_end_matches('-') {
-        "" => "feed".to_owned(),
+        "" => fallback.to_owned(),
         base => base.to_owned(),
     };
     let mut id = base.clone();

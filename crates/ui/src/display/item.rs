@@ -423,7 +423,7 @@ impl RenderOnce for Item {
             })
             .when(self.variant == ItemVariant::Muted, |item| item.bg(muted_bg))
             .when(self.selected, |item| item.bg(active))
-            .when_some(on_click.clone(), |item, handler| {
+            .when_some(on_click, |item, handler| {
                 item.cursor_pointer()
                     .when(!self.selected, |item| item.hover(move |item| item.bg(hover)))
                     .on_click(move |event, window, cx| {
@@ -571,7 +571,13 @@ impl RenderOnce for ItemGroup {
             .flex_col()
             .gap(Space::Xxs)
             .when(interactive, |group| {
+                let own = focus.clone();
                 group.track_focus(&focus).on_key_down(move |event, window, cx| {
+                    // Keys for a control in a row (its action button) are that control's, not the
+                    // group's: Enter on it presses it, without opening the row as well.
+                    if !own.is_focused(window) {
+                        return;
+                    }
                     let at = (*keys.read(cx)).min(count.saturating_sub(1));
                     let next = keyboard::moves(event).map(|to| step(&clickable, at, to));
                     if let Some(next) = next {

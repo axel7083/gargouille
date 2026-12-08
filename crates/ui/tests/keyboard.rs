@@ -6,7 +6,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gargouille_ui::test_support::press;
-use gargouille_ui::{ChoiceCard, Collapsible, ContextChip, IconName, Item, Label, RailItem, TextLink};
+use gargouille_ui::{
+    Button, ChoiceCard, Collapsible, ContextChip, IconName, Item, ItemGroup, Label, RailItem, TextLink,
+};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
@@ -32,6 +34,7 @@ impl Render for Controls {
             log("card", &self.log),
             log("rail", &self.log),
         );
+        let (row, action) = (log("row", &self.log), log("action", &self.log));
         div()
             .size_full()
             .flex()
@@ -41,6 +44,14 @@ impl Render for Controls {
             .child(ContextChip::new("chip", "KEY-1288").on_remove("Leave out KEY-1288", move |_, _, _| chip()))
             .child(ChoiceCard::new("card", "Push the fix").on_click(move |_, _| card()))
             .child(RailItem::new("rail", IconName::Inbox, "Inbox").on_click(move |_, _, _| rail()))
+            .child(
+                ItemGroup::new("group", "Connections").item(
+                    Item::new("row")
+                        .title("github.com")
+                        .on_click(move |_, _, _| row())
+                        .action(Button::new("row-action", "Replace token").on_click(move |_, _, _| action())),
+                ),
+            )
             .child(
                 Collapsible::new("section", "Checks")
                     .open(true)
@@ -115,4 +126,12 @@ fn enter_folds_a_section_and_space_unfolds_it(cx: &mut TestAppContext) {
     cx.update(|window, _| assert_eq!(window.find(header.clone()).expanded(), Some(false), "folded once"));
     press(cx, "space");
     cx.update(|window, _| assert_eq!(window.find(header.clone()).expanded(), Some(true), "unfolded once"));
+}
+
+#[gpui_kit::test]
+fn enter_on_a_rows_button_presses_the_button_not_the_row(cx: &mut TestAppContext) {
+    let (log, cx) = controls(cx);
+    focus(cx, "row-action");
+    press(cx, "enter");
+    assert_eq!(*log.borrow(), ["action"], "the group's row stays as it is");
 }

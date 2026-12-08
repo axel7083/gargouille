@@ -14,7 +14,10 @@ sessions, the child's permission allowed and its question declined), and `v2` (`
 --protocol 2`, in ACP v2: messages, a tool call created and patched, a plan, a permission allowed,
 the agent's states), and `background` (`fake-agent --protocol 2 --close`, in ACP v2: a tool call and a
 terminal listed as background work, each cancelled on its own with `:cancel-tool` and
-`:cancel-terminal`, a turn cancelled while work is listed, the session closed with work listed). The others were recorded in v1, before the client asked for v2: they replay
+`:cancel-terminal`, a turn cancelled while work is listed, the session closed with work listed), and
+`sign-in` (`fake-agent --protocol 2 --auth-status … --auth-status-update … --providers …`, in ACP
+v2: its sign-in state and LLM providers asked after `initialize`, a change of the state told during
+the prompt `sign-in-changed`). The others were recorded in v1, before the client asked for v2: they replay
 as a v1 agent answers a client asking for v2.
 
 ## Format
@@ -34,7 +37,8 @@ the start) and the message as sent.
 ```
 
 Placeholders: `{root}` the session folder, `{home}` the home directory, `{user}` and `{host}`
-the user and host names, `{secret}` a token.
+the user and host names, `{secret}` a token or a provider's header value, `{account}` who an
+agent's account belongs to (its name, e-mail address, organisation).
 
 ## Recording
 

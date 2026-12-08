@@ -689,3 +689,56 @@ async fn a_v2_recording_with_background_work_replays_through_a_connection() {
     connection.stop().await.unwrap();
     played.await.unwrap().unwrap();
 }
+
+/// A session recorded with the fake agent speaking v2, telling its sign-in state and LLM providers
+/// (`fake-agent --protocol 2 --auth-status … --auth-status-update … --providers …`): both asked
+/// right after `initialize`, then a change of the state told during a turn.
+#[tokio::test]
+async fn a_recorded_sign_in_state_and_providers_replay_through_a_connection() {
+    use gargouille_model::agent::{Account, AgentProvider, ProviderForm, ProviderRoute, SignInState, SignInStatus};
+
+    let (connection, mut received, played) = replayed(Replay::from_file(&recording("sign-in.jsonl")).unwrap()).await;
+    assert_eq!(
+        connection.report().sign_in_status,
+        Some(SignInStatus {
+            state: SignInState::Authenticated,
+            accounts: vec![Account {
+                label: "Fake subscription".into(),
+                description: Some("Signed in from the fake agent".into()),
+                name: None,
+                email: None,
+                organisation: None,
+                active: Some(true),
+            }],
+        })
+    );
+    assert_eq!(
+        connection.report().providers,
+        Some(vec![AgentProvider {
+            id: "main".into(),
+            forms: vec![ProviderForm::Anthropic, ProviderForm::Bedrock],
+            required: true,
+            current: Some(ProviderRoute {
+                form: ProviderForm::Anthropic,
+                base_url: "https://api.anthropic.com".into(),
+            }),
+        }])
+    );
+    let session = connection.new_session(&std::env::temp_dir()).await.unwrap();
+
+    assert_eq!(
+        connection.prompt_text(&session, "sign-in-changed").await.unwrap(),
+        StopReason::EndTurn
+    );
+    let updates = drain(&mut received);
+    assert!(
+        updates.contains(&Update::SignInStatus(SignInStatus {
+            state: SignInState::Unauthenticated,
+            accounts: Vec::new(),
+        })),
+        "{updates:?}"
+    );
+    assert_eq!(said(&updates), "told");
+    connection.stop().await.unwrap();
+    played.await.unwrap().unwrap();
+}

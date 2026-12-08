@@ -1,5 +1,7 @@
 //! What must not reach a public repository: the session folder, the home directory, the user and
-//! host names, tokens. Each is replaced by a placeholder, and counted for the developer's review.
+//! host names, tokens, who an agent's accounts belong to (`auth/status`), the headers a provider is
+//! set with (`providers/set`). Each is replaced by a placeholder, and counted for the developer's
+//! review.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,8 +17,13 @@ pub const HOME: &str = "{home}";
 pub const USER: &str = "{user}";
 /// The host name.
 pub const HOST: &str = "{host}";
-/// A token.
+/// A token, or a header's value.
 pub const SECRET: &str = "{secret}";
+/// The user's name, e-mail address or organisation in an agent's account.
+pub const ACCOUNT: &str = "{account}";
+
+/// The fields of an account (`auth/status`, `auth/status_update`) that say who the user is.
+const ACCOUNT_FIELDS: &[&str] = &["name", "email", "organization"];
 
 /// Token formats, most specific first.
 const TOKENS: &[(&str, &str)] = &[
@@ -134,6 +141,7 @@ impl Scrubber {
             *field = self.text(field, 1, &mut summary);
         }
         for (index, line) in recording.lines.iter_mut().enumerate() {
+            accounts_and_headers(&mut line.message, &mut summary);
             line.message = self.value(&line.message, index + 2, &mut summary);
         }
         summary
@@ -161,9 +169,40 @@ impl Scrubber {
     }
 }
 
+/// Who an agent's accounts belong to (an `accounts` list answered or told), and a provider's
+/// headers' values (`providers/set`), whatever they look like: placeholders.
+fn accounts_and_headers(message: &mut Value, summary: &mut Summary) {
+    let mut replace = |value: &mut Value, placeholder: &'static str| {
+        if value.as_str().is_some_and(|text| text != placeholder) {
+            *value = Value::String(placeholder.to_owned());
+            *summary.replaced.entry(placeholder).or_default() += 1;
+        }
+    };
+    let setting_provider = message["method"] == "providers/set";
+    for part in ["result", "params"] {
+        let Some(part) = message.get_mut(part) else {
+            continue;
+        };
+        if let Some(Value::Array(accounts)) = part.get_mut("accounts") {
+            for account in accounts {
+                for field in ACCOUNT_FIELDS {
+                    if let Some(value) = account.get_mut(*field) {
+                        replace(value, ACCOUNT);
+                    }
+                }
+            }
+        }
+        if setting_provider && let Some(Value::Object(headers)) = part.get_mut("headers") {
+            for value in headers.values_mut() {
+                replace(value, SECRET);
+            }
+        }
+    }
+}
+
 /// A pattern that also matches the placeholders, so that they are kept as they are.
 fn placeholder_or(pattern: &str) -> Regex {
-    Regex::new(&format!(r"\{{(?:root|home|user|host|secret)\}}|{pattern}")).expect("the patterns are valid")
+    Regex::new(&format!(r"\{{(?:root|home|user|host|secret|account)\}}|{pattern}")).expect("the patterns are valid")
 }
 
 /// `text` with what `pattern` matches, other than a placeholder, replaced by `placeholder`. A
@@ -182,7 +221,7 @@ fn replace(pattern: &Regex, text: &str, placeholder: &str, mut replaced: impl Fn
         .into_owned()
 }
 
-const PLACEHOLDERS: &[&str] = &[ROOT, HOME, USER, HOST, SECRET];
+const PLACEHOLDERS: &[&str] = &[ROOT, HOME, USER, HOST, SECRET, ACCOUNT];
 
 /// `path` as given, canonical, and with forward slashes (Windows), each once.
 fn variants(path: &Path) -> Vec<String> {
@@ -293,6 +332,47 @@ mod tests {
         assert_eq!(summary.tokens[0], (4, "GitHub token"));
         assert_eq!(summary.tokens[2], (5, "GitLab token"));
         assert!(summary.to_string().contains("line 4: a GitHub token"), "{summary}");
+    }
+
+    #[test]
+    fn who_an_account_belongs_to_and_a_providers_headers_become_placeholders() {
+        let account = json!({
+            "label": "Claude Max",
+            "description": "Subscription",
+            "name": "Grace Hopper",
+            "email": "grace@example.com",
+            "organization": "Navy",
+            "active": true,
+        });
+        let scrubbed = json!({
+            "label": "Claude Max",
+            "description": "Subscription",
+            "name": ACCOUNT,
+            "email": ACCOUNT,
+            "organization": ACCOUNT,
+            "active": true,
+        });
+        let mut recording = recording(vec![
+            json!({ "jsonrpc": "2.0", "id": 1, "result": { "state": "authenticated", "accounts": [account] } }),
+            json!({ "jsonrpc": "2.0", "method": "auth/status_update", "params": { "state": "authenticated", "accounts": [account] } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "providers/set", "params": {
+                "providerId": "main", "apiType": "anthropic", "baseUrl": "https://gateway.example.com",
+                "headers": { "x-api-key": "plain-key-no-known-format", "x-team": "widgets" },
+            } }),
+        ]);
+
+        let summary = scrubber().scrub(&mut recording);
+
+        let messages: Vec<Value> = recording.lines.into_iter().map(|line| line.message).collect();
+        assert_eq!(messages[0]["result"]["accounts"][0], scrubbed);
+        assert_eq!(messages[1]["params"]["accounts"][0], scrubbed);
+        assert_eq!(
+            messages[2]["params"]["headers"],
+            json!({ "x-api-key": SECRET, "x-team": SECRET })
+        );
+        assert_eq!(messages[2]["params"]["baseUrl"], "https://gateway.example.com");
+        assert_eq!(summary.replaced[ACCOUNT], 6);
+        assert_eq!(summary.replaced[SECRET], 2);
     }
 
     #[test]

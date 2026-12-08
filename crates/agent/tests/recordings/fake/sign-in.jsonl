@@ -1,0 +1,18 @@
+{"version":1,"agent":{"name":"fake-agent","version":"0.1.0"},"scenario":"sign-in","root":"{root}"}
+{"from":"client","ms":0,"message":{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":2,"info":{"name":"gargouille","title":"Gargouille","version":"0.1.0"},"capabilities":{"elicitation":{"form":{}}}}}}
+{"from":"agent","ms":3,"message":{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":2,"info":{"name":"fake-agent","title":"Fake agent","version":"0.1.0"},"capabilities":{"session":{"prompt":{}},"auth":{"status":{}},"providers":{}}}}}
+{"from":"client","ms":3,"message":{"jsonrpc":"2.0","id":1,"method":"auth/status","params":{}}}
+{"from":"agent","ms":4,"message":{"jsonrpc":"2.0","id":1,"result":{"state":"authenticated","accounts":[{"label":"Fake subscription","description":"Signed in from the fake agent","active":true}]}}}
+{"from":"client","ms":4,"message":{"jsonrpc":"2.0","id":2,"method":"providers/list","params":{}}}
+{"from":"agent","ms":5,"message":{"jsonrpc":"2.0","id":2,"result":{"providers":[{"providerId":"main","supported":["anthropic","bedrock"],"required":true,"current":{"apiType":"anthropic","baseUrl":"https://api.anthropic.com"}}]}}}
+{"from":"client","ms":5,"message":{"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"{root}"}}}
+{"from":"agent","ms":5,"message":{"jsonrpc":"2.0","id":3,"result":{"sessionId":"fake-483881-0"}}}
+{"from":"client","ms":6,"message":{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"fake-483881-0","prompt":[{"type":"text","text":"sign-in-changed"}]}}}
+{"from":"agent","ms":7,"message":{"jsonrpc":"2.0","id":4,"result":{"messageId":"user-1"}}}
+{"from":"agent","ms":7,"message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-483881-0","update":{"sessionUpdate":"user_message","messageId":"user-1","content":[{"type":"text","text":"sign-in-changed"}]}}}}
+{"from":"agent","ms":7,"message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-483881-0","update":{"sessionUpdate":"state_update","state":"running"}}}}
+{"from":"agent","ms":7,"message":{"jsonrpc":"2.0","method":"auth/status_update","params":{"state":"unauthenticated"}}}
+{"from":"agent","ms":7,"message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-483881-0","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"told"},"messageId":"msg-1"}}}}
+{"from":"agent","ms":7,"message":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-483881-0","update":{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}}}}
+{"from":"client","ms":7,"message":{"jsonrpc":"2.0","id":5,"method":"session/close","params":{"sessionId":"fake-483881-0"}}}
+{"from":"agent","ms":8,"message":{"jsonrpc":"2.0","id":5,"result":{}}}

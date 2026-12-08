@@ -590,8 +590,10 @@ fn view_bar(id: &'static str, chips: &[(&'static str, Option<SourceIdentity>)], 
                                 .size(ControlSize::Sm),
                         )
                         .child(
+                            // Only a board feed gives columns.
                             Toggle::new(eid(id, "as-board"), "Board")
                                 .checked(board)
+                                .disabled(!board)
                                 .size(ControlSize::Sm),
                         ),
                 )

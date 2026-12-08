@@ -24,8 +24,8 @@ use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, 
 use crate::{
     Button, ButtonVariant, ChoiceCard, Collapsible, DescriptionList, Dialog, DocumentHead, DropdownMenu, Field,
     IconName, IndexPath, Input, InputState, Island, Item, ItemGroup, ItemMark, ItemSize, Label, Menu, MenuItem,
-    RadioGroup, SearchableVec, Select, SelectState, SidePanel, SidebarItem, SourceMark, Tab, TabBar, TabVariant,
-    Toggle, ToggleGroup,
+    RadioGroup, SearchableVec, Select, SelectState, Separator, SidePanel, SidebarItem, SourceMark, Tab, TabBar,
+    TabVariant, Toggle, ToggleGroup,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -139,7 +139,7 @@ fn page(sections: impl IntoIterator<Item = Div>) -> Div {
 
 /// A titled part of a page: its name and a rule, then its body. Drawn by hand: the catalogue has
 /// no form section (shadcn's field set legend) yet.
-fn section(id: &'static str, title: &'static str, body: impl IntoElement, cx: &App) -> Div {
+fn section(id: &'static str, title: &'static str, body: impl IntoElement) -> Div {
     column()
         .gap(Space::Sm)
         .child(
@@ -148,7 +148,7 @@ fn section(id: &'static str, title: &'static str, body: impl IntoElement, cx: &A
                 .items_center()
                 .gap(Space::Sm)
                 .child(Label::secondary(title).id(eid(id, "title")))
-                .child(div().flex_1().h_px().bg(cx.theme().border)),
+                .child(Separator::horizontal().id(eid(id, "rule")).flex_1()),
         )
         .child(body)
 }
@@ -281,7 +281,7 @@ fn connection_rows(cx: &App) -> ItemGroup {
                             .items_center()
                             .gap(Space::Xs)
                             .text_color(danger)
-                            .child(Icon::new(IconName::CircleAlert).size_3())
+                            .child(Icon::new(IconName::CircleAlert).size(Space::Md))
                             .child(Label::new(problem).typography(Typography::Sm).text_color(danger)),
                     )
                     .action(Button::new(eid(id, "fix"), "Replace token…").size(ControlSize::Sm)),
@@ -305,7 +305,6 @@ fn connections_page(cx: &App) -> Div {
             .gap(Space::Md)
             .child(surface(connection_rows(cx), cx))
             .child(div().flex().child(add_connection_button())),
-        cx,
     )])
 }
 
@@ -384,7 +383,7 @@ fn new_connection(window: &mut Window, cx: &mut App, adding: Adding) -> AnyEleme
                 .flex()
                 .items_center()
                 .gap(Space::Xs)
-                .child(Icon::new(IconName::CircleCheck).size_4().text_color(success))
+                .child(Icon::new(IconName::CircleCheck).size(Space::Lg).text_color(success))
                 .child(Label::new("Signed in as ada · read only").typography(Typography::Sm))
         }));
     column()
@@ -421,7 +420,6 @@ fn first_connection(window: &mut Window, cx: &mut App) -> AnyElement {
             .gap(Space::Md)
             .child(Label::secondary("No connections yet.").id("connections-none"))
             .child(div().flex().child(add_connection_button())),
-        cx,
     )]);
     let frame = frame_b(section_tab("connections"), false, "connections", page);
     let dialog = add_dialog(window, cx, Adding::GhLogin);
@@ -494,7 +492,7 @@ fn connection_page(cx: &App) -> Div {
             "Project board acme/3, by Status",
         ));
     page([
-        section("account-section", "Account", surface(account, cx), cx),
+        section("account-section", "Account", surface(account, cx)),
         section(
             "feeds-section",
             "Feeds",
@@ -503,7 +501,6 @@ fn connection_page(cx: &App) -> Div {
                     .flex()
                     .child(Button::new("add-feed", "Add a feed…").leading_icon(IconName::Plus)),
             ),
-            cx,
         ),
     ])
 }
@@ -676,13 +673,8 @@ fn providers_page(window: &mut Window, cx: &mut App, empty: bool) -> Div {
             .child(div().flex().child(add_provider_button()))
     };
     page([
-        section("providers-section", "AI providers", list, cx),
-        section(
-            "own-section",
-            "Briefs and suggestions",
-            own_calls(window, cx, empty),
-            cx,
-        ),
+        section("providers-section", "AI providers", list),
+        section("own-section", "Briefs and suggestions", own_calls(window, cx, empty)),
     ])
 }
 
@@ -707,7 +699,7 @@ fn tested(id: &'static str, ok: bool, text: &'static str, cx: &App) -> Div {
         .flex()
         .items_center()
         .gap(Space::Xs)
-        .child(Icon::new(icon).size_4().text_color(color))
+        .child(Icon::new(icon).size(Space::Lg).text_color(color))
         .child(Label::new(text).id(eid(id, "text")).typography(Typography::Sm))
 }
 
@@ -845,7 +837,6 @@ fn agents_page(cx: &App) -> Div {
                 .gap(Space::Sm)
                 .child(Button::new("agents-file", "Edit agents.toml").leading_icon(IconName::ExternalLink)),
         ),
-        cx,
     )])
 }
 
@@ -899,7 +890,7 @@ fn agent_head_actions(id: &'static str, is_default: bool) -> Div {
 }
 
 /// Claude: through the provider, or its own sign-in (not signed in).
-fn claude_page(own: bool, cx: &App) -> Div {
+fn claude_page(own: bool) -> Div {
     page([
         section(
             "access-section",
@@ -923,7 +914,6 @@ fn claude_page(own: bool, cx: &App) -> Div {
                             .child(Button::new("claude-sign-in", "Sign in…").variant(ButtonVariant::Primary)),
                     )
                 }),
-            cx,
         ),
         section(
             "about-section",
@@ -937,13 +927,12 @@ fn claude_page(own: bool, cx: &App) -> Div {
                     "Resume, list, close, fork",
                 ))
                 .child(agent_head_actions("claude", true)),
-            cx,
         ),
     ])
 }
 
-fn agent_claude(_: &mut Window, cx: &mut App) -> AnyElement {
-    frame_b(agent_tab("Claude"), true, "agents", claude_page(false, cx))
+fn agent_claude(_: &mut Window, _: &mut App) -> AnyElement {
+    frame_b(agent_tab("Claude"), true, "agents", claude_page(false))
 }
 
 /// The agent of `opencode`: it takes no provider and reports no sign-in state; it speaks ACP 1.
@@ -966,7 +955,6 @@ fn agent_opencode(_: &mut Window, cx: &mut App) -> AnyElement {
                     cx,
                 ))
                 .child(Label::secondary("OpenCode cannot use a provider of Gargouille's.").id("opencode-no-provider")),
-            cx,
         ),
         section(
             "about-section",
@@ -990,7 +978,6 @@ fn agent_opencode(_: &mut Window, cx: &mut App) -> AnyElement {
                     "Load only",
                 ))
                 .child(agent_head_actions("opencode", false)),
-            cx,
         ),
     ]);
     frame_b(agent_tab("OpenCode"), true, "agents", page)
@@ -998,7 +985,7 @@ fn agent_opencode(_: &mut Window, cx: &mut App) -> AnyElement {
 
 /// Signing in to Claude: its methods, the one chosen run in a terminal (#258).
 fn agent_sign_in(window: &mut Window, cx: &mut App) -> AnyElement {
-    let frame = frame_b(agent_tab("Claude"), true, "agents", claude_page(true, cx));
+    let frame = frame_b(agent_tab("Claude"), true, "agents", claude_page(true));
     let dialog = Dialog::new("Sign in to Claude")
         .description("Claude signs in by running its own login in a terminal; Gargouille connects again after.")
         .body(|_, cx| {

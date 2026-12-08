@@ -26,12 +26,12 @@ use super::Story;
 use super::fake::{column, item_menu, tool};
 use super::frame::{frame, panel, window_size};
 use crate::samples;
-use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
+use crate::tokens::{ControlSize, Space, Width};
 use crate::{
-    Button, ButtonVariant, Card, Checkbox, Composer, ComposerState, DescriptionList, Dialog, Document, DocumentHead,
-    DropdownMenu, Field, GroupedList, IconName, IndexPath, Input, InputState, ItemMark, ItemRow, Label, LabelTag,
-    ListGroup, Menu, MenuItem, Popover, RelativeTime, SearchableVec, Select, SelectState, Separator, SidePanel,
-    SidebarItem, SourceMark, Suggestion, SuggestionList, Tab, TabBar, TabVariant, Tag, Toggle, ToggleGroup,
+    Button, ButtonVariant, Card, Checkbox, Collapsible, DescriptionList, Dialog, Document, DocumentHead, DropdownMenu,
+    Field, GroupedList, IconName, IndexPath, Input, InputState, ItemHeader, ItemMark, ItemRow, Label, LabelTag,
+    ListGroup, Markdown, Menu, MenuItem, Popover, RelativeTime, SearchableVec, Select, SelectState, Separator,
+    SidePanel, SidebarItem, SourceMark, Suggestion, SuggestionList, Tab, TabBar, TabVariant, Tag, Toggle, ToggleGroup,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -106,10 +106,10 @@ const GARGOUILLE_MINE: [Real; 4] = [
     real(
         samples::GITHUB,
         ItemType::PullRequest,
-        ItemState::Open,
+        ItemState::Draft,
         "axel7083/gargouille#266",
         "feat(app): an item's tab with the design system's panel (#176)",
-        "You opened it",
+        "You opened it · draft",
         "1d",
     ),
     real(
@@ -540,198 +540,200 @@ fn view_tab(name: &'static str, icon: IconName) -> Tab {
         .on_close(format!("Close {name}"), |_, _, _| {})
 }
 
-/// A view's bar: what it reads and keeps, as chips, then how it shows and its editing.
-fn view_bar(id: &'static str, chips: &[(&'static str, Option<SourceIdentity>)], board: bool, cx: &App) -> Div {
-    let chip = |index: usize, (text, source): (&'static str, Option<SourceIdentity>)| {
-        div()
-            .flex()
-            .items_center()
-            .gap(Space::Xs)
-            .children(source.map(|source| SourceMark::new(eid(id, &format!("chip-{index}")), source)))
-            .child(Tag::new(eid(id, &format!("tag-{index}")), text).size(ControlSize::Sm))
-    };
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(Space::Md)
-        .px(Space::Md)
-        .py(Space::Sm)
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(Space::Sm)
-                .children(
-                    chips
-                        .iter()
-                        .copied()
-                        .enumerate()
-                        .map(|(index, entry)| chip(index, entry)),
-                )
-                .child(tool("add-filter", IconName::ListFilter, "Add a filter")),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(Space::Sm)
-                .child(
-                    ToggleGroup::new(eid(id, "show"), "Show as")
-                        .single(true)
-                        .segmented(true)
-                        .outline(true)
-                        .child(
-                            Toggle::new(eid(id, "as-list"), "List")
-                                .checked(!board)
-                                .size(ControlSize::Sm),
-                        )
-                        .child(
-                            // Only a board feed gives columns.
-                            Toggle::new(eid(id, "as-board"), "Board")
-                                .checked(board)
-                                .disabled(!board)
-                                .size(ControlSize::Sm),
-                        ),
-                )
-                .child(Button::new(eid(id, "edit"), "Edit view…").size(ControlSize::Sm)),
-        )
+/// The head of a view's tab: the open tabs, then what the view reads and keeps, as an item's
+/// tab says where the item lives; its menu at the end.
+fn view_head(tab: Tab, parts: Vec<(AnyElement, &'static str)>, board_feed: bool) -> DocumentHead {
+    let menu = DropdownMenu::new(tool("view-menu", IconName::Ellipsis, "View"), move |_, _| {
+        let menu = Menu::new().item(MenuItem::new("Edit view…").icon(IconName::Settings2));
+        let menu = if board_feed {
+            menu.item(MenuItem::new("Show as a list"))
+        } else {
+            menu
+        };
+        menu.item(MenuItem::new("Duplicate"))
+            .separator()
+            .item(MenuItem::new("Delete view…"))
+    });
+    parts
+        .into_iter()
+        .fold(DocumentHead::new("head", tabs(tab)), |head, (mark, text)| {
+            head.part(mark, text)
+        })
+        .trailing(menu)
 }
 
-/// The selected item, as a view's margin previews it: what it is, the start of its
-/// description, its facts.
+/// The field over a view's list (or board), as wide as it: narrows what shows, for now; the
+/// view's own query is in its head.
+fn filter_field(window: &mut Window, cx: &mut App, id: &'static str, text: &'static str, count: &'static str) -> Input {
+    let state = window.use_keyed_state(eid(id, "filter"), cx, move |window, cx| {
+        let state = InputState::new(window, cx).placeholder("Filter");
+        if text.is_empty() {
+            state
+        } else {
+            state.default_value(text)
+        }
+    });
+    Input::new(eid(id, "filter-input"), &state, "Filter")
+        .leading_icon(IconName::Search)
+        .trailing(Label::secondary(count).id(eid(id, "filter-count")))
+}
+
+/// The selected item, as a view's margin previews it: the item's own head, as its tab shows it,
+/// then its description and its details.
 struct Preview {
     key: &'static str,
     item_type: ItemType,
+    state: ItemState,
     source: SourceIdentity,
     reference: &'static str,
     title: &'static str,
+    /// Under the title: who, what and when, as the source gives it.
+    byline: &'static str,
+    labels: &'static [(&'static str, u32)],
     /// The start of its description, as its author wrote it (read on 2026-12-08).
     excerpt: &'static str,
-    facts: &'static [(&'static str, &'static str)],
+    details: &'static [(&'static str, &'static str)],
 }
+
+/// Labels whose colour the source didn't give: a neutral grey.
+const NO_COLOUR: u32 = 0x00a1_a1aa;
 
 const PREVIEW_266: Preview = Preview {
     key: "266",
     item_type: ItemType::PullRequest,
+    state: ItemState::Draft,
     source: samples::GITHUB,
     reference: "axel7083/gargouille#266",
     title: "feat(app): an item's tab with the design system's panel (#176)",
+    byline: "You want to merge feat/item-tab into main · draft · 1d",
+    labels: &[],
     excerpt: "An item opened in a tab is now drawn with gargouille-ui's item components instead of the app's own Cards.",
-    facts: &[("State", "Open"), ("Opened by", "You"), ("Updated", "Yesterday")],
+    details: &[
+        ("Why it is here", "You opened it"),
+        ("In views", "gargouille, Authored by me"),
+    ],
 };
 
 const PREVIEW_KAFKA: Preview = Preview {
     key: "kafka",
     item_type: ItemType::Ticket,
+    state: ItemState::Open,
     source: samples::JIRA,
     reference: "KAFKA-21188",
     title: "Merging topics with different partition counts leaves some records unprocessed under the Streams Rebalance Protocol",
+    byline: "Bug · In Progress · Major · opened 30 September",
+    labels: &[],
     excerpt: "With group.protocol=streams, merging two topics with different partition counts includes nonexistent partitions in the tasks' inputs, leaving some records unprocessed.",
-    facts: &[
-        ("State", "Open"),
+    details: &[
         ("Why it is here", "The Kafka Streams query"),
-        ("Updated", "6 December 2026"),
+        ("Components", "clients, streams"),
     ],
 };
 
 const PREVIEW_GLAB: Preview = Preview {
     key: "glab",
     item_type: ItemType::MergeRequest,
+    state: ItemState::Open,
     source: samples::GITLAB,
     reference: "gitlab-org/cli!4676",
     title: "feat(token): add --update-variable to token rotate",
+    byline: "Wants to merge 7435-token-rotate-update-variable into main · 1d",
+    labels: &[("type::feature", NO_COLOUR), ("workflow::ready for review", NO_COLOUR)],
     excerpt: "This MR adds --update-variable <KEY> to glab token rotate. After rotating a project or group access token, glab writes the new value into that existing CI/CD variable of the same project or group, so a rotated token used by CI no longer needs a second command.",
-    facts: &[
-        ("State", "Open"),
+    details: &[
         ("Why it is here", "Review requested"),
-        ("Labels", "type::feature, workflow::ready for review"),
+        ("Closes", "gitlab-org/cli#7435"),
     ],
 };
 
 const PREVIEW_ROADMAP: Preview = Preview {
     key: "roadmap",
     item_type: ItemType::Issue,
+    state: ItemState::Open,
     source: samples::GITHUB,
     reference: "github/roadmap#1086",
     title: "Cross-repository milestones [GA]",
+    byline: "Opened 23 January 2025",
+    labels: &[
+        ("Enterprise", 0x002d_ced6),
+        ("Free", 0x002d_ced6),
+        ("Team", 0x002d_ced6),
+        ("GHES 3.23", 0x00cc_f0ff),
+    ],
     excerpt: "Milestones are a key component of planning and tracking work on GitHub, allowing you to organise issues in a time-based group. Today milestones only work against the repository they are created in.",
-    facts: &[("Column", "Exploring"), ("Labels", "Enterprise, Free, Team, GHES 3.23")],
+    details: &[("Column", "Exploring"), ("Board", "GitHub Public Roadmap")],
 };
 
-/// A view's margin: a quick preview of the selected item, and a session one message away.
-/// On top, staying in place: what the item is and a composer that starts a session about it (in
-/// a new tab). Under it: the start of its description and its facts. No linked items: a view
-/// previews; the item's own tab is a click away.
-fn preview(window: &mut Window, cx: &mut App, item: &Preview) -> (AnyElement, AnyElement) {
-    let reference = item.reference;
-    let state = window.use_keyed_state(eid("preview-ask", item.key), cx, move |window, cx| {
-        ComposerState::new(format!("Ask Claude about {reference}"), window, cx)
-    });
-    let top = column()
-        .gap(Space::Md)
-        .p(Space::Md)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(Space::Sm)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(Space::Xs)
-                        .child(ItemMark::new(item.item_type, ItemState::Open, item.source))
-                        .child(Label::secondary(item.reference).id("preview-ref")),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(Space::Xxs)
-                        .child(tool("preview-open", IconName::SquarePlus, "Open in a tab"))
-                        .child(tool("preview-browser", IconName::ExternalLink, "Open in browser")),
-                ),
+/// A view's margin: the selected item previewed with the head its own tab has (× closes the
+/// preview, as a view's margin is there only for a selection), "Start a session" opening its
+/// tab with the composer ready, then its description and details.
+fn preview(item: &Preview) -> (AnyElement, AnyElement) {
+    let header = item.labels.iter().enumerate().fold(
+        ItemHeader::new(
+            eid("preview", item.key),
+            ItemMark::new(item.item_type, item.state, item.source),
+            item.reference,
+            item.title,
         )
-        .child(
-            Label::new(item.title)
-                .typography(Typography::Lg)
-                .font_weight(FontWeight::SEMIBOLD),
+        .on_reference(|_, _, _| {})
+        .context_menu(item_menu)
+        .byline(Label::secondary(item.byline).id("preview-byline"))
+        .tool(tool("preview-browser", IconName::ExternalLink, "Open in browser"))
+        .tool(tool("preview-close", IconName::Close, "Close the preview"))
+        .action(
+            Button::new("preview-session", "Start a session")
+                .leading_icon(IconName::Bot)
+                .variant(ButtonVariant::Primary)
+                .size(ControlSize::Sm),
         )
-        .child(
-            Composer::new("preview-composer", &state, "Start a session", "Start", "Stop").agent(DropdownMenu::new(
-                Button::new("preview-agent", "Claude")
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm),
-                |_, _| {
-                    Menu::new()
-                        .item(MenuItem::new("Claude").checked(true))
-                        .item(MenuItem::new("Codex"))
-                        .item(MenuItem::new("OpenCode"))
-                },
-            )),
-        );
+        .action(Button::new("preview-open", "Open").size(ControlSize::Sm)),
+        |header, (index, (name, colour))| {
+            header.label_tag(LabelTag::new(("preview-label", index), *name, rgb(*colour).into()))
+        },
+    );
     let details = column()
         .gap(Space::Md)
-        .p(Space::Md)
-        .child(Label::new(item.excerpt).muted(true).line_clamp(4).id("preview-excerpt"))
-        .child(item.facts.iter().fold(
-            DescriptionList::new("preview-facts", "Facts").vertical(true),
-            |list, (name, value)| list.item(*name, *value),
-        ));
-    (top.into_any_element(), details.into_any_element())
+        .px(Space::Md)
+        .pb(Space::Md)
+        .child(
+            Collapsible::new("preview-description", "Description")
+                .open(true)
+                .content(Markdown::new("preview-excerpt", item.excerpt)),
+        )
+        .child(
+            Collapsible::new("preview-details", "Details")
+                .open(true)
+                .content(item.details.iter().fold(
+                    DescriptionList::new("preview-facts", "Details"),
+                    |list, (name, value)| list.item(*name, *value),
+                )),
+        );
+    (
+        column().p(Space::Md).child(header).into_any_element(),
+        details.into_any_element(),
+    )
 }
 
-/// A view's tab: wide, its bar then its content.
-fn view_document(label: &'static str, tab: Tab, bar: Div, content: impl IntoElement) -> Document {
+/// A view's tab: its head, its content, the selected item previewed in the margin. A list
+/// sits in the reading column beside the preview, as one page like an item's tab; a board
+/// (`wide`) takes the width the margin leaves.
+fn view_page(
+    label: &'static str,
+    head: DocumentHead,
+    content: impl IntoElement,
+    preview: (AnyElement, AnyElement),
+    wide: bool,
+) -> Document {
     Document::new("view", label)
-        .wide(true)
-        .head(DocumentHead::new("head", tabs(tab)))
-        .child(bar)
+        .wide(wide)
+        .head(head)
         .child(content)
+        .margin("Preview", preview.0, preview.1)
+}
+
+/// A list's column: the filter field over the list, both at reading width.
+fn list_column(filter: impl IntoElement, list: GroupedList) -> Div {
+    column().w_full().p(Space::Md).gap(Space::Md).child(filter).child(list)
 }
 
 // A: each view in its tab.
@@ -752,129 +754,117 @@ fn gargouille_list() -> GroupedList {
         )
 }
 
-/// A: the Views place lists the views; "gargouille" is open as a tab: its pull requests,
-/// grouped by who opened them, the selected one's facts on the right.
-fn a_list(window: &mut Window, cx: &mut App) -> AnyElement {
-    let center = view_document(
-        "gargouille",
+fn gargouille_head() -> DocumentHead {
+    view_head(
         view_tab("gargouille", IconName::FolderGit2),
-        view_bar(
-            "gargouille",
-            &[
-                ("axel7083/gargouille", Some(samples::GITHUB)),
-                ("Pull requests", None),
-                ("Open", None),
-                ("By author: you, bots", None),
-            ],
-            false,
-            cx,
-        ),
-        column()
-            .w_full()
-            .max_w(Width::Reading)
-            .mx_auto()
-            .p(Space::Md)
-            .child(gargouille_list()),
+        vec![
+            (
+                SourceMark::new("head-mark", samples::GITHUB).into_any_element(),
+                "axel7083/gargouille",
+            ),
+            (
+                Icon::new(IconName::GitPullRequest).into_any_element(),
+                "Open pull requests",
+            ),
+            (Icon::new(IconName::CircleUser).into_any_element(), "By author"),
+        ],
+        false,
+    )
+}
+
+/// A: "gargouille" open as a tab: what it reads in its head, its pull requests by author, the
+/// selected one previewed in the margin.
+fn a_list(window: &mut Window, cx: &mut App) -> AnyElement {
+    let page = view_page(
+        "gargouille",
+        gargouille_head(),
+        list_column(filter_field(window, cx, "gargouille", "", "7"), gargouille_list()),
+        preview(&PREVIEW_266),
+        false,
     );
     frame(
         "views",
         Some(views_panel("gargouille", false).into_any_element()),
-        center,
-        Some(preview(window, cx, &PREVIEW_266)),
-    )
-}
-
-/// A list view's tab: its bar, its list at reading width, the selected item in the margin.
-fn list_view(
-    selected: &'static str,
-    tab: Tab,
-    bar: Div,
-    list: GroupedList,
-    details: (AnyElement, AnyElement),
-) -> AnyElement {
-    let center = view_document(
-        "View",
-        tab,
-        bar,
-        column()
-            .w_full()
-            .max_w(Width::Reading)
-            .mx_auto()
-            .p(Space::Md)
-            .child(list),
-    );
-    frame(
-        "views",
-        Some(views_panel(selected, false).into_any_element()),
-        center,
-        Some(details),
+        page,
+        None,
     )
 }
 
 /// A Jira query as a view: 665 tickets in the query's own order, as the feed gives them (a query
 /// gives no status names, so no columns and no status groups).
 fn a_query(window: &mut Window, cx: &mut App) -> AnyElement {
-    list_view(
-        "kafka",
+    let head = view_head(
         view_tab("Kafka Streams", IconName::Ticket),
-        view_bar(
-            "kafka",
-            &[
-                ("issues.apache.org", Some(samples::JIRA)),
-                (
-                    "project = KAFKA AND component = streams AND resolution = Unresolved",
-                    None,
-                ),
-                ("In the query's order", None),
-            ],
-            false,
-            cx,
-        ),
-        GroupedList::new("kafka-list", "Kafka Streams").group(
-            ListGroup::new("g-kafka", "Unresolved").count(665).open(true).rows(rows(
-                "kafka",
-                &KAFKA_STREAMS,
-                Some("KAFKA-21188"),
-                false,
-            )),
-        ),
-        preview(window, cx, &PREVIEW_KAFKA),
+        vec![
+            (
+                SourceMark::new("head-mark", samples::JIRA).into_any_element(),
+                "issues.apache.org",
+            ),
+            (
+                Icon::new(IconName::ListFilter).into_any_element(),
+                "project = KAFKA AND component = streams AND resolution = Unresolved",
+            ),
+        ],
+        false,
+    );
+    let list = GroupedList::new("kafka-list", "Kafka Streams").group(
+        ListGroup::new("g-kafka", "In the query's order")
+            .count(665)
+            .open(true)
+            .rows(rows("kafka", &KAFKA_STREAMS, Some("KAFKA-21188"), false)),
+    );
+    let page = view_page(
+        "Kafka Streams",
+        head,
+        list_column(filter_field(window, cx, "kafka", "", "665"), list),
+        preview(&PREVIEW_KAFKA),
+        false,
+    );
+    frame(
+        "views",
+        Some(views_panel("kafka", false).into_any_element()),
+        page,
+        None,
     )
 }
 
-/// GitLab's merge requests to review as a view, grouped by state: ready first, drafts after.
+/// GitLab's merge requests to review as a view, by state: ready first, drafts after.
 fn a_reviews(window: &mut Window, cx: &mut App) -> AnyElement {
-    list_view(
-        "glab",
+    let head = view_head(
         view_tab("glab reviews", IconName::GitMerge),
-        view_bar(
-            "glab",
-            &[
-                ("gitlab.com · Merge requests to review", Some(samples::GITLAB)),
-                ("Project: gitlab-org/cli", None),
-                ("By state", None),
-            ],
-            false,
-            cx,
-        ),
-        GroupedList::new("glab-list", "glab reviews")
-            .group(
-                ListGroup::new("g-ready", "Ready for review")
-                    .count(4)
-                    .open(true)
-                    .rows(rows("ready", &GLAB_REVIEWS[..4], Some("gitlab-org/cli!4676"), false)),
-            )
-            .group(ListGroup::new("g-drafts", "Drafts").count(2).open(true).rows(rows(
-                "drafts",
-                &GLAB_REVIEWS[4..],
-                None,
-                true,
-            ))),
-        preview(window, cx, &PREVIEW_GLAB),
-    )
+        vec![
+            (
+                SourceMark::new("head-mark", samples::GITLAB).into_any_element(),
+                "gitlab-org/cli",
+            ),
+            (Icon::new(IconName::Eye).into_any_element(), "Merge requests to review"),
+            (Icon::new(IconName::ListChecks).into_any_element(), "By state"),
+        ],
+        false,
+    );
+    let list = GroupedList::new("glab-list", "glab reviews")
+        .group(
+            ListGroup::new("g-ready", "Ready for review")
+                .count(4)
+                .open(true)
+                .rows(rows("ready", &GLAB_REVIEWS[..4], Some("gitlab-org/cli!4676"), false)),
+        )
+        .group(ListGroup::new("g-drafts", "Drafts").count(2).open(true).rows(rows(
+            "drafts",
+            &GLAB_REVIEWS[4..],
+            None,
+            true,
+        )));
+    let page = view_page(
+        "glab reviews",
+        head,
+        list_column(filter_field(window, cx, "glab", "", "6"), list),
+        preview(&PREVIEW_GLAB),
+        false,
+    );
+    frame("views", Some(views_panel("glab", false).into_any_element()), page, None)
 }
 
-/// A board's card: the item's mark and reference, its title, its labels.
 fn board_card(id: &str, card: &Roadmap, selected: bool, cx: &App) -> Card {
     let accent = cx.theme().primary;
     Card::new(eid("card", id))
@@ -906,9 +896,10 @@ fn board_card(id: &str, card: &Roadmap, selected: bool, cx: &App) -> Card {
 }
 
 /// A: a board view: GitHub's public roadmap, its columns and their order from the Project; the
-/// cards without a status folded in a narrow column at the end.
+/// cards without a status folded in a narrow column at the end; the filter field as wide as the
+/// board.
 fn a_board(window: &mut Window, cx: &mut App) -> AnyElement {
-    let details = preview(window, cx, &PREVIEW_ROADMAP);
+    let filter = filter_field(window, cx, "roadmap", "", "668");
     let cx = &*cx;
     let columns = ROADMAP.iter().enumerate().map(|(index, (name, count, cards))| {
         column()
@@ -953,30 +944,31 @@ fn a_board(window: &mut Window, cx: &mut App) -> AnyElement {
                 .child(Label::secondary("345").id("col-none-count")),
         )
         .child(Label::secondary("Cards the Project has not placed yet.").id("col-none-about"));
-    let center = view_document(
-        "GitHub roadmap",
+    let head = view_head(
         view_tab("GitHub roadmap", IconName::LayoutDashboard),
-        view_bar(
-            "roadmap",
-            &[
-                ("github · Project 4247", Some(samples::GITHUB)),
-                ("Columns: Status", None),
-            ],
-            true,
-            cx,
-        ),
-        div()
-            .flex()
-            .gap(Space::Md)
-            .p(Space::Md)
-            .children(columns)
-            .child(no_status),
+        vec![
+            (
+                SourceMark::new("head-mark", samples::GITHUB).into_any_element(),
+                "github",
+            ),
+            (
+                Icon::new(IconName::LayoutDashboard).into_any_element(),
+                "Project 4247 · columns by Status",
+            ),
+        ],
+        true,
     );
+    let content = column()
+        .p(Space::Md)
+        .gap(Space::Md)
+        .child(filter)
+        .child(div().flex().gap(Space::Md).children(columns).child(no_status));
+    let page = view_page("GitHub roadmap", head, content, preview(&PREVIEW_ROADMAP), true);
     frame(
         "views",
         Some(views_panel("roadmap", false).into_any_element()),
-        center,
-        Some(details),
+        page,
+        None,
     )
 }
 
@@ -1151,11 +1143,9 @@ fn new_view_described(window: &mut Window, cx: &mut App) -> AnyElement {
     with_dialog(frame, dialog, cx)
 }
 
-/// A view's filter bar, typed: the suggestions for the term being written hang from it.
+/// The filter field, typed: what is being written narrows the list, the suggestions for the
+/// term hang from it; the view's own query stays in its head.
 fn filter_bar(window: &mut Window, cx: &mut App) -> AnyElement {
-    let query = window.use_keyed_state("filter-query", cx, |window, cx| {
-        InputState::new(window, cx).default_value("repo:axel7083/gargouille is:pr is:open author:")
-    });
     let suggestions = || {
         SuggestionList::new("authors")
             .suggestion(
@@ -1181,38 +1171,26 @@ fn filter_bar(window: &mut Window, cx: &mut App) -> AnyElement {
             .selected(Some(0))
             .hint("Enter to insert · Esc to close")
     };
-    let bar =
+    let field =
         div()
             .relative()
-            .px(Space::Md)
-            .py(Space::Sm)
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .child(filter_field(window, cx, "typed", "draft author:", "7"))
             .child(
-                Input::new("filter-input", &query, "Filter")
-                    .leading_icon(IconName::Search)
-                    .trailing(Label::secondary("7 items").id("filter-count")),
-            )
-            .child(
-                div().absolute().bottom_0().left(rems(24.5)).child(
+                div().absolute().bottom_0().left(rems(6.)).child(
                     Popover::anchored("filter-suggest", move |_, _| suggestions().into_any_element()).open(true),
                 ),
             );
-    let center = view_document(
+    let page = view_page(
         "gargouille",
-        view_tab("gargouille", IconName::FolderGit2),
-        bar,
-        column()
-            .w_full()
-            .max_w(Width::Reading)
-            .mx_auto()
-            .p(Space::Md)
-            .child(gargouille_list()),
+        gargouille_head(),
+        list_column(field, gargouille_list()),
+        preview(&PREVIEW_266),
+        false,
     );
     frame(
         "views",
         Some(views_panel("gargouille", false).into_any_element()),
-        center,
-        Some(preview(window, cx, &PREVIEW_266)),
+        page,
+        None,
     )
 }

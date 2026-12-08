@@ -2497,7 +2497,7 @@ fn a_failed_test_says_why_for_each_api_form(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click("provider-url-input", cx);
-        window.press("ctrl-a", cx);
+        window.press("secondary-a", cx);
         window.input("http://localhost:11434", cx);
     })
     .unwrap();
@@ -2616,7 +2616,7 @@ fn replace_in(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click(id, cx);
-        window.press("ctrl-a", cx);
+        window.press("secondary-a", cx);
         window.input(text, cx);
     })
     .unwrap();

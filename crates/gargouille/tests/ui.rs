@@ -167,9 +167,12 @@ impl Connector for FakeConnector {
     }
 }
 
-/// The keychain, in memory.
+/// The keychain, in memory. A provider's key is removed only once `held` (when set) lets it.
 #[derive(Default)]
-struct FakeVault(Mutex<HashMap<String, String>>);
+struct FakeVault(
+    Mutex<HashMap<String, String>>,
+    Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+);
 
 impl TokenStore for FakeVault {
     fn get<'a>(&'a self, account: &'a str) -> BoxFuture<'a, gargouille_engine::Result<Option<String>>> {
@@ -183,8 +186,18 @@ impl TokenStore for FakeVault {
     }
 
     fn remove<'a>(&'a self, account: &'a str) -> BoxFuture<'a, gargouille_engine::Result<()>> {
-        self.0.lock().unwrap().remove(account);
-        Box::pin(async { Ok(()) })
+        let held = if account.starts_with("provider/") {
+            self.1.lock().unwrap().take()
+        } else {
+            None
+        };
+        Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.await;
+            }
+            self.0.lock().unwrap().remove(account);
+            Ok(())
+        })
     }
 }
 
@@ -211,7 +224,11 @@ const FAKE_KEY: &str = "sk-fake-not-a-real-key";
 /// AI providers, faked: no network. `https://llm.example.com` speaks both API forms with
 /// [`FAKE_KEY`] (2 models in Anthropic's, 3 in OpenAI's) and refuses another key;
 /// `http://localhost:11434` speaks OpenAI's only, without a key; nothing else is reachable.
-struct FakeLlm;
+#[derive(Default)]
+struct FakeLlm {
+    /// While set, nothing is reachable.
+    offline: Arc<std::sync::atomic::AtomicBool>,
+}
 
 struct FakeProvider {
     url: String,
@@ -224,6 +241,12 @@ impl Connect for FakeLlm {
         url: &str,
         authorization: Option<Authorization>,
     ) -> gargouille_source::Result<Box<dyn Transport>> {
+        if self.offline.load(Ordering::SeqCst) {
+            return Ok(Box::new(FakeProvider {
+                url: "offline".to_owned(),
+                authorized: false,
+            }));
+        }
         let authorized = match authorization {
             Some(Authorization::Bearer(key)) => key == FAKE_KEY,
             Some(Authorization::Header { value, .. }) => value == FAKE_KEY,
@@ -360,7 +383,7 @@ fn setup_with_git(
         ui_state: dir.0.join("state").join("ui.toml"),
         kinds: vec![Arc::new(FakeKind(Arc::clone(fake)))],
         vault: Arc::new(FakeVault::default()),
-        llm: Arc::new(FakeLlm),
+        llm: Arc::new(FakeLlm::default()),
         poll_interval: Duration::from_secs(3600),
         git_environment,
         // Programs are looked up in the test's own `bin` (see `fake_login_cli`), never the user's.
@@ -2586,6 +2609,181 @@ fn removing_a_provider_asks_then_removes_its_key(cx: &mut TestAppContext) {
     wait_until(cx, window, |_, _| {
         !futures::executor::block_on(vault.has("provider/acme".into())).unwrap()
     });
+}
+
+/// Replaces what the text field `id` holds with `text`.
+fn replace_in(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str, text: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+        window.press("ctrl-a", cx);
+        window.input(text, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Waits until each listed provider was tested: its row says how many models it lists.
+fn wait_tested(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    wait_until(cx, window, |window, _| {
+        provider_about(window, "acme").contains("models") && provider_about(window, "local").contains("model")
+    });
+}
+
+#[gpui_kit::test]
+fn an_edit_keeps_the_forms_a_test_found_after_the_list_was_read(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let offline = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    setup.llm = Arc::new(FakeLlm {
+        offline: Arc::clone(&offline),
+    });
+    let path = write_providers(&dir, &setup.vault);
+    let (window, _) = open_settings(cx, Arc::new(setup));
+    open_providers(cx, window);
+    // The test finds Anthropic's form too, which the file did not record.
+    wait_tested(cx, window);
+    // Offline from now on: no test after the edit records the forms again.
+    offline.store(true, Ordering::SeqCst);
+    click(cx, window, provider_row("acme"));
+    wait_until(cx, window, |window, _| window.try_find("provider-name-input").is_some());
+    type_in(cx, window, "provider-name-input", " 2");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("provider-name-input").is_none());
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.contains("name = \"Acme gateway 2\""), "{written}");
+    assert!(
+        written.contains("\"anthropic\"") && written.contains("\"openai\""),
+        "the forms found stay: {written}"
+    );
+}
+
+#[gpui_kit::test]
+fn an_edit_after_a_test_that_could_not_reach_keeps_the_recorded_forms(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let offline = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    setup.llm = Arc::new(FakeLlm {
+        offline: Arc::clone(&offline),
+    });
+    let path = write_providers(&dir, &setup.vault);
+    let (window, _) = open_settings(cx, Arc::new(setup));
+    open_providers(cx, window);
+    wait_tested(cx, window);
+
+    offline.store(true, Ordering::SeqCst);
+    click(cx, window, provider_row("acme"));
+    wait_until(cx, window, |window, _| window.try_find("provider-name-input").is_some());
+    click(cx, window, "provider-test");
+    wait_until(cx, window, |window, _| {
+        said(window, "provider-test-openai").is_some_and(|said| said.contains("cannot be reached"))
+    });
+    type_in(cx, window, "provider-name-input", " 2");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("provider-name-input").is_none());
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.contains("name = \"Acme gateway 2\""), "{written}");
+    assert!(
+        written.contains("\"anthropic\"") && written.contains("\"openai\""),
+        "a test that could not ask erases nothing: {written}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_removal_in_flight_when_the_engine_restarts_says_nothing(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let vault = Arc::new(FakeVault::default());
+    let (release, held) = futures::channel::oneshot::channel::<()>();
+    *vault.1.lock().unwrap() = Some(held);
+    setup.vault = Arc::clone(&vault) as Arc<dyn Vault>;
+    write_providers(&dir, &setup.vault);
+    let (window, workspace) = open_settings(cx, Arc::new(setup));
+    open_providers(cx, window);
+    wait_until(cx, window, |window, _| window.try_find(provider_row("acme")).is_some());
+
+    let items = menu_items(cx, window, "provider-more-acme");
+    click(cx, window, items[3].1.clone());
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    click(cx, window, "ok");
+    // The key's removal waits; the engine starts again meanwhile.
+    let before = engine_of(cx, &workspace);
+    workspace.update(cx, |workspace, cx| workspace.restart(cx));
+    wait_until(cx, window, |_, cx| {
+        workspace.read(cx).engine().map(|engine| Arc::as_ptr(engine) as usize) != before
+    });
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let stopped = window.elements().iter().any(|element| {
+            [element.label(), element.value()]
+                .into_iter()
+                .flatten()
+                .any(|said| said.contains("the engine stopped"))
+        });
+        assert!(
+            !stopped && window.try_find("notification").is_none(),
+            "no error for a removal the restart cut short"
+        );
+    })
+    .unwrap();
+    drop(release);
+}
+
+#[gpui_kit::test]
+fn a_keyed_provider_becomes_keyless_once_its_key_is_removed(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let path = write_providers(&dir, &setup.vault);
+    let vault = Arc::clone(&setup.vault);
+    let (window, _) = open_settings(cx, setup);
+    open_providers(cx, window);
+    wait_until(cx, window, |window, _| window.try_find(provider_row("acme")).is_some());
+
+    click(cx, window, provider_row("acme"));
+    wait_until(cx, window, |window, _| window.try_find("provider-name-input").is_some());
+    replace_in(cx, window, "provider-url-input", "http://localhost:11434");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| {
+        said(window, child_of("provider-key-field", "error")).is_some()
+    });
+    click(cx, window, "provider-key-remove");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("provider-name-input").is_none());
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.contains("url = \"http://localhost:11434\""), "{written}");
+    wait_until(cx, window, |_, _| {
+        !futures::executor::block_on(vault.has("provider/acme".into())).unwrap()
+    });
+    wait_until(cx, window, |window, _| {
+        provider_about(window, "acme").contains("no key")
+    });
+}
+
+#[gpui_kit::test]
+fn a_new_provider_takes_an_id_no_other_took_since_the_dialog_opened(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let path = setup.providers.clone();
+    let (window, _) = open_settings(cx, setup);
+    open_providers(cx, window);
+    wait_until(cx, window, |window, _| window.try_find("providers-none").is_some());
+    open_add_provider(cx, window);
+    std::fs::write(
+        &path,
+        "version = 1\n\n[[provider]]\nid = \"acme-gateway\"\nname = \"Other\"\nurl = \"http://localhost:11434\"\n",
+    )
+    .unwrap();
+    type_in(cx, window, "provider-name-input", "Acme gateway");
+    type_in(cx, window, "provider-url-input", "https://llm.example.com");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("provider-name-input").is_none());
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.contains("id = \"acme-gateway-2\""), "{written}");
+    assert!(written.contains("name = \"Other\""), "{written}");
 }
 
 // ----- review of #182: shortcuts across transitions, saving the width, breadcrumbs -----

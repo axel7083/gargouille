@@ -11,8 +11,8 @@ use gargouille_engine::{
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
-    AlertDialog, AlertVariant, Button, Dialog, Field, IconName, Input, InputEvent, InputState, Label, Notification,
-    close_dialog, open_alert_dialog, open_dialog, push_notification,
+    AlertDialog, AlertVariant, Button, Checkbox, Dialog, Field, IconName, Input, InputEvent, InputState, Label,
+    Notification, close_dialog, open_alert_dialog, open_dialog, push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -177,7 +177,16 @@ impl Settings {
             let outcome = call.await;
             let _ = settings.update(cx, |settings, cx| {
                 let check = match outcome {
-                    Ok(test) => ProviderCheck::Tested(test),
+                    Ok(test) => {
+                        // What the engine recorded: an edit starts from it, not from the list as
+                        // it was read.
+                        if let Some(Ok(providers)) = &mut settings.providers
+                            && let Some(listed) = providers.iter_mut().find(|listed| listed.provider.id == key)
+                        {
+                            listed.provider.forms = test.recorded(&listed.provider.forms);
+                        }
+                        ProviderCheck::Tested(test)
+                    }
                     Err(error) => ProviderCheck::Failed(error.to_string().into()),
                 };
                 settings.provider_testing.remove(&key);
@@ -280,8 +289,8 @@ struct ProviderForm {
     settings: WeakEntity<Settings>,
     engine: Option<Arc<Engine>>,
     mode: Mode,
-    /// The providers' ids, for a new one's.
-    taken: Vec<String>,
+    /// The stored key is to be removed: the provider takes none.
+    remove_key: bool,
     name: Entity<InputState>,
     url: Entity<InputState>,
     key: Entity<InputState>,
@@ -334,6 +343,7 @@ impl ProviderForm {
         } = &self.mode
             && *stored != url
             && key.is_empty()
+            && !self.remove_key
         {
             self.key_error = Some(text("settings.provider.error.key_again"));
             return None;
@@ -344,16 +354,22 @@ impl ProviderForm {
         Some(Described {
             name,
             url,
-            key: (!key.is_empty()).then(|| ApiKey::new(key)),
+            key: (!key.is_empty() && !self.remove_key).then(|| ApiKey::new(key)),
         })
     }
 
-    /// The forms to record: what the test found, else what was recorded for the same address.
+    /// The forms to record. At the stored address: what was recorded, as the test changed it (a
+    /// form it could not ask stays as it was). Elsewhere: what the test found.
     fn forms(&self, url: &str) -> Vec<ApiForm> {
-        match (&self.tested, &self.mode) {
-            (Some(Tested::Found(test)), _) => test.forms(),
-            (_, Mode::Edit { url: stored, forms, .. }) if stored == url => forms.clone(),
-            _ => Vec::new(),
+        let found = match &self.tested {
+            Some(Tested::Found(test)) => Some(test),
+            _ => None,
+        };
+        match (&self.mode, found) {
+            (Mode::Edit { url: stored, forms, .. }, Some(test)) if stored == url => test.recorded(forms),
+            (Mode::Edit { url: stored, forms, .. }, None) if stored == url => forms.clone(),
+            (_, Some(test)) => test.forms(),
+            (_, None) => Vec::new(),
         }
     }
 }
@@ -378,7 +394,7 @@ fn test(form: &Entity<ProviderForm>, window: &mut Window, cx: &mut App) {
         return;
     };
     let call = match &state.mode {
-        Mode::Edit { id, url, .. } if *url == described.url && described.key.is_none() => {
+        Mode::Edit { id, url, .. } if *url == described.url && described.key.is_none() && !state.remove_key => {
             engine.test_provider(id.clone())
         }
         _ => engine.test_new_provider(described.url, described.key),
@@ -431,39 +447,59 @@ fn submit(form: &Entity<ProviderForm>, window: &mut Window, cx: &mut App) {
         _ => None,
     };
     let Described { name, url, key } = described;
-    let (id, call) = match &state.mode {
-        Mode::Add => {
-            let id = id_from(&name, "provider", &state.taken);
-            let provider = NewProvider {
-                id: id.clone(),
-                name,
-                url,
-                forms,
-            };
-            (id, engine.add_provider(provider, key))
-        }
-        Mode::Edit { id, .. } => {
-            let provider = NewProvider {
-                id: id.clone(),
-                name,
-                url,
-                forms,
-            };
-            let key = key.map_or(KeyChange::Keep, KeyChange::Replace);
-            (id.clone(), engine.edit_provider(provider, key))
-        }
+    let edited = match &state.mode {
+        Mode::Add => None,
+        Mode::Edit { id, .. } => Some(id.clone()),
+    };
+    let key_change = match key {
+        Some(key) => KeyChange::Replace(key),
+        None if state.remove_key => KeyChange::Remove,
+        None => KeyChange::Keep,
     };
     let (settings, weak) = (state.settings.clone(), form.downgrade());
     let task = window.spawn(cx, async move |cx| {
-        let saved = call.await.map_err(|error| SharedString::from(error.to_string()));
+        let saved = async {
+            let Some(id) = edited else {
+                // The ids taken as the file is now: another may have come since the dialog opened.
+                let taken: Vec<String> = engine
+                    .providers()
+                    .await?
+                    .into_iter()
+                    .map(|listed| listed.provider.id)
+                    .collect();
+                let id = id_from(&name, "provider", &taken);
+                let key = match key_change {
+                    KeyChange::Replace(key) => Some(key),
+                    KeyChange::Keep | KeyChange::Remove => None,
+                };
+                let provider = NewProvider {
+                    id: id.clone(),
+                    name,
+                    url,
+                    forms,
+                };
+                engine.add_provider(provider, key).await?;
+                return Ok(id);
+            };
+            let provider = NewProvider {
+                id: id.clone(),
+                name,
+                url,
+                forms,
+            };
+            engine.edit_provider(provider, key_change).await?;
+            Ok::<_, gargouille_engine::Error>(id)
+        }
+        .await
+        .map_err(|error| SharedString::from(error.to_string()));
         let _ = cx.update(|window, cx| {
             let _ = weak.update(cx, |form, cx| {
                 form.saving = None;
                 form.error = saved.as_ref().err().cloned();
                 cx.notify();
             });
-            if saved.is_ok() {
-                let _ = settings.update(cx, |settings, cx| settings.provider_saved(&id, test, cx));
+            if let Ok(id) = &saved {
+                let _ = settings.update(cx, |settings, cx| settings.provider_saved(id, test, cx));
                 close_dialog(window, cx);
             }
             window.refresh();
@@ -506,19 +542,13 @@ pub fn edit_provider(settings: &Entity<Settings>, id: &str, focus: Focus, window
 }
 
 fn open_form(settings: &Entity<Settings>, mode: Mode, focus: Focus, window: &mut Window, cx: &mut App) {
-    let (engine, taken, existing) = {
+    let (engine, existing) = {
         let settings = settings.read(cx);
-        let taken: Vec<String> = settings
-            .providers()
-            .and_then(|listed| listed.as_ref().ok())
-            .map_or_else(Vec::new, |providers| {
-                providers.iter().map(|provider| provider.provider.id.clone()).collect()
-            });
         let existing = match &mode {
             Mode::Edit { id, .. } => settings.provider(id).map(|provider| provider.provider.name.clone()),
             Mode::Add => None,
         };
-        (settings.engine(), taken, existing)
+        (settings.engine(), existing)
     };
     let (stored_url, has_key) = match &mode {
         Mode::Edit { url, has_key, .. } => (url.clone(), *has_key),
@@ -547,7 +577,7 @@ fn open_form(settings: &Entity<Settings>, mode: Mode, focus: Focus, window: &mut
             settings: settings.downgrade(),
             engine,
             mode,
-            taken,
+            remove_key: false,
             name: name.clone(),
             url,
             key: key.clone(),
@@ -687,6 +717,20 @@ fn render_form(form: &Entity<ProviderForm>, cx: &App) -> AnyElement {
                     text("settings.provider.key"),
                 )),
         )
+        .when(has_key, |fields| {
+            let form = form.clone();
+            fields.child(
+                Checkbox::new("provider-key-remove", text("settings.provider.key.remove"))
+                    .checked(state.remove_key)
+                    .on_change(move |remove, window, cx| {
+                        form.update(cx, |form, cx| {
+                            form.remove_key = *remove;
+                            form.forget_test(cx);
+                        });
+                        window.refresh();
+                    }),
+            )
+        })
         .child(test_part(form, state, cx))
         .children(state.error.clone().map(|error| {
             Label::new(error)

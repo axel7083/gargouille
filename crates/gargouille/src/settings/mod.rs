@@ -235,6 +235,8 @@ impl Settings {
         self.listing_providers = None;
         self.provider_checks.clear();
         self.provider_testing.clear();
+        // A removal the old engine did not finish says nothing: it stopped with it.
+        self.removing_provider = None;
         cx.notify();
     }
 

@@ -448,12 +448,14 @@ settings.provider.key.kept:
   en: Kept in the system keychain. Empty keeps the key.
 settings.provider.key.unchanged:
   en: Unchanged
+settings.provider.key.remove:
+  en: "Remove the key: the endpoint takes none"
 settings.provider.key.replace:
   en: Replace key…
 settings.provider.error.name:
   en: The provider needs a name.
 settings.provider.error.key_again:
-  en: "A new address takes its key again: type it."
+  en: "A new address takes its key again: type it, or remove the key."
 settings.provider.form.openai:
   en: OpenAI API
 settings.provider.form.anthropic:

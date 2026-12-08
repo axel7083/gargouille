@@ -249,6 +249,8 @@ fn start_with_agents(dir: &TempDir, script: &Arc<Script>, agents: AgentsConfig) 
         database: dir.0.join("gargouille.db"),
         sources: SourcesConfig::parse(SOURCES).unwrap(),
         agents,
+        providers: dir.0.join("providers.toml"),
+        llm: Arc::new(gargouille_llm::HttpConnect),
         kinds: vec![Arc::new(FakeKind(Arc::clone(script)))],
         tokens: Arc::new(FakeTokens),
         poll_interval: Duration::from_secs(3600),
@@ -1472,5 +1474,6 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
 mod background;
 mod git;
 mod prompt;
+mod providers;
 mod sessions;
 mod subagents;

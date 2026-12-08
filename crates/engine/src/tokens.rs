@@ -4,23 +4,53 @@ use gargouille_source::TokenUse;
 
 use crate::{Error, Result};
 
-/// Where the engine reads tokens: the system keychain, a fake in tests.
+/// Where the engine reads tokens, and writes the LLM providers' keys: the system keychain, a fake
+/// in tests.
 pub trait TokenStore: Send + Sync {
     /// The secret stored under `account`.
     fn get<'a>(&'a self, account: &'a str) -> BoxFuture<'a, Result<Option<String>>>;
+
+    /// Stores (or replaces) `secret` under `account`. A store that only reads refuses.
+    fn put<'a>(&'a self, account: &'a str, secret: &'a str) -> BoxFuture<'a, Result<()>> {
+        let _ = (account, secret);
+        Box::pin(async { Err(Error::Secrets("this store does not keep secrets".to_owned())) })
+    }
+
+    /// Removes what is stored under `account` (nothing stored is fine). A store that only reads
+    /// refuses.
+    fn remove<'a>(&'a self, account: &'a str) -> BoxFuture<'a, Result<()>> {
+        let _ = account;
+        Box::pin(async { Err(Error::Secrets("this store does not keep secrets".to_owned())) })
+    }
+}
+
+/// Runs a call to the system store off the runtime's workers: it may block (macOS and Windows
+/// calls are synchronous; a prompt can wait on the user).
+async fn blocking<T: Send + 'static>(
+    call: impl FnOnce() -> std::result::Result<T, gargouille_platform::SecretsError> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(call)
+        .await
+        .map_err(|_| Error::Stopped)?
+        .map_err(|error| Error::Secrets(error.to_string()))
 }
 
 impl TokenStore for Keychain {
     fn get<'a>(&'a self, account: &'a str) -> BoxFuture<'a, Result<Option<String>>> {
         let (keychain, account) = (*self, account.to_owned());
-        Box::pin(async move {
-            // The system store may block (macOS and Windows calls are synchronous; a prompt can
-            // wait on the user): never on a runtime worker.
-            tokio::task::spawn_blocking(move || futures::executor::block_on(keychain.get(&account)))
-                .await
-                .map_err(|_| Error::Stopped)?
-                .map_err(|error| Error::Secrets(error.to_string()))
-        })
+        Box::pin(blocking(move || futures::executor::block_on(keychain.get(&account))))
+    }
+
+    fn put<'a>(&'a self, account: &'a str, secret: &'a str) -> BoxFuture<'a, Result<()>> {
+        let (keychain, account, secret) = (*self, account.to_owned(), secret.to_owned());
+        Box::pin(blocking(move || {
+            futures::executor::block_on(keychain.set(&account, &secret))
+        }))
+    }
+
+    fn remove<'a>(&'a self, account: &'a str) -> BoxFuture<'a, Result<()>> {
+        let (keychain, account) = (*self, account.to_owned());
+        Box::pin(blocking(move || futures::executor::block_on(keychain.delete(&account))))
     }
 }
 

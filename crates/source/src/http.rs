@@ -24,6 +24,9 @@ pub struct Request {
     pub etag: Option<String>,
     /// A JSON body.
     pub body: Option<serde_json::Value>,
+    /// Headers of its own (`anthropic-version`). Never a secret: a request prints whole; the
+    /// credentials are the client's ([`Authorization`]).
+    pub headers: Vec<(String, String)>,
 }
 
 /// An HTTP method.
@@ -57,7 +60,15 @@ impl Request {
             query: Vec::new(),
             etag: None,
             body: None,
+            headers: Vec::new(),
         }
+    }
+
+    /// Adds a header of its own, never a secret (it prints with the request).
+    #[must_use]
+    pub fn header(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.headers.push((name.to_owned(), value.into()));
+        self
     }
 
     /// Adds a query parameter.
@@ -182,6 +193,17 @@ pub enum Authorization {
     },
 }
 
+impl Authorization {
+    /// What must never be repeated: the token, the header's value, the password.
+    fn secret(&self) -> &str {
+        match self {
+            Self::Bearer(token) => token,
+            Self::Header { value, .. } => value,
+            Self::Basic { password, .. } => password,
+        }
+    }
+}
+
 impl std::fmt::Debug for Authorization {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never print a token.
@@ -250,6 +272,44 @@ impl Http {
             )));
         }
         Self::build(base, authorization)
+    }
+
+    /// A client for an endpoint the user configured (an LLM provider): like [`Http::new`], but
+    /// plain HTTP is taken where no secret leaves the machine: without `authorization`, or on the
+    /// loopback interface (`localhost`, `127.0.0.1`, `::1`: a model server on this machine).
+    ///
+    /// # Errors
+    ///
+    /// When `base` is not an `http://` or `https://` URL, sends a key over plain HTTP to another
+    /// machine, carries a user name or password, or the HTTP client cannot be built.
+    pub fn for_endpoint(base: &str, authorization: Option<Authorization>) -> Result<Self> {
+        let url = reqwest::Url::parse(base.trim_end_matches('/'))
+            .map_err(|error| Error::Other(format!("not a URL: {base:?} ({error})")))?;
+        let loopback = url.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|address| address.is_loopback())
+        });
+        match url.scheme() {
+            "https" => Self::new(base, authorization),
+            "http" if authorization.is_none() || loopback => {
+                if has_userinfo(&url) {
+                    return Err(Error::Other(format!(
+                        "{} carries a user name or password: credentials are given apart from the URL",
+                        url.origin().ascii_serialization()
+                    )));
+                }
+                Self::build(url, authorization)
+            }
+            "http" => Err(Error::Other(format!(
+                "{} is not HTTPS: a key is only sent over HTTPS, or to this machine",
+                url.origin().ascii_serialization()
+            ))),
+            scheme => Err(Error::Other(format!("{scheme}:// is not HTTP: {base:?}"))),
+        }
     }
 
     /// A client for `base`, whatever its scheme: [`Http::new`] checks it is HTTPS; the tests
@@ -340,6 +400,9 @@ impl Http {
             Some(Authorization::Basic { user, password }) => builder.basic_auth(user, Some(password)),
             None => builder,
         };
+        for (name, value) in &request.headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
         if let Some(etag) = &request.etag {
             builder = builder.header("if-none-match", etag.as_str());
         }
@@ -371,7 +434,8 @@ impl Http {
             .await
             .map_err(|error| Error::Unreachable(error.without_url().to_string()))?
             .to_vec();
-        check(Response { status, headers, body })
+        let secret = self.authorization.as_ref().map(Authorization::secret);
+        check_with(Response { status, headers, body }, secret.as_slice())
     }
 }
 
@@ -381,24 +445,62 @@ impl Transport for Http {
     }
 }
 
+/// `text` without `secret`, nor what is left of it where `text` was cut (a prefix of it, three
+/// characters or more, at the end).
+#[must_use]
+pub fn redact(text: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        return text.to_owned();
+    }
+    let mut text = text.replace(secret, "…");
+    let cut = secret
+        .char_indices()
+        .map(|(at, c)| at + c.len_utf8())
+        .rev()
+        .filter(|&len| secret[..len].chars().count() >= 3)
+        .find(|&len| text.ends_with(&secret[..len]));
+    if let Some(len) = cut {
+        text.truncate(text.len() - len);
+        text.push('…');
+    }
+    text
+}
+
+/// What an error answer says: its `message`, or its `error.message` (OpenAI's and Anthropic's
+/// shapes), or the start of its body; without any of `secrets`, removed before the body is cut.
+fn error_message(response: &Response, secrets: &[&str]) -> String {
+    let parsed = response.json::<serde_json::Value>().ok().and_then(|body| {
+        body.get("message")
+            .or_else(|| body.get("error").and_then(|error| error.get("message")))
+            .and_then(|message| message.as_str().map(str::to_owned))
+    });
+    let mut message = parsed.unwrap_or_else(|| String::from_utf8_lossy(&response.body).into_owned());
+    for secret in secrets {
+        message = redact(&message, secret);
+    }
+    let mut message: String = message.chars().take(200).collect();
+    for secret in secrets {
+        message = redact(&message, secret);
+    }
+    message
+}
+
 /// Turns an error status into an [`Error`]; passes 2xx and 304 through.
 ///
 /// # Errors
 ///
 /// For any other status.
 pub fn check(response: Response) -> Result<Response> {
+    check_with(response, &[])
+}
+
+/// [`check`], with `secrets` (the client's credential) left out of the error's message.
+fn check_with(response: Response, secrets: &[&str]) -> Result<Response> {
     let status = response.status;
     if (200..300).contains(&status) || status == 304 {
         return Ok(response);
     }
-    let message = response
-        .json::<serde_json::Value>()
-        .ok()
-        .and_then(|body| {
-            body.get("message")
-                .and_then(|message| message.as_str().map(str::to_owned))
-        })
-        .unwrap_or_else(|| String::from_utf8_lossy(&response.body).chars().take(200).collect());
+    let message = error_message(&response, secrets);
     let quota = response.quota();
     // GitHub answers 403 both when the token may not and when a limit is hit: the primary limit
     // (no requests left), or a secondary one (`Retry-After`, or only a message saying so).
@@ -840,6 +942,91 @@ mod tests {
             MAX_REDIRECTS + 1,
             "the sixth redirect is not followed"
         );
+    }
+
+    /// A key as long as real ones (164 characters): longer than what a raw body is cut to.
+    fn long_key() -> String {
+        format!("sk-proj-{}", "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7".repeat(6))
+    }
+
+    #[test]
+    fn an_error_nested_as_openai_and_anthropic_write_it_is_read() {
+        let openai = r#"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error"}}"#;
+        assert!(
+            matches!(check(response(401, &[], openai)), Err(Error::Unauthorized(m)) if m == "Incorrect API key provided")
+        );
+        let anthropic = r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#;
+        assert!(
+            matches!(check(response(401, &[], anthropic)), Err(Error::Unauthorized(m)) if m == "invalid x-api-key")
+        );
+    }
+
+    #[test]
+    fn redacting_takes_the_secret_and_what_a_cut_left_of_it() {
+        let key = long_key();
+        assert_eq!(redact(&format!("bad key {key}!"), &key), "bad key …!");
+        assert_eq!(redact(&format!("bad key {}", &key[..40]), &key), "bad key …");
+        assert_eq!(redact("nothing here", &key), "nothing here");
+        assert_eq!(
+            redact("ends with s", "sk-x"),
+            "ends with s",
+            "a letter or two is not a key"
+        );
+    }
+
+    #[test]
+    fn a_client_never_repeats_its_own_key_in_an_error() {
+        let key = long_key();
+        let raw = format!("{}{key}", "x".repeat(100));
+        let json = format!(r#"{{"error":{{"message":"Incorrect API key provided: {key}"}}}}"#);
+        for body in [raw, json] {
+            let api = Server::start("127.0.0.1", move |_| reply("401 Unauthorized", &[], &body));
+            let http = client(&api, Authorization::Bearer(key.clone()));
+            let error = send(&http, "/v1/models").unwrap_err().to_string();
+            assert!(!error.contains(&key[..12]), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_requests_own_headers_are_sent() {
+        let api = Server::start("127.0.0.1", |_| reply("200 OK", &[], "{}"));
+        let http = client(&api, Authorization::Bearer("s3cret".into()));
+        let request = Request::get("/v1/models").header("anthropic-version", "2023-06-01");
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(http.send(request))
+            .unwrap();
+        let heads = api.heads();
+        assert!(heads[0].contains("anthropic-version: 2023-06-01"), "{heads:?}");
+    }
+
+    #[test]
+    fn an_endpoint_takes_plain_http_only_where_no_key_leaves_the_machine() {
+        let key = || Some(Authorization::Bearer("s3cret".into()));
+        for local in ["http://localhost:11434", "http://127.0.0.1:4000/", "http://[::1]:8080"] {
+            assert!(Http::for_endpoint(local, key()).is_ok(), "{local}");
+        }
+        assert!(Http::for_endpoint("https://llm.example.com", key()).is_ok());
+        assert!(
+            Http::for_endpoint("http://ollama.example.com:11434", None).is_ok(),
+            "no key, nothing secret goes over plain HTTP"
+        );
+        let refused = Http::for_endpoint("http://llm.example.com", key())
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("not HTTPS"), "{refused}");
+        assert!(Http::for_endpoint("ftp://llm.example.com", None).is_err());
+        assert!(Http::for_endpoint("https://me:pw@llm.example.com", None).is_err());
+    }
+
+    #[test]
+    fn an_endpoint_on_this_machine_is_reached_over_plain_http_with_its_key() {
+        let api = Server::start("127.0.0.1", |_| reply("200 OK", &[], "{}"));
+        let http = Http::for_endpoint(&api.origin, Some(Authorization::Bearer("s3cret".into()))).unwrap();
+        send(&http, "/v1/models").unwrap();
+        assert!(api.heads()[0].contains("authorization: bearer s3cret"));
     }
 
     #[test]

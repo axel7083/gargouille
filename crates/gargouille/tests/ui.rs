@@ -278,6 +278,7 @@ fn setup_with_git(
     Arc::new(Setup {
         sources: path,
         agents: dir.0.join("agents.toml"),
+        providers: dir.0.join("providers.toml"),
         database: dir.0.join("gargouille.db"),
         ui_state: dir.0.join("state").join("ui.toml"),
         kinds: vec![Arc::new(FakeKind(Arc::clone(fake)))],

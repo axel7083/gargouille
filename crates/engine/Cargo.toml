@@ -13,6 +13,7 @@ publish.workspace = true
 base64.workspace = true
 futures.workspace = true
 gargouille-agent.workspace = true
+gargouille-llm.workspace = true
 gargouille-model.workspace = true
 gargouille-platform.workspace = true
 gargouille-source.workspace = true
@@ -27,6 +28,8 @@ toml_edit.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# Recorded answers of LLM providers.
+gargouille-source = { workspace = true, features = ["test-support"] }
 # A paused clock: the writer's window tested without waiting for it.
 tokio = { workspace = true, features = ["test-util"] }
 

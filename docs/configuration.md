@@ -8,6 +8,7 @@ on Windows). Each has a required `version` ([guidelines](guidelines.md)).
 |---|---|
 | `sources.toml` | The connections to forges and trackers, and the feeds read through them; changed by the settings window |
 | `agents.toml` | The coding agents a session can start with, over the ones Gargouille knows |
+| `providers.toml` | The LLM providers: where a model is reached, and in which API forms |
 
 Gargouille keeps how the window was left in the state directory (`~/.local/state/gargouille`
 on Linux, `state` in the data directory on macOS and Windows): `ui.toml`. It is the app's, written
@@ -59,6 +60,33 @@ speak v2; OpenCode, Gemini CLI and Goose speak v1. An agent answering another ve
 
 When one needs signing in, Gargouille asks it to sign in with one of its own methods; a method
 the agent says is run in a terminal is shown to the user to run, never run by Gargouille.
+
+## `providers.toml`
+
+```toml
+version = 1
+
+[[provider]]
+id = "company"                        # names its key in the keychain too
+name = "Company LiteLLM"
+url = "https://litellm.example.com"   # without /v1: given with it, it is taken off
+forms = ["openai", "anthropic"]       # what the last test found
+```
+
+A provider's key is in the system keychain (account `provider/<id>`), never in the file; a
+provider without a key (a local Ollama) is fine. Its URL is given with or without a trailing `/v1`
+(and `/`), and stored without: requests add `/v1/models`. A key goes over HTTPS only, or to this
+machine (`localhost`, `127.0.0.1`, `::1`); a provider without a key may be plain HTTP anywhere.
+
+The forms are not chosen: a test asks the provider for its models in each form, and the forms it
+answers are recorded. OpenAI's form is `GET {url}/v1/models` with `Authorization: Bearer <key>`;
+Anthropic's is the same URL with `x-api-key: <key>` and `anthropic-version: 2023-06-01`, every
+page followed. One URL may answer both with other models in each (a company LiteLLM), so the two
+are kept apart. A form the test could not ask (the provider unreachable, rate limited) stays as it
+was recorded. The models are not in the file: they are what the test answers.
+
+Keys and forms this version does not know are logged and left out. A file without a `version`
+stops the app from starting, as the other files do.
 
 ## Clones and worktrees
 

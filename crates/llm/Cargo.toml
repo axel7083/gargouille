@@ -1,0 +1,28 @@
+[package]
+name = "gargouille-llm"
+description = "Gargouille's LLM providers: providers.toml, their keys' names in the keychain, and which API forms each speaks."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+futures.workspace = true
+# Its HTTP client (proxy and trust store aware) and `Transport`, replaced by recorded responses
+# in tests.
+gargouille-source.workspace = true
+# Its `Url`: a provider's URL parsed as the HTTP client will (already in the graph).
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+
+[dev-dependencies]
+gargouille-source = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

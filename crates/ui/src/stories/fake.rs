@@ -261,6 +261,11 @@ pub(super) fn item_heading() -> Div {
 /// The open item's conversation: what happened, the agent's brief and turns, its question, the
 /// composer. The chat is the centre: the item's updates are markers in it.
 pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
+    conversation_with(None, window, cx)
+}
+
+/// The conversation, with the session's background work on its composer.
+pub(super) fn conversation_with(background: Option<crate::BackgroundTasks>, window: &mut Window, cx: &mut App) -> Div {
     super::live::install(cx);
     let home = super::live::key("acme/infra!88");
     let input = window.use_keyed_state("composer", cx, |window, cx| {
@@ -282,6 +287,10 @@ pub(super) fn conversation(window: &mut Window, cx: &mut App) -> Div {
                 .mx_auto()
                 .px(Space::Lg)
                 .pb(Space::Md)
+                .flex()
+                .flex_col()
+                .gap(Space::Xs)
+                .children(background)
                 .child(
                     Composer::new("composer-box", &input, "Message to Claude", "Send", "Stop").agent(
                         DropdownMenu::new(

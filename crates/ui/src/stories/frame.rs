@@ -564,7 +564,17 @@ pub(super) fn sessions_list(selected: usize) -> SidePanel {
 
 /// The Agents place: the sessions, one open, its linked work beside it.
 fn agents_frame(window: &mut Window, cx: &mut App) -> AnyElement {
-    let chat = item_chat(window, cx);
+    // The session's background work, on its composer: a check it waits on, folded.
+    let background = crate::BackgroundTasks::new("background", "Background")
+        .summary("1 running")
+        .task(
+            crate::BackgroundTask::new("bg-merge", "Merge acme/infra!88 when green", LineStatus::Running)
+                .detail("waits on sign")
+                .on_stop("Stop", |_, _, _| {}),
+        );
+    let chat = center("chat", "Conversation")
+        .head(chat_head(open_tabs(0), item_context(), cx))
+        .child(fake::conversation_with(Some(background), window, cx));
     let details = (
         linked_list(links(), 2, cx).into_any_element(),
         column()

@@ -103,3 +103,7 @@ required-features = ["test-support"]
 [[test]]
 name = "keyboard"
 required-features = ["test-support"]
+
+[[test]]
+name = "background"
+required-features = ["test-support"]

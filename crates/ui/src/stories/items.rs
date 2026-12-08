@@ -491,6 +491,67 @@ fn agent_menu() -> DropdownMenu {
     )
 }
 
+/// A session's background work, as a session has it: a command left running, a sub-task, one
+/// done, one failed.
+fn background(open: bool) -> crate::BackgroundTasks {
+    let task = |id: &'static str, name: &'static str, status, detail: &'static str| {
+        crate::BackgroundTask::new(id, name, status)
+            .detail(detail)
+            .on_output("Output", |_, _, _| {})
+            .on_stop("Stop", |_, _, _| {})
+    };
+    crate::BackgroundTasks::new("background", "Background")
+        .summary("2 running · 1 failed")
+        .open(open)
+        .task(task(
+            "bg-watch",
+            "cargo test --workspace",
+            crate::LineStatus::Running,
+            "2m 10s",
+        ))
+        .task(task(
+            "bg-merge",
+            "Merge acme/infra!88 when green",
+            crate::LineStatus::Running,
+            "waits on 1 check",
+        ))
+        .task(task("bg-lint", "cargo clippy", crate::LineStatus::Done, "52s"))
+        .task(task(
+            "bg-e2e",
+            "npm run e2e",
+            crate::LineStatus::Failed,
+            "exit 1 after 4m 02s",
+        ))
+}
+
+/// Folded on its card above the composer: where the work stands, a spinner while it runs.
+fn background_tasks_folded(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = composer_with("background-composer", "", window, cx);
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .gap(Space::Xs)
+        .child(background(false))
+        .child(Composer::new("background-box", &state, "Message to Claude", "Send", "Stop").agent(agent_menu()))
+        .into_any_element()
+}
+
+/// Open: each task, its state, its detail, Output and, while it runs, Stop.
+fn background_tasks_open(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = composer_with("background-open-composer", "", window, cx);
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .gap(Space::Xs)
+        .child(background(true))
+        .child(Composer::new("background-open-box", &state, "Message to Claude", "Send", "Stop").agent(agent_menu()))
+        .into_any_element()
+}
+
 /// Before the first message: the composer in the middle, what Claude reads above it, things to
 /// ask under it.
 fn conversation_start(window: &mut Window, cx: &mut App) -> AnyElement {
@@ -897,6 +958,18 @@ fn composer_stories() -> Vec<Story> {
             name: "context-usage",
             size: size(rems(20.), rems(7.)),
             render: context_usage,
+        },
+        Story {
+            component: "BackgroundTasks",
+            name: "background-tasks",
+            size: size(rems(48.), rems(14.)),
+            render: background_tasks_folded,
+        },
+        Story {
+            component: "BackgroundTask",
+            name: "background-tasks-open",
+            size: size(rems(48.), rems(22.)),
+            render: background_tasks_open,
         },
         Story {
             component: "ConversationStart",

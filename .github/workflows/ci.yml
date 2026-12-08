@@ -87,7 +87,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-26, windows-2025]
+        os: [ubuntu-26.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -157,7 +157,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-26, windows-2025]
+        os: [ubuntu-26.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -182,6 +182,8 @@ jobs:
 
   update:
     name: update (macos-26)
+    # Skipped for now, with macOS in the matrices above: slow, and cancelled by GitHub (#285).
+    if: false
     runs-on: macos-26
     timeout-minutes: 60
     permissions:

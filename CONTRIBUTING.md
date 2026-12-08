@@ -44,7 +44,7 @@ cargo xtask check-ui
 ```
 
 CI ([`ci.yml`](.github/workflows/ci.yml)) runs them on every pull request: clippy and the tests on
-Linux, macOS and Windows; the [visual tests](docs/testing.md) on Linux; formatting, `cargo deny`, spelling ([typos](https://github.com/crate-ci/typos)),
+Linux and Windows (macOS is skipped for now, [#285](https://github.com/axel7083/gargouille/issues/285)); the [visual tests](docs/testing.md) on Linux; formatting, `cargo deny`, spelling ([typos](https://github.com/crate-ci/typos)),
 workflow analysis ([zizmor](https://docs.zizmor.sh)), rustdoc with `-D warnings` and a link check
 ([lychee](https://lychee.cli.rs), `lychee.toml`) on Linux.
 

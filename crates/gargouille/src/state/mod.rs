@@ -329,6 +329,12 @@ impl Bridge {
         model
     }
 
+    /// The model of `key` when a panel shows it; only looks up.
+    #[must_use]
+    pub fn item_model(&self, key: &ItemKey) -> Option<Entity<ItemModel>> {
+        self.items.get(key).and_then(WeakEntity::upgrade)
+    }
+
     /// The model of `key`, shared with every other panel showing it; read now, and its details
     /// fetched from the source.
     pub fn open(&mut self, key: ItemKey, cx: &mut Context<Self>) -> Entity<ItemModel> {

@@ -28,10 +28,10 @@ use super::frame::{frame, panel, window_size};
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    Button, ButtonVariant, Card, Checkbox, DescriptionList, Dialog, DocumentHead, Field, GroupedList, IconName,
-    IndexPath, Input, InputState, Island, ItemMark, ItemRow, Label, LabelTag, ListGroup, Popover, RelativeTime,
-    SearchableVec, Select, SelectState, Separator, SidePanel, SidebarItem, SourceMark, Suggestion, SuggestionList, Tab,
-    TabBar, TabVariant, Tag, Toggle, ToggleGroup,
+    Button, ButtonVariant, Card, Checkbox, DescriptionList, Dialog, Document, DocumentHead, Field, GroupedList,
+    IconName, IndexPath, Input, InputState, ItemMark, ItemRow, Label, LabelTag, LinkedItem, LinkedItems, ListGroup,
+    Popover, RelativeTime, SearchableVec, Select, SelectState, Separator, SidePanel, SidebarItem, SourceMark,
+    Suggestion, SuggestionList, Tab, TabBar, TabVariant, Tag, Toggle, ToggleGroup,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -601,54 +601,93 @@ fn view_bar(id: &'static str, chips: &[(&'static str, Option<SourceIdentity>)], 
         )
 }
 
-/// The right panel: the facts of the selected item, as the item's margin shows them.
-fn facts_panel(
+/// A linked item of the selected one, as the margin lists it.
+struct Link {
+    mark: ItemMark,
+    reference: &'static str,
+    title: &'static str,
+    relation: &'static str,
+}
+
+/// The margin of a view's tab: the selected item's linked items on top (or none), its facts
+/// under them, as an item's own tab shows them.
+fn margin(
+    links: Vec<Link>,
     mark: ItemMark,
     reference: &'static str,
     title: &'static str,
     facts: &[(&'static str, &'static str)],
-) -> SidePanel {
-    SidePanel::new("details", "Details")
-        .header(panel(
-            "details-header",
-            "Details",
-            None,
-            &[("details-open", IconName::ExternalLink, "Open in browser")],
-            false,
+) -> (AnyElement, AnyElement) {
+    let none = links.is_empty();
+    let linked = links.into_iter().enumerate().fold(
+        LinkedItems::new("linked", "Linked").action(tool("link-add", IconName::Plus, "Link an item")),
+        |list, (index, link)| {
+            list.item(
+                LinkedItem::new(("linked", index), link.mark, link.reference, link.title)
+                    .relation(link.relation)
+                    .on_click(|_, _, _| {}),
+            )
+        },
+    );
+    let linked = if none { linked.empty("Nothing linked.") } else { linked };
+    let item = column()
+        .gap(Space::Md)
+        .p(Space::Md)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Xs)
+                .child(mark)
+                .child(Label::secondary(reference).id("details-ref")),
+        )
+        .child(
+            Label::new(title)
+                .typography(Typography::Lg)
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(facts.iter().fold(
+            DescriptionList::new("details-facts", "Facts").vertical(true),
+            |list, (name, value)| list.item(*name, *value),
         ))
         .child(
-            column()
-                .gap(Space::Md)
-                .p(Space::Md)
+            div()
+                .flex()
+                .gap(Space::Sm)
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(Space::Xs)
-                        .child(mark)
-                        .child(Label::secondary(reference).id("details-ref")),
+                    Button::new("details-open-tab", "Open")
+                        .variant(ButtonVariant::Primary)
+                        .size(ControlSize::Sm),
                 )
-                .child(
-                    Label::new(title)
-                        .typography(Typography::Lg)
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(facts.iter().fold(
-                    DescriptionList::new("details-facts", "Facts").vertical(true),
-                    |list, (name, value)| list.item(*name, *value),
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .gap(Space::Sm)
-                        .child(
-                            Button::new("details-open-tab", "Open")
-                                .variant(ButtonVariant::Primary)
-                                .size(ControlSize::Sm),
-                        )
-                        .child(Button::new("details-ask", "Ask the agent").size(ControlSize::Sm)),
-                ),
-        )
+                .child(Button::new("details-ask", "Ask the agent").size(ControlSize::Sm)),
+        );
+    (
+        column().p(Space::Xs).child(linked).into_any_element(),
+        item.into_any_element(),
+    )
+}
+
+/// A view's tab: wide, its bar then its content.
+fn view_document(label: &'static str, tab: Tab, bar: Div, content: impl IntoElement) -> Document {
+    Document::new("view", label)
+        .wide(true)
+        .head(DocumentHead::new("head", tabs(tab)))
+        .child(bar)
+        .child(content)
+}
+
+/// What #266 links: the issue it builds and that issue's epic (both named in its description).
+fn links_266() -> Vec<Link> {
+    let issue = |reference, title| Link {
+        mark: ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITHUB),
+        reference,
+        title,
+        relation: "part of",
+    };
+    vec![
+        issue("axel7083/gargouille#176", "App: an item's tab and panel"),
+        issue("axel7083/gargouille#173", "[Epic] The app on real data"),
+    ]
 }
 
 // A: each view in its tab.
@@ -672,13 +711,10 @@ fn gargouille_list() -> GroupedList {
 /// A: the Views place lists the views; "gargouille" is open as a tab: its pull requests,
 /// grouped by who opened them, the selected one's facts on the right.
 fn a_list(_: &mut Window, cx: &mut App) -> AnyElement {
-    let center = Island::new("view", "gargouille")
-        .size_full()
-        .child(DocumentHead::new(
-            "head",
-            tabs(view_tab("gargouille", IconName::FolderGit2)),
-        ))
-        .child(view_bar(
+    let center = view_document(
+        "gargouille",
+        view_tab("gargouille", IconName::FolderGit2),
+        view_bar(
             "gargouille",
             &[
                 ("axel7083/gargouille", Some(samples::GITHUB)),
@@ -688,53 +724,57 @@ fn a_list(_: &mut Window, cx: &mut App) -> AnyElement {
             ],
             false,
             cx,
-        ))
-        .child(
-            column()
-                .w_full()
-                .max_w(Width::Reading)
-                .mx_auto()
-                .p(Space::Md)
-                .child(gargouille_list()),
-        );
-    let details = facts_panel(
-        ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
-        "axel7083/gargouille#266",
-        "feat(app): an item's tab with the design system's panel (#176)",
-        &[
-            ("State", "Open"),
-            ("Opened by", "You"),
-            ("Updated", "Yesterday"),
-            ("In views", "gargouille, Authored by me"),
-        ],
+        ),
+        column()
+            .w_full()
+            .max_w(Width::Reading)
+            .mx_auto()
+            .p(Space::Md)
+            .child(gargouille_list()),
     );
     frame(
         "views",
         Some(views_panel("gargouille", false).into_any_element()),
         center,
-        Some(details.into_any_element()),
+        Some(margin(
+            links_266(),
+            ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
+            "axel7083/gargouille#266",
+            "feat(app): an item's tab with the design system's panel (#176)",
+            &[
+                ("State", "Open"),
+                ("Opened by", "You"),
+                ("Updated", "Yesterday"),
+                ("In views", "gargouille, Authored by me"),
+            ],
+        )),
     )
 }
 
-/// A list view's tab: its bar, its list at reading width, the selected item's facts on the right.
-fn list_view(selected: &'static str, tab: Tab, bar: Div, list: GroupedList, details: SidePanel) -> AnyElement {
-    let center = Island::new("view", "View")
-        .size_full()
-        .child(DocumentHead::new("head", tabs(tab)))
-        .child(bar)
-        .child(
-            column()
-                .w_full()
-                .max_w(Width::Reading)
-                .mx_auto()
-                .p(Space::Md)
-                .child(list),
-        );
+/// A list view's tab: its bar, its list at reading width, the selected item in the margin.
+fn list_view(
+    selected: &'static str,
+    tab: Tab,
+    bar: Div,
+    list: GroupedList,
+    details: (AnyElement, AnyElement),
+) -> AnyElement {
+    let center = view_document(
+        "View",
+        tab,
+        bar,
+        column()
+            .w_full()
+            .max_w(Width::Reading)
+            .mx_auto()
+            .p(Space::Md)
+            .child(list),
+    );
     frame(
         "views",
         Some(views_panel(selected, false).into_any_element()),
         center,
-        Some(details.into_any_element()),
+        Some(details),
     )
 }
 
@@ -765,7 +805,27 @@ fn a_query(_: &mut Window, cx: &mut App) -> AnyElement {
                 false,
             )),
         ),
-        facts_panel(
+        margin(
+            vec![
+                Link {
+                    mark: ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
+                    reference: "KAFKA-20172",
+                    title: "Support online migration between classic and streams rebalance protocols",
+                    relation: "Blocked",
+                },
+                Link {
+                    mark: ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
+                    reference: "KAFKA-21696",
+                    title: "Update input partitions for existing standby and warm-up tasks on reassignment",
+                    relation: "relates to",
+                },
+                Link {
+                    mark: ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
+                    reference: "KAFKA-21526",
+                    title: "Streams Group Coordinator returns topic id, partition count and client use them.",
+                    relation: "relates to",
+                },
+            ],
             ItemMark::new(ItemType::Ticket, ItemState::Open, samples::JIRA),
             "KAFKA-21188",
             "Merging topics with different partition counts leaves some records unprocessed under the Streams Rebalance Protocol",
@@ -806,7 +866,13 @@ fn a_reviews(_: &mut Window, cx: &mut App) -> AnyElement {
                 None,
                 true,
             ))),
-        facts_panel(
+        margin(
+            vec![Link {
+                mark: ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITLAB),
+                reference: "gitlab-org/cli#7435",
+                title: "Add support for rotating project access tokens",
+                relation: "closes",
+            }],
             ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB),
             "gitlab-org/cli!4676",
             "feat(token): add --update-variable to token rotate",
@@ -898,13 +964,10 @@ fn a_board(_: &mut Window, cx: &mut App) -> AnyElement {
                 .child(Label::secondary("345").id("col-none-count")),
         )
         .child(Label::secondary("Cards the Project has not placed yet.").id("col-none-about"));
-    let center = Island::new("view", "GitHub roadmap")
-        .size_full()
-        .child(DocumentHead::new(
-            "head",
-            tabs(view_tab("GitHub roadmap", IconName::LayoutDashboard)),
-        ))
-        .child(view_bar(
+    let center = view_document(
+        "GitHub roadmap",
+        view_tab("GitHub roadmap", IconName::LayoutDashboard),
+        view_bar(
             "roadmap",
             &[
                 ("github · Project 4247", Some(samples::GITHUB)),
@@ -912,16 +975,17 @@ fn a_board(_: &mut Window, cx: &mut App) -> AnyElement {
             ],
             true,
             cx,
-        ))
-        .child(
-            div()
-                .flex()
-                .gap(Space::Md)
-                .p(Space::Md)
-                .children(columns)
-                .child(no_status),
-        );
-    let details = facts_panel(
+        ),
+        div()
+            .flex()
+            .gap(Space::Md)
+            .p(Space::Md)
+            .children(columns)
+            .child(no_status),
+    );
+    // The card links nothing: its margin says so.
+    let details = margin(
+        Vec::new(),
         ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITHUB),
         "github/roadmap#1086",
         "Cross-repository milestones [GA]",
@@ -935,7 +999,7 @@ fn a_board(_: &mut Window, cx: &mut App) -> AnyElement {
         "views",
         Some(views_panel("roadmap", false).into_any_element()),
         center,
-        Some(details.into_any_element()),
+        Some(details),
     )
 }
 
@@ -1157,25 +1221,27 @@ fn filter_bar(window: &mut Window, cx: &mut App) -> AnyElement {
                     Popover::anchored("filter-suggest", move |_, _| suggestions().into_any_element()).open(true),
                 ),
             );
-    let center = Island::new("view", "gargouille")
-        .size_full()
-        .child(DocumentHead::new(
-            "head",
-            tabs(view_tab("gargouille", IconName::FolderGit2)),
-        ))
-        .child(bar)
-        .child(
-            column()
-                .w_full()
-                .max_w(Width::Reading)
-                .mx_auto()
-                .p(Space::Md)
-                .child(gargouille_list()),
-        );
+    let center = view_document(
+        "gargouille",
+        view_tab("gargouille", IconName::FolderGit2),
+        bar,
+        column()
+            .w_full()
+            .max_w(Width::Reading)
+            .mx_auto()
+            .p(Space::Md)
+            .child(gargouille_list()),
+    );
     frame(
         "views",
         Some(views_panel("gargouille", false).into_any_element()),
         center,
-        None,
+        Some(margin(
+            links_266(),
+            ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
+            "axel7083/gargouille#266",
+            "feat(app): an item's tab with the design system's panel (#176)",
+            &[("State", "Open"), ("Opened by", "You"), ("Updated", "Yesterday")],
+        )),
     )
 }

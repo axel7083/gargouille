@@ -143,7 +143,14 @@ impl RenderOnce for Alert {
             .bg(bg)
             .border_1()
             .border_color(border)
-            .when(!self.banner, |alert| alert.rounded(radius).items_start())
+            // A banner is one line: its close button centred on it.
+            .map(|alert| {
+                if self.banner {
+                    alert.items_center()
+                } else {
+                    alert.rounded(radius).items_start()
+                }
+            })
             .refine_style(&style)
             .child(
                 div()

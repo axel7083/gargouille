@@ -314,3 +314,46 @@ fn a_fact_is_found_by_its_id_and_says_its_name_and_value(cx: &mut TestAppContext
         }
     });
 }
+
+struct Closable {
+    closed: usize,
+}
+
+impl Render for Closable {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().child(
+            gargouille_ui::Alert::new(
+                "expiring",
+                gargouille_ui::AlertVariant::Warning,
+                "The token expires in 3 days.",
+            )
+            .on_close(
+                "Dismiss",
+                cx.listener(|view, _, _, cx| {
+                    view.closed += 1;
+                    cx.notify();
+                }),
+            ),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn an_alert_closes_with_a_named_button_of_its_id(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (view, cx) = cx.add_window_view(|_, _| Closable { closed: 0 });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let close = window.find("expiring-close");
+        assert_eq!((close.role(), close.label()), (Some(Role::Button), Some("Dismiss")));
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("expiring-close").focused(), Some(true), "a tab stop");
+        window.click("expiring-close", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read_entity(&view, |view, _| view.closed), 1);
+}

@@ -24,6 +24,7 @@ pub struct RailItem {
     active: bool,
     dot: bool,
     on_click: Option<ClickHandler>,
+    roving: Option<keyboard::Roving>,
 }
 
 impl RailItem {
@@ -37,6 +38,7 @@ impl RailItem {
             active: false,
             dot: false,
             on_click: None,
+            roving: None,
         }
     }
 
@@ -65,11 +67,10 @@ impl RailItem {
 impl RenderOnce for RailItem {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
-        // A tab stop when it goes somewhere: Enter follows it, as a link.
-        let stop = self
-            .on_click
-            .is_some()
-            .then(|| keyboard::tab_stop(&self.id, window, cx));
+        // In a rail, the arrows go through its places; on its own, a tab stop when it goes
+        // somewhere. Enter follows it, as a link.
+        let roving = self.roving.take();
+        let stop = (roving.is_none() && self.on_click.is_some()).then(|| keyboard::tab_stop(&self.id, window, cx));
         let ring = stop.as_ref().is_some_and(|(_, ring)| *ring);
 
         let theme = cx.theme();
@@ -97,8 +98,10 @@ impl RenderOnce for RailItem {
             .rounded(Radius::Lg.get(cx))
             .when(self.active, |item| item.bg(active))
             .when(!self.active, |item| item.hover(move |item| item.bg(hover)))
-            .when_some(on_click.zip(stop), |item, (handler, (focus, _))| {
-                item.track_focus(&focus).on_click(move |event, window, cx| {
+            .when_some(roving, |item, roving| roving.apply(item, window, cx))
+            .when_some(stop, |item, (focus, _)| item.track_focus(&focus))
+            .when_some(on_click, |item, handler| {
+                item.on_click(move |event, window, cx| {
                     // A link: Space is left to scroll.
                     if keyboard::clicks(Role::Link, event) {
                         handler(event, window, cx);
@@ -139,14 +142,15 @@ impl Styled for RailItem {
 }
 
 /// The places of a window, as a column of icons with their names under them, at the window's
-/// edge, on the canvas.
+/// edge, on the canvas. One tab stop, on the place shown: Up, Down, Home and End move through
+/// the places (the bottom ones too), Enter goes to the one focused.
 #[derive(IntoElement)]
 pub struct Rail {
     id: ElementId,
     label: SharedString,
     top: Option<AnyElement>,
-    items: Vec<AnyElement>,
-    bottom: Vec<AnyElement>,
+    items: Vec<RailItem>,
+    bottom: Vec<RailItem>,
 }
 
 impl Rail {
@@ -170,21 +174,28 @@ impl Rail {
 
     /// Adds a place; repeat for several.
     #[must_use]
-    pub fn item(mut self, item: impl IntoElement) -> Self {
-        self.items.push(item.into_any_element());
+    pub fn item(mut self, item: RailItem) -> Self {
+        self.items.push(item);
         self
     }
 
-    /// Adds something at the bottom: settings.
+    /// Adds a place at the bottom: settings.
     #[must_use]
-    pub fn bottom(mut self, item: impl IntoElement) -> Self {
-        self.bottom.push(item.into_any_element());
+    pub fn bottom(mut self, item: RailItem) -> Self {
+        self.bottom.push(item);
         self
     }
 }
 
 impl RenderOnce for Rail {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let places = self.items.iter().chain(&self.bottom);
+        let (ids, active): (Vec<ElementId>, Vec<bool>) = places.map(|item| (item.id.clone(), item.active)).unzip();
+        let mut rovings =
+            keyboard::Roving::group(&ids, active.iter().position(|active| *active), window, cx).into_iter();
+        for item in self.items.iter_mut().chain(&mut self.bottom) {
+            item.roving = rovings.next();
+        }
         div()
             .id(self.id)
             .test_support()

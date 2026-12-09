@@ -2,14 +2,15 @@ use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
 };
 
 use crate::Label;
+use crate::keyboard::{self, Roving};
 use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _, Width};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -25,6 +26,7 @@ pub struct SidebarItem {
     count: Option<usize>,
     active: bool,
     on_click: Option<ClickHandler>,
+    roving: Option<Roving>,
 }
 
 impl SidebarItem {
@@ -39,6 +41,7 @@ impl SidebarItem {
             count: None,
             active: false,
             on_click: None,
+            roving: None,
         }
     }
 
@@ -79,8 +82,11 @@ impl SidebarItem {
 }
 
 impl RenderOnce for SidebarItem {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
+        // In a group, the arrows go through it; on its own, a tab stop when it goes somewhere.
+        let roving = self.roving.take();
+        let stop = (roving.is_none() && self.on_click.is_some()).then(|| keyboard::tab_stop(&self.id, window, cx));
 
         let item = self;
         let height = cx.density().row_height(Row::OneLine);
@@ -111,8 +117,18 @@ impl RenderOnce for SidebarItem {
             .when(!item.active, |row| {
                 row.hover(move |row| row.bg(hover_bg).text_color(fg))
             })
+            .when_some(roving, |row, roving| roving.apply(row, window, cx))
+            .when_some(stop, |row, (focus, ring)| {
+                row.track_focus(&focus)
+                    .when(ring, |row| row.focus_ring_style(window, cx))
+            })
             .when_some(on_click, |row, handler| {
-                row.on_click(move |event, window, cx| handler(event, window, cx))
+                row.on_click(move |event, window, cx| {
+                    // A link: Space is left to scroll.
+                    if keyboard::clicks(Role::Link, event) {
+                        handler(event, window, cx);
+                    }
+                })
             })
             // Its leading element, if any, instead of its icon.
             .map(|row| match (item.leading, item.icon) {
@@ -143,8 +159,12 @@ impl Styled for SidebarItem {
     }
 }
 
-/// Entries under a title.
+/// Entries under a title: in a [`Sidebar`], or on its own (a side panel's sections). The
+/// keyboard goes through its entries with the arrows, one tab stop for them all, on the entry
+/// where the user is; in a [`Sidebar`], through all its groups' entries.
+#[derive(IntoElement)]
 pub struct SidebarGroup {
+    id: Option<ElementId>,
     label: Option<SharedString>,
     mark: Option<AnyElement>,
     items: Vec<SidebarItem>,
@@ -155,6 +175,7 @@ impl SidebarGroup {
     /// A group titled `label`.
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
+            id: None,
             label: Some(label.into()),
             mark: None,
             items: Vec::new(),
@@ -166,11 +187,19 @@ impl SidebarGroup {
     #[must_use]
     pub fn untitled() -> Self {
         Self {
+            id: None,
             label: None,
             mark: None,
             items: Vec::new(),
             trailing: None,
         }
+    }
+
+    /// Its id, on its own: its title's is derived from it.
+    #[must_use]
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
     }
 
     /// Something before the title: a source's mark.
@@ -192,6 +221,56 @@ impl SidebarGroup {
     pub fn trailing(mut self, element: impl IntoElement) -> Self {
         self.trailing = Some(element.into_any_element());
         self
+    }
+}
+
+/// The arrows' way through `items`, the tab stop on the one where the user is.
+fn rovings<'a>(items: impl Iterator<Item = &'a SidebarItem>, window: &mut Window, cx: &mut App) -> Vec<Roving> {
+    let (ids, active): (Vec<ElementId>, Vec<bool>) = items.map(|item| (item.id.clone(), item.active)).unzip();
+    Roving::group(&ids, active.iter().position(|active| *active), window, cx)
+}
+
+impl SidebarGroup {
+    /// Its title, then its entries; `title` the title's id.
+    fn draw(self, title: ElementId, _cx: &App) -> gpui_kit::Div {
+        let mark = self.mark;
+        let trailing = self.trailing;
+        let title = self.label.map(|label| {
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Xs)
+                .px(Space::Sm)
+                .pb(Space::Xs)
+                .children(mark)
+                .child(
+                    Label::new(label)
+                        .id(title)
+                        .flex_1()
+                        .typography(Typography::Sm)
+                        .font_weight(FontWeight::MEDIUM)
+                        .muted(true),
+                )
+                .children(trailing)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(Space::Xxs)
+            .children(title)
+            .children(self.items)
+    }
+}
+
+impl RenderOnce for SidebarGroup {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let rovings = rovings(self.items.iter(), window, cx);
+        for (item, roving) in self.items.iter_mut().zip(rovings) {
+            item.roving = Some(roving);
+        }
+        let id = self.id.clone().unwrap_or_else(|| "sidebar-group".into());
+        let title = ElementId::Name(format!("{id}-title").into());
+        self.draw(title, cx).id(id).test_support().role(Role::Group)
     }
 }
 
@@ -253,36 +332,16 @@ impl Sidebar {
 }
 
 impl RenderOnce for Sidebar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        let background = theme.sidebar;
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let background = cx.theme().sidebar;
         let sidebar = self.id.clone();
-        let groups = self.groups.into_iter().enumerate().map(|(index, group)| {
-            let mark = group.mark;
-            let title = group.label.map(|label| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Space::Xs)
-                    .px(Space::Sm)
-                    .pb(Space::Xs)
-                    .children(mark)
-                    .child(
-                        Label::new(label)
-                            .id(ElementId::Name(format!("{sidebar}-group-{index}").into()))
-                            .flex_1()
-                            .typography(Typography::Sm)
-                            .font_weight(FontWeight::MEDIUM)
-                            .muted(true),
-                    )
-                    .children(group.trailing)
-            });
-            div()
-                .flex()
-                .flex_col()
-                .gap(Space::Xxs)
-                .children(title)
-                .children(group.items)
+        // One tab stop for all the entries of all the groups.
+        let mut rovings = rovings(self.groups.iter().flat_map(|group| &group.items), window, cx).into_iter();
+        let groups = self.groups.into_iter().enumerate().map(|(index, mut group)| {
+            for item in &mut group.items {
+                item.roving = rovings.next();
+            }
+            group.draw(ElementId::Name(format!("{sidebar}-group-{index}").into()), cx)
         });
         div()
             .id(self.id)

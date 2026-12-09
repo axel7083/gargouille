@@ -1,7 +1,7 @@
 //! The rail and the editor tabs in a window: the keyboard reaches them, shows where it is, and
 //! does what a click does.
 
-use gargouille_ui::{Rail, RailItem, Tab, TabBar};
+use gargouille_ui::{Rail, RailItem, Sidebar, SidebarGroup, SidebarItem, Tab, TabBar};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
@@ -48,7 +48,16 @@ impl Render for Frame {
         div()
             .size_full()
             .flex()
-            .child(places.fold(Rail::new("rail", "Places"), Rail::item))
+            .child(
+                places.fold(Rail::new("rail", "Places"), Rail::item).bottom(
+                    RailItem::new("place-settings", IconName::Settings, "Settings")
+                        .active(self.place == 3)
+                        .on_click(cx.listener(|frame, _, _, cx| {
+                            frame.place = 3;
+                            cx.notify();
+                        })),
+                ),
+            )
             .child(
                 tabs.fold(TabBar::new("tabs").label("Open"), TabBar::tab)
                     .selected(self.tab)
@@ -84,17 +93,130 @@ fn tab_order(cx: &mut VisualTestContext, ids: &[&'static str], stops: usize) -> 
 }
 
 #[gpui_kit::test]
-fn the_keyboard_reaches_every_place_and_enter_goes_there(cx: &mut TestAppContext) {
+fn the_rail_is_one_tab_stop_the_arrows_move_and_enter_goes_there(cx: &mut TestAppContext) {
     let (frame, cx) = frame(cx);
-    let order = tab_order(cx, &["place-0", "place-1", "place-2"], 3);
-    assert_eq!(order, ["place-0", "place-1", "place-2"], "each place is a tab stop");
+    let places = ["place-0", "place-1", "place-2", "place-settings"];
+    let order = tab_order(cx, &places, 1);
+    assert_eq!(order, ["place-0"], "the place shown is the first tab stop");
 
+    let place = |cx: &mut VisualTestContext| cx.read_entity(&frame, |frame, _| frame.place);
+    let focused = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id).focused()
+        })
+    };
+    gargouille_ui::test_support::press(cx, "down");
+    assert_eq!(focused(cx, "place-1"), Some(true), "Down moves the focus");
+    assert_eq!(place(cx), 0, "and only the focus");
+    gargouille_ui::test_support::press(cx, "end");
+    assert_eq!(focused(cx, "place-settings"), Some(true), "the bottom places too");
+    gargouille_ui::test_support::press(cx, "down");
+    assert_eq!(focused(cx, "place-settings"), Some(true), "the last stays the last");
+    gargouille_ui::test_support::press(cx, "home");
+    assert_eq!(focused(cx, "place-0"), Some(true));
+    gargouille_ui::test_support::press(cx, "down");
+    gargouille_ui::test_support::press(cx, "down");
+    gargouille_ui::test_support::press(cx, "space");
+    assert_eq!(place(cx), 0, "a link takes no Space");
+    gargouille_ui::test_support::press(cx, "enter");
+    assert_eq!(place(cx), 2, "Enter goes to the place focused");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.focus_next(cx);
+        window.render_frame(cx);
+        window.focus_prev(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("place-2").focused(),
+            Some(true),
+            "the place shown is the tab stop again"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn the_sidebar_is_one_tab_stop_across_its_groups(cx: &mut TestAppContext) {
+    init(cx);
+    let (sidebar, cx) = cx.add_window_view(|_, _| Nav { entry: 1 });
+    let entries = ["entry-0", "entry-1", "entry-2", "entry-3"];
+    let order = tab_order(cx, &entries, 2);
+    assert_eq!(order, ["entry-1", "entry-1"], "only the entry shown is a tab stop");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("entry-1").selected(),
+            Some(true),
+            "it is marked as where the user is"
+        );
+    });
+    gargouille_ui::test_support::press(cx, "down");
+    gargouille_ui::test_support::press(cx, "down");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("entry-3").focused(),
+            Some(true),
+            "Down goes on into the next group"
+        );
+    });
+    gargouille_ui::test_support::press(cx, "up");
     gargouille_ui::test_support::press(cx, "enter");
     assert_eq!(
-        cx.read_entity(&frame, |frame, _| frame.place),
+        cx.read_entity(&sidebar, |nav, _| nav.entry),
         2,
-        "Enter goes to the place focused"
+        "Enter opens the entry focused"
     );
+}
+
+#[gpui_kit::test]
+fn a_group_on_its_own_is_one_tab_stop(cx: &mut TestAppContext) {
+    init(cx);
+    let (group, cx) = cx.add_window_view(|_, _| Group { entry: 0 });
+    let order = tab_order(cx, &["entry-0", "entry-1", "entry-2"], 2);
+    assert_eq!(order, ["entry-0", "entry-0"], "one tab stop");
+    gargouille_ui::test_support::press(cx, "end");
+    gargouille_ui::test_support::press(cx, "enter");
+    assert_eq!(cx.read_entity(&group, |nav, _| nav.entry), 2);
+}
+
+struct Nav {
+    entry: usize,
+}
+
+impl Render for Nav {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let item = |index: usize, cx: &mut Context<Self>| {
+            SidebarItem::new(format!("entry-{index}"), format!("Entry {index}"))
+                .active(index == self.entry)
+                .on_click(cx.listener(move |nav, _, _, cx| {
+                    nav.entry = index;
+                    cx.notify();
+                }))
+        };
+        Sidebar::new("nav", "Navigation")
+            .group(SidebarGroup::untitled().item(item(0, cx)).item(item(1, cx)))
+            .group(SidebarGroup::new("Feeds").item(item(2, cx)).item(item(3, cx)))
+    }
+}
+
+struct Group {
+    entry: usize,
+}
+
+impl Render for Group {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        (0..3).fold(SidebarGroup::new("Sections").id("sections"), |group, index| {
+            group.item(
+                SidebarItem::new(format!("entry-{index}"), format!("Entry {index}"))
+                    .active(index == self.entry)
+                    .on_click(cx.listener(move |nav, _, _, cx| {
+                        nav.entry = index;
+                        cx.notify();
+                    })),
+            )
+        })
+    }
 }
 
 #[gpui_kit::test]
@@ -108,9 +230,9 @@ fn the_tabs_are_one_tab_stop_the_arrows_choose_and_delete_closes(cx: &mut TestAp
         "tabs-close-1",
         "tabs-close-2",
     ];
-    let order = tab_order(cx, &tabs, 6);
-    // Past the three places, the chosen tab, then round again: no other tab, no close button.
-    assert_eq!(order, ["tabs-tab-1"], "only the chosen tab is a tab stop");
+    let order = tab_order(cx, &tabs, 4);
+    // Past the rail, the chosen tab, then round again: no other tab, no close button.
+    assert_eq!(order, ["tabs-tab-1", "tabs-tab-1"], "only the chosen tab is a tab stop");
     cx.update(|window, cx| {
         while window.find("tabs-tab-1").focused() != Some(true) {
             window.focus_prev(cx);

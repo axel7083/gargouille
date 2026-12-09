@@ -532,20 +532,36 @@ fn fact_shown(fact: &Fact) -> (SharedString, SharedString) {
     (name.into(), fact.value.clone().into())
 }
 
-/// `text` as written, up to its `most`th line that is not blank: the blank lines between stay,
-/// as Markdown reads them; the blank ones around it are left out (only blank, it is empty).
+/// `text` as written, up to its `most`th line that is not blank: the blank lines around it are
+/// left out (only blank, it is empty), a run of them between two lines is one, a paragraph's
+/// break, as Markdown reads it. In a fenced code block, a blank line is the code's: kept, and
+/// counted as a line. Untrusted: thousands of blank lines cost nothing, shown or quoted.
 fn cut(text: &str, most: usize) -> String {
-    let blank = |line: &&str| line.trim().is_empty();
-    let mut written = 0;
-    let mut lines: Vec<&str> = text
-        .lines()
-        .skip_while(blank)
-        .take_while(|line| {
-            written += usize::from(!blank(line));
-            written <= most
-        })
-        .collect();
-    while lines.last().is_some_and(blank) {
+    let blank = |line: &str| line.trim().is_empty();
+    let mut lines: Vec<&str> = Vec::new();
+    let (mut written, mut fenced) = (0, false);
+    for line in text.lines() {
+        let empty = blank(line);
+        if empty && !fenced && lines.last().is_none_or(|last| blank(last)) {
+            // Before the first line, or after a blank one: nothing more to say.
+            continue;
+        }
+        if !empty || fenced {
+            written += 1;
+            if written > most {
+                break;
+            }
+        }
+        // A line opening or closing a fence: three backticks or tildes (approximate, and cheap).
+        let marker = line.trim_start();
+        if marker.starts_with("```") || marker.starts_with("~~~") {
+            fenced = !fenced;
+        }
+        // A paragraph's break is an empty line, whatever spaces it was written with.
+        lines.push(if empty && !fenced { "" } else { line });
+    }
+    // Blank lines at the end are left out, but for a fence cut open: they are its code.
+    while !fenced && lines.last().is_some_and(|last| blank(last)) {
         lines.pop();
     }
     lines.join("\n")
@@ -1042,6 +1058,23 @@ mod tests {
         assert_eq!(cut(" \n\n", DESCRIPTION_LINES), "", "only blank: nothing to show");
         // A fence cut open runs to the end, as Markdown reads it: no harm.
         assert_eq!(cut("```\na\nb\n```", 2), "```\na");
+    }
+
+    #[test]
+    fn a_run_of_blank_lines_is_one_and_a_fences_blank_lines_count() {
+        // Untrusted: thousands of blank lines between two words are one paragraph break.
+        let padded = format!("a{}b", "\n \n".repeat(5_000));
+        assert!(cut(&padded, COMMENT_LINES) == "a\n\nb", "one paragraph break");
+        // In a fence, blank lines are its content: kept, and counted as lines.
+        let fenced = format!("```\na{}b\n```", "\n".repeat(5_000));
+        let shown = cut(&fenced, COMMENT_LINES);
+        assert_eq!(shown.split('\n').count(), COMMENT_LINES, "bounded");
+        assert!(
+            shown.starts_with("```\na\n\n"),
+            "the fence's blank lines stay: {shown:?}"
+        );
+        // A paragraph break and a fence's blank line are kept as written.
+        assert_eq!(cut("a\n\nb\n```\nc\n\nd\n```", 20), "a\n\nb\n```\nc\n\nd\n```");
     }
 
     #[test]

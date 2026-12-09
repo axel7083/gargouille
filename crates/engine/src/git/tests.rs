@@ -148,7 +148,11 @@ pub(crate) fn files_holding(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
 fn a_token_reaches_git_only_in_its_environment_scoped_to_the_forge() {
     let scratch = Scratch::new();
     let git = scratch.git();
-    let credentials = Credentials::new(&access("https://github.com/"), TOKEN);
+    let credentials = Credentials::new(
+        &access("https://github.com/"),
+        "https://github.com/acme/widget.git",
+        TOKEN,
+    );
     let dir = scratch.dir.0.clone();
 
     let command = git
@@ -168,10 +172,11 @@ fn a_token_reaches_git_only_in_its_environment_scoped_to_the_forge() {
         &base64::engine::general_purpose::STANDARD,
         format!("x-access-token:{TOKEN}"),
     );
-    assert_eq!(envs["GIT_CONFIG_COUNT"].as_deref(), Some("3"));
+    assert_eq!(envs["GIT_CONFIG_COUNT"].as_deref(), Some("5"));
+    // The header for the repository's URL only, as git matches it (ending with `/`).
     assert_eq!(
         envs["GIT_CONFIG_KEY_0"].as_deref(),
-        Some("http.https://github.com/.extraHeader")
+        Some("http.https://github.com/acme/widget.git/.extraHeader")
     );
     assert_eq!(
         envs["GIT_CONFIG_VALUE_0"].as_deref(),
@@ -181,9 +186,22 @@ fn a_token_reaches_git_only_in_its_environment_scoped_to_the_forge() {
     // the repository's answers for another account.
     assert_eq!(envs["GIT_CONFIG_KEY_1"].as_deref(), Some("credential.helper"));
     assert_eq!(envs["GIT_CONFIG_VALUE_1"].as_deref(), Some(""));
-    // No redirect is followed: after one, git would send the header to the new host.
-    assert_eq!(envs["GIT_CONFIG_KEY_2"].as_deref(), Some("http.followRedirects"));
-    assert_eq!(envs["GIT_CONFIG_VALUE_2"].as_deref(), Some("false"));
+    // No redirect is followed: after one, git would send the header to the new host. Set for
+    // the URL the header goes to too, so that no configuration more specific overrides it.
+    for (index, key) in [
+        "http.followRedirects",
+        "http.https://github.com/.followRedirects",
+        "http.https://github.com/acme/widget.git/.followRedirects",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let index = index + 2;
+        assert_eq!(envs[&format!("GIT_CONFIG_KEY_{index}")].as_deref(), Some(key));
+        assert_eq!(envs[&format!("GIT_CONFIG_VALUE_{index}")].as_deref(), Some("false"));
+    }
+    // A `git -c` of Gargouille's environment, read after these, is not given on.
+    assert_eq!(envs["GIT_CONFIG_PARAMETERS"], None);
     assert_eq!(envs["GIT_TERMINAL_PROMPT"].as_deref(), Some("0"));
     // Gargouille's own pointers to a repository are not given on.
     assert_eq!(envs["GIT_DIR"], None);
@@ -216,7 +234,11 @@ fn a_token_reaches_git_only_in_its_environment_scoped_to_the_forge() {
 fn what_git_says_is_redacted() {
     let scratch = Scratch::new();
     let git = scratch.git();
-    let credentials = Credentials::new(&access("https://github.com/"), TOKEN);
+    let credentials = Credentials::new(
+        &access("https://github.com/"),
+        "https://github.com/acme/widget.git",
+        TOKEN,
+    );
     let dir = scratch.dir.0.clone();
     let missing = format!("{}{TOKEN}", file_url(&scratch.path("nowhere")));
 
@@ -443,7 +465,7 @@ fn the_token_is_never_written_to_disk() {
     let clone = scratch.clone_of(&base);
     let git = scratch.git();
     let url = format!("{base}acme/widget.git");
-    let credentials = Credentials::new(&access(&base), TOKEN);
+    let credentials = Credentials::new(&access(&base), &url, TOKEN);
     let path = scratch.path("worktrees/w1");
 
     block_on(repo::fetch(
@@ -579,8 +601,8 @@ fn the_process_receives_the_token_as_a_header_only_when_it_talks_to_the_forge() 
     .unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let git = Git::new(Some(wrapper), scratch.environment(), scratch.path("no-hooks"));
-    let credentials = Credentials::new(&access(&base), TOKEN);
     let url = format!("{base}acme/widget.git");
+    let credentials = Credentials::new(&access(&base), &url, TOKEN);
 
     block_on(repo::fetch(
         &git,
@@ -601,13 +623,17 @@ fn the_process_receives_the_token_as_a_header_only_when_it_talks_to_the_forge() 
         format!("x-access-token:{TOKEN}"),
     );
     assert!(fetch.starts_with("-c core.hooksPath="), "{fetch}");
-    assert!(fetch.contains("\nGIT_CONFIG_COUNT=3\n"), "{fetch}");
+    assert!(fetch.contains("\nGIT_CONFIG_COUNT=5\n"), "{fetch}");
     assert!(fetch.contains("\nGIT_CONFIG_KEY_2=http.followRedirects\n"), "{fetch}");
-    assert!(fetch.contains("\nGIT_CONFIG_VALUE_2=false\n"), "{fetch}");
+    assert!(
+        fetch.contains(&format!("\nGIT_CONFIG_KEY_4=http.{url}/.followRedirects\n")),
+        "{fetch}"
+    );
+    assert!(fetch.contains("\nGIT_CONFIG_VALUE_4=false\n"), "{fetch}");
     assert!(fetch.contains("\nGIT_CONFIG_KEY_1=credential.helper\n"), "{fetch}");
     assert!(fetch.contains("\nGIT_CONFIG_VALUE_1=\n"), "{fetch}");
     assert!(
-        fetch.contains(&format!("\nGIT_CONFIG_KEY_0=http.{base}.extraHeader\n")),
+        fetch.contains(&format!("\nGIT_CONFIG_KEY_0=http.{url}/.extraHeader\n")),
         "{fetch}"
     );
     assert!(
@@ -847,11 +873,12 @@ fn the_forge_receives_the_token_as_a_header() {
     let forge = Forge::serving(served_forge(&scratch));
     let git = scratch.git();
     let base = forge.base("127.0.0.1");
-    let credentials = Credentials::new(&access(&base), TOKEN);
+    let url = format!("{base}acme/widget.git");
+    let credentials = Credentials::new(&access(&base), &url, TOKEN);
 
     block_on(repo::clone(
         &git,
-        &format!("{base}acme/widget.git"),
+        &url,
         &scratch.path("clones/acme/widget"),
         Some(&credentials),
     ))
@@ -877,14 +904,41 @@ fn the_forge_receives_the_token_as_a_header() {
 /// token.
 #[test]
 fn a_token_never_follows_a_redirect_to_another_host() {
+    redirected_with_config(|_, _| String::new());
+}
+
+/// The user's configuration asking git to follow redirects for the forge, or for the repository
+/// (git takes the setting of the most specific URL first, whatever the file): the token's header
+/// still never reaches another host.
+#[test]
+fn no_configuration_lets_a_token_follow_a_redirect() {
+    redirected_with_config(|base, _| format!("[http \"{base}\"]\n\tfollowRedirects = true\n"));
+    redirected_with_config(|_, url| format!("[http \"{url}\"]\n\tfollowRedirects = true\n"));
+    redirected_with_config(|_, url| format!("[http \"{url}/\"]\n\tfollowRedirects = true\n"));
+    redirected_with_config(|base, _| {
+        let host = base.trim_end_matches('/').replace("127.0.0.1", "*.0.0.1");
+        format!("[http \"{host}\"]\n\tfollowRedirects = true\n")
+    });
+}
+
+/// A clone and a fetch of a forge redirecting to another host, with `config(base URL, repository
+/// URL)` in the user's git configuration and the clone's: the other host never gets the token.
+fn redirected_with_config(config: impl Fn(&str, &str) -> String) {
     let scratch = Scratch::new();
     let elsewhere = Forge::serving(served_forge(&scratch));
     let forge = Forge::redirecting(elsewhere.base("localhost"));
     let git = scratch.git();
     let base = forge.base("127.0.0.1");
     let url = format!("{base}acme/widget.git");
-    let credentials = Credentials::new(&access(&base), TOKEN);
+    let credentials = Credentials::new(&access(&base), &url, TOKEN);
     let clone = scratch.clone_of(&file_url(&scratch.path("remote")));
+    let config = config(&base, &url);
+    let global = scratch.path("gitconfig");
+    let user = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(&global, format!("{user}{config}")).unwrap();
+    let local = clone.join(".git/config");
+    let repository = std::fs::read_to_string(&local).unwrap();
+    std::fs::write(&local, format!("{repository}{config}")).unwrap();
 
     let cloned = block_on(repo::clone(
         &git,
@@ -904,7 +958,7 @@ fn a_token_never_follows_a_redirect_to_another_host() {
     let elsewhere = elsewhere.received();
     assert!(
         elsewhere.iter().all(|(_, authorization)| authorization.is_none()),
-        "the other host received the token: {:?}",
+        "with {config:?}, the other host received the token: {:?}",
         elsewhere.iter().map(|(path, _)| path).collect::<Vec<_>>()
     );
     assert_ne!(forge.received().len(), 0);

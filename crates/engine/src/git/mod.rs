@@ -228,8 +228,8 @@ fn forge(shared: &Shared, connection: &str, repository: &str, usage: TokenUse) -
             config.kind,
             crate::connection_host(&config.url).unwrap_or_default()
         ),
+        credentials: token.map(|token| Credentials::new(&access, &access.clone_url(repository), &token)),
         url: access.clone_url(repository),
-        credentials: token.map(|token| Credentials::new(&access, &token)),
         access,
     })
 }

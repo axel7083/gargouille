@@ -2,16 +2,21 @@
 //! given, what it answers, bounded.
 //!
 //! **Credentials.** A process that talks to a forge gets the connection's token in its
-//! environment only, for that one process:
+//! environment only, for that one process, scoped to the one repository URL it fetches from or
+//! pushes to:
 //!
 //! ```text
-//! GIT_CONFIG_COUNT=3
-//! GIT_CONFIG_KEY_0=http.<the forge's base URL>.extraHeader
+//! GIT_CONFIG_COUNT=5
+//! GIT_CONFIG_KEY_0=http.<the repository's URL>/.extraHeader
 //! GIT_CONFIG_VALUE_0=Authorization: Basic <base64 of user:token>
 //! GIT_CONFIG_KEY_1=credential.helper
 //! GIT_CONFIG_VALUE_1=
 //! GIT_CONFIG_KEY_2=http.followRedirects
 //! GIT_CONFIG_VALUE_2=false
+//! GIT_CONFIG_KEY_3=http.<the forge's base URL>.followRedirects
+//! GIT_CONFIG_VALUE_3=false
+//! GIT_CONFIG_KEY_4=http.<the repository's URL>/.followRedirects
+//! GIT_CONFIG_VALUE_4=false
 //! GIT_TERMINAL_PROMPT=0
 //! ```
 //!
@@ -19,12 +24,19 @@
 //! system configured is asked (nor given what is in the environment), and none answers for
 //! another account when the forge refuses the token.
 //!
-//! The header is scoped to the forge's URL (git's `http.<url>.*`): a remote elsewhere never gets
-//! it. A redirect is never followed: git chooses its `http.<url>.*` settings once, for the URL it
-//! is given, then sends them with every request, and after a redirect (followed by default on
-//! the first request, `http.followRedirects=initial`) it makes the next requests from the new
-//! base URL, whatever its host: the header with them. A forge redirecting fails instead. The token is never in an argument, a remote URL, `.git/config` or
-//! a credential store (git keeps a header to itself), and never in an error: what git says is
+//! The header goes to the repository's URL only (git's `http.<url>.*`, matched against the URL
+//! it is given, with the `/` git ends it with): another repository, another remote, a URL
+//! rewritten by an `insteadOf` never gets it. A redirect is never followed: git chooses its
+//! `http.<url>.*` settings once, for the URL it is given, then sends them with every request, and
+//! after a redirect (followed by default on the first request, `http.followRedirects=initial`)
+//! it makes the next requests from the new base URL, whatever its host: the header with them. Git
+//! takes the setting of the most specific URL (host, then path, then user name) whatever the file,
+//! the last one read when two are as specific; `followRedirects=false` is set for exactly the
+//! URL the header goes to, which nothing is more specific than, as a command's setting, read
+//! last: no configuration of the user, the repository or the system follows a redirect with the
+//! header (nor a `GIT_CONFIG_PARAMETERS` of Gargouille's environment, read after these: not
+//! given on). A forge redirecting fails instead. The token is never in an argument, a remote URL,
+//! `.git/config` or a credential store (git keeps a header to itself), and never in an error: what git says is
 //! redacted before it is told. Gargouille's git runs no repository hooks (`core.hooksPath` to an
 //! empty directory, `--no-verify` on a push): a hook inheriting the environment could show the
 //! token to anything it runs.
@@ -70,8 +82,10 @@ pub(crate) struct Git {
 /// A connection's token, for the git processes that talk to its forge: in their environment only.
 /// Never printed.
 pub(crate) struct Credentials {
-    /// `http.<base URL>.extraHeader`.
-    key: String,
+    /// The forge's base URL.
+    base_url: String,
+    /// The repository's URL, ending with `/` as git ends it before matching `http.<url>.*`.
+    url: String,
     /// `Authorization: Basic …`.
     header: String,
     /// What is redacted from anything git says: the token, the header's value.
@@ -81,18 +95,24 @@ pub(crate) struct Credentials {
 impl std::fmt::Debug for Credentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Credentials")
-            .field("key", &self.key)
+            .field("url", &self.url)
             .finish_non_exhaustive()
     }
 }
 
 impl Credentials {
     /// `token`, as the forge `access` describes takes it: the password of its user name, sent
-    /// only to its base URL.
-    pub(crate) fn new(access: &GitAccess, token: &str) -> Self {
+    /// only to the repository at `url`, never after a redirect.
+    pub(crate) fn new(access: &GitAccess, url: &str, token: &str) -> Self {
         let basic = base64::engine::general_purpose::STANDARD.encode(format!("{}:{token}", access.username));
+        let url = if url.ends_with('/') {
+            url.to_owned()
+        } else {
+            format!("{url}/")
+        };
         Self {
-            key: format!("http.{}.extraHeader", access.base_url),
+            base_url: access.base_url.clone(),
+            url,
             header: format!("Authorization: Basic {basic}"),
             secrets: vec![token.to_owned(), basic],
         }
@@ -202,14 +222,24 @@ impl Git {
         command.envs(self.environment.iter().map(|(name, value)| (name, value)));
         command.env("GIT_TERMINAL_PROMPT", "0");
         if let Some(credentials) = run.credentials {
-            command
-                .env("GIT_CONFIG_COUNT", "3")
-                .env("GIT_CONFIG_KEY_0", &credentials.key)
-                .env("GIT_CONFIG_VALUE_0", &credentials.header)
-                .env("GIT_CONFIG_KEY_1", "credential.helper")
-                .env("GIT_CONFIG_VALUE_1", "")
-                .env("GIT_CONFIG_KEY_2", "http.followRedirects")
-                .env("GIT_CONFIG_VALUE_2", "false");
+            // Read after `GIT_CONFIG_COUNT`: it would win over a setting as specific.
+            command.env_remove("GIT_CONFIG_PARAMETERS");
+            let settings = [
+                (
+                    format!("http.{}.extraHeader", credentials.url),
+                    credentials.header.as_str(),
+                ),
+                ("credential.helper".to_owned(), ""),
+                ("http.followRedirects".to_owned(), "false"),
+                (format!("http.{}.followRedirects", credentials.base_url), "false"),
+                (format!("http.{}.followRedirects", credentials.url), "false"),
+            ];
+            command.env("GIT_CONFIG_COUNT", settings.len().to_string());
+            for (index, (key, value)) in settings.iter().enumerate() {
+                command
+                    .env(format!("GIT_CONFIG_KEY_{index}"), key)
+                    .env(format!("GIT_CONFIG_VALUE_{index}"), value);
+            }
         }
         command.envs(run.env.iter().map(|(name, value)| (name, value)));
         Ok(command)

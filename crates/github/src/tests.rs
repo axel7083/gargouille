@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, Care, CheckStatus, ItemKey, ItemState, Link, MergeMethod, MergeStatus, Reason, Relation, ReviewState,
-    Section,
+    Action, Care, CheckStatus, ItemKey, ItemState, LineComment, Link, MergeMethod, MergeStatus, Reason, Relation,
+    ReviewState, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
@@ -1409,6 +1409,16 @@ fn checks_and_merge(status: MergeStatus, auto_merge: bool, can_update_branch: bo
     ]
 }
 
+/// A review with `verdict`, as an offer: no text, no comment yet.
+fn review(verdict: Verdict) -> Action {
+    Action::Review {
+        verdict,
+        body: String::new(),
+        comments: Vec::new(),
+        head: None,
+    }
+}
+
 #[test]
 fn a_pull_requests_actions_follow_its_merge_box_and_checks() {
     let (connector, read, _) = connector();
@@ -1440,6 +1450,9 @@ fn a_pull_requests_actions_follow_its_merge_box_and_checks() {
             Action::RequestReview {
                 reviewer: String::new()
             },
+            review(Verdict::Comment),
+            review(Verdict::Approve),
+            review(Verdict::RequestChanges),
             Action::RerunFailed { run_id: "900".into() },
             Action::RerunFailed { run_id: "902".into() },
         ],
@@ -1500,6 +1513,156 @@ fn a_comment_is_posted_with_the_write_token_and_links_to_itself() {
         block_on(connector.perform(&on_pull(pull(12)), &Action::Comment { body: " \n".into() })).is_err(),
         "nothing to post"
     );
+    assert_eq!(write.sent().len(), 1);
+}
+
+#[test]
+fn a_review_is_one_request_with_its_line_comments_on_the_head_seen() {
+    let (connector, read, write) = connector();
+    write.on(
+        Method::Post,
+        "/repos/acme/widget/pulls/12/reviews",
+        ok(
+            r#"{"id": 80, "html_url": "https://github.com/acme/widget/pull/12#pullrequestreview-80", "state": "CHANGES_REQUESTED"}"#,
+            &QUOTA,
+        ),
+    );
+    let action = Action::Review {
+        verdict: Verdict::RequestChanges,
+        body: "A few things.".into(),
+        comments: vec![
+            LineComment {
+                path: "src/lib.rs".into(),
+                side: Side::New,
+                start_line: None,
+                line: 3,
+                body: "Why `u8`?".into(),
+            },
+            LineComment {
+                path: "src/old.rs".into(),
+                side: Side::Old,
+                start_line: Some(4),
+                line: 6,
+                body: "These went?".into(),
+            },
+        ],
+        head: Some("2222222222222222222222222222222222222222".into()),
+    };
+
+    let receipt = block_on(connector.perform(&on_pull(pull(12)), &action)).unwrap();
+
+    assert_eq!(read.sent(), Vec::new());
+    assert_eq!(
+        write.sent()[0].body,
+        Some(serde_json::json!({
+            "event": "REQUEST_CHANGES",
+            "body": "A few things.",
+            "commit_id": "2222222222222222222222222222222222222222",
+            "comments": [
+                {"path": "src/lib.rs", "body": "Why `u8`?", "line": 3, "side": "RIGHT"},
+                {"path": "src/old.rs", "body": "These went?", "line": 6, "side": "LEFT",
+                 "start_line": 4, "start_side": "LEFT"},
+            ],
+        }))
+    );
+    assert_eq!(
+        receipt.link.as_deref(),
+        Some("https://github.com/acme/widget/pull/12#pullrequestreview-80")
+    );
+    assert!(receipt.quota.is_some());
+}
+
+#[test]
+fn an_approval_needs_no_text_but_a_comment_or_a_request_for_changes_does() {
+    let (connector, _, write) = connector();
+    write.on(
+        Method::Post,
+        "/repos/acme/widget/pulls/12/reviews",
+        ok(r#"{"id": 81, "html_url": null}"#, &[]),
+    );
+    block_on(connector.perform(&on_pull(pull(12)), &review(Verdict::Approve))).unwrap();
+    assert_eq!(
+        write.sent()[0].body,
+        Some(serde_json::json!({"event": "APPROVE", "body": "", "comments": []}))
+    );
+    for verdict in [Verdict::Comment, Verdict::RequestChanges] {
+        assert!(
+            block_on(connector.perform(&on_pull(pull(12)), &review(verdict))).is_err(),
+            "{verdict:?} without a word"
+        );
+    }
+    // Not on an issue: it would reach the pull request numbered as it.
+    let issue = Target {
+        key: ItemKey::issue("github", "github.com", "acme/widget", 12),
+        thread: None,
+    };
+    assert!(matches!(
+        block_on(connector.perform(&issue, &review(Verdict::Approve))),
+        Err(Error::Unsupported)
+    ));
+    assert_eq!(write.sent().len(), 1);
+}
+
+#[test]
+fn a_review_on_a_head_that_is_no_commit_sends_nothing() {
+    let (connector, _, write) = connector();
+    for head in ["", "main", "../../x"] {
+        let action = Action::Review {
+            verdict: Verdict::Approve,
+            body: String::new(),
+            comments: Vec::new(),
+            head: Some(head.into()),
+        };
+        assert!(
+            matches!(
+                block_on(connector.perform(&on_pull(pull(12)), &action)),
+                Err(Error::Other(_))
+            ),
+            "{head:?}"
+        );
+    }
+    assert_eq!(write.sent().len(), 0);
+}
+
+#[test]
+fn a_reply_goes_into_its_thread_through_graphql() {
+    let (connector, _, write) = connector();
+    write.on(
+        Method::Post,
+        "/graphql",
+        ok(
+            r#"{"data": {"addPullRequestReviewThreadReply": {"comment": {"url": "https://github.com/acme/widget/pull/12#discussion_r9"}}}}"#,
+            &[],
+        ),
+    );
+    let reply = Action::Reply {
+        thread: "PRRT_one".into(),
+        body: "Done.".into(),
+    };
+
+    let receipt = block_on(connector.perform(&on_pull(pull(12)), &reply)).unwrap();
+
+    let sent = &write.sent()[0];
+    let body = sent.body.as_ref().unwrap();
+    assert!(
+        body["query"]
+            .as_str()
+            .unwrap()
+            .contains("addPullRequestReviewThreadReply")
+    );
+    assert_eq!(
+        body["variables"],
+        serde_json::json!({"thread": "PRRT_one", "body": "Done."})
+    );
+    assert_eq!(
+        receipt.link.as_deref(),
+        Some("https://github.com/acme/widget/pull/12#discussion_r9")
+    );
+    let empty = Action::Reply {
+        thread: "PRRT_one".into(),
+        body: "  ".into(),
+    };
+    assert!(block_on(connector.perform(&on_pull(pull(12)), &empty)).is_err());
     assert_eq!(write.sent().len(), 1);
 }
 

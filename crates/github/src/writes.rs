@@ -2,8 +2,8 @@
 //! where it can, GraphQL for what REST cannot (ready for review, auto-merge).
 
 use gargouille_model::{
-    Action, CheckConclusion, CheckStatus, Item, ItemKey, ItemRef, ItemState, MergeMethod, MergeStatus, Relation,
-    Section,
+    Action, CheckConclusion, CheckStatus, Item, ItemKey, ItemRef, ItemState, LineComment, MergeMethod, MergeStatus,
+    Relation, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Request, Response};
 use gargouille_source::{Error, Receipt, Result, Target};
@@ -75,6 +75,15 @@ pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
     actions.push(Action::RequestReview {
         reviewer: String::new(),
     });
+    // A review, its text and comments the user's: offered with each verdict.
+    actions.extend(
+        [Verdict::Comment, Verdict::Approve, Verdict::RequestChanges].map(|verdict| Action::Review {
+            verdict,
+            body: String::new(),
+            comments: Vec::new(),
+            head: None,
+        }),
+    );
     let mut runs: Vec<&str> = Vec::new();
     for section in sections {
         let Section::Checks(checks) = section else { continue };
@@ -191,7 +200,8 @@ pub(crate) async fn perform(connector: &GitHubConnector, target: &Target, action
     })
 }
 
-/// Performs `action` when it assigns, closes, or asks for a review: `None` for another one.
+/// Performs `action` when it assigns, closes, asks for a review, reviews or replies in a review
+/// thread: `None` for another one.
 async fn people_and_state(
     connector: &GitHubConnector,
     target: &Target,
@@ -255,6 +265,7 @@ async fn people_and_state(
             )
             .await?
         }
+        Action::Review { .. } | Action::Reply { .. } => return reviewing(connector, action, repo, number).await,
         _ => return Ok(None),
     };
     Ok(Some(Receipt {
@@ -273,6 +284,8 @@ fn only_on_a_pull_request(target: &Target, action: &Action) -> Result<()> {
             | Action::ReadyForReview
             | Action::AutoMerge { .. }
             | Action::RequestReview { .. }
+            | Action::Review { .. }
+            | Action::Reply { .. }
     );
     let change = matches!(target.key.item(), ItemRef::Change(_));
     // Closing is an issue's: a pull request closed so would be abandoned.
@@ -307,6 +320,134 @@ fn repository_and_number(key: &ItemKey) -> Result<(&str, u64)> {
 
 async fn send(connector: &GitHubConnector, request: Request) -> Result<Response> {
     connector.write.send(request).await
+}
+
+/// A review submitted or a reply in a thread; `None` for any other action.
+async fn reviewing(connector: &GitHubConnector, action: &Action, repo: &str, number: u64) -> Result<Option<Receipt>> {
+    match action {
+        Action::Review {
+            verdict,
+            body,
+            comments,
+            head,
+        } => Ok(Some(
+            review(connector, repo, number, *verdict, body, comments, head.as_deref()).await?,
+        )),
+        Action::Reply { thread, body } => {
+            if body.trim().is_empty() {
+                return Err(Error::Other("an empty reply is not posted".to_owned()));
+            }
+            let response = mutation(
+                connector,
+                "mutation($thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { url } } }",
+                serde_json::json!({ "thread": thread, "body": body }),
+            )
+            .await?;
+            let replied: Replied = response.json()?;
+            Ok(Some(Receipt {
+                link: replied
+                    .data
+                    .and_then(|data| data.add_pull_request_review_thread_reply)
+                    .and_then(|reply| reply.comment)
+                    .and_then(|comment| comment.url),
+                quota: response.quota(),
+                ..Receipt::default()
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Submits a review of pull request `number`: one request, its line comments in it, given on
+/// `head` when said. A comment or a request for changes says something: a text or a comment.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the review's parts, as the action carries them"
+)]
+async fn review(
+    connector: &GitHubConnector,
+    repo: &str,
+    number: u64,
+    verdict: Verdict,
+    body: &str,
+    comments: &[LineComment],
+    head: Option<&str>,
+) -> Result<Receipt> {
+    let silent = body.trim().is_empty();
+    match verdict {
+        Verdict::Comment if silent && comments.is_empty() => {
+            return Err(Error::Other("an empty review is not submitted".to_owned()));
+        }
+        Verdict::RequestChanges if silent => {
+            return Err(Error::Other("a request for changes says what to change".to_owned()));
+        }
+        _ => {}
+    }
+    // A head that is no commit would be refused (422), or reach another endpoint.
+    if head.is_some_and(|head| !gargouille_model::is_commit_id(head)) {
+        return Err(Error::Other("a review is given on a commit".to_owned()));
+    }
+    let side = |side: Side| match side {
+        Side::Old => "LEFT",
+        Side::New => "RIGHT",
+    };
+    let comments: Vec<serde_json::Value> = comments
+        .iter()
+        .map(|comment| {
+            let mut json = serde_json::json!({
+                "path": comment.path,
+                "body": comment.body,
+                "line": comment.line,
+                "side": side(comment.side),
+            });
+            if let Some(start) = comment.start_line.filter(|&start| start < comment.line) {
+                json["start_line"] = start.into();
+                json["start_side"] = side(comment.side).into();
+            }
+            json
+        })
+        .collect();
+    let event = match verdict {
+        Verdict::Comment => "COMMENT",
+        Verdict::Approve => "APPROVE",
+        Verdict::RequestChanges => "REQUEST_CHANGES",
+    };
+    let mut json = serde_json::json!({ "event": event, "body": body, "comments": comments });
+    if let Some(head) = head {
+        json["commit_id"] = head.into();
+    }
+    let response = send(
+        connector,
+        Request::new(Method::Post, format!("{repo}/pulls/{number}/reviews")).json(json),
+    )
+    .await?;
+    let created: Created = response.json()?;
+    Ok(Receipt {
+        link: created.html_url,
+        quota: response.quota(),
+        ..Receipt::default()
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct Replied {
+    data: Option<RepliedData>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RepliedData {
+    add_pull_request_review_thread_reply: Option<Reply>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Reply {
+    comment: Option<ReplyComment>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReplyComment {
+    url: Option<String>,
 }
 
 /// GitHub's name of a merge method, as REST takes it.

@@ -46,6 +46,8 @@ struct Script {
     details_read: Mutex<Vec<(ItemKey, Option<String>)>>,
     /// Held by the next details read until it is sent to (or dropped).
     details_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+    /// Held by the next write performed until it is sent to (or dropped).
+    perform_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
     /// The sections every details read answers once `details` is empty; a fact (`base: main`) when
     /// `None`.
     details_always: Mutex<Option<Vec<Section>>>,
@@ -326,11 +328,15 @@ impl Connector for FakeConnector {
             .push((target.key.clone(), action.clone()));
         self.0.threads.lock().unwrap().push(target.thread.clone());
         self.0.written_with.lock().unwrap().push(self.2.clone());
+        let gate = self.0.perform_gate.lock().unwrap().take();
         let follow_ups = match action {
             Action::Comment { .. } => self.0.follow_up.lock().unwrap().take().into_iter().collect(),
             _ => Vec::new(),
         };
         Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             Ok(Receipt {
                 follow_ups,
                 ..Receipt::default()

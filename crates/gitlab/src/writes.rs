@@ -2,7 +2,7 @@
 
 use gargouille_model::{
     Action, CheckConclusion, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, MergeMethod, MergeStatus,
-    Relation, Section,
+    Relation, Section, Verdict,
 };
 use gargouille_source::http::{Method, Request};
 use gargouille_source::{Error, Receipt, Result, Target};
@@ -78,6 +78,13 @@ pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
     actions.push(Action::RequestReview {
         reviewer: String::new(),
     });
+    // A review, its text and comments the user's; GitLab is not asked for changes here.
+    actions.extend([Verdict::Comment, Verdict::Approve].map(|verdict| Action::Review {
+        verdict,
+        body: String::new(),
+        comments: Vec::new(),
+        head: None,
+    }));
     let mut runs: Vec<&str> = Vec::new();
     for section in sections {
         let Section::Checks(checks) = section else { continue };
@@ -100,6 +107,7 @@ pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
 }
 
 /// Performs `action` on `target`, the write token's.
+#[allow(clippy::too_many_lines, reason = "one arm per action GitLab takes")]
 pub(crate) async fn perform(connector: &GitLabConnector, target: &Target, action: &Action) -> Result<Receipt> {
     let project = format!("/projects/{}", project_id(target.key.path()));
     let (noun, iid) = match target.key.item() {
@@ -116,6 +124,7 @@ pub(crate) async fn perform(connector: &GitLabConnector, target: &Target, action
         }
     };
     let request = match action {
+        Action::Review { .. } | Action::Reply { .. } => return reviewing(connector, action, &item, noun).await,
         Action::MarkDone => {
             // Done on GitLab is a todo's: without one, there is none.
             let todo = target.thread.as_deref().ok_or(Error::NotFound)?;
@@ -202,6 +211,53 @@ pub(crate) async fn perform(connector: &GitLabConnector, target: &Target, action
         quota: response.quota(),
         ..Receipt::default()
     })
+}
+
+/// A review submitted on merge request `item` (its API path), or a reply in one of its
+/// discussions.
+async fn reviewing(connector: &GitLabConnector, action: &Action, item: &str, noun: &str) -> Result<Receipt> {
+    if noun != "merge_requests" {
+        return Err(Error::Unsupported);
+    }
+    match action {
+        Action::Review {
+            verdict,
+            body,
+            comments,
+            head,
+        } => {
+            crate::review::submit(
+                connector.write.as_ref(),
+                item,
+                *verdict,
+                body,
+                comments,
+                head.as_deref(),
+            )
+            .await
+        }
+        Action::Reply { thread, body } => {
+            if body.trim().is_empty() {
+                return Err(Error::Other("an empty reply is not posted".to_owned()));
+            }
+            // A discussion's id goes into the path: letters and digits only.
+            if thread.is_empty() || !thread.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return Err(Error::NotFound);
+            }
+            let response = connector
+                .write
+                .send(
+                    Request::new(Method::Post, format!("{item}/discussions/{thread}/notes"))
+                        .json(serde_json::json!({ "body": body })),
+                )
+                .await?;
+            Ok(Receipt {
+                quota: response.quota(),
+                ..Receipt::default()
+            })
+        }
+        _ => Err(Error::Unsupported),
+    }
 }
 
 /// How `change` is named in a note on `issue`: `!12` in its project, `acme/docs!3` in another

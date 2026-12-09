@@ -28,6 +28,17 @@ pub enum Action {
         body: String,
         /// The line comments.
         comments: Vec<LineComment>,
+        /// The head commit the comments were written on: the review is given on it, and refused
+        /// where the source needs the head and it moved since. `None`: the head now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
+    },
+    /// Answer in a review thread.
+    Reply {
+        /// The thread, as the source names it ([`ReviewThread::id`](crate::ReviewThread::id)).
+        thread: String,
+        /// The text.
+        body: String,
     },
     /// Merge a change.
     Merge {
@@ -173,6 +184,7 @@ impl Action {
             Self::Unsubscribe => "unsubscribe",
             Self::Comment { .. } => "comment",
             Self::Review { .. } => "review",
+            Self::Reply { .. } => "reply",
             Self::Merge { .. } => "merge",
             Self::AutoMerge { .. } => "auto_merge",
             Self::MergeQueue { .. } => "merge_queue",
@@ -227,9 +239,28 @@ mod tests {
                 to: "In review".into(),
             },
             Action::RequestReview { reviewer: "ada".into() },
+            Action::Review {
+                verdict: Verdict::Comment,
+                body: String::new(),
+                comments: Vec::new(),
+                head: None,
+            },
+            Action::Reply {
+                thread: "t".into(),
+                body: "ok".into(),
+            },
         ];
         for action in actions {
             assert_eq!(serde_json::to_value(&action).unwrap()["action"], action.name());
         }
+    }
+
+    #[test]
+    fn a_review_logged_before_it_had_a_head_reads_back() {
+        let logged = serde_json::json!({"action": "review", "verdict": "approve", "body": "", "comments": []});
+        let Action::Review { head, .. } = serde_json::from_value(logged).unwrap() else {
+            panic!("a review")
+        };
+        assert_eq!(head, None);
     }
 }

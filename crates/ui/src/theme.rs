@@ -27,13 +27,21 @@ pub const FAMILY: &str = "Inter";
 /// the SIL Open Font License (`assets/fonts/JetBrainsMono-LICENSE.txt`).
 pub const MONO_FAMILY: &str = "JetBrains Mono";
 
+/// The family of the emoji drawn by the interface (reactions): a subset of [Noto Color
+/// Emoji](https://github.com/googlefonts/noto-emoji) 2.051 cut to the reactions the sources offer
+/// and renamed, under the SIL Open Font License (`assets/fonts/NotoColorEmoji-LICENSE.txt`). Its
+/// colour bitmaps draw the same everywhere, the golden images too. It maps `m` to an empty glyph:
+/// gpui takes as a family only a font that has one.
+pub const EMOJI_FAMILY: &str = "Gargouille Emoji";
+
 /// Every bundled font file: the weights the type scale uses, so no system font changes how the
 /// interface looks.
-const FONTS: [&[u8]; 4] = [
+const FONTS: [&[u8]; 5] = [
     include_bytes!("../assets/fonts/Inter-Regular.ttf"),
     include_bytes!("../assets/fonts/Inter-Medium.ttf"),
     include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/GargouilleEmoji.ttf"),
 ];
 
 /// Registers the bundled fonts. Call once, before the first window.

@@ -97,6 +97,7 @@ impl SourceKind for FakeKind {
             mark: b"<svg/>",
             color_light: 0,
             color_dark: 0,
+            reactions: &[],
         }
     }
 

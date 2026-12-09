@@ -57,6 +57,13 @@ icon_assets!(
         // Reviewing a change: its folders folded all at once, the comments on its files.
         ChevronsDownUp,
         MessageSquare,
+        // A comment on a whole file; the reactions on a comment, drawn without an emoji font.
+        MessageSquarePlus,
+        FaceGrinning,
+        PartyPopper,
+        FaceSlightlyFrowning,
+        Rocket,
+        FaceSlightlySmilingPlus,
     ]
 );
 

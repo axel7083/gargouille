@@ -113,15 +113,15 @@ impl CommitSelection {
 }
 
 /// A row of a popover's list: what it is and reads, and whether it is the one taken.
-struct ChoiceRow {
-    id: ElementId,
-    role: Role,
-    checked: bool,
-    label: SharedString,
+pub(super) struct ChoiceRow {
+    pub(super) id: ElementId,
+    pub(super) role: Role,
+    pub(super) checked: bool,
+    pub(super) label: SharedString,
 }
 
 /// A choice of a popover's list: its row, the roving tab stop over the others.
-fn choice<F: Fn(&mut Window, &mut App) + 'static>(
+pub(super) fn choice<F: Fn(&mut Window, &mut App) + 'static>(
     row: ChoiceRow,
     roving: Roving,
     on_click: F,
@@ -250,7 +250,7 @@ fn chooser(
 }
 
 /// The tick of the choice taken, room kept for it on the others.
-fn mark(on: bool) -> gpui_kit::Div {
+pub(super) fn mark(on: bool) -> gpui_kit::Div {
     div()
         .size(Space::Md)
         .flex_shrink_0()

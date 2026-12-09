@@ -40,7 +40,8 @@ Text, by use:
 | Identifiers, shortcuts, code | `Mono` | normal |
 
 The fonts are bundled, so no system font changes how it looks: Inter Regular, Medium and SemiBold,
-and JetBrains Mono (`crates/ui/assets/fonts`, SIL Open Font License).
+JetBrains Mono, and Gargouille Emoji, a subset of Noto Color Emoji for reactions
+(`crates/ui/assets/fonts`, SIL Open Font License).
 
 The look is JetBrains' Islands: the window is a canvas, and each region of it (the list, an
 item, a dock) is an `Island` on it, rounded (`Radius::Xl`), without a border, `Space::Xs` from

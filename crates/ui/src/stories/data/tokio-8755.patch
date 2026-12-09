@@ -1,0 +1,65 @@
+diff --git a/tokio/src/time/sleep.rs b/tokio/src/time/sleep.rs
+index 2eecdb72405..bfb6277e465 100644
+--- a/tokio/src/time/sleep.rs
++++ b/tokio/src/time/sleep.rs
+@@ -132,6 +132,10 @@ pin_project! {
+     /// use it with [`select!`] or by calling `poll`, you have to pin it first.
+     /// If you use it with `.await`, this does not apply.
+     ///
++    /// `Sleep` is safe to poll after completion. Polling a completed `Sleep` does
++    /// not panic and is idempotent, but may spuriously return `Poll::Pending`
++    /// and register the current task for wakeup.
++    ///
+     /// # Examples
+     ///
+     /// Wait 100ms and print "100 ms have elapsed".
+diff --git a/tokio/tests/time_alt.rs b/tokio/tests/time_alt.rs
+index 8896990df21..9549c4d5209 100644
+--- a/tokio/tests/time_alt.rs
++++ b/tokio/tests/time_alt.rs
+@@ -123,6 +123,24 @@ fn cancelled_timer_waker_drop_can_register_timer() {
+     });
+ }
+ 
++#[test]
++fn poll_after_completion() {
++    for rt in rt_combinations() {
++        rt.block_on(async {
++            tokio::spawn(async {
++                let timer = tokio::time::sleep(Duration::from_millis(1));
++                tokio::pin!(timer);
++
++                for _ in 0..1024 {
++                    timer.as_mut().await;
++                }
++            })
++            .await
++            .unwrap();
++        });
++    }
++}
++
+ #[test]
+ fn timeout() {
+     const N: u32 = 512;
+diff --git a/tokio/tests/time_sleep.rs b/tokio/tests/time_sleep.rs
+index 538cbc44443..dd3ac5f12c5 100644
+--- a/tokio/tests/time_sleep.rs
++++ b/tokio/tests/time_sleep.rs
+@@ -271,6 +271,16 @@ async fn reset_after_firing() {
+         .poll(&mut Context::from_waker(noop_waker_ref())));
+ }
+ 
++#[tokio::test(start_paused = true)]
++async fn poll_after_completion() {
++    let timer = time::sleep(ms(1));
++    tokio::pin!(timer);
++
++    for _ in 0..1024 {
++        timer.as_mut().await;
++    }
++}
++
+ #[tokio::test]
+ async fn exactly_max() {
+     time::pause();

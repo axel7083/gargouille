@@ -40,6 +40,18 @@ const REPOSITORY_PAGES: usize = 10;
 /// How often running checks are re-read while a panel shows them.
 const LIVE_EVERY: Duration = Duration::from_secs(10);
 
+/// GitHub's reactions, its eight, in its order, by the names its API gives them.
+pub const REACTIONS: &[gargouille_model::Reaction] = &[
+    gargouille_model::Reaction::new("+1", "👍", "Thumbs up"),
+    gargouille_model::Reaction::new("-1", "👎", "Thumbs down"),
+    gargouille_model::Reaction::new("laugh", "😄", "Laugh"),
+    gargouille_model::Reaction::new("hooray", "🎉", "Hooray"),
+    gargouille_model::Reaction::new("confused", "😕", "Confused"),
+    gargouille_model::Reaction::new("heart", "❤", "Heart"),
+    gargouille_model::Reaction::new("rocket", "🚀", "Rocket"),
+    gargouille_model::Reaction::new("eyes", "👀", "Eyes"),
+];
+
 /// How GitHub's items are shown: its mark ([Simple Icons](https://simpleicons.org) 15.22.0, CC0,
 /// `assets/mark.svg`) and its colours.
 pub const IDENTITY: gargouille_model::SourceIdentity = gargouille_model::SourceIdentity {
@@ -48,6 +60,7 @@ pub const IDENTITY: gargouille_model::SourceIdentity = gargouille_model::SourceI
     mark: include_bytes!("../assets/mark.svg"),
     color_light: 0x18_17_17,
     color_dark: 0xF0_F6_FC,
+    reactions: REACTIONS,
 };
 
 /// The GitHub source kind.

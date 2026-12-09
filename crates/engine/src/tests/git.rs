@@ -57,6 +57,7 @@ impl SourceKind for ForgeKind {
             mark: b"<svg/>",
             color_light: 0,
             color_dark: 0,
+            reactions: &[],
         }
     }
 

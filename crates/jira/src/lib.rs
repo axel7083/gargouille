@@ -35,6 +35,7 @@ pub const IDENTITY: gargouille_model::SourceIdentity = gargouille_model::SourceI
     mark: include_bytes!("../assets/mark.svg"),
     color_light: 0x00_52_CC,
     color_dark: 0x4C_9A_FF,
+    reactions: &[],
 };
 
 /// The Jira source kind.

@@ -286,6 +286,21 @@ impl Connector for JiraConnector {
         })
     }
 
+    fn lookup<'a>(&'a self, query: &'a gargouille_source::Lookup) -> BoxFuture<'a, Result<Vec<Item>>> {
+        Box::pin(async move {
+            let gargouille_source::Lookup::Reference(key) = query else {
+                return Err(Error::Unsupported);
+            };
+            match key.item() {
+                // The key may come from untrusted text: a ticket's key, nothing else.
+                ItemRef::Ticket(ticket) if key.kind() == KIND && key.host() == self.host && is_key(ticket) => {
+                    Ok(feeds::ticket(self, ticket).await?.into_iter().collect())
+                }
+                _ => Ok(Vec::new()),
+            }
+        })
+    }
+
     /// A comment, with an account: a ticket has no inbox to be done in.
     fn actions(&self, _item: &Item, _sections: &[Section]) -> Vec<Action> {
         if self.signed_in {

@@ -1603,3 +1603,111 @@ fn more_than_a_page_of_checks_is_always_read_in_full() {
         "the first page's ETag does not see a change on the second: no conditional read"
     );
 }
+
+// ----- one item by its key -----
+
+fn look_up(connector: &GitHubConnector, key: ItemKey) -> Vec<gargouille_model::Item> {
+    block_on(connector.lookup(&gargouille_source::Lookup::Reference(key))).unwrap()
+}
+
+#[test]
+fn an_issue_is_read_by_its_key() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/issues/7",
+        ok(fixture!("issue-7.json"), &[]),
+    );
+
+    let found = look_up(&connector, ItemKey::issue("github", "github.com", "acme/widget", 7));
+
+    assert_eq!(found.len(), 1);
+    let issue = &found[0];
+    assert_eq!(issue.key, ItemKey::issue("github", "github.com", "acme/widget", 7));
+    assert_eq!(
+        (issue.item_type, issue.state, issue.title.as_str()),
+        (gargouille_model::ItemType::Issue, ItemState::Closed, "Crash on start")
+    );
+    assert_eq!(issue.url, "https://github.com/acme/widget/issues/7");
+    assert_eq!(issue.connection, "github");
+    assert!(issue.author_is_bot);
+}
+
+#[test]
+fn a_pull_request_is_read_by_its_key() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/pulls/12",
+        ok(fixture!("pull-12.json"), &[]),
+    );
+
+    let found = look_up(&connector, pull(12));
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].key, pull(12));
+    assert_eq!(
+        (found[0].item_type, found[0].state, found[0].title.as_str()),
+        (gargouille_model::ItemType::PullRequest, ItemState::Open, "Add a cache")
+    );
+    assert_eq!(found[0].labels[0].name, "perf");
+}
+
+/// `#12` may be an issue or a pull request: the issue's endpoint says which, and a pull request
+/// is read as one.
+#[test]
+fn an_issue_number_that_is_a_pull_request_gives_the_pull_request() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/issues/12",
+        ok(fixture!("issue-12-is-a-pull.json"), &[]),
+    )
+    .on(
+        Method::Get,
+        "/repos/acme/widget/pulls/12",
+        ok(fixture!("pull-12.json"), &[]),
+    );
+
+    let found = look_up(&connector, ItemKey::issue("github", "github.com", "acme/widget", 12));
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].key, pull(12));
+    assert_eq!(found[0].item_type, gargouille_model::ItemType::PullRequest);
+}
+
+#[test]
+fn an_item_not_found_or_of_another_host_is_nothing() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/repos/acme/widget/issues/3", status(404));
+
+    assert_eq!(
+        look_up(&connector, ItemKey::issue("github", "github.com", "acme/widget", 3)),
+        Vec::new()
+    );
+    assert_eq!(
+        look_up(&connector, ItemKey::issue("github", "ghe.acme.com", "acme/widget", 7)),
+        Vec::new()
+    );
+    assert_eq!(read.sent().len(), 1, "nothing asked of a host it does not read");
+}
+
+/// Paths come from untrusted text (a reference, a pasted link): one that is not `owner/repo`
+/// reaches no endpoint.
+#[test]
+fn a_path_with_dot_segments_is_neither_parsed_nor_looked_up() {
+    assert_eq!(GitHub.parse_link("https://github.com/acme/../pull/12"), None);
+    assert_eq!(GitHub.parse_link("https://github.com/acme/%2e%2e/issues/7"), None);
+    let (connector, read, _) = connector();
+    for path in ["acme/..", "../widget", "acme/%2e%2e", "acme/widget/extra"] {
+        assert_eq!(
+            look_up(&connector, ItemKey::issue("github", "github.com", path, 7)),
+            Vec::new()
+        );
+        assert_eq!(
+            look_up(&connector, ItemKey::change("github", "github.com", path, 7)),
+            Vec::new()
+        );
+    }
+    assert_eq!(read.sent().len(), 0, "nothing sent");
+}

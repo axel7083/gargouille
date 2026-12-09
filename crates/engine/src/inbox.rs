@@ -102,15 +102,25 @@ pub struct ItemView {
 pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<ItemView>> {
     let lookup = key.clone();
     let logins = shared.logins.all();
-    let ((entries, known), details) = shared
+    let ((entries, known), details, lone) = shared
         .store(move |store| {
             let entries = Known::read(store, logins)?;
             let details = store.read(|r| r.details(&lookup))?;
-            Ok((entries, details))
+            let lone = if entries.0.iter().any(|entry| entry.row.item.key == lookup) {
+                None
+            } else {
+                store.read(|r| match r.item(&lookup)? {
+                    Some(item) => Ok(Some((item, r.user_state(&lookup)?))),
+                    None => Ok(None),
+                })?
+            };
+            Ok((entries, details, lone))
         })
         .await?;
     let entries = entries.into_iter().filter(|entry| entry.row.item.key == key).collect();
-    let Some(row) = merge(entries, &known).into_iter().next() else {
+    // An item no feed lists (read by its key): shown as it is stored, by the same rules.
+    let lone = lone.and_then(|(item, state)| lone_row(item, state, &known));
+    let Some(row) = merge(entries, &known).into_iter().next().or(lone) else {
         return Ok(None);
     };
     let sections = details.as_ref().map(|details| details.sections.clone());
@@ -124,6 +134,27 @@ pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<ItemVie
         fetched_at: details.map(|details| details.fetched_at),
         actions,
     }))
+}
+
+/// The row of `item`, stored but in no feed: the rules read it as an entry with no reason, read,
+/// in no feed.
+fn lone_row(item: Item, state: gargouille_store::UserState, known: &Known) -> Option<InboxRow> {
+    let entry = EntryRow {
+        feed: String::new(),
+        row: gargouille_store::FeedRow {
+            item,
+            reason: None,
+            unread: false,
+            thread: None,
+            position: None,
+            board_status: None,
+            board_color: None,
+            state,
+        },
+    };
+    let mut row = merge(vec![entry], known).into_iter().next()?;
+    row.feeds.clear();
+    Some(row)
 }
 
 /// Merges entries per item, keeping the order of the first (newest) entry of each; the rules

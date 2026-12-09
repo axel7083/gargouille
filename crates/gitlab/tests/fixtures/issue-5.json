@@ -1,0 +1,12 @@
+{
+  "iid": 5,
+  "title": "Uploads time out",
+  "state": "closed",
+  "web_url": "https://gitlab.example.com/acme/tools/cli/-/issues/5",
+  "author": { "username": "sam", "bot": false },
+  "created_at": "2026-11-01T09:00:00Z",
+  "updated_at": "2026-11-02T10:00:00Z",
+  "labels": [],
+  "description": "",
+  "references": { "full": "acme/tools/cli#5" }
+}

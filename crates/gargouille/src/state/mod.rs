@@ -7,6 +7,10 @@
 //!
 //! Views never write data: they call the engine, and see the result through the bridge.
 //!
+//! Items the views name but no feed brought are read by their key ([`LiveItems`] asks, the
+//! bridge reads them through the engine once the asks settle, [`QUIET`]), and join the items shown
+//! live with the batch that stored them.
+//!
 //! Sessions with agents follow the same path ([`SessionList`], [`SessionModel`]): the list of sessions is read again
 //! when one changed, and an open session reads only the entries from the first one that changed
 //! on. What the agents are doing (running, waiting for the user, idle) is not stored: it comes
@@ -32,7 +36,7 @@ use gargouille_model::{Care, ItemKey, ItemState, ItemType, Timestamp};
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
 pub use self::git::{DiffPair, DiffRead, FileChange};
-pub use self::live::{LiveItems, SUGGESTED};
+pub use self::live::{ASK_AGAIN, LiveItems, SUGGESTED};
 pub use self::sessions::{
     SessionList, SessionModel, SessionRow, TRANSCRIPT_PAGE, subagent_state, title as session_title,
 };
@@ -55,6 +59,12 @@ pub fn explain_git(error: &gargouille_engine::Error) -> SharedString {
 }
 
 use crate::text;
+
+/// How long the asks for items not held must stop before the bridge reads them: a text being
+/// typed asks for every reference it holds on the way.
+pub const QUIET: std::time::Duration = std::time::Duration::from_millis(300);
+/// How many items not held one round reads, the last asked for; the others may be asked again.
+pub const PER_ROUND: usize = 8;
 
 /// One row of a list, ready to draw: strings converted once, here, not in `render`.
 #[derive(Debug, Clone, PartialEq)]
@@ -206,6 +216,7 @@ pub struct Bridge {
     /// Wakes the task applying changes: a session was opened.
     wake: mpsc::UnboundedSender<()>,
     _changes: Task<()>,
+    _wants: Task<()>,
     _status: Task<()>,
     _interrupts: Task<()>,
     _agent_events: Task<()>,
@@ -248,6 +259,9 @@ impl Bridge {
             let views = cx.new(|_| ViewList::default());
             let sessions = cx.new(|_| SessionList::new(Arc::clone(&engine)));
             let live = Rc::new(LiveItems::new(Arc::clone(&engine)));
+            let (wants, wanted) = mpsc::unbounded();
+            live.set_wants(wants);
+            let wants_task = follow_wants(Arc::clone(&engine), Rc::clone(&live), wanted, cx);
             let (wake, woken) = mpsc::unbounded();
             let changes = follow_changes(Arc::clone(&engine), woken, cx);
             let status_task = follow_status(&engine, cx);
@@ -269,6 +283,7 @@ impl Bridge {
                 live,
                 wake,
                 _changes: changes,
+                _wants: wants_task,
                 _status: status_task,
                 _interrupts: interrupts,
                 _agent_events: agent_events,
@@ -585,14 +600,17 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
                 }
             }
             while woken.try_recv().is_ok() {}
-            let Ok((query, open, open_views, (open_sessions, parents))) = bridge.read_with(cx, |bridge, cx| {
-                (
-                    bridge.inbox.read(cx).query,
-                    bridge.items.keys().cloned().collect::<Vec<_>>(),
-                    bridge.open_views.keys().cloned().collect::<Vec<_>>(),
-                    bridge.open_for_round(cx),
-                )
-            }) else {
+            let Ok((query, open, open_views, (open_sessions, parents), fetched_keys)) =
+                bridge.read_with(cx, |bridge, cx| {
+                    (
+                        bridge.inbox.read(cx).query,
+                        bridge.items.keys().cloned().collect::<Vec<_>>(),
+                        bridge.open_views.keys().cloned().collect::<Vec<_>>(),
+                        bridge.open_for_round(cx),
+                        bridge.live.fetched_keys(),
+                    )
+                })
+            else {
                 return;
             };
             let inbox_touched = everything || touched.iter().any(|change| touches_inbox(change.entity));
@@ -602,6 +620,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
                 None
             };
             let (views, view_rows) = read_views(&engine, open_views, inbox_touched).await;
+            let fetched = read_fetched(&engine, &touched, rows.as_ref(), fetched_keys, everything).await;
             let context = read_context(&engine, &touched, everything).await;
             let mut items = Vec::new();
             for key in open {
@@ -630,7 +649,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             everything = false;
             first_round = false;
             let applied = bridge.update(cx, |bridge, cx| {
-                bridge.apply_inbox(rows, context, cx);
+                bridge.apply_inbox(rows, &fetched, context, cx);
                 bridge.apply_views(views, view_rows, cx);
                 for (key, view) in items {
                     let Some(model) = bridge.items.get(&key).and_then(WeakEntity::upgrade) else {
@@ -673,6 +692,92 @@ async fn read_views(engine: &Engine, open: Vec<ViewId>, touched: bool) -> ViewsR
     (Some(views), rows)
 }
 
+/// The items stored that the inbox does not hold, read by their key: those a round's changes
+/// touched (`touched`, outside the inbox's `rows`), and those held (`held`) when changes were
+/// missed.
+async fn read_fetched(
+    engine: &Engine,
+    touched: &[Change],
+    rows: Option<&gargouille_engine::Result<Vec<InboxRow>>>,
+    held: Vec<ItemKey>,
+    everything: bool,
+) -> Vec<gargouille_model::Item> {
+    let in_inbox: HashSet<&ItemKey> = match rows {
+        Some(Ok(rows)) => rows.iter().map(|row| &row.item.key).collect(),
+        // The inbox was not read: nothing it holds changed.
+        _ => HashSet::new(),
+    };
+    let mut keys: Vec<ItemKey> = touched
+        .iter()
+        .filter(|change| change.entity == Changed::Item)
+        .filter_map(|change| change.key.parse::<ItemKey>().ok())
+        .filter(|key| !in_inbox.contains(key))
+        .collect();
+    if everything {
+        keys.extend(held);
+    }
+    keys.sort();
+    keys.dedup();
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    match engine.stored_items(keys).await {
+        Ok(items) => items,
+        Err(error) => {
+            tracing::warn!("cannot read the items read by their key: {error}");
+            Vec::new()
+        }
+    }
+}
+
+/// Reads the items the views asked for (`wanted`) and no list holds, by their key: once the asks
+/// stop for [`QUIET`], the last [`PER_ROUND`] of them, one at a time (the engine dedups and bounds
+/// them too); the others may be asked again. Each item the engine answers with joins the items
+/// shown live at once: one stored already (a previous run's, one that left its feed, the pull
+/// request an issue number named) publishes no change.
+fn follow_wants(
+    engine: Arc<Engine>,
+    live: Rc<LiveItems>,
+    mut wanted: mpsc::UnboundedReceiver<ItemKey>,
+    cx: &mut Context<Bridge>,
+) -> Task<()> {
+    cx.spawn(async move |_, cx| {
+        while let Some(first) = wanted.next().await {
+            let mut batch = vec![first];
+            loop {
+                let quiet = std::pin::pin!(cx.background_executor().timer(QUIET));
+                match futures::future::select(wanted.next(), quiet).await {
+                    Either::Left((Some(key), _)) => batch.push(key),
+                    Either::Left((None, _)) => return,
+                    Either::Right(_) => break,
+                }
+            }
+            batch.dedup();
+            let older = batch.len().saturating_sub(PER_ROUND);
+            for key in batch.drain(..older) {
+                live.forget_asked(&key);
+            }
+            let mut found = Vec::new();
+            for key in batch {
+                match engine.fetch_item(key).await {
+                    Ok(Some(item)) => found.push(item),
+                    Ok(None) => {}
+                    Err(error) => tracing::debug!("an item asked for was not read: {error}"),
+                }
+            }
+            if found.is_empty() {
+                continue;
+            }
+            cx.update(|cx| {
+                if live.set_fetched(&found, cx) {
+                    live.bump();
+                    cx.refresh_windows();
+                }
+            });
+        }
+    })
+}
+
 /// What texts are read against, read again only when what it holds may have changed (`touched`,
 /// or everything when changes were missed); `None` when not read.
 async fn read_context(
@@ -694,6 +799,7 @@ impl Bridge {
     fn apply_inbox(
         &mut self,
         rows: Option<gargouille_engine::Result<Vec<InboxRow>>>,
+        fetched: &[gargouille_model::Item],
         context: Option<gargouille_engine::Result<gargouille_engine::ReferenceContext>>,
         cx: &mut Context<Self>,
     ) {
@@ -704,6 +810,8 @@ impl Bridge {
             references |= self.live.set_rows(&rows, cx);
             self.inbox.update(cx, |inbox, cx| inbox.set(rows, cx));
         }
+        // Items read by their key, after the rows: an item the inbox holds shows its row.
+        references |= self.live.set_fetched(fetched, cx);
         match context {
             Some(Ok(context)) => references |= self.live.set_context(context),
             Some(Err(error)) => tracing::warn!("cannot read what texts are read against: {error}"),

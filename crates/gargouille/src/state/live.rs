@@ -10,6 +10,12 @@
 //! item the inbox does not hold is `None` (the components draw its text). An item leaving the
 //! inbox leaves the directory.
 //!
+//! **An item no feed brought is read by its key.** Looking up an item the directory does not
+//! hold asks the bridge for it ([`LiveItems::item`]: a linked item, a reference in a text, a
+//! pasted link), once a minute at most per key; the bridge reads it through the engine when the
+//! asks settle, a few at a time ([`Engine::fetch_item`]), and the item read joins the directory
+//! in the batch its change is published in, out of the inbox.
+//!
 //! **The reference context is built once** ([`Engine::reference_context`], on the engine's
 //! threads) and read again only in a batch that touched items, feeds or connections; finding
 //! references in a text is then [`Engine::find_references`] on it, synchronous and without a
@@ -23,11 +29,14 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use futures::channel::mpsc;
 
 use gargouille_engine::{Engine, Found, ReferenceContext};
-use gargouille_model::{ItemKey, SourceIdentity};
+use gargouille_model::{Item, ItemKey, ItemState, ItemType, SourceIdentity};
 use gargouille_ui::live::{ItemSnapshot, ReferenceResolver};
-use gpui_kit::{App, AppContext as _, Entity};
+use gpui_kit::{App, AppContext as _, Entity, SharedString};
 
 use super::Row;
 use crate::inbox::Group;
@@ -35,6 +44,9 @@ use crate::text;
 
 /// How many items an `@` suggests, at most.
 pub const SUGGESTED: usize = 20;
+
+/// How long an item not held is not asked for again.
+pub const ASK_AGAIN: Duration = Duration::from_secs(60);
 
 /// The next revision, for every resolver of the process.
 static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
@@ -46,6 +58,8 @@ fn next_revision() -> u64 {
 /// An item the directory knows.
 struct Known {
     entity: Entity<ItemSnapshot>,
+    /// In the inbox (a feed lists it); else read by its key.
+    in_inbox: bool,
     done: bool,
     /// Its group in the inbox (needs the user, later, done): what an `@` suggests first.
     group: Group,
@@ -65,6 +79,10 @@ pub struct LiveItems {
     order: RefCell<Vec<ItemKey>>,
     context: RefCell<ReferenceContext>,
     revision: Cell<u64>,
+    /// Where the items not held are asked for: the bridge reads them.
+    wants: RefCell<Option<mpsc::UnboundedSender<ItemKey>>>,
+    /// The items not held asked for, and when.
+    asked: RefCell<HashMap<ItemKey, Instant>>,
 }
 
 impl std::fmt::Debug for LiveItems {
@@ -88,19 +106,115 @@ impl LiveItems {
             order: RefCell::default(),
             context: RefCell::default(),
             revision: Cell::new(next_revision()),
+            wants: RefCell::default(),
+            asked: RefCell::default(),
         }
     }
 
-    /// The entity of `key`, when the inbox holds it. Only looks up: called while drawing.
-    #[must_use]
-    pub fn item(&self, key: &ItemKey) -> Option<Entity<ItemSnapshot>> {
-        self.items.borrow().get(key).map(|known| known.entity.clone())
+    /// Asks `wants` for the items not held from now on (the bridge reads them).
+    pub(super) fn set_wants(&self, wants: mpsc::UnboundedSender<ItemKey>) {
+        *self.wants.borrow_mut() = Some(wants);
     }
 
-    /// The inbox group `key` is in, and whether it is marked done; `None` when it is not known.
+    /// The entity of `key`, when the inbox holds it or it was read by its key. Only looks up:
+    /// called while drawing; an item not held is asked for ([`ASK_AGAIN`]).
+    #[must_use]
+    pub fn item(&self, key: &ItemKey) -> Option<Entity<ItemSnapshot>> {
+        let found = self.items.borrow().get(key).map(|known| known.entity.clone());
+        if found.is_none() {
+            self.want(key);
+        }
+        found
+    }
+
+    /// Asks for `key`, not held, unless it was lately or no source of its kind is configured.
+    fn want(&self, key: &ItemKey) {
+        if !self.sources.iter().any(|source| source.id == key.kind()) {
+            return;
+        }
+        let wants = self.wants.borrow();
+        let Some(wants) = wants.as_ref() else { return };
+        let now = Instant::now();
+        let mut asked = self.asked.borrow_mut();
+        if asked.get(key).is_some_and(|at| now.duration_since(*at) < ASK_AGAIN) {
+            return;
+        }
+        asked.retain(|_, at| now.duration_since(*at) < ASK_AGAIN);
+        asked.insert(key.clone(), now);
+        let _ = wants.unbounded_send(key.clone());
+    }
+
+    /// `key` was asked for but is not read: it may be asked for again at once.
+    pub(super) fn forget_asked(&self, key: &ItemKey) {
+        self.asked.borrow_mut().remove(key);
+    }
+
+    /// The inbox group `key` is in, and whether it is marked done; `None` when the inbox does not
+    /// hold it (unknown, or read by its key).
     #[must_use]
     pub fn place(&self, key: &ItemKey) -> Option<(Group, bool)> {
-        self.items.borrow().get(key).map(|known| (known.group, known.done))
+        self.items
+            .borrow()
+            .get(key)
+            .filter(|known| known.in_inbox)
+            .map(|known| (known.group, known.done))
+    }
+
+    /// The items held that the inbox does not: read by their key.
+    pub(super) fn fetched_keys(&self) -> Vec<ItemKey> {
+        self.items
+            .borrow()
+            .iter()
+            .filter(|(_, known)| !known.in_inbox)
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    /// Takes `items` read by their key (or changed since): each one the inbox does not hold joins
+    /// the directory, or its snapshot is replaced. `true` when items were learned.
+    pub(super) fn set_fetched(&self, items: &[Item], cx: &mut App) -> bool {
+        let mut changed = Vec::new();
+        let mut learned = false;
+        {
+            let mut map = self.items.borrow_mut();
+            for item in items {
+                let Some(snapshot) = self.snapshot(&item.key, item.item_type, item.state, item.title.clone().into())
+                else {
+                    continue;
+                };
+                match map.get_mut(&item.key) {
+                    // The inbox's row is what shows it.
+                    Some(known) if known.in_inbox => {}
+                    Some(known) => {
+                        if *known.entity.read(cx) != snapshot {
+                            changed.push((known.entity.clone(), snapshot));
+                        }
+                    }
+                    None => {
+                        learned = true;
+                        let search = format!("{} {}", snapshot.reference, snapshot.title).to_lowercase();
+                        let entity = cx.new(|_| snapshot);
+                        map.insert(
+                            item.key.clone(),
+                            Known {
+                                entity,
+                                in_inbox: false,
+                                done: false,
+                                group: Group::Done,
+                                search,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        for (entity, snapshot) in changed {
+            entity.update(cx, |current, cx| {
+                *current = snapshot;
+                cx.notify();
+            });
+        }
+        learned
     }
 
     /// The items matching `query` (typed after `@`), [`SUGGESTED`] at most.
@@ -128,7 +242,9 @@ impl LiveItems {
             let mut order = Vec::with_capacity(rows.len());
             let mut seen = HashSet::with_capacity(rows.len());
             for row in rows {
-                let Some(snapshot) = self.snapshot(row) else { continue };
+                let Some(snapshot) = self.snapshot(&row.key, row.item_type, row.state, row.title.clone()) else {
+                    continue;
+                };
                 if !seen.insert(row.key.clone()) {
                     continue;
                 }
@@ -136,6 +252,7 @@ impl LiveItems {
                 let search = format!("{} {}", snapshot.reference, snapshot.title).to_lowercase();
                 let group = Group::of(row);
                 if let Some(known) = items.get_mut(&row.key) {
+                    known.in_inbox = true;
                     known.done = row.done;
                     known.group = group;
                     known.search = search;
@@ -149,6 +266,7 @@ impl LiveItems {
                         row.key.clone(),
                         Known {
                             entity,
+                            in_inbox: true,
                             done: row.done,
                             group,
                             search,
@@ -156,7 +274,8 @@ impl LiveItems {
                     );
                 }
             }
-            items.retain(|key, _| seen.contains(key));
+            // What leaves the inbox leaves; what was read by its key stays.
+            items.retain(|key, known| !known.in_inbox || seen.contains(key));
             let forgotten = items.len() < before + learned;
             *self.order.borrow_mut() = order;
             (learned, forgotten)
@@ -186,16 +305,22 @@ impl LiveItems {
         self.revision.set(next_revision());
     }
 
-    /// The picture of `row`; `None` for a kind this build does not know.
-    fn snapshot(&self, row: &Row) -> Option<ItemSnapshot> {
-        let source = *self.sources.iter().find(|source| source.id == row.key.kind())?;
+    /// The picture of item `key`; `None` for a kind this build does not know.
+    fn snapshot(
+        &self,
+        key: &ItemKey,
+        item_type: ItemType,
+        state: ItemState,
+        title: SharedString,
+    ) -> Option<ItemSnapshot> {
+        let source = *self.sources.iter().find(|source| source.id == key.kind())?;
         Some(ItemSnapshot {
-            key: row.key.clone(),
-            item_type: row.item_type,
-            state: row.state,
-            title: row.title.clone(),
-            reference: self.engine.reference(&row.key).into(),
-            state_label: text(&format!("state.{}", row.state.as_str())),
+            key: key.clone(),
+            item_type,
+            state,
+            title,
+            reference: self.engine.reference(key).into(),
+            state_label: text(&format!("state.{}", state.as_str())),
             source,
         })
     }

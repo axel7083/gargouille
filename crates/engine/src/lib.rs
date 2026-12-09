@@ -38,6 +38,7 @@ mod agents;
 mod attention;
 mod config;
 mod details;
+mod fetch;
 mod git;
 mod handle;
 mod inbox;
@@ -61,7 +62,7 @@ use gargouille_model::agent::{
     PermissionAnswer, PromptContent, PromptError, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionKey,
     SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, TranscriptEntry, Window,
 };
-use gargouille_model::{Action, Care, ItemKey, Timestamp};
+use gargouille_model::{Action, Care, Item, ItemKey, Timestamp};
 use gargouille_source::{Account, Auth, ConnectionConfig, Connector, Quota, Receipt, SourceKind};
 use gargouille_store::Store;
 use serde_json::Value;
@@ -382,6 +383,8 @@ pub(crate) struct Shared {
     /// Held by a feed's read from looking at its connection's other feeds until the connection's
     /// state is stored and told, by connection: the store and the status say the same.
     connection_locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Items read by their key: what is being read, what was not found lately.
+    fetches: fetch::Fetches,
     /// Tests only: a feed read fine stops here before it stores its outcome, says it did, and
     /// waits to be let go on.
     #[cfg(test)]
@@ -514,6 +517,7 @@ impl Engine {
             details_wake: tokio::sync::Notify::new(),
             started_at: Timestamp(Timestamp::now().0 - NOTIFY_GRACE_MS),
             connection_locks: std::sync::Mutex::default(),
+            fetches: fetch::Fetches::default(),
             #[cfg(test)]
             hold_store_poll: std::sync::Mutex::default(),
             config_warnings,
@@ -589,7 +593,22 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { views::rows(&shared, id).await }))
     }
 
-    /// One item as the item panel shows it: its row, its cached details, its actions.
+    /// Item `key`: stored, or read from its source by its key and stored, for what names an item
+    /// no feed brought (a linked item, a reference, a pasted link). It joins no feed, so no inbox
+    /// group; the change is published. `None` when no connection reads it, its source does not
+    /// have it, or it is not read now: being read, not found lately, its connection's quota spent
+    /// or unreachable (see the `fetch` module's bounds).
+    pub fn fetch_item(&self, key: ItemKey) -> Handle<Option<Item>> {
+        self.spawn(move |shared| Box::pin(async move { fetch::item(&shared, key).await }))
+    }
+
+    /// The stored items among `keys`, in their order, feeds' or fetched; never reads a source.
+    pub fn stored_items(&self, keys: Vec<ItemKey>) -> Handle<Vec<Item>> {
+        self.spawn(move |shared| Box::pin(async move { fetch::stored(&shared, keys).await }))
+    }
+
+    /// One item as the item panel shows it: its row, its cached details, its actions. An item no
+    /// feed lists ([`Engine::fetch_item`]) has a row of its own, in no feed.
     pub fn item(&self, key: ItemKey) -> Handle<Option<ItemView>> {
         self.spawn(move |shared| Box::pin(async move { inbox::item(&shared, key).await }))
     }

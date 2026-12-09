@@ -208,6 +208,16 @@ async fn board_cards(
     Ok((issues, quota))
 }
 
+/// Ticket `key` (`OCPBUGS-7`), read with the fields a feed reads; `None` when it is not there.
+pub(crate) async fn ticket(connector: &JiraConnector, key: &str) -> Result<Option<Item>> {
+    let request = Request::get(format!("/issue/{key}")).query("fields", FIELDS);
+    match connector.read.send(request).await {
+        Ok(response) => Ok(Some(item(connector, response.json()?))),
+        Err(Error::NotFound) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn item(connector: &JiraConnector, issue: api::Issue) -> Item {
     let fields = issue.fields;
     let state = match fields

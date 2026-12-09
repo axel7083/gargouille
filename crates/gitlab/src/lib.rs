@@ -27,6 +27,8 @@ use gargouille_source::{
 
 /// The kind's id, in `sources.toml` and in item keys.
 pub const KIND: &str = "gitlab";
+/// The most segments a project's path has: GitLab nests groups 20 deep, the project under them.
+const MAX_DEPTH: usize = 21;
 
 /// How often a running pipeline is re-read while a panel shows it.
 const LIVE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
@@ -149,7 +151,7 @@ impl SourceKind for GitLab {
         let mut parts = item.split(['/', '#', '?']);
         let (kind, iid) = (parts.next()?, parts.next()?.parse().ok()?);
         let host = host.to_ascii_lowercase();
-        if project.is_empty() || project.split('/').any(str::is_empty) {
+        if !gargouille_source::is_safe_path(project, 2..=MAX_DEPTH) {
             return None;
         }
         match kind {
@@ -182,6 +184,28 @@ impl std::fmt::Debug for GitLabConnector {
 }
 
 impl GitLabConnector {
+    /// Item `key` (a merge request or an issue), read from its own endpoint. Nothing when it is
+    /// not there, or not of this connection's host.
+    async fn read_item(&self, key: &ItemKey) -> Result<Vec<Item>> {
+        let (segment, item_type, iid) = match *key.item() {
+            ItemRef::Change(iid) => ("merge_requests", gargouille_model::ItemType::MergeRequest, iid),
+            ItemRef::Issue(iid) => ("issues", gargouille_model::ItemType::Issue, iid),
+            ItemRef::Ticket(_) => return Ok(Vec::new()),
+        };
+        // The key may come from untrusted text: a project's path (groups nest), no dot segment.
+        if key.kind() != KIND || key.host() != self.host || !gargouille_source::is_safe_path(key.path(), 2..=MAX_DEPTH)
+        {
+            return Ok(Vec::new());
+        }
+        let path = format!("/projects/{}/{segment}/{iid}", project_id(key.path()));
+        let target: api::Target = match self.read.send(Request::get(path)).await {
+            Ok(response) => response.json()?,
+            Err(Error::NotFound) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        Ok(vec![feeds::item(self, item_type, key.path(), target)])
+    }
+
     /// A connector for `connection` on `host` (`gitlab.com`), reading through `read` and writing
     /// through `write`.
     #[must_use]
@@ -332,8 +356,10 @@ impl Connector for GitLabConnector {
 
     fn lookup<'a>(&'a self, query: &'a Lookup) -> BoxFuture<'a, Result<Vec<Item>>> {
         Box::pin(async move {
-            let Lookup::Branch { repository, branch } = query else {
-                return Err(Error::Unsupported);
+            let (repository, branch) = match query {
+                Lookup::Branch { repository, branch } => (repository, branch),
+                Lookup::Reference(key) => return self.read_item(key).await,
+                Lookup::Search(_) => return Err(Error::Unsupported),
             };
             let requests: Vec<api::Target> = self
                 .read

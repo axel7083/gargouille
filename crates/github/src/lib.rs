@@ -159,6 +159,9 @@ impl SourceKind for GitHub {
         let host = host.as_str();
         let number = number.parse().ok()?;
         let path = format!("{owner}/{repo}");
+        if !gargouille_source::is_safe_path(&path, 2..=2) {
+            return None;
+        }
         match kind {
             "pull" => Some(ItemKey::change(KIND, host, &path, number)),
             "issues" => Some(ItemKey::issue(KIND, host, &path, number)),
@@ -295,8 +298,10 @@ impl Connector for GitHubConnector {
 
     fn lookup<'a>(&'a self, query: &'a Lookup) -> BoxFuture<'a, Result<Vec<Item>>> {
         Box::pin(async move {
-            let Lookup::Branch { repository, branch } = query else {
-                return Err(Error::Unsupported);
+            let (repository, branch) = match query {
+                Lookup::Branch { repository, branch } => (repository, branch),
+                Lookup::Reference(key) => return self.read_item(key).await,
+                Lookup::Search(_) => return Err(Error::Unsupported),
             };
             // GitHub names a head `owner:branch`: the repository's own branches, not a fork's.
             let owner = repository.split('/').next().unwrap_or_default();
@@ -341,6 +346,51 @@ impl Connector for GitHubConnector {
 }
 
 impl GitHubConnector {
+    /// Item `key`, read from its own endpoint: an issue's number may be a pull request's, read
+    /// as one then. Nothing when it is not there, or not of this connection's host.
+    async fn read_item(&self, key: &ItemKey) -> Result<Vec<Item>> {
+        let (ItemRef::Change(number) | ItemRef::Issue(number)) = *key.item() else {
+            return Ok(Vec::new());
+        };
+        // The key may come from untrusted text: `owner/repo`, nothing that leaves it.
+        if key.kind() != KIND || key.host() != self.host || !gargouille_source::is_safe_path(key.path(), 2..=2) {
+            return Ok(Vec::new());
+        }
+        let repository = key.path();
+        if matches!(key.item(), ItemRef::Issue(_)) {
+            let Some(issue) = self
+                .read_subject(format!("/repos/{repository}/issues/{number}"))
+                .await?
+            else {
+                return Ok(Vec::new());
+            };
+            if issue.pull_request.is_none() {
+                let item = notifications::subject_item(self, key.clone(), ItemType::Issue, &issue, Timestamp(0));
+                return Ok(vec![item]);
+            }
+        }
+        let Some(pull) = self.read_subject(format!("/repos/{repository}/pulls/{number}")).await? else {
+            return Ok(Vec::new());
+        };
+        let key = ItemKey::change(KIND, &self.host, repository, number);
+        Ok(vec![notifications::subject_item(
+            self,
+            key,
+            ItemType::PullRequest,
+            &pull,
+            Timestamp(0),
+        )])
+    }
+
+    /// The issue or pull request at `path`; `None` when it is not there.
+    async fn read_subject(&self, path: String) -> Result<Option<api::Issue>> {
+        match self.read.send(Request::get(path)).await {
+            Ok(response) => Ok(Some(response.json()?)),
+            Err(Error::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The item of pull request `pull` of `repository`.
     fn pull_item(&self, repository: &str, pull: api::PullSummary) -> Item {
         let state = if pull.merged_at.is_some() {

@@ -458,3 +458,45 @@ fn without_an_account_nothing_is_written() {
     ));
     assert_eq!((read.sent(), write.sent()), (Vec::new(), Vec::new()));
 }
+
+// ----- one item by its key -----
+
+#[test]
+fn a_ticket_is_read_by_its_key() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]));
+
+    let found = block_on(connector.lookup(&gargouille_source::Lookup::Reference(ticket("OCPBUGS-7")))).unwrap();
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].key, ticket("OCPBUGS-7"));
+    assert_eq!(
+        (found[0].state, found[0].title.as_str()),
+        (ItemState::Done, "Console crashes on login")
+    );
+    assert_eq!(found[0].url, "https://acme.atlassian.net/browse/OCPBUGS-7");
+    assert!(
+        read.sent()[0].query.iter().any(|(name, _)| name == "fields"),
+        "only what an item needs"
+    );
+
+    read.on(Method::Get, "/issue/OCPBUGS-8", status(404));
+    let missing = block_on(connector.lookup(&gargouille_source::Lookup::Reference(ticket("OCPBUGS-8")))).unwrap();
+    assert_eq!(missing, Vec::new());
+}
+
+/// A ticket key from untrusted text that is not one reaches no endpoint.
+#[test]
+fn a_ticket_that_is_no_key_is_not_looked_up() {
+    let (connector, read) = connector(Api::Cloud, true);
+    for ticket in ["../myself", "OCPBUGS-7/../../x", "OCPBUGS-7?x=1"] {
+        let found = block_on(connector.lookup(&gargouille_source::Lookup::Reference(ItemKey::ticket(
+            "jira",
+            "acme.atlassian.net",
+            ticket,
+        ))))
+        .unwrap();
+        assert_eq!(found, Vec::new());
+    }
+    assert_eq!(read.sent().len(), 0, "nothing sent");
+}

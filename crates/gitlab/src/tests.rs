@@ -857,3 +857,75 @@ fn open_merge_requests_that_need_me_have_their_pipeline_read_every_ten_minutes()
         "no pipeline"
     );
 }
+
+// ----- one item by its key -----
+
+fn look_up(connector: &GitLabConnector, key: ItemKey) -> Vec<gargouille_model::Item> {
+    block_on(connector.lookup(&gargouille_source::Lookup::Reference(key))).unwrap()
+}
+
+#[test]
+fn a_merge_request_is_read_by_its_key() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/merge_requests/12",
+        ok(fixture!("merge-request-12-item.json"), &[]),
+    );
+
+    let found = look_up(&connector, request(12));
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].key, request(12));
+    assert_eq!(
+        (found[0].item_type, found[0].state, found[0].title.as_str()),
+        (ItemType::MergeRequest, ItemState::Open, "Retry the upload")
+    );
+    assert_eq!(found[0].connection, "work");
+}
+
+#[test]
+fn an_issue_is_read_by_its_key() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/issues/5",
+        ok(fixture!("issue-5.json"), &[]),
+    );
+    let key = ItemKey::issue("gitlab", "gitlab.example.com", "acme/tools/cli", 5);
+
+    let found = look_up(&connector, key.clone());
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].key, key);
+    assert_eq!(
+        (found[0].item_type, found[0].state, found[0].title.as_str()),
+        (ItemType::Issue, ItemState::Closed, "Uploads time out")
+    );
+}
+
+#[test]
+fn an_item_not_found_is_nothing() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/merge_requests/99",
+        status(404),
+    );
+    assert_eq!(look_up(&connector, request(99)), Vec::new());
+}
+
+/// A project's path from untrusted text with a dot segment reaches no endpoint.
+#[test]
+fn a_path_with_dot_segments_is_not_looked_up() {
+    let (connector, read, _) = connector();
+    for path in ["acme/../cli", "acme/tools/..", "acme/%2e%2e/cli"] {
+        let key = ItemKey::change("gitlab", "gitlab.example.com", path, 12);
+        assert_eq!(look_up(&connector, key), Vec::new());
+    }
+    assert_eq!(read.sent().len(), 0, "nothing sent");
+    assert_eq!(
+        GitLab.parse_link("https://gitlab.example.com/acme/../cli/-/merge_requests/12"),
+        None
+    );
+}

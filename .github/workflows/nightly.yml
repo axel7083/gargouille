@@ -15,7 +15,8 @@ concurrency:
   group: nightly
   cancel-in-progress: false
 
-# No job saves a Rust cache: the repository's 10 GB belong to ci.yml's caches on main.
+# No Rust cache: the repository's 10 GB belong to ci.yml's caches on main, and the caches are
+# per job, so none of ci.yml's would match here.
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -37,7 +38,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          cache-save-if: false
+          cache: false
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest
@@ -63,7 +64,7 @@ jobs:
           version: "1"
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          cache-save-if: false
+          cache: false
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest
@@ -97,7 +98,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          cache-save-if: false
+          cache: false
       - name: The packaged app installs, starts and opens its window
         run: cargo xtask smoke --packaged --profile ci
 
@@ -117,7 +118,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          cache-save-if: false
+          cache: false
       - name: An installed 0.0.1 updates itself to 0.0.2, and refuses bad packages
         run: cargo xtask update-e2e
 
@@ -143,7 +144,7 @@ jobs:
           restore-keys: flatpak-
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          cache-save-if: false
+          cache: false
       - name: Build, lint, install and run the Flatpak
         run: cargo xtask flatpak
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -186,8 +187,9 @@ jobs:
   report:
     name: report
     needs: [test, release-channel, smoke, update, flatpak, deny, links]
-    # A job GitHub cancelled (macOS runners, #285) is not a failure of ours.
-    if: failure()
+    # A job GitHub cancelled (macOS runners, #285) is not a failure of ours; a run on another
+    # branch (workflow_dispatch --ref) is its author's to read.
+    if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:

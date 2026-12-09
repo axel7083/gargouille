@@ -56,8 +56,8 @@ pub(super) fn stories() -> Vec<Story> {
     ]
 }
 
-/// The window: an [`AppFrame`] with the title bar, the rail of `place`, the left panel, the centre, the right
-/// panel and the status bar.
+/// The window: an [`AppFrame`] with the title bar, the rail of `place`, the side panel, the centre
+/// (its margin holding what is chosen) and the status bar.
 pub(super) fn frame(
     place: &'static str,
     left: Option<AnyElement>,
@@ -962,8 +962,8 @@ fn views_frame(_: &mut Window, cx: &mut App) -> AnyElement {
     frame("views", Some(list.into_any_element()), board, Some(ticket_details(cx)))
 }
 
-/// Both side panels collapsed: the chat takes the window. The rail brings the list back; the
-/// button at the end of the context brings the details back.
+/// The side panel collapsed, the margin hidden: the chat takes the window. The rail brings the
+/// list back; the button at the end of the context brings the margin back.
 fn collapsed_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     let context = item_context().child(tool("show-details", IconName::PanelRight, "Show the details"));
     let chat = center("chat", "Conversation")

@@ -11,9 +11,8 @@ use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{Space, Width};
 use crate::{Island, Label, PanelHeader, Separator, StatusBar, TabBar, TitleBar};
 
-/// The width of both side panels, one for the whole app: dragging the edge of either resizes
-/// both, so switching places moves nothing. Save it with the app's settings and set it back at
-/// start.
+/// The width of the side panel, one for the whole app, so switching places moves nothing:
+/// dragging its edge resizes it. Save it with the app's settings and set it back at start.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SidePanelWidth(pub Rems);
 
@@ -132,15 +131,15 @@ impl AppFrame {
     }
 }
 
-/// The edge between a side panel and the centre: the gap between them, dragged to resize.
-fn edge<T: 'static>(id: (ElementId, &'static str), value: T) -> impl IntoElement {
+/// The edge between the side panel and the centre: the gap between them, dragged to resize.
+fn edge(id: (ElementId, &'static str)) -> impl IntoElement {
     div()
         .id(id)
         .w(Space::Xs)
         .h_full()
         .flex_shrink_0()
         .cursor_col_resize()
-        .on_drag(value, |_, _, _, cx| cx.new(|_| EmptyView))
+        .on_drag(LeftEdge, |_, _, _, cx| cx.new(|_| EmptyView))
 }
 
 impl RenderOnce for AppFrame {
@@ -157,7 +156,7 @@ impl RenderOnce for AppFrame {
                     SidePanelWidth::set_pixels(event.event.position.x - event.bounds.left(), window, cx);
                 })
                 .child(div().w(width).h_full().child(panel))
-                .child(edge((self.id.clone(), "left-edge"), LeftEdge))
+                .child(edge((self.id.clone(), "left-edge")))
         });
         let center_id = (self.id.clone(), "center");
         (div()

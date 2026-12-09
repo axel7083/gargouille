@@ -5,7 +5,7 @@ use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, FontWeight, Pixels, Role, SharedString, TestSupportExt as _, Window, div};
 
-use super::{ItemIcon, ItemMark, StateTag};
+use super::{ItemMark, StateTag};
 use crate::keyboard;
 use crate::live::{self, ItemSnapshot};
 use crate::theme::ActiveSurfaces as _;
@@ -142,7 +142,8 @@ impl RenderOnce for ItemChip {
             .when(!self.plain, |chip| chip.cursor_pointer())
             .flex()
             .items_center()
-            .gap(Space::Xxs)
+            // Room for the source's mark, over its icon's corner.
+            .gap(Space::Xs)
             .px(Space::Xxs)
             .rounded(radius)
             .bg(surface)
@@ -159,7 +160,8 @@ impl RenderOnce for ItemChip {
                 chip.track_focus(&focus)
                     .when(ring, |chip| chip.focus_ring_style(window, cx))
             })
-            .child(ItemIcon::new(item.item_type, item.state))
+            // As on rows, tabs and suggestions: what it is, and where it comes from.
+            .child(ItemMark::new(item.item_type, item.state, item.source))
             .when_some(self.line, |chip, (font_size, line_height)| {
                 chip.text_size(font_size).line_height(line_height)
             })

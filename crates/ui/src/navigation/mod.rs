@@ -9,6 +9,7 @@ mod sidebar;
 mod structure;
 mod tabs;
 mod title_bar;
+mod view_switch;
 
 pub use frame::{AppFrame, Document, DocumentHead, SidePanel, SidePanelWidth};
 pub use grouped::{GroupedList, ListGroup};
@@ -20,3 +21,4 @@ pub use sidebar::{Sidebar, SidebarGroup, SidebarItem};
 pub use structure::{Breadcrumb, Collapsible, Resizable, StatusBar, Toolbar};
 pub use tabs::{Tab, TabBar, TabVariant};
 pub use title_bar::{TitleBar, WindowControlLabels};
+pub use view_switch::ViewSwitch;

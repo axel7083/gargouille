@@ -39,7 +39,7 @@ no async runtime (`cargo xtask check-deps`).
 ```
 engine.changes() ──▶ one task (state::Bridge): collect what arrived, ask the engine for the
                      touched lists, open items and open sessions, then apply them all in ONE update:
-                       ├ LiveQuery (a list: the inbox, done too) ── rows replaced ─▶ notify
+                       ├ LiveQuery (a list: the inbox, done too; each search of it) ── rows replaced ─▶ notify
                        ├ ItemModel (an open item, one each)     ── view replaced ─▶ notify
                        ├ LiveItems (an Entity<ItemSnapshot> per item, from the same rows;
                        │            the reference context)      ── changed ones replaced ─▶ notify
@@ -52,7 +52,12 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
   `LiveQuery` and groups its rows when it changes, never while rendering. The inbox's
   `LiveQuery` holds every item, done or not (`InboxQuery { include_done: true }`): its view
   sorts them into its groups (`inbox::Group`), and draws only the open groups' rows, a page at a
-  time (`inbox::PAGE`, "Show more" for the next).
+  time (`inbox::PAGE`, "Show more" for the next). Searched (its header's Filter), the inbox shows
+  a `LiveQuery` of its own (`Bridge::search`, an `InboxQuery` with a `gargouille_engine::Search`):
+  the engine matches the stored items (in memory, over the rows it merges anyway: no full-text
+  index for an inbox of a few thousand items), and the bridge reads it again with the inbox
+  until the view drops it. The views' filter field parses with the same `Search`, over the
+  items the view already holds.
 - **An open item is one `Entity<ItemModel>`**, shared by every panel showing it; it is dropped
   with the last panel. Opening it reads it, then asks the source for its details, which come
   back as a change.

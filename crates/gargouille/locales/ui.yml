@@ -69,7 +69,7 @@ views.page.empty.description:
 views.page.no_match.title:
   en: Nothing matches
 views.page.no_match.description:
-  en: No title or reference has every word of the filter.
+  en: No item has every word of the filter.
 views.group.ready:
   en: Ready for review
 views.group.open:
@@ -198,6 +198,14 @@ inbox.empty.title:
   en: Nothing here
 inbox.empty.description:
   en: New notifications show up here as your sources are read.
+inbox.search:
+  en: Search
+inbox.filter:
+  en: Search the inbox
+inbox.no_match.title:
+  en: Nothing matches
+inbox.no_match.description:
+  en: "No item has every word of the search. Qualifiers: repo:, author:, label:, reason:, is:, from:; a - before one leaves out what it matches."
 item.panel:
   en: Item
 item.loading:

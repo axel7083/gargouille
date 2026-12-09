@@ -2,7 +2,7 @@
 //! ([`ViewList`]), and each open view's items ([`ViewModel`]), read again in the change batch
 //! that touches the inbox, as the inbox's own rows are.
 
-use gargouille_engine::{BoardCard, Engine, ViewId, ViewInfo, ViewRow};
+use gargouille_engine::{BoardCard, Engine, InboxRow, ViewId, ViewInfo, ViewRow};
 use gargouille_model::{ItemState, Timestamp};
 use gpui_kit::{Context, SharedString};
 
@@ -60,6 +60,8 @@ pub struct ViewItem {
     pub time: (SharedString, SharedString),
     /// Its card, in a board's view.
     pub card: Option<BoardCard>,
+    /// What the engine knows of it, which the filter field's search matches.
+    pub facts: InboxRow,
 }
 
 impl ViewItem {
@@ -91,6 +93,7 @@ impl ViewItem {
                 crate::item::full_time(item.updated_at),
             ),
             card: row.card.clone(),
+            facts: row.row.clone(),
         }
     }
 }

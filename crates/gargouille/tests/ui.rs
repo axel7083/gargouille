@@ -8188,3 +8188,57 @@ fn a_rows_menu_opens_its_item_in_its_tab(cx: &mut TestAppContext) {
     .unwrap();
     assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#2".to_owned(), true)));
 }
+
+#[gpui_kit::test]
+fn nothing_else_is_sent_while_the_first_message_waits_for_its_items(cx: &mut TestAppContext) {
+    use gargouille_model::agent::{Entry, MessageRole, PromptContent};
+
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let (model, panel) = (session_model(cx, &workspace, key), session_panel(cx, &workspace, key));
+    let users = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            model
+                .read(cx)
+                .entries()
+                .iter()
+                .filter_map(|entry| match &entry.entry {
+                    Entry::Message {
+                        role: MessageRole::User,
+                        text,
+                        ..
+                    } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    // What the first message gives about its items is still being read.
+    let (items, read) = futures::channel::oneshot::channel::<Vec<PromptContent>>();
+    cx.update(|cx| {
+        panel.update(cx, |panel, cx| {
+            panel.send_first(
+                "first".into(),
+                async move { Ok::<_, gargouille_engine::Error>(read.await.unwrap_or_default()) },
+                cx,
+            );
+        });
+    });
+
+    send(cx, window, &workspace, key, "second");
+    cx.run_until_parked();
+    let field = cx.update(|cx| panel.read(cx).composer().read(cx).input().read(cx).value().to_string());
+    assert_eq!(field, "second", "kept in the field");
+    assert!(users(cx).is_empty(), "nothing sent before the first message");
+
+    items.send(Vec::new()).unwrap();
+    wait_until(cx, window, |_, cx| {
+        model.read(cx).entries().iter().any(
+            |entry| matches!(&entry.entry, Entry::Message { role: MessageRole::User, text, .. } if text == "first"),
+        )
+    });
+    assert_eq!(users(cx), ["first"]);
+}

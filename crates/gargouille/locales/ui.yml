@@ -1072,6 +1072,8 @@ session.background.other_detail:
   en: Gargouille cannot show or stop it.
 session.waiting:
   en: "%{agent} waits for your answer above"
+session.preparing:
+  en: Reading the items for your first message…
 session.detached:
   en: This session is detached from its agent. Resume it to write.
 session.closed:

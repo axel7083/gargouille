@@ -24,4 +24,4 @@ pub use section::{
 };
 pub use source::SourceIdentity;
 pub use time::{Quota, Revision, Timestamp};
-pub use untrusted::{defang, fence};
+pub use untrusted::{defang, fence, is_web_url};

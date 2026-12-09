@@ -49,6 +49,8 @@ struct Script {
     /// The sections every details read answers once `details` is empty; a fact (`base: main`) when
     /// `None`.
     details_always: Mutex<Option<Vec<Section>>>,
+    /// Details are never answered.
+    details_hang: Mutex<bool>,
 }
 
 /// What a poll reports (each part's entries, and whether they are the whole feed), then its
@@ -190,7 +192,11 @@ impl Connector for FakeConnector {
         let next = self.0.details.lock().unwrap().pop_front();
         let gate = self.0.details_gate.lock().unwrap().take();
         let always = self.0.details_always.lock().unwrap().clone();
-        Box::pin(async {
+        let hangs = *self.0.details_hang.lock().unwrap();
+        Box::pin(async move {
+            if hangs {
+                futures::future::pending::<()>().await;
+            }
             if let Some(gate) = gate {
                 let _ = gate.await;
             }
@@ -2056,8 +2062,8 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
 }
 
 mod background;
-mod details;
 mod context;
+mod details;
 mod git;
 mod prompt;
 mod providers;

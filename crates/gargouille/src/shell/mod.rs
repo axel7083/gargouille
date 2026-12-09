@@ -22,7 +22,6 @@ use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
 use std::rc::Rc;
 
 use gargouille_engine::ViewId;
-use gargouille_model::agent::PromptContent;
 use gargouille_ui::{
     AppFrame, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ContextChip, ConversationStart, Document,
     DocumentHead, DropdownMenu, Empty, IconName, ItemIcon, ItemMark, Menu, MenuItem, PanelHeader, Prompt, Rail,
@@ -31,7 +30,7 @@ use gargouille_ui::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, Role, SharedString, Subscription, Task,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, Role, SharedString, Subscription,
     TestSupportExt as _, WeakEntity, Window, div,
 };
 
@@ -144,8 +143,6 @@ struct ItemTab {
     conversation: Option<Conversation>,
     start: Start,
     page: Page,
-    /// The first message on its way, with the items it gives the agent.
-    sending: Option<Task<()>>,
     _model: Subscription,
     /// The sessions: one about the item, started elsewhere, shows here.
     _sessions: Subscription,
@@ -616,7 +613,6 @@ impl Shell {
                 _send: send,
             },
             page: Page::default(),
-            sending: None,
             _model: observe,
             _sessions: sessions,
         })));
@@ -712,17 +708,10 @@ impl Shell {
             }
         }
         let (panel, session) = (conversation.panel.clone(), conversation.key);
-        tab.sending = Some(cx.spawn(async move |_, cx| {
-            // Each item's page, and the item itself when the agent takes embedded context.
-            let context = engine.item_context(session, items).await.unwrap_or_else(|error| {
-                tracing::warn!(%session, "cannot give the agent its items: {error}");
-                Vec::new()
-            });
-            let blocks = std::iter::once(PromptContent::Text(prompt.text))
-                .chain(context)
-                .collect();
-            panel.update(cx, |panel, cx| panel.send_prompt(blocks, cx));
-        }));
+        // Each item's page, and the item itself when the agent takes embedded context; the panel
+        // holds the message (and what is written meanwhile) until they are read.
+        let context = engine.item_context(session, items);
+        panel.update(cx, |panel, cx| panel.send_first(prompt.text, context, cx));
     }
 
     /// Opens session `key` in a tab, or brings forward the tab showing it.

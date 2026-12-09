@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gargouille_engine::{
-    AgentsConfig, ConfiguredProvider, ConnectionStatus, Engine, SourcesConfig, SourcesFile, account,
+    AgentsConfig, ConfiguredProvider, ConnectionCheck, ConnectionStatus, Engine, SourcesConfig, SourcesFile, account,
 };
 use gargouille_model::Timestamp;
 use gargouille_source::{Auth, ConnectionConfig, FeedConfig, TokenUse};
@@ -35,7 +35,7 @@ use gpui_kit::{App, Context, Entity, SharedString, Subscription, Task, WeakEntit
 
 use self::agents::AgentCheck;
 pub use self::agents::{add_agent, confirm_remove_agent};
-pub use self::connection::{add_connection, replace_token};
+pub use self::connection::{add_connection, replace_token, write_token};
 pub use self::feeds::add_feed;
 pub use self::page::SettingsPageView;
 use self::providers::ProviderCheck;
@@ -134,12 +134,9 @@ enum Token {
 enum Check {
     /// Being asked.
     Checking,
-    /// Its login and whether it can act, and when that was said.
-    Signed {
-        login: SharedString,
-        can_write: bool,
-        at: Timestamp,
-    },
+    /// What its tokens are and may do (the write token's when one is stored), and when that
+    /// was said.
+    Signed { check: ConnectionCheck, at: Timestamp },
     /// The source could not tell: why.
     Failed(SharedString),
 }
@@ -153,6 +150,8 @@ pub struct Settings {
     /// What `sources.toml` says, or why it cannot be read.
     sources: Result<SourcesConfig, SharedString>,
     tokens: HashMap<String, Token>,
+    /// The connections with a write token in the vault.
+    write_tokens: HashSet<String>,
     /// The running engine and its status, when it started.
     engine: Option<(Arc<Engine>, Entity<SyncStatus>)>,
     /// Who each connection's token belongs to, asked to the running engine.
@@ -202,6 +201,7 @@ impl Settings {
             workspace,
             sources: Err(SharedString::default()),
             tokens: HashMap::new(),
+            write_tokens: HashSet::new(),
             engine: None,
             checks: HashMap::new(),
             checking: HashMap::new(),
@@ -306,9 +306,13 @@ impl Settings {
             .collect();
         let vault = Arc::clone(&self.setup.vault);
         self.lookup = Some(cx.spawn(async move |settings, cx| {
-            let mut tokens = HashMap::new();
+            let (mut tokens, mut write_tokens) = (HashMap::new(), HashSet::new());
             for (id, needs) in asks {
                 let token = if needs {
+                    let name = account(&id, TokenUse::Write);
+                    if off_the_ui(&vault, move |vault| vault.has(name)).await == Ok(true) {
+                        write_tokens.insert(id.clone());
+                    }
                     let name = account(&id, TokenUse::Read);
                     match off_the_ui(&vault, move |vault| vault.has(name)).await {
                         Ok(true) => Token::Stored,
@@ -321,6 +325,7 @@ impl Settings {
             }
             let _ = settings.update(cx, |settings, cx| {
                 settings.tokens = tokens;
+                settings.write_tokens = write_tokens;
                 settings.lookup = None;
                 cx.notify();
             });
@@ -349,11 +354,19 @@ impl Settings {
             let outcome = call.await;
             let _ = settings.update(cx, |settings, cx| {
                 let check = match outcome {
-                    Ok(account) => Check::Signed {
-                        login: account.login.into(),
-                        can_write: account.can_write,
-                        at: Timestamp::now(),
-                    },
+                    Ok(check) => {
+                        // The check read the keychain: whether a write token is there is known
+                        // anew.
+                        if check.write.is_some() {
+                            settings.write_tokens.insert(key.clone());
+                        } else {
+                            settings.write_tokens.remove(&key);
+                        }
+                        Check::Signed {
+                            check,
+                            at: Timestamp::now(),
+                        }
+                    }
                     Err(error) => Check::Failed(error.to_string().into()),
                 };
                 settings.checking.remove(&key);
@@ -459,6 +472,29 @@ impl Settings {
         }));
     }
 
+    /// Removes connection `id`'s write token: it acts with its read token again.
+    fn remove_write_token(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let vault = Arc::clone(&self.setup.vault);
+        let id = id.to_owned();
+        self.removing = Some(cx.spawn_in(window, async move |settings, cx| {
+            let removed = vault.delete(account(&id, TokenUse::Write)).await;
+            let _ = settings.update_in(cx, |settings, window, cx| {
+                settings.removing = None;
+                match removed {
+                    Ok(()) => settings.changed(cx),
+                    Err(error) => push_notification(
+                        window,
+                        cx,
+                        Notification::new(
+                            AlertVariant::Destructive,
+                            format!("{}: {error}", text("settings.error.keychain")),
+                        ),
+                    ),
+                }
+            });
+        }));
+    }
+
     /// Removes feed `id`; its connection stays.
     fn remove_feed(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let removed = SourcesFile::open(&self.setup.sources).and_then(|mut file| {
@@ -494,6 +530,28 @@ pub fn confirm_remove(settings: &Entity<Settings>, id: &str, window: &mut Window
         .destructive()
         .on_confirm(move |window, cx| {
             let _ = settings.update(cx, |settings, cx| settings.remove_connection(&id, window, cx));
+        })
+    });
+}
+
+/// Asks before removing connection `id`'s write token from `settings`, then removes it.
+pub fn confirm_remove_write_token(settings: &Entity<Settings>, id: &str, window: &mut Window, cx: &mut App) {
+    let host = settings
+        .read(cx)
+        .connection(id)
+        .map_or_else(|| id.to_owned(), |connection| host(&connection.url));
+    let (settings, id) = (settings.downgrade(), id.to_owned());
+    open_alert_dialog(window, cx, move |_, _| {
+        let (settings, id) = (settings.clone(), id.clone());
+        AlertDialog::new(
+            rust_i18n::t!("settings.write_token.remove.title", connection = host).into_owned(),
+            text("settings.write_token.remove.description"),
+            text("settings.remove.ok"),
+            text("dialog.cancel"),
+        )
+        .destructive()
+        .on_confirm(move |window, cx| {
+            let _ = settings.update(cx, |settings, cx| settings.remove_write_token(&id, window, cx));
         })
     });
 }

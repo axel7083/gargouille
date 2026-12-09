@@ -250,8 +250,9 @@ impl Connector for JiraConnector {
             Ok(Account {
                 login: user.display_name,
                 // Jira tokens carry the account's permissions, not scopes.
-                scopes: Vec::new(),
-                can_write: true,
+                scopes: gargouille_source::Scopes::NotListed,
+                missing_to_read: Vec::new(),
+                missing_to_write: Vec::new(),
             })
         })
     }

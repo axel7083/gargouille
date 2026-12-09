@@ -9,8 +9,8 @@ use gargouille_model::{
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
-    Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Secrets, SourceKind as _, Target,
-    TokenUse, Unreported,
+    Account, Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Scopes, Secrets,
+    SourceKind as _, Target, TokenUse, Unreported,
 };
 
 use crate::{GitHub, GitHubConnector, api_base};
@@ -596,31 +596,67 @@ fn a_connection_without_an_account_is_not_asked_who_it_is() {
     assert!(read.sent().is_empty() && write.sent().is_empty(), "nothing is asked");
 }
 
+/// The account of a token answering `GET /user` with `scopes` in `X-OAuth-Scopes` (none: no
+/// header, a fine-grained token).
+fn account_with(scopes: Option<&str>) -> Account {
+    let headers: Vec<(&str, &str)> = scopes.map(|scopes| ("x-oauth-scopes", scopes)).into_iter().collect();
+    let (github, read, _) = connector();
+    read.on(Method::Get, "/user", ok(r#"{"login": "me", "type": "User"}"#, &headers));
+    block_on(github.account()).unwrap()
+}
+
 #[test]
-fn the_account_reports_the_scopes_and_whether_the_write_token_can_write() {
-    let user = |scopes: Option<&str>| {
-        let headers: Vec<(&str, &str)> = scopes.map(|scopes| ("x-oauth-scopes", scopes)).into_iter().collect();
-        ok(r#"{"login": "me", "type": "User"}"#, &headers)
-    };
-    let (github, read, write) = connector();
-    read.on(Method::Get, "/user", user(Some("notifications, read:org")));
-    write.on(Method::Get, "/user", user(Some("repo")));
-    let account = block_on(github.account()).unwrap();
+fn a_classic_token_with_repo_reads_and_writes() {
+    let account = account_with(Some("repo, read:org"));
     assert_eq!(account.login, "me");
-    assert_eq!(account.scopes, ["notifications", "read:org"]);
-    assert!(account.can_write, "the write token has repo");
+    assert_eq!(account.scopes, Scopes::Listed(vec!["repo".into(), "read:org".into()]));
+    assert!(account.can_read());
+    assert_eq!(account.can_write(), Some(true));
+    assert!(account.missing_to_read.is_empty() && account.missing_to_write.is_empty());
+}
 
-    // A classic token with no scope at all cannot write.
-    let (github, read, write) = connector();
-    read.on(Method::Get, "/user", user(Some("")));
-    write.on(Method::Get, "/user", user(Some("")));
-    assert!(!block_on(github.account()).unwrap().can_write);
+#[test]
+fn a_classic_token_without_repo_reads_only_and_says_what_it_lacks() {
+    let account = account_with(Some("notifications, read:org"));
+    assert!(account.can_read());
+    assert_eq!(account.can_write(), Some(false));
+    assert_eq!(account.missing_to_write, ["repo"]);
+    // public_repo acts on public repositories: enough to write.
+    assert_eq!(account_with(Some("notifications, public_repo")).can_write(), Some(true));
+}
 
-    // A fine-grained token says nothing: it can do what it was given.
+#[test]
+fn a_classic_token_without_any_scope_neither_reads_nor_writes() {
+    let account = account_with(Some(""));
+    assert_eq!(account.scopes, Scopes::Listed(Vec::new()));
+    assert!(!account.can_read());
+    assert_eq!(account.can_write(), Some(false), "not \"can write\"");
+    assert_eq!(account.missing_to_read, ["notifications"]);
+    assert_eq!(account.missing_to_write, ["repo"]);
+}
+
+#[test]
+fn a_fine_grained_token_lists_no_scopes_and_is_not_guessed() {
+    let account = account_with(None);
+    assert_eq!(account.scopes, Scopes::FineGrained);
+    assert_eq!(account.can_write(), None, "it does not say");
+    assert!(account.missing_to_read.is_empty() && account.missing_to_write.is_empty());
+}
+
+#[test]
+fn the_account_is_asked_with_the_read_token_only() {
     let (github, read, write) = connector();
-    read.on(Method::Get, "/user", user(None));
-    write.on(Method::Get, "/user", user(None));
-    assert!(block_on(github.account()).unwrap().can_write);
+    read.on(
+        Method::Get,
+        "/user",
+        ok(r#"{"login": "me", "type": "User"}"#, &[("x-oauth-scopes", "repo")]),
+    );
+    block_on(github.account()).unwrap();
+    assert!(
+        write.sent().is_empty(),
+        "a write token is checked through a connector of its own"
+    );
+    assert!(GitHub.writes(), "the settings offer a write token");
 }
 
 #[test]

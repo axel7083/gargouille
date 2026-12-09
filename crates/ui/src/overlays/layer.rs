@@ -39,6 +39,9 @@ pub enum PopoverSide {
     Below,
     /// Over it, its start edges aligned: a list over a field at the bottom of a window.
     Above,
+    /// Under it, its end edges aligned: what a button at the end of a toolbar opens, so that
+    /// it stays in the window.
+    BelowEnd,
 }
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -154,6 +157,7 @@ impl RenderOnce for Popover {
             .anchor(match self.side {
                 PopoverSide::Below => Anchor::TopLeft,
                 PopoverSide::Above => Anchor::BottomLeft,
+                PopoverSide::BelowEnd => Anchor::TopRight,
             })
             .default_open(self.default_open)
             .when_some(self.open, KitPopover::open)

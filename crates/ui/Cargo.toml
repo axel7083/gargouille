@@ -115,3 +115,8 @@ required-features = ["test-support"]
 [[test]]
 name = "forms"
 required-features = ["test-support"]
+
+# Reviewing a change: its files, its commits, its diff, used from the keyboard and the pointer.
+[[test]]
+name = "review"
+required-features = ["test-support"]

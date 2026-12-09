@@ -636,6 +636,8 @@ settings.agent.provider.about:
   en: "%{form} · %{models}, as the provider lists them"
 settings.agent.no_provider:
   en: "%{agent} cannot use a provider of Gargouille's."
+settings.agent.no_provider_listed:
+  en: "%{agent} lists no provider Gargouille can set."
 settings.agent.no_compatible:
   en: "None of Gargouille's AI providers speaks an API form %{agent} takes (%{forms})."
 settings.agent.unchecked:

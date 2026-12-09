@@ -401,15 +401,15 @@ pub(super) fn model_access(checked: &CheckedAgent, name: &str) -> String {
         )
         .into_owned(),
         ModelAccess::SignIn(status) => {
-            let state = if status.accounts.is_empty() {
-                match status.state {
-                    SignInState::Authenticated => Some(text("settings.agent.access.signed_in").to_string()),
-                    SignInState::Unauthenticated => Some(text("settings.agent.access.not_signed_in").to_string()),
-                    SignInState::NotRequired => Some(text("settings.agent.access.not_required").to_string()),
-                    SignInState::Unknown => None,
+            // The state decides: an account listed may have expired.
+            let state = match status.state {
+                SignInState::Authenticated if !status.accounts.is_empty() => {
+                    Some(status.accounts.iter().map(account).collect::<Vec<_>>().join("; "))
                 }
-            } else {
-                Some(status.accounts.iter().map(account).collect::<Vec<_>>().join("; "))
+                SignInState::Authenticated => Some(text("settings.agent.access.signed_in").to_string()),
+                SignInState::Unauthenticated => Some(text("settings.agent.access.not_signed_in").to_string()),
+                SignInState::NotRequired => Some(text("settings.agent.access.not_required").to_string()),
+                SignInState::Unknown => None,
             };
             let own = text("settings.agent.own_sign_in").to_string();
             state.map_or(own.clone(), |state| format!("{own} · {state}"))
@@ -429,8 +429,9 @@ pub(super) fn model_access(checked: &CheckedAgent, name: &str) -> String {
 pub(super) fn own_sign_in(report: &AgentReport, name: &str) -> String {
     let state = report.sign_in_status.as_ref().and_then(|status| {
         let accounts: Vec<String> = status.accounts.iter().map(account).collect();
+        // The state decides: an account listed may have expired.
         match status.state {
-            _ if !accounts.is_empty() => {
+            SignInState::Authenticated if !accounts.is_empty() => {
                 Some(rust_i18n::t!("settings.agent.own.signed_in_as", accounts = accounts.join("; ")).into_owned())
             }
             SignInState::Authenticated => Some(text("settings.agent.own.signed_in").to_string()),
@@ -597,6 +598,12 @@ mod tests {
             agent_about(&checked(report(2, Vec::new()), signed), "Codex"),
             "Its own sign-in · ada@acme.example, ChatGPT"
         );
+        let expired = ModelAccess::SignIn(status(SignInState::Unauthenticated, vec![chatgpt()]));
+        assert_eq!(
+            agent_about(&checked(report(2, Vec::new()), expired), "Codex"),
+            "Its own sign-in · not signed in",
+            "the state decides, not the accounts listed"
+        );
         let not_signed = ModelAccess::SignIn(status(SignInState::Unauthenticated, Vec::new()));
         assert_eq!(
             agent_about(&checked(report(2, Vec::new()), not_signed), "Claude"),
@@ -621,6 +628,12 @@ mod tests {
         let mut codex = report(2, Vec::new());
         codex.sign_in_status = Some(status(SignInState::Authenticated, vec![chatgpt()]));
         assert_eq!(own_sign_in(&codex, "Codex"), "Signed in as ada@acme.example, ChatGPT.");
+        codex.sign_in_status = Some(status(SignInState::Unauthenticated, vec![chatgpt()]));
+        assert_eq!(
+            own_sign_in(&codex, "Codex"),
+            "Not signed in.",
+            "an account listed, expired: the state decides"
+        );
         assert_eq!(
             own_sign_in(&report(1, Vec::new()), "OpenCode"),
             "Managed by OpenCode: its providers and logins are set up in OpenCode."

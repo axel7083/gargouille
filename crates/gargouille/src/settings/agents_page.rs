@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gargouille_engine::{AgentConfig, ApiForm, FormTest, ProviderConfig, agent_route};
-use gargouille_model::agent::{AgentReport, CheckedAgent, ModelAccess};
+use gargouille_model::agent::{AgentReport, CheckedAgent, ModelAccess, ProviderForm};
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
@@ -107,8 +107,8 @@ impl SettingsPageView {
         .into_any_element()
     }
 
-    /// One agent's row: its name; how it reaches its model, its version and an old protocol, or
-    /// what is wrong; whether it is the default. A click opens its tab.
+    /// One agent's row: its name; how it reaches its model and an old protocol, or what is
+    /// wrong; whether it is the default. A click opens its tab.
     fn agent_row(&self, settings: &Settings, agent: &AgentConfig, cx: &App) -> Item {
         let id = agent.id.as_str();
         let installed = settings.installed(id);
@@ -221,22 +221,16 @@ impl SettingsPageView {
                 .map(|failure| problem_line("agent-access-problem".into(), failure.into(), cx)),
             _ => None,
         };
-        let Some(offered) = &report.providers else {
-            let only = ItemGroup::new("model-access", text("settings.agent.access")).item(
-                Item::new("agent-own-sign-in")
-                    .size(ItemSize::Sm)
-                    .title(text("settings.agent.own_sign_in"))
-                    .description(own),
-            );
-            return column()
-                .gap(Space::Sm)
-                .child(surface("model-access", text("settings.agent.access"), only, cx))
-                .child(
-                    Label::secondary(rust_i18n::t!("settings.agent.no_provider", agent = agent.name).into_owned())
-                        .id("agent-no-provider"),
-                )
-                .children(failure)
-                .into_any_element();
+        // A provider it lists with no form this version knows is none it can be set to; nor is an
+        // empty list (`providers/list` failed, say).
+        let offered = report.providers.as_ref().filter(|offered| {
+            offered
+                .iter()
+                .flat_map(|listed| &listed.forms)
+                .any(|form| !matches!(form, ProviderForm::Other(_)))
+        });
+        let Some(offered) = offered else {
+            return self.no_choice(settings, agent, report, own, failure, cx);
         };
         let providers = match settings.providers() {
             Some(Ok(providers)) => Some(providers.as_slice()),
@@ -247,19 +241,10 @@ impl SettingsPageView {
             .iter()
             .filter_map(|listed| agent_route(offered, &listed.provider.forms).map(|(_, form)| (&listed.provider, form)))
             .collect();
-        let chosen = agent.provider.as_deref();
         let cards = compatible
             .iter()
             .map(|(provider, form)| self.provider_card(settings, agent, checked, provider, *form));
-        let own_card = {
-            let (entity, id) = (self.settings.clone(), agent.id.clone());
-            ChoiceCard::new("access-own", text("settings.agent.own_sign_in"))
-                .description(own)
-                .selected(chosen.is_none())
-                .on_click(move |window, cx| {
-                    entity.update(cx, |settings, cx| settings.choose_provider(&id, None, window, cx));
-                })
-        };
+        let own_card = self.own_card(agent, own);
         // Said once the providers are listed: none of them speaks a form the agent takes.
         let none = (providers.is_some() && compatible.is_empty()).then(|| {
             let mut forms: Vec<&str> = Vec::new();
@@ -283,6 +268,61 @@ impl SettingsPageView {
             .children(cards)
             .child(own_card)
             .children(none)
+            .children(failure)
+            .into_any_element()
+    }
+
+    /// "Its own sign-in" as a choice, described by `own`: picked when the agent has no provider.
+    fn own_card(&self, agent: &AgentConfig, own: String) -> ChoiceCard {
+        let (entity, id) = (self.settings.clone(), agent.id.clone());
+        ChoiceCard::new("access-own", text("settings.agent.own_sign_in"))
+            .description(own)
+            .selected(agent.provider.is_none())
+            .on_click(move |window, cx| {
+                entity.update(cx, |settings, cx| settings.choose_provider(&id, None, window, cx));
+            })
+    }
+
+    /// The model access of an agent that cannot be set to a provider now (it does not advertise
+    /// `providers`, or lists none it can be set to): its own sign-in, and why there is no choice.
+    /// Still set to one (by hand, or before it went back to ACP 1), it is a choice: the provider,
+    /// picked, and its own sign-in to go back to.
+    fn no_choice(
+        &self,
+        settings: &Settings,
+        agent: &AgentConfig,
+        report: &AgentReport,
+        own: String,
+        failure: Option<Label>,
+        cx: &App,
+    ) -> AnyElement {
+        let why = if report.providers.is_some() {
+            rust_i18n::t!("settings.agent.no_provider_listed", agent = agent.name)
+        } else {
+            rust_i18n::t!("settings.agent.no_provider", agent = agent.name)
+        };
+        let why = Label::secondary(why.into_owned()).id("agent-no-provider");
+        let access = if let Some(chosen) = &agent.provider {
+            let name = settings
+                .provider(chosen)
+                .map_or_else(|| chosen.clone(), |listed| listed.provider.name.clone());
+            column()
+                .gap(Space::Sm)
+                .child(ChoiceCard::new(eid("access-provider", chosen), name).selected(true))
+                .child(self.own_card(agent, own))
+        } else {
+            let only = ItemGroup::new("model-access", text("settings.agent.access")).item(
+                Item::new("agent-own-sign-in")
+                    .size(ItemSize::Sm)
+                    .title(text("settings.agent.own_sign_in"))
+                    .description(own),
+            );
+            column().child(surface("model-access", text("settings.agent.access"), only, cx))
+        };
+        column()
+            .gap(Space::Sm)
+            .child(access)
+            .child(why)
             .children(failure)
             .into_any_element()
     }

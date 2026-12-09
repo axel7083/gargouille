@@ -2580,13 +2580,14 @@ fn provider_of(path: &Path, id: &str) -> Option<String> {
         .and_then(|agent| agent.provider.clone())
 }
 
-/// Opens the Agents tab, waits until `routed` and `old` said what they are.
+/// Opens the Agents tab, waits until `routed` and `old` said what they are, or what is wrong.
 fn open_routed_agents(cx: &mut TestAppContext, window: AnyWindowHandle) {
     click(cx, window, "settings-section-agents");
     wait_until(cx, window, |window, _| {
         ["routed", "old"].iter().all(|id| {
             let about = agent_about(window, id);
-            !about.is_empty() && about != "Checking…" && about != "Not checked yet"
+            (!about.is_empty() && about != "Checking…" && about != "Not checked yet")
+                || window.try_find(format!("agent-problem-{id}")).is_some()
         })
     });
 }
@@ -2712,6 +2713,96 @@ fn an_agent_whose_forms_no_provider_speaks_has_only_its_own_sign_in(cx: &mut Tes
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_agent_listing_no_provider_it_can_be_set_to_has_only_its_own_sign_in(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let path = write_routed_agents(&dir, &setup.vault, false);
+    let mut file = gargouille_engine::AgentsFile::open(&path).unwrap();
+    file.set_agent(&gargouille_engine::NewAgent {
+        id: "empty".into(),
+        name: "Empty".into(),
+        command: fake_agent().display().to_string(),
+        args: ["--protocol", "2", "--providers", "[]"].map(str::to_owned).to_vec(),
+        env: Vec::new(),
+    })
+    .unwrap();
+    file.save().unwrap();
+    let (window, _) = open_settings(cx, setup);
+    open_routed_agents(cx, window);
+    click(cx, window, agent_row("empty"));
+    wait_until(cx, window, |window, _| said(window, "agent-protocol").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("access-own").is_none(), "no choice to make");
+        assert_eq!(window.find("agent-own-sign-in").label(), Some("Its own sign-in"));
+        assert_eq!(
+            said(window, "agent-no-provider").as_deref(),
+            Some("Empty lists no provider Gargouille can set.")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_agent_set_to_a_provider_it_cannot_take_can_go_back_to_its_own_sign_in(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let path = write_routed_agents(&dir, &setup.vault, false);
+    // Written by hand, or before the agent went back to ACP 1.
+    let mut file = gargouille_engine::AgentsFile::open(&path).unwrap();
+    file.set_provider("old", Some("acme")).unwrap();
+    file.save().unwrap();
+    let (window, _) = open_settings(cx, setup);
+    open_routed_agents(cx, window);
+    click(cx, window, agent_row("old"));
+    wait_until(cx, window, |window, _| said(window, "agent-protocol").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("access-provider-acme").selected(), Some(true));
+        let own = window.find("access-own");
+        assert_eq!((own.role(), own.selected()), (Some(Role::RadioButton), Some(false)));
+        let problem = said(window, "agent-access-problem").unwrap_or_default();
+        assert!(
+            problem.contains("does not let Gargouille set its provider"),
+            "{problem}"
+        );
+    })
+    .unwrap();
+
+    click(cx, window, "access-own");
+    wait_until(cx, window, |window, _| window.try_find("agent-own-sign-in").is_some());
+    assert_eq!(provider_of(&path, "old"), None);
+}
+
+#[gpui_kit::test]
+fn an_edited_provider_is_told_again_by_the_agents_through_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    write_routed_agents(&dir, &setup.vault, true);
+    let (window, _) = open_settings(cx, setup);
+    open_routed_agents(cx, window);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            agent_about(window, "routed"),
+            "Through Acme gateway · claude-a, claude-b"
+        );
+    })
+    .unwrap();
+
+    open_providers(cx, window);
+    wait_until(cx, window, |window, _| window.try_find(provider_row("acme")).is_some());
+    let items = menu_items(cx, window, "provider-more-acme");
+    click(cx, window, items[1].1.clone());
+    wait_until(cx, window, |window, _| window.try_find("provider-name-input").is_some());
+    type_in(cx, window, "provider-name-input", " 2");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("provider-name-input").is_none());
+
+    click(cx, window, "settings-section-agents");
+    wait_until(cx, window, |window, _| {
+        agent_about(window, "routed") == "Through Acme gateway 2 · claude-a, claude-b"
+    });
 }
 
 fn write_providers(dir: &TempDir, vault: &Arc<dyn Vault>) -> PathBuf {

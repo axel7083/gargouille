@@ -216,6 +216,17 @@ impl Settings {
             }
         }
         self.list_providers(cx);
+        // What the agents through it said is of the provider as it was: asked again.
+        let through: Vec<String> = self
+            .agents()
+            .iter()
+            .filter(|agent| agent.provider.as_deref() == Some(id))
+            .map(|agent| agent.id.clone())
+            .filter(|agent| self.agent_checks.contains_key(agent))
+            .collect();
+        for agent in through {
+            self.check_agent(&agent, cx);
+        }
     }
 
     /// Removes provider `id`, and its key, through the engine.

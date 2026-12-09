@@ -436,6 +436,11 @@ fn an_unauthorized_subject_does_not_stop_the_others() {
 
 /// Pull request 12 as GitHub serves it: 101 comments, check runs and a commit status.
 fn pull_request_routes(read: &Replay) {
+    pull_request_routes_with(read, fixture!("graphql-pull-12.json"));
+}
+
+/// Pull request 12's routes, `graphql` as GitHub's answer about its merge box.
+fn pull_request_routes_with(read: &Replay, graphql: &str) {
     let last = r#"<https://api.github.com/repositories/1/issues/12/comments?page=3>; rel="last""#;
     let prev = r#"<https://api.github.com/repositories/1/issues/12/comments?page=2>; rel="prev""#;
     // 101 comments: the last page holds one, so the page before it is read too.
@@ -493,7 +498,8 @@ fn pull_request_routes(read: &Replay) {
                 "created_at": "2026-11-30T10:00:00Z", "updated_at": "2026-11-30T10:00:00Z"}]}"#,
             &[("etag", "\"s1\"")],
         ),
-    );
+    )
+    .on(Method::Post, "/graphql", ok(graphql, &[]));
 }
 
 /// Who the token is, and its teams: `core` of the repository's organisation, and a team of
@@ -846,7 +852,7 @@ fn a_pull_request_has_facts_merge_box_reviews_checks_and_comments() {
     assert_eq!((facts[0].value.as_str(), facts[2].value.as_str()), ("main", "+120 −4"));
     assert!(matches!(merge.status, MergeStatus::Blocked(_)));
     assert!(!merge.can_merge);
-    assert_eq!(merge.methods, [MergeMethod::Squash, MergeMethod::Rebase]);
+    assert_eq!(merge.methods, [MergeMethod::Rebase, MergeMethod::Squash]);
     assert_eq!(merge.head_sha, "abc123");
     let reviews: Vec<_> = reviews
         .iter()
@@ -1388,6 +1394,9 @@ fn checks_and_merge(status: MergeStatus, auto_merge: bool, can_update_branch: bo
             auto_merge,
             queue: None,
             auto_merge_allowed: true,
+            requirements: Vec::new(),
+            messages: Vec::new(),
+            delete_branch: None,
         }),
         Section::Checks(vec![
             check("test", "900", CheckConclusion::Failure),
@@ -1409,6 +1418,7 @@ fn a_pull_requests_actions_follow_its_merge_box_and_checks() {
         method,
         head_sha: "abc123".into(),
         message: None,
+        delete_branch: None,
     };
 
     let blocked = checks_and_merge(MergeStatus::Blocked("review".into()), false, true);
@@ -1516,6 +1526,7 @@ fn a_merge_is_for_the_head_commit_seen() {
         method: MergeMethod::Squash,
         head_sha: "abc123".into(),
         message: None,
+        delete_branch: None,
     };
     block_on(connector.perform(&on_pull(pull(12)), &merge)).unwrap();
     assert_eq!(
@@ -1607,6 +1618,7 @@ fn a_pull_requests_writes_are_refused_on_an_issue() {
             method: MergeMethod::Squash,
             head_sha: "abc123".into(),
             message: None,
+            delete_branch: None,
         },
         Action::UpdateBranch { rebase: false },
         Action::ReadyForReview,
@@ -1892,6 +1904,233 @@ fn an_unchanged_search_costs_one_conditional_request() {
         .cloned()
         .unwrap();
     assert_eq!(query.1, "is:pr review-requested:@me");
+}
+
+/// Pull request 12's merge box, read with `graphql` as GitHub's answer about it.
+fn merge_box_with(graphql: &str) -> gargouille_model::Mergeability {
+    let (connector, read, _) = connector();
+    pull_request_routes_with(&read, graphql);
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    sections
+        .into_iter()
+        .find_map(|section| match section {
+            Section::Merge(merge) => Some(merge),
+            _ => None,
+        })
+        .expect("an open pull request has a merge box")
+}
+
+#[test]
+fn a_blocked_merge_box_says_which_of_the_base_branch_rules_it_breaks() {
+    use gargouille_model::{MergeMessage, MergeRequirement, MergeRule, RuleState};
+    let (connector, read, _) = connector();
+    pull_request_routes(&read);
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    let merge = sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Merge(merge) => Some(merge),
+            _ => None,
+        })
+        .unwrap();
+
+    assert_eq!(
+        merge.requirements,
+        [
+            MergeRequirement::new(MergeRule::Approvals { have: 1, need: 2 }, RuleState::Unmet),
+            MergeRequirement::new(
+                MergeRule::NoChangesRequested { by: vec!["bob".into()] },
+                RuleState::Unmet
+            ),
+            MergeRequirement::new(
+                MergeRule::RequiredChecks {
+                    total: 3,
+                    failed: Vec::new(),
+                    pending: vec!["test".into(), "docs".into()],
+                },
+                RuleState::Pending
+            ),
+            MergeRequirement::new(MergeRule::ResolvedConversations { unresolved: 1 }, RuleState::Unmet),
+            MergeRequirement::new(MergeRule::SignedCommits, RuleState::Unmet),
+            MergeRequirement::new(MergeRule::NoConflicts { base: "main".into() }, RuleState::Met),
+        ]
+    );
+    let MergeStatus::Blocked(reason) = &merge.status else {
+        panic!("blocked: {:?}", merge.status);
+    };
+    assert_eq!(
+        reason,
+        "bob asked for changes; 1 more approval needed; 1 conversation not resolved; commits must be signed"
+    );
+    assert!(merge.can_bypass, "an administrator may merge anyway");
+    assert!(!merge.can_merge);
+    assert_eq!(
+        merge.methods,
+        [MergeMethod::Rebase, MergeMethod::Squash],
+        "the user's default method first"
+    );
+    assert_eq!(
+        merge.messages,
+        [MergeMessage {
+            method: MergeMethod::Squash,
+            message: "Add a cache (#12)\n\n* Add a cache\n* Evict the oldest first".into(),
+        }],
+        "the repository's proposed message, for the methods it allows"
+    );
+    assert_eq!(merge.queue, None, "no merge queue");
+    assert_eq!(
+        merge.delete_branch, None,
+        "GitHub deletes the branch as the repository says"
+    );
+    let query = read
+        .sent()
+        .into_iter()
+        .find(|request| request.path.ends_with("/graphql"))
+        .unwrap();
+    assert_eq!(
+        query.body.as_ref().unwrap()["variables"],
+        serde_json::json!({"owner": "acme", "name": "widget", "number": 12})
+    );
+}
+
+#[test]
+fn a_merge_box_reads_without_the_base_branch_rules_when_github_cannot_say_them() {
+    let merge = merge_box_with(r#"{"data": null, "errors": [{"message": "Resource not accessible by integration"}]}"#);
+    assert_eq!(
+        merge.status,
+        MergeStatus::Blocked("required reviews or checks are missing".into())
+    );
+    assert!(merge.requirements.is_empty() && merge.messages.is_empty());
+    assert!(!merge.can_bypass);
+    assert_eq!(merge.methods, [MergeMethod::Squash, MergeMethod::Rebase]);
+}
+
+#[test]
+fn the_rules_a_token_cannot_read_are_left_out_and_the_review_decision_still_counts() {
+    use gargouille_model::{MergeRequirement, MergeRule, RuleState};
+    let merge = merge_box_with(
+        r#"{"data": {"repository": {"viewerDefaultMergeMethod": null, "pullRequest": {
+            "mergeStateStatus": "BLOCKED", "reviewDecision": "REVIEW_REQUIRED", "isInMergeQueue": false,
+            "isMergeQueueEnabled": false, "viewerCanMergeAsAdmin": false, "squashHeadline": null,
+            "squashBody": null, "mergeHeadline": null, "mergeBody": null, "reviewThreads": null,
+            "commits": null, "baseRef": {"refUpdateRule": null}}}}}"#,
+    );
+    assert_eq!(
+        merge.requirements,
+        [
+            MergeRequirement::new(MergeRule::Approvals { have: 1, need: 0 }, RuleState::Unmet),
+            MergeRequirement::new(
+                MergeRule::NoChangesRequested { by: vec!["bob".into()] },
+                RuleState::Unmet
+            ),
+            MergeRequirement::new(MergeRule::NoConflicts { base: "main".into() }, RuleState::Met),
+        ]
+    );
+    assert_eq!(
+        merge.status,
+        MergeStatus::Blocked("bob asked for changes; a review is required".into())
+    );
+}
+
+#[test]
+fn a_merge_queue_is_said_and_merging_when_ready_joins_it() {
+    let queued = |in_queue: bool| {
+        merge_box_with(&format!(
+            r#"{{"data": {{"repository": {{"viewerDefaultMergeMethod": "SQUASH", "pullRequest": {{
+                "mergeStateStatus": "BLOCKED", "reviewDecision": "APPROVED", "isInMergeQueue": {in_queue},
+                "isMergeQueueEnabled": true, "viewerCanMergeAsAdmin": false, "baseRef": null}}}}}}}}"#
+        ))
+    };
+    let waiting = queued(false);
+    assert_eq!(waiting.queue, Some(false));
+    assert_eq!(queued(true).queue, Some(true));
+
+    let (connector, read, _) = connector();
+    first_round(&read);
+    let poll = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported)).unwrap();
+    let item = &poll.entries[0].item;
+    let with_queue = |in_queue| {
+        let mut sections = checks_and_merge(MergeStatus::Blocked("review".into()), false, false);
+        if let Section::Merge(merge) = &mut sections[0] {
+            merge.queue = Some(in_queue);
+        }
+        connector.actions(item, &sections)
+    };
+    let actions = with_queue(false);
+    assert!(actions.contains(&Action::MergeQueue { add: true }));
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::AutoMerge { .. } | Action::Merge { .. })),
+        "a merge queue merges: {actions:?}"
+    );
+    assert!(with_queue(true).contains(&Action::MergeQueue { add: false }));
+}
+
+#[test]
+fn the_merge_queue_is_joined_and_left_through_graphql() {
+    let (connector, _, write) = connector();
+    for _ in 0..2 {
+        write.on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12",
+            ok(fixture!("pull-12.json"), &[]),
+        );
+    }
+    write
+        .on(
+            Method::Post,
+            "/graphql",
+            ok(r#"{"data": {"enqueuePullRequest": {"clientMutationId": null}}}"#, &[]),
+        )
+        .on(
+            Method::Post,
+            "/graphql",
+            ok(r#"{"data": {"dequeuePullRequest": {"clientMutationId": null}}}"#, &[]),
+        );
+    block_on(connector.perform(&on_pull(pull(12)), &Action::MergeQueue { add: true })).unwrap();
+    block_on(connector.perform(&on_pull(pull(12)), &Action::MergeQueue { add: false })).unwrap();
+    let sent = write.sent();
+    let query = |at: usize| sent[at].body.as_ref().unwrap()["query"].as_str().unwrap().to_owned();
+    assert!(query(1).contains("enqueuePullRequest"));
+    assert!(query(3).contains("dequeuePullRequest"));
+    assert_eq!(sent[1].body.as_ref().unwrap()["variables"]["id"], "PR_kwDOabc12");
+}
+
+#[test]
+fn an_edited_merge_message_is_the_commits_title_and_body() {
+    let (connector, _, write) = connector();
+    for _ in 0..2 {
+        write.on(
+            Method::Put,
+            "/repos/acme/widget/pulls/12/merge",
+            ok(r#"{"sha": "def456", "merged": true}"#, &[]),
+        );
+    }
+    let merge = |message: &str| Action::Merge {
+        method: MergeMethod::Squash,
+        head_sha: "abc123".into(),
+        message: Some(message.into()),
+        delete_branch: None,
+    };
+    block_on(connector.perform(&on_pull(pull(12)), &merge("Add a cache (#12)\n\n* Add a cache\n"))).unwrap();
+    block_on(connector.perform(&on_pull(pull(12)), &merge("Add a cache"))).unwrap();
+    let sent = write.sent();
+    assert_eq!(
+        sent[0].body,
+        Some(serde_json::json!({"merge_method": "squash", "sha": "abc123",
+            "commit_title": "Add a cache (#12)", "commit_message": "* Add a cache"}))
+    );
+    assert_eq!(
+        sent[1].body,
+        Some(serde_json::json!({"merge_method": "squash", "sha": "abc123",
+            "commit_title": "Add a cache", "commit_message": ""}))
+    );
 }
 
 #[test]

@@ -45,14 +45,16 @@ pub(crate) enum Input {
 }
 
 impl Input {
-    /// `action` with what the user wrote, `None` when it cannot be done with it.
-    pub(crate) fn fill(self, action: &Action, written: &str) -> Option<Action> {
+    /// `action` with what the user wrote and, for a merge, whether they chose to delete the
+    /// source branch; `None` when it cannot be done with it.
+    pub(crate) fn fill(self, action: &Action, written: &str, delete_branch: Option<bool>) -> Option<Action> {
         let written = written.trim();
         match (self, action) {
             (Self::CommitMessage, Action::Merge { method, head_sha, .. }) => Some(Action::Merge {
                 method: *method,
                 head_sha: head_sha.clone(),
                 message: (!written.is_empty()).then(|| written.to_owned()),
+                delete_branch,
             }),
             (Self::Reviewer, Action::RequestReview { .. }) if gargouille_model::is_reviewer(written) => {
                 Some(Action::RequestReview {
@@ -81,6 +83,11 @@ pub(crate) struct ActionShown {
     pub(crate) confirm: Option<Confirm>,
     /// What the user writes first, in the dialog asking.
     pub(crate) input: Option<Input>,
+    /// What the dialog starts with: the message the source proposes.
+    pub(crate) proposed: Option<SharedString>,
+    /// Whether a merge deletes the source branch, as the source has it by default, when the
+    /// user may choose.
+    pub(crate) delete_branch: Option<bool>,
     /// What the margin says once it is done.
     pub(crate) done: SharedString,
 }
@@ -271,15 +278,18 @@ fn merge_offer(action: &Action, reference: &str) -> Option<Offer> {
 /// has its own button, and a review is the code review's; the failed runs are rerun with one
 /// button.
 pub(crate) fn shown(actions: &[Action], sections: &[Section], context: &Context<'_>) -> Vec<ActionShown> {
-    let can_merge = sections.iter().find_map(|section| match section {
-        Section::Merge(merge) => Some(merge.can_merge),
+    let merge_box = sections.iter().find_map(|section| match section {
+        Section::Merge(merge) => Some(merge),
         _ => None,
     });
+    let can_merge = merge_box.map(|merge| merge.can_merge);
+    // Blocked, but the user may merge past the rules: offered, with a warning.
+    let bypass = merge_box.filter(|merge| !merge.can_merge && merge.can_bypass);
     let mut shown: Vec<ActionShown> = Vec::new();
     let mut merged_first = false;
     let mut closed_with = 0;
     for action in actions {
-        let Some(offer) = offer(action, context) else {
+        let Some(mut offer) = offer(action, context) else {
             continue;
         };
         if let Action::RerunFailed { .. } = action
@@ -300,6 +310,32 @@ pub(crate) fn shown(actions: &[Action], sections: &[Section], context: &Context<
         let merging = matches!(action, Action::Merge { .. });
         let primary = merging && !merged_first;
         merged_first |= merging;
+        if let Some(merge) = bypass.filter(|_| merging) {
+            offer.label = rust_i18n::t!("action.merge.bypass", label = offer.label)
+                .into_owned()
+                .into();
+            if let Some(ask) = offer.ask.as_mut() {
+                let reason = match &merge.status {
+                    gargouille_model::MergeStatus::Blocked(reason) => reason.as_str(),
+                    _ => "",
+                };
+                ask.1 = rust_i18n::t!("action.ask.merge_bypass_why", reason = reason)
+                    .into_owned()
+                    .into();
+                ask.2 = true;
+            }
+        }
+        let (proposed, delete_branch) = match (action, merge_box) {
+            (Action::Merge { method, .. }, Some(merge)) => (
+                merge
+                    .messages
+                    .iter()
+                    .find(|message| message.method == *method)
+                    .map(|message| SharedString::from(message.message.clone())),
+                merge.delete_branch,
+            ),
+            _ => (None, None),
+        };
         shown.push(ActionShown {
             actions: vec![action.clone()],
             place: offer.place,
@@ -309,13 +345,15 @@ pub(crate) fn shown(actions: &[Action], sections: &[Section], context: &Context<
             },
             label: offer.label,
             primary,
-            disabled: merging && can_merge == Some(false),
+            disabled: merging && can_merge == Some(false) && bypass.is_none(),
             confirm: offer.ask.map(|(title, description, destructive)| Confirm {
                 title,
                 description,
                 destructive,
             }),
             input: offer.input,
+            proposed,
+            delete_branch,
             done: offer.done,
         });
     }
@@ -382,40 +420,93 @@ mod tests {
     fn what_is_written_first_fills_the_action() {
         let squash = merge(MergeMethod::Squash);
         assert_eq!(
-            Input::CommitMessage.fill(&squash, "  Cache the reader \n"),
+            Input::CommitMessage.fill(&squash, "  Cache the reader \n", None),
             Some(Action::Merge {
                 method: MergeMethod::Squash,
                 head_sha: "abc".into(),
                 message: Some("Cache the reader".into()),
+                delete_branch: None,
             })
         );
         assert_eq!(
-            Input::CommitMessage.fill(&squash, " "),
-            Some(squash),
+            Input::CommitMessage.fill(&squash, " ", None),
+            Some(squash.clone()),
             "the source writes it"
         );
         let ask = Action::RequestReview {
             reviewer: String::new(),
         };
         assert_eq!(
-            Input::Reviewer.fill(&ask, " @core "),
+            Input::Reviewer.fill(&ask, " @core ", None),
             Some(Action::RequestReview {
                 reviewer: "@core".into()
             })
         );
-        assert_eq!(Input::Reviewer.fill(&ask, "@"), None, "nobody named");
         for malformed in ["@acme/", "@@core", "ada lovelace", "@acme/core/x"] {
             assert_eq!(
-                Input::Reviewer.fill(&ask, malformed),
+                Input::Reviewer.fill(&ask, malformed, None),
                 None,
                 "{malformed:?} names nobody"
             );
         }
         assert_eq!(
-            Input::Reviewer.fill(&ask, "@acme/core-team"),
+            Input::Reviewer.fill(&ask, "@acme/core-team", None),
             Some(Action::RequestReview {
                 reviewer: "@acme/core-team".into()
             })
+        );
+        assert_eq!(Input::Reviewer.fill(&ask, "@", None), None, "nobody named");
+        assert_eq!(
+            Input::CommitMessage.fill(&squash, "", Some(false)),
+            Some(Action::Merge {
+                method: MergeMethod::Squash,
+                head_sha: "abc".into(),
+                message: None,
+                delete_branch: Some(false),
+            }),
+            "the branch kept, as chosen"
+        );
+    }
+
+    #[test]
+    fn a_merge_starts_from_what_the_source_proposes() {
+        let mut merge_box = merge_box(true);
+        if let Section::Merge(merge) = &mut merge_box {
+            merge.messages = vec![gargouille_model::MergeMessage {
+                method: MergeMethod::Squash,
+                message: "Cache the reader (#1)".into(),
+            }];
+            merge.delete_branch = Some(true);
+        }
+        let shown = shown(
+            &[merge(MergeMethod::Squash), merge(MergeMethod::Merge)],
+            &[merge_box],
+            &context("x", ItemType::PullRequest),
+        );
+        assert_eq!(shown[0].proposed.as_deref(), Some("Cache the reader (#1)"));
+        assert_eq!(shown[1].proposed, None, "none proposed for that method");
+        assert_eq!(shown[0].delete_branch, Some(true));
+    }
+
+    #[test]
+    fn a_blocked_merge_is_offered_to_who_may_bypass_the_rules_with_a_warning() {
+        let mut merge_box = merge_box(false);
+        if let Section::Merge(merge) = &mut merge_box {
+            merge.status = MergeStatus::Blocked("1 more approval needed".into());
+            merge.can_bypass = true;
+        }
+        let shown = shown(
+            &[merge(MergeMethod::Squash)],
+            &[merge_box],
+            &context("x", ItemType::PullRequest),
+        );
+        assert!(!shown[0].disabled);
+        assert_eq!(shown[0].label, "Squash and merge, bypassing the rules");
+        let confirm = shown[0].confirm.as_ref().unwrap();
+        assert!(confirm.destructive);
+        assert_eq!(
+            confirm.description,
+            "It does not follow the branch's rules: 1 more approval needed. As an administrator, you may merge it anyway."
         );
     }
 
@@ -441,6 +532,9 @@ mod tests {
             auto_merge: false,
             queue: None,
             auto_merge_allowed: true,
+            requirements: Vec::new(),
+            messages: Vec::new(),
+            delete_branch: None,
         })
     }
 
@@ -449,6 +543,7 @@ mod tests {
             method,
             head_sha: "abc".into(),
             message: None,
+            delete_branch: None,
         }
     }
 

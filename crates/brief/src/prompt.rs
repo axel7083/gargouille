@@ -209,6 +209,7 @@ mod tests {
             method: MergeMethod::Squash,
             head_sha: "abc".into(),
             message: None,
+            delete_branch: None,
         }
     }
 
@@ -303,6 +304,9 @@ mod tests {
             auto_merge: false,
             queue: None,
             auto_merge_allowed: true,
+            requirements: Vec::new(),
+            messages: Vec::new(),
+            delete_branch: None,
         })
     }
 
@@ -327,6 +331,7 @@ mod tests {
             method: MergeMethod::Squash,
             head_sha: "def".into(),
             message: None,
+            delete_branch: None,
         };
         let offered = offered(&[squash(), other_head], &[]);
         assert_eq!(offered.len(), 1);
@@ -343,6 +348,7 @@ mod tests {
                         method: MergeMethod::Squash,
                         head_sha: head.into(),
                         message: None,
+                        delete_branch: None,
                     },
                     Action::RerunFailed { run_id: run.into() },
                 ],

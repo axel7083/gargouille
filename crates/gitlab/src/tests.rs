@@ -171,7 +171,9 @@ fn merge_request_routes(read: &Replay, approvals: Result<&str, u16>) {
             Method::Get,
             &format!("{base}/merge_requests/12/notes"),
             ok(fixture!("notes-12.json"), &[]),
-        );
+        )
+        // GitLab may not say: the merge box says only that it needs approval.
+        .on(Method::Get, &format!("{base}/merge_requests/12/approvals"), status(404));
 }
 
 /// Each review of `sections`: who, their verdict, whether it is the user's, whether out of date.
@@ -676,6 +678,9 @@ fn merge_box(status: MergeStatus, auto_merge: bool, can_update_branch: bool) -> 
             auto_merge,
             queue: None,
             auto_merge_allowed: true,
+            requirements: Vec::new(),
+            messages: Vec::new(),
+            delete_branch: None,
         }),
         Section::Checks(vec![Check {
             name: "pipeline".into(),
@@ -699,6 +704,7 @@ fn a_merge_requests_actions_follow_its_merge_box_and_pipeline() {
         method,
         head_sha: "abc123".into(),
         message: None,
+        delete_branch: None,
     };
     assert_eq!(
         connector.actions(&open, &merge_box(MergeStatus::Behind, false, true)),
@@ -800,6 +806,7 @@ fn a_merge_request_merges_rebases_retries_and_merges_when_the_pipeline_succeeds(
         method: MergeMethod::Squash,
         head_sha: "abc123".into(),
         message: None,
+        delete_branch: None,
     })
     .unwrap();
     perform(Action::AutoMerge {
@@ -1361,6 +1368,273 @@ fn a_running_pipelines_jobs_are_its_steps_read_again() {
     assert_eq!(read.sent().len(), 2);
 }
 
+/// Merge request 12's merge box with `changes` merged into its recorded fields, the project's
+/// settings `project`, and the routes `more` records.
+fn merge_box_of(changes: serde_json::Value, project: &str, more: impl Fn(&Replay)) -> gargouille_model::Mergeability {
+    let (connector, read, _) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli";
+    let mut answer: serde_json::Value = serde_json::from_str(fixture!("merge-request-12.json")).unwrap();
+    let serde_json::Value::Object(changes) = changes else {
+        panic!("the changed fields, as an object");
+    };
+    for (field, value) in changes {
+        answer[field] = value;
+    }
+    read.on(
+        Method::Get,
+        &format!("{base}/merge_requests/12"),
+        ok(&answer.to_string(), &[]),
+    )
+    .on(
+        Method::Get,
+        &format!("{base}/merge_requests/12/reviewers"),
+        ok(fixture!("reviewers-12.json"), &[]),
+    )
+    .on(Method::Get, base, ok(project, &[]))
+    .on(Method::Get, &format!("{base}/merge_requests/12/notes"), ok("[]", &[]))
+    .on(Method::Get, "/user", ok(r#"{"username": "me"}"#, &[]))
+    .on(
+        Method::Get,
+        &format!("{base}/merge_requests/12/approval_state"),
+        ok(r#"{"rules": []}"#, &[]),
+    );
+    more(&read);
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    sections
+        .into_iter()
+        .find_map(|section| match section {
+            Section::Merge(merge) => Some(merge),
+            _ => None,
+        })
+        .expect("an open merge request has a merge box")
+}
+
+#[test]
+fn a_merge_request_waiting_on_approvals_says_how_many_and_its_branch_default() {
+    use gargouille_model::{MergeRequirement, MergeRule, RuleState};
+    let merge = merge_box_of(
+        serde_json::json!({"has_conflicts": false, "force_remove_source_branch": null}),
+        r#"{"squash_option": "default_off", "remove_source_branch_after_merge": true}"#,
+        |read| {
+            read.on(
+                Method::Get,
+                "/projects/acme%2Ftools%2Fcli/merge_requests/12/approvals",
+                ok(
+                    r#"{"approvals_required": 2, "approvals_left": 1,
+                        "approved_by": [{"user": {"username": "bob"}}]}"#,
+                    &[],
+                ),
+            );
+        },
+    );
+    assert_eq!(
+        merge.requirements,
+        [
+            MergeRequirement::new(MergeRule::Approvals { have: 1, need: 2 }, RuleState::Unmet),
+            MergeRequirement::new(MergeRule::NoConflicts { base: "main".into() }, RuleState::Met),
+        ]
+    );
+    assert_eq!(merge.status, MergeStatus::Blocked("1 more approval needed".into()));
+    assert_eq!(merge.delete_branch, Some(true), "the project's default");
+    assert_eq!(merge.queue, None, "no merge trains");
+}
+
+#[test]
+fn each_reason_gitlab_gives_is_the_rule_it_breaks() {
+    use gargouille_model::{MergeRequirement, MergeRule, RuleState};
+    let cases = [
+        (
+            "requested_changes",
+            MergeRule::NoChangesRequested {
+                by: vec!["carol".into()],
+            },
+            RuleState::Unmet,
+            "carol asked for changes",
+        ),
+        (
+            "discussions_not_resolved",
+            MergeRule::ResolvedConversations { unresolved: 0 },
+            RuleState::Unmet,
+            "threads are not resolved",
+        ),
+        (
+            "ci_must_pass",
+            MergeRule::Pipeline,
+            RuleState::Unmet,
+            "the pipeline must succeed",
+        ),
+        (
+            "ci_still_running",
+            MergeRule::Pipeline,
+            RuleState::Pending,
+            "the pipeline is still running",
+        ),
+        (
+            "merge_request_blocked",
+            MergeRule::Other {
+                reason: "another merge request must merge first".into(),
+            },
+            RuleState::Unmet,
+            "another merge request must merge first",
+        ),
+    ];
+    for (status, rule, state, reason) in cases {
+        let merge = merge_box_of(
+            serde_json::json!({"detailed_merge_status": status, "has_conflicts": false}),
+            r#"{"squash_option": "default_off"}"#,
+            |_| {},
+        );
+        assert_eq!(merge.requirements[0], MergeRequirement::new(rule, state), "{status}");
+        assert_eq!(merge.status, MergeStatus::Blocked(reason.into()), "{status}");
+    }
+    let conflict = merge_box_of(
+        serde_json::json!({"detailed_merge_status": "conflict", "has_conflicts": true}),
+        r#"{"squash_option": "default_off"}"#,
+        |_| {},
+    );
+    assert_eq!(
+        conflict.requirements,
+        [MergeRequirement::new(
+            MergeRule::NoConflicts { base: "main".into() },
+            RuleState::Unmet
+        )]
+    );
+    let behind = merge_box_of(
+        serde_json::json!({"detailed_merge_status": "need_rebase"}),
+        r#"{"squash_option": "default_off"}"#,
+        |_| {},
+    );
+    assert_eq!(
+        behind.requirements,
+        [
+            MergeRequirement::new(MergeRule::UpToDate { base: "main".into() }, RuleState::Unmet),
+            MergeRequirement::new(MergeRule::NoConflicts { base: "main".into() }, RuleState::Met),
+        ]
+    );
+}
+
+#[test]
+fn the_merge_requests_own_choices_come_before_the_projects() {
+    let merge = merge_box_of(
+        serde_json::json!({"force_remove_source_branch": false, "squash": false, "squash_on_merge": true}),
+        r#"{"squash_option": "default_off", "remove_source_branch_after_merge": true}"#,
+        |read| {
+            read.on(
+                Method::Get,
+                "/projects/acme%2Ftools%2Fcli/merge_requests/12/approvals",
+                ok(
+                    r#"{"approvals_required": 1, "approvals_left": 1, "approved_by": []}"#,
+                    &[],
+                ),
+            );
+        },
+    );
+    assert_eq!(merge.delete_branch, Some(false), "unticked on the merge request");
+    assert_eq!(
+        merge.methods,
+        [MergeMethod::Squash, MergeMethod::Merge],
+        "squashed on merge"
+    );
+}
+
+#[test]
+fn a_merge_train_is_said_and_merging_when_ready_joins_it() {
+    let train = |answer: Response| {
+        merge_box_of(
+            serde_json::json!({"detailed_merge_status": "mergeable"}),
+            r#"{"squash_option": "default_off", "merge_trains_enabled": true}"#,
+            move |read| {
+                read.on(
+                    Method::Get,
+                    "/projects/acme%2Ftools%2Fcli/merge_trains/merge_requests/12",
+                    answer.clone(),
+                );
+            },
+        )
+    };
+    let waiting = train(status(404));
+    assert_eq!(waiting.queue, Some(false));
+    assert_eq!(train(ok(r#"{"id": 3, "status": "idle"}"#, &[])).queue, Some(true));
+
+    let (connector, _, _) = connector();
+    let open = an_item(request(12), ItemType::MergeRequest, ItemState::Open);
+    let with_train = |in_train| {
+        let mut sections = merge_box(MergeStatus::Clean, false, false);
+        if let Section::Merge(merge) = &mut sections[0] {
+            merge.queue = Some(in_train);
+        }
+        connector.actions(&open, &sections)
+    };
+    let actions = with_train(false);
+    assert!(actions.contains(&Action::MergeQueue { add: true }));
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::AutoMerge { .. } | Action::Merge { .. })),
+        "the train merges: {actions:?}"
+    );
+    assert!(with_train(true).contains(&Action::MergeQueue { add: false }));
+}
+
+#[test]
+fn a_merge_says_its_message_and_whether_the_branch_goes_and_a_train_is_joined() {
+    let (connector, _, write) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli";
+    let merged = r#"{"iid": 12, "state": "merged"}"#;
+    write
+        .on(Method::Put, &format!("{base}/merge_requests/12/merge"), ok(merged, &[]))
+        .on(Method::Put, &format!("{base}/merge_requests/12/merge"), ok(merged, &[]))
+        .on(
+            Method::Post,
+            &format!("{base}/merge_trains/merge_requests/12"),
+            ok("[]", &[]),
+        )
+        .on(
+            Method::Post,
+            &format!("{base}/merge_requests/12/cancel_merge_when_pipeline_succeeds"),
+            ok(merged, &[]),
+        );
+    let on = Target {
+        key: request(12),
+        thread: None,
+    };
+    let perform = |action: Action| block_on(connector.perform(&on, &action));
+    perform(Action::Merge {
+        method: MergeMethod::Squash,
+        head_sha: "abc123".into(),
+        message: Some("Retry twice".into()),
+        delete_branch: Some(false),
+    })
+    .unwrap();
+    perform(Action::Merge {
+        method: MergeMethod::Merge,
+        head_sha: "abc123".into(),
+        message: Some("Merge branch 'retry'".into()),
+        delete_branch: Some(true),
+    })
+    .unwrap();
+    perform(Action::MergeQueue { add: true }).unwrap();
+    perform(Action::MergeQueue { add: false }).unwrap();
+    let sent = write.sent();
+    assert_eq!(
+        sent[0].body,
+        Some(serde_json::json!({"sha": "abc123", "squash": true,
+            "squash_commit_message": "Retry twice", "should_remove_source_branch": false}))
+    );
+    assert_eq!(
+        sent[1].body,
+        Some(serde_json::json!({"sha": "abc123", "squash": false,
+            "merge_commit_message": "Merge branch 'retry'", "should_remove_source_branch": true}))
+    );
+    assert_eq!(
+        sent[2].body,
+        Some(serde_json::json!({"auto_merge": true, "when_pipeline_succeeds": true}))
+    );
+    assert_eq!(sent.len(), 4);
+}
+
 #[test]
 fn an_issue_whose_closing_merge_requests_cannot_be_read_still_has_its_details() {
     let (connector, read, _) = connector();
@@ -1407,6 +1681,7 @@ fn a_squash_merge_takes_the_edited_message_as_the_squash_commits() {
         method,
         head_sha: "abc123".into(),
         message: Some("Cache the reader".into()),
+        delete_branch: None,
     };
     block_on(connector.perform(&on, &merge(MergeMethod::Squash))).unwrap();
     block_on(connector.perform(&on, &merge(MergeMethod::Merge))).unwrap();

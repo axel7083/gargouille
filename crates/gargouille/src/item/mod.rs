@@ -13,7 +13,7 @@ use gargouille_engine::{BriefOutcome, Engine, ItemView, Origin};
 use gargouille_model::{Action, ItemState, ItemType, Section, SourceIdentity, Timestamp};
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
-    Alert, AlertDialog, AlertVariant, Brief, Button, ButtonVariant, CommentEditor, CommentEditorEvent,
+    Alert, AlertDialog, AlertVariant, Brief, Button, ButtonVariant, Checkbox, CommentEditor, CommentEditorEvent,
     CommentEditorState, Dialog, DropdownMenu, Field, Form, IconName, Input, InputState, ItemHeader, ItemMark, Label,
     LabelTag, Link, Menu, MenuItem, Person, StateTag, Textarea, TextareaState, open_alert_dialog, open_dialog,
 };
@@ -766,24 +766,44 @@ impl ItemPanel {
     ) {
         let panel = cx.entity().downgrade();
         let (verb, actions, done) = (action.label.clone(), action.actions.clone(), action.done.clone());
+        // Whether the source branch goes, when the user may choose: the source's default first.
+        let delete_branch = std::rc::Rc::new(std::cell::Cell::new(action.delete_branch));
         let field: Entity<InputState>;
         let body: Entity<TextareaState>;
         // What the dialog holds, built once: the dialog may be built again while open.
         let (element, value): (Drawn, Written) = match input {
             actions::Input::CommitMessage => {
-                body = cx.new(|cx| TextareaState::new(window, cx).rows(4));
+                let proposed = action.proposed.clone().unwrap_or_default();
+                body = cx.new(|cx| TextareaState::new(window, cx).rows(4).default_value(proposed));
                 let (shown, read) = (body.clone(), body.clone());
+                let delete = std::rc::Rc::clone(&delete_branch);
                 (
                     std::rc::Rc::new(move |_| {
-                        Form::new("item-merge-form", text("action.merge_message"))
-                            .field(
-                                Field::new("item-merge-message-field", text("action.merge_message"))
-                                    .description(text("action.merge_message_hint"))
-                                    .control(Textarea::new(
-                                        "item-merge-message",
-                                        &shown,
-                                        text("action.merge_message"),
-                                    )),
+                        let form = Form::new("item-merge-form", text("action.merge_message")).field(
+                            Field::new("item-merge-message-field", text("action.merge_message"))
+                                .description(text("action.merge_message_hint"))
+                                .control(Textarea::new(
+                                    "item-merge-message",
+                                    &shown,
+                                    text("action.merge_message"),
+                                )),
+                        );
+                        let Some(checked) = delete.get() else {
+                            return form.into_any_element();
+                        };
+                        let delete = std::rc::Rc::clone(&delete);
+                        gpui_kit::div()
+                            .flex()
+                            .flex_col()
+                            .gap(Space::Md)
+                            .child(form)
+                            .child(
+                                Checkbox::new("item-merge-delete-branch", text("action.merge_delete_branch"))
+                                    .checked(checked)
+                                    .on_change(move |checked, window, _| {
+                                        delete.set(Some(*checked));
+                                        window.refresh();
+                                    }),
                             )
                             .into_any_element()
                     }),
@@ -814,13 +834,14 @@ impl ItemPanel {
             actions::Input::CommitMessage => verb,
         };
         open_dialog(window, cx, move |_, _| {
-            let (panel, actions, done, element, value, accepted) = (
+            let (panel, actions, done, element, value, accepted, delete_branch) = (
                 panel.clone(),
                 actions.clone(),
                 done.clone(),
                 element.clone(),
                 value.clone(),
                 accepted.clone(),
+                std::rc::Rc::clone(&delete_branch),
             );
             Dialog::new(confirm.title.clone())
                 .description(confirm.description.clone())
@@ -830,7 +851,7 @@ impl ItemPanel {
                     let written = value(cx);
                     let Some(filled) = actions
                         .iter()
-                        .map(|action| input.fill(action, &written))
+                        .map(|action| input.fill(action, &written, delete_branch.get()))
                         .collect::<Option<Vec<_>>>()
                     else {
                         // Nothing to do it with yet: the dialog stays.

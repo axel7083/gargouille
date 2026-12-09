@@ -1,6 +1,6 @@
-//! GitHub and GitHub Enterprise as a source kind: the notifications feed, pull request and issue
-//! details as sections, and the writes a click makes: a notification done, a comment, a merge, a
-//! failed run rerun, a branch updated, ready for review.
+//! GitHub and GitHub Enterprise as a source kind: the notifications feed, a project's board and an
+//! issue search as feeds, pull request and issue details as sections, and the writes a click makes:
+//! a notification done, a comment, a merge, a failed run rerun, a branch updated, ready for review.
 //!
 //! Everything goes through the REST API with the shared HTTP client of `gargouille-source`, so
 //! conditional requests, rate limits and errors behave like every other kind.
@@ -14,6 +14,7 @@ mod projects;
 mod tests;
 
 mod references;
+mod search;
 mod writes;
 
 use std::sync::Arc;
@@ -82,6 +83,11 @@ impl SourceKind for GitHub {
                 label: "A project's board",
                 board: true,
             },
+            FeedKind {
+                id: search::FEED,
+                label: "An issue search",
+                board: false,
+            },
         ]
     }
 
@@ -138,6 +144,7 @@ impl SourceKind for GitHub {
         match feed {
             notifications::FEED => &["days"],
             projects::FEED => &["owner", "number", "status_field"],
+            search::FEED => &[search::QUERY],
             _ => &[],
         }
     }
@@ -268,6 +275,7 @@ impl Connector for GitHubConnector {
             match feed.kind.as_str() {
                 notifications::FEED => notifications::poll(self, feed, state, report).await,
                 projects::FEED => projects::poll(self, feed, state, report).await,
+                search::FEED => search::poll(self, feed, state, report).await,
                 other => Err(Error::Other(format!("GitHub has no {other:?} feed"))),
             }
         })

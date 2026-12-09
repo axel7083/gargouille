@@ -1,0 +1,9 @@
+[
+  {
+    "iid": 12, "title": "Add a cache", "state": "opened", "draft": false,
+    "web_url": "https://gitlab.example.com/acme/tools/cli/-/merge_requests/12",
+    "author": { "username": "me" },
+    "updated_at": "2026-11-29T10:00:00Z", "labels": [],
+    "references": { "full": "acme/tools/cli!12" }
+  }
+]

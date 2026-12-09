@@ -106,7 +106,7 @@ fn tested(at: Timestamp, now: Timestamp) -> SharedString {
 }
 
 /// What a feed reads, in a few words: "Notifications of the last 14 days", "Project board
-/// acme/3, by Status"; its kind's label (`label`) when its options say nothing more.
+/// acme/3, by Status", "Issues matching is:open assignee:@me"; its kind's label (`label`) when its options say nothing more.
 pub(crate) fn feed_about(feed: &FeedConfig, label: &str) -> SharedString {
     let option = |name: &str| {
         feed.options
@@ -128,6 +128,8 @@ pub(crate) fn feed_about(feed: &FeedConfig, label: &str) -> SharedString {
         }
     } else if let Some(query) = option("query") {
         rust_i18n::t!("settings.feed.about.query", query = query)
+    } else if let Some(search) = option("search") {
+        rust_i18n::t!("settings.feed.about.query", query = search)
     } else if let Some(filter) = option("filter") {
         rust_i18n::t!("settings.feed.about.filter", filter = filter)
     } else if let Some(board) = option("board") {
@@ -616,6 +618,15 @@ mod tests {
             "Project board acme/3, by Status"
         );
         assert_eq!(feed_about(&feed(""), "To-do items"), "To-do items");
+        assert_eq!(
+            feed_about(&feed("search = \"is:open assignee:@me\""), "An issue search"),
+            "Issues matching is:open assignee:@me"
+        );
+        assert_eq!(
+            feed_about(&feed(""), "Merge requests assigned to you"),
+            "Merge requests assigned to you",
+            "a feed without options says what it is"
+        );
     }
 
     #[test]

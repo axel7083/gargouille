@@ -48,6 +48,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: radio_groups,
         },
         Story {
+            component: "RadioGroup",
+            name: "radio-group-descriptions",
+            size: size(rems(30.), rems(9.)),
+            render: radio_group_descriptions,
+        },
+        Story {
             component: "Input",
             name: "inputs",
             size: size(rems(32.), rems(13.)),
@@ -140,6 +146,22 @@ fn radio_groups(_: &mut Window, _: &mut App) -> AnyElement {
                 .horizontal(true)
                 .option("Compact")
                 .option("Comfortable")
+                .selected(Some(0)),
+        )
+        .into_any_element()
+}
+
+/// Options that need a line to say what they mean: where an agent works.
+fn radio_group_descriptions(_: &mut Window, _: &mut App) -> AnyElement {
+    column()
+        .child(
+            RadioGroup::new("where", "Where the agent works")
+                .option_with_description(
+                    "In a worktree at its head",
+                    "A checkout of its own: the clone stays as it is.",
+                )
+                .option("In the clone itself")
+                .option_with_description("In the folder", "Without git: nothing to push.")
                 .selected(Some(0)),
         )
         .into_any_element()

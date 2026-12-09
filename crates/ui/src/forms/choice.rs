@@ -211,7 +211,7 @@ pub struct RadioGroup {
     style: StyleRefinement,
     id: ElementId,
     label: SharedString,
-    options: Vec<SharedString>,
+    options: Vec<(SharedString, Option<SharedString>)>,
     selected: Option<usize>,
     horizontal: bool,
     disabled: bool,
@@ -235,10 +235,22 @@ impl RadioGroup {
         }
     }
 
-    /// Adds an option; repeat for several.
+    /// Adds an option; repeat for several. Its radio is `{id}-{index}`: `theme-0`, `theme-1`…
     #[must_use]
     pub fn option(mut self, label: impl Into<SharedString>) -> Self {
-        self.options.push(label.into());
+        self.options.push((label.into(), None));
+        self
+    }
+
+    /// Adds an option with a line under its label saying what it means, also its accessible
+    /// description; repeat for several.
+    #[must_use]
+    pub fn option_with_description(
+        mut self,
+        label: impl Into<SharedString>,
+        description: impl Into<SharedString>,
+    ) -> Self {
+        self.options.push((label.into(), Some(description.into())));
         self
     }
 
@@ -289,12 +301,23 @@ impl RenderOnce for RadioGroup {
             KitRadioGroup::vertical((self.id.clone(), "radios"))
         };
         let group_id = self.id.clone();
-        let options = self.options.into_iter().enumerate().map(|(index, label)| {
-            Radio::new(ElementId::Name(format!("{group_id}-{index}").into()))
-                .label(label)
-                .with_size(size.content())
-                .typography(size.typography())
-        });
+        let options = self
+            .options
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, description))| {
+                let id = ElementId::Name(format!("{group_id}-{index}").into());
+                let radio = Radio::new(id.clone())
+                    .label(label)
+                    .with_size(size.content())
+                    .typography(size.typography());
+                match description {
+                    Some(description) => radio
+                        .aria_description(description.clone())
+                        .child(Label::secondary(description).id((id, "description"))),
+                    None => radio,
+                }
+            });
         let mut group = group
             .children(options)
             .selected_index(self.selected)

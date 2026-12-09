@@ -1,5 +1,5 @@
-//! What the status bar says: whether the sources are being read, when they last were, what went wrong, and
-//! what is left of each quota.
+//! What the status bar says: whether the sources are being read (and how far a long read is), when
+//! they last were, what went wrong, and what is left of each quota.
 
 use std::time::Duration;
 
@@ -109,6 +109,17 @@ fn sync_line(status: &Status, now: Timestamp) -> SharedString {
     if status.feeds.is_empty() {
         return text("status.no_sources");
     }
+    // A long read says how far it is: the first feed telling.
+    if let Some((feed, (done, total))) = status
+        .feeds
+        .values()
+        .filter(|feed| feed.syncing)
+        .find_map(|feed| Some((feed, feed.progress?)))
+    {
+        return rust_i18n::t!("status.progress", feed = feed.name, done = done, total = total)
+            .into_owned()
+            .into();
+    }
     if status.feeds.values().any(|feed| feed.syncing) {
         return text("status.reading");
     }
@@ -192,6 +203,16 @@ mod tests {
             "Reading…"
         );
         assert_eq!(sync_line(&Status::default(), now), "Connecting…");
+        assert_eq!(
+            line(FeedStatus {
+                name: "Notifications".into(),
+                syncing: true,
+                progress: Some((120, 800)),
+                ..read(3)
+            }),
+            "Notifications: 120 of 800",
+            "how far a long read is"
+        );
     }
 
     #[test]

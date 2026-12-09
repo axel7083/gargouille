@@ -17,7 +17,7 @@ use gargouille_model::agent::{
 use gargouille_model::{Item, ItemKey, ItemState, ItemType, Timestamp};
 use gargouille_source::{
     Account, ChangeRequest, ConnectionConfig, Connector, FeedConfig, FeedKind, FeedState, GitAccess, Lookup, Poll,
-    Secrets, SourceKind,
+    PollReport, Secrets, SourceKind,
 };
 
 use super::{TempDir, fake_agent};
@@ -124,6 +124,7 @@ impl Connector for ForgeConnector {
         &'a self,
         _feed: &'a FeedConfig,
         _state: &'a FeedState,
+        _report: &'a dyn PollReport,
     ) -> BoxFuture<'a, gargouille_source::Result<Poll>> {
         Box::pin(async { Err(gargouille_source::Error::Unsupported) })
     }

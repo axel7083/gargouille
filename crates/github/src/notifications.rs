@@ -1,12 +1,11 @@
 //! The notifications feed: `GET /notifications`, read and unread, over the last days, then each
-//! changed thread's pull request or issue.
+//! changed thread's pull request or issue. The listing is stored first; the subjects update it in
+//! batches.
 
-use std::collections::HashMap;
-
-use futures::{StreamExt as _, TryStreamExt as _};
+use futures::StreamExt as _;
 use gargouille_model::{FeedEntry, Item, ItemKey, ItemState, ItemType, Label, Reason, Timestamp};
 use gargouille_source::http::{Request, Response};
-use gargouille_source::{Error, FeedConfig, FeedState, Poll, Quota, Result};
+use gargouille_source::{Error, FeedConfig, FeedState, Poll, PollReport, Quota, Result};
 
 use crate::{GitHubConnector, KIND, api};
 
@@ -20,9 +19,16 @@ const PER_PAGE: &str = "50";
 const MAX_PAGES: usize = 20;
 /// Pull requests and issues read at once.
 const CONCURRENCY: usize = 8;
+/// Pull requests and issues read between two reports to the engine.
+const BATCH: usize = 50;
 const DAY_MS: i64 = 86_400_000;
 
-pub(crate) async fn poll(connector: &GitHubConnector, feed: &FeedConfig, state: &FeedState) -> Result<Poll> {
+pub(crate) async fn poll(
+    connector: &GitHubConnector,
+    feed: &FeedConfig,
+    state: &FeedState,
+    report: &dyn PollReport,
+) -> Result<Poll> {
     let days = feed
         .options
         .get("days")
@@ -78,72 +84,142 @@ pub(crate) async fn poll(connector: &GitHubConnector, feed: &FeedConfig, state: 
         pages += 1;
     }
 
-    // Every changed subject is read; the first failure fails the poll, so the engine backs off
-    // (the quota may be spent) and keeps what it stored: nothing half-read overwrites it.
-    let read: Vec<(Option<FeedEntry>, Option<Quota>)> = futures::stream::iter(notifications)
-        .map(|notification| entry(connector, notification, &state.known))
-        .buffered(CONCURRENCY)
-        .try_collect()
-        .await?;
-    let mut entries = Vec::with_capacity(read.len());
-    for (entry, read_quota) in read {
-        quota = read_quota.or(quota);
-        entries.extend(entry);
+    // Every notification is stored at once with what it says itself (title, repository, reason),
+    // without replacing a stored item: the rows show while the subjects are read.
+    let mut entries = Vec::with_capacity(notifications.len());
+    let mut to_read = Vec::new();
+    for notification in notifications {
+        let Some(entry) = listed(connector, &notification) else {
+            tracing::debug!(
+                kind = notification.subject.kind,
+                "notification subject not supported yet; left out"
+            );
+            continue;
+        };
+        let notified_at = Timestamp::parse(&notification.updated_at);
+        let current =
+            notified_at.is_some_and(|at| state.known.get(&entry.item.key).is_some_and(|stored| *stored >= at));
+        if !current && notification.subject.url.is_some() {
+            to_read.push((entries.len(), notification));
+        }
+        entries.push(entry);
     }
+    report.entries(entries.clone(), true).await;
+
+    let failed = read_subjects(connector, &mut entries, to_read, report, &mut quota).await?;
     Ok(Poll {
         entries,
         unchanged: false,
         complete: true,
-        state: FeedState { etag, ..state.clone() },
+        // A subject left unread is read next round: no conditional request then.
+        state: FeedState {
+            etag: if failed == 0 { etag } else { None },
+            ..state.clone()
+        },
         next_poll_after,
         quota,
     })
 }
 
-/// The entry of one notification. Its subject is read unless the stored item is already as
-/// recent as the notification (`known`).
-async fn entry(
+/// Reads the subject of each notification in `to_read` (with its entry's index), in batches; each
+/// batch updates its entries and is reported as it completes. A subject that cannot be read stays
+/// as its notification says; how many could not. The quota spent or the network gone stops the
+/// reads: the error.
+async fn read_subjects(
     connector: &GitHubConnector,
-    notification: api::Notification,
-    known: &HashMap<ItemKey, Timestamp>,
-) -> Result<(Option<FeedEntry>, Option<Quota>)> {
-    let Some((item_type, key)) = key(connector, &notification) else {
-        tracing::debug!(
-            kind = notification.subject.kind,
-            "notification subject not supported yet; left out"
-        );
-        return Ok((None, None));
-    };
-    let notified_at = Timestamp::parse(&notification.updated_at);
-    let current = notified_at.is_some_and(|at| known.get(&key).is_some_and(|stored| *stored >= at));
-    let mut quota = None;
-    let (item, keep_stored_item) = match (&notification.subject.url, current) {
-        (Some(url), false) => match read_subject(connector, url).await {
-            Ok((subject, response)) => {
-                quota = response.quota();
-                (
-                    item(connector, key.clone(), item_type, &notification, Some(&subject)),
-                    false,
-                )
+    entries: &mut [FeedEntry],
+    to_read: Vec<(usize, api::Notification)>,
+    report: &dyn PollReport,
+    quota: &mut Option<Quota>,
+) -> Result<u32> {
+    let total = u32::try_from(to_read.len()).unwrap_or(u32::MAX);
+    let (mut done, mut failed) = (0u32, 0u32);
+    let mut first_failure = None;
+    if total > 0 {
+        report.progress(0, total);
+    }
+    let mut to_read = to_read.into_iter();
+    loop {
+        let batch: Vec<_> = to_read.by_ref().take(BATCH).collect();
+        if batch.is_empty() {
+            break;
+        }
+        let mut reads = futures::stream::iter(batch)
+            .map(|(index, notification)| async move {
+                let url = notification.subject.url.as_deref().unwrap_or_default();
+                let read = read_subject(connector, url).await;
+                (index, notification, read)
+            })
+            .buffered(CONCURRENCY);
+        let mut updated = Vec::new();
+        let mut stopped = None;
+        while let Some((index, notification, read)) = reads.next().await {
+            if matches!(read, Err(Error::RateLimited { .. } | Error::Unreachable(_))) {
+                // The quota is spent, or the network gone: no more reads this round (each would
+                // wait for its timeout); what is stored stays, and the poll fails so that the
+                // engine backs off and says why.
+                stopped = read.err();
+                break;
             }
-            // Gone, or no longer visible to the token: listed with what the notification says,
-            // without replacing what is stored.
-            Err(Error::NotFound) => (item(connector, key.clone(), item_type, &notification, None), true),
-            Err(error) => return Err(error),
-        },
-        _ => (item(connector, key.clone(), item_type, &notification, None), true),
-    };
-    let entry = FeedEntry {
-        item,
-        thread: Some(notification.id),
+            done += 1;
+            match read {
+                Ok((subject, response)) => {
+                    *quota = response.quota().or(*quota);
+                    let entry = &mut entries[index];
+                    entry.item = item(
+                        connector,
+                        entry.item.key.clone(),
+                        entry.item.item_type,
+                        &notification,
+                        Some(&subject),
+                    );
+                    entry.keep_stored_item = false;
+                    updated.push(entry.clone());
+                }
+                // Gone, or no longer visible to the token: stays as the notification says.
+                Err(Error::NotFound) => {}
+                // Stays as the notification says; read again next round. A subject the token may
+                // not see (a SAML-protected organisation) is one subject: the others are read.
+                Err(error) => {
+                    failed += 1;
+                    first_failure.get_or_insert(error);
+                }
+            }
+        }
+        drop(reads);
+        if !updated.is_empty() {
+            report.entries(updated, false).await;
+        }
+        report.progress(done, total);
+        if let Some(error) = stopped {
+            return Err(error);
+        }
+    }
+    if let Some(error) = first_failure {
+        tracing::warn!(
+            connection = connector.connection,
+            failed,
+            of = total,
+            "cannot read some notifications' subjects; listed as the notifications say: {error}"
+        );
+    }
+    Ok(failed)
+}
+
+/// The entry of a notification as listed, before its subject is read: what the notification says,
+/// standing in only when nothing is stored. `None` for a subject not supported yet.
+fn listed(connector: &GitHubConnector, notification: &api::Notification) -> Option<FeedEntry> {
+    let (item_type, key) = key(connector, notification)?;
+    Some(FeedEntry {
+        item: item(connector, key, item_type, notification, None),
+        thread: Some(notification.id.clone()),
         reason: Some(reason(&notification.reason)),
         unread: notification.unread,
         position: None,
         board_status: None,
         board_color: None,
-        keep_stored_item,
-    };
-    Ok((Some(entry), quota))
+        keep_stored_item: true,
+    })
 }
 
 async fn read_subject(connector: &GitHubConnector, url: &str) -> Result<(api::Issue, Response)> {

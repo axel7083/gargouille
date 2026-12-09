@@ -483,6 +483,30 @@ fn an_entry_that_keeps_the_stored_item_does_not_replace_it() {
     );
 }
 
+/// A feed stores its listing before reading the items (#260): an item stored from the listing
+/// alone is not known yet, so the next poll reads it.
+#[test]
+fn an_item_stored_from_its_listing_alone_is_not_known() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let mut listed = entry(item(1, 100), Reason::Mention);
+    listed.item.state = ItemState::Unknown;
+    listed.keep_stored_item = true;
+    store
+        .write(|w| {
+            w.put_feed(
+                "notifications",
+                "github",
+                &[listed, entry(item(2, 100), Reason::Mention)],
+                true,
+            )
+        })
+        .unwrap();
+    let known = store.read(|r| r.feed_versions("notifications")).unwrap();
+    assert!(known.contains_key(&key(2)), "read in full");
+    assert!(!known.contains_key(&key(1)), "listed only");
+}
+
 #[test]
 fn details_are_stored_and_touch_only_when_they_change() {
     let dir = TempDir::new();

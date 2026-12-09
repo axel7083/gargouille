@@ -21,7 +21,8 @@ use gargouille_model::{Action, CheckStatus, Item, ItemKey, ItemRef, ItemState, I
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
     Account, Auth, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched,
-    GitAccess, LiveSpec, LoginCli, Lookup, Poll, Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
+    GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Secrets, SourceKind, Target, TokenUse,
+    Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -221,11 +222,16 @@ impl Connector for GitHubConnector {
         })
     }
 
-    fn poll<'a>(&'a self, feed: &'a FeedConfig, state: &'a FeedState) -> BoxFuture<'a, Result<Poll>> {
+    fn poll<'a>(
+        &'a self,
+        feed: &'a FeedConfig,
+        state: &'a FeedState,
+        report: &'a dyn PollReport,
+    ) -> BoxFuture<'a, Result<Poll>> {
         Box::pin(async move {
             match feed.kind.as_str() {
-                notifications::FEED => notifications::poll(self, feed, state).await,
-                projects::FEED => projects::poll(self, feed, state).await,
+                notifications::FEED => notifications::poll(self, feed, state, report).await,
+                projects::FEED => projects::poll(self, feed, state, report).await,
                 other => Err(Error::Other(format!("GitHub has no {other:?} feed"))),
             }
         })

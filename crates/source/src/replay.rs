@@ -8,12 +8,15 @@ use futures::future::BoxFuture;
 use crate::Result;
 use crate::http::{Method, Request, Response, Transport, check};
 
+/// A recorded answer: a response, or the reason the source cannot be reached.
+type Recording = std::result::Result<Response, String>;
+
 /// Answers each request with the next response recorded for its method and path, and keeps the
 /// requests. A full URL is matched by its path and query (`https://api.github.com/x?page=2` is
 /// `/x?page=2`); a request nothing was recorded for panics, naming it.
 #[derive(Debug, Default)]
 pub struct Replay {
-    routes: Mutex<HashMap<(Method, String), VecDeque<Response>>>,
+    routes: Mutex<HashMap<(Method, String), VecDeque<Recording>>>,
     sent: Mutex<Vec<Request>>,
 }
 
@@ -29,7 +32,23 @@ impl Replay {
             .unwrap()
             .entry((method, path.to_owned()))
             .or_default()
-            .push_back(response);
+            .push_back(Ok(response));
+        self
+    }
+
+    /// Records that the next `method` request on `path` cannot reach the source (`reason`): no
+    /// network, VPN down.
+    ///
+    /// # Panics
+    ///
+    /// When another test thread panicked holding the routes.
+    pub fn unreachable(&self, method: Method, path: &str, reason: &str) -> &Self {
+        self.routes
+            .lock()
+            .unwrap()
+            .entry((method, path.to_owned()))
+            .or_default()
+            .push_back(Err(reason.to_owned()));
         self
     }
 
@@ -60,7 +79,12 @@ impl Transport for Replay {
             .and_then(VecDeque::pop_front)
             .unwrap_or_else(|| panic!("no recorded response for {:?} {path}", request.method));
         self.sent.lock().unwrap().push(request);
-        Box::pin(async move { check(response) })
+        Box::pin(async move {
+            match response {
+                Ok(response) => check(response),
+                Err(reason) => Err(crate::Error::Unreachable(reason)),
+            }
+        })
     }
 }
 
@@ -83,5 +107,25 @@ pub fn status(status: u16) -> Response {
     Response {
         status,
         ..Response::default()
+    }
+}
+
+/// A [`PollReport`](crate::PollReport) keeping what a poll told, in order.
+#[derive(Debug, Default)]
+pub struct Recorded {
+    /// The entries reported, each time with whether they were complete.
+    pub entries: Mutex<Vec<(Vec<gargouille_model::FeedEntry>, bool)>>,
+    /// The progress reported: `done` of `total`.
+    pub progress: Mutex<Vec<(u32, u32)>>,
+}
+
+impl crate::PollReport for Recorded {
+    fn entries(&self, entries: Vec<gargouille_model::FeedEntry>, complete: bool) -> BoxFuture<'_, ()> {
+        self.entries.lock().unwrap().push((entries, complete));
+        Box::pin(async {})
+    }
+
+    fn progress(&self, done: u32, total: u32) {
+        self.progress.lock().unwrap().push((done, total));
     }
 }

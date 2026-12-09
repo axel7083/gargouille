@@ -7,10 +7,10 @@ use gargouille_model::{
     Action, CheckStatus, ItemKey, ItemState, ItemType, MergeMethod, MergeStatus, Reason, ReviewState, Section,
 };
 use gargouille_source::http::{Method, Transport};
-use gargouille_source::replay::{Replay, ok, status};
+use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
     Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Secrets, SourceKind as _, Target,
-    TokenUse,
+    TokenUse, Unreported,
 };
 
 use crate::{GitLab, GitLabConnector, site};
@@ -57,7 +57,7 @@ fn todos_list_merge_requests_and_issues_with_their_reason() {
     )
     .on(Method::Get, "/api/v4/todos?page=2", ok("[]", &[]));
 
-    let poll = block_on(connector.poll(&feed("todos"), &FeedState::default())).unwrap();
+    let poll = block_on(connector.poll(&feed("todos"), &FeedState::default(), &Unreported)).unwrap();
 
     assert!(poll.complete && !poll.unchanged);
     assert_eq!(poll.quota.map(|quota| quota.remaining), Some(1990));
@@ -115,7 +115,7 @@ fn review_requests_are_my_open_merge_requests_to_review() {
         ok(fixture!("review-requests.json"), &[]),
     );
 
-    let poll = block_on(connector.poll(&feed("review_requests"), &FeedState::default())).unwrap();
+    let poll = block_on(connector.poll(&feed("review_requests"), &FeedState::default(), &Unreported)).unwrap();
 
     assert_eq!(poll.entries.len(), 1);
     let entry = &poll.entries[0];
@@ -138,7 +138,7 @@ fn review_requests_are_my_open_merge_requests_to_review() {
 
     // The user is asked once.
     read.on(Method::Get, "/merge_requests", ok("[]", &[]));
-    block_on(connector.poll(&feed("review_requests"), &FeedState::default())).unwrap();
+    block_on(connector.poll(&feed("review_requests"), &FeedState::default(), &Unreported)).unwrap();
     assert_eq!(read.sent().len(), 3);
 }
 
@@ -262,9 +262,28 @@ fn a_failed_list_fails_the_poll() {
     let (connector, read, _) = connector();
     read.on(Method::Get, "/todos", status(401));
     assert!(matches!(
-        block_on(connector.poll(&feed("todos"), &FeedState::default())),
+        block_on(connector.poll(&feed("todos"), &FeedState::default(), &Unreported)),
         Err(Error::Unauthorized(_))
     ));
+}
+
+/// Each page is reported before the next is read (#260): a page failing later keeps the ones
+/// read.
+#[test]
+fn a_page_failing_keeps_the_pages_read_before_it() {
+    let (connector, read, _) = connector();
+    let next = r#"<https://gitlab.example.com/api/v4/todos?page=2>; rel="next""#;
+    read.on(Method::Get, "/todos", ok(fixture!("todos.json"), &[("link", next)]))
+        .on(Method::Get, "/api/v4/todos?page=2", status(502));
+    let report = Recorded::default();
+
+    let outcome = block_on(connector.poll(&feed("todos"), &FeedState::default(), &report));
+
+    assert!(matches!(outcome, Err(Error::Other(_))));
+    let parts = report.entries.lock().unwrap().clone();
+    assert_eq!(parts.len(), 1, "the first page");
+    assert!(!parts[0].1, "not the whole feed: nothing leaves it");
+    assert_ne!(parts[0].0.len(), 0);
 }
 
 #[test]

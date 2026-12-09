@@ -276,6 +276,8 @@ status.no_sources:
   en: "No sources yet: add one in Settings"
 status.reading:
   en: Reading…
+status.progress:
+  en: "%{feed}: %{done} of %{total}"
 status.read.now:
   en: Read just now
 status.read.minutes:

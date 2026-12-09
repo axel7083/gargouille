@@ -5,9 +5,10 @@ use std::sync::Arc;
 use futures::executor::block_on;
 use gargouille_model::{ItemKey, ItemState, ItemType, Reason, Relation, Section, Timestamp};
 use gargouille_source::http::{Method, Transport};
-use gargouille_source::replay::{Replay, ok, status};
+use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
     Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Secrets, SourceKind as _, TokenUse,
+    Unreported,
 };
 
 use crate::{Api, Jira, JiraConnector, time};
@@ -50,6 +51,7 @@ fn a_jql_feed_reads_every_cloud_page_and_knows_what_is_mine() {
     let poll = block_on(connector.poll(
         &feed(&serde_json::json!({"kind": "jql", "query": "project = OCPBUGS ORDER BY rank"})),
         &FeedState::default(),
+        &Unreported,
     ))
     .unwrap();
 
@@ -111,6 +113,7 @@ fn a_public_server_project_reads_without_an_account() {
     let poll = block_on(connector.poll(
         &feed(&serde_json::json!({"kind": "filter", "filter": 12345})),
         &FeedState::default(),
+        &Unreported,
     ))
     .unwrap();
 
@@ -130,11 +133,16 @@ fn a_public_server_project_reads_without_an_account() {
 #[test]
 fn a_feed_without_its_query_says_so() {
     let (connector, _) = connector(Api::Server, false);
-    let outcome = block_on(connector.poll(&feed(&serde_json::json!({"kind": "jql"})), &FeedState::default()));
+    let outcome = block_on(connector.poll(
+        &feed(&serde_json::json!({"kind": "jql"})),
+        &FeedState::default(),
+        &Unreported,
+    ));
     assert!(matches!(outcome, Err(Error::Other(message)) if message.contains("needs a `query`")));
     let outcome = block_on(connector.poll(
         &feed(&serde_json::json!({"kind": "filter", "filter": "1 OR 1=1"})),
         &FeedState::default(),
+        &Unreported,
     ));
     assert!(matches!(outcome, Err(Error::Other(message)) if message.contains("`filter` id")));
 }
@@ -197,8 +205,37 @@ fn a_failed_search_fails_the_poll() {
     let outcome = block_on(connector.poll(
         &feed(&serde_json::json!({"kind": "jql", "query": "x"})),
         &FeedState::default(),
+        &Unreported,
     ));
     assert!(matches!(outcome, Err(Error::Other(message)) if message.contains("503")));
+}
+
+/// Each page is reported before the next is read (#260): a page failing later keeps the ones
+/// read.
+#[test]
+fn a_page_failing_keeps_the_pages_read_before_it() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(
+        Method::Get,
+        "/myself",
+        ok(r#"{"accountId": "me-1", "displayName": "Me"}"#, &[]),
+    )
+    .on(Method::Get, "/search/jql", ok(fixture!("cloud-search-1.json"), &[]))
+    .on(Method::Get, "/search/jql", status(502));
+    let report = Recorded::default();
+
+    let outcome = block_on(connector.poll(
+        &feed(&serde_json::json!({"kind": "jql", "query": "project = OCPBUGS ORDER BY rank"})),
+        &FeedState::default(),
+        &report,
+    ));
+
+    assert!(matches!(outcome, Err(Error::Other(_))));
+    let parts = report.entries.lock().unwrap().clone();
+    assert_eq!(parts.len(), 1, "the first page");
+    assert!(!parts[0].1, "not the whole feed: nothing leaves it");
+    let positions: Vec<_> = parts[0].0.iter().map(|entry| entry.position).collect();
+    assert_eq!(positions.first(), Some(&Some(0)), "in the feed's order");
 }
 
 #[test]
@@ -268,6 +305,7 @@ fn a_board_lists_its_cards_in_order_with_their_column() {
     let poll = block_on(connector.poll(
         &feed(&serde_json::json!({"kind": "board", "board": "42"})),
         &FeedState::default(),
+        &Unreported,
     ))
     .unwrap();
 
@@ -306,6 +344,7 @@ fn a_board_lists_its_cards_in_order_with_their_column() {
     let outcome = block_on(connector.poll(
         &feed(&serde_json::json!({"kind": "board", "board": "x"})),
         &FeedState::default(),
+        &Unreported,
     ));
     assert!(matches!(outcome, Err(Error::Other(message)) if message.contains("`board` id")));
 }

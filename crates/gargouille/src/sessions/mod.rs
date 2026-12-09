@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use gargouille_engine::{AgentFailure, Engine, Error};
 use gargouille_model::agent::{
-    ConfiguredAgent, SessionAbout, SessionKey, SessionState, SessionStatus, StartOptions, StopReason, WorktreeAt,
-    WorktreeRequest,
+    ConfiguredAgent, SessionAbout, SessionKey, SessionState, SessionStatus, StartOptions, StopReason, UnsavedWork,
+    WorktreeAt, WorktreeRequest,
 };
 use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
 use gargouille_ui::{
@@ -124,21 +124,99 @@ pub fn act(
         SessionAction::Rename => rename(Arc::clone(engine), session, title, window, cx),
         SessionAction::ToggleDone => run(engine.mark_session_done(session, !done), window, cx),
         SessionAction::Close => run(engine.close_session(session), window, cx),
-        SessionAction::Delete => {
-            let engine = Arc::clone(engine);
-            open_alert_dialog(window, cx, move |_, _| {
-                let engine = Arc::clone(&engine);
-                AlertDialog::new(
-                    rust_i18n::t!("session.delete.title", session = title).into_owned(),
-                    text("session.delete.description"),
-                    text("session.delete.confirm"),
-                    text("dialog.cancel"),
-                )
-                .destructive()
-                .on_confirm(move |window, cx| run(engine.delete_session(session), window, cx))
-            });
-        }
+        SessionAction::Delete => confirm_delete(Arc::clone(engine), session, title, window, cx),
     }
+}
+
+/// Asks before deleting `session`, once its worktree is checked: what would be lost of it said
+/// first (changes not committed, untracked files, commits never pushed), or the usual question.
+fn confirm_delete(engine: Arc<Engine>, session: SessionKey, title: SharedString, window: &mut Window, cx: &mut App) {
+    let checking = engine.unsaved_work(session);
+    // One-shot: it ends with the engine's answer, then asks.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "one-shot engine call; the question it opens is the window's"
+    )]
+    window
+        .spawn(cx, async move |cx| {
+            let checked = checking.await;
+            let _ = cx.update(|window, cx| {
+                let (description, confirm) = delete_question(&checked);
+                open_alert_dialog(window, cx, move |_, _| {
+                    let engine = Arc::clone(&engine);
+                    AlertDialog::new(
+                        rust_i18n::t!("session.delete.title", session = title).into_owned(),
+                        description.clone(),
+                        confirm.clone(),
+                        text("dialog.cancel"),
+                    )
+                    .destructive()
+                    .on_confirm(move |window, cx| run(engine.delete_session(session), window, cx))
+                });
+            });
+        })
+        .detach();
+}
+
+/// What the question deleting a session says, as its worktree was `checked`, and its verb.
+fn delete_question(checked: &Result<Option<UnsavedWork>, Error>) -> (SharedString, SharedString) {
+    let work = match checked {
+        Ok(None) => return (text("session.delete.description"), text("session.delete.confirm")),
+        Ok(Some(work)) => work,
+        Err(error) => {
+            return (
+                rust_i18n::t!("session.delete.unchecked", why = explain(error).to_string())
+                    .into_owned()
+                    .into(),
+                text("session.delete.anyway"),
+            );
+        }
+    };
+    let count = |count: usize, one: &str, other: &str| {
+        (count > 0).then(|| {
+            if count == 1 {
+                text(one).to_string()
+            } else {
+                rust_i18n::t!(other, count = count).into_owned()
+            }
+        })
+    };
+    let mut parts: Vec<String> = [
+        count(
+            work.changed,
+            "session.delete.changed.one",
+            "session.delete.changed.other",
+        ),
+        count(
+            work.untracked,
+            "session.delete.untracked.one",
+            "session.delete.untracked.other",
+        ),
+        count(
+            work.unpushed,
+            "session.delete.unpushed.one",
+            "session.delete.unpushed.other",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let lost = match parts.pop() {
+        Some(last) if !parts.is_empty() => {
+            rust_i18n::t!("session.delete.and", rest = parts.join(", "), last = last).into_owned()
+        }
+        Some(last) => last,
+        None => String::new(),
+    };
+    let mut said = match &work.branch {
+        Some(branch) => rust_i18n::t!("session.delete.unsaved", lost = lost, branch = branch).into_owned(),
+        None => rust_i18n::t!("session.delete.unsaved_no_branch", lost = lost).into_owned(),
+    };
+    if work.unpushed > 0 {
+        said.push(' ');
+        said.push_str(&text("session.delete.push_first"));
+    }
+    (said.into(), text("session.delete.anyway"))
 }
 
 /// Waits for `call`; tells what went wrong.

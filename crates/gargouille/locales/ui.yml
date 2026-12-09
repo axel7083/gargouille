@@ -1144,6 +1144,30 @@ session.delete.description:
   en: Its conversation is deleted too. This can't be undone.
 session.delete.confirm:
   en: Delete
+session.delete.anyway:
+  en: Delete anyway
+session.delete.unsaved:
+  en: "Its worktree has %{lost}, on branch %{branch}. They would be lost with its conversation. This can't be undone."
+session.delete.unsaved_no_branch:
+  en: "Its worktree has %{lost}. They would be lost with its conversation. This can't be undone."
+session.delete.push_first:
+  en: Push the commits from the session's tab first to keep them.
+session.delete.unchecked:
+  en: "Its worktree could not be checked for unsaved work (%{why}). Anything in it would be lost with its conversation. This can't be undone."
+session.delete.and:
+  en: "%{rest} and %{last}"
+session.delete.changed.one:
+  en: 1 changed file
+session.delete.changed.other:
+  en: "%{count} changed files"
+session.delete.untracked.one:
+  en: 1 untracked file
+session.delete.untracked.other:
+  en: "%{count} untracked files"
+session.delete.unpushed.one:
+  en: 1 commit not pushed
+session.delete.unpushed.other:
+  en: "%{count} commits not pushed"
 session.new.title:
   en: New session
 session.new.title_about:

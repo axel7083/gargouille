@@ -529,6 +529,53 @@ fn a_worktree_goes_with_its_session_never_the_clone() {
     assert!(setup.clone.join("mine.txt").exists() && setup.clone.join("README.md").exists());
 }
 
+/// Before deleting a session, what its worktree would lose: nothing for a worktree just made
+/// (at a pull request's head, on no branch the clone tracks) nor for the clone itself; changes
+/// not committed and untracked files; commits never pushed, saved once Gargouille pushes them.
+#[test]
+fn deleting_a_session_tells_what_its_worktree_would_lose() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let key = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
+    let in_clone = setup.start(&engine, "fake", WorktreeAt::Clone).unwrap();
+    let worktree = block_on(engine.worktree(key)).unwrap().unwrap();
+    let path = worktree.path.clone();
+    assert_eq!(block_on(engine.unsaved_work(key)).unwrap(), None);
+
+    std::fs::write(path.join("README.md"), "widget, changed\n").unwrap();
+    std::fs::write(path.join("notes.txt"), "notes\n").unwrap();
+    std::fs::write(setup.clone.join("mine.txt"), "the user's\n").unwrap();
+    let work = block_on(engine.unsaved_work(key)).unwrap().unwrap();
+    assert_eq!(work.branch, worktree.branch);
+    assert_eq!((work.changed, work.untracked, work.unpushed), (1, 1, 0));
+    // The clone stays with its session deleted: nothing of it is lost.
+    assert_eq!(block_on(engine.unsaved_work(in_clone)).unwrap(), None);
+
+    setup.git(&path, &["add", "-A"]);
+    setup.git(&path, &["commit", "-qm", "the fix"]);
+    let work = block_on(engine.unsaved_work(key)).unwrap().unwrap();
+    assert_eq!((work.changed, work.untracked, work.unpushed), (0, 0, 1));
+
+    block_on(engine.push(
+        key,
+        PushOptions {
+            branch: "fix-cache".into(),
+            open_change: None,
+        },
+    ))
+    .unwrap();
+    assert_eq!(block_on(engine.unsaved_work(key)).unwrap(), None);
+
+    // What it would lose was told; it goes all the same, with what tells it was pushed.
+    std::fs::write(path.join("later.txt"), "later\n").unwrap();
+    assert!(block_on(engine.unsaved_work(key)).unwrap().is_some());
+    block_on(engine.delete_session(key)).unwrap();
+    assert!(!path.exists());
+    let refs = format!("refs/gargouille/{}/", key.0);
+    assert_eq!(setup.git(&setup.clone, &["for-each-ref", refs.as_str()]), "");
+    assert_eq!(block_on(engine.unsaved_work(key)).unwrap(), None);
+}
+
 /// On the user's click: the worktree's branch is pushed with Gargouille's token, logged, and a
 /// pull request opened through the source, logged after it and linked to the session.
 #[test]

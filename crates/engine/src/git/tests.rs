@@ -967,3 +967,61 @@ fn redirected_with_config(config: impl Fn(&str, &str) -> String) {
         assert!(!error.contains(TOKEN), "{error}");
     }
 }
+
+/// What a worktree would lose: tracked files changed (staged or not, deleted), untracked files
+/// (each, in folders too; ignored ones not), and commits on no remote-tracking branch nor under
+/// the refs known to be saved (where the session started, what Gargouille pushed).
+#[test]
+fn unsaved_work_counts_changes_untracked_files_and_commits_on_no_remote() {
+    let scratch = Scratch::new();
+    let base = scratch.forge();
+    let clone = scratch.clone_of(&base);
+    let git = scratch.git();
+    let saved = |known: &[String]| block_on(repo::unsaved(&git, &clone, known)).unwrap();
+
+    assert!(saved(&[]).is_empty(), "a fresh clone loses nothing");
+
+    std::fs::write(clone.join("README.md"), "widget, changed\n").unwrap();
+    std::fs::write(clone.join(".gitignore"), "*.log\nmore\n").unwrap();
+    scratch.run(&clone, &["add", ".gitignore"]);
+    std::fs::write(clone.join("debug.log"), "ignored\n").unwrap();
+    std::fs::create_dir_all(clone.join("notes/deep")).unwrap();
+    std::fs::write(clone.join("notes/a.txt"), "a\n").unwrap();
+    std::fs::write(clone.join("notes/deep/b.txt"), "b\n").unwrap();
+    let work = saved(&[]);
+    assert_eq!((work.changed, work.untracked, work.unpushed), (2, 2, 0));
+
+    scratch.run(&clone, &["add", "-A"]);
+    scratch.run(&clone, &["commit", "-qm", "one"]);
+    std::fs::write(clone.join("two.txt"), "two\n").unwrap();
+    scratch.run(&clone, &["add", "-A"]);
+    scratch.run(&clone, &["commit", "-qm", "two"]);
+    let work = saved(&[]);
+    assert_eq!((work.changed, work.untracked, work.unpushed), (0, 0, 2));
+
+    // Known saved: the first commit (where a session started), then both (pushed).
+    scratch.run(&clone, &["update-ref", "refs/gargouille/5/base", "HEAD^"]);
+    assert_eq!(saved(&["refs/gargouille/5/base".into()]).unpushed, 1);
+    scratch.run(&clone, &["update-ref", "refs/gargouille/5/pushed", "HEAD"]);
+    let known = ["refs/gargouille/5/base".into(), "refs/gargouille/5/pushed".into()];
+    assert!(saved(&known).is_empty());
+    // A ref not there (never pushed) is no error.
+    assert_eq!(saved(&["refs/gargouille/6/pushed".into()]).unpushed, 2);
+
+    // On a remote-tracking branch: saved.
+    scratch.run(&clone, &["push", "-q", "origin", "HEAD:refs/heads/fix"]);
+    scratch.run(&clone, &["fetch", "-q", "origin"]);
+    assert!(saved(&[]).is_empty());
+}
+
+/// A repository without a commit: its files are untracked, no commit is unpushed.
+#[test]
+fn unsaved_work_before_the_first_commit() {
+    let scratch = Scratch::new();
+    let dir = scratch.path("empty");
+    std::fs::create_dir_all(&dir).unwrap();
+    scratch.run(&dir, &["init", "-q"]);
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    let work = block_on(repo::unsaved(&scratch.git(), &dir, &[])).unwrap();
+    assert_eq!((work.changed, work.untracked, work.unpushed), (0, 1, 0));
+}

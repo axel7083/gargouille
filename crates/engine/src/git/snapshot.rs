@@ -38,8 +38,14 @@ pub(crate) fn prefix(session: SessionKey) -> String {
 }
 
 /// Where `session` started: `refs/gargouille/<session>/base`.
-fn base_ref(session: SessionKey) -> String {
+pub(crate) fn base_ref(session: SessionKey) -> String {
     format!("{}base", prefix(session))
+}
+
+/// What Gargouille last pushed of `session`'s worktree: `refs/gargouille/<session>/pushed`
+/// (no snapshot: not a number).
+pub(crate) fn pushed_ref(session: SessionKey) -> String {
+    format!("{}pushed", prefix(session))
 }
 
 /// Marks where `session` starts in the worktree at `dir`: its `HEAD` now, unless marked already

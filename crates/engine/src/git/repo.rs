@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
+use gargouille_model::agent::UnsavedWork;
+
 use super::process::{Credentials, Git, Run};
 use crate::{Error, Result};
 
@@ -273,4 +275,63 @@ pub(crate) async fn remotes(git: &Git, dir: &Path) -> Result<Vec<String>> {
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect())
+}
+
+/// What the working tree at `dir` would lose were it removed: its tracked files changed and not
+/// committed, its untracked files (each, ignored ones not), and the commits of its `HEAD` on no
+/// remote-tracking branch nor under `known` (refs whose commits are saved; one not there is
+/// skipped). Its branch is not said.
+pub(crate) async fn unsaved(git: &Git, dir: &Path, known: &[String]) -> Result<UnsavedWork> {
+    let status = git
+        .output(Run::new(
+            dir,
+            [
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=all",
+                "--ignore-submodules=none",
+            ],
+        ))
+        .await?;
+    let (mut changed, mut untracked) = (0, 0);
+    for line in status.lines().filter(|line| !line.is_empty()) {
+        if line.starts_with("??") {
+            untracked += 1;
+        } else {
+            changed += 1;
+        }
+    }
+    let head = git
+        .status(Run::new(dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]))
+        .await?;
+    let mut unpushed = 0;
+    if head {
+        let mut args: Vec<OsString> = vec![
+            "rev-list".into(),
+            "--count".into(),
+            "HEAD".into(),
+            "--not".into(),
+            "--remotes".into(),
+        ];
+        for name in known {
+            let verify = format!("{name}^{{commit}}");
+            if git
+                .status(Run::new(dir, ["rev-parse", "--verify", "--quiet", verify.as_str()]))
+                .await?
+            {
+                args.push(name.into());
+            }
+        }
+        let count = git.output(Run::new(dir, args)).await?;
+        unpushed = count
+            .trim()
+            .parse()
+            .map_err(|_| Error::Git(format!("git rev-list --count answered {count:?}")))?;
+    }
+    Ok(UnsavedWork {
+        branch: None,
+        changed,
+        untracked,
+        unpushed,
+    })
 }

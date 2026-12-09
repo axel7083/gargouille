@@ -54,6 +54,10 @@ struct Fake {
     refuse_details: Mutex<Option<String>>,
     /// What each board feed holds, by feed id; the other feeds hold `entries`.
     boards: Mutex<HashMap<String, Vec<FeedEntry>>>,
+    /// The items a lookup by key finds.
+    found: Mutex<Vec<Item>>,
+    /// The keys looked up, in order.
+    looked_up: Mutex<Vec<ItemKey>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -246,6 +250,26 @@ impl Connector for FakeConnector {
             return Box::pin(async { Err(gargouille_source::Error::Other(refused)) });
         }
         Box::pin(async { Ok(Receipt::default()) })
+    }
+
+    fn lookup<'a>(
+        &'a self,
+        query: &'a gargouille_source::Lookup,
+    ) -> BoxFuture<'a, gargouille_source::Result<Vec<Item>>> {
+        let gargouille_source::Lookup::Reference(key) = query else {
+            return Box::pin(async { Err(gargouille_source::Error::Unsupported) });
+        };
+        self.0.looked_up.lock().unwrap().push(key.clone());
+        let found = self
+            .0
+            .found
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|item| item.key == *key)
+            .cloned()
+            .collect();
+        Box::pin(async move { Ok(found) })
     }
 
     /// Pull request 33.
@@ -7391,6 +7415,57 @@ fn an_item_tab_is_a_page_its_conversation_in_the_column_the_item_in_the_margin(c
         );
     })
     .unwrap();
+}
+
+/// A linked item no feed brought is read by its key, once: its row gets its title and state,
+/// and it stays out of the inbox.
+#[gpui_kit::test]
+fn a_linked_item_never_synced_gets_its_title(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(3, Reason::Mention)];
+    let mut never_synced = entry(2, Reason::Other).item;
+    never_synced.title = "Read by its key".into();
+    never_synced.state = ItemState::Draft;
+    fake.found.lock().unwrap().push(never_synced);
+    *fake.details.lock().unwrap() = Some(linked_details());
+    write_agents(&dir, &[]);
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+
+    // The asks settle (the test's clock moves on), then it is read.
+    let label = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find(link_of(2))
+                .and_then(|row| row.label().map(str::to_owned))
+        })
+        .unwrap()
+    };
+    let mut seen = None;
+    for _ in 0..500 {
+        cx.executor().advance_clock(gargouille::state::QUIET);
+        cx.run_until_parked();
+        seen = label(cx);
+        if seen.as_deref() == Some("acme/widget#2, fixes, Read by its key") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(seen.as_deref(), Some("acme/widget#2, fixes, Read by its key"));
+    // Drawn again and again: still asked once.
+    for _ in 0..5 {
+        cx.executor().advance_clock(gargouille::state::QUIET);
+        let _ = label(cx);
+        cx.run_until_parked();
+    }
+    assert_eq!(*fake.looked_up.lock().unwrap(), [key(2)]);
+    assert!(
+        groups(cx, window).iter().all(|(_, _, _, rows)| !rows.contains(&2)),
+        "not in the inbox"
+    );
 }
 
 #[gpui_kit::test]

@@ -274,6 +274,18 @@ fn item(
             ext: None,
         };
     };
+    subject_item(connector, key, item_type, subject, notified_at)
+}
+
+/// The item of `subject`, read from its own endpoint; its update time is never before
+/// `notified_at`.
+pub(crate) fn subject_item(
+    connector: &GitHubConnector,
+    key: ItemKey,
+    item_type: ItemType,
+    subject: &api::Issue,
+    notified_at: Timestamp,
+) -> Item {
     let state = if subject.merged_at.is_some() {
         ItemState::Merged
     } else if subject.state == "closed" {

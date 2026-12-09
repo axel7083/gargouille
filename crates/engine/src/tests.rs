@@ -51,6 +51,10 @@ struct Script {
     details_always: Mutex<Option<Vec<Section>>>,
     /// Details are never answered.
     details_hang: Mutex<bool>,
+    /// The items a lookup by key finds.
+    found: Mutex<Vec<Item>>,
+    /// The keys looked up, in order.
+    looked_up: Mutex<Vec<ItemKey>>,
 }
 
 /// What a poll reports (each part's entries, and whether they are the whole feed), then its
@@ -177,6 +181,26 @@ impl Connector for FakeConnector {
 
     fn actions(&self, _item: &Item, _sections: &[gargouille_model::Section]) -> Vec<Action> {
         vec![Action::MarkDone]
+    }
+
+    fn lookup<'a>(
+        &'a self,
+        query: &'a gargouille_source::Lookup,
+    ) -> BoxFuture<'a, gargouille_source::Result<Vec<Item>>> {
+        let gargouille_source::Lookup::Reference(key) = query else {
+            return Box::pin(async { Err(SourceError::Unsupported) });
+        };
+        self.0.looked_up.lock().unwrap().push(key.clone());
+        let found = self
+            .0
+            .found
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|item| item.key == *key)
+            .cloned()
+            .collect();
+        Box::pin(async move { Ok(found) })
     }
 
     fn details<'a>(
@@ -1271,6 +1295,63 @@ fn an_item_moved_by_hand_stays_there_until_its_source_changes_it() {
         (Care::NeedsMe, false),
         "changed at its source: the rules decide again"
     );
+}
+
+/// An item no feed lists is read by its key once, stored and published, and stays out of the
+/// inbox; one not found is not asked again at once; one of no connection is not asked at all.
+#[test]
+fn an_item_never_synced_is_fetched_by_its_key_once() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
+    script
+        .found
+        .lock()
+        .unwrap()
+        .push(entry(9, Reason::Other, Timestamp(90)).item);
+    let engine = start_idle(&dir, &script);
+    futures::executor::block_on(engine.sync_once()).unwrap();
+    let mut changes = engine.changes();
+
+    let fetched = futures::executor::block_on(engine.fetch_item(key(9))).unwrap();
+    assert_eq!(fetched.map(|item| item.title), Some("Change 9".to_owned()));
+    let commit = futures::executor::block_on(changes.recv()).unwrap();
+    assert!(
+        commit
+            .changes
+            .iter()
+            .any(|change| change.entity == gargouille_store::Entity::Item && change.key == key(9).to_string()),
+        "published"
+    );
+    let stored = futures::executor::block_on(engine.stored_items(vec![key(9), key(1), key(8)])).unwrap();
+    assert_eq!(
+        stored.iter().map(|item| item.key.clone()).collect::<Vec<_>>(),
+        [key(9), key(1)],
+        "what is stored, feeds' or fetched"
+    );
+    let inbox = inbox(
+        &engine,
+        InboxQuery {
+            include_done: true,
+            ..InboxQuery::default()
+        },
+    );
+    assert_eq!(inbox.len(), 1, "not in the inbox: no feed lists it");
+
+    // Stored: read from the store, not the source.
+    let again = futures::executor::block_on(engine.fetch_item(key(9))).unwrap();
+    assert_eq!(again.map(|item| item.key), Some(key(9)));
+    // Not found: asked once.
+    assert_eq!(futures::executor::block_on(engine.fetch_item(key(8))).unwrap(), None);
+    assert_eq!(futures::executor::block_on(engine.fetch_item(key(8))).unwrap(), None);
+    // Of a host no connection reads: never asked.
+    let elsewhere = ItemKey::change("fake", "elsewhere.example", "acme/widget", 9);
+    assert_eq!(futures::executor::block_on(engine.fetch_item(elsewhere)).unwrap(), None);
+    assert_eq!(*script.looked_up.lock().unwrap(), [key(9), key(8)]);
 }
 
 #[test]

@@ -64,6 +64,9 @@ pub(crate) struct Issue {
     pub merged_at: Option<String>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub body: String,
+    /// Set when an issue's endpoint answers with a pull request: GitHub numbers both alike.
+    #[serde(default)]
+    pub pull_request: Option<serde::de::IgnoredAny>,
 }
 
 /// A pull request in a list (`GET /repos/{r}/pulls`), or as `POST /repos/{r}/pulls` created it.

@@ -348,7 +348,11 @@ fn a_spent_quota_half_way_stops_the_reads_and_keeps_what_was_reported() {
         .collect();
     assert_eq!(sizes, [(120, true), (50, false)], "the listing, the first batch read");
     assert!(parts[1].0.iter().all(|entry| entry.item.state == ItemState::Open));
-    assert_eq!(report.progress.lock().unwrap().last(), Some(&(51, 120)));
+    assert_eq!(
+        report.progress.lock().unwrap().last(),
+        Some(&(50, 120)),
+        "only the subjects read count"
+    );
     let subjects = read.sent().len() - 1;
     assert!(subjects < 60, "no more reads after the quota is spent: {subjects}");
 }
@@ -371,6 +375,62 @@ fn a_spent_quota_stops_the_poll() {
     );
     let outcome = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported));
     assert!(matches!(outcome, Err(Error::RateLimited { reset_at: Some(_) })));
+}
+
+/// The network gone half-way stops the subject reads too (#294): no more requests, each waiting
+/// for its timeout, and the poll fails so that the engine says it is offline and backs off; what
+/// was reported stays.
+#[test]
+fn the_network_gone_half_way_stops_the_reads_and_fails_the_poll() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/notifications", ok(&many_notifications(120), &[]));
+    for number in 1..=120 {
+        let path = format!("/repos/acme/widget/issues/{number}");
+        if number == 51 {
+            read.unreachable(Method::Get, &path, "VPN down");
+        } else {
+            read.on(Method::Get, &path, ok(&issue_body(number), &[]));
+        }
+    }
+    let report = Recorded::default();
+
+    let outcome = block_on(connector.poll(&feed(), &FeedState::default(), &report));
+
+    assert!(matches!(outcome, Err(Error::Unreachable(_))), "{outcome:?}");
+    let sizes: Vec<_> = report
+        .entries
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(entries, complete)| (entries.len(), *complete))
+        .collect();
+    assert_eq!(sizes, [(120, true), (50, false)], "the listing, the first batch read");
+    assert_eq!(report.progress.lock().unwrap().last(), Some(&(50, 120)));
+    let subjects = read.sent().len() - 1;
+    assert!(subjects < 60, "no more reads once the network is gone: {subjects}");
+}
+
+/// A subject the token may not see (a SAML-protected organisation answers 403) is one subject:
+/// the others are still read.
+#[test]
+fn an_unauthorized_subject_does_not_stop_the_others() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/notifications",
+        ok(fixture!("notifications-1.json"), &[("etag", "\"e1\"")]),
+    )
+    .on(Method::Get, "/repos/acme/widget/pulls/12", status(401))
+    .on(
+        Method::Get,
+        "/repos/acme/widget/issues/7",
+        ok(fixture!("issue-7.json"), &[]),
+    );
+
+    let poll = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported)).unwrap();
+
+    assert_eq!(poll.entries[1].item.state, ItemState::Closed);
+    assert_eq!(poll.state.etag, None);
 }
 
 /// Pull request 12 as GitHub serves it: 101 comments, check runs and a commit status.

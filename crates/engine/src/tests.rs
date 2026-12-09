@@ -29,7 +29,14 @@ struct Script {
     states: Mutex<Vec<FeedState>>,
     /// A poll told in parts, taken by the next poll before `polls`.
     staged: Mutex<Option<Staged>>,
+    /// A poll reporting these parts (entries, complete), then ending with the outcome; taken by
+    /// the next poll before `polls`.
+    reported: Mutex<Option<Reported>>,
 }
+
+/// What a poll reports (each part's entries, and whether they are the whole feed), then its
+/// outcome.
+type Reported = (Vec<(Vec<FeedEntry>, bool)>, Result<Poll, SourceError>);
 
 /// A poll that reports its listing, waits for `gate`, reports what it read, then ends with
 /// `outcome`: a first read of many subjects, held half-way.
@@ -101,6 +108,14 @@ impl Connector for FakeConnector {
                 report.entries(staged.read, false).await;
                 report.progress(total, total);
                 staged.outcome
+            });
+        }
+        if let Some((parts, outcome)) = self.0.reported.lock().unwrap().take() {
+            return Box::pin(async move {
+                for (entries, complete) in parts {
+                    report.entries(entries, complete).await;
+                }
+                outcome
             });
         }
         let next = self.0.polls.lock().unwrap().pop_front();
@@ -668,6 +683,60 @@ fn a_read_failing_after_its_listing_keeps_what_it_stored() {
     assert_eq!(titles, ["Change 1", "Listed 2"], "the read one, and the listed one");
     let cursor = engine.shared.store.read(|r| r.feed_cursor("inbox")).unwrap().unwrap();
     assert_eq!(cursor.etag, None, "read in full next time");
+}
+
+/// The network gone half-way: the read fails, the connection shows offline, what was reported
+/// stays (#294).
+#[test]
+fn a_read_cut_off_half_way_says_offline_and_keeps_what_it_stored() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    *script.reported.lock().unwrap() = Some((
+        vec![(vec![listed(1), listed(2)], true)],
+        Err(SourceError::Unreachable("VPN down".into())),
+    ));
+    let engine = start_idle(&dir, &script);
+
+    futures::executor::block_on(engine.sync_once()).unwrap();
+
+    let status = engine.status().borrow().clone();
+    assert!(status.connections["fake"].offline_since.is_some(), "offline");
+    assert!(
+        status.feeds["inbox"]
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("VPN down"))
+    );
+    assert_eq!(inbox(&engine, InboxQuery::default()).len(), 2, "the listing stays");
+}
+
+/// An empty part that is not the whole feed stores nothing (#294): no write, and a poll then
+/// failing does not count as having stored something (it would tell about stored items again).
+#[test]
+fn an_empty_part_stores_nothing() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start_idle(&dir, &script);
+    futures::executor::block_on(engine.ready()).unwrap();
+    // A "needs me" item, fresh, stored without being told about.
+    let fresh = entry(1, Reason::ReviewRequested, Timestamp(Timestamp::now().0 + 60_000));
+    engine
+        .shared
+        .store
+        .write(|w| w.put_feed("inbox", "fake", &[fresh], true))
+        .unwrap();
+    let mut notifications = engine.notifications();
+    *script.reported.lock().unwrap() = Some((
+        vec![(Vec::new(), false)],
+        Err(SourceError::Unreachable("VPN down".into())),
+    ));
+
+    futures::executor::block_on(engine.sync_once()).unwrap();
+
+    assert!(
+        notifications.try_recv().is_err(),
+        "nothing was stored by the poll: nothing to tell"
+    );
 }
 
 #[test]

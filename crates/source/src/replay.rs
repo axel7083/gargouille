@@ -8,12 +8,15 @@ use futures::future::BoxFuture;
 use crate::Result;
 use crate::http::{Method, Request, Response, Transport, check};
 
+/// A recorded answer: a response, or the reason the source cannot be reached.
+type Recording = std::result::Result<Response, String>;
+
 /// Answers each request with the next response recorded for its method and path, and keeps the
 /// requests. A full URL is matched by its path and query (`https://api.github.com/x?page=2` is
 /// `/x?page=2`); a request nothing was recorded for panics, naming it.
 #[derive(Debug, Default)]
 pub struct Replay {
-    routes: Mutex<HashMap<(Method, String), VecDeque<Response>>>,
+    routes: Mutex<HashMap<(Method, String), VecDeque<Recording>>>,
     sent: Mutex<Vec<Request>>,
 }
 
@@ -29,7 +32,23 @@ impl Replay {
             .unwrap()
             .entry((method, path.to_owned()))
             .or_default()
-            .push_back(response);
+            .push_back(Ok(response));
+        self
+    }
+
+    /// Records that the next `method` request on `path` cannot reach the source (`reason`): no
+    /// network, VPN down.
+    ///
+    /// # Panics
+    ///
+    /// When another test thread panicked holding the routes.
+    pub fn unreachable(&self, method: Method, path: &str, reason: &str) -> &Self {
+        self.routes
+            .lock()
+            .unwrap()
+            .entry((method, path.to_owned()))
+            .or_default()
+            .push_back(Err(reason.to_owned()));
         self
     }
 
@@ -60,7 +79,12 @@ impl Transport for Replay {
             .and_then(VecDeque::pop_front)
             .unwrap_or_else(|| panic!("no recorded response for {:?} {path}", request.method));
         self.sent.lock().unwrap().push(request);
-        Box::pin(async move { check(response) })
+        Box::pin(async move {
+            match response {
+                Ok(response) => check(response),
+                Err(reason) => Err(crate::Error::Unreachable(reason)),
+            }
+        })
     }
 }
 

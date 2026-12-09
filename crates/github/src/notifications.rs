@@ -123,7 +123,8 @@ pub(crate) async fn poll(
 
 /// Reads the subject of each notification in `to_read` (with its entry's index), in batches; each
 /// batch updates its entries and is reported as it completes. A subject that cannot be read stays
-/// as its notification says; how many could not. The quota spent stops the reads: the error.
+/// as its notification says; how many could not. The quota spent or the network gone stops the
+/// reads: the error.
 async fn read_subjects(
     connector: &GitHubConnector,
     entries: &mut [FeedEntry],
@@ -153,6 +154,13 @@ async fn read_subjects(
         let mut updated = Vec::new();
         let mut stopped = None;
         while let Some((index, notification, read)) = reads.next().await {
+            if matches!(read, Err(Error::RateLimited { .. } | Error::Unreachable(_))) {
+                // The quota is spent, or the network gone: no more reads this round (each would
+                // wait for its timeout); what is stored stays, and the poll fails so that the
+                // engine backs off and says why.
+                stopped = read.err();
+                break;
+            }
             done += 1;
             match read {
                 Ok((subject, response)) => {
@@ -170,12 +178,8 @@ async fn read_subjects(
                 }
                 // Gone, or no longer visible to the token: stays as the notification says.
                 Err(Error::NotFound) => {}
-                // The quota is spent: no more reads this round; what is stored stays.
-                Err(error @ Error::RateLimited { .. }) => {
-                    stopped = Some(error);
-                    break;
-                }
-                // Stays as the notification says; read again next round.
+                // Stays as the notification says; read again next round. A subject the token may
+                // not see (a SAML-protected organisation) is one subject: the others are read.
                 Err(error) => {
                     failed += 1;
                     first_failure.get_or_insert(error);

@@ -209,6 +209,10 @@ struct Report<'a> {
 impl PollReport for Report<'_> {
     fn entries(&self, entries: Vec<FeedEntry>, complete: bool) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            // Nothing to add: no write. (An empty complete part still empties the feed.)
+            if entries.is_empty() && !complete {
+                return;
+            }
             let (feed_id, connection) = (self.feed.id.clone(), self.feed.connection.clone());
             let stored = self
                 .shared

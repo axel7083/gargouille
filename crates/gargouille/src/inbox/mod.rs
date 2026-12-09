@@ -246,17 +246,19 @@ impl InboxView {
     /// the engine; the list follows through the bridge.
     fn move_selected(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.selected.clone() else { return };
-        let Some(done) = self
+        let Some((from, done)) = self
             .inbox
             .read(cx)
             .rows()
             .iter()
             .find(|row| row.key == key)
-            .map(|row| row.done)
+            .map(|row| (Group::of(row), row.done))
         else {
             return;
         };
-        run(move_to(&self.engine, key, group, done), window, cx);
+        if moves(from, group, done) {
+            run(move_to(&self.engine, key, group, done), window, cx);
+        }
     }
 
     fn render_row(&self, row: &Row, keyboard: bool, cx: &mut Context<Self>) -> ItemRow {
@@ -305,8 +307,7 @@ pub fn item_menu(
         (Group::NeedsMe, "inbox.move.needs-me", IconName::Bell),
         (Group::Later, "inbox.move.later", IconName::Clock),
     ] {
-        // Marked done, it is in no other group: it may move to either.
-        if to != group || done {
+        if moves(group, to, done) {
             let (engine, key) = (Arc::clone(engine), key.clone());
             menu = menu.item(MenuItem::new(text(label)).icon(icon).on_click(move |_, window, cx| {
                 run(move_to(&engine, key.clone(), to, done), window, cx);
@@ -319,6 +320,13 @@ pub fn item_menu(
             .icon(IconName::Check)
             .on_click(move |_, window, cx| run(move_to(&engine, key.clone(), Group::Done, done), window, cx)),
     )
+}
+
+/// Whether moving an item from `from` (marked done or not: `done`) to `to` changes anything:
+/// Done always does (it marks done, or not done); a group it is in already does not, unless it
+/// is marked done (then it is in no other group).
+fn moves(from: Group, to: Group, done: bool) -> bool {
+    to == Group::Done || to != from || done
 }
 
 /// Moves `key` (marked done or not: `done`) to `group` by hand: Needs me and Later take it out of

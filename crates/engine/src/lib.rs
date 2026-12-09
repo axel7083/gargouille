@@ -701,15 +701,22 @@ impl Engine {
     }
 
     /// Moves `key` by hand to `care`, out of done, in one change: the user's verdict until its
-    /// source changes the item again. Done is [`Engine::mark_done`].
+    /// source changes the item again. Moved to Needs me, its version counts as told: the user put
+    /// it there, no notification says so again. Done is [`Engine::mark_done`].
     pub fn move_to(&self, key: ItemKey, care: Care) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
                 let ((), commit) = shared
                     .store(move |store| {
+                        let version = store.read(|r| r.item(&key))?.map(|item| item.updated_at);
                         store.write(|w| {
+                            let now = Timestamp::now();
                             w.reopen(&key)?;
-                            w.set_care(&key, Some(care), Timestamp::now())
+                            w.set_care(&key, Some(care), now)?;
+                            if let (Care::NeedsMe, Some(version)) = (care, version) {
+                                w.record_notified(&key, version, gargouille_store::Tier::Interrupt, now)?;
+                            }
+                            Ok(())
                         })
                     })
                     .await?;

@@ -582,6 +582,38 @@ fn a_new_needs_me_item_is_notified_once() {
     assert!(notifications.try_recv().is_err(), "the same version is not told twice");
 }
 
+/// Moved to Needs me by hand: the user knows of it, no notification on the next poll.
+#[test]
+fn an_item_moved_to_needs_me_by_hand_is_not_notified() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let fresh = Timestamp(Timestamp::now().0 + 60_000);
+    let engine = start(&dir, &script);
+    polled_after(&engine, 0);
+    let mut notifications = engine.notifications();
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::Author, fresh)], "e1")));
+    let before = last_poll(&engine);
+    engine.sync_now();
+    polled_after(&engine, before);
+    assert!(notifications.try_recv().is_err(), "Later: not told");
+
+    futures::executor::block_on(engine.move_to(key(1), Care::NeedsMe)).unwrap();
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::Author, fresh)], "e2")));
+    let before = last_poll(&engine);
+    engine.sync_now();
+    polled_after(&engine, before);
+    assert!(script.polls.lock().unwrap().is_empty(), "the second poll ran");
+    assert!(notifications.try_recv().is_err(), "moved by hand: not told");
+}
+
 #[test]
 fn a_sync_requested_while_a_feed_is_read_is_not_lost() {
     let dir = TempDir::new();

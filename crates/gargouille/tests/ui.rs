@@ -1426,6 +1426,31 @@ fn an_item_moves_between_needs_me_later_and_done_from_its_menu_and_keys(cx: &mut
     wait_until(cx, window, |_, _| fake.done.lock().unwrap().contains(&key(1)));
 }
 
+/// A key moving a row to the group it is in already changes nothing: no verdict of the user is
+/// recorded, and the rules still decide when its feed says more.
+#[gpui_kit::test]
+fn a_key_moving_a_row_where_it_is_records_nothing(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(2, Reason::Author)];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    assert_eq!(group_of(cx, window, 2), Some("later"));
+    tab_to(cx, window, &"inbox-rows".into());
+    cx.simulate_keystrokes(window, "down");
+    cx.simulate_keystrokes(window, "l");
+    cx.run_until_parked();
+
+    // Same version, now a review is asked: the rules put it in Needs me.
+    *fake.entries.lock().unwrap() = vec![entry(2, Reason::ReviewRequested)];
+    let engine = engine(cx, &workspace);
+    futures::executor::block_on(engine.sync_once()).unwrap();
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(row_id(2))
+            .is_some_and(|row| row.path().contains(&group("needs-me")))
+    });
+}
+
 #[gpui_kit::test]
 fn an_engine_that_cannot_start_is_shown(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

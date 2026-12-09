@@ -1,5 +1,6 @@
-//! GitLab, gitlab.com or self-hosted, as a source kind: pending todos and the merge requests
-//! that ask for your review as feeds, merge request and issue details as sections, and the writes
+//! GitLab, gitlab.com or self-hosted, as a source kind: pending todos, the merge requests that
+//! ask for your review, and the open issues and merge requests assigned to you or opened by you
+//! as feeds, merge request and issue details as sections, and the writes
 //! a click makes: a todo done, a comment, a merge, a rebase, a pipeline retried.
 //!
 //! Everything goes through the REST API (v4) with the shared HTTP client of `gargouille-source`.
@@ -17,7 +18,7 @@ mod writes;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::future::BoxFuture;
-use gargouille_model::{Action, Care, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, Section};
+use gargouille_model::{Action, Care, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, Reason, Section};
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
     Account, Auth, CHECKS_EVERY, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState,
@@ -85,6 +86,21 @@ impl SourceKind for GitLab {
             FeedKind {
                 id: feeds::REVIEW_REQUESTS,
                 label: "Merge requests to review",
+                board: false,
+            },
+            FeedKind {
+                id: feeds::ASSIGNED_ISSUES,
+                label: "Issues assigned to you",
+                board: false,
+            },
+            FeedKind {
+                id: feeds::ASSIGNED_MERGE_REQUESTS,
+                label: "Merge requests assigned to you",
+                board: false,
+            },
+            FeedKind {
+                id: feeds::AUTHORED_MERGE_REQUESTS,
+                label: "Merge requests you opened",
                 board: false,
             },
         ]
@@ -312,6 +328,17 @@ impl Connector for GitLabConnector {
             match feed.kind.as_str() {
                 feeds::TODOS => feeds::todos(self, state, report).await,
                 feeds::REVIEW_REQUESTS => feeds::review_requests(self, state, report).await,
+                feeds::ASSIGNED_ISSUES => {
+                    feeds::mine(self, state, report, ItemType::Issue, "assigned_to_me", Reason::Assigned).await
+                }
+                feeds::ASSIGNED_MERGE_REQUESTS => {
+                    let assigned = "assigned_to_me";
+                    feeds::mine(self, state, report, ItemType::MergeRequest, assigned, Reason::Assigned).await
+                }
+                feeds::AUTHORED_MERGE_REQUESTS => {
+                    let created = "created_by_me";
+                    feeds::mine(self, state, report, ItemType::MergeRequest, created, Reason::Author).await
+                }
                 other => Err(Error::Other(format!("GitLab has no {other:?} feed"))),
             }
         })

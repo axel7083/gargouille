@@ -930,6 +930,129 @@ fn a_path_with_dot_segments_is_not_looked_up() {
     );
 }
 
+// ----- what is assigned to me, what I opened -----
+
+/// Each of the three feeds: its list, what it asks, why its items are here.
+#[test]
+fn assigned_issues_and_assigned_or_authored_merge_requests_are_listed_with_their_reason() {
+    for (kind, path, scope, fixture, key, reason) in [
+        (
+            "assigned_issues",
+            "/issues",
+            "assigned_to_me",
+            fixture!("assigned-issues.json"),
+            "gitlab:gitlab.example.com/acme/tools/cli#7",
+            Reason::Assigned,
+        ),
+        (
+            "assigned_merge_requests",
+            "/merge_requests",
+            "assigned_to_me",
+            fixture!("mine-merge-requests.json"),
+            "gitlab:gitlab.example.com/acme/tools/cli!12",
+            Reason::Assigned,
+        ),
+        (
+            "authored_merge_requests",
+            "/merge_requests",
+            "created_by_me",
+            fixture!("mine-merge-requests.json"),
+            "gitlab:gitlab.example.com/acme/tools/cli!12",
+            Reason::Author,
+        ),
+    ] {
+        let (connector, read, _) = connector();
+        let next = format!(r#"<https://gitlab.example.com/api/v4{path}?page=2>; rel="next""#);
+        read.on(
+            Method::Get,
+            path,
+            ok(
+                fixture,
+                &[("link", &next), ("etag", "W/\"m1\""), QUOTA[0], QUOTA[1], QUOTA[2]],
+            ),
+        )
+        .on(Method::Get, &format!("/api/v4{path}?page=2"), ok("[]", &[]));
+        let report = Recorded::default();
+
+        let poll = block_on(connector.poll(&feed(kind), &FeedState::default(), &report)).unwrap();
+
+        let summary: Vec<_> = poll
+            .entries
+            .iter()
+            .map(|entry| (entry.item.key.to_string(), entry.item.state, entry.reason))
+            .collect();
+        assert_eq!(summary, [(key.to_owned(), ItemState::Open, Some(reason))], "{kind}");
+        assert!(poll.complete, "{kind}");
+        assert_eq!(poll.quota.map(|quota| quota.remaining), Some(1990), "{kind}");
+        assert_eq!(poll.state.etag, None, "{kind}: two pages are read in full next time");
+        assert_eq!(
+            report.entries.lock().unwrap().len(),
+            1,
+            "{kind}: the first page shows first"
+        );
+        let asked = &read.sent()[0];
+        for wanted in [("scope", scope), ("state", "opened"), ("order_by", "updated_at")] {
+            assert!(
+                asked.query.contains(&(wanted.0.to_owned(), wanted.1.to_owned())),
+                "{kind}: {wanted:?}"
+            );
+        }
+        assert_eq!(read.sent().len(), 2, "{kind}: no user asked");
+    }
+}
+
+#[test]
+fn a_list_on_one_page_is_asked_again_conditionally() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/issues",
+        ok(fixture!("assigned-issues.json"), &[("etag", "W/\"i1\"")]),
+    )
+    .on(Method::Get, "/issues", status(304));
+
+    let first = block_on(connector.poll(&feed("assigned_issues"), &FeedState::default(), &Unreported)).unwrap();
+    assert_eq!(first.state.etag.as_deref(), Some("W/\"i1\""));
+    let again = block_on(connector.poll(&feed("assigned_issues"), &first.state, &Unreported)).unwrap();
+
+    assert!(again.unchanged && again.entries.is_empty());
+    assert_eq!(again.state.etag.as_deref(), Some("W/\"i1\""));
+    assert_eq!(read.sent()[1].etag.as_deref(), Some("W/\"i1\""));
+}
+
+#[test]
+fn a_spent_quota_fails_the_assigned_feeds() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/merge_requests",
+        Response {
+            status: 429,
+            headers: vec![
+                ("ratelimit-remaining".into(), "0".into()),
+                ("ratelimit-limit".into(), "2000".into()),
+                ("ratelimit-reset".into(), "1800000000".into()),
+            ],
+            body: Vec::new(),
+        },
+    );
+    let outcome = block_on(connector.poll(&feed("authored_merge_requests"), &FeedState::default(), &Unreported));
+    assert!(matches!(outcome, Err(Error::RateLimited { reset_at: Some(_) })));
+}
+
+#[test]
+fn the_new_feeds_are_offered_without_options() {
+    let kinds: Vec<_> = GitLab.feed_kinds().iter().map(|kind| (kind.id, kind.label)).collect();
+    for (id, label) in [
+        ("assigned_issues", "Issues assigned to you"),
+        ("assigned_merge_requests", "Merge requests assigned to you"),
+        ("authored_merge_requests", "Merge requests you opened"),
+    ] {
+        assert!(kinds.contains(&(id, label)), "{id}");
+        assert!(GitLab.feed_options(id).is_empty(), "{id}");
+    }
+}
+
 /// The projects the user is a member of, for the clone picker: every page, the most recently
 /// active first, with their clone URL and default branch.
 #[test]

@@ -1,4 +1,5 @@
-//! The feeds: pending todos, and the open merge requests that ask for your review.
+//! The feeds: pending todos, the open merge requests that ask for your review, and the open
+//! issues and merge requests assigned to you or opened by you.
 
 use gargouille_model::{FeedEntry, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Timestamp};
 use gargouille_source::http::{Request, Response};
@@ -10,6 +11,12 @@ use crate::{GitLabConnector, KIND, api};
 pub(crate) const TODOS: &str = "todos";
 /// Open merge requests where you are a reviewer, with or without a todo.
 pub(crate) const REVIEW_REQUESTS: &str = "review_requests";
+/// Open issues assigned to you.
+pub(crate) const ASSIGNED_ISSUES: &str = "assigned_issues";
+/// Open merge requests assigned to you.
+pub(crate) const ASSIGNED_MERGE_REQUESTS: &str = "assigned_merge_requests";
+/// Open merge requests you opened.
+pub(crate) const AUTHORED_MERGE_REQUESTS: &str = "authored_merge_requests";
 
 const PER_PAGE: &str = "100";
 /// At most 1 000 entries.
@@ -84,6 +91,73 @@ pub(crate) async fn review_requests(
     Ok(poll(entries, state, quota))
 }
 
+/// The open issues or merge requests (`item_type`) of `scope` (`assigned_to_me`,
+/// `created_by_me`), each brought for `reason`, the most recently updated first.
+///
+/// A list that fits on one page is asked again conditionally: unchanged, GitLab answers 304 and
+/// nothing is read. A longer one is read in full every time (an item leaving a later page does
+/// not change the first).
+pub(crate) async fn mine(
+    connector: &GitLabConnector,
+    state: &FeedState,
+    report: &dyn PollReport,
+    item_type: ItemType,
+    scope: &str,
+    reason: Reason,
+) -> Result<Poll> {
+    let (path, mark) = match item_type {
+        ItemType::MergeRequest => ("/merge_requests", '!'),
+        _ => ("/issues", '#'),
+    };
+    let first = Request::get(path)
+        .query("scope", scope)
+        .query("state", "opened")
+        .query("order_by", "updated_at")
+        .query("sort", "desc")
+        .query("per_page", PER_PAGE)
+        .etag(state.etag.clone());
+    let mut etag = None;
+    let listed = pages_with(
+        connector,
+        first,
+        report,
+        |response| etag = response.etag().map(str::to_owned),
+        |targets: Vec<api::Target>| {
+            targets
+                .into_iter()
+                .filter_map(|target| {
+                    // `group/sub/app!12`, `group/sub/app#7`: the project, across projects.
+                    let project = target.references.as_ref()?.full.rsplit_once(mark)?.0.to_owned();
+                    Some(FeedEntry {
+                        item: item(connector, item_type, &project, target),
+                        thread: None,
+                        reason: Some(reason),
+                        unread: false,
+                        position: None,
+                        board_status: None,
+                        board_color: None,
+                        keep_stored_item: false,
+                    })
+                })
+                .collect()
+        },
+    )
+    .await?;
+    let Some((entries, quota, one_page)) = listed else {
+        return Ok(Poll {
+            entries: Vec::new(),
+            unchanged: true,
+            complete: true,
+            state: state.clone(),
+            next_poll_after: None,
+            quota: None,
+        });
+    };
+    let mut poll = poll(entries, state, quota);
+    poll.state.etag = if one_page { etag } else { None };
+    Ok(poll)
+}
+
 fn poll(entries: Vec<FeedEntry>, state: &FeedState, quota: Option<Quota>) -> Poll {
     Poll {
         entries,
@@ -104,7 +178,27 @@ async fn pages<T: serde::de::DeserializeOwned>(
     report: &dyn PollReport,
     entries: impl Fn(Vec<T>) -> Vec<FeedEntry>,
 ) -> Result<(Vec<FeedEntry>, Option<Quota>)> {
+    let read = pages_with(connector, first, report, |_| {}, entries).await?;
+    // Asked without a validator: never unchanged.
+    let (entries, quota, _) = read.unwrap_or_default();
+    Ok((entries, quota))
+}
+
+/// [`pages`], `seen` given the first response; `None` when it is unchanged (a 304), else the
+/// entries, the quota, and whether they fit on one page.
+async fn pages_with<T: serde::de::DeserializeOwned>(
+    connector: &GitLabConnector,
+    first: Request,
+    report: &dyn PollReport,
+    mut seen: impl FnMut(&Response),
+    entries: impl Fn(Vec<T>) -> Vec<FeedEntry>,
+) -> Result<Option<(Vec<FeedEntry>, Option<Quota>, bool)>> {
     let mut response: Response = connector.read.send(first).await?;
+    if response.not_modified() {
+        return Ok(None);
+    }
+    seen(&response);
+    let one_page = response.next_page().is_none();
     let mut quota = response.quota();
     let mut page = entries(response.json()?);
     let mut all = Vec::new();
@@ -123,7 +217,7 @@ async fn pages<T: serde::de::DeserializeOwned>(
             "more than {MAX_PAGES} pages; the oldest are left out"
         );
     }
-    Ok((all, quota))
+    Ok(Some((all, quota, one_page)))
 }
 
 pub(crate) fn item(connector: &GitLabConnector, item_type: ItemType, project: &str, target: api::Target) -> Item {

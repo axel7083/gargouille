@@ -1194,6 +1194,7 @@ fn the_options_it_reads_are_declared() {
     // Undeclared options are left out of the config, with a warning.
     assert_eq!(GitHub.feed_options("notifications"), ["days"]);
     assert_eq!(GitHub.feed_options("project"), ["owner", "number", "status_field"]);
+    assert_eq!(GitHub.feed_options("issue_search"), ["search"]);
 }
 
 #[test]
@@ -1712,6 +1713,183 @@ fn a_path_with_dot_segments_is_neither_parsed_nor_looked_up() {
     assert_eq!(read.sent().len(), 0, "nothing sent");
 }
 
+// ----- the issue search feed -----
+
+fn search_feed(query: &str) -> FeedConfig {
+    serde_json::from_value(serde_json::json!({
+        "id": "mine",
+        "connection": "github",
+        "kind": "issue_search",
+        "search": query,
+    }))
+    .unwrap()
+}
+
+const SEARCH_NEXT: &str = r#"<https://api.github.com/search/issues?q=x&page=2>; rel="next""#;
+
+#[test]
+fn an_issue_search_reads_its_pages_and_says_why_each_hit_is_here() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/search/issues",
+        ok(
+            fixture!("search-1.json"),
+            &[
+                ("etag", "\"s1\""),
+                ("link", SEARCH_NEXT),
+                ("x-ratelimit-resource", "search"),
+            ],
+        ),
+    )
+    .on(
+        Method::Get,
+        "/search/issues?q=x&page=2",
+        ok(fixture!("search-2.json"), &[]),
+    );
+    me_routes(&read);
+    let report = Recorded::default();
+
+    let poll = block_on(connector.poll(&search_feed("is:open assignee:@me"), &FeedState::default(), &report)).unwrap();
+
+    assert!(poll.complete && !poll.unchanged);
+    assert_eq!(poll.state.etag.as_deref(), Some("\"s1\""));
+    assert_eq!(poll.next_poll_after, Some(crate::search::EVERY), "paced");
+    assert_eq!(poll.quota, None, "the search's quota is not the connection's");
+    let summary: Vec<_> = poll
+        .entries
+        .iter()
+        .map(|entry| (entry.item.key.to_string(), entry.item.state, entry.reason))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "github:github.com/acme/widget!12".to_owned(),
+                ItemState::Draft,
+                Some(Reason::Assigned)
+            ),
+            (
+                "github:github.com/acme/infra#7".to_owned(),
+                ItemState::Open,
+                Some(Reason::Author)
+            ),
+            (
+                "github:github.com/acme/widget!3".to_owned(),
+                ItemState::Merged,
+                Some(Reason::Watching)
+            ),
+        ]
+    );
+    assert_eq!(poll.entries[0].item.labels[0].name, "perf");
+    assert!(poll.entries[2].item.author_is_bot);
+    // The first page shows before the second is read.
+    let reported = report.entries.lock().unwrap();
+    assert_eq!(reported.len(), 1);
+    assert_eq!((reported[0].0.len(), reported[0].1), (2, false));
+    assert_eq!(*report.progress.lock().unwrap(), [(1, 1), (2, 2)]);
+    let first = &read.sent()[0];
+    let query = first.query.iter().find(|(name, _)| name == "q").unwrap();
+    assert_eq!(
+        query.1, "is:issue is:open assignee:@me",
+        "an issue search unless it says"
+    );
+    assert_eq!(first.etag, None);
+}
+
+#[test]
+fn an_unchanged_search_costs_one_conditional_request() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/search/issues", status(304));
+    let state = FeedState {
+        etag: Some("\"s1\"".into()),
+        ..FeedState::default()
+    };
+
+    let poll = block_on(connector.poll(&search_feed("is:pr review-requested:@me"), &state, &Unreported)).unwrap();
+
+    assert!(poll.unchanged && poll.entries.is_empty());
+    assert_eq!(poll.state.etag.as_deref(), Some("\"s1\""));
+    assert_eq!(poll.next_poll_after, Some(crate::search::EVERY));
+    assert_eq!(read.sent().len(), 1);
+    assert_eq!(read.sent()[0].etag.as_deref(), Some("\"s1\""));
+    let query = read.sent()[0]
+        .query
+        .iter()
+        .find(|(name, _)| name == "q")
+        .cloned()
+        .unwrap();
+    assert_eq!(query.1, "is:pr review-requested:@me");
+}
+
+#[test]
+fn a_spent_search_quota_stops_paging_and_keeps_what_was_read() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/search/issues",
+        ok(
+            fixture!("search-1.json"),
+            &[
+                ("etag", "\"s1\""),
+                ("link", SEARCH_NEXT),
+                ("x-ratelimit-remaining", "0"),
+                ("x-ratelimit-limit", "30"),
+                ("x-ratelimit-reset", "1800000000"),
+            ],
+        ),
+    );
+    me_routes(&read);
+
+    let poll = block_on(connector.poll(&search_feed("is:open"), &FeedState::default(), &Unreported)).unwrap();
+
+    assert!(!poll.complete, "the rest is read next time");
+    assert_eq!(poll.state.etag, None, "read in full next time");
+    assert_eq!(poll.entries.len(), 2);
+    assert!(
+        !read.sent().iter().any(|sent| sent.path.contains("page=2")),
+        "no page asked once the quota is spent"
+    );
+}
+
+#[test]
+fn a_search_refused_for_its_quota_fails_the_poll() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/search/issues",
+        Response {
+            status: 403,
+            headers: vec![
+                ("x-ratelimit-remaining".into(), "0".into()),
+                ("x-ratelimit-limit".into(), "30".into()),
+                ("x-ratelimit-reset".into(), "1800000000".into()),
+            ],
+            body: Vec::new(),
+        },
+    );
+    let outcome = block_on(connector.poll(&search_feed("is:open"), &FeedState::default(), &Unreported));
+    assert!(matches!(outcome, Err(Error::RateLimited { reset_at: Some(_) })));
+}
+
+#[test]
+fn a_search_without_a_query_is_refused_before_asking() {
+    let (connector, read, _) = connector();
+    let feed: FeedConfig =
+        serde_json::from_value(serde_json::json!({"id": "s", "connection": "github", "kind": "issue_search"})).unwrap();
+    assert!(block_on(connector.poll(&feed, &FeedState::default(), &Unreported)).is_err());
+    assert_eq!(read.sent().len(), 0, "nothing asked");
+}
+
+#[test]
+fn a_search_says_whether_it_is_for_issues_or_pull_requests() {
+    use crate::search::query;
+    assert_eq!(query(" assignee:@me "), "is:issue assignee:@me");
+    assert_eq!(query("is:pr author:@me"), "is:pr author:@me");
+    assert_eq!(query("-is:issue label:bug"), "-is:issue label:bug");
+    assert_eq!(query("type:issue"), "type:issue");
+}
+
 /// The repositories the user works on, for the clone picker: every page of `GET /user/repos`,
 /// the most recently pushed first, with their clone URL and default branch.
 #[test]
@@ -1768,4 +1946,32 @@ fn a_connection_without_an_account_lists_no_repositories() {
     let connector = connector.without_account();
     assert!(matches!(block_on(connector.repositories()), Err(Error::Unsupported)));
     assert_eq!(read.sent().len(), 0);
+}
+
+#[test]
+fn an_incomplete_search_keeps_what_is_stored_and_no_etag() {
+    let (connector, read, _) = connector();
+    let partial = fixture!("search-1.json").replace(r#""incomplete_results": false"#, r#""incomplete_results": true"#);
+    read.on(Method::Get, "/search/issues", ok(&partial, &[("etag", "\"s1\"")]));
+    me_routes(&read);
+
+    let poll = block_on(connector.poll(&search_feed("is:open"), &FeedState::default(), &Unreported)).unwrap();
+
+    assert!(!poll.complete, "GitHub timed out: what it did not list stays");
+    assert_eq!(poll.state.etag, None, "read in full next time");
+    assert_eq!(poll.entries.len(), 2);
+}
+
+#[test]
+fn a_search_sees_which_it_is_for_inside_parentheses() {
+    use crate::search::query;
+    assert_eq!(
+        query("(is:issue OR is:pr) assignee:@me"),
+        "(is:issue OR is:pr) assignee:@me"
+    );
+    assert_eq!(query("(is:pr)"), "(is:pr)");
+    assert_eq!(
+        query("(label:bug OR label:crash)"),
+        "is:issue (label:bug OR label:crash)"
+    );
 }

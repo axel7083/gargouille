@@ -3304,6 +3304,95 @@ fn a_feed_added_in_the_settings_is_saved_with_its_settings(cx: &mut TestAppConte
     assert_ne!(engine_of(cx, &workspace), before, "the main window reads the new feed");
 }
 
+/// The fake source with GitHub's feeds and their options: the dialog offers what GitHub
+/// declares, while nothing reaches the network.
+struct LikeGitHub(FakeKind);
+
+impl SourceKind for LikeGitHub {
+    fn identity(&self) -> gargouille_model::SourceIdentity {
+        self.0.identity()
+    }
+
+    fn id(&self) -> &'static str {
+        "fake"
+    }
+
+    fn feed_kinds(&self) -> &'static [FeedKind] {
+        gargouille_github::GitHub.feed_kinds()
+    }
+
+    fn feed_options(&self, feed: &str) -> &'static [&'static str] {
+        gargouille_github::GitHub.feed_options(feed)
+    }
+
+    fn reads_without_account(&self) -> bool {
+        true
+    }
+
+    fn connect(
+        &self,
+        connection: &ConnectionConfig,
+        secrets: &dyn Secrets,
+    ) -> gargouille_source::Result<Arc<dyn Connector>> {
+        self.0.connect(connection, secrets)
+    }
+}
+
+#[gpui_kit::test]
+fn an_issue_search_is_added_with_its_query_and_says_what_it_reads(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    setup.kinds = vec![Arc::new(LikeGitHub(FakeKind(Arc::clone(&fake))))];
+    let sources = setup.sources.clone();
+    let (window, _) = open_settings(cx, Arc::new(setup));
+    open_connection(cx, window, "fake");
+
+    click(cx, window, "add-feed");
+    wait_until(cx, window, |window, _| window.try_find("feed-name").is_some());
+    // The third of GitHub's feeds: the search.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("feed-kind", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for key in ["down", "down", "enter"] {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press(key, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    wait_until(cx, window, |window, _| window.try_find("feed-option-search").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said(window, child_of("feed-option-search-field", "label")).as_deref(),
+            Some("Search")
+        );
+        assert!(
+            window.try_find("feed-option-days").is_none(),
+            "the notifications' setting goes"
+        );
+    })
+    .unwrap();
+    type_in(cx, window, "feed-name", "Mine");
+    type_in(cx, window, "feed-option-search", "is:open assignee:@me");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("feed-mine").is_some());
+
+    let written = std::fs::read_to_string(&sources).unwrap();
+    assert!(written.contains("kind = \"issue_search\""), "{written}");
+    assert!(written.contains("search = \"is:open assignee:@me\""), "{written}");
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said(window, child_of("feed-mine", "description")).as_deref(),
+            Some("Issues matching is:open assignee:@me")
+        );
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn a_feed_removed_in_the_settings_leaves_its_connection(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

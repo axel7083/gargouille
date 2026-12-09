@@ -626,6 +626,12 @@ settings.option.status_field.description:
   en: "Optional: the board's column field."
 settings.option.query:
   en: JQL query
+settings.option.search:
+  en: Search
+settings.option.search.placeholder:
+  en: "is:open assignee:@me"
+settings.option.search.description:
+  en: "GitHub's issue search. It reads issues unless it says is:pr."
 settings.option.filter:
   en: Filter id
 settings.option.board:

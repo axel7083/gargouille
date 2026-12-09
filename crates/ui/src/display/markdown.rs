@@ -7,13 +7,13 @@ use gpui_kit::base::{
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
 };
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
 use crate::ItemChip;
 use crate::live;
-use crate::tokens::Space;
+use crate::tokens::{Space, Typography};
 
 /// Text written in Markdown: a description, a comment, what an agent says. The items it names
 /// (`#12`, `acme/widget!7`, `KEY-3`, a link to a pull request) show as they are now, as
@@ -36,7 +36,13 @@ pub struct Markdown {
     id: ElementId,
     text: SharedString,
     home: Option<ItemKey>,
+    /// How many `<details>` it is folded in: past [`MAX_DETAILS`], they stay text.
+    depth: u8,
 }
+
+/// How deep `<details>` fold in one another before the deeper ones show as text: an untrusted
+/// text nesting hundreds would cost a parse per level and a deep stack.
+const MAX_DETAILS: u8 = 4;
 
 impl Markdown {
     /// `text`, in Markdown.
@@ -46,6 +52,7 @@ impl Markdown {
             id: id.into(),
             text: text.into(),
             home: None,
+            depth: 0,
         }
     }
 
@@ -72,7 +79,12 @@ impl RenderOnce for Markdown {
             .filter(|marked| marked.key == key)
             .map(|marked| marked.pieces.clone());
         let pieces = cached.unwrap_or_else(|| {
-            let pieces: Vec<Piece> = split_details(&self.text)
+            let parts = if self.depth < MAX_DETAILS {
+                split_details(&self.text)
+            } else {
+                vec![Part::Text(self.text.to_string())]
+            };
+            let pieces: Vec<Piece> = parts
                 .into_iter()
                 .map(|part| match part {
                     Part::Text(text) => Piece::Text(mark_references(&text, |text| {
@@ -99,6 +111,10 @@ impl RenderOnce for Markdown {
                 // Raw HTML shows as its text. Before the plugin: the extensions hold the plugins.
                 .markdown_extensions(MarkdownExtensions::default().raw_html(false))
                 .plugin(ItemReferences(id.to_string().into()))
+                // Whatever reaches the view as an image (nothing should) shows as its words.
+                .plugin(NoImages)
+                // Headings no bigger than a section title: `# !!!` doesn't shout over the page.
+                .style(TextViewStyle::default().heading_font_size(heading_size))
                 // Anything not on the web shows as its text, with no link colour, and opens nothing.
                 .link(|link, _| opens(&link.url).then(|| link.clone()))
         };
@@ -115,7 +131,8 @@ impl RenderOnce for Markdown {
             // under the same rules (and may fold more).
             Piece::Details { summary, open, body } => {
                 let at = ElementId::NamedInteger(format!("{}-details", self.id).into(), index as u64);
-                let body = Markdown::new((at.clone(), "body"), body);
+                let mut body = Markdown::new((at.clone(), "body"), body);
+                body.depth = self.depth + 1;
                 let body = match &home {
                     Some(home) => body.home(home.clone()),
                     None => body,
@@ -161,6 +178,28 @@ struct Opened {
     prefix: String,
     summary: String,
     open: bool,
+    /// How many `<details>` are open, this one included.
+    depth: usize,
+}
+
+/// Where in `html` the `</details>` closing the outer one of `depth` open ones starts, or how
+/// many stay open after it.
+fn closing(html: &str, mut depth: usize) -> Result<usize, usize> {
+    let lower = html.to_ascii_lowercase();
+    let mut at = 0;
+    while let Some(found) = lower[at..].find("details") {
+        let name = at + found;
+        at = name + "details".len();
+        if lower[..name].ends_with("</") {
+            depth -= 1;
+            if depth == 0 {
+                return Ok(name - 2);
+            }
+        } else if lower[..name].ends_with('<') && lower[at..].starts_with(['>', ' ', '\t', '\n', '\r']) {
+            depth += 1;
+        }
+    }
+    Err(depth)
 }
 
 /// `source` cut around its top-level `<details>` blocks, the only HTML drawn as what it means
@@ -195,7 +234,8 @@ fn split_details(source: &str) -> Vec<Part> {
                 let Some((open, summary, rest)) = opening(block) else {
                     continue;
                 };
-                if let Some(close) = find_ascii(rest, "</details>") {
+                let close = closing(rest, 1);
+                if let Ok(close) = close {
                     push_text(&mut parts, &source[end..start]);
                     parts.push(Part::Details {
                         summary,
@@ -210,11 +250,12 @@ fn split_details(source: &str) -> Vec<Part> {
                         prefix: rest.trim_start().to_owned(),
                         summary,
                         open,
+                        depth: close.err().unwrap_or(1),
                     });
                 }
             }
-            Some(details) => match find_ascii(block, "</details>") {
-                Some(close) => {
+            Some(mut details) => match closing(block, details.depth) {
+                Ok(close) => {
                     push_text(&mut parts, &source[end..details.start]);
                     let body = format!("{}{}{}", details.prefix, &source[details.body..start], &block[..close]);
                     parts.push(Part::Details {
@@ -224,7 +265,10 @@ fn split_details(source: &str) -> Vec<Part> {
                     });
                     end = start + close + "</details>".len();
                 }
-                None => opened = Some(details),
+                Err(depth) => {
+                    details.depth = depth;
+                    opened = Some(details);
+                }
             },
         }
     }
@@ -336,7 +380,8 @@ enum Rewrite {
 /// and every image made its alt text. Code, raw HTML and links the author wrote keep their
 /// text; a bare link to an item (an autolink) becomes the item.
 fn mark_references(source: &str, find: impl Fn(&str) -> Vec<(Range<usize>, ItemKey)>) -> SharedString {
-    let options = markdown::ParseOptions::gfm();
+    // Read as the view reads it (no raw HTML): what this skips, the view must not draw either.
+    let options = view_options();
     // markdown 1.0.0 panics on some inputs (wooorm/markdown-rs#275): such a text shows as text.
     let Ok(Ok(root)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| markdown::to_mdast(source, &options)))
     else {
@@ -357,6 +402,7 @@ fn mark_references(source: &str, find: impl Fn(&str) -> Vec<(Range<usize>, ItemK
         marked.push_str(&source[end..range.start]);
         match rewrite {
             Rewrite::Item(key) => {
+                unbang(&mut marked);
                 marked.push('[');
                 marked.push_str(&source[range.clone()]);
                 marked.push_str("](<");
@@ -371,8 +417,9 @@ fn mark_references(source: &str, find: impl Fn(&str) -> Vec<(Range<usize>, ItemK
                     alt.as_str()
                 };
                 // A destination in angle brackets holds anything but those and line ends.
-                let fits = !url.contains(['<', '>', '\n', '\r']);
+                let fits = !url.contains(['<', '>', '\\', '\n', '\r']);
                 if linked && opens(&url) && fits {
+                    unbang(&mut marked);
                     marked.push('[');
                     marked.push_str(&escape(text));
                     marked.push_str("](<");
@@ -489,8 +536,87 @@ fn collect(
 
 /// Whether a link to `url` may open: only on the web (`http`, `https`), whatever its case.
 fn opens(url: &str) -> bool {
-    let scheme = url.split_once(':').map(|(scheme, _)| scheme.to_ascii_lowercase());
-    matches!(scheme.as_deref(), Some("http" | "https"))
+    let lower = url.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")) else {
+        return false;
+    };
+    // A host, and nothing a browser would read differently from what shows.
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !host.is_empty()
+        && !url
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+}
+
+/// How the view parses a text: GFM without raw HTML.
+fn view_options() -> markdown::ParseOptions {
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.html_flow = false;
+    options.constructs.html_text = false;
+    options
+}
+
+/// Escapes a `!` ending `marked`, so that the link written after it isn't read as an image.
+fn unbang(marked: &mut String) {
+    if marked.ends_with('!') && !escaped(marked, marked.len() - 1) {
+        marked.pop();
+        marked.push_str("\\!");
+    }
+}
+
+/// A heading's size: the first two levels a panel title's, the others the body's.
+fn heading_size(level: u8, body: gpui_kit::Pixels) -> gpui_kit::Pixels {
+    if level <= 2 {
+        body * (Typography::Lg.size().0 / Typography::Md.size().0)
+    } else {
+        body
+    }
+}
+
+/// The words of an image node: its alt text, or its address without one.
+fn image_words(node: &Node) -> Option<String> {
+    let (alt, url) = match node {
+        Node::Image(image) => (image.alt.clone(), Some(image.url.clone())),
+        Node::ImageReference(image) => (image.alt.clone(), None),
+        _ => return None,
+    };
+    Some(if alt.trim().is_empty() {
+        url.unwrap_or_default()
+    } else {
+        alt
+    })
+}
+
+/// Turns any image the view would draw into its words, never fetched.
+struct NoImages;
+
+/// The name of the nodes [`NoImages`] makes.
+const NO_IMAGE: &str = "no-image";
+
+impl MarkdownPlugin for NoImages {
+    fn name(&self) -> &str {
+        NO_IMAGE
+    }
+
+    fn parse(&self, node: &Node, _cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let words = image_words(node)?;
+        Some(
+            MarkdownNode::new(NO_IMAGE, ())
+                .text(words.clone())
+                .markdown(escape(&words)),
+        )
+    }
+
+    fn render_inline(
+        &self,
+        _node: &MarkdownNode,
+        _context: &InlineRenderContext,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<InlineElement> {
+        // Drawn as its text.
+        None
+    }
 }
 
 /// The item a link [`mark_references`] made points to.
@@ -594,15 +720,11 @@ mod tests {
 
     #[test]
     fn code_links_and_escapes_keep_their_text() {
-        for text in [
-            "`#12`",
-            "```\n#12\n```",
-            "[the fix #12](https://example.com)",
-            "\\#12",
-            "<div>\n#12\n</div>",
-        ] {
+        for text in ["`#12`", "```\n#12\n```", "[the fix #12](https://example.com)", "\\#12"] {
             assert_eq!(mark_references(text, find).as_ref(), text, "{text}");
         }
+        // Raw HTML is text, as the view draws it: a reference in it is one.
+        assert!(mark_references("<div>\n#12\n</div>", find).contains("gargouille-item:"));
     }
 
     #[test]
@@ -765,6 +887,96 @@ mod tests {
     fn other_html_and_details_in_code_stay_text() {
         let source = "<div>x</div>\n\n`<details>`\n\n```\n<details>\n```\n";
         assert_eq!(split_details(source), vec![Part::Text(source.into())]);
+    }
+
+    /// The images a view reading `text` would draw: GFM without raw HTML, as `TextView` reads it.
+    fn drawn_images(text: &str) -> usize {
+        fn count(node: &Node) -> usize {
+            let own = usize::from(matches!(node, Node::Image(_) | Node::ImageReference(_)));
+            own + node.children().map_or(0, |children| children.iter().map(count).sum())
+        }
+        let mut options = markdown::ParseOptions::gfm();
+        options.constructs.html_flow = false;
+        options.constructs.html_text = false;
+        count(&markdown::to_mdast(text, &options).expect("Markdown"))
+    }
+
+    #[test]
+    fn a_bang_before_an_image_or_a_reference_draws_no_image() {
+        let marked = mark_references("!![tracker](https://attacker.example/pixel.gif) and !#12", find);
+        assert_eq!(drawn_images(&marked), 0, "{marked}");
+    }
+
+    #[test]
+    fn an_image_inside_html_draws_no_image() {
+        for source in [
+            "<div>\n![tracker](https://attacker.example/pixel.gif)\n</div>",
+            "<a title=\"![t](https://attacker.example/p.gif)\">x</a>",
+            "<span>![t](data:image/svg+xml;base64,PHN2Zy8+)</span>",
+        ] {
+            let marked = mark_references(source, find);
+            assert_eq!(drawn_images(&marked), 0, "{source} became {marked}");
+        }
+    }
+
+    #[test]
+    fn nested_details_close_on_their_own_close() {
+        let source = "<details><summary>Outer</summary>\n\n<details><summary>Inner</summary>\n\nx\n\n</details>\n\ntail\n\n</details>\n\nafter";
+        let parts = split_details(source);
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        let Part::Details { summary, body, .. } = &parts[0] else {
+            panic!("{parts:?}")
+        };
+        assert_eq!(summary, "Outer");
+        assert!(body.contains("tail") && body.contains("Inner"), "{body}");
+        assert_eq!(parts[1], Part::Text("\n\nafter".into()));
+    }
+
+    #[test]
+    fn only_a_web_address_with_a_host_opens() {
+        for url in [
+            "http:/etc/passwd",
+            "http:javascript:alert(1)",
+            "https://",
+            "https:///x",
+            "https://a b",
+            "https://a\u{7}b",
+        ] {
+            assert!(!opens(url), "{url:?} opens");
+        }
+        for url in ["https://example.com", "HTTP://example.com/a?b#c"] {
+            assert!(opens(url), "{url:?} doesn't open");
+        }
+    }
+
+    #[test]
+    fn an_image_address_ending_in_a_backslash_is_no_link() {
+        // An address ending in a backslash (`a\\` escapes it): `<…\>` would escape the `>`.
+        let marked = mark_references("![x](https://example.com/a\\\\)", find);
+        assert!(!marked.contains("\\>"), "{marked}");
+    }
+
+    #[test]
+    fn a_heading_is_no_bigger_than_a_panel_title() {
+        let body = gpui_kit::Pixels::from(14.0_f32);
+        assert_eq!(heading_size(1, body), gpui_kit::Pixels::from(16.0_f32));
+        assert_eq!(heading_size(2, body), gpui_kit::Pixels::from(16.0_f32));
+        assert_eq!(heading_size(3, body), body);
+    }
+
+    #[test]
+    fn an_image_that_reaches_the_view_is_its_words() {
+        let words = |text: &str| {
+            let root = markdown::to_mdast(text, &view_options()).expect("Markdown");
+            let paragraph = &root.children().expect("children")[0];
+            image_words(&paragraph.children().expect("children")[0])
+        };
+        assert_eq!(words("![a cat](https://example.com/c.png)").as_deref(), Some("a cat"));
+        assert_eq!(
+            words("![](https://example.com/c.png)").as_deref(),
+            Some("https://example.com/c.png")
+        );
+        assert_eq!(words("text"), None);
     }
 
     #[test]

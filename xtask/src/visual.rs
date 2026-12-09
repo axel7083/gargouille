@@ -22,16 +22,7 @@ pub const ARTIFACT: &str = "visual-images";
 /// `cargo test` (CI passes `--profile ci`).
 pub fn visual(args: &[&str]) -> Result<()> {
     ensure!(cfg!(target_os = "linux"), "golden images are rendered on Linux only");
-    let (shard, cargo_args) = match args {
-        ["--shard", shard, rest @ ..] => {
-            ensure!(
-                parse_shard(shard).is_some(),
-                "--shard {shard}: expected k/n, with 1 <= k <= n"
-            );
-            (Some(*shard), rest)
-        }
-        _ => (None, args),
-    };
+    let (shard, cargo_args) = split_shard(args)?;
     let target = target_dir()?;
     let icd = install_mesa(&target)?;
     let lib = target.join(MESA_DIR).join("lib/x86_64-linux-gnu");
@@ -51,6 +42,30 @@ pub fn visual(args: &[&str]) -> Result<()> {
         .context("running cargo test")?;
     ensure!(status.success(), "the visual test failed");
     Ok(())
+}
+
+/// `--shard k/n` (or `--shard=k/n`), anywhere in `args`, and the other arguments.
+fn split_shard<'a>(args: &[&'a str]) -> Result<(Option<&'a str>, Vec<&'a str>)> {
+    let mut shard = None;
+    let mut rest = Vec::new();
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        let value = if arg == "--shard" {
+            args.next().context("--shard needs a value: k/n")?
+        } else if let Some(value) = arg.strip_prefix("--shard=") {
+            value
+        } else {
+            rest.push(arg);
+            continue;
+        };
+        ensure!(shard.is_none(), "--shard given twice");
+        ensure!(
+            parse_shard(value).is_some(),
+            "--shard {value}: expected k/n, with 1 <= k <= n"
+        );
+        shard = Some(value);
+    }
+    Ok((shard, rest))
 }
 
 /// `k/n` with 1 <= k <= n, as the visual test reads `VISUAL_SHARD`.
@@ -206,6 +221,21 @@ mod tests {
         for bad in ["0/4", "5/4", "1/0", "1", "a/4", "1/4/2", "", "-1/4"] {
             assert_eq!(parse_shard(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_shard_is_taken_out_of_the_arguments() {
+        let (shard, rest) = split_shard(&["--profile", "ci", "--shard", "2/4", "--", "x"]).unwrap();
+        assert_eq!((shard, rest), (Some("2/4"), vec!["--profile", "ci", "--", "x"]));
+        let (shard, rest) = split_shard(&["--shard=3/4"]).unwrap();
+        assert_eq!((shard, rest), (Some("3/4"), vec![]));
+        assert_eq!(
+            split_shard(&["--profile", "ci"]).unwrap(),
+            (None, vec!["--profile", "ci"])
+        );
+        assert!(split_shard(&["--shard"]).is_err());
+        assert!(split_shard(&["--shard", "5/4"]).is_err());
+        assert!(split_shard(&["--shard=1/4", "--shard", "2/4"]).is_err());
     }
 
     #[test]

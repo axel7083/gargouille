@@ -491,7 +491,8 @@ impl Settings {
         }
         let task_key = key.clone();
         let task = cx.spawn_in(window, async move |settings, cx| {
-            let removed = vault.delete(account(&id, TokenUse::Write)).await;
+            let name = account(&id, TokenUse::Write);
+            let removed = off_the_ui(&vault, move |vault| vault.delete(name)).await;
             let _ = settings.update_in(cx, |settings, window, cx| {
                 settings.removing.remove(&task_key);
                 match removed {

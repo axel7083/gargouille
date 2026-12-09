@@ -571,6 +571,78 @@ fn render_new_session(body: &Entity<NewSessionForm>, cx: &App) -> gpui_kit::AnyE
         .into_any_element()
 }
 
+/// What comes before starting the session `form` describes: nothing while a start or a clone
+/// runs; in git with no folder written, Gargouille's clone (cloned first, `started` called once
+/// the session started, when it is not there: `None`, as when the agent cannot start).
+fn before_start(
+    form: &Entity<NewSessionForm>,
+    engine: &Arc<Engine>,
+    started: Started,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(Started, Option<PathBuf>)> {
+    let (busy, cannot_start) = {
+        let state = form.read(cx);
+        let busy = state.starting.is_some()
+            || state
+                .repository
+                .as_ref()
+                .is_some_and(repository::RepositoryPicker::cloning);
+        // By its place in the picker: two agents may share a name. What would keep it from
+        // starting, said before anything is cloned for it.
+        let chosen = match state
+            .agent
+            .read(cx)
+            .selected_index(cx)
+            .and_then(|chosen| state.agents.get(chosen.row))
+        {
+            None => Some(text("session.new.no_agent")),
+            Some(agent) if !agent.installed => Some(
+                rust_i18n::t!("session.error.not_installed", command = agent.command)
+                    .into_owned()
+                    .into(),
+            ),
+            Some(_) => None,
+        };
+        (busy, chosen)
+    };
+    if busy {
+        return None;
+    }
+    // In git with no folder written: in Gargouille's own clone, cloned first when it is not.
+    let (in_git, own_clone) = {
+        let state = form.read(cx);
+        let in_git = matches!(state.places.get(state.place), Some(Place::Git(_)))
+            && state.folder.read(cx).value().trim().is_empty();
+        let own_clone = state.repository.as_ref().map(|repository| match &repository.clone {
+            repository::CloneState::Cloned(path) => Some(path.clone()),
+            _ => None,
+        });
+        (in_git, own_clone)
+    };
+    let own_clone = match (in_git, own_clone) {
+        (true, Some(Some(path))) => Some(path),
+        // Nothing is cloned for a start that would fail.
+        (true, Some(None)) if cannot_start.is_some() => {
+            form.update(cx, |form, cx| {
+                form.agent_error = cannot_start;
+                cx.notify();
+            });
+            window.refresh();
+            return None;
+        }
+        (true, Some(None)) => {
+            let engine = Arc::clone(engine);
+            form.update(cx, |form, cx| {
+                form.clone_repository(Some((engine, started)), window, cx);
+            });
+            return None;
+        }
+        _ => None,
+    };
+    Some((started, own_clone))
+}
+
 /// Starts the session `form` describes; closes the dialog once it started, or says why not.
 fn start_from(
     form: &Entity<NewSessionForm>,
@@ -579,33 +651,11 @@ fn start_from(
     window: &mut Window,
     cx: &mut App,
 ) {
-    // In git with no folder written: in Gargouille's own clone, cloned first when it is not.
-    let clone_first = {
-        let state = form.read(cx);
-        matches!(state.places.get(state.place), Some(Place::Git(_)))
-            && state
-                .repository
-                .as_ref()
-                .is_some_and(|repository| !matches!(repository.clone, repository::CloneState::Cloned(_)))
-            && state.folder.read(cx).value().trim().is_empty()
-    };
-    if clone_first {
-        let engine = Arc::clone(engine);
-        form.update(cx, |form, cx| {
-            form.clone_repository(Some((engine, started)), window, cx);
-        });
+    let Some((started, own_clone)) = before_start(form, engine, started, window, cx) else {
         return;
-    }
+    };
     let (agent, folder, about, worktree) = {
         let state = form.read(cx);
-        if state.starting.is_some()
-            || state
-                .repository
-                .as_ref()
-                .is_some_and(repository::RepositoryPicker::cloning)
-        {
-            return;
-        }
         // By its place in the picker: two agents may share a name.
         let agent = state
             .agent
@@ -613,7 +663,7 @@ fn start_from(
             .selected_index(cx)
             .and_then(|chosen| state.agents.get(chosen.row))
             .map(|agent| (agent.id.clone(), SharedString::from(agent.name.clone())));
-        let folder = PathBuf::from(state.folder.read(cx).value().trim());
+        let folder = own_clone.unwrap_or_else(|| PathBuf::from(state.folder.read(cx).value().trim()));
         // In git: through the item's connection, in its repository.
         let worktree = match (state.places.get(state.place), &state.git, &state.about) {
             (Some(Place::Git(at)), Some(connection), Some(about)) => Some(WorktreeRequest {

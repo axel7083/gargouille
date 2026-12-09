@@ -167,16 +167,22 @@ impl NewSessionForm {
         let Some(repository) = &mut self.repository else {
             return;
         };
+        if repository.cloning() {
+            return;
+        }
         repository.clone = CloneState::Checking;
-        let call = self
-            .engine
-            .cloned(repository.connection.clone(), repository.chosen.clone());
+        let looked_for = repository.chosen.clone();
+        let call = self.engine.cloned(repository.connection.clone(), looked_for.clone());
         repository.checking = Some(cx.spawn_in(window, async move |form, cx| {
             let found = call.await;
             let _ = form.update_in(cx, |form, window, cx| {
                 let Some(repository) = &mut form.repository else {
                     return;
                 };
+                // Stale: a clone started since, or another repository was chosen.
+                if repository.clone != CloneState::Checking || repository.chosen != looked_for {
+                    return;
+                }
                 repository.checking = None;
                 let folder = match found {
                     Ok(Some(path)) => {
@@ -214,6 +220,8 @@ impl NewSessionForm {
         if repository.cloning() {
             return;
         }
+        // What a look for its clone would find is out of date: not waited for.
+        repository.checking = None;
         repository.clone = CloneState::Cloning;
         repository.error = None;
         let call = self
@@ -230,20 +238,20 @@ impl NewSessionForm {
                 let cloned = match cloned {
                     Ok(path) => {
                         repository.clone = CloneState::Cloned(path.clone());
-                        form.folder_suggested = path.display().to_string();
-                        let folder = form.folder.clone();
-                        let shown = form.folder_suggested.clone();
-                        folder.update(cx, |folder, cx| folder.set_value(shown, window, cx));
-                        true
+                        Some(path)
                     }
                     Err(error) => {
                         repository.clone = CloneState::Missing;
                         repository.error = Some(explain_git(&error));
-                        false
+                        None
                     }
                 };
+                let done = cloned.is_some();
+                if let Some(path) = cloned {
+                    form.suggest_folder(path.display().to_string(), window, cx);
+                }
                 cx.notify();
-                cloned
+                done
             });
             let _ = cx.update(|window, cx| {
                 // Cloned: the session starts in it, as asked, once the form is not being updated.
@@ -259,10 +267,12 @@ impl NewSessionForm {
         window.refresh();
     }
 
-    /// Shows `folder` in the folder field, unless the user wrote one of their own.
+    /// Shows `folder` in the folder field when it is empty or shows what the form suggested
+    /// before: never over one the user wrote.
     fn suggest_folder(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.folder.clone();
-        if input.read(cx).value().trim() != self.folder_suggested.trim() {
+        let shown = input.read(cx).value().trim().to_owned();
+        if !shown.is_empty() && shown != self.folder_suggested.trim() {
             return;
         }
         self.folder_suggested.clone_from(&folder);

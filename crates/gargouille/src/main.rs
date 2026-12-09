@@ -41,7 +41,24 @@ fn main() -> ExitCode {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
 
-    gpui_kit::application().with_assets(gargouille_ui::Assets).run(|cx| {
+    // One Gargouille at a time: started again while one runs (in the background, its window
+    // closed), it asks that one to open its window and ends.
+    let instance = match gargouille::claim_instance() {
+        Ok(Some(instance)) => Some(instance),
+        Ok(None) => {
+            tracing::info!("Gargouille is already running: its window is asked to open");
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            tracing::warn!("cannot tell whether Gargouille is already running: {error:#}");
+            None
+        }
+    };
+
+    let application = gpui_kit::application().with_assets(gargouille_ui::Assets);
+    // macOS: the Dock icon clicked, or the app opened again, while it runs without a window.
+    application.on_reopen(gargouille::reopen);
+    application.run(move |cx| {
         // The event loop may never hand control back (macOS ends the process itself): a start that
         // fails exits here, with a failure.
         let fail = |error: anyhow::Error| -> ! {
@@ -49,7 +66,7 @@ fn main() -> ExitCode {
             std::process::exit(1);
         };
         let opening = match gargouille::init(cx).and_then(|()| gargouille::Setup::detect()) {
-            Ok(setup) => gargouille::open_main_window(std::sync::Arc::new(setup), cx),
+            Ok(setup) => gargouille::start(std::sync::Arc::new(setup), instance, cx),
             Err(error) => fail(error),
         };
         // The window opens asynchronously.

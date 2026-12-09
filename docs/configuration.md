@@ -9,6 +9,7 @@ on Windows). Each has a required `version` ([guidelines](guidelines.md)).
 | `sources.toml` | The connections to forges and trackers, and the feeds read through them; changed by the settings window |
 | `agents.toml` | The coding agents a session can start with, over the ones Gargouille knows |
 | `providers.toml` | The LLM providers: where a model is reached, and in which API forms |
+| `notifications.toml` | What closing the window does; written by the app when the user chooses |
 
 Gargouille keeps how the window was left in the state directory (`~/.local/state/gargouille`
 on Linux, `state` in the data directory on macOS and Windows): `ui.toml`. It is the app's, written
@@ -28,6 +29,25 @@ panel may be. A file without a `version`, or with one there is none of (`version
 read: the window starts as it comes and the file is written anew. A file written by a newer
 Gargouille is not read either, and left as it is; so is a file that cannot be read. Keys this
 version does not know are logged and left out.
+
+## `notifications.toml`
+
+```toml
+version = 1
+on_close = "ask"            # closing the main window: "ask" (the first close asks), "keep-running", "quit"
+```
+
+Closing the window with `keep-running`, Gargouille goes on in the background: it keeps syncing,
+the agents keep working, and what needs the user arrives as a system notification, whose click
+opens the window on it. Quitting is explicit (the menu, the shortcut), and asks first while agents
+work. The first close asks which, with "Don't ask again" ticked: the answer is written here. Started
+again while it runs, Gargouille brings the window of the one running forward.
+
+Without the file, closing asks. A file without a `version`, with one there is none of, of another
+shape, or written by a newer Gargouille (its `version` is read first) is not read: Gargouille goes
+on with the defaults and never writes over it. Gargouille changes the file in place: your comments
+and the keys this version does not know (logged) stay. A change that cannot be written holds for
+the run, and is written with the next one.
 
 ## `agents.toml`
 

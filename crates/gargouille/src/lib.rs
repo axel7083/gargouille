@@ -8,20 +8,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gargouille_engine::Engine;
-use gargouille_platform::AppIdentity;
+use gargouille_platform::instance::{self, Instance};
+use gargouille_platform::{AppIdentity, Paths};
 use gargouille_ui::{SidePanelWidth, theme, tokens::Width};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Context, ElementId, Entity, FocusHandle, KeyBinding, Menu, MenuItem, Rems, SharedString,
-    Subscription, Task, TitlebarOptions, Window, WindowOptions, div,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, KeyBinding, Menu, MenuItem, Rems, SharedString, Subscription,
+    Task, TitlebarOptions, Window, WindowOptions, div,
 };
 
+pub mod background;
 pub mod inbox;
 pub mod item;
 pub mod live;
+pub mod notifications;
 pub mod sessions;
 pub mod settings;
 mod setup;
@@ -34,9 +35,10 @@ pub mod views;
 
 pub use setup::{Setup, Vault};
 
+use crate::background::Background;
 use crate::settings::Settings;
 use crate::shell::{Place, SettingsCarry, Shell, Stopped};
-use crate::state::{Ask, Bridge, Interrupt};
+use crate::state::Bridge;
 use crate::ui_state::{UiState, UiStateFile};
 
 rust_i18n::i18n!("locales", fallback = "en");
@@ -83,6 +85,11 @@ const CLOSE_TAB_KEYS: &str = "cmd-w";
 const CLOSE_TAB_KEYS: &str = "ctrl-w";
 /// The key context of the main window, where its shortcuts apply.
 const WORKSPACE: &str = "Workspace";
+/// How long a restart waits, each time, for the old engine to be let go of; and how many times.
+const RESTART_WAIT: Duration = Duration::from_millis(10);
+const RESTART_WAITS: usize = 500;
+/// How many times a restart first only lets the app run, before it waits.
+const RESTART_YIELDS: usize = 8;
 /// How long the window waits after the side panels stop being resized before it saves their width.
 const SAVE_UI_STATE_AFTER: Duration = Duration::from_millis(500);
 
@@ -104,7 +111,13 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
     gpui_kit::init(cx);
     theme::set_mode(cx.window_appearance().into(), cx);
 
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    // Quitting is explicit (#99): closing the window may keep Gargouille running in the background.
+    cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+    cx.on_action(|_: &Quit, cx| Background::quit(cx));
+    // System notifications are posted by `Background`, window or not, and their clicks come back
+    // to it. gpui keeps one handler: this one replaces gpui-kit's, whose notifications reach the
+    // system only from a window (the app posts none of those).
+    cx.on_system_notification_response(|response, cx| Background::respond(&response, cx));
     cx.bind_keys([
         KeyBinding::new(QUIT_KEYS, Quit, None),
         KeyBinding::new(SETTINGS_KEYS, OpenSettings, None),
@@ -128,22 +141,67 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
         ],
         disabled: false,
     }]);
-    // Closing the last window quits, on every platform.
-    cx.on_window_closed(|cx, _| {
-        if cx.windows().is_empty() {
-            cx.quit();
-        }
-    })
-    .detach();
     Ok(())
 }
 
-/// Opens the main window on `setup`: its engine starts here; when it cannot, the window says
-/// why and offers the Settings place.
+/// Claims the state directory for this process: `None` when another Gargouille runs, which is
+/// then asked to open its window (a request that cannot be written is logged: this one must not
+/// run either way).
+///
+/// # Errors
+///
+/// When the home directory cannot be found, or it cannot be told whether another Gargouille runs.
+pub fn claim_instance() -> anyhow::Result<Option<Instance>> {
+    let paths =
+        Paths::detect(&AppIdentity::GARGOUILLE).map_err(|_| anyhow::anyhow!("cannot find the home directory"))?;
+    match instance::open_or_ask(paths.state())? {
+        instance::Opened::First(instance) => Ok(Some(instance)),
+        instance::Opened::Asked(asked) => {
+            if let Err(error) = asked {
+                tracing::error!("cannot ask the Gargouille running to open its window: {error}");
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// Starts Gargouille on `setup`: the engine, the main window, and, with `instance`, the requests
+/// of a Gargouille started again to open the window.
+pub fn start(
+    setup: Arc<Setup>,
+    instance: Option<Instance>,
+    cx: &mut App,
+) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>> {
+    let background = Background::install(setup, cx);
+    if let Some(instance) = instance {
+        background.update(cx, |background, cx| background.listen(instance, cx));
+    }
+    let opening = Background::show_window(&background, cx);
+    cx.spawn(async move |_| opening.await.map_err(|error| anyhow::anyhow!("{error}")))
+}
+
+/// Opens the main window again, or brings it forward: Gargouille opened again (macOS).
+pub fn reopen(cx: &mut App) {
+    Background::open_window(cx);
+}
+
+/// Starts Gargouille on `setup` (its engine starts here, when nothing runs yet) and opens the main
+/// window, or brings it forward; when the engine cannot start, the window says why and offers the
+/// Settings place.
 ///
 /// The window opens asynchronously: the task resolves to it once it is open, or to an error when
-/// the platform cannot open one. Dropping the task cancels the window.
+/// the platform cannot open one.
 pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>> {
+    let background = Background::install(setup, cx);
+    let opening = Background::show_window(&background, cx);
+    cx.spawn(async move |_| opening.await.map_err(|error| anyhow::anyhow!("{error}")))
+}
+
+/// Opens a main window on what runs: [`Background::show_window`] opens it once.
+fn open_workspace_window(
+    setup: Arc<Setup>,
+    cx: &mut App,
+) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>> {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some(text("app.name")),
@@ -173,10 +231,11 @@ pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> Task<anyhow::Result<
                 settings,
                 window: window.window_handle(),
                 focus: cx.focus_handle(),
-                interrupts: None,
                 count: Vec::new(),
                 counted: None,
                 ui_state,
+                carry: None,
+                starting: None,
                 pending: None,
                 saving: None,
                 _resized: resized,
@@ -184,10 +243,19 @@ pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> Task<anyhow::Result<
             };
             // Something has the focus, so the window's shortcuts reach the workspace.
             window.focus(&workspace.focus, cx);
+            // Closing it may keep Gargouille running, or ask first.
+            window.on_window_should_close(cx, Background::should_close);
             workspace.start(window, cx);
             workspace
         })
     })
+}
+
+/// Whether `window` shows a dialog now. `gargouille-ui` does not say: asked of gpui-kit here,
+/// where the app still reaches it directly (#110).
+pub(crate) fn dialog_open(window: &mut Window, cx: &mut App) -> bool {
+    use gpui_kit::component::WindowExt as _;
+    window.has_active_dialog(cx)
 }
 
 /// The side panels' width stored as `rems`, within what a side panel may be.
@@ -205,14 +273,16 @@ pub struct Workspace {
     /// The main window, which `restart` starts again in.
     window: AnyWindowHandle,
     focus: FocusHandle,
-    /// Following the engine's interrupts; dropped with the engine.
-    interrupts: Option<Subscription>,
     /// Following what needs the user, for the window's title; dropped with the engine.
     count: Vec<Subscription>,
     /// How many things need the user, as the window's title says.
     counted: Option<usize>,
     /// `ui.toml`: how the user left the window.
     ui_state: UiStateFile,
+    /// The settings' tabs of the frame stopped, for the next one.
+    carry: Option<SettingsCarry>,
+    /// Starting the engine again, once the old one is let go of.
+    starting: Option<Task<()>>,
     /// What `ui.toml` is to say once the resizing stops; saved when the workspace goes, if it has
     /// not been yet.
     pending: Option<UiState>,
@@ -238,30 +308,18 @@ enum Content {
     Failed(Entity<Stopped>),
 }
 
-/// Groups the notifications of one item, so a newer one replaces the older.
-struct ItemNotification;
-
-/// Identifies the notification of one request of an agent's.
-struct RequestNotification;
-
 impl Workspace {
     /// Starts the engine on the setup's files and shows the frame, or why it could not start; the
     /// settings' tabs of the last frame stay.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let carry = match std::mem::replace(&mut self.content, Content::Starting) {
-            Content::Starting => SettingsCarry::default(),
-            Content::Running(shell) => shell.update(cx, |shell, _| shell.take_settings()),
-            Content::Failed(stopped) => stopped.update(cx, |stopped, _| stopped.take_settings()),
-        };
-        self.interrupts = None;
-        self.count.clear();
-        self.engine = None;
-        self.settings.update(cx, |settings, cx| settings.set_engine(None, cx));
-        // The last engine's items and references go with it.
-        live::install(None, cx);
-        match self.setup.start_engine() {
-            Ok(engine) => {
-                let bridge = Bridge::new(Arc::clone(&engine), cx);
+        self.stop(cx);
+        let carry = self.carry.take().unwrap_or_default();
+        let running = Background::global(cx).map_or_else(
+            || Err(text("engine.failed")),
+            |background| background.read(cx).running(),
+        );
+        match running {
+            Ok((engine, bridge)) => {
                 let status = bridge.read(cx).status().clone();
                 self.settings.update(cx, |settings, cx| {
                     settings.set_engine(Some((Arc::clone(&engine), status)), cx);
@@ -272,7 +330,6 @@ impl Workspace {
                 // Set before the bridge's first round applies: the items it reads show at once.
                 let items = Rc::clone(bridge.read(cx).live());
                 live::install(Some((items, Arc::clone(&engine), shell.downgrade())), cx);
-                self.interrupts = Some(cx.subscribe_in(&bridge, window, Workspace::tell));
                 // The title counts what needs the user: the inbox's items, the agents' requests.
                 let inbox = bridge.read(cx).inbox().clone();
                 let counted = bridge.clone();
@@ -289,9 +346,7 @@ impl Workspace {
                 self.engine = Some(engine);
             }
             Err(error) => {
-                tracing::error!("cannot start the engine: {error:#}");
                 let settings = self.settings.clone();
-                let error: SharedString = format!("{error:#}").into();
                 self.content = Content::Failed(cx.new(|cx| Stopped::new(error, settings, carry, cx)));
                 self.show_count(None, window, cx);
             }
@@ -299,15 +354,64 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Starts again on what the files say now, after the settings changed them: once the
-    /// current update is over, in the main window.
+    /// Lets go of the engine: the frame (its settings' tabs kept for the next), the settings'
+    /// hold, the live items.
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        let carry = match std::mem::replace(&mut self.content, Content::Starting) {
+            Content::Starting => None,
+            Content::Running(shell) => Some(shell.update(cx, |shell, _| shell.take_settings())),
+            Content::Failed(stopped) => Some(stopped.update(cx, |stopped, _| stopped.take_settings())),
+        };
+        if carry.is_some() {
+            self.carry = carry;
+        }
+        self.count.clear();
+        self.engine = None;
+        self.settings.update(cx, |settings, cx| settings.set_engine(None, cx));
+        // The last engine's items and references go with it.
+        live::install(None, cx);
+        cx.notify();
+    }
+
+    /// Starts the engine again on what the files say now, after the settings changed them: once
+    /// the current update is over, in the main window. The old engine is let go of first, and
+    /// what held it released, so that two never run on one database.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         let (handle, workspace) = (self.window, cx.entity());
+        // Out of the settings' update, which asks for it.
         cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, window, cx| {
-                // The old engine stops when its last holder (this, the bridge, the views) lets go.
-                workspace.update(cx, |workspace, cx| workspace.start(window, cx));
+            let _ = handle.update(cx, |_, _, cx| workspace.update(cx, Workspace::stop));
+            if let Some(background) = Background::global(cx) {
+                background.update(cx, Background::stop_engine);
+            }
+            // Once what held the old engine (the frame's views, the bridge) is released.
+            let holder = workspace.clone();
+            let starting = cx.spawn(async move |cx| {
+                // The views let go as soon as the app runs again; a call in flight shortly after;
+                // not forever.
+                for round in 0..RESTART_WAITS {
+                    let gone = cx.update(|cx| {
+                        Background::global(cx).is_none_or(|background| !background.read(cx).engine_alive())
+                    });
+                    if gone {
+                        break;
+                    }
+                    if round < RESTART_YIELDS {
+                        cx.background_executor().spawn(async {}).await;
+                    } else {
+                        cx.background_executor().timer(RESTART_WAIT).await;
+                    }
+                }
+                cx.update(|cx| {
+                    if let Some(background) = Background::global(cx) {
+                        background.update(cx, Background::start_engine);
+                    }
+                    let _ = handle.update(cx, |_, window, cx| {
+                        workspace.update(cx, |workspace, cx| workspace.start(window, cx));
+                    });
+                });
             });
+            holder.update(cx, |workspace, _| workspace.starting = Some(starting));
         });
     }
 
@@ -416,68 +520,6 @@ impl Workspace {
         self.counted = Some(count);
         window.set_window_title(&window_title(count));
     }
-
-    /// Tells the user about something that needs them, while they are away from the window, in
-    /// the system's notification center: a new item that needs them, or what an agent asks. A
-    /// click brings the window forward, on the item's tab or the session's. In the window, the
-    /// inbox, the sessions and the title show it already.
-    fn tell(&mut self, bridge: &Entity<Bridge>, interrupt: &Interrupt, window: &mut Window, cx: &mut Context<Self>) {
-        if window.is_window_active() {
-            return;
-        }
-        let Some(shell) = self.shell().cloned() else { return };
-        let note = match interrupt {
-            Interrupt::Item { key, title } => {
-                let key = key.clone();
-                Notification::new()
-                    .id1::<ItemNotification>(ElementId::Name(key.to_string().into()))
-                    .title(text("notification.needs_you"))
-                    // Plain text: some notification daemons read markup in the body.
-                    .message(escape_markup(title))
-                    .on_click(move |_, window, cx| {
-                        window.activate_window();
-                        shell.update(cx, |shell, cx| shell.open_item(key.clone(), window, cx));
-                    })
-            }
-            Interrupt::Asks {
-                session,
-                request,
-                ask,
-                what,
-            } => {
-                let name = bridge
-                    .read(cx)
-                    .sessions()
-                    .read(cx)
-                    .rows()
-                    .iter()
-                    .find(|row| row.key == *session)
-                    .map_or_else(
-                        || rust_i18n::t!("session.title.untitled", number = session.0).into_owned(),
-                        |row| row.title.to_string(),
-                    );
-                let title = match ask {
-                    Ask::Permission => text("notification.permission"),
-                    Ask::Question => text("notification.question"),
-                };
-                let message = if what.is_empty() {
-                    name
-                } else {
-                    rust_i18n::t!("notification.asks", session = name, what = what).into_owned()
-                };
-                let session = *session;
-                Notification::new()
-                    .id1::<RequestNotification>(ElementId::Integer(request.0))
-                    .title(title)
-                    .message(escape_markup(&message))
-                    .on_click(move |_, window, cx| {
-                        window.activate_window();
-                        shell.update(cx, |shell, cx| shell.open_asking(session, window, cx));
-                    })
-            }
-        };
-        window.push_notification(note.system(), cx);
-    }
 }
 
 impl Drop for Workspace {
@@ -494,11 +536,6 @@ fn window_title(count: usize) -> String {
     } else {
         rust_i18n::t!("app.title_count", name = text("app.name"), count = count).into_owned()
     }
-}
-
-/// `text` safe in a notification body, which some daemons read as markup.
-fn escape_markup(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 impl Render for Workspace {

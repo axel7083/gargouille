@@ -580,6 +580,38 @@ notification.question:
   en: Asks you a question
 notification.asks:
   en: "%{session}: %{what}"
+background.close.title:
+  en: Keep Gargouille running?
+background.close.tray:
+  en: Closed, it keeps syncing and tells you when something needs you; your agents keep working. Its icon stays in the system tray.
+background.close.no_tray:
+  en: "Closed, it keeps syncing and tells you when something needs you. Your desktop shows no tray icon: open Gargouille from your apps, or quit it from the system's Background Apps."
+background.close.remember:
+  en: Don't ask again
+background.close.where:
+  en: Settings › Notifications can change it.
+background.close.quit:
+  en: Quit
+background.close.keep:
+  en: Keep running
+background.quit.title.one:
+  en: 1 agent is working
+background.quit.title.other:
+  en: "%{count} agents are working"
+background.quit.description.one:
+  en: "Quitting stops it: %{names}. It can be resumed later."
+background.quit.description.other:
+  en: "Quitting stops them: %{names}. They can be resumed later."
+background.quit.anyway:
+  en: Quit anyway
+background.quit.keep:
+  en: Keep running in the background
+background.quoted:
+  en: "“%{title}”"
+background.and:
+  en: "%{rest} and %{last}"
+background.quitting:
+  en: Gargouille is quitting
 app.title_count:
   en: "%{name} (%{count})"
 status.connecting:

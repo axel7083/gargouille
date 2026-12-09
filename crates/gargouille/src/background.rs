@@ -1,0 +1,656 @@
+//! Gargouille while it runs, with its window or without (background mode, #99): the engine and
+//! what follows it, the system notifications, the main window opened and closed, quitting.
+//!
+//! The window is a view over what runs here. Closing it keeps the engine syncing, the agents
+//! working and the notifications coming, as `notifications.toml` says (the first close asks); a
+//! click on a notification, the tray, or Gargouille started again opens the window anew. Quitting
+//! is explicit, and asks first while agents work.
+
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gargouille_engine::Engine;
+use gargouille_model::ItemKey;
+use gargouille_model::agent::{SessionKey, SessionState, SessionStatus};
+use gargouille_platform::instance::Instance;
+use gargouille_ui::tokens::{Space, Typography, TypographyExt as _};
+use gargouille_ui::{Checkbox, Dialog, Label, open_dialog};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyWindowHandle, App, Context, Entity, Global, SharedString, Subscription, SystemNotification,
+    SystemNotificationResponse, Task, WeakEntity, Window, WindowId, div,
+};
+
+use crate::notifications::{NotificationSettings, NotificationsFile, OnClose};
+use crate::state::{Ask, Bridge, Interrupt};
+use crate::{Setup, Workspace, text};
+
+/// How often a running Gargouille looks for another one's request to open its window.
+const INSTANCE_POLL: Duration = Duration::from_secs(1);
+
+/// The system notifications whose click is remembered; the oldest go first.
+const TOLD_KEPT: usize = 100;
+
+/// The main window opened, or why the platform could not open one.
+pub type Opened = Result<(AnyWindowHandle, Entity<Workspace>), SharedString>;
+
+/// What runs while Gargouille does: one per app.
+pub struct Background {
+    setup: Arc<Setup>,
+    /// `notifications.toml`.
+    notifications: NotificationsFile,
+    /// The engine, or why it could not start.
+    engine: Result<Running, SharedString>,
+    /// The main window, while it is open.
+    window: Option<(AnyWindowHandle, WeakEntity<Workspace>)>,
+    /// Opening the main window: shared by everything waiting for it.
+    opening: Option<futures::future::Shared<Task<Opened>>>,
+    /// What a click on each system notification told opens, oldest first.
+    told: Vec<(SharedString, Told)>,
+    /// Whether the desktop shows Gargouille's tray icon now.
+    tray_shown: bool,
+    /// Work started for the user: opening what a notification told, asking before quitting.
+    work: Vec<Task<()>>,
+    /// Looking for another Gargouille's request to open the window.
+    instance: Option<Task<()>>,
+    /// The last engine started, to tell whether it is gone when the next one starts.
+    last_engine: std::sync::Weak<Engine>,
+    /// How many engines started while the one before still ran (on the same database).
+    overlaps: usize,
+    /// A close or quit prompt was opened, and is open while the window shows a dialog.
+    prompting: bool,
+    /// Quitting: what runs lets go, nothing opens again.
+    quitting: bool,
+    _quit: Subscription,
+    _window_closed: Subscription,
+}
+
+impl std::fmt::Debug for Background {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Background")
+            .field("window", &self.window.as_ref().map(|(handle, _)| handle.window_id()))
+            .field("running", &self.engine.is_ok())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The engine running, and what follows it.
+struct Running {
+    engine: Arc<Engine>,
+    bridge: Entity<Bridge>,
+    _interrupts: Subscription,
+}
+
+/// What a click on a system notification opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Told {
+    /// The item's tab.
+    Item(ItemKey),
+    /// The session asking, on what it asks.
+    Session(SessionKey),
+}
+
+/// The app's one [`Background`].
+struct Installed(Entity<Background>);
+
+impl Global for Installed {}
+
+impl Background {
+    /// What runs for `setup`, started now when nothing runs yet; what runs already otherwise. Given
+    /// other files (another `Setup`), it is another run: what runs for them replaces it.
+    pub fn install(setup: Arc<Setup>, cx: &mut App) -> Entity<Self> {
+        if let Some(running) = Self::global(cx)
+            && Arc::ptr_eq(&running.read(cx).setup, &setup)
+        {
+            return running;
+        }
+        let background = cx.new(|cx| {
+            let notifications = NotificationsFile::load(setup.notifications.clone());
+            let window_closed = cx.on_window_closed({
+                let this: WeakEntity<Self> = cx.weak_entity();
+                move |cx, id| {
+                    let _ = this.update(cx, |this, cx| this.window_closed(id, cx));
+                }
+            });
+            let mut background = Self {
+                setup,
+                notifications,
+                engine: Err(SharedString::default()),
+                window: None,
+                opening: None,
+                told: Vec::new(),
+                tray_shown: false,
+                work: Vec::new(),
+                instance: None,
+                last_engine: std::sync::Weak::new(),
+                overlaps: 0,
+                prompting: false,
+                quitting: false,
+                // However the app quits (the menu, the system, logging out), what runs lets go of
+                // the engine, so that it drains what it still has to write.
+                _quit: cx.on_app_quit(|this, cx| {
+                    this.let_go(cx);
+                    async {}
+                }),
+                _window_closed: window_closed,
+            };
+            background.start_engine(cx);
+            background
+        });
+        cx.set_global(Installed(background.clone()));
+        background
+    }
+
+    /// What runs, once installed.
+    #[must_use]
+    pub fn global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<Installed>().map(|global| global.0.clone())
+    }
+
+    /// Lets go of the engine and what follows it (the bridge); it stops once its last holder
+    /// (the window's views) lets go too.
+    pub fn stop_engine(&mut self, cx: &mut Context<Self>) {
+        self.engine = Err(SharedString::default());
+        cx.notify();
+    }
+
+    /// Starts the engine on the setup's files; call [`Background::stop_engine`] first, and let the
+    /// views go, so that two engines never run on one database.
+    pub fn start_engine(&mut self, cx: &mut Context<Self>) {
+        self.engine = Err(SharedString::default());
+        if self.last_engine.upgrade().is_some() {
+            tracing::warn!("an engine starts while the one before still runs");
+            self.overlaps += 1;
+        }
+        self.engine = match self.setup.start_engine() {
+            Ok(engine) => {
+                self.last_engine = Arc::downgrade(&engine);
+                let bridge = Bridge::new(Arc::clone(&engine), cx);
+                let interrupts = cx.subscribe(&bridge, |this, bridge, interrupt, cx| this.tell(&bridge, interrupt, cx));
+                Ok(Running {
+                    engine,
+                    bridge,
+                    _interrupts: interrupts,
+                })
+            }
+            Err(error) => {
+                tracing::error!("cannot start the engine: {error:#}");
+                Err(format!("{error:#}").into())
+            }
+        };
+        cx.notify();
+    }
+
+    /// The engine and its bridge, or why the engine could not start.
+    ///
+    /// # Errors
+    ///
+    /// Why the engine could not start.
+    pub fn running(&self) -> Result<(Arc<Engine>, Entity<Bridge>), SharedString> {
+        match &self.engine {
+            Ok(running) => Ok((Arc::clone(&running.engine), running.bridge.clone())),
+            Err(error) => Err(error.clone()),
+        }
+    }
+
+    /// The running engine, if it started and Gargouille is not quitting.
+    #[must_use]
+    pub fn engine(&self) -> Option<&Arc<Engine>> {
+        self.engine.as_ref().ok().map(|running| &running.engine)
+    }
+
+    /// Whether the last engine started still runs: something still holds it.
+    #[must_use]
+    pub fn engine_alive(&self) -> bool {
+        self.last_engine.strong_count() > 0
+    }
+
+    /// How many engines started while the one before still ran: none, when restarts let go of
+    /// the old one first.
+    #[must_use]
+    pub fn started_over_a_running_engine(&self) -> usize {
+        self.overlaps
+    }
+
+    /// The main window, while it is open.
+    #[must_use]
+    pub fn window(&self) -> Option<AnyWindowHandle> {
+        self.window.as_ref().map(|(handle, _)| *handle)
+    }
+
+    /// What `notifications.toml` says.
+    #[must_use]
+    pub fn notifications(&self) -> NotificationSettings {
+        self.notifications.settings()
+    }
+
+    /// Changes what `notifications.toml` says; they hold for this run even when the file cannot
+    /// be written, which is logged.
+    pub fn set_notifications(&mut self, settings: NotificationSettings, cx: &mut Context<Self>) {
+        if let Err(error) = self.notifications.save(settings) {
+            tracing::warn!("cannot write {}: {error}", self.notifications.path().display());
+        }
+        cx.notify();
+    }
+
+    /// Whether the desktop shows Gargouille's tray icon now.
+    #[must_use]
+    pub fn tray_shown(&self) -> bool {
+        self.tray_shown
+    }
+
+    /// Follows another Gargouille's requests to open the window, while `instance` is held.
+    pub fn listen(&mut self, instance: Instance, cx: &mut Context<Self>) {
+        let instance = Arc::new(instance);
+        self.instance = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(INSTANCE_POLL).await;
+                // Off this thread: a slow file system never stalls the window.
+                let asked = Arc::clone(&instance);
+                let asked = cx
+                    .background_executor()
+                    .spawn(async move { asked.take_request() })
+                    .await;
+                if asked && this.update(cx, |_, cx| Self::open_window(cx)).is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Opens the main window, or brings it forward: what Gargouille opened again, or the tray,
+    /// asks for. A failure is logged: there is no window to show it in.
+    pub fn open_window(cx: &mut App) {
+        let Some(this) = Self::global(cx) else { return };
+        let opening = Self::show_window(&this, cx);
+        let opened = cx.spawn(async move |_| {
+            if let Err(error) = opening.await {
+                tracing::error!("cannot open the window: {error}");
+            }
+        });
+        this.update(cx, |this, _| this.keep(opened));
+    }
+
+    /// Keeps `task` running for the user, with the work still going.
+    fn keep(&mut self, task: Task<()>) {
+        self.work.retain(|task| !task.is_ready());
+        self.work.push(task);
+    }
+
+    /// Opens the main window, or brings it forward when it is open. Resolves to it, or to why the
+    /// platform could not open one.
+    pub fn show_window(this: &Entity<Self>, cx: &mut App) -> Task<Opened> {
+        if this.read(cx).quitting {
+            return Task::ready(Err(text("background.quitting")));
+        }
+        let open = this.read(cx).window.clone();
+        if let Some((handle, workspace)) = open
+            && let Some(workspace) = workspace.upgrade()
+            && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+        {
+            // The app too, when it is not in front.
+            cx.activate(true);
+            return Task::ready(Ok((handle, workspace)));
+        }
+        if let Some(opening) = this.read(cx).opening.clone() {
+            return cx.spawn(async move |_| opening.await);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            cx.set_activation_policy(gpui_kit::ActivationPolicy::Regular);
+            cx.activate(true);
+        }
+        let setup = Arc::clone(&this.read(cx).setup);
+        let window = crate::open_workspace_window(setup, cx);
+        let weak = this.downgrade();
+        let opened = cx.spawn(async move |cx| {
+            let opened = window.await.map_err(|error| SharedString::from(format!("{error:#}")));
+            let _ = weak.update(cx, |this, cx| {
+                this.opening = None;
+                match &opened {
+                    Ok((handle, workspace)) => this.window = Some((*handle, workspace.downgrade())),
+                    // Still no window: still no Dock icon.
+                    #[cfg(target_os = "macos")]
+                    Err(_) if this.window.is_none() => {
+                        cx.set_activation_policy(gpui_kit::ActivationPolicy::Accessory);
+                    }
+                    Err(_) => {}
+                }
+                let _ = cx;
+            });
+            opened
+        });
+        let shared = futures::FutureExt::shared(opened);
+        this.update(cx, |this, _| this.opening = Some(shared.clone()));
+        cx.spawn(async move |_| shared.await)
+    }
+
+    /// The main window closed: Gargouille goes on in the background, or is quitting.
+    fn window_closed(&mut self, id: WindowId, cx: &mut Context<Self>) {
+        if self.window.as_ref().is_some_and(|(handle, _)| handle.window_id() == id) {
+            self.window = None;
+            // The live items open in the window's frame, gone with it.
+            crate::live::install(None, cx);
+            // No Dock icon while no window is open.
+            #[cfg(target_os = "macos")]
+            cx.set_activation_policy(gpui_kit::ActivationPolicy::Accessory);
+            cx.notify();
+        }
+    }
+
+    /// Whether the main window may close now, as the user closes it: closing keeps Gargouille
+    /// running, quits it, or asks which, as `notifications.toml` says.
+    pub fn should_close(window: &mut Window, cx: &mut App) -> bool {
+        let Some(this) = Self::global(cx) else { return true };
+        match this.read(cx).notifications().on_close {
+            OnClose::KeepRunning => true,
+            OnClose::Ask => {
+                ask_on_close(this, window, cx);
+                false
+            }
+            OnClose::Quit => {
+                Self::quit(cx);
+                false
+            }
+        }
+    }
+
+    /// The sessions whose agent works now: their titles.
+    #[must_use]
+    pub fn working(&self, cx: &App) -> Vec<SharedString> {
+        let Ok(running) = &self.engine else { return Vec::new() };
+        running
+            .bridge
+            .read(cx)
+            .sessions()
+            .read(cx)
+            .rows()
+            .iter()
+            .filter(|row| {
+                row.status == SessionStatus::Open
+                    && matches!(row.state, Some(SessionState::Running | SessionState::RequiresAction))
+            })
+            .map(|row| row.title.clone())
+            .collect()
+    }
+
+    /// Quits, from the menu, the shortcut or the tray: at once, or once the user says so while
+    /// agents work (in the window, opened for it).
+    pub fn quit(cx: &mut App) {
+        // Out of the window's update, where the action or the close comes from: the window is
+        // brought forward to ask.
+        cx.defer(Self::quit_or_ask);
+    }
+
+    fn quit_or_ask(cx: &mut App) {
+        let Some(this) = Self::global(cx) else {
+            cx.quit();
+            return;
+        };
+        let working = this.read(cx).working(cx);
+        if working.is_empty() {
+            this.update(cx, |this, cx| this.quit_now(cx));
+            return;
+        }
+        let opening = Self::show_window(&this, cx);
+        let asking = cx.spawn({
+            let this = this.downgrade();
+            async move |cx| {
+                let handle = match opening.await {
+                    Ok((handle, _)) => handle,
+                    Err(error) => {
+                        tracing::error!("cannot open the window to ask before quitting: {error}");
+                        return;
+                    }
+                };
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.activate_window();
+                    ask_before_quitting(this, &working, window, cx);
+                });
+            }
+        });
+        this.update(cx, |this, _| this.keep(asking));
+    }
+
+    /// Stops the engine and quits.
+    pub fn quit_now(&mut self, cx: &mut Context<Self>) {
+        self.let_go(cx);
+        cx.quit();
+    }
+
+    /// Quitting: lets go of the engine (in the globals too) so it drains, of the lock another
+    /// Gargouille started would find, and of the work in flight; nothing opens again.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.quitting = true;
+        self.engine = Err(text("background.quitting"));
+        crate::live::install(None, cx);
+        self.instance = None;
+        self.opening = None;
+        self.work.clear();
+        cx.notify();
+    }
+
+    /// Whether a close or quit prompt shows in `window` now: a second one is not stacked on it.
+    fn prompting(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> bool {
+        this.read(cx).prompting && crate::dialog_open(window, cx)
+    }
+
+    /// Tells the user about something that needs them, in the system's notification center,
+    /// unless they are in the window, where the inbox, the sessions and the title show it already.
+    /// A click opens the window on it.
+    fn tell(&mut self, bridge: &Entity<Bridge>, interrupt: &Interrupt, cx: &mut Context<Self>) {
+        if self.in_the_window(cx) {
+            return;
+        }
+        let (tag, title, body, told): (SharedString, SharedString, String, Told) = match interrupt {
+            Interrupt::Item { key, title } => (
+                format!("gargouille-item-{key}").into(),
+                text("notification.needs_you"),
+                title.to_string(),
+                Told::Item(key.clone()),
+            ),
+            Interrupt::Asks {
+                session,
+                request,
+                ask,
+                what,
+            } => {
+                let name = bridge
+                    .read(cx)
+                    .sessions()
+                    .read(cx)
+                    .rows()
+                    .iter()
+                    .find(|row| row.key == *session)
+                    .map_or_else(
+                        || rust_i18n::t!("session.title.untitled", number = session.0).into_owned(),
+                        |row| row.title.to_string(),
+                    );
+                let title = match ask {
+                    Ask::Permission => text("notification.permission"),
+                    Ask::Question => text("notification.question"),
+                };
+                let body = if what.is_empty() {
+                    name
+                } else {
+                    rust_i18n::t!("notification.asks", session = name, what = what).into_owned()
+                };
+                (
+                    format!("gargouille-request-{}", request.0).into(),
+                    title,
+                    body,
+                    Told::Session(*session),
+                )
+            }
+        };
+        self.told.retain(|(kept, _)| *kept != tag);
+        self.told.push((tag.clone(), told));
+        if self.told.len() > TOLD_KEPT {
+            let overflow = self.told.len() - TOLD_KEPT;
+            self.told.drain(..overflow);
+        }
+        cx.show_system_notification(SystemNotification {
+            tag,
+            title,
+            // Plain text: some notification daemons read markup in the body.
+            body: escape_markup(&body).into(),
+            actions: Vec::new(),
+        });
+    }
+
+    /// Whether the user is in the main window now.
+    fn in_the_window(&self, cx: &mut App) -> bool {
+        self.window
+            .as_ref()
+            .and_then(|(handle, _)| handle.update(cx, |_, window, _| window.is_window_active()).ok())
+            .unwrap_or(false)
+    }
+
+    /// The user clicked a system notification: the window comes forward (opened if it was
+    /// closed), on what it told.
+    pub fn respond(response: &SystemNotificationResponse, cx: &mut App) {
+        // Platforms usually remove a clicked notification themselves; some keep it.
+        drop(cx.dismiss_system_notification(&response.tag));
+        let Some(this) = Self::global(cx) else { return };
+        let told = this
+            .read(cx)
+            .told
+            .iter()
+            .find(|(tag, _)| *tag == response.tag)
+            .map(|(_, told)| told.clone());
+        cx.activate(true);
+        let opening = Self::show_window(&this, cx);
+        let opened = cx.spawn(async move |cx| {
+            let Ok((handle, workspace)) = opening.await else { return };
+            let _ = handle.update(cx, |_, window, cx| {
+                window.activate_window();
+                let Some(told) = told else { return };
+                workspace.update(cx, |workspace, cx| {
+                    let Some(shell) = workspace.shell().cloned() else {
+                        return;
+                    };
+                    shell.update(cx, |shell, cx| match told {
+                        Told::Item(key) => shell.open_item(key, window, cx),
+                        Told::Session(session) => shell.open_asking(session, window, cx),
+                    });
+                });
+            });
+        });
+        this.update(cx, |this, _| this.keep(opened));
+    }
+}
+
+/// `text` safe in a notification body, which some daemons read as markup.
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// The first close: keep running, or quit? Remembered unless the user unticks it.
+fn ask_on_close(this: Entity<Background>, window: &mut Window, cx: &mut App) {
+    if Background::prompting(&this, window, cx) {
+        return;
+    }
+    this.update(cx, |this, _| this.prompting = true);
+    let remember = Rc::new(std::cell::Cell::new(true));
+    let description = if this.read(cx).tray_shown() {
+        text("background.close.tray")
+    } else {
+        text("background.close.no_tray")
+    };
+    open_dialog(window, cx, move |_, _| {
+        let (body, quit, keep) = (Rc::clone(&remember), Rc::clone(&remember), Rc::clone(&remember));
+        let (quitting, keeping) = (this.downgrade(), this.downgrade());
+        Dialog::new(text("background.close.title"))
+            .description(description.clone())
+            .body(move |_, _| {
+                let checked = body.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Space::Xs)
+                    .child(
+                        Checkbox::new("close-remember", text("background.close.remember"))
+                            .checked(body.get())
+                            .on_change(move |checked_now, window, _| {
+                                checked.set(*checked_now);
+                                window.refresh();
+                            }),
+                    )
+                    .child(
+                        Label::secondary(text("background.close.where"))
+                            .id("close-where")
+                            .typography(Typography::Sm),
+                    )
+                    .into_any_element()
+            })
+            .action(text("background.close.quit"), false, move |_, _, cx| {
+                if quit.get() {
+                    remember_on_close(&quitting, OnClose::Quit, cx);
+                }
+                Background::quit(cx);
+            })
+            .action(text("background.close.keep"), true, move |_, window, cx| {
+                if keep.get() {
+                    remember_on_close(&keeping, OnClose::KeepRunning, cx);
+                }
+                window.remove_window();
+            })
+    });
+}
+
+/// Writes what closing does from now on.
+fn remember_on_close(this: &WeakEntity<Background>, on_close: OnClose, cx: &mut App) {
+    let _ = this.update(cx, |this, cx| {
+        this.set_notifications(NotificationSettings { on_close }, cx);
+    });
+}
+
+/// Quitting stops the agents working: quit anyway, or keep running in the background?
+fn ask_before_quitting(this: WeakEntity<Background>, working: &[SharedString], window: &mut Window, cx: &mut App) {
+    let Some(background) = this.upgrade() else { return };
+    if Background::prompting(&background, window, cx) {
+        return;
+    }
+    background.update(cx, |background, _| background.prompting = true);
+    let count = working.len();
+    let names = quoted_list(working);
+    let (title, description) = if count == 1 {
+        (
+            text("background.quit.title.one"),
+            rust_i18n::t!("background.quit.description.one", names = names).into_owned(),
+        )
+    } else {
+        (
+            rust_i18n::t!("background.quit.title.other", count = count)
+                .into_owned()
+                .into(),
+            rust_i18n::t!("background.quit.description.other", names = names).into_owned(),
+        )
+    };
+    let description: SharedString = description.into();
+    open_dialog(window, cx, move |_, _| {
+        let this = this.clone();
+        Dialog::new(title.clone())
+            .description(description.clone())
+            .action(text("background.quit.anyway"), false, move |_, _, cx| {
+                let _ = this.update(cx, |this, cx| this.quit_now(cx));
+            })
+            .action(text("background.quit.keep"), true, |_, window, _| {
+                window.remove_window();
+            })
+    });
+}
+
+/// `“A”`, `“A” and “B”`, `“A”, “B” and “C”`.
+fn quoted_list(titles: &[SharedString]) -> String {
+    let quoted: Vec<String> = titles
+        .iter()
+        .map(|title| rust_i18n::t!("background.quoted", title = title).into_owned())
+        .collect();
+    match quoted.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => rust_i18n::t!("background.and", rest = rest.join(", "), last = last).into_owned(),
+    }
+}

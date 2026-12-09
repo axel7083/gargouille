@@ -85,6 +85,9 @@ pub struct Setup {
     pub database: PathBuf,
     /// `ui.toml`: how the user left the window ([`crate::ui_state`]).
     pub ui_state: PathBuf,
+    /// `notifications.toml`: what Gargouille tells, and how it runs in the background
+    /// ([`crate::notifications`]).
+    pub notifications: PathBuf,
     /// The source kinds this build knows.
     pub kinds: Vec<Arc<dyn SourceKind>>,
     /// Where tokens, and the AI providers' keys, are kept. The app asks it off the UI thread
@@ -110,13 +113,14 @@ impl std::fmt::Debug for Setup {
             .field("providers", &self.providers)
             .field("database", &self.database)
             .field("ui_state", &self.ui_state)
+            .field("notifications", &self.notifications)
             .field("kinds", &self.kinds.iter().map(|kind| kind.id()).collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
 }
 
 impl Setup {
-    /// The user's: `sources.toml`, `agents.toml` and `providers.toml` in the config directory, the database in the data directory,
+    /// The user's: `sources.toml`, `agents.toml`, `providers.toml` and `notifications.toml` in the config directory, the database in the data directory,
     /// `ui.toml` in the state directory, tokens in the system keychain, every source kind of this build.
     ///
     /// # Errors
@@ -131,6 +135,7 @@ impl Setup {
             providers: paths.config().join("providers.toml"),
             database: paths.data().join("gargouille.db"),
             ui_state: paths.state().join("ui.toml"),
+            notifications: paths.config().join("notifications.toml"),
             kinds: kinds(),
             vault: Arc::new(Keychain::new(&app)),
             llm: Arc::new(HttpConnect),

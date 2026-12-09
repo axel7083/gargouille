@@ -40,7 +40,12 @@ mod linux {
         );
         let mut cx = headless_app();
         let mut failures = 0;
-        for story in stories() {
+        // `-- <filter>`: only the stories whose name holds it, to look at a few locally.
+        let filter = std::env::args().skip(1).find(|arg| !arg.starts_with('-'));
+        for story in stories()
+            .into_iter()
+            .filter(|story| filter.as_deref().is_none_or(|filter| story.name.contains(filter)))
+        {
             for (mode, suffix) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
                 let name = format!("{}-{suffix}", story.name);
                 let outcome = render_story(&mut cx, &story, mode).and_then(|image| goldens.check(&name, &image));
@@ -61,6 +66,13 @@ mod linux {
             .iter()
             .flat_map(|story| ["light", "dark"].map(|suffix| format!("{}-{suffix}.png", story.name)))
             .collect();
+        if filter.is_some() {
+            return if failures == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
         let entries = std::fs::read_dir(manifest.join("tests/goldens")).expect("the goldens are readable");
         for entry in entries {
             let name = entry.expect("the goldens are readable").file_name();

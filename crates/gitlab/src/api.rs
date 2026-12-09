@@ -103,6 +103,14 @@ pub(crate) struct Pipeline {
     pub finished_at: Option<String>,
 }
 
+/// A pipeline's job, as `GET /projects/{p}/pipelines/{id}/jobs` lists it.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Job {
+    pub id: u64,
+    pub name: String,
+    pub status: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct ProjectSettings {
     #[serde(default, deserialize_with = "null_as_default")]

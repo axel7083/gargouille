@@ -1309,6 +1309,7 @@ fn checks_and_merge(status: MergeStatus, auto_merge: bool, can_update_branch: bo
         job_id: None,
         started_at: None,
         completed_at: None,
+        steps: Vec::new(),
     };
     vec![
         Section::Merge(Mergeability {
@@ -1974,4 +1975,87 @@ fn a_search_sees_which_it_is_for_inside_parentheses() {
         query("(label:bug OR label:crash)"),
         "is:issue (label:bug OR label:crash)"
     );
+}
+
+/// A running check of pull request 12, the Actions job `job` of run 900.
+fn running(name: &str, job: &str) -> gargouille_model::Check {
+    gargouille_model::Check {
+        name: name.into(),
+        status: CheckStatus::InProgress,
+        conclusion: None,
+        url: Some(format!("https://github.com/acme/widget/actions/runs/900/job/{job}")),
+        run_id: Some("900".into()),
+        job_id: Some(job.into()),
+        started_at: None,
+        completed_at: None,
+        steps: Vec::new(),
+    }
+}
+
+const JOB: &str = r#"{"id": 902, "status": "in_progress", "conclusion": null,
+    "started_at": "2026-11-30T10:00:00Z", "completed_at": null,
+    "steps": [
+        {"name": "Set up job", "status": "completed", "conclusion": "success", "number": 1},
+        {"name": "Run tests", "status": "in_progress", "conclusion": null, "number": 2},
+        {"name": "Post", "status": "queued", "conclusion": null, "number": 3}
+    ]}"#;
+
+#[test]
+fn a_running_jobs_steps_are_read_again_conditionally() {
+    use gargouille_model::{CheckConclusion, CheckStep};
+    let (connector, read, _) = connector();
+    let lint = gargouille_model::Check {
+        status: CheckStatus::Completed,
+        conclusion: Some(CheckConclusion::Success),
+        ..running("lint", "901")
+    };
+    let checks = vec![lint.clone(), running("test", "902")];
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/actions/jobs/902",
+        ok(JOB, &[("etag", "W/\"j1\"")]),
+    )
+    .on(Method::Get, "/repos/acme/widget/actions/jobs/902", status(304));
+
+    let Fetched::Fresh { value, validator } = block_on(connector.live_checks(&pull(12), &checks, None)).unwrap() else {
+        panic!("read the first time");
+    };
+    assert_eq!(value[0], lint, "a completed check is not read again");
+    assert_eq!(value[1].status, CheckStatus::InProgress);
+    assert_eq!(
+        value[1].steps,
+        [
+            CheckStep {
+                name: "Set up job".into(),
+                status: CheckStatus::Completed,
+                conclusion: Some(CheckConclusion::Success),
+            },
+            CheckStep {
+                name: "Run tests".into(),
+                status: CheckStatus::InProgress,
+                conclusion: None,
+            },
+            CheckStep {
+                name: "Post".into(),
+                status: CheckStatus::Queued,
+                conclusion: None,
+            },
+        ]
+    );
+    assert!(value[1].started_at.is_some());
+    assert_eq!(read.sent().len(), 1, "only the running job");
+
+    let again = block_on(connector.live_checks(&pull(12), &value, validator.as_ref())).unwrap();
+    assert_eq!(again, Fetched::Unchanged, "a 304 costs no quota");
+    assert_eq!(read.sent()[1].etag.as_deref(), Some("W/\"j1\""));
+}
+
+#[test]
+fn a_check_that_is_not_an_actions_job_is_not_read_live() {
+    let (connector, read, _) = connector();
+    let mut status = running("ci/legacy", "1");
+    status.job_id = None;
+    let answer = block_on(connector.live_checks(&pull(12), &[status], None)).unwrap();
+    assert_eq!(answer, Fetched::Unchanged, "nothing to read live");
+    assert_eq!(read.sent().len(), 0, "nothing sent");
 }

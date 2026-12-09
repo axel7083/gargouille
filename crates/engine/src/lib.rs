@@ -42,6 +42,7 @@ mod fetch;
 mod git;
 mod handle;
 mod inbox;
+mod live;
 mod login_cli;
 mod models;
 mod providers;
@@ -85,6 +86,7 @@ pub use gargouille_store::{Change, Commit, Entity as Changed, LlmCallRow, NewPri
 pub use git::{GitOptions, REPOSITORIES_FRESH};
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
+pub use live::DetailsWatch;
 pub use login_cli::{FoundLoginCli, LoginCliError, LoginClis};
 pub use providers::{ConfiguredProvider, KeyChange};
 pub use search::{Filter as SearchFilter, Is as SearchIs, Search, Term as SearchTerm};
@@ -374,6 +376,8 @@ pub(crate) struct Shared {
     background: std::sync::atomic::AtomicBool,
     /// The background reads of details: what was read when.
     details: details::Schedule,
+    /// The items shown, whose running checks are read again.
+    live: Arc<live::Watches>,
     /// Who each connection's read token belongs to, once asked (the user's own items, for the
     /// rules); kept in memory only: an account name is never written down.
     logins: details::Logins,
@@ -505,6 +509,7 @@ impl Engine {
             provider_revisions: std::sync::Mutex::new(HashMap::new()),
             connectors: RwLock::new(HashMap::new()),
             logins: details::Logins::default(),
+            live: Arc::default(),
             changes,
             notifications: broadcast::channel(64).0,
             agent_events: agents::channel(),
@@ -613,6 +618,24 @@ impl Engine {
     /// feed lists ([`Engine::fetch_item`]) has a row of its own, in no feed.
     pub fn item(&self, key: ItemKey) -> Handle<Option<ItemView>> {
         self.spawn(move |shared| Box::pin(async move { inbox::item(&shared, key).await }))
+    }
+
+    /// Watches `key` while the returned guard is held (a panel shows it): its running checks are
+    /// read again as often as its kind says, and stored, until a while after the last guard
+    /// goes. One watcher per item, however many panels show it.
+    ///
+    /// # Panics
+    ///
+    /// Never: the runtime lives as long as the engine.
+    pub fn watch_details(&self, key: ItemKey) -> DetailsWatch {
+        let runtime = self.runtime.as_ref().expect("the runtime lives until drop");
+        live::watch(&self.shared, runtime.handle(), key)
+    }
+
+    /// Whether a panel shows `key` ([`watch_details`](Self::watch_details)).
+    #[must_use]
+    pub fn watching(&self, key: &ItemKey) -> bool {
+        self.shared.live.watching(key)
     }
 
     /// Reads `key`'s details from its source and stores them; a change is published when they

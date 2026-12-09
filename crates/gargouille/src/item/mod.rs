@@ -142,6 +142,10 @@ pub struct ItemPanel {
     writing: Option<Task<()>>,
     /// What the last action did.
     notice: Option<SharedString>,
+    /// Held while it is shown: its running checks are read again.
+    watch: Option<gargouille_engine::DetailsWatch>,
+    /// While it is shown, redraws it every second a check runs: how long it has run.
+    ticking: Option<Task<()>>,
     _model: Subscription,
     _editor: Subscription,
 }
@@ -299,6 +303,8 @@ impl ItemPanel {
             editor,
             writing: None,
             notice: None,
+            watch: None,
+            ticking: None,
             _model: observe,
             _editor: submitted,
         };
@@ -375,6 +381,40 @@ impl ItemPanel {
             .read(cx)
             .view()
             .map(|view| Shown::new(view, engine, Timestamp::now()));
+    }
+
+    /// Whether it is on screen: while it is, its running checks are read again and how long they
+    /// have run is redrawn every second; a while after it is not, they are left alone.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if shown == self.watch.is_some() {
+            return;
+        }
+        if !shown {
+            self.watch = None;
+            self.ticking = None;
+            return;
+        }
+        let key = self.model.read(cx).key().clone();
+        self.watch = Some(self.bridge.read(cx).engine().watch_details(key));
+        self.ticking = Some(cx.spawn(async move |panel, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let ticked = panel.update(cx, |panel, cx| {
+                    if panel.running() {
+                        panel.reshow(cx);
+                        cx.notify();
+                    }
+                });
+                if ticked.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Whether something it shows moves with time: how long a running check has run.
+    fn running(&self) -> bool {
+        self.shown.as_ref().is_some_and(|shown| sections::ticks(&shown.parts))
     }
 
     /// Marks the item done, or takes it out of done.

@@ -184,6 +184,24 @@ pub(crate) struct CheckRun {
     pub completed_at: Option<String>,
 }
 
+/// An Actions job, as `GET /repos/{r}/actions/jobs/{id}` returns it.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Job {
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub steps: Vec<JobStep>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct JobStep {
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct Comment {
     pub user: Option<User>,

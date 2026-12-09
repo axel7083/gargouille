@@ -42,6 +42,20 @@ pub struct Check {
     pub started_at: Option<Timestamp>,
     /// When it ended.
     pub completed_at: Option<Timestamp>,
+    /// Its steps, in order, when the source says them (read while it runs and is shown).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<CheckStep>,
+}
+
+/// One step of a check: an Actions job's step, a pipeline's job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckStep {
+    /// Its name.
+    pub name: String,
+    /// Where it stands.
+    pub status: CheckStatus,
+    /// How it ended, once completed.
+    pub conclusion: Option<CheckConclusion>,
 }
 
 /// Where a check stands.

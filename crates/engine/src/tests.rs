@@ -61,6 +61,12 @@ struct Script {
     lookup_error: Mutex<Option<SourceError>>,
     /// The connections that cannot connect.
     refused: Mutex<Vec<String>>,
+    /// What `live` answers when the item has a running check: re-read that often.
+    live_every: Mutex<Option<Duration>>,
+    /// The next answers to a live read of the checks, in order; then unchanged.
+    live_checks: Mutex<VecDeque<Result<Fetched<Vec<gargouille_model::Check>>, SourceError>>>,
+    /// Each live read: the item, the validator it was given.
+    live_read: Mutex<Vec<(ItemKey, Option<String>)>>,
 }
 
 /// What a poll reports (each part's entries, and whether they are the whole feed), then its
@@ -255,6 +261,30 @@ impl Connector for FakeConnector {
                 })
             })
         })
+    }
+
+    fn live(&self, _key: &ItemKey, sections: &[Section]) -> Option<gargouille_source::LiveSpec> {
+        let running = sections.iter().any(|section| {
+            matches!(section, Section::Checks(checks)
+                if checks.iter().any(|check| check.status != gargouille_model::CheckStatus::Completed))
+        });
+        let every = (*self.0.live_every.lock().unwrap())?;
+        running.then_some(gargouille_source::LiveSpec { every })
+    }
+
+    fn live_checks<'a>(
+        &'a self,
+        key: &'a ItemKey,
+        _checks: &'a [gargouille_model::Check],
+        cached: Option<&'a gargouille_source::Validator>,
+    ) -> BoxFuture<'a, gargouille_source::Result<Fetched<Vec<gargouille_model::Check>>>> {
+        self.0
+            .live_read
+            .lock()
+            .unwrap()
+            .push((key.clone(), cached.map(|validator| validator.0.clone())));
+        let next = self.0.live_checks.lock().unwrap().pop_front();
+        Box::pin(async move { next.unwrap_or(Ok(Fetched::Unchanged)) })
     }
 
     fn refresh_every(&self, _item: &Item, care: Option<Care>) -> Option<Duration> {
@@ -2343,6 +2373,7 @@ mod background;
 mod context;
 mod details;
 mod git;
+mod live;
 mod models;
 mod prompt;
 mod providers;

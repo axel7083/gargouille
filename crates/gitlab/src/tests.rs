@@ -684,6 +684,7 @@ fn merge_box(status: MergeStatus, auto_merge: bool, can_update_branch: bool) -> 
             job_id: None,
             started_at: None,
             completed_at: None,
+            steps: Vec::new(),
         }]),
     ]
 }
@@ -1103,4 +1104,78 @@ fn a_connection_without_an_account_lists_no_projects() {
     let connector = connector.without_account();
     assert!(matches!(block_on(connector.repositories()), Err(Error::Unsupported)));
     assert_eq!(read.sent().len(), 0);
+}
+
+fn running_pipeline() -> gargouille_model::Check {
+    gargouille_model::Check {
+        name: "pipeline".into(),
+        status: CheckStatus::InProgress,
+        conclusion: None,
+        url: None,
+        run_id: Some("900".into()),
+        job_id: None,
+        started_at: None,
+        completed_at: None,
+        steps: Vec::new(),
+    }
+}
+
+#[test]
+fn a_running_pipelines_jobs_are_its_steps_read_again() {
+    use gargouille_model::{CheckConclusion, CheckStep};
+    let (connector, read, _) = connector();
+    let jobs = "/projects/acme%2Ftools%2Fcli/pipelines/900/jobs";
+    // GitLab lists the latest job first.
+    read.on(
+        Method::Get,
+        jobs,
+        ok(
+            r#"[{"id": 3, "name": "test", "stage": "test", "status": "running"},
+                {"id": 2, "name": "lint", "stage": "build", "status": "success"},
+                {"id": 4, "name": "deploy", "stage": "deploy", "status": "created"}]"#,
+            &[],
+        ),
+    )
+    .on(
+        Method::Get,
+        jobs,
+        ok(
+            r#"[{"id": 3, "name": "test", "stage": "test", "status": "failed"},
+                {"id": 2, "name": "lint", "stage": "build", "status": "success"},
+                {"id": 4, "name": "deploy", "stage": "deploy", "status": "skipped"}]"#,
+            &[],
+        ),
+    );
+    let Fetched::Fresh { value, .. } =
+        block_on(connector.live_checks(&request(12), &[running_pipeline()], None)).unwrap()
+    else {
+        panic!("read");
+    };
+    let step = |name: &str, status, conclusion| CheckStep {
+        name: name.into(),
+        status,
+        conclusion,
+    };
+    assert_eq!(
+        value[0].steps,
+        [
+            step("lint", CheckStatus::Completed, Some(CheckConclusion::Success)),
+            step("test", CheckStatus::InProgress, None),
+            step("deploy", CheckStatus::Queued, None),
+        ],
+        "in the order they run"
+    );
+    assert_eq!(value[0].status, CheckStatus::InProgress);
+
+    let Fetched::Fresh { value, .. } = block_on(connector.live_checks(&request(12), &value, None)).unwrap() else {
+        panic!("read");
+    };
+    assert_eq!(
+        (value[0].status, value[0].conclusion),
+        (CheckStatus::Completed, Some(CheckConclusion::Failure)),
+        "every job done: the pipeline ended"
+    );
+    let answer = block_on(connector.live_checks(&request(12), &value, None)).unwrap();
+    assert_eq!(answer, Fetched::Unchanged, "nothing runs: nothing read");
+    assert_eq!(read.sent().len(), 2);
 }

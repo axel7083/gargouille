@@ -163,6 +163,30 @@ async fn learn_logins(shared: &Shared) {
     .await;
 }
 
+/// Pauses `connection`'s reads of details (the background's, the live ones) until its quota
+/// resets at `reset_at`, said or not.
+pub(crate) fn pause_until_reset(shared: &Shared, connection: &str, reset_at: Option<Timestamp>, now: Instant) {
+    // A reset said to be past (clocks differ) still waits a poll interval, as feeds do.
+    let wait = reset_at
+        .map_or(SPENT_WAIT, |reset_at| {
+            Duration::from_millis(u64::try_from(reset_at.0.saturating_sub(Timestamp::now().0)).unwrap_or(0))
+        })
+        .max(shared.poll_interval);
+    shared.details.pause(connection, now + wait);
+}
+
+/// Whether `connection`'s details may be read at `now` beyond what the user opens: its quota
+/// is not spent, nor under a tenth.
+pub(crate) fn may_read(shared: &Shared, connection: &str, now: Instant) -> bool {
+    let quota = shared
+        .status
+        .borrow()
+        .connections
+        .get(connection)
+        .and_then(|status| status.quota);
+    !shared.details.paused(connection, now) && !low(quota)
+}
+
 /// Whether the quota left is the user's: under a tenth of it, background reads stop.
 fn low(quota: Option<Quota>) -> bool {
     quota.is_some_and(|quota| quota.limit > 0 && quota.remaining.saturating_mul(10) < quota.limit)
@@ -240,14 +264,8 @@ async fn read_connection(shared: &Shared, connector: Arc<dyn Connector>, items: 
         match read(shared, connector.as_ref(), &item).await {
             Ok(()) => shared.details.read(&item, now),
             Err(Error::Source(SourceError::RateLimited { reset_at })) => {
-                // A reset said to be past (clocks differ) still waits a poll interval, as feeds do.
-                let wait = reset_at
-                    .map_or(SPENT_WAIT, |reset_at| {
-                        Duration::from_millis(u64::try_from(reset_at.0.saturating_sub(Timestamp::now().0)).unwrap_or(0))
-                    })
-                    .max(shared.poll_interval);
                 tracing::info!(connection = item.connection, "quota spent: background details wait");
-                shared.details.pause(&item.connection, now + wait);
+                pause_until_reset(shared, &item.connection, reset_at, now);
                 return;
             }
             Err(Error::Source(SourceError::Unreachable(_))) => {

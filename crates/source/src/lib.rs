@@ -158,6 +158,19 @@ pub trait Connector: Send + Sync {
         None
     }
 
+    /// Reads again the running ones of `checks` (an item's, as last read): where each stands and
+    /// its steps; the others as they were. With `cached` (what the previous live read returned),
+    /// the source may answer [`Fetched::Unchanged`] without reading them again. The engine calls
+    /// it every [`LiveSpec::every`] while [`live`](Connector::live) asks and the item is shown.
+    fn live_checks<'a>(
+        &'a self,
+        _key: &'a ItemKey,
+        _checks: &'a [gargouille_model::Check],
+        _cached: Option<&'a Validator>,
+    ) -> BoxFuture<'a, Result<Fetched<Vec<gargouille_model::Check>>>> {
+        unsupported()
+    }
+
     /// How often to re-read an item's details in the background, given how much it matters to
     /// the user: the checks of a "needs me" pull request every [`CHECKS_EVERY`]. The engine
     /// asks only about the open items that need the user; it reads one asked about whenever its

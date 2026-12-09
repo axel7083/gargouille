@@ -4,8 +4,8 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
 
-use crate::Label;
 use crate::tokens::{Space, Typography, TypographyExt as _};
+use crate::{Label, Separator};
 
 /// A control with what goes around it: a label above, a description or an error under it.
 ///
@@ -202,6 +202,76 @@ impl std::fmt::Debug for Form {
         f.debug_struct("Form")
             .field("id", &self.id)
             .field("fields", &self.fields.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A titled part of a form or a settings page: a quiet label with a rule to its right, then its
+/// body (rows on a muted surface, fields).
+///
+/// Follows [shadcn-svelte's field set](https://www.shadcn-svelte.com/docs/components/field) and
+/// its legend. A group for assistive technology, named by its label.
+#[derive(IntoElement)]
+pub struct FormSection {
+    style: StyleRefinement,
+    id: ElementId,
+    label: SharedString,
+    children: Vec<AnyElement>,
+}
+
+impl FormSection {
+    /// An empty section titled `label`.
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            label: label.into(),
+            children: Vec::new(),
+        }
+    }
+}
+
+impl ParentElement for FormSection {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for FormSection {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+        (div()
+            .id(self.id.clone())
+            .test_support()
+            .role(Role::Group)
+            .aria_label(self.label.clone())
+            .flex()
+            .flex_col()
+            .gap(Space::Sm)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Sm)
+                    .child(Label::secondary(self.label).id((self.id.clone(), "label")))
+                    .child(Separator::horizontal().id((self.id, "rule")).flex_1()),
+            )
+            .children(self.children))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for FormSection {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl std::fmt::Debug for FormSection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FormSection")
+            .field("id", &self.id)
+            .field("label", &self.label)
             .finish_non_exhaustive()
     }
 }

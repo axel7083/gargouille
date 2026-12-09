@@ -8255,7 +8255,7 @@ fn a_config_option_set_reaches_the_agent_and_the_one_depending_on_it_follows(cx:
     wait_until(cx, window, |window, _| {
         window
             .try_find("session-config-model")
-            .is_some_and(|picker| picker.label() == Some("Fast"))
+            .is_some_and(|picker| picker.label() == Some("Model: Fast"))
     });
     // By the composer, in the agent's order, but the speed by the model: model, fast mode, effort.
     cx.update_window(window, |_, window, _| {
@@ -8280,7 +8280,7 @@ fn a_config_option_set_reaches_the_agent_and_the_one_depending_on_it_follows(cx:
     cx.update_window(window, |_, window, cx| window.click(smart, cx))
         .unwrap();
     wait_until(cx, window, |window, _| {
-        window.find("session-config-model").label() == Some("Smart")
+        window.find("session-config-model").label() == Some("Model: Smart")
     });
     assert_eq!(
         labels(&menu_items(cx, window, "session-config-effort")),

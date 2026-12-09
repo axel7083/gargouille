@@ -81,8 +81,9 @@ pub struct ViewPage {
     shown: usize,
     /// The groups folded, by key.
     folded: HashMap<SharedString, bool>,
-    /// How many items of each group or column are drawn, by key.
-    drawn: HashMap<SharedString, usize>,
+    /// How many items of each group or column are drawn, by whether it is a board's column and
+    /// by key: a board and its list each draw their own page.
+    drawn: HashMap<(bool, SharedString), usize>,
     /// The list's focus; each column's, by key.
     focus: FocusHandle,
     columns: HashMap<SharedString, FocusHandle>,
@@ -121,6 +122,7 @@ impl ViewPage {
         let subscriptions = [
             cx.observe(&model, |page, _, cx| {
                 page.regroup(cx);
+                page.refresh_facts(cx);
                 cx.notify();
             }),
             cx.subscribe(&filter, |page, filter, event: &InputEvent, cx| {
@@ -258,6 +260,13 @@ impl ViewPage {
         cx.notify();
     }
 
+    /// The preview says what the view knows of its item now: its column moves with its card.
+    fn refresh_facts(&mut self, cx: &mut Context<Self>) {
+        let Some(preview) = &self.selected else { return };
+        let facts = self.facts(&preview.key, cx);
+        preview.body.update(cx, |body, cx| body.set_view_facts(facts, cx));
+    }
+
     /// Closes the preview: nothing is selected.
     pub fn close_preview(&mut self, cx: &mut Context<Self>) {
         if self.selected.take().is_some() {
@@ -302,14 +311,17 @@ impl ViewPage {
     /// Draws more of the group or column `key`.
     fn show_more(&mut self, key: &SharedString, more: usize, cx: &mut Context<Self>) {
         let first = if self.shows_board() { CARDS } else { PAGE };
-        *self.drawn.entry(key.clone()).or_insert(first) += more;
+        *self.drawn.entry((self.shows_board(), key.clone())).or_insert(first) += more;
         cx.notify();
     }
 
     /// How many of part `key`'s items are drawn.
     fn drawn(&self, key: &SharedString) -> usize {
         let first = if self.shows_board() { CARDS } else { PAGE };
-        self.drawn.get(key).copied().unwrap_or(first)
+        self.drawn
+            .get(&(self.shows_board(), key.clone()))
+            .copied()
+            .unwrap_or(first)
     }
 
     /// The item at `index` of the view's items.
@@ -336,8 +348,8 @@ impl ViewPage {
         let id = format!("view-row-{key}");
         let selected = self.selected() == Some(&key);
         let source = self.source_of(&key);
-        let weak = cx.entity().downgrade();
         let (engine, done, menu_key) = (Arc::clone(&self.engine), item.row.done, key.clone());
+        let on_open = Rc::clone(&self.on_open);
         ItemRow::new(
             ElementId::Name(id.clone().into()),
             item.row.item_type,
@@ -356,9 +368,10 @@ impl ViewPage {
         .muted(muted || item.row.done)
         .on_click(cx.listener(move |page, _, window, cx| page.select(key.clone(), window, cx)))
         .context_menu(move |_, _| {
-            let (page, open) = (weak.clone(), menu_key.clone());
+            let (on_open, open) = (Rc::clone(&on_open), menu_key.clone());
+            // Open opens its tab, as the inbox's does.
             item_menu(&engine, menu_key.clone(), done, move |window, cx| {
-                let _ = page.update(cx, |page, cx| page.select(open.clone(), window, cx));
+                on_open(&open, window, cx);
             })
         })
     }
@@ -656,7 +669,9 @@ fn columns(items: &[ViewItem], passing: &[usize]) -> Vec<Part> {
         match parts.iter_mut().find(|part| part.title == title) {
             Some(part) => part.members.push(at),
             None => parts.push(Part {
-                key: format!("{}", parts.len()).into(),
+                // Its name, not its place: folding, paging and focus stay with the column when
+                // the filter moves it.
+                key: format!("status-{title}").into(),
                 title,
                 members: vec![at],
                 muted: false,

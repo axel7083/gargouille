@@ -353,6 +353,14 @@ impl ItemPanel {
         self
     }
 
+    /// Sets what its view knows of the item now, after its own facts.
+    pub fn set_view_facts(&mut self, facts: Vec<(SharedString, SharedString)>, cx: &mut Context<Self>) {
+        if self.view_facts != facts {
+            self.view_facts = facts;
+            cx.notify();
+        }
+    }
+
     /// The item shown.
     #[must_use]
     pub fn model(&self) -> &Entity<ItemModel> {

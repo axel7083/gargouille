@@ -7737,14 +7737,45 @@ fn view_card(number: u64) -> gpui_kit::ElementId {
 
 /// The Views place, once its board is listed.
 fn open_views(cx: &mut TestAppContext) -> (TempDir, AnyWindowHandle, gpui_kit::Entity<Workspace>) {
-    let (dir, fake) = (TempDir::new(), views_fake());
+    let (dir, window, workspace, _) = open_views_of(cx, views_fake());
+    (dir, window, workspace)
+}
+
+/// The Views place on `fake`, once its views are read.
+fn open_views_of(
+    cx: &mut TestAppContext,
+    fake: Arc<Fake>,
+) -> (TempDir, AnyWindowHandle, gpui_kit::Entity<Workspace>, Arc<Fake>) {
+    let dir = TempDir::new();
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES_WITH_BOARD));
     click(cx, window, "place-views");
     wait_until(cx, window, |window, _| {
-        said_label(window, (view_entry("board-roadmap"), "count")) == Some("4".into())
+        said_label(window, (view_entry("board-roadmap"), "count")).is_some()
             && said_label(window, (view_entry("review_requests"), "count")) == Some("2".into())
     });
-    (dir, window, workspace)
+    (dir, window, workspace, fake)
+}
+
+/// Clicks the button (or menu item) labelled `label`, once drawn.
+fn click_labelled(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
+    let mut found = None;
+    wait_until(cx, window, |window, _| {
+        found = window
+            .elements()
+            .into_iter()
+            .find(|element| {
+                element.label() == Some(label) && matches!(element.role(), Some(Role::Button | Role::MenuItem))
+            })
+            .and_then(|element| element.path().last().cloned());
+        found.is_some()
+    });
+    click(cx, window, found.unwrap());
+}
+
+/// Shows the open board as a list, from its menu.
+fn show_as_list(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    click(cx, window, "view-menu");
+    click_labelled(cx, window, "Show as a list");
 }
 
 /// The text painted in element `id`, once drawn.
@@ -7758,17 +7789,26 @@ fn said_label(window: &Window, id: impl Into<gpui_kit::ElementId>) -> Option<Str
     (!texts.is_empty()).then(|| texts.join(" "))
 }
 
-/// The rows of the open view's list, by group: its title and the items in it.
+/// The rows of the open view's list, by group: its title and the items drawn in it.
 fn view_groups(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<(String, Vec<u64>)> {
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        ["ready", "drafts", "0", "1", "2", "none"]
+        let elements = window.elements();
+        let headers: Vec<(gpui_kit::ElementId, String)> = elements
+            .iter()
+            .filter_map(|element| match element.path().last()? {
+                gpui_kit::ElementId::NamedChild(group, part)
+                    if part.as_ref() == "header" && group.to_string().contains("view-group-") =>
+                {
+                    Some(((**group).clone(), element.label()?.to_owned()))
+                }
+                _ => None,
+            })
+            .collect();
+        headers
             .into_iter()
-            .filter_map(|name| {
-                let id = format!("view-group-{name}");
-                let header = window.try_find(child_of(&id, "header"))?;
-                let group = gpui_kit::ElementId::Name(id.into());
+            .map(|(group, title)| {
                 let rows = window
                     .find_all_by_role(Role::ListBoxOption)
                     .into_iter()
@@ -7778,7 +7818,7 @@ fn view_groups(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<(String,
                         (0..100).find(|&number| id.ends_with(&format!("view-row-{}", key(number))))
                     })
                     .collect();
-                Some((header.label().unwrap_or_default().to_owned(), rows))
+                (title, rows)
             })
             .collect()
     })
@@ -7950,7 +7990,7 @@ fn a_board_view_shows_the_boards_columns_and_shows_as_a_list(cx: &mut TestAppCon
     assert_eq!(tabs(cx, window), [("Roadmap".to_owned(), true)]);
     wait_until(cx, window, |window, _| window.try_find(view_card(10)).is_some());
     cx.update_window(window, |_, window, _| {
-        let titles: Vec<Option<String>> = ["view-column-0-title", "view-column-1-title"]
+        let titles: Vec<Option<String>> = ["view-column-status-Up next-title", "view-column-status-Shipped-title"]
             .into_iter()
             .map(|id| said_label(window, id))
             .collect();
@@ -7961,13 +8001,21 @@ fn a_board_view_shows_the_boards_columns_and_shows_as_a_list(cx: &mut TestAppCon
         );
         let column = |number: u64| {
             let card = window.find(view_card(number));
-            ["view-column-0", "view-column-1", "view-column-none"]
-                .into_iter()
-                .find(|id| card.path().contains(&gpui_kit::ElementId::from(*id)))
+            [
+                "view-column-status-Up next",
+                "view-column-status-Shipped",
+                "view-column-none",
+            ]
+            .into_iter()
+            .find(|id| card.path().contains(&gpui_kit::ElementId::from(*id)))
         };
         assert_eq!(
             (column(10), column(13), column(11)),
-            (Some("view-column-0"), Some("view-column-0"), Some("view-column-1"))
+            (
+                Some("view-column-status-Up next"),
+                Some("view-column-status-Up next"),
+                Some("view-column-status-Shipped")
+            )
         );
         assert!(
             window.try_find(view_card(12)).is_none(),
@@ -7977,7 +8025,10 @@ fn a_board_view_shows_the_boards_columns_and_shows_as_a_list(cx: &mut TestAppCon
         assert!(said_label(window, "view-column-none").is_some_and(|said| said.contains("No status")));
         assert_eq!(said_label(window, "view-column-none-count").as_deref(), Some("1"));
         assert_eq!(said_label(window, "view-filter-count").as_deref(), Some("4"));
-        assert_eq!(window.find("view-column-0-cards").role(), Some(Role::ListBox));
+        assert_eq!(
+            window.find("view-column-status-Up next-cards").role(),
+            Some(Role::ListBox)
+        );
     })
     .unwrap();
 
@@ -8026,11 +8077,114 @@ fn the_keyboard_moves_through_the_views_and_a_boards_cards(cx: &mut TestAppConte
     press(cx, window, "end");
     assert_eq!(tabs(cx, window).last(), Some(&("Roadmap".to_owned(), true)));
     wait_until(cx, window, |window, _| window.try_find(view_card(10)).is_some());
-    tab_to(cx, window, &"view-column-0-cards".into());
+    tab_to(cx, window, &"view-column-status-Up next-cards".into());
     press(cx, window, "down");
     wait_until(cx, window, |window, _| window.try_find("preview-session").is_some());
     cx.update_window(window, |_, window, _| {
         assert!(said_label(window, "preview-header").is_some_and(|said| said.contains("Change 10")));
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_columns_state_stays_with_it_when_the_filter_changes_its_place(cx: &mut TestAppContext) {
+    let (_dir, window, _) = open_views(cx);
+    click(cx, window, view_entry("board-roadmap"));
+    wait_until(cx, window, |window, _| window.try_find(view_card(10)).is_some());
+    show_as_list(cx, window);
+    wait_until(cx, window, |window, _| window.try_find(view_row(12)).is_some());
+    // "Up next" folded: the first group.
+    click(cx, window, child_of("view-group-status-Up next", "header"));
+    assert_eq!(
+        view_groups(cx, window),
+        [
+            ("Up next".to_owned(), vec![]),
+            ("Shipped".to_owned(), vec![11]),
+            ("No status".to_owned(), vec![12])
+        ]
+    );
+    // Only Shipped passes: it is first now, and stays open.
+    type_in(cx, window, "view-filter-input", "change 11");
+    assert_eq!(view_groups(cx, window), [("Shipped".to_owned(), vec![11])]);
+}
+
+/// A board whose "Up next" holds 25 cards (20 to 44).
+fn long_board_fake() -> Arc<Fake> {
+    let fake = views_fake();
+    let cards = (0..25)
+        .map(|at| card(20 + at, Some("Up next"), u32::try_from(at).unwrap()))
+        .collect();
+    fake.boards.lock().unwrap().insert("roadmap".into(), cards);
+    fake
+}
+
+#[gpui_kit::test]
+fn a_board_and_its_list_each_draw_their_own_page(cx: &mut TestAppContext) {
+    let (_dir, window, _, _fake) = open_views_of(cx, long_board_fake());
+    click(cx, window, view_entry("board-roadmap"));
+    wait_until(cx, window, |window, _| window.try_find(view_card(20)).is_some());
+    let drawn = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            (20..45)
+                .filter(|&number| window.try_find(view_card(number)).is_some())
+                .count()
+        })
+        .unwrap()
+    };
+    assert_eq!(drawn(cx), 10, "a column draws its first cards");
+    click_labelled(cx, window, "15 more");
+    assert_eq!(drawn(cx), 20);
+    // As a list, a group draws its own page: all 25.
+    show_as_list(cx, window);
+    wait_until(cx, window, |window, _| window.try_find(view_row(20)).is_some());
+    let groups = view_groups(cx, window);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].1.len(), 25, "{groups:?}");
+}
+
+#[gpui_kit::test]
+fn the_preview_follows_its_card_to_another_column(cx: &mut TestAppContext) {
+    let (_dir, window, workspace, fake) = open_views_of(cx, views_fake());
+    click(cx, window, view_entry("board-roadmap"));
+    wait_until(cx, window, |window, _| window.try_find(view_card(11)).is_some());
+    click(cx, window, view_card(11));
+    wait_until(cx, window, |window, _| {
+        said_label(window, margin()).is_some_and(|said| said.contains("Shipped"))
+    });
+    fake.boards.lock().unwrap().insert(
+        "roadmap".into(),
+        vec![
+            card(10, Some("Up next"), 0),
+            card(11, Some("Up next"), 1),
+            card(12, None, 2),
+            card(13, Some("Up next"), 3),
+        ],
+    );
+    futures::executor::block_on(engine(cx, &workspace).sync_once()).unwrap();
+    wait_until(cx, window, |window, _| {
+        said_label(window, margin()).is_some_and(|said| said.contains("Up next") && !said.contains("Shipped"))
+    });
+}
+
+#[gpui_kit::test]
+fn a_rows_menu_opens_its_item_in_its_tab(cx: &mut TestAppContext) {
+    let (_dir, window, _) = open_views(cx);
+    click(cx, window, view_entry("authored"));
+    wait_until(cx, window, |window, _| window.try_find(view_row(2)).is_some());
+    cx.update_window(window, |_, window, cx| window.right_click(view_row(2), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        open_menu(window).iter().any(|item| item == "Open")
+    });
+    cx.update_window(window, |_, window, cx| {
+        let item = window
+            .find_all_by_role(Role::MenuItem)
+            .into_iter()
+            .find(|item| item.label() == Some("Open"))
+            .unwrap();
+        window.click(item.path().last().unwrap().clone(), cx);
+    })
+    .unwrap();
+    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#2".to_owned(), true)));
 }

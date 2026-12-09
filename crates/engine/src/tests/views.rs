@@ -39,7 +39,7 @@ fn start(dir: &TempDir) -> Engine {
         providers: dir.0.join("providers.toml"),
         llm: Arc::new(gargouille_llm::HttpConnect),
         kinds: vec![Arc::new(FakeKind(Arc::new(Script::default())))],
-        tokens: Arc::new(FakeTokens),
+        tokens: Arc::new(FakeTokens::default()),
         poll_interval: Duration::from_secs(3600),
         git: crate::GitOptions::new(dir.0.join("data")),
     })

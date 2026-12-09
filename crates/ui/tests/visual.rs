@@ -38,14 +38,23 @@ mod linux {
             Path::new(env!("CARGO_TARGET_TMPDIR")).join("visual"),
             TOLERANCE,
         );
+        // `-- <filter>…`: only the stories whose name holds one of them, to look at a few locally.
+        // Flags, and a number (a flag's value: `--test-threads 2`), are not filters.
+        let filters: Vec<String> = std::env::args()
+            .skip(1)
+            .filter(|arg| !arg.starts_with('-') && !arg.chars().all(|character| character.is_ascii_digit()))
+            .collect();
+        let chosen: Vec<_> = stories()
+            .into_iter()
+            .filter(|story| filters.is_empty() || filters.iter().any(|filter| story.name.contains(filter.as_str())))
+            .collect();
+        if chosen.is_empty() {
+            println!("No story's name holds {filters:?}.");
+            return ExitCode::FAILURE;
+        }
         let mut cx = headless_app();
         let mut failures = 0;
-        // `-- <filter>`: only the stories whose name holds it, to look at a few locally.
-        let filter = std::env::args().skip(1).find(|arg| !arg.starts_with('-'));
-        for story in stories()
-            .into_iter()
-            .filter(|story| filter.as_deref().is_none_or(|filter| story.name.contains(filter)))
-        {
+        for story in chosen {
             for (mode, suffix) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
                 let name = format!("{}-{suffix}", story.name);
                 let outcome = render_story(&mut cx, &story, mode).and_then(|image| goldens.check(&name, &image));
@@ -62,27 +71,23 @@ mod linux {
                 }
             }
         }
-        let expected: Vec<String> = stories()
-            .iter()
-            .flat_map(|story| ["light", "dark"].map(|suffix| format!("{}-{suffix}.png", story.name)))
-            .collect();
-        if filter.is_some() {
-            return if failures == 0 {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            };
-        }
-        let entries = std::fs::read_dir(manifest.join("tests/goldens")).expect("the goldens are readable");
-        for entry in entries {
-            let name = entry.expect("the goldens are readable").file_name();
-            let name = name.to_string_lossy();
-            if !name.ends_with(".png") {
-                continue;
-            }
-            if !expected.iter().any(|expected| *expected == name) {
-                failures += 1;
-                println!("ORPHAN   {name}: no story draws it, delete it");
+        // Orphan goldens only show when every story was drawn.
+        if filters.is_empty() {
+            let expected: Vec<String> = stories()
+                .iter()
+                .flat_map(|story| ["light", "dark"].map(|suffix| format!("{}-{suffix}.png", story.name)))
+                .collect();
+            let entries = std::fs::read_dir(manifest.join("tests/goldens")).expect("the goldens are readable");
+            for entry in entries {
+                let name = entry.expect("the goldens are readable").file_name();
+                let name = name.to_string_lossy();
+                if !name.ends_with(".png") {
+                    continue;
+                }
+                if !expected.iter().any(|expected| *expected == name) {
+                    failures += 1;
+                    println!("ORPHAN   {name}: no story draws it, delete it");
+                }
             }
         }
         if failures == 0 {

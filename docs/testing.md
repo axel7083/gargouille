@@ -132,8 +132,8 @@ come from CI only: images rendered by another Mesa or a GPU are not blessed.
 
 To look at images while changing a component, without the pinned Mesa:
 `cargo test -p gargouille-ui --features test-support --test visual` renders every story with the
-host's Vulkan driver into `target/tmp/visual/actual/`; `-- <filter>` renders only the stories whose name
-holds it (`-- markdown`), to look at a few quickly. The images are close to CI's, not equal:
+host's Vulkan driver into `target/tmp/visual/actual/`; `-- <filter>…` renders only the stories whose name
+holds one of them (`-- markdown icons`), to look at a few quickly; a filter that matches none fails. The images are close to CI's, not equal:
 review them, never bless them.
 
 Windows has no offscreen renderer in gpui-kit, and macOS draws through Metal: neither renders

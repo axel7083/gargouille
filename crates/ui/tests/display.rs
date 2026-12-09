@@ -203,3 +203,31 @@ fn a_narrow_loading_row_keeps_its_spinner_and_an_empty_reason_says_nothing(cx: &
         );
     });
 }
+
+struct Nested;
+
+impl Render for Nested {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut text = String::new();
+        for level in 0..60 {
+            text.push_str("<details open><summary>Level ");
+            text.push_str(&level.to_string());
+            text.push_str("</summary>\n\n");
+        }
+        gargouille_ui::Markdown::new("nested", text)
+    }
+}
+
+#[gpui_kit::test]
+fn details_folded_in_details_stop_folding_a_few_levels_down(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Nested);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let folds = window.find_all_by_role(Role::Button).len();
+        assert!((1..=4).contains(&folds), "a few disclosures, the rest text: {folds}");
+    });
+}

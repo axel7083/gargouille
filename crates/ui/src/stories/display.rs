@@ -43,6 +43,24 @@ pub(super) fn stories() -> Vec<Story> {
             render: icons,
         },
         Story {
+            component: "Markdown",
+            name: "markdown-forge-margin",
+            size: size(rems(30.), rems(60.)),
+            render: markdown_forge_margin,
+        },
+        Story {
+            component: "Markdown",
+            name: "markdown-forge-reading",
+            size: size(rems(56.), rems(52.)),
+            render: markdown_forge_reading,
+        },
+        Story {
+            component: "Markdown",
+            name: "markdown-hostile",
+            size: size(rems(56.), rems(16.)),
+            render: markdown_hostile,
+        },
+        Story {
             component: "Label",
             name: "labels",
             size: size(rems(24.), rems(9.)),
@@ -341,6 +359,79 @@ fn markdown(_: &mut Window, cx: &mut App) -> AnyElement {
     super::live::install(cx);
     Markdown::new("markdown", DESCRIPTION)
         .home(super::live::key("acme/widget#42"))
+        .into_any_element()
+}
+
+/// A forge's issue as its author wrote it: an excerpt of a public issue, zed-industries/zed#30500
+/// (the settings it pasted cut short), with its raw HTML, its images and its code.
+const FORGE_ISSUE: &str = r#"### Summary
+
+### Pressing colon `:` types a dot `.` in the command palette
+
+**Expected Behavior**: Empty bar
+**Actual Behavior**: A dot is typed automatically in the bar
+
+<details><summary>click to expand</summary>
+
+```json
+{
+  "base_keymap": "VSCode",
+  "vim_mode": true,
+  "cursor_blink": false
+}
+```
+</details>
+
+![Image](https://github.com/user-attachments/assets/b0ff244f-52ba-460b-8c9c-9f3a649f2090)
+
+**UPDATE**: *Another symptom*: using numbers for navigation in vim mode ignores numbers (example: `20j` moves only one line downwards) and so is the case with other actions that involve numbers like pressing `0` to move to the beginning of the line.
+
+![Image](https://github.com/user-attachments/assets/641f04f5-8b6e-41f0-bc5b-3e4f4fc8b0c7)
+
+### Zed Version and System Specs
+
+```
+Zed: v0.185.15 (Zed)
+OS: Linux Wayland arch unknown
+Memory: 38.8 GiB
+Architecture: x86_64
+```
+"#;
+
+/// What anyone can write in a description, to make a reader's app run or fetch something.
+const HOSTILE: &str = r"# A heading that shouts over the page
+
+- [a script link](javascript:alert(1)), [a data link](data:text/html;base64,PHNjcmlwdD4=), [a file](file:///etc/passwd)
+- <https://example.com/autolink> and https://example.com/bare stay links
+  - nested, ![tracking pixel](https://example.com/pixel.gif)
+    - deeper, ![inline svg](data:image/svg+xml;base64,PHN2Zz4=)
+
+<img src=x onerror=alert(1)> <script>alert(1)</script>
+
+[![build](https://ci.example.com/badge.svg)](https://ci.example.com)
+";
+
+fn markdown_forge_margin(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    div()
+        .w(Width::Margin)
+        .child(Markdown::new("forge-margin", FORGE_ISSUE))
+        .into_any_element()
+}
+
+fn markdown_forge_reading(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    div()
+        .w(Width::Reading)
+        .child(Markdown::new("forge-reading", FORGE_ISSUE))
+        .into_any_element()
+}
+
+fn markdown_hostile(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    div()
+        .w(Width::Reading)
+        .child(Markdown::new("hostile", HOSTILE))
         .into_any_element()
 }
 

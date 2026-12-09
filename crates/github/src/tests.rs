@@ -1604,6 +1604,27 @@ fn an_approval_needs_no_text_but_a_comment_or_a_request_for_changes_does() {
 }
 
 #[test]
+fn a_review_on_a_head_that_is_no_commit_sends_nothing() {
+    let (connector, _, write) = connector();
+    for head in ["", "main", "../../x"] {
+        let action = Action::Review {
+            verdict: Verdict::Approve,
+            body: String::new(),
+            comments: Vec::new(),
+            head: Some(head.into()),
+        };
+        assert!(
+            matches!(
+                block_on(connector.perform(&on_pull(pull(12)), &action)),
+                Err(Error::Other(_))
+            ),
+            "{head:?}"
+        );
+    }
+    assert_eq!(write.sent().len(), 0);
+}
+
+#[test]
 fn a_reply_goes_into_its_thread_through_graphql() {
     let (connector, _, write) = connector();
     write.on(

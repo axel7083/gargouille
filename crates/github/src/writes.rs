@@ -383,6 +383,10 @@ async fn review(
         }
         _ => {}
     }
+    // A head that is no commit would be refused (422), or reach another endpoint.
+    if head.is_some_and(|head| !gargouille_model::is_commit_id(head)) {
+        return Err(Error::Other("a review is given on a commit".to_owned()));
+    }
     let side = |side: Side| match side {
         Side::Old => "LEFT",
         Side::New => "RIGHT",

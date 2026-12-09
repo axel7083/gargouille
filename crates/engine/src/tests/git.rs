@@ -926,8 +926,11 @@ fn background_work_ending_with_nothing_changed_gives_no_snapshot() {
     let engine = setup.engine();
     engine.shared.git.hold_background();
     let key = setup.start(&engine, "fake-v2", WorktreeAt::Change(7)).unwrap();
+    let go = setup.dir.0.join("go");
 
-    said(&engine, key, "background-build");
+    said(&engine, key, &format!("background-build {}", go.display()));
+    // The turn's end is done: then the build ends, while idle (not left to the turn's end).
+    std::fs::write(&go, "").unwrap();
     assert!(eventually(|| exited(&engine, key, "build-1") && emptied(&engine, key)));
     let mut changes = engine.changes();
     // Looked at, once: nothing to keep, nothing published.

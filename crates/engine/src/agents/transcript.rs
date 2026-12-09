@@ -42,14 +42,18 @@
 //! with the published event ([`Arc`]), never copied.
 //!
 //! When the engine is dropped (the app quits), the queue takes nothing more (but the events a
-//! sub-agent's announcement being written releases: published before), and what it holds is
-//! written before the runtime stops ([`Queue::drain`]), for a while at most: what is still not
-//! written past it is lost, and logged. The wait is a plain thread wait, never a runtime's: a drop
-//! inside async code neither panics nor waits for longer.
+//! sub-agent's announcement being written releases: published before), and everything it holds is
+//! written before the runtime stops ([`Queue::drain`]): the dropping thread waits for the batch
+//! the writer is writing, if any, then writes the rest itself, in one transaction. Nothing is
+//! lost however loaded the machine is: the drain depends on no runtime and on no clock. Its upper
+//! bound is work, not time: one batch in flight ([`BATCH`] records at most) and one transaction
+//! of what is left, folded (see **Memory**); each transaction waits for the database
+//! [`Store`]'s busy timeout at most when another connection holds it. The waits are plain thread
+//! waits, never a runtime's: a drop inside async code does not panic.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use gargouille_model::Timestamp;
@@ -170,24 +174,12 @@ impl Record {
     }
 }
 
-/// Someone waiting until what was queued before is written.
-enum Waiter {
-    /// A task ([`Queue::flush`]).
-    Flush(oneshot::Sender<()>),
-    /// A thread outside the runtime ([`Queue::drain`]).
-    Drain(std::sync::mpsc::Sender<()>),
-}
+/// A task waiting until what was queued before is written ([`Queue::flush`]).
+struct Waiter(oneshot::Sender<()>);
 
 impl Waiter {
     fn done(self) {
-        match self {
-            Self::Flush(done) => {
-                let _ = done.send(());
-            }
-            Self::Drain(done) => {
-                let _ = done.send(());
-            }
-        }
+        let _ = self.0.send(());
     }
 }
 
@@ -222,10 +214,23 @@ struct Pending {
     waiters: Vec<(u64, Waiter)>,
     /// A record queued cannot wait.
     urgent: bool,
+    /// Where the queue is in its life.
+    phase: Phase,
+    /// The writer writes a batch it took: the drain waits until it is done ([`State::idle`]).
+    writing: bool,
+}
+
+/// Where a queue is in its life: open, then closed or draining, then gone.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Open,
     /// No queue is left: the writer ends once everything is written.
-    closed: bool,
-    /// The writer stopped: nothing is taken any more.
-    gone: bool,
+    Closed,
+    /// The engine is dropped: the drain writes what is left, the writer takes nothing more.
+    Draining,
+    /// The writer stopped (or the drain is done): nothing is taken any more.
+    Gone,
 }
 
 impl Pending {
@@ -287,10 +292,10 @@ impl Pending {
         records.push_back(Queued { record, updates: 1 });
     }
 
-    /// The records to write next (a batch at most), how many updates they hold, and the place up
+    /// The records to write next (`most` at most), how many updates they hold, and the place up
     /// to which they go.
-    fn take(&mut self) -> (Vec<Record>, usize, u64) {
-        let count = self.records.len().min(BATCH);
+    fn take(&mut self, most: usize) -> (Vec<Record>, usize, u64) {
+        let count = self.records.len().min(most);
         let batch: Vec<Queued> = self.records.drain(..count).collect();
         self.taken += count as u64;
         if self.records.is_empty() {
@@ -578,8 +583,10 @@ fn compaction_id(update: &Update) -> &str {
 #[derive(Default)]
 struct State {
     pending: Mutex<Pending>,
-    /// Something was queued, or the queue closed.
+    /// Something was queued, or the queue closed, or the drain began.
     wake: Notify,
+    /// The writer is done with the batch it took ([`Pending::writing`]).
+    idle: Condvar,
 }
 
 impl State {
@@ -588,12 +595,66 @@ impl State {
     }
 }
 
+/// Where records are written, and how many updates are taken and not written yet (folded ones
+/// count).
+struct Sink {
+    store: Arc<Store>,
+    changes: broadcast::Sender<Commit>,
+    pending: AtomicUsize,
+}
+
+impl Sink {
+    /// Writes `records` (holding `updates`), publishes the changes, then tells the announcements'
+    /// callers their sub-agents' keys: what that queues is waited for as if queued before, and
+    /// taken even while draining (it was published before the drain began).
+    fn commit(&self, state: &State, records: Vec<Record>, updates: usize) {
+        let (commits, keys) = written(&self.store, &records);
+        self.pending.fetch_sub(updates, Ordering::AcqRel);
+        for commit in commits {
+            if !commit.changes.is_empty() {
+                let _ = self.changes.send(commit);
+            }
+        }
+        let mut told = false;
+        let releasing = Releasing::start();
+        for (index, record) in records.into_iter().enumerate() {
+            if let Record::Subagent {
+                stored: Some(stored), ..
+            } = record
+            {
+                stored(keys.get(&index).copied().flatten());
+                told = true;
+            }
+        }
+        drop(releasing);
+        if told {
+            state.lock().defer();
+        }
+    }
+}
+
+/// The writer writes a batch while it lives: done however it ends (written, panicking, or its
+/// task dropped unrun), and the drain is told.
+struct Writing(Arc<State>);
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        self.0.lock().writing = false;
+        self.0.idle.notify_all();
+    }
+}
+
 /// Closes the queue when the last [`Queue`] goes: the writer ends once it wrote everything.
 struct Senders(Arc<State>);
 
 impl Drop for Senders {
     fn drop(&mut self) {
-        self.0.lock().closed = true;
+        {
+            let mut pending = self.0.lock();
+            if pending.phase == Phase::Open {
+                pending.phase = Phase::Closed;
+            }
+        }
         self.0.wake.notify_one();
     }
 }
@@ -606,7 +667,11 @@ impl Drop for Stopped {
     fn drop(&mut self) {
         let waiters = {
             let mut pending = self.0.lock();
-            pending.gone = true;
+            // Draining: the drain writes what is left (released events too), and tells.
+            if pending.phase == Phase::Draining {
+                return;
+            }
+            pending.phase = Phase::Gone;
             std::mem::take(&mut pending.waiters)
         };
         // Dropped unanswered: a flush resolves, a drain stops waiting.
@@ -621,8 +686,7 @@ pub(crate) struct Queue {
     _senders: Arc<Senders>,
     /// Records are taken: until the engine is dropped.
     open: Arc<AtomicBool>,
-    /// Updates taken and not written yet (folded ones count).
-    pending: Arc<AtomicUsize>,
+    sink: Arc<Sink>,
 }
 
 impl Queue {
@@ -632,14 +696,18 @@ impl Queue {
         changes: broadcast::Sender<Commit>,
     ) -> (Self, impl Future<Output = ()> + Send + 'static) {
         let state = Arc::new(State::default());
-        let pending = Arc::new(AtomicUsize::new(0));
+        let sink = Arc::new(Sink {
+            store,
+            changes,
+            pending: AtomicUsize::new(0),
+        });
         let queue = Self {
             state: Arc::clone(&state),
             _senders: Arc::new(Senders(Arc::clone(&state))),
             open: Arc::new(AtomicBool::new(true)),
-            pending: Arc::clone(&pending),
+            sink: Arc::clone(&sink),
         };
-        (queue, write(state, store, changes, pending))
+        (queue, write(state, sink))
     }
 
     /// What session `session`'s agent told, shared with the event published: not queued when it
@@ -692,31 +760,48 @@ impl Queue {
     pub(crate) async fn flush(&self) {
         let (done, written) = oneshot::channel();
         if self.open.load(Ordering::Acquire) {
-            self.wait(Waiter::Flush(done));
+            self.wait(Waiter(done));
         }
         let _ = written.await;
     }
 
     /// Updates taken and not written yet.
+    #[cfg(test)]
     pub(crate) fn pending(&self) -> usize {
-        self.pending.load(Ordering::Acquire)
+        self.sink.pending.load(Ordering::Acquire)
     }
 
     /// The engine is dropped: takes nothing more from outside (what a sub-agent's announcement
-    /// written releases still is: it was published before), and waits (`wait` at most, on this
-    /// thread, never a runtime's) until what was taken is written, that included. What is still not written past it is logged:
-    /// it is lost with the runtime.
-    pub(crate) fn drain(&self, wait: Duration) {
+    /// written releases still is: it was published before), waits on this thread (never a
+    /// runtime's) for the batch the writer is writing, if any, then writes everything left
+    /// itself, in one transaction (and what that releases, after). Returns once all that was
+    /// taken is written: bounded by that work, never by a clock, so a loaded machine loses
+    /// nothing (see the module). Whoever flushes is let go.
+    pub(crate) fn drain(&self) {
         self.open.store(false, Ordering::Release);
-        let (done, drained) = std::sync::mpsc::channel();
-        if !self.wait(Waiter::Drain(done)) {
-            return;
+        let mut pending = self.state.lock();
+        pending.phase = Phase::Draining;
+        // The writer, waiting for records or for its window, ends.
+        self.state.wake.notify_one();
+        while pending.writing {
+            pending = self.state.idle.wait(pending).unwrap_or_else(PoisonError::into_inner);
         }
-        if drained.recv_timeout(wait).is_err() {
-            let lost = self.pending();
-            if lost > 0 {
-                tracing::warn!("{lost} updates of agent sessions not written in {wait:?}: they are lost");
+        loop {
+            let (records, updates, _) = pending.take(usize::MAX);
+            drop(pending);
+            if records.is_empty() {
+                break;
             }
+            self.sink.commit(&self.state, records, updates);
+            pending = self.state.lock();
+        }
+        let waiters = {
+            let mut pending = self.state.lock();
+            pending.phase = Phase::Gone;
+            std::mem::take(&mut pending.waiters)
+        };
+        for (_, waiter) in waiters {
+            waiter.done();
         }
     }
 
@@ -725,7 +810,7 @@ impl Queue {
     fn wait(&self, waiter: Waiter) -> bool {
         {
             let mut pending = self.state.lock();
-            if pending.gone {
+            if pending.phase == Phase::Gone {
                 return false;
             }
             let place = pending.taken + pending.records.len() as u64;
@@ -745,10 +830,10 @@ impl Queue {
         {
             let mut pending = self.state.lock();
             // The writer stops with the runtime only: then nothing is written any more.
-            if pending.gone {
+            if pending.phase == Phase::Gone {
                 return;
             }
-            self.pending.fetch_add(1, Ordering::AcqRel);
+            self.sink.pending.fetch_add(1, Ordering::AcqRel);
             pending.push(record);
             pending.urgent |= urgent;
         }
@@ -780,17 +865,20 @@ impl Queue {
     }
 }
 
-async fn write(state: Arc<State>, store: Arc<Store>, changes: broadcast::Sender<Commit>, pending: Arc<AtomicUsize>) {
+async fn write(state: Arc<State>, sink: Arc<Sink>) {
     let _stopped = Stopped(Arc::clone(&state));
     loop {
         // Something to write, or someone waiting.
         loop {
             {
                 let queued = state.lock();
+                if queued.phase == Phase::Draining {
+                    return;
+                }
                 if !queued.records.is_empty() || !queued.waiters.is_empty() {
                     break;
                 }
-                if queued.closed {
+                if queued.phase == Phase::Closed {
                     return;
                 }
             }
@@ -801,7 +889,11 @@ async fn write(state: Arc<State>, store: Arc<Store>, changes: broadcast::Sender<
         loop {
             {
                 let queued = state.lock();
-                if queued.urgent || !queued.waiters.is_empty() || queued.closed || queued.records.len() >= BATCH {
+                if queued.urgent
+                    || !queued.waiters.is_empty()
+                    || queued.phase != Phase::Open
+                    || queued.records.len() >= BATCH
+                {
                     break;
                 }
             }
@@ -810,45 +902,38 @@ async fn write(state: Arc<State>, store: Arc<Store>, changes: broadcast::Sender<
                 () = state.wake.notified() => {}
             }
         }
-        let (records, updates, end) = state.lock().take();
-        if !records.is_empty() {
-            let store = Arc::clone(&store);
-            let done = tokio::task::spawn_blocking(move || {
-                let (commits, keys) = written(&store, &records);
-                (commits, keys, records)
-            })
-            .await;
-            pending.fetch_sub(updates, Ordering::AcqRel);
-            let Ok((commits, keys, records)) = done else {
+        let (records, updates, end) = {
+            let mut queued = state.lock();
+            // The drain writes what is left.
+            if queued.phase == Phase::Draining {
                 return;
-            };
-            for commit in commits {
-                if !commit.changes.is_empty() {
-                    let _ = changes.send(commit);
-                }
             }
-            // Written: the announcements' callers learn their sub-agents' keys. What that queues
-            // is waited for as if queued before, and taken even while draining: it was published
-            // before the drain began.
-            let mut told = false;
-            let releasing = Releasing::start();
-            for (index, record) in records.into_iter().enumerate() {
-                if let Record::Subagent {
-                    stored: Some(stored), ..
-                } = record
-                {
-                    stored(keys.get(&index).copied().flatten());
-                    told = true;
-                }
+            let taken = queued.take(BATCH);
+            queued.writing = !taken.0.is_empty();
+            taken
+        };
+        if records.is_empty() {
+            let ready = state.lock().ready(end);
+            for waiter in ready {
+                waiter.done();
             }
-            drop(releasing);
-            if told {
-                state.lock().defer();
-            }
+            continue;
         }
-        let ready = state.lock().ready(end);
-        for waiter in ready {
-            waiter.done();
+        // All of it on the blocking thread, the runtime not needed past here: the drain waits
+        // for this batch, whatever the runtime does meanwhile.
+        let writing = Writing(Arc::clone(&state));
+        let (state_, sink) = (Arc::clone(&state), Arc::clone(&sink));
+        let done = tokio::task::spawn_blocking(move || {
+            let _writing = writing;
+            sink.commit(&state_, records, updates);
+            let ready = state_.lock().ready(end);
+            for waiter in ready {
+                waiter.done();
+            }
+        })
+        .await;
+        if done.is_err() {
+            return;
         }
     }
 }
@@ -1665,7 +1750,7 @@ mod tests {
             .unwrap();
         runtime.spawn(writer);
 
-        queue.drain(Duration::from_secs(10));
+        queue.drain();
         drop(runtime);
         drop(store);
 
@@ -1676,5 +1761,34 @@ mod tests {
             "{:?}",
             entries(&store, child)
         );
+    }
+
+    /// The engine dropped while its writer gets no time at all (a loaded machine): what was
+    /// queued is written all the same, whatever the time it takes. Deterministic: the writer
+    /// never runs, the drain writes it all.
+    #[test]
+    fn a_drain_writes_what_its_writer_never_got_to() {
+        let dir = TempDir::new();
+        let Idle {
+            store,
+            key,
+            queue,
+            writer,
+            mut changes,
+        } = idle(&dir);
+        let count = BATCH * 2 + 3;
+        for number in 0..count {
+            queue.update(key, chunk(&format!("m-{number}"), &number.to_string()));
+        }
+
+        queue.drain();
+        drop(writer);
+
+        let entries = entries(&store, key);
+        assert_eq!(entries.len(), count);
+        assert!(matches!(&entries[count - 1], Entry::Message { text, .. } if *text == (count - 1).to_string()));
+        assert_eq!(queue.pending(), 0);
+        // In one transaction, published.
+        assert_eq!(std::iter::from_fn(|| changes.try_recv().ok()).count(), 1);
     }
 }

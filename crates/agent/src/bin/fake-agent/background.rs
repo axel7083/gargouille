@@ -5,9 +5,10 @@
 //! - `background-terminal`: tool call `bash-<n>` showing terminal `term-<n>` (`npm run dev`,
 //!   cancellable), its output in two chunks splitting a character, the tool call completed (the
 //!   process handed off), the terminal listed;
-//! - `background-build`: terminal `build-<n>` (not cancellable) listed; shortly after the turn,
-//!   more output, its exit status (code 0), and the list again without it (idle repeated, no stop
-//!   reason);
+//! - `background-build [<file>]`: terminal `build-<n>` (not cancellable) listed; shortly after the
+//!   turn (and once `<file>` exists, when given: the client says when, so that the turn's end is
+//!   done first), more output, its exit status (code 0), and the list again without it (idle
+//!   repeated, no stop reason);
 //! - `background-wake`: tool call `wake-<n>` pending, cancellable, listed; shortly after the turn
 //!   it completes and starts a follow-up of its own (`running` with the list without it, `Woke
 //!   up`, idle);
@@ -68,7 +69,8 @@ pub(super) struct Played {
     pub(super) on_cancel: Option<Vec<(String, Json)>>,
     /// What follows shortly after the turn (`background-build`, `background-wake`).
     pub(super) later: Vec<(String, Json)>,
-    /// What `later` waits for: this file existing (`background-write`, `background-batch`).
+    /// What `later` waits for: this file existing (`background-write`, `background-batch`, and
+    /// `background-build` when given one).
     pub(super) go: Option<PathBuf>,
     /// The files written in its folder before `later` (their path, relative, and text).
     pub(super) writes: Vec<(PathBuf, String)>,
@@ -184,6 +186,9 @@ impl Background {
                 played.updates.push(at(chunk(&terminal, b"building\n")));
                 self.list(terminal_item(&terminal));
                 played.updates.push(at(self.idle("end_turn")));
+                if !argument.is_empty() {
+                    played.go = Some(PathBuf::from(argument));
+                }
                 // Shortly after: done, while idle.
                 played.later.push(at(chunk(&terminal, b"done\n")));
                 played.later.push(at(json!({

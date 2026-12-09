@@ -53,6 +53,7 @@ use tokio::sync::broadcast;
 
 pub use config::{AGENTS_VERSION, AgentConfig, AgentsConfig};
 pub use file::{AgentsFile, NewAgent};
+pub use route::agent_route;
 pub(crate) use route::users as provider_users;
 pub(crate) use transcript::Queue;
 

@@ -20,7 +20,9 @@ use std::time::Duration;
 
 use gargouille_agent::Connection;
 use gargouille_llm::{ApiForm, ApiKey, ProviderConfig, account};
-use gargouille_model::agent::{AgentReport, HeaderValue, ModelAccess, ProviderAccess, ProviderForm, ProviderSetting};
+use gargouille_model::agent::{
+    AgentProvider, AgentReport, HeaderValue, ModelAccess, ProviderAccess, ProviderForm, ProviderSetting,
+};
 
 use super::AgentConfig;
 use crate::{Error, Result, Shared};
@@ -132,12 +134,7 @@ async fn resolve(shared: &Shared, agent: &AgentConfig, report: &AgentReport) -> 
             ),
         ));
     };
-    let speaks: Vec<ProviderForm> = provider.forms.iter().copied().map(acp_form).collect();
-    let chosen = offered.iter().find_map(|listed| {
-        let form = listed.forms.iter().find(|form| speaks.contains(form))?;
-        Some((listed.id.clone(), api_form(form)?))
-    });
-    let Some((agent_provider, form)) = chosen else {
+    let Some((agent_provider, form)) = agent_route(offered, &provider.forms) else {
         let forms: Vec<&str> = provider.forms.iter().map(|form| form.as_str()).collect();
         let forms = if forms.is_empty() {
             "none recorded: test the provider".to_owned()
@@ -160,6 +157,19 @@ async fn resolve(shared: &Shared, agent: &AgentConfig, report: &AgentReport) -> 
         headers: headers(form, key.as_ref()),
     };
     Ok(Some(Resolved { provider, key, setting }))
+}
+
+/// Which of an agent's providers (`offered`, as it listed them) a provider of Gargouille's
+/// speaking `forms` is set on, and in which form: the first the agent lists taking one of them,
+/// in the agent's order of forms. `None`: they have no form in common, and the provider cannot be
+/// chosen for the agent.
+#[must_use]
+pub fn agent_route(offered: &[AgentProvider], forms: &[ApiForm]) -> Option<(String, ApiForm)> {
+    let speaks: Vec<ProviderForm> = forms.iter().copied().map(acp_form).collect();
+    offered.iter().find_map(|listed| {
+        let form = listed.forms.iter().find(|form| speaks.contains(form))?;
+        Some((listed.id.clone(), api_form(form)?))
+    })
 }
 
 /// Sets `resolved` on `connection`, within [`SET_TIMEOUT`].

@@ -2,7 +2,7 @@
 //! engine reading a fake source.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -2270,16 +2270,13 @@ fn the_agents_tab_lists_the_agents_with_what_each_said(cx: &mut TestAppContext) 
         assert_eq!(window.find("settings-section-agents").selected(), Some(true));
         assert_eq!(window.find(agent_row("fake")).label(), Some("Fake"));
         let about = agent_about(window, "fake");
-        assert!(
-            about.starts_with("Its own sign-in: Fake login, Fake terminal login · fake-agent "),
-            "how it reaches its model, its version: {about}"
+        assert_eq!(
+            about, "Its own sign-in: Fake login, Fake terminal login",
+            "how it reaches its model; ACP 2 goes without saying"
         );
-        assert!(!about.contains("ACP"), "ACP 2 goes without saying: {about}");
         assert_eq!(said(window, "agent-note-fake").as_deref(), Some("Default"));
 
-        let about = agent_about(window, "old");
-        assert!(about.starts_with("Sign-in managed by Old · fake-agent "), "{about}");
-        assert!(about.ends_with(" · ACP 1, deprecated"), "{about}");
+        assert_eq!(agent_about(window, "old"), "Sign-in managed by Old · ACP 1, deprecated");
         assert!(window.try_find("agent-note-old").is_none(), "not the default");
 
         let problem = said(window, "agent-problem-broken").unwrap_or_default();
@@ -2328,15 +2325,15 @@ fn an_agents_row_opens_its_tab_with_what_it_supports(cx: &mut TestAppContext) {
         );
         assert_eq!(said(window, "agent-prompts").as_deref(), Some("Text, images"));
         assert_eq!(said(window, "agent-sessions").as_deref(), Some("Resume, list, close"));
-        assert_eq!(window.find("sign-in-fake-login").label(), Some("Fake login"));
+        assert_eq!(window.find("agent-own-sign-in").label(), Some("Its own sign-in"));
         assert_eq!(
-            said(window, child_of("sign-in-fake-login", "description")).as_deref(),
-            Some("In the agent")
+            said(window, child_of("agent-own-sign-in", "description")).as_deref(),
+            Some("Fake signs in with Fake login or Fake terminal login."),
+            "its methods named, no command line, no environment"
         );
         assert_eq!(
-            said(window, child_of("sign-in-fake-terminal", "description")).as_deref(),
-            Some("Sign in from a terminal"),
-            "no command line, no environment"
+            said(window, "agent-no-provider").as_deref(),
+            Some("Fake cannot use a provider of Gargouille's.")
         );
         assert!(window.try_find("agent-make-default").is_none(), "it is the default");
         assert!(window.try_find("agent-check").is_some());
@@ -2427,8 +2424,7 @@ fn an_agent_is_added_in_a_dialog_and_removed_from_its_tab(cx: &mut TestAppContex
     type_in(cx, window, "add-agent-args", "--protocol 2");
     click(cx, window, dialog_action(1));
     wait_until(cx, window, |window, _| {
-        window.try_find("add-agent-name").is_none()
-            && agent_about(window, "mine").starts_with("Sign-in managed by Mine · fake-agent ")
+        window.try_find("add-agent-name").is_none() && agent_about(window, "mine") == "Sign-in managed by Mine"
     });
     let written = std::fs::read_to_string(&path).unwrap();
     assert!(written.contains("id = \"mine\""), "{written}");
@@ -2526,6 +2522,198 @@ fn removing_the_default_agent_leaves_no_default(cx: &mut TestAppContext) {
 
 /// A `providers.toml` with the fake gateway (its key in the vault) and a local provider without
 /// a key, both recorded as speaking OpenAI's form only.
+/// Claude's provider as claude-agent-acp lists it: Anthropic's form, and clouds'.
+const CLAUDE_PROVIDERS: &str = r#"[{"providerId":"main","supported":["anthropic","bedrock","vertex"],"required":true,"current":{"apiType":"anthropic","baseUrl":"https://api.anthropic.com"}}]"#;
+
+/// Writes, for the agents' model access: `providers.toml` with `acme` (Anthropic's form, its key
+/// in `vault`), and `agents.toml` with `routed` (ACP 2, taking Anthropic's form, not signed in,
+/// through `acme` when `through` says so) and `old` (ACP 1: it takes no provider).
+fn write_routed_agents(dir: &TempDir, vault: &Arc<dyn Vault>, through: bool) -> PathBuf {
+    std::fs::write(
+        dir.0.join("providers.toml"),
+        "version = 1\n\n[[provider]]\nid = \"acme\"\nname = \"Acme gateway\"\nurl = \"https://llm.example.com\"\nforms = [\"anthropic\"]\n",
+    )
+    .unwrap();
+    futures::executor::block_on(vault.set("provider/acme".into(), FAKE_KEY.into())).unwrap();
+    let path = dir.0.join("agents.toml");
+    let signed_in = dir.0.join("signed-in").display().to_string();
+    let fake = fake_agent().display().to_string();
+    let mut file = gargouille_engine::AgentsFile::open(&path).unwrap();
+    for (id, name, args) in [
+        (
+            "routed",
+            "Routed",
+            vec![
+                "--protocol",
+                "2",
+                "--sign-in",
+                signed_in.as_str(),
+                "--providers",
+                CLAUDE_PROVIDERS,
+                "--auth-status",
+                r#"{"state":"unauthenticated"}"#,
+            ],
+        ),
+        ("old", "Old", Vec::new()),
+    ] {
+        file.set_agent(&gargouille_engine::NewAgent {
+            id: id.into(),
+            name: name.into(),
+            command: fake.clone(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            env: Vec::new(),
+        })
+        .unwrap();
+    }
+    if through {
+        file.set_provider("routed", Some("acme")).unwrap();
+    }
+    file.save().unwrap();
+    path
+}
+
+/// The provider agent `id` reaches its model through, as `agents.toml` says.
+fn provider_of(path: &Path, id: &str) -> Option<String> {
+    gargouille_engine::AgentsConfig::load(path)
+        .unwrap()
+        .agent(id)
+        .and_then(|agent| agent.provider.clone())
+}
+
+/// Opens the Agents tab, waits until `routed` and `old` said what they are.
+fn open_routed_agents(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    click(cx, window, "settings-section-agents");
+    wait_until(cx, window, |window, _| {
+        ["routed", "old"].iter().all(|id| {
+            let about = agent_about(window, id);
+            !about.is_empty() && about != "Checking…" && about != "Not checked yet"
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn an_agent_through_a_provider_says_so_and_its_tab_offers_the_choice(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let path = write_routed_agents(&dir, &setup.vault, true);
+    let (window, _) = open_settings(cx, setup);
+    open_routed_agents(cx, window);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            agent_about(window, "routed"),
+            "Through Acme gateway · claude-a, claude-b",
+            "the provider, not the agent's own `unauthenticated`"
+        );
+        assert_eq!(agent_about(window, "old"), "Sign-in managed by Old · ACP 1, deprecated");
+    })
+    .unwrap();
+
+    click(cx, window, agent_row("routed"));
+    wait_until(cx, window, |window, _| {
+        said(window, child_of("access-provider-acme", "description")).is_some_and(|said| said.contains("claude-a"))
+    });
+    cx.update_window(window, |_, window, _| {
+        let card = window.find("access-provider-acme");
+        assert_eq!(
+            (card.role(), card.label()),
+            (Some(Role::RadioButton), Some("Acme gateway"))
+        );
+        assert_eq!(card.selected(), Some(true));
+        assert_eq!(
+            said(window, child_of("access-provider-acme", "description")).as_deref(),
+            Some("Anthropic API · claude-a, claude-b, as the provider lists them")
+        );
+        let own = window.find("access-own");
+        assert_eq!((own.label(), own.selected()), (Some("Its own sign-in"), Some(false)));
+        assert_eq!(
+            said(window, child_of("access-own", "description")).as_deref(),
+            Some("Not signed in. Routed signs in with Fake login or Fake terminal login.")
+        );
+    })
+    .unwrap();
+
+    // Its own sign-in: written, the engine started again, the agent asked again.
+    click(cx, window, "access-own");
+    wait_until(cx, window, |window, _| {
+        window.try_find("access-own").and_then(|own| own.selected()) == Some(true)
+    });
+    assert_eq!(provider_of(&path, "routed"), None);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("access-provider-acme").selected(), Some(false));
+    })
+    .unwrap();
+
+    // And back through the provider.
+    click(cx, window, "access-provider-acme");
+    wait_until(cx, window, |window, _| {
+        window.try_find("access-provider-acme").and_then(|card| card.selected()) == Some(true)
+    });
+    assert_eq!(provider_of(&path, "routed").as_deref(), Some("acme"));
+}
+
+#[gpui_kit::test]
+fn an_agent_on_its_own_sign_in_says_its_state_in_the_agents(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    write_routed_agents(&dir, &setup.vault, false);
+    let (window, _) = open_settings(cx, setup);
+    open_routed_agents(cx, window);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(agent_about(window, "routed"), "Its own sign-in · not signed in");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_agent_taking_no_provider_says_why_there_is_no_choice(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    write_routed_agents(&dir, &setup.vault, false);
+    let (window, _) = open_settings(cx, setup);
+    open_routed_agents(cx, window);
+    click(cx, window, agent_row("old"));
+    wait_until(cx, window, |window, _| said(window, "agent-protocol").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("access-own").is_none(), "no choice to make");
+        assert_eq!(window.find("agent-own-sign-in").label(), Some("Its own sign-in"));
+        assert_eq!(
+            said(window, child_of("agent-own-sign-in", "description")).as_deref(),
+            Some("Managed by Old: its providers and logins are set up in Old.")
+        );
+        assert_eq!(
+            said(window, "agent-no-provider").as_deref(),
+            Some("Old cannot use a provider of Gargouille's.")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_agent_whose_forms_no_provider_speaks_has_only_its_own_sign_in(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    write_routed_agents(&dir, &setup.vault, false);
+    // OpenAI's form only: the agent takes Anthropic's.
+    std::fs::write(
+        dir.0.join("providers.toml"),
+        "version = 1\n\n[[provider]]\nid = \"local\"\nname = \"Local models\"\nurl = \"http://localhost:11434\"\nforms = [\"openai\"]\n",
+    )
+    .unwrap();
+    let (window, _) = open_settings(cx, setup);
+    open_routed_agents(cx, window);
+    click(cx, window, agent_row("routed"));
+    wait_until(cx, window, |window, _| said(window, "agent-protocol").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("access-provider-local").is_none());
+        assert_eq!(window.find("access-own").selected(), Some(true));
+        assert_eq!(
+            said(window, "agent-no-provider").as_deref(),
+            Some("None of Gargouille's AI providers speaks an API form Routed takes (anthropic, bedrock, vertex).")
+        );
+    })
+    .unwrap();
+}
+
 fn write_providers(dir: &TempDir, vault: &Arc<dyn Vault>) -> PathBuf {
     let path = dir.0.join("providers.toml");
     std::fs::write(

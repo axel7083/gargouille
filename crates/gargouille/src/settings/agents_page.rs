@@ -4,19 +4,21 @@
 
 use std::rc::Rc;
 
-use gargouille_engine::AgentConfig;
-use gargouille_model::agent::AgentReport;
+use gargouille_engine::{AgentConfig, ApiForm, FormTest, ProviderConfig, agent_route};
+use gargouille_model::agent::{AgentReport, CheckedAgent, ModelAccess};
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
-    Button, ButtonVariant, DescriptionList, Empty, IconName, Item, ItemGroup, ItemSize, Label, Menu, MenuItem,
+    Button, ButtonVariant, ChoiceCard, DescriptionList, Empty, IconName, Item, ItemGroup, ItemSize, Label, Menu,
+    MenuItem,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, SharedString, Window, div};
 
-use super::agents::{AgentCheck, agent_about, model_access, program, prompts, sessions, sign_in_about};
+use super::agents::{AgentCheck, agent_about, models_line, own_sign_in, program, prompts, sessions};
 use super::layout::{column, form_section, page, surface};
 use super::page::{eid, note, problem_line};
+use super::providers::{ProviderCheck, form_name};
 use super::{Settings, SettingsPage, SettingsPageView, add_agent, confirm_remove_agent};
 use crate::text;
 
@@ -130,7 +132,12 @@ impl SettingsPageView {
             Some(AgentCheck::Failed(error)) => {
                 item.description_element(problem_line(eid("agent-problem", id), error.clone(), cx))
             }
-            Some(AgentCheck::Said(report)) => item.description(agent_about(report, &agent.name)),
+            Some(AgentCheck::Said(checked)) => match &checked.access {
+                ModelAccess::Provider(through) if let Some(failure) = &through.failure => {
+                    item.description_element(problem_line(eid("agent-problem", id), failure.clone().into(), cx))
+                }
+                _ => item.description(agent_about(checked, &agent.name)),
+            },
             None => item.description(text("settings.agent.unchecked")),
         };
         let notes: Vec<String> = [
@@ -169,16 +176,17 @@ impl SettingsPageView {
             return Empty::new("agent-gone", IconName::Bot, text("settings.agent.gone")).into_any_element();
         };
         let check = settings.agent_checks.get(id);
-        let report = match check {
-            Some(AgentCheck::Said(report)) => Some(report),
+        let checked = match check {
+            Some(AgentCheck::Said(checked)) => Some(checked),
             _ => None,
         };
+        let report = checked.map(|checked| &checked.report);
         let mut sections = Vec::new();
-        if let Some(report) = report {
+        if let Some(checked) = checked {
             sections.push(form_section(
                 "access-section",
                 text("settings.agent.access"),
-                Self::model_access(agent, report, cx),
+                self.model_access(settings, agent, checked, cx),
             ));
         }
         let state = match check {
@@ -199,33 +207,128 @@ impl SettingsPageView {
         page("agent-page", agent.name.clone(), sections).into_any_element()
     }
 
-    /// How an agent reaches its model, as it said: the ways it signs in, or that it manages it.
-    fn model_access(agent: &AgentConfig, report: &AgentReport, cx: &App) -> AnyElement {
-        let label = model_access(report, &agent.name);
-        let rows = if report.sign_in.is_empty() {
-            ItemGroup::new("model-access", label).item(
+    /// How an agent reaches its model: a choice between each provider of Gargouille's speaking a
+    /// form it takes (its models, as the provider lists them) and its own sign-in (its state, as
+    /// it says), the current one picked; picking another writes `agents.toml`. An agent taking no
+    /// provider has its own sign-in only, and says why.
+    fn model_access(&self, settings: &Settings, agent: &AgentConfig, checked: &CheckedAgent, cx: &App) -> AnyElement {
+        let report = &checked.report;
+        let own = own_sign_in(report, &agent.name);
+        let failure = match &checked.access {
+            ModelAccess::Provider(through) => through
+                .failure
+                .clone()
+                .map(|failure| problem_line("agent-access-problem".into(), failure.into(), cx)),
+            _ => None,
+        };
+        let Some(offered) = &report.providers else {
+            let only = ItemGroup::new("model-access", text("settings.agent.access")).item(
                 Item::new("agent-own-sign-in")
                     .size(ItemSize::Sm)
                     .title(text("settings.agent.own_sign_in"))
-                    .description(
-                        rust_i18n::t!("settings.agent.own_sign_in.description", agent = agent.name).into_owned(),
-                    ),
-            )
-        } else {
-            report
-                .sign_in
-                .iter()
-                .fold(ItemGroup::new("model-access", label), |group, method| {
-                    let row = Item::new(eid("sign-in", &method.id))
-                        .size(ItemSize::Sm)
-                        .title(method.name.clone());
-                    group.item(match sign_in_about(method) {
-                        Some(about) => row.description(about),
-                        None => row,
-                    })
+                    .description(own),
+            );
+            return column()
+                .gap(Space::Sm)
+                .child(surface("model-access", text("settings.agent.access"), only, cx))
+                .child(
+                    Label::secondary(rust_i18n::t!("settings.agent.no_provider", agent = agent.name).into_owned())
+                        .id("agent-no-provider"),
+                )
+                .children(failure)
+                .into_any_element();
+        };
+        let providers = match settings.providers() {
+            Some(Ok(providers)) => Some(providers.as_slice()),
+            _ => None,
+        };
+        let compatible: Vec<_> = providers
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|listed| agent_route(offered, &listed.provider.forms).map(|(_, form)| (&listed.provider, form)))
+            .collect();
+        let chosen = agent.provider.as_deref();
+        let cards = compatible
+            .iter()
+            .map(|(provider, form)| self.provider_card(settings, agent, checked, provider, *form));
+        let own_card = {
+            let (entity, id) = (self.settings.clone(), agent.id.clone());
+            ChoiceCard::new("access-own", text("settings.agent.own_sign_in"))
+                .description(own)
+                .selected(chosen.is_none())
+                .on_click(move |window, cx| {
+                    entity.update(cx, |settings, cx| settings.choose_provider(&id, None, window, cx));
                 })
         };
-        surface("model-access", text("settings.agent.access"), rows, cx)
+        // Said once the providers are listed: none of them speaks a form the agent takes.
+        let none = (providers.is_some() && compatible.is_empty()).then(|| {
+            let mut forms: Vec<&str> = Vec::new();
+            for form in offered.iter().flat_map(|listed| &listed.forms) {
+                if !forms.contains(&form.as_acp()) {
+                    forms.push(form.as_acp());
+                }
+            }
+            Label::secondary(
+                rust_i18n::t!(
+                    "settings.agent.no_compatible",
+                    agent = agent.name,
+                    forms = forms.join(", ")
+                )
+                .into_owned(),
+            )
+            .id("agent-no-provider")
+        });
+        column()
+            .gap(Space::Sm)
+            .children(cards)
+            .child(own_card)
+            .children(none)
+            .children(failure)
+            .into_any_element()
+    }
+
+    /// The card of `provider`, reached in `form`, for `agent`: its models as it lists them (its
+    /// last test, or the agent's check), picked when it is the agent's.
+    fn provider_card(
+        &self,
+        settings: &Settings,
+        agent: &AgentConfig,
+        checked: &CheckedAgent,
+        provider: &ProviderConfig,
+        form: ApiForm,
+    ) -> ChoiceCard {
+        let chosen = agent.provider.as_deref();
+        let listed = match settings.provider_check(&provider.id) {
+            Some(ProviderCheck::Tested(test)) => match test.form(form) {
+                FormTest::Speaks { models } => Some(models.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let listed = listed.or_else(|| match &checked.access {
+            ModelAccess::Provider(through) if through.provider == provider.id && !through.models.is_empty() => {
+                Some(through.models.clone())
+            }
+            _ => None,
+        });
+        let about = match listed {
+            Some(models) if !models.is_empty() => rust_i18n::t!(
+                "settings.agent.provider.about",
+                form = form_name(form),
+                models = models_line(&models)
+            )
+            .into_owned(),
+            _ => form_name(form).to_string(),
+        };
+        let (entity, id, provider_id) = (self.settings.clone(), agent.id.clone(), provider.id.clone());
+        ChoiceCard::new(eid("access-provider", &provider.id), provider.name.clone())
+            .description(about)
+            .selected(chosen == Some(provider.id.as_str()))
+            .on_click(move |window, cx| {
+                entity.update(cx, |settings, cx| {
+                    settings.choose_provider(&id, Some(&provider_id), window, cx);
+                });
+            })
     }
 
     /// What an agent is and what it supports, as it said when it was checked.

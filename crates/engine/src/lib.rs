@@ -61,7 +61,7 @@ use gargouille_source::{Account, ConnectionConfig, Connector, Fetched, Quota, Re
 use gargouille_store::Store;
 use tokio::sync::{broadcast, watch};
 
-pub use agents::{AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, NewAgent};
+pub use agents::{AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, NewAgent, agent_route};
 pub use attention::{Facts, care};
 pub use config::{SOURCES_VERSION, SourcesConfig};
 pub use gargouille_llm::{

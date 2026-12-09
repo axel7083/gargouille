@@ -152,9 +152,13 @@ impl Settings {
         }));
     }
 
-    /// The AI providers' page is shown: they are listed and tested, once per engine.
+    /// The AI providers' page, or an agent's (which offers the providers it can use), is shown:
+    /// they are listed and tested, once per engine.
     pub(super) fn providers_once(&mut self, page: &SettingsPage, cx: &mut Context<Self>) {
-        let shows = *page == SettingsPage::Section(Section::Providers);
+        let shows = matches!(
+            page,
+            SettingsPage::Section(Section::Providers | Section::Agents) | SettingsPage::Agent(_)
+        );
         if shows && self.providers.is_none() && self.listing_providers.is_none() {
             self.list_providers(cx);
         }

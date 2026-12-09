@@ -1,6 +1,8 @@
 //! The inbox's list, in the Inbox place: the engine's items in groups that fold, by care (Needs
 //! me, Later, Done), as the Agents place groups its sessions; choosing one opens it in a tab
 //! ([`OpenItem`]). Without a connection, its empty state offers to add one ([`AddConnection`]).
+//! An item moves between the groups by hand, from its menu ([`item_menu`]) or with a key on the
+//! row selected ([`MoveToNeedsMe`], [`MoveToLater`], [`ToggleDone`]).
 
 use std::sync::Arc;
 
@@ -13,6 +15,21 @@ use gargouille_ui::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, ElementId, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window, div};
+
+gpui_kit::actions!(
+    inbox,
+    [
+        /// Moves the row selected to Needs me, out of done.
+        MoveToNeedsMe,
+        /// Moves the row selected to Later, out of done.
+        MoveToLater,
+        /// Marks the row selected done, or not done when it is.
+        ToggleDone
+    ]
+);
+
+/// The key context of the inbox's list, where its row shortcuts apply.
+pub const KEY_CONTEXT: &str = "Inbox";
 
 use crate::state::{Bridge, LiveQuery, Row};
 use crate::text;
@@ -41,6 +58,15 @@ impl Group {
             Care::Later => Self::Later,
             // Not for the user: out of the way, with what is done.
             Care::Dismissed => Self::Done,
+        }
+    }
+
+    /// The care that puts an item not done in it; none for Done (done is marked, not a care).
+    fn care(self) -> Option<Care> {
+        match self {
+            Self::NeedsMe => Some(Care::NeedsMe),
+            Self::Later => Some(Care::Later),
+            Self::Done => None,
         }
     }
 
@@ -216,13 +242,32 @@ impl InboxView {
         self.inbox.read(cx).rows().get(at).map(|row| row.key.clone())
     }
 
+    /// Moves the row selected to `group` (Done: marks it done, or not done when it is), through
+    /// the engine; the list follows through the bridge.
+    fn move_selected(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.selected.clone() else { return };
+        let Some((from, done)) = self
+            .inbox
+            .read(cx)
+            .rows()
+            .iter()
+            .find(|row| row.key == key)
+            .map(|row| (Group::of(row), row.done))
+        else {
+            return;
+        };
+        if moves(from, group, done) {
+            run(move_to(&self.engine, key, group, done), window, cx);
+        }
+    }
+
     fn render_row(&self, row: &Row, keyboard: bool, cx: &mut Context<Self>) -> ItemRow {
         let key = row.key.clone();
         let id: SharedString = format!("row-{}", row.key).into();
         let selected = self.selected.as_ref() == Some(&row.key);
         let source = self.sources.iter().find(|source| source.id == row.key.kind()).copied();
         let weak = cx.entity().downgrade();
-        let (engine, done) = (Arc::clone(&self.engine), row.done);
+        let (engine, group, done) = (Arc::clone(&self.engine), Group::of(row), row.done);
         let menu_key = key.clone();
         ItemRow::new(ElementId::Name(id), row.item_type, row.state, row.title.clone())
             .when_some(source, ItemRow::source)
@@ -233,43 +278,65 @@ impl InboxView {
             .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
             .context_menu(move |_, _| {
                 let (view, open) = (weak.clone(), menu_key.clone());
-                item_menu(&engine, menu_key.clone(), done, move |_, cx| {
+                item_menu(&engine, menu_key.clone(), group, done, move |_, cx| {
                     let _ = view.update(cx, |view, cx| view.select(open.clone(), cx));
                 })
             })
     }
 }
 
-/// What can be done with `key` (marked done or not: `done`), wherever it is shown: the inbox's
-/// row, and the item in a text ([`crate::live`]). Open does `open`; Mark done and Mark not done
-/// go through the engine, their result shown through the bridge.
+/// What can be done with `key`, in `group` and marked done or not (`done`), wherever it is
+/// shown: the inbox's row, and the item in a text ([`crate::live`]). Open does `open`; the moves
+/// to the other groups, Mark done and Mark not done go through the engine, their result shown
+/// through the bridge.
 pub fn item_menu(
     engine: &Arc<Engine>,
     key: ItemKey,
+    group: Group,
     done: bool,
     open: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Menu {
-    let engine = Arc::clone(engine);
-    Menu::new()
+    let mut menu = Menu::new()
         .item(
             MenuItem::new(text("inbox.open"))
                 .icon(IconName::PanelRight)
                 .on_click(move |_, window, cx| open(window, cx)),
         )
-        .separator()
-        .item(
-            MenuItem::new(text(if done { "inbox.not_done" } else { "inbox.done" }))
-                .icon(IconName::Check)
-                .on_click(move |_, window, cx| {
-                    let key = key.clone();
-                    let call = if done {
-                        engine.reopen(key)
-                    } else {
-                        engine.mark_done(key, Origin::Click)
-                    };
-                    run(call, window, cx);
-                }),
-        )
+        .separator();
+    for (to, label, icon) in [
+        (Group::NeedsMe, "inbox.move.needs-me", IconName::Bell),
+        (Group::Later, "inbox.move.later", IconName::Clock),
+    ] {
+        if moves(group, to, done) {
+            let (engine, key) = (Arc::clone(engine), key.clone());
+            menu = menu.item(MenuItem::new(text(label)).icon(icon).on_click(move |_, window, cx| {
+                run(move_to(&engine, key.clone(), to, done), window, cx);
+            }));
+        }
+    }
+    let engine = Arc::clone(engine);
+    menu.item(
+        MenuItem::new(text(if done { "inbox.not_done" } else { "inbox.done" }))
+            .icon(IconName::Check)
+            .on_click(move |_, window, cx| run(move_to(&engine, key.clone(), Group::Done, done), window, cx)),
+    )
+}
+
+/// Whether moving an item from `from` (marked done or not: `done`) to `to` changes anything:
+/// Done always does (it marks done, or not done); a group it is in already does not, unless it
+/// is marked done (then it is in no other group).
+fn moves(from: Group, to: Group, done: bool) -> bool {
+    to == Group::Done || to != from || done
+}
+
+/// Moves `key` (marked done or not: `done`) to `group` by hand: Needs me and Later take it out of
+/// done; Done marks it done, or not done when it is.
+fn move_to(engine: &Engine, key: ItemKey, group: Group, done: bool) -> gargouille_engine::Handle<()> {
+    match group.care() {
+        Some(care) => engine.move_to(key, care),
+        None if done => engine.reopen(key),
+        None => engine.mark_done(key, Origin::Click),
+    }
 }
 
 /// Waits for `call`; tells what went wrong. What it changes shows through the bridge.
@@ -371,15 +438,28 @@ impl Render for InboxView {
             }
             grouped = grouped.group(part);
         }
-        div().id("inbox").size_full().child(grouped.keys(
-            &self.focus,
-            selected,
-            cx.listener(|view, &(group, place): &(usize, usize), _, cx| {
-                if let Some(key) = view.key_at(group, place, cx) {
-                    view.select(key, cx);
-                }
-            }),
-        ))
+        div()
+            .id("inbox")
+            .size_full()
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|view, _: &MoveToNeedsMe, window, cx| {
+                view.move_selected(Group::NeedsMe, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &MoveToLater, window, cx| {
+                view.move_selected(Group::Later, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &ToggleDone, window, cx| {
+                view.move_selected(Group::Done, window, cx);
+            }))
+            .child(grouped.keys(
+                &self.focus,
+                selected,
+                cx.listener(|view, &(group, place): &(usize, usize), _, cx| {
+                    if let Some(key) = view.key_at(group, place, cx) {
+                        view.select(key, cx);
+                    }
+                }),
+            ))
     }
 }
 

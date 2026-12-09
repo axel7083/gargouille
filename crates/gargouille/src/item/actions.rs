@@ -54,7 +54,7 @@ impl Input {
                 head_sha: head_sha.clone(),
                 message: (!written.is_empty()).then(|| written.to_owned()),
             }),
-            (Self::Reviewer, Action::RequestReview { .. }) if !written.trim_start_matches('@').is_empty() => {
+            (Self::Reviewer, Action::RequestReview { .. }) if gargouille_model::is_reviewer(written) => {
                 Some(Action::RequestReview {
                     reviewer: written.to_owned(),
                 })
@@ -404,6 +404,19 @@ mod tests {
             })
         );
         assert_eq!(Input::Reviewer.fill(&ask, "@"), None, "nobody named");
+        for malformed in ["@acme/", "@@core", "ada lovelace", "@acme/core/x"] {
+            assert_eq!(
+                Input::Reviewer.fill(&ask, malformed),
+                None,
+                "{malformed:?} names nobody"
+            );
+        }
+        assert_eq!(
+            Input::Reviewer.fill(&ask, "@acme/core-team"),
+            Some(Action::RequestReview {
+                reviewer: "@acme/core-team".into()
+            })
+        );
     }
 
     #[test]

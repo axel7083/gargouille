@@ -127,7 +127,13 @@ pub(crate) async fn perform(connector: &GitLabConnector, target: &Target, action
         } => {
             let mut body = serde_json::json!({ "sha": head_sha, "squash": *method == MergeMethod::Squash });
             if let Some(message) = message {
-                body["merge_commit_message"] = message.clone().into();
+                // A squash's commit is the squash's; the merge commit is another one.
+                let field = if *method == MergeMethod::Squash {
+                    "squash_commit_message"
+                } else {
+                    "merge_commit_message"
+                };
+                body[field] = message.clone().into();
             }
             Request::new(Method::Put, change("merge")?).json(body)
         }

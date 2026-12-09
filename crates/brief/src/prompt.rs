@@ -37,10 +37,12 @@ pub fn offered(actions: &[Action], sections: &[gargouille_model::Section]) -> Ve
             continue;
         }
         let (id, said): (String, &'static str) = match action {
-            // The user's own words, or someone the user names: never suggested.
-            Action::Comment { .. } | Action::Review { .. } | Action::RequestReview { .. } => continue,
-            // Where a ticket may move is the user's choice among its workflow's moves.
-            Action::Transition { .. } => continue,
+            // The user's own words, someone the user names, or where a ticket moves among its
+            // workflow's moves: the user's choice, never suggested.
+            Action::Comment { .. }
+            | Action::Review { .. }
+            | Action::RequestReview { .. }
+            | Action::Transition { .. } => continue,
             Action::AssignToMe => ("assign_to_me".into(), "assign it to the user"),
             Action::Close { with: None } => ("close".into(), "close the issue as completed"),
             Action::Close { with: Some(_) } => (

@@ -128,7 +128,15 @@ pub(crate) async fn issue(transport: &dyn Transport, host: &str, project: &str, 
     let (issue, notes, closing) = futures::try_join!(
         get::<api::Target>(transport, Request::get(base.clone())),
         notes(transport, &base),
-        get::<Vec<api::Closing>>(transport, Request::get(format!("{base}/closed_by"))),
+        async {
+            // The issue reads without them (merge requests turned off, a Guest): they only add a
+            // way to close it.
+            let closing = get::<Vec<api::Closing>>(transport, Request::get(format!("{base}/closed_by"))).await;
+            Ok(closing.unwrap_or_else(|error| {
+                tracing::debug!("the merge requests closing an issue are not read: {error}");
+                Vec::new()
+            }))
+        },
     )?;
     let closing: Vec<Link> = closing
         .into_iter()

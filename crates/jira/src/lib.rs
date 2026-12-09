@@ -362,7 +362,10 @@ impl Connector for JiraConnector {
                     });
                 }
                 Action::AssignToMe => {
-                    let me = self.me().await?.ok_or(Error::NotFound)?;
+                    // Whom the write token is: the read token may be another account's, and
+                    // what `me` keeps is the feeds' (the read token's).
+                    let writer: api::User = self.write.send(Request::get("/myself")).await?.json()?;
+                    let me = writer.id().ok_or(Error::NotFound)?.to_owned();
                     let body = match self.api {
                         Api::Cloud => serde_json::json!({ "accountId": me }),
                         Api::Server => serde_json::json!({ "name": me }),

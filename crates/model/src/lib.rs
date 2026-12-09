@@ -14,7 +14,7 @@ mod source;
 mod time;
 mod untrusted;
 
-pub use action::{Action, LineComment, MergeMethod, Side, Verdict};
+pub use action::{Action, LineComment, MergeMethod, Side, Verdict, is_reviewer};
 pub use feed::{FeedEntry, Reason};
 pub use item::{Care, Item, ItemState, ItemType, Label};
 pub use key::{ItemKey, ItemRef, KeyError};

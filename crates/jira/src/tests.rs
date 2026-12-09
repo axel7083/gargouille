@@ -585,24 +585,43 @@ fn a_ticket_moves_along_the_transitions_its_details_carry() {
 #[test]
 fn assign_to_me_names_the_account_as_each_api_does() {
     let (cloud, read, write) = connector_writing(Api::Cloud, true);
+    // The read token's account, asked (and kept) for the feeds; the write token's is another.
     read.on(
         Method::Get,
         "/myself",
-        ok(r#"{"accountId": "5b10ac", "displayName": "Me"}"#, &[]),
+        ok(r#"{"accountId": "reader", "displayName": "Bot"}"#, &[]),
     );
-    write.on(Method::Put, "/issue/KEY-1/assignee", status(204));
+    assert_eq!(block_on(cloud.me()).unwrap().as_deref(), Some("reader"));
+    write
+        .on(
+            Method::Get,
+            "/myself",
+            ok(r#"{"accountId": "5b10ac", "displayName": "Me"}"#, &[]),
+        )
+        .on(Method::Put, "/issue/KEY-1/assignee", status(204));
     block_on(cloud.perform(&on_ticket("KEY-1"), &gargouille_model::Action::AssignToMe)).unwrap();
-    assert_eq!(write.sent()[0].body, Some(serde_json::json!({"accountId": "5b10ac"})));
-
-    let (server, read, write) = connector_writing(Api::Server, true);
-    read.on(
-        Method::Get,
-        "/myself",
-        ok(r#"{"name": "grace", "displayName": "Grace"}"#, &[]),
+    assert_eq!(
+        write.sent()[1].body,
+        Some(serde_json::json!({"accountId": "5b10ac"})),
+        "assigned to whom writes, not to whom reads"
     );
-    write.on(Method::Put, "/issue/KEY-1/assignee", status(204));
+    assert_eq!(read.sent().len(), 1);
+    assert_eq!(
+        block_on(cloud.me()).unwrap().as_deref(),
+        Some("reader"),
+        "the feeds' account is still the read token's"
+    );
+
+    let (server, _, write) = connector_writing(Api::Server, true);
+    write
+        .on(
+            Method::Get,
+            "/myself",
+            ok(r#"{"name": "grace", "displayName": "Grace"}"#, &[]),
+        )
+        .on(Method::Put, "/issue/KEY-1/assignee", status(204));
     block_on(server.perform(&on_ticket("KEY-1"), &gargouille_model::Action::AssignToMe)).unwrap();
-    assert_eq!(write.sent()[0].body, Some(serde_json::json!({"name": "grace"})));
+    assert_eq!(write.sent()[1].body, Some(serde_json::json!({"name": "grace"})));
 }
 
 #[test]

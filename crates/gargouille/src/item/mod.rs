@@ -851,8 +851,15 @@ impl ItemPanel {
             .lines()
             .map(|line| format!("> {line}").trim_end().to_owned())
             .collect();
-        let reply = format!("{}\n\n@{author} ", quoted.join("\n"));
         let input = self.editor.read(cx).input().clone();
+        // What is written already stays: the reply goes after it.
+        let draft = input.read(cx).value().trim_end().to_owned();
+        let reply = format!("{}\n\n@{author} ", quoted.join("\n"));
+        let reply = if draft.is_empty() {
+            reply
+        } else {
+            format!("{draft}\n\n{reply}")
+        };
         input.update(cx, |input, cx| input.set_value(reply, window, cx));
         let focus = input.read(cx).focus_handle(cx);
         window.focus(&focus, cx);

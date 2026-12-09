@@ -1499,10 +1499,11 @@ fn a_briefs_actions_go_through_the_engine_asking_first_as_the_panel_does(cx: &mu
     // One write at a time: the next once the item is read again after it.
     wait_until(cx, window, |window, _| window.try_find("item-action-result").is_some());
     click(cx, window, "brief-action-1");
-    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    // Merging asks first, its commit message in the dialog.
+    wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_some());
     assert_eq!(performed(&fake).len(), 1, "merging asks first");
-    click(cx, window, "cancel");
-    wait_until(cx, window, |window, _| window.try_find("ok").is_none());
+    click(cx, window, dialog_action(0));
+    wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_none());
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(
         outcomes(cx, &workspace, 0),
@@ -1510,8 +1511,8 @@ fn a_briefs_actions_go_through_the_engine_asking_first_as_the_panel_does(cx: &mu
         "cancelled: not accepted"
     );
     click(cx, window, "brief-action-1");
-    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
-    click(cx, window, "ok");
+    wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_some());
+    click(cx, window, dialog_action(1));
     wait_until(cx, window, |_, _| performed(&fake).len() == 2);
     assert_eq!(performed(&fake)[1], squash());
     assert_eq!(
@@ -1937,6 +1938,24 @@ fn reply_quotes_the_comment_in_the_editor(cx: &mut TestAppContext) {
         comment_written(window).as_deref() == Some("> It crashes on start.\n> Every time.\n\n@grace ")
     });
     assert_eq!(performed(&fake), [], "nothing is posted before the user does");
+}
+
+#[gpui_kit::test]
+fn reply_keeps_what_is_already_written(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_issue(cx, &dir, &fake, closing_links(), issue_actions());
+    wait_until(cx, window, |window, _| window.try_find("comment-0-reply").is_some());
+    write_comment(cx, window, "A draft");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("comment-0", cx);
+        window.render_frame(cx);
+        window.click("comment-0-reply", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        comment_written(window).as_deref() == Some("A draft\n\n> It crashes on start.\n> Every time.\n\n@grace ")
+    });
 }
 
 #[gpui_kit::test]

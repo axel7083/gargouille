@@ -1360,3 +1360,63 @@ fn a_running_pipelines_jobs_are_its_steps_read_again() {
     assert_eq!(answer, Fetched::Unchanged, "nothing runs: nothing read");
     assert_eq!(read.sent().len(), 2);
 }
+
+#[test]
+fn an_issue_whose_closing_merge_requests_cannot_be_read_still_has_its_details() {
+    let (connector, read, _) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli/issues/4";
+    read.on(
+        Method::Get,
+        base,
+        ok(
+            r#"{"iid": 4, "title": "Crash", "state": "opened", "web_url": "https://gitlab.example.com/acme/tools/cli/-/issues/4",
+              "updated_at": "2026-11-02T08:00:00Z", "description": "It crashes."}"#,
+            &[],
+        ),
+    )
+    .on(Method::Get, &format!("{base}/notes"), ok("[]", &[]))
+    // Merge requests turned off in the project, or a Guest: refused.
+    .on(Method::Get, &format!("{base}/closed_by"), status(403));
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&issue(4), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    assert_eq!(
+        sections,
+        [
+            Section::Description("It crashes.".into()),
+            Section::Discussion(Vec::new()),
+        ]
+    );
+}
+
+#[test]
+fn a_squash_merge_takes_the_edited_message_as_the_squash_commits() {
+    let (connector, _, write) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli/merge_requests/12";
+    let merged = r#"{"iid": 12, "state": "merged"}"#;
+    write.on(Method::Put, &format!("{base}/merge"), ok(merged, &[])).on(
+        Method::Put,
+        &format!("{base}/merge"),
+        ok(merged, &[]),
+    );
+    let on = Target {
+        key: request(12),
+        thread: None,
+    };
+    let merge = |method| Action::Merge {
+        method,
+        head_sha: "abc123".into(),
+        message: Some("Cache the reader".into()),
+    };
+    block_on(connector.perform(&on, &merge(MergeMethod::Squash))).unwrap();
+    block_on(connector.perform(&on, &merge(MergeMethod::Merge))).unwrap();
+    let sent = write.sent();
+    assert_eq!(
+        sent[0].body,
+        Some(serde_json::json!({"sha": "abc123", "squash": true, "squash_commit_message": "Cache the reader"}))
+    );
+    assert_eq!(
+        sent[1].body,
+        Some(serde_json::json!({"sha": "abc123", "squash": false, "merge_commit_message": "Cache the reader"}))
+    );
+}

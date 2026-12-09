@@ -250,6 +250,9 @@ async fn people_and_state(
         }
         Action::RequestReview { reviewer } => {
             let reviewer = reviewer.trim();
+            if !gargouille_model::is_reviewer(reviewer) {
+                return Err(Error::Other(format!("not a login or a team: {reviewer:?}")));
+            }
             let body = match reviewer.strip_prefix('@') {
                 // `@acme/core` or `@core`: GitHub takes the team's slug.
                 Some(team) => {
@@ -258,9 +261,6 @@ async fn people_and_state(
                 }
                 None => serde_json::json!({ "reviewers": [reviewer] }),
             };
-            if reviewer.trim_start_matches('@').is_empty() {
-                return Err(Error::Other("nobody to ask for a review".to_owned()));
-            }
             send(
                 connector,
                 Request::new(Method::Post, format!("{repo}/pulls/{number}/requested_reviewers")).json(body),

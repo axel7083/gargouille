@@ -2331,6 +2331,9 @@ fn a_review_is_asked_of_a_person_or_a_team() {
     assert_eq!(sent[0].body, Some(serde_json::json!({"reviewers": ["ada"]})));
     assert_eq!(sent[1].body, Some(serde_json::json!({"team_reviewers": ["core"]})));
     assert!(ask(" ").is_err(), "nobody to ask");
+    for malformed in ["@acme/", "@@core", "@", "ada lovelace", "@acme/core/x", "../ada"] {
+        assert!(ask(malformed).is_err(), "{malformed:?} names nobody");
+    }
     assert!(matches!(
         block_on(connector.perform(&on_pull(issue(7)), &Action::RequestReview { reviewer: "ada".into() })),
         Err(Error::Unsupported)

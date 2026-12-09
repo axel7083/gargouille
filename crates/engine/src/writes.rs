@@ -67,6 +67,9 @@ pub(crate) fn perform(
         shared.publish(commit);
 
         let receipt = outcome?;
+        if changes_the_item(&action) {
+            read_again(&shared, connector.as_ref(), &key).await;
+        }
         for follow_up in receipt.follow_ups.clone() {
             // A failed follow-up is logged; it does not undo the write it follows.
             if let Err(error) = perform(Arc::clone(&shared), key.clone(), follow_up, Origin::FollowUp, Some(id)).await {
@@ -75,6 +78,39 @@ pub(crate) fn perform(
         }
         Ok(receipt)
     })
+}
+
+/// Whether `action` changes what the stored item says (its state): it is read again after it,
+/// or the panel would show it as it was until the next sync.
+fn changes_the_item(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Close { .. }
+            | Action::Transition { .. }
+            | Action::AssignToMe
+            | Action::Merge { .. }
+            | Action::ReadyForReview
+    )
+}
+
+/// Reads `key` again from its source and stores it, when the source can look it up; the write
+/// it follows stands either way.
+async fn read_again(shared: &Arc<Shared>, connector: &dyn gargouille_source::Connector, key: &ItemKey) {
+    let found = connector
+        .lookup(&gargouille_source::Lookup::Reference(key.clone()))
+        .await;
+    let item = match found {
+        Ok(items) => items.into_iter().find(|item| item.key == *key),
+        Err(error) => {
+            tracing::debug!(item = %key, "not read again after a write: {error}");
+            None
+        }
+    };
+    let Some(item) = item else { return };
+    match shared.store(move |store| store.write(|w| w.put_item(&item))).await {
+        Ok(((), commit)) => shared.publish(commit),
+        Err(error) => tracing::warn!(item = %key, "the item read again is not stored: {error}"),
+    }
 }
 
 /// Marks `key` done here at once (the inbox updates), then at its source when it can.

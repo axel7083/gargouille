@@ -134,6 +134,31 @@ pub enum MergeMethod {
     Rebase,
 }
 
+/// Whether `reviewer` names someone a review can be asked of: a login (`ada`), or a team as
+/// `@team` or `@org/team`; letters, digits, `-`, `_` and `.` only.
+#[must_use]
+pub fn is_reviewer(reviewer: &str) -> bool {
+    let name = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    match reviewer.strip_prefix('@') {
+        Some(team) => {
+            let mut parts = team.split('/');
+            let first = parts.next().unwrap_or_default();
+            match (parts.next(), parts.next()) {
+                (None, _) => name(first),
+                (Some(slug), None) => name(first) && name(slug),
+                (Some(_), Some(_)) => false,
+            }
+        }
+        None => name(reviewer),
+    }
+}
+
 impl Action {
     /// The name the write log and the CLI use.
     #[must_use]

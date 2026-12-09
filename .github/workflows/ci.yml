@@ -106,8 +106,14 @@ jobs:
       - name: Tests
         run: cargo nextest run --cargo-profile ci --workspace --all-features --locked
 
-  visual:
-    name: visual
+  # The goldens in 4 shards (every 4th story each), drawn at once; `visual`, the required check,
+  # passes when all of them did.
+  visual-shard:
+    name: visual (${{ matrix.shard }}/4)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     permissions:
@@ -125,15 +131,30 @@ jobs:
         with:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Golden images
-        run: cargo xtask visual --profile ci
+        run: cargo xtask visual --shard ${{ matrix.shard }}/4 --profile ci
       - name: Rendered images and differences
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: visual-images
+          name: visual-images-${{ matrix.shard }}
           path: target/tmp/visual
           if-no-files-found: ignore
           retention-days: 14
+
+  visual:
+    name: visual
+    needs: visual-shard
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every shard passed
+        env:
+          RESULT: ${{ needs.visual-shard.result }}
+        run: |
+          echo "visual shards: $RESULT"
+          test "$RESULT" = success
 
   smoke:
     name: smoke (ubuntu-26.04)

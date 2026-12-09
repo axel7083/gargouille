@@ -44,12 +44,27 @@ mod linux {
             .skip(1)
             .filter(|arg| !arg.starts_with('-') && !arg.chars().all(|character| character.is_ascii_digit()))
             .collect();
+        // `VISUAL_SHARD=k/n` (CI, `cargo xtask visual --shard k/n`): every n-th story from the k-th,
+        // light and dark together, so n jobs draw every story once between them.
+        let (shard, shards) = match std::env::var("VISUAL_SHARD") {
+            Err(_) => (1, 1),
+            Ok(value) => match shard(&value) {
+                Some(shard) => shard,
+                None => {
+                    println!("VISUAL_SHARD={value:?}: expected k/n, with 1 <= k <= n.");
+                    return ExitCode::FAILURE;
+                }
+            },
+        };
         let chosen: Vec<_> = stories()
             .into_iter()
+            .enumerate()
+            .filter(|(index, _)| index % shards == shard - 1)
+            .map(|(_, story)| story)
             .filter(|story| filters.is_empty() || filters.iter().any(|filter| story.name.contains(filter.as_str())))
             .collect();
         if chosen.is_empty() {
-            println!("No story's name holds {filters:?}.");
+            println!("No story's name holds {filters:?} in shard {shard}/{shards}.");
             return ExitCode::FAILURE;
         }
         let mut cx = headless_app();
@@ -71,8 +86,8 @@ mod linux {
                 }
             }
         }
-        // Orphan goldens only show when every story was drawn.
-        if filters.is_empty() {
+        // Orphan goldens only show when every story was drawn; with shards, the first one looks.
+        if filters.is_empty() && shard == 1 {
             let expected: Vec<String> = stories()
                 .iter()
                 .flat_map(|story| ["light", "dark"].map(|suffix| format!("{}-{suffix}.png", story.name)))
@@ -99,5 +114,12 @@ mod linux {
             Path::new(env!("CARGO_TARGET_TMPDIR")).join("visual").display()
         );
         ExitCode::FAILURE
+    }
+
+    /// `k/n` with 1 <= k <= n.
+    fn shard(value: &str) -> Option<(usize, usize)> {
+        let (shard, shards) = value.split_once('/')?;
+        let (shard, shards) = (shard.parse().ok()?, shards.parse().ok()?);
+        (1 <= shard && shard <= shards).then_some((shard, shards))
     }
 }

@@ -112,13 +112,15 @@ What makes an image reproducible:
 The comparison allows a difference of 2 per colour channel, and up to 16 pixels beyond it
 (`TOLERANCE` in `visual.rs`). On a mismatch, the rendered image goes to
 `target/tmp/visual/actual/` and the difference, with differing pixels in red, to
-`target/tmp/visual/diff/`. CI uploads both as the `visual-images` artifact.
+`target/tmp/visual/diff/`. CI draws the stories in four shards (`visual (k/4)`, every fourth
+story each: `cargo xtask visual --shard k/4`), and the `visual` check passes when all of them do;
+a failed shard uploads both as its `visual-images-<k>` artifact.
 
 ### Changing a component
 
 1. Change it, push, and let the `visual` job fail: it reports which images differ.
-2. Look at the `visual-images` artifact of that run (`actual/` and `diff/`).
-3. If the new images are right: `cargo xtask bless --from-run <run id>` copies them into
+2. Look at the `visual-images-<k>` artifacts of that run (`actual/` and `diff/`).
+3. If the new images are right: `cargo xtask bless --from-run <run id>` copies every shard's into
    `tests/goldens/` (it uses the [GitHub CLI](https://cli.github.com)). Commit them: a changed
    golden is reviewed like code.
 

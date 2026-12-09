@@ -55,7 +55,7 @@ impl TokenStore for Keys {
 pub(super) struct Provider {
     pub(super) openai: Replay,
     pub(super) anthropic: Replay,
-    reached: Mutex<Vec<(String, Option<Authorization>)>>,
+    pub(super) reached: Mutex<Vec<(String, Option<Authorization>)>>,
     /// When set, answers wait until it is `true`.
     gate: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
 }

@@ -70,8 +70,9 @@ the forms the provider was recorded speaking, with the provider's base URL in th
 convention (Anthropic's as stored, without `/v1`: the agent adds `/v1/messages` and `/v1/models`;
 OpenAI's with `/v1`: the agent adds `/models`, `/chat/completions`) and its key, from the
 keychain, in that form's header (`x-api-key` for Anthropic's, `Authorization: Bearer` for
-OpenAI's; none for a provider without a key). When it cannot be set (the provider is not in
-`providers.toml`, the agent does not advertise `providers`, they have no form in common, the agent
+OpenAI's; none for a provider without a key), over HTTPS or to this machine only, as Gargouille's
+own requests. When it cannot be set (the provider is not in `providers.toml`, a key would go over
+plain HTTP to another machine, the agent does not advertise `providers`, they have no form in common, the agent
 refuses it, or it does not answer within 20 s), the session does not start, and the error says
 why; Gargouille never falls back to the agent's own sign-in, which would send the work through
 another account than the one chosen. A provider agents use cannot be removed: choose another way

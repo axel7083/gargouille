@@ -364,3 +364,78 @@ fn the_agents_and_their_check_tell_how_each_reaches_its_model() {
         "{failure}"
     );
 }
+
+#[test]
+fn a_key_never_goes_to_another_machine_over_plain_http() {
+    let dir = TempDir::new();
+    std::fs::write(
+        dir.0.join("providers.toml"),
+        "version = 1\n\n[[provider]]\nid = \"company\"\nname = \"Company LiteLLM\"\nurl = \"http://llm.lan:4000\"\nforms = [\"anthropic\"]\n",
+    )
+    .unwrap();
+    let providers = claude_like().to_string();
+    let (engine, _) = self::engine(
+        &dir,
+        &["--protocol", "2", "--providers", providers.as_str()],
+        Some("company"),
+    );
+
+    let error = start(&engine, &dir.0).unwrap_err();
+
+    assert!(matches!(&error, Error::ProviderUnusable { .. }), "{error:?}");
+    assert!(error.to_string().contains("only sent over HTTPS"), "{error}");
+    assert_eq!(sets(&dir), Vec::<Json>::new(), "nothing sent to the agent");
+}
+
+#[test]
+fn the_provider_and_its_key_are_read_as_one_change_left_them() {
+    let dir = TempDir::new();
+    providers_file(&dir, "\"anthropic\"");
+    let providers = claude_like().to_string();
+    let (engine, _) = self::engine(
+        &dir,
+        &["--protocol", "2", "--providers", providers.as_str()],
+        Some("company"),
+    );
+    let engine = Arc::new(engine);
+
+    // A change to the provider holds the lock: the agent's provider waits for it to end.
+    let changing = block_on(engine.shared.providers_lock.lock());
+    let starting = std::thread::spawn({
+        let (engine, dir) = (Arc::clone(&engine), dir.0.clone());
+        move || start(&engine, &dir).map(|_| ())
+    });
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(sets(&dir), Vec::<Json>::new(), "not read while a change is under way");
+    drop(changing);
+
+    starting.join().unwrap().unwrap();
+    assert_eq!(sets(&dir).len(), 1);
+}
+
+#[test]
+fn a_provider_the_agent_refused_is_not_asked_for_its_models() {
+    let dir = TempDir::new();
+    providers_file(&dir, "\"anthropic\"");
+    let providers = claude_like().to_string();
+    let (engine, listing) = self::engine(
+        &dir,
+        &[
+            "--protocol",
+            "2",
+            "--providers",
+            providers.as_str(),
+            "--fail-provider-set",
+            "the gateway is down",
+        ],
+        Some("company"),
+    );
+
+    let ModelAccess::Provider(access) = block_on(engine.check_agent("fake".into())).unwrap().access else {
+        panic!("routed");
+    };
+
+    assert!(access.failure.is_some());
+    assert_eq!(access.models, Vec::<String>::new());
+    assert!(listing.reached.lock().unwrap().is_empty(), "not asked again");
+}

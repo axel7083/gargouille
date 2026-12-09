@@ -143,6 +143,22 @@ impl AgentsFile {
     ///
     /// When there is no such agent, or `provider` cannot be a provider's id.
     pub fn set_provider(&mut self, id: &str, provider: Option<&str>) -> Result<()> {
+        if let Some(provider) = provider
+            && !gargouille_llm::valid_id(provider)
+        {
+            return Err(Error::Config(format!(
+                "agents.toml: provider {provider:?} is not a provider's id (letters, digits, `-`, `_` and `.`)"
+            )));
+        }
+        // On a copy, taken whole once every step succeeded: a refusal changes nothing.
+        let mut changed = self.clone();
+        changed.provider_in_place(id, provider)?;
+        *self = changed;
+        Ok(())
+    }
+
+    /// [`AgentsFile::set_provider`], step by step: a step refused may leave earlier ones done.
+    fn provider_in_place(&mut self, id: &str, provider: Option<&str>) -> Result<()> {
         let config = self.config()?;
         let agent = config
             .agent(id)
@@ -173,7 +189,7 @@ impl AgentsFile {
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect(),
             })?;
-            return self.set_provider(id, provider);
+            return self.provider_in_place(id, provider);
         };
         let Some(Item::ArrayOfTables(tables)) = changed.get_mut("agent") else {
             unreachable!("found above");
@@ -427,6 +443,18 @@ mod tests {
         assert_eq!(AgentsConfig::load(&path).unwrap(), AgentsConfig::default());
         file.set_provider("codex", None).unwrap();
         assert_eq!(file.config().unwrap(), AgentsConfig::default(), "nothing to take off");
+    }
+
+    #[test]
+    fn a_provider_refused_leaves_the_file_as_it_was() {
+        let dir = TempDir::new();
+        let mut file = AgentsFile::open(&dir.0.join("agents.toml")).unwrap();
+        let before = file.document.to_string();
+
+        assert!(file.set_provider("claude", Some("not/an id")).is_err());
+
+        assert_eq!(file.document.to_string(), before, "the built-in agent is not written");
+        assert_eq!(file.config().unwrap(), AgentsConfig::default());
     }
 
     #[test]

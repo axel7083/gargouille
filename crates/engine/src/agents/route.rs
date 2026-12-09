@@ -84,7 +84,10 @@ fn unusable(agent: &AgentConfig, provider: &str, why: impl Into<String>) -> Erro
 }
 
 /// The provider `id` of `providers.toml`, and its key.
+/// Read under the providers' lock, as one change left them: never a URL with the key of another
+/// (an edit replaces the key, then the file).
 async fn configured(shared: &Shared, agent: &AgentConfig, id: &str) -> Result<(ProviderConfig, Option<ApiKey>)> {
+    let _changing = shared.providers_lock.lock().await;
     let config = crate::providers::config(shared).await?;
     let provider = config
         .provider(id)
@@ -103,6 +106,17 @@ async fn configured(shared: &Shared, agent: &AgentConfig, id: &str) -> Result<(P
 async fn resolve(shared: &Shared, agent: &AgentConfig, report: &AgentReport) -> Result<Option<Resolved>> {
     let Some(id) = &agent.provider else { return Ok(None) };
     let (provider, key) = configured(shared, agent, id).await?;
+    // As when Gargouille reaches it itself: a key goes over HTTPS, or to this machine.
+    if key.is_some() && !gargouille_source::http::key_may_go_to(&provider.url) {
+        return Err(unusable(
+            agent,
+            id,
+            format!(
+                "{} is not HTTPS: a key is only sent over HTTPS, or to this machine",
+                provider.url
+            ),
+        ));
+    }
     let Some(offered) = &report.providers else {
         let v1 = if report.deprecated_protocol() {
             ": it speaks ACP v1, deprecated"
@@ -224,10 +238,15 @@ pub(super) async fn access(shared: &Shared, agent: &str, connection: &Connection
         .err()
         .map(|error| error.to_string());
     let form = api_form(&resolved.setting.form).unwrap_or_else(|| unreachable!("one of Gargouille's forms"));
-    let listing = gargouille_llm::probe(shared.llm.as_ref(), &resolved.provider.url, resolved.key.as_ref()).await;
-    let models = match listing.form(form) {
-        gargouille_llm::FormTest::Speaks { models } => models.clone(),
-        _ => Vec::new(),
+    // Refused (its gateway down, say): not asked again, nor waited for a second time.
+    let models = if failure.is_some() {
+        Vec::new()
+    } else {
+        let listing = gargouille_llm::probe(shared.llm.as_ref(), &resolved.provider.url, resolved.key.as_ref()).await;
+        match listing.form(form) {
+            gargouille_llm::FormTest::Speaks { models } => models.clone(),
+            _ => Vec::new(),
+        }
     };
     Ok(ModelAccess::Provider(ProviderAccess {
         provider: resolved.provider.id.clone(),

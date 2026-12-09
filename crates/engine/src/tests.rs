@@ -67,6 +67,8 @@ struct Script {
     live_checks: Mutex<VecDeque<Result<Fetched<Vec<gargouille_model::Check>>, SourceError>>>,
     /// Each live read: the item, the validator it was given.
     live_read: Mutex<Vec<(ItemKey, Option<String>)>>,
+    /// What the connector offers to do on any item; `MarkDone` alone when `None`.
+    actions: Mutex<Option<Vec<Action>>>,
 }
 
 /// What a poll reports (each part's entries, and whether they are the whole feed), then its
@@ -201,7 +203,12 @@ impl Connector for FakeConnector {
     }
 
     fn actions(&self, _item: &Item, _sections: &[gargouille_model::Section]) -> Vec<Action> {
-        vec![Action::MarkDone]
+        self.0
+            .actions
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| vec![Action::MarkDone])
     }
 
     fn lookup<'a>(
@@ -535,19 +542,19 @@ fn a_poll_reaches_the_inbox_and_its_changes_are_published() {
     // The poll was stored before we subscribed or after: either way the store is the truth, and
     // a later change is published.
     futures::executor::block_on(engine.set_care(key(2), Some(Care::Later))).unwrap();
-    let commit = futures::executor::block_on(async {
-        loop {
-            let commit = changes.recv().await.unwrap();
-            if commit
-                .changes
-                .iter()
-                .any(|change| change.entity == gargouille_store::Entity::ItemState)
-            {
-                return commit;
+    let commit =
+        futures::executor::block_on(async {
+            loop {
+                let commit = changes.recv().await.unwrap();
+                // Item 1's brief is told as its own change too.
+                if commit.changes.iter().any(|change| {
+                    change.entity == gargouille_store::Entity::ItemState && change.key == key(2).to_string()
+                }) {
+                    return commit;
+                }
             }
-        }
-    });
-    assert_eq!(commit.changes[0].key, key(2).to_string());
+        });
+    assert_eq!(commit.changes.len(), 1);
 }
 
 #[test]
@@ -2370,6 +2377,7 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
 }
 
 mod background;
+mod briefs;
 mod context;
 mod details;
 mod git;

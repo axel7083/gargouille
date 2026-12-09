@@ -13,6 +13,7 @@
 //! The API is synchronous: the engine calls it from its runtime's blocking pool, never from a UI
 //! thread.
 
+mod briefs;
 mod llm_calls;
 mod read;
 mod repositories;
@@ -26,6 +27,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use gargouille_model::Revision;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior};
 
+pub use briefs::{BriefRow, NewBrief, OutcomeRow, WrittenRow};
 pub use llm_calls::{LlmCallRow, NewLlmCall, NewPrice, SpendRow};
 pub use read::{ConnectionRow, Details, EntryRow, FeedRow, Reader, Tier, UserState, WriteRow};
 pub use sessions::{NewSession, TERMINAL_OUTPUT_KEPT};
@@ -57,6 +59,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../sql/user/0007.sql"),
     include_str!("../sql/user/0008.sql"),
     include_str!("../sql/user/0009.sql"),
+    include_str!("../sql/user/0010.sql"),
 ];
 const READERS: usize = 3;
 
@@ -97,7 +100,7 @@ pub struct Change {
 pub enum Entity {
     /// An item from a source.
     Item,
-    /// What the user decided about an item.
+    /// What the user decided about an item, or what they are told of it (its brief).
     ItemState,
     /// A feed's entries or state.
     Feed,

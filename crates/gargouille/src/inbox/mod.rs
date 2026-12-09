@@ -382,7 +382,11 @@ impl InboxView {
         let menu_key = key.clone();
         ItemRow::new(ElementId::Name(id), row.item_type, row.state, row.title.clone())
             .when_some(source, ItemRow::source)
-            .meta(row.meta.clone())
+            // With a brief, it says why the item is here, after where it is.
+            .map(|item| match row.brief.clone() {
+                Some(brief) => item.reference(row.meta.clone()).brief(brief),
+                None => item.meta(row.meta.clone()),
+            })
             .selected(selected)
             .highlighted(selected && keyboard)
             .muted(muted(row))
@@ -642,6 +646,7 @@ mod tests {
             state: ItemState::Open,
             care,
             meta: SharedString::default(),
+            brief: None,
             done,
         }
     }

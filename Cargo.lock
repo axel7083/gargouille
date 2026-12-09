@@ -2511,12 +2511,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "gargouille-brief"
+version = "0.1.0"
+dependencies = [
+ "gargouille-llm",
+ "gargouille-model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "gargouille-engine"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "futures",
  "gargouille-agent",
+ "gargouille-brief",
  "gargouille-llm",
  "gargouille-model",
  "gargouille-platform",

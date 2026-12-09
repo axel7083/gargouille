@@ -1366,3 +1366,29 @@ session.error.not_running:
   en: No agent runs for this session. Resume it first.
 session.error.prompt:
   en: "The agent can't take this message: %{why}"
+brief.rule.review_requested:
+  en: your review is asked
+brief.rule.approval_reset:
+  en: your approval was reset by a push
+brief.rule.changes_requested:
+  en: changes are asked on your change
+brief.rule.checks_failed:
+  en: checks failed
+brief.rule.conflicts:
+  en: conflicts with its base
+brief.rule.ready_to_merge:
+  en: ready for you to merge
+brief.rule.waiting_on_reviewers:
+  en: waiting on its reviewers
+brief.author:
+  en: Gargouille
+brief.meta:
+  en: "brief · %{time}"
+brief.provenance:
+  en: "Only visible to you · written by %{model}"
+brief.up:
+  en: Good brief
+brief.down:
+  en: Bad brief
+brief.rated:
+  en: Rating kept.

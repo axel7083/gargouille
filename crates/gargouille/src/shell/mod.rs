@@ -1223,6 +1223,17 @@ impl Shell {
                     Some(conversation) => conversation.panel.clone().into_any_element(),
                     None => self.render_start(tab, cx).into_any_element(),
                 };
+                // Its brief, when the model wrote one, on top of the conversation.
+                let column = match ItemPanel::brief(&tab.panel, cx) {
+                    Some(brief) => div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .child(div().flex_shrink_0().pt(Space::Md).child(brief))
+                        .child(div().flex_1().min_h_0().child(column))
+                        .into_any_element(),
+                    None => column,
+                };
                 let mut first = vec![Listed {
                     key: key.clone(),
                     relation: None,

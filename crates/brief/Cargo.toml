@@ -1,0 +1,19 @@
+[package]
+name = "gargouille-brief"
+description = "Gargouille's briefs: the rules first, then the prompt and schema of a model call, then the guard on its answer. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+gargouille-model.workspace = true
+# The prompt and schema of a model call, and the schema check the guard runs again.
+gargouille-llm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

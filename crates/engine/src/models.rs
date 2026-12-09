@@ -33,6 +33,37 @@ pub(crate) async fn model(shared: &Shared, role: Role) -> Result<Option<ModelCho
 pub(crate) async fn complete(shared: Arc<Shared>, role: Role, prompt: Prompt, schema: Schema) -> Result<Value> {
     let config = providers::config(&shared).await?;
     let choice = config.models.for_role(role).cloned().ok_or(Error::NoModel(role))?;
+    call(&shared, role, &choice, prompt, schema).await.result
+}
+
+/// A call's answer, and the call it is recorded as (`llm_calls.call`) when an attempt was sent.
+pub(crate) struct Answer {
+    pub(crate) result: Result<Value>,
+    pub(crate) call: Option<i64>,
+}
+
+/// Asks `choice` (`role`'s model) `prompt` for one value matching `schema`; every attempt is
+/// recorded.
+pub(crate) async fn call(shared: &Shared, role: Role, choice: &ModelChoice, prompt: Prompt, schema: Schema) -> Answer {
+    match ask(shared, role, choice, prompt, schema).await {
+        Ok((result, call)) => Answer { result, call },
+        Err(error) => Answer {
+            result: Err(error),
+            call: None,
+        },
+    }
+}
+
+/// The call's answer and its record; `Err` when it could not be sent at all (its provider is no
+/// longer in `providers.toml`…).
+async fn ask(
+    shared: &Shared,
+    role: Role,
+    choice: &ModelChoice,
+    prompt: Prompt,
+    schema: Schema,
+) -> Result<(Result<Value>, Option<i64>)> {
+    let config = providers::config(shared).await?;
     // `[models]` names only providers of the file: one that is not is left out when read.
     let provider = config
         .provider(&choice.provider)
@@ -87,16 +118,21 @@ pub(crate) async fn complete(shared: Arc<Shared>, role: Role, prompt: Prompt, sc
             error: attempt.error.clone(),
         })
         .collect();
+    let mut recorded = None;
     if !attempts.is_empty() {
         // The answer is not lost for a record that could not be written: the log says so.
-        if let Err(error) = shared
+        match shared
             .store(move |store| store.write(|w| w.record_llm_call(&attempts)))
             .await
         {
-            tracing::warn!("a model call of {role} could not be recorded: {error}");
+            Ok((call, _)) => recorded = Some(call),
+            Err(error) => tracing::warn!("a model call of {role} could not be recorded: {error}"),
         }
     }
-    called.result.map(|completion| completion.value).map_err(Error::Model)
+    Ok((
+        called.result.map(|completion| completion.value).map_err(Error::Model),
+        recorded,
+    ))
 }
 
 pub(crate) async fn spend(shared: &Shared, since: Timestamp, offset_seconds: i32) -> Result<Vec<SpendRow>> {

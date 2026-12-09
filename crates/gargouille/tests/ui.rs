@@ -511,6 +511,10 @@ impl Transport for FakeProvider {
                 &[],
             ),
             "https://llm.example.com" => answer_ok(r#"{"data":[{"id":"a"},{"id":"b"},{"id":"c"}]}"#, &[]),
+            // A brief, written by the local model.
+            "http://localhost:11434" if request.path.ends_with("/v1/chat/completions") => {
+                answer_ok(&chat_completion(BRIEF_ANSWER), &[])
+            }
             "http://localhost:11434" if anthropic => answer_status(404),
             "http://localhost:11434" => answer_ok(r#"{"data":[{"id":"small"}]}"#, &[]),
             _ => {
@@ -520,6 +524,21 @@ impl Transport for FakeProvider {
         Box::pin(async move { check(response) })
     }
 }
+
+/// What the local model writes of an item: a brief suggesting to rerun the failed checks, then to
+/// merge.
+const BRIEF_ANSWER: &str = r#"{"title":"Checks failed on a renamed task","body":"The lint job calls a task the last commit renamed.","why":"Why it is here: your review is asked.","group":"needs_you","actions":[{"id":"rerun_failed","primary":true},{"id":"merge_squash","primary":false}]}"#;
+
+/// `content`, as OpenAI's form answers a chat completion.
+fn chat_completion(content: &str) -> String {
+    format!(
+        r#"{{"choices":[{{"index":0,"message":{{"role":"assistant","content":"{}"}},"finish_reason":"stop"}}],"usage":{{"prompt_tokens":900,"completion_tokens":80}}}}"#,
+        content.replace('"', "\\\"")
+    )
+}
+
+/// `providers.toml` giving briefs to the local model (no key).
+const BRIEF_PROVIDERS: &str = "version = 1\n\n[[provider]]\nid = \"local\"\nname = \"Local\"\nurl = \"http://localhost:11434\"\nforms = [\"openai\"]\n\n[models]\nbrief = { provider = \"local\", model = \"small\" }\n";
 
 struct TempDir(PathBuf);
 
@@ -1334,6 +1353,204 @@ fn the_failed_checks_run_again_without_asking(cx: &mut TestAppContext) {
     });
 }
 
+/// [`actionable_details`], the user's review asked: it needs them.
+fn asked_details() -> Vec<Section> {
+    actionable_details()
+        .into_iter()
+        .map(|section| match section {
+            Section::Reviews(mut reviews) => {
+                reviews.push(gargouille_model::Review {
+                    reviewer: "me".into(),
+                    state: gargouille_model::ReviewState::Requested,
+                    body: None,
+                    at: None,
+                    mine: true,
+                    outdated: false,
+                });
+                Section::Reviews(reviews)
+            }
+            other => other,
+        })
+        .collect()
+}
+
+/// Opens pull request 1, the user's review asked, in its tab; its brief written by the local
+/// model when `briefs`, by the rules alone otherwise.
+fn open_asked(
+    cx: &mut TestAppContext,
+    dir: &TempDir,
+    fake: &Arc<Fake>,
+    briefs: bool,
+) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>) {
+    if briefs {
+        std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    }
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(asked_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let (window, workspace) = open_workspace(cx, setup(dir, fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find("brief").is_some() == briefs && window.try_find("item-action-rerun_failed").is_some()
+    });
+    (window, workspace)
+}
+
+/// [`open_asked`], with briefs.
+fn open_with_brief(
+    cx: &mut TestAppContext,
+    dir: &TempDir,
+    fake: &Arc<Fake>,
+) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>) {
+    open_asked(cx, dir, fake, true)
+}
+
+/// Waits (5 s at most) until the user did `count` things with the briefs of item 1, as the
+/// engine recorded them (a brief replaced with nothing done left out); returns each one's kind and
+/// detail.
+fn outcomes(
+    cx: &mut TestAppContext,
+    workspace: &gpui_kit::Entity<Workspace>,
+    count: usize,
+) -> Vec<(String, Option<String>)> {
+    let engine = cx.update(|cx| Arc::clone(workspace.read(cx).engine().expect("the engine started")));
+    for _ in 0..500 {
+        cx.run_until_parked();
+        let brief = futures::executor::block_on(engine.item(key(1)))
+            .unwrap()
+            .and_then(|view| view.row.brief)
+            .expect("item 1 has a brief");
+        // Item 1's briefs, the earlier ones too (the one shown may have been replaced since: its
+        // details read): its only ones.
+        let outcomes: Vec<(String, Option<String>)> = (1..=brief.id)
+            .flat_map(|id| futures::executor::block_on(engine.outcomes(id)).unwrap())
+            .filter(|outcome| outcome.kind != "ignored")
+            .map(|outcome| (outcome.kind, outcome.detail))
+            .collect();
+        if outcomes.len() >= count {
+            return outcomes;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the brief's outcomes were never recorded");
+}
+
+#[gpui_kit::test]
+fn a_brief_tops_the_items_conversation_and_its_row_says_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, _) = open_with_brief(cx, &dir, &fake);
+    cx.update_window(window, |_, window, _| {
+        let brief = window.find("brief");
+        assert_eq!(brief.role(), Some(Role::Article));
+        assert_eq!(brief.label(), Some("Checks failed on a renamed task"));
+        assert!(
+            brief
+                .path()
+                .iter()
+                .any(|part| part == &gpui_kit::ElementId::from("document")),
+            "in the page's reading column"
+        );
+        assert!(
+            !brief
+                .path()
+                .iter()
+                .any(|part| part == &gpui_kit::ElementId::from("item-header")),
+            "not in the margin"
+        );
+        let action = |at: usize| window.find(format!("brief-action-{at}"));
+        assert_eq!(action(0).label(), Some("Run the failed ones again"));
+        assert_eq!(action(1).label(), Some("Squash and merge"));
+        assert_eq!(
+            window.find((gpui_kit::ElementId::from("brief"), "up")).label(),
+            Some("Good brief")
+        );
+        assert_eq!(
+            window.find((gpui_kit::ElementId::from("brief"), "down")).label(),
+            Some("Bad brief")
+        );
+    })
+    .unwrap();
+    // Its row says it after where the item is, in place of the reason.
+    wait_until(cx, window, |window, _| {
+        written_by(window, (row_id(1), "brief")).as_deref() == Some("· Checks failed on a renamed task")
+    });
+    assert_eq!(performed(&fake), [], "nothing is written before a click");
+}
+
+#[gpui_kit::test]
+fn a_briefs_actions_go_through_the_engine_asking_first_as_the_panel_does(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_with_brief(cx, &dir, &fake);
+
+    click(cx, window, "brief-action-0");
+    wait_until(cx, window, |_, _| {
+        performed(&fake) == [Action::RerunFailed { run_id: "900".into() }]
+    });
+    // One write at a time: the next once the item is read again after it.
+    wait_until(cx, window, |window, _| window.try_find("item-action-result").is_some());
+    click(cx, window, "brief-action-1");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    assert_eq!(performed(&fake).len(), 1, "merging asks first");
+    click(cx, window, "cancel");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_none());
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        outcomes(cx, &workspace, 0),
+        [("accepted".to_owned(), Some("rerun_failed".to_owned()))],
+        "cancelled: not accepted"
+    );
+    click(cx, window, "brief-action-1");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    click(cx, window, "ok");
+    wait_until(cx, window, |_, _| performed(&fake).len() == 2);
+    assert_eq!(performed(&fake)[1], squash());
+    assert_eq!(
+        outcomes(cx, &workspace, 2),
+        [
+            ("accepted".to_owned(), Some("rerun_failed".to_owned())),
+            ("accepted".to_owned(), Some("merge".to_owned()))
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn a_briefs_rating_is_recorded(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_with_brief(cx, &dir, &fake);
+    click(cx, window, (gpui_kit::ElementId::from("brief"), "up"));
+    wait_until(cx, window, |window, _| {
+        said_by(window, "item-action-result").as_deref() == Some("Rating kept.")
+    });
+    click(cx, window, (gpui_kit::ElementId::from("brief"), "down"));
+    assert_eq!(
+        outcomes(cx, &workspace, 2),
+        [("up".to_owned(), None), ("down".to_owned(), None)]
+    );
+    assert_eq!(performed(&fake), [], "a rating writes nothing at the source");
+}
+
+#[gpui_kit::test]
+fn without_a_model_an_item_has_no_brief_card(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, _) = open_asked(cx, &dir, &fake, false);
+    // The rules ran: the row says what they found; no card was written.
+    wait_until(cx, window, |window, _| {
+        written_by(window, (row_id(1), "brief")).as_deref() == Some("· your review is asked")
+    });
+    cx.update_window(window, |_, window, _| assert!(window.try_find("brief").is_none()))
+        .unwrap();
+}
+
+/// The text written by the element `id`, when it is drawn.
+fn written_by(window: &Window, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
+    let id = id.into();
+    gpui_kit::base::test_support::texts(window)
+        .into_iter()
+        .find(|text| text.path().last() == Some(&id))
+        .map(|text| text.text().to_owned())
+}
+
 #[gpui_kit::test]
 fn what_the_source_refused_shows_in_the_margin_and_a_comment_stays_written(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -1651,6 +1868,7 @@ fn ten_thousand_rows_draw_a_page_at_a_time(cx: &mut TestAppContext) {
             state: ItemState::Open,
             care: Care::NeedsMe,
             meta: "acme/widget · review requested".into(),
+            brief: None,
             done: false,
         })
         .collect();

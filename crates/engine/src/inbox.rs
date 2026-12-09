@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use gargouille_model::{Action, Care, Item, ItemKey, Reason, Review, Section, Timestamp};
-use gargouille_store::{EntryRow, Store};
+use gargouille_store::{BriefRow, EntryRow, Store};
 
 use crate::attention::{self, Facts, ReviewFacts, Why};
+use crate::briefs::ItemBrief;
 use crate::search::Search;
 use crate::{Result, Shared};
 
@@ -37,6 +38,10 @@ pub struct InboxRow {
     pub done: bool,
     /// The feeds it is in.
     pub feeds: Vec<String>,
+    /// The user opened it: a feed says so, or its author is the connection's account.
+    pub by_me: bool,
+    /// Its brief, when one holds for it as it is now (see [`crate::Engine::record_outcome`]).
+    pub brief: Option<ItemBrief>,
 }
 
 impl InboxRow {
@@ -55,6 +60,8 @@ pub(crate) struct Known {
     reviews: HashMap<ItemKey, (Timestamp, Vec<Review>)>,
     /// Who the user is, by connection.
     logins: HashMap<String, String>,
+    /// Each item's latest brief.
+    pub(crate) briefs: HashMap<ItemKey, BriefRow>,
 }
 
 impl Known {
@@ -70,6 +77,7 @@ impl Known {
                 Self {
                     reviews: r.reviews()?,
                     logins,
+                    briefs: r.latest_briefs()?,
                 },
             ))
         })
@@ -209,9 +217,17 @@ pub(crate) fn merge(entries: Vec<EntryRow>, known: &Known) -> Vec<InboxRow> {
             {
                 merged.reasons.push(reason);
             }
+            merged.by_me |= by_me;
             // The strongest care wins; on a tie, what the reviews say rather than a feed's reason.
             let rank = (attention::rank(attention.care), attention.why.is_some());
             if rank > (attention::rank(merged.care), merged.why.is_some()) {
+                if attention.care == Care::NeedsMe && merged.brief.is_none() {
+                    merged.brief = known
+                        .briefs
+                        .get(&merged.item.key)
+                        .filter(|brief| brief.version >= merged.item.updated_at)
+                        .and_then(ItemBrief::of);
+                }
                 merged.care = attention.care;
                 merged.reason = row.reason;
                 merged.why = attention.why;
@@ -219,7 +235,16 @@ pub(crate) fn merge(entries: Vec<EntryRow>, known: &Known) -> Vec<InboxRow> {
             continue;
         }
         index.insert(row.item.key.clone(), rows.len());
+        // A brief is written of what needs the user, and holds for the item as it was then (or
+        // since confirmed).
+        let brief = known
+            .briefs
+            .get(&row.item.key)
+            .filter(|brief| brief.version >= row.item.updated_at && attention.care == Care::NeedsMe)
+            .and_then(ItemBrief::of);
         rows.push(InboxRow {
+            by_me,
+            brief,
             done: row.state.is_done(row.item.updated_at),
             item: row.item,
             care: attention.care,
@@ -283,6 +308,7 @@ mod tests {
         let known = Known {
             reviews: HashMap::from([(key, (Timestamp(100), vec![given]))]),
             logins: HashMap::new(),
+            briefs: HashMap::new(),
         };
         // Both Later: a feed watching it, and the review request I answered.
         let rows = merge(

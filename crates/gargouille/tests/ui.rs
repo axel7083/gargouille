@@ -6846,6 +6846,15 @@ fn open_work_form(cx: &mut TestAppContext, window: AnyWindowHandle) {
     });
 }
 
+/// Whether `a` and `b` are the same folder, however each is written: git writes `C:/…`, a
+/// temporary folder may be named by its short name (`RUNNER~1`) on Windows.
+fn same_place(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Where Gargouille clones `acme/widget` of the fake connection, under `dir`.
 fn own_clone(dir: &TempDir) -> PathBuf {
     dir.0.join("clones").join("fake").join("acme").join("widget")
@@ -6905,7 +6914,11 @@ fn an_empty_folder_starts_in_the_clone_already_there(cx: &mut TestAppContext) {
     let worktree = futures::executor::block_on(engine(cx, &workspace).worktree(key))
         .unwrap()
         .unwrap();
-    assert_eq!(worktree.clone, std::fs::canonicalize(own_clone(&dir)).unwrap());
+    assert!(
+        same_place(&worktree.clone, &own_clone(&dir)),
+        "{}",
+        worktree.clone.display()
+    );
 }
 
 /// Start with no agent that can start (none configured but the built-in ones, none installed)
@@ -7074,7 +7087,7 @@ fn a_new_session_clones_its_repository_on_demand(cx: &mut TestAppContext) {
         .unwrap()
         .expect("it works in a worktree");
     assert!(
-        worktree.clone.starts_with(&dir.0) && worktree.clone.ends_with("clones/fake/acme/widget"),
+        same_place(&worktree.clone, &own_clone(&dir)),
         "{}",
         worktree.clone.display()
     );
@@ -7086,10 +7099,10 @@ fn a_new_session_clones_its_repository_on_demand(cx: &mut TestAppContext) {
 
     // Next time: found.
     open_form(cx);
-    let clone = worktree.clone.display().to_string();
     wait_until(cx, window, |window, _| painted(window).contains("Cloned in"));
     cx.update_window(window, |_, window, _| {
-        assert_eq!(value_in(window, "new-session-folder-input"), clone);
+        let shown = value_in(window, "new-session-folder-input");
+        assert!(same_place(Path::new(&shown), &worktree.clone), "{shown}");
         assert!(window.try_find("new-session-clone").is_none());
     })
     .unwrap();

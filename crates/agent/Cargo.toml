@@ -16,8 +16,13 @@ recorder = ["dep:regex", "dep:serde"]
 
 [dependencies]
 # `unstable_protocol_v2`: the v2 adapter (`v2`); v2 is always asked for while in Preview, v1 the
-# deprecated fallback.
-agent-client-protocol = { workspace = true, features = ["unstable_protocol_v2"] }
+# deprecated fallback. `unstable_auth_status` (Preview) and `unstable_llm_providers` (Draft): an
+# agent's sign-in state and accounts, and its LLM providers, over v2 only.
+agent-client-protocol = { workspace = true, features = [
+  "unstable_auth_status",
+  "unstable_llm_providers",
+  "unstable_protocol_v2",
+] }
 # Images, audio and binary resources in prompts, as ACP sends them.
 base64.workspace = true
 gargouille-model.workspace = true

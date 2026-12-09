@@ -20,7 +20,8 @@
 //!   the store keeps of a terminal ([`TERMINAL_OUTPUT_KEPT`]), the oldest chunks are let go as
 //!   they come, only counted: the queue never holds more of a terminal's output than is kept;
 //! - the session's latest background list replaces the one queued, where it is;
-//! - updates that change nothing stored (`SessionState::Running` and `Unknown`, `Update::Other`)
+//! - updates that change nothing stored (`SessionState::Running` and `Unknown`, `Update::Other`,
+//!   an agent's `Update::SignInStatus`, about no session and never stored)
 //!   are not queued: they wake nothing.
 //!
 //! **Sub-agents.** A sub-agent's announcement creates its session under its parent's, in order
@@ -646,7 +647,7 @@ impl Queue {
     pub(crate) fn update(&self, session: SessionKey, update: Arc<Update>) {
         if matches!(
             *update,
-            Update::State(SessionState::Running | SessionState::Unknown) | Update::Other
+            Update::State(SessionState::Running | SessionState::Unknown) | Update::Other | Update::SignInStatus(_)
         ) {
             return;
         }

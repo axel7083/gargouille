@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gargouille_model::agent::{
-    AgentFailure, AgentReport, AgentSession, CloseReason, ConfigError, ConfigOption, ConfigValue, Event,
-    PermissionAnswer, PromptContent, QuestionAnswer, RequestId, SessionId, SignInKind, StopReason, TurnError,
+    AgentFailure, AgentProvider, AgentReport, AgentSession, CloseReason, ConfigError, ConfigOption, ConfigValue, Event,
+    PermissionAnswer, PromptContent, ProviderForm, ProviderSetting, QuestionAnswer, RequestId, SessionId, SignInKind,
+    SignInStatus, StopReason, TurnError,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -186,6 +187,79 @@ impl Connection {
         }
         let signed_out = self.wire.logout().await;
         self.explain(signed_out).await
+    }
+
+    /// Asks the agent again whether it is signed in, and its accounts (`auth/status`): after
+    /// signing in, say. [`AgentReport::sign_in_status`] has its answer at `initialize`; its
+    /// changes come as [`Update::SignInStatus`](gargouille_model::agent::Update::SignInStatus).
+    /// The accounts are for display only: never logged, never an identifier.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentFailure::Unsupported`] when the agent did not advertise `auth.status`, or speaks ACP
+    /// v1 (deprecated: new features are v2's only): nothing is sent. The agent's failure.
+    pub async fn sign_in_status(&self) -> Result<SignInStatus> {
+        if self.report.sign_in_status.is_none() {
+            return Err(self.not_advertised("telling its sign-in state"));
+        }
+        let status = self.wire.sign_in_status().await;
+        self.explain(status).await
+    }
+
+    /// Asks the agent again for its LLM providers (`providers/list`): where each sends requests
+    /// now, never its headers. [`AgentReport::providers`] has them as at `initialize`.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentFailure::Unsupported`] when the agent did not advertise `providers`, or speaks ACP
+    /// v1 (deprecated): nothing is sent. The agent's failure.
+    pub async fn list_providers(&self) -> Result<Vec<AgentProvider>> {
+        if self.report.providers.is_none() {
+            return Err(self.not_advertised("listing LLM providers"));
+        }
+        let providers = self.wire.list_providers().await;
+        self.explain(providers).await
+    }
+
+    /// Sets provider [`ProviderSetting::provider`] of the agent (`providers/set`): its API form,
+    /// base URL and whole header map, replacing what it had. The agent keeps it for its process
+    /// only: it is set again each time the agent starts, before any session. The agent may check
+    /// the provider meanwhile (its models listed, for one): this resolves once it answered. The
+    /// headers' values are never logged, nor in an error.
+    ///
+    /// # Errors
+    ///
+    /// [`AgentFailure::Unsupported`] when the agent did not advertise `providers` (or speaks ACP
+    /// v1, deprecated), did not list the provider at `initialize`, the provider does not take the
+    /// form, or the form is one of a later version ([`ProviderForm::Other`]): nothing is sent. [`AgentFailure::ProviderRefused`] when the agent refuses it or
+    /// cannot use it (its gateway unreachable, failing, or not answering in time, say): the
+    /// provider is not set. Another failure when the agent stopped.
+    pub async fn set_provider(&self, setting: &ProviderSetting) -> Result<()> {
+        let Some(providers) = &self.report.providers else {
+            return Err(self.not_advertised("setting an LLM provider"));
+        };
+        let provider = providers
+            .iter()
+            .find(|provider| provider.id == setting.provider)
+            .ok_or_else(|| unsupported(format!("an LLM provider {:?}: it does not list it", setting.provider)))?;
+        // A form of a later version is shown, never set: what it means is not known here.
+        if matches!(setting.form, ProviderForm::Other(_)) || !provider.forms.contains(&setting.form) {
+            return Err(unsupported(format!(
+                "the API form {} for LLM provider {:?}",
+                setting.form, setting.provider
+            )));
+        }
+        let set = self.wire.set_provider(setting).await;
+        self.explain(set).await
+    }
+
+    /// `what` is not advertised: unsupported, or ACP v2's only for an agent speaking v1.
+    fn not_advertised(&self, what: &str) -> Error {
+        if self.report.deprecated_protocol() {
+            crate::wire::v2_only(what)
+        } else {
+            unsupported(what)
+        }
     }
 
     /// Opens a session in `folder`, with nothing else ([`SessionSetup::default`]): as

@@ -1458,6 +1458,7 @@ impl Writer<'_> {
             }
             Update::State(SessionState::Running | SessionState::Unknown)
             | Update::Other
+            | Update::SignInStatus(_)
             | Update::Message(_)
             | Update::ToolCall(_)
             | Update::Plan { .. }

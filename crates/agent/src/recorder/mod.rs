@@ -21,7 +21,9 @@
 //! (`-32602`), as Gargouille does. Other requests from the agent are answered "method not found".
 //!
 //! It asks for ACP v2, as Gargouille does: an agent answering 1 is asked again in v1 (the
-//! deprecated fallback), and recorded in v1 from then on. A v2 turn ends with the agent's `idle`
+//! deprecated fallback), and recorded in v1 from then on. Over v2 it then asks the agent's
+//! sign-in state (`auth/status`) and its LLM providers (`providers/list`) when it advertised them,
+//! as Gargouille does; it never sets a provider. A v2 turn ends with the agent's `idle`
 //! state, not with the prompt's answer (its message's id).
 //!
 //! The client advertises what Gargouille will handle, so recordings cover it: over v1, plans,
@@ -55,7 +57,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
 
-pub use scrub::{HOME, HOST, Machine, SECRET, Scrubber, Summary, USER};
+pub use scrub::{ACCOUNT, HOME, HOST, Machine, SECRET, Scrubber, Summary, USER};
 
 use gargouille_model::agent::{PromptContent, PromptSupport};
 
@@ -424,7 +426,9 @@ impl Client<'_> {
             .await?
             .map_err(|error| refused("initialize", &error))?;
         if initialized["protocolVersion"] == json!(2) {
-            return self.initialized_v2(agent, &initialized);
+            let agent = self.initialized_v2(agent, &initialized)?;
+            self.sign_in_and_providers(&initialized).await?;
+            return Ok(agent);
         }
         if initialized["protocolVersion"] != json!(1) {
             return Err(io::Error::other(format!(
@@ -528,6 +532,29 @@ impl Client<'_> {
             .pointer("/capabilities/session")
             .is_some_and(|session| !session.is_null());
         Ok((info, sessions, sessions))
+    }
+
+    /// The agent's sign-in state and LLM providers, each when advertised, as Gargouille asks them
+    /// after `initialize` (v2): shown without who the accounts belong to.
+    async fn sign_in_and_providers(&mut self, initialized: &Value) -> io::Result<()> {
+        let advertised = |pointer: &str| initialized.pointer(pointer).is_some_and(|marker| !marker.is_null());
+        if advertised("/capabilities/auth/status") {
+            let request = agent_client_protocol::v2::schema::AuthStatusRequest::new();
+            match self.call("auth/status", to_value(&request), false).await? {
+                Ok(status) => self
+                    .show
+                    .line(&format!("[sign-in] {} {:?}", status["state"], labels(&status)))?,
+                Err(error) => self.show.line(&format!("[error] auth/status: {error}"))?,
+            }
+        }
+        if advertised("/capabilities/providers") {
+            let request = agent_client_protocol::v2::schema::ListProvidersRequest::new();
+            match self.call("providers/list", to_value(&request), false).await? {
+                Ok(listed) => self.show.line(&format!("[providers] {}", listed["providers"]))?,
+                Err(error) => self.show.line(&format!("[error] providers/list: {error}"))?,
+            }
+        }
+        Ok(())
     }
 
     /// A v2 prompt: answered once inserted; the turn ends with the session's `idle` state (once
@@ -794,6 +821,10 @@ impl Client<'_> {
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         match recording::kind(&message) {
             Kind::Notification if method == "session/update" => self.show.update(&params["update"])?,
+            Kind::Notification if method == "auth/status_update" => {
+                self.show
+                    .line(&format!("[sign-in] {} {:?}", params["state"], labels(&params)))?;
+            }
             Kind::Notification => self.show.line(&format!("[{method}] {params}"))?,
             Kind::Response => self.show.line(&format!("[a response to no request] {message}"))?,
             Kind::Request => {
@@ -978,6 +1009,16 @@ impl Client<'_> {
 fn message(line: Option<String>) -> io::Result<Value> {
     let line = line.ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "the agent stopped"))?;
     Ok(serde_json::from_str(&line).unwrap_or(Value::String(line)))
+}
+
+/// The labels of the accounts of a sign-in state: who they belong to is not shown.
+fn labels(status: &Value) -> Vec<&str> {
+    status["accounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|account| account["label"].as_str())
+        .collect()
 }
 
 fn to_value(value: &impl serde::Serialize) -> Value {

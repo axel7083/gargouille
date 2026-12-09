@@ -1141,6 +1141,50 @@ fn checking_an_agent_tells_what_it_said_about_itself() {
     assert!(report.sign_out);
     let methods: Vec<&str> = report.sign_in.iter().map(|method| method.id.as_str()).collect();
     assert_eq!(methods, ["fake-login", "fake-terminal"]);
+    // Neither advertised.
+    assert_eq!(report.sign_in_status, None);
+    assert_eq!(report.providers, None);
+}
+
+#[test]
+fn checking_an_agent_tells_its_sign_in_state_and_providers_when_it_advertises_them() {
+    use gargouille_model::agent::{AgentProvider, ProviderForm, ProviderRoute, SignInState, SignInStatus};
+
+    let dir = TempDir::new();
+    let providers = r#"[{"providerId":"main","supported":["anthropic"],"required":true,"current":{"apiType":"anthropic","baseUrl":"https://api.anthropic.com"}}]"#;
+    let engine = start_with_fake_agent(
+        &dir,
+        &[
+            "--protocol",
+            "2",
+            "--auth-status",
+            r#"{"state":"not_required"}"#,
+            "--providers",
+            providers,
+        ],
+    );
+
+    let report = futures::executor::block_on(engine.check_agent("fake".into())).unwrap();
+
+    assert_eq!(
+        report.sign_in_status,
+        Some(SignInStatus {
+            state: SignInState::NotRequired,
+            accounts: Vec::new(),
+        })
+    );
+    assert_eq!(
+        report.providers,
+        Some(vec![AgentProvider {
+            id: "main".into(),
+            forms: vec![ProviderForm::Anthropic],
+            required: true,
+            current: Some(ProviderRoute {
+                form: ProviderForm::Anthropic,
+                base_url: "https://api.anthropic.com".into(),
+            }),
+        }])
+    );
 }
 
 #[test]

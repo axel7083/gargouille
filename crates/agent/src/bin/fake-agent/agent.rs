@@ -58,6 +58,8 @@
 //! - `tools-left`: tool call `tool-1` in progress, never ended, then `EndTurn`;
 //! - `tools-late`: tool call `tool-1` in progress, waits for the turn to be cancelled, then tells
 //!   it in progress again (late) and ends `Cancelled`;
+//! - `sign-in-changed`: tells its sign-in state changed ([`Auth::status_update`]), says `told`
+//!   (`nothing to tell` without one);
 //! - `subagents`, `subagent-ask`, `subagent-wait`, `subagent-misbehave`, `subagent-claim <id>`,
 //!   `subagents-again`, `cancels`, `misdirected`: sub-agents, to a client advertising them
 //!   (`subagents`, which says more);
@@ -88,6 +90,9 @@
 //! delete, a config option set) is refused `-32602` and recorded (`misdirected`); a
 //! `session/cancel` naming one cancels the child's work only.
 //!
+//! [`Options::auth`] gives it a sign-in state and LLM providers (ACP's unstable `auth/status` and
+//! `providers/*`: [`Auth`]).
+//!
 //! With [`Options::state`], what it knows of its sessions (what they were opened with, their
 //! prompts) is kept in a file: another process resumes, lists and deletes them.
 
@@ -100,21 +105,22 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::Error as SchemaError;
 use agent_client_protocol::v1::schema::{
-    AgentAuthCapabilities, AgentCapabilities, AuthMethod, AuthMethodAgent, AuthMethodTerminal, AuthenticateRequest,
-    AuthenticateResponse, AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, CancelNotification,
-    CloseSessionRequest, CloseSessionResponse, CompactionStatus, CompactionSummaryChunk, CompactionUpdate,
-    ContentBlock, ContentChunk, Cost, DeleteSessionRequest, DeleteSessionResponse, Diff, EmbeddedResourceResource,
-    Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse,
-    LogoutCapabilities, LogoutRequest, LogoutResponse, MessageId, NewSessionRequest, NewSessionResponse, Notice,
-    NoticeSeverity, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
-    PlanRemoved, PlanUpdate, PlanUpdateContent, PromptCapabilities, PromptRequest, PromptResponse,
-    RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest, ResumeSessionResponse,
-    SessionAdditionalDirectoriesCapabilities, SessionCapabilities, SessionCloseCapabilities, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectGroup, SessionConfigSelectOption,
-    SessionDeleteCapabilities, SessionId, SessionInfo, SessionInfoUpdate, SessionListCapabilities, SessionNotification,
-    SessionResumeCapabilities, SessionSystemPromptCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, StopReason, SystemPrompt, ToolCall, ToolCallContent, ToolCallLocation,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, UnstructuredCommandInput, UsageUpdate,
+    AgentAuthCapabilities, AgentCapabilities, AuthMethod, AuthMethodAgent, AuthMethodTerminal, AuthStatusCapabilities,
+    AuthenticateRequest, AuthenticateResponse, AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate,
+    CancelNotification, CloseSessionRequest, CloseSessionResponse, CompactionStatus, CompactionSummaryChunk,
+    CompactionUpdate, ContentBlock, ContentChunk, Cost, DeleteSessionRequest, DeleteSessionResponse, Diff,
+    EmbeddedResourceResource, Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest,
+    ListSessionsResponse, LogoutCapabilities, LogoutRequest, LogoutResponse, MessageId, NewSessionRequest,
+    NewSessionResponse, Notice, NoticeSeverity, PermissionOption, PermissionOptionKind, Plan, PlanEntry,
+    PlanEntryPriority, PlanEntryStatus, PlanRemoved, PlanUpdate, PlanUpdateContent, PromptCapabilities, PromptRequest,
+    PromptResponse, ProvidersCapabilities, RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest,
+    ResumeSessionResponse, SessionAdditionalDirectoriesCapabilities, SessionCapabilities, SessionCloseCapabilities,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectGroup,
+    SessionConfigSelectOption, SessionDeleteCapabilities, SessionId, SessionInfo, SessionInfoUpdate,
+    SessionListCapabilities, SessionNotification, SessionResumeCapabilities, SessionSystemPromptCapabilities,
+    SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, SystemPrompt, ToolCall,
+    ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    UnstructuredCommandInput, UsageUpdate,
 };
 use agent_client_protocol::{ByteStreams, Client, ConnectTo, UntypedMessage};
 use base64::Engine as _;
@@ -124,11 +130,14 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
+#[path = "auth.rs"]
+mod auth;
 #[path = "subagents.rs"]
 mod subagents;
 #[path = "v2.rs"]
 mod v2;
 
+pub use auth::Auth;
 pub use subagents::Subagents;
 
 /// How the fake agent behaves beyond its prompts.
@@ -166,6 +175,8 @@ pub struct Options {
     pub subagents_at_resume: bool,
     /// The ACP versions it speaks.
     pub speaks: Speaks,
+    /// Its sign-in state and LLM providers.
+    pub auth: Auth,
 }
 
 #[cfg(test)]
@@ -314,6 +325,8 @@ pub(crate) fn v1_agent(options: Options) -> impl ConnectTo<Client> {
     let (on_resume_child, on_delete_child, on_config_child) =
         (Arc::clone(&subagents), Arc::clone(&subagents), Arc::clone(&subagents));
     let subagents_at_resume = options.subagents_at_resume;
+    let auth = auth::Shared::new(options.auth);
+    let (on_initialize_auth, on_prompt_auth) = (Arc::clone(&auth), Arc::clone(&auth));
     let (on_initialize_answer, on_new_answer) = (Arc::clone(&early_answer), Arc::clone(&early_answer));
     agent_client_protocol::Agent
         .v1()
@@ -334,6 +347,7 @@ pub(crate) fn v1_agent(options: Options) -> impl ConnectTo<Client> {
                     sign_in.is_some(),
                     logout,
                     takes,
+                    &on_initialize_auth.get(),
                 );
                 *on_initialize.lock().unwrap_or_else(PoisonError::into_inner) = Some(request);
                 responder.respond(response)
@@ -453,6 +467,7 @@ pub(crate) fn v1_agent(options: Options) -> impl ConnectTo<Client> {
                     early_answer: lock(&early_answer).clone(),
                     opened: Arc::clone(&opened),
                     subagents: Arc::clone(&subagents),
+                    auth: on_prompt_auth.get(),
                 };
                 cx.clone().spawn(async move {
                     match turn(&cx, request, &asked, exits).await? {
@@ -460,6 +475,18 @@ pub(crate) fn v1_agent(options: Options) -> impl ConnectTo<Client> {
                         None => responder.respond_with_error(agent_client_protocol::Error::internal_error()),
                     }
                 })
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: UntypedMessage,
+                        responder: agent_client_protocol::Responder<serde_json::Value, agent_client_protocol::V1>,
+                        _cx| {
+                if Auth::answers(&request.method) {
+                    auth.answer(&request.method, &request.params, responder.into_raw())
+                } else {
+                    responder.respond_with_error(agent_client_protocol::Error::method_not_found())
+                }
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -873,6 +900,7 @@ fn initialized(
     sign_in: bool,
     logout: bool,
     takes: Takes,
+    auth: &Auth,
 ) -> InitializeResponse {
     let methods = if sign_in {
         vec![
@@ -887,13 +915,19 @@ fn initialized(
         Vec::new()
     };
     InitializeResponse::new(version)
-        .agent_capabilities(agent_capabilities(can_close, advertised, logout, takes))
+        .agent_capabilities(agent_capabilities(can_close, advertised, logout, takes, auth))
         .auth_methods(methods)
         .agent_info(Implementation::new("fake-agent", env!("CARGO_PKG_VERSION")).title("Fake agent"))
 }
 
-/// What it can do: sessions, signing out, prompts.
-fn agent_capabilities(can_close: bool, advertised: Advertised, logout: bool, takes: Takes) -> AgentCapabilities {
+/// What it can do: sessions, signing out, its sign-in state, providers, prompts.
+fn agent_capabilities(
+    can_close: bool,
+    advertised: Advertised,
+    logout: bool,
+    takes: Takes,
+    told: &Auth,
+) -> AgentCapabilities {
     let mut session = SessionCapabilities::new();
     if can_close {
         session = session.close(SessionCloseCapabilities::new());
@@ -917,7 +951,14 @@ fn agent_capabilities(can_close: bool, advertised: Advertised, logout: bool, tak
     if logout {
         auth = auth.logout(LogoutCapabilities::new());
     }
-    AgentCapabilities::new()
+    if told.advertises_status() {
+        auth = auth.status(AuthStatusCapabilities::new());
+    }
+    let mut capabilities = AgentCapabilities::new();
+    if told.advertises_providers() {
+        capabilities = capabilities.providers(ProvidersCapabilities::new());
+    }
+    capabilities
         .session_capabilities(session)
         .auth(auth)
         .prompt_capabilities(
@@ -1040,6 +1081,8 @@ struct Asked {
     opened: Arc<Opened>,
     /// Its sub-agents.
     subagents: Arc<Subagents>,
+    /// Its sign-in state and providers.
+    auth: Auth,
 }
 
 /// Writes 50 lines to the standard error and exits with status 3.
@@ -1061,11 +1104,31 @@ async fn turn(
         Some(ContentBlock::Text(text)) => command_said(&text.text),
         _ => None,
     };
+    let said = match said {
+        Some(update) => Some(update),
+        None => sign_in_changed(cx, &request, asked)?,
+    };
     let Some(update) = said else {
         return scripted_turn(cx, request, asked, exits).await;
     };
     cx.send_notification(SessionNotification::new(request.session_id, update))?;
     Ok(Some(StopReason::EndTurn))
+}
+
+/// The prompt `sign-in-changed`: tells the sign-in state changed, if it has a change to tell;
+/// what it says of it.
+fn sign_in_changed(
+    cx: &ConnectionTo<Client>,
+    request: &PromptRequest,
+    asked: &Asked,
+) -> agent_client_protocol::Result<Option<SessionUpdate>> {
+    match request.prompt.first() {
+        Some(ContentBlock::Text(text)) if text.text == "sign-in-changed" => {
+            let told = asked.auth.tell_update(cx)?;
+            Ok(Some(message(if told { "told" } else { "nothing to tell" }, "msg-1")))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Any other turn: how it ends, `None` for an error.

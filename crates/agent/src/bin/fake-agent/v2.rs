@@ -24,6 +24,9 @@
 //! work (`background-…`, `tool_call/cancel`, `terminal/cancel`: [`background`]): never passed on.
 //! A session that reported a background list has it on every state the bridge sends.
 //!
+//! Its sign-in state and providers (`auth/status`, `providers/*`, `auth/status_update`: `auth.rs`)
+//! are the v1 agent's, passed on as they are: the words are the same.
+//!
 //! Listing, resuming and closing are v2's baseline: advertised with `session`, refused by the v1
 //! agent when its options do not have them.
 
@@ -273,7 +276,9 @@ impl Bridge {
             .name("fake-agent v2")
             .on_receive_notification(
                 async move |notification: UntypedMessage, _cx| {
-                    if notification.method == "session/update"
+                    if notification.method == "auth/status_update" {
+                        on_update.outer()?.send_notification(notification)?;
+                    } else if notification.method == "session/update"
                         && let Some(session) = notification.params["sessionId"].as_str()
                         && let Some(update) = update_v2(&notification.params["update"])
                     {
@@ -468,6 +473,7 @@ impl Bridge {
             "tool_call/cancel" | "terminal/cancel" => self.cancel_item(method, &params, responder),
             "auth/login" => self.relay("authenticate", params, responder, |_, answer| Ok(answer)),
             "auth/logout" => self.relay("logout", json!({}), responder, |_, answer| Ok(answer)),
+            method if super::Auth::answers(method) => self.relay(method, params, responder, |_, answer| Ok(answer)),
             _ => responder.respond_with_error(agent_client_protocol::Error::method_not_found()),
         }
     }
@@ -798,7 +804,7 @@ fn initialized(answered: &v1::InitializeResponse) -> Json {
             }),
         })
         .collect();
-    json!({
+    let mut initialized = json!({
         "protocolVersion": 2,
         "info": {
             "name": info.map_or("fake-agent", |info| info.name.as_str()),
@@ -818,7 +824,15 @@ fn initialized(answered: &v1::InitializeResponse) -> Json {
             },
         },
         "authMethods": methods,
-    })
+    });
+    // Its sign-in state and providers, as the v1 agent advertised them.
+    if let Some(status) = capabilities.auth.status.as_ref() {
+        initialized["capabilities"]["auth"] = json!({ "status": status });
+    }
+    if let Some(providers) = capabilities.providers.as_ref() {
+        initialized["capabilities"]["providers"] = json!(providers);
+    }
+    initialized
 }
 
 /// A setup answer's config options in v2's shape.

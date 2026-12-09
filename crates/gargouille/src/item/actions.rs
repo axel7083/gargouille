@@ -1,8 +1,9 @@
 //! What a click may do on an item, as its source offers it: each [`Action`] given its place in
-//! the panel (the header, the merge box, the checks, the comment editor), its words, and
-//! whether it asks first. Whatever kind offered it, an action is shown the same way.
+//! the panel (the header, its More menu, the merge box, the checks, the reviews, the comment
+//! editor), its words, and whether it asks first. Whatever kind offered it, an action is shown
+//! the same way.
 
-use gargouille_model::{Action, MergeMethod, Section};
+use gargouille_model::{Action, ItemKey, ItemType, MergeMethod, Section};
 use gpui_kit::SharedString;
 
 use crate::text;
@@ -12,10 +13,16 @@ use crate::text;
 pub(crate) enum Place {
     /// With the item's other buttons, in its header.
     Header,
+    /// In the header's More menu: the less frequent ones.
+    More,
+    /// In the header's "Move to" menu: where a ticket's workflow lets it go.
+    Move,
     /// In the merge box.
     Merge,
     /// At the end of the checks' title.
     Checks,
+    /// At the end of the reviews' title.
+    Reviews,
     /// The comment editor, at the end of the discussion.
     Editor,
 }
@@ -26,6 +33,35 @@ pub(crate) struct Confirm {
     pub(crate) title: SharedString,
     pub(crate) description: SharedString,
     pub(crate) destructive: bool,
+}
+
+/// What the user writes before the write is done, in the dialog asking first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Input {
+    /// The merge commit's message; left empty, the source writes it.
+    CommitMessage,
+    /// Whom to ask for a review.
+    Reviewer,
+}
+
+impl Input {
+    /// `action` with what the user wrote, `None` when it cannot be done with it.
+    pub(crate) fn fill(self, action: &Action, written: &str) -> Option<Action> {
+        let written = written.trim();
+        match (self, action) {
+            (Self::CommitMessage, Action::Merge { method, head_sha, .. }) => Some(Action::Merge {
+                method: *method,
+                head_sha: head_sha.clone(),
+                message: (!written.is_empty()).then(|| written.to_owned()),
+            }),
+            (Self::Reviewer, Action::RequestReview { .. }) if gargouille_model::is_reviewer(written) => {
+                Some(Action::RequestReview {
+                    reviewer: written.to_owned(),
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// An action as the panel offers it. Several actions may be one button (the failed runs a
@@ -43,116 +79,207 @@ pub(crate) struct ActionShown {
     /// Offered, but the item cannot take it now (merging while blocked).
     pub(crate) disabled: bool,
     pub(crate) confirm: Option<Confirm>,
+    /// What the user writes first, in the dialog asking.
+    pub(crate) input: Option<Input>,
     /// What the margin says once it is done.
     pub(crate) done: SharedString,
 }
 
-/// How an action is offered: its place, its id's suffix, the translation keys of its label and
-/// of what the margin says once it is done, and of the question asked first (title, why,
-/// destructive).
-type Offer = (
-    Place,
-    Option<&'static str>,
-    &'static str,
-    &'static str,
-    Option<(&'static str, &'static str, bool)>,
-);
+/// How an action is offered: its place, its id's suffix, its label, what the margin says once
+/// it is done, the question asked first (title, why, destructive) and what is written first.
+struct Offer {
+    place: Place,
+    suffix: Option<String>,
+    label: SharedString,
+    done: SharedString,
+    ask: Option<(SharedString, SharedString, bool)>,
+    input: Option<Input>,
+}
 
-/// How `action` is offered; `None` when it is not here (done has its own button, a review is
-/// the code review's).
-fn offer(action: &Action) -> Option<Offer> {
+impl Offer {
+    fn new(place: Place, label: &str, done: &str) -> Self {
+        Self {
+            place,
+            suffix: None,
+            label: text(label),
+            done: text(done),
+            ask: None,
+            input: None,
+        }
+    }
+
+    fn suffix(mut self, suffix: impl Into<String>) -> Self {
+        self.suffix = Some(suffix.into());
+        self
+    }
+
+    /// Asks first, `title` naming `reference`.
+    fn ask(mut self, title: &str, why: &str, reference: &str) -> Self {
+        self.ask = Some((
+            rust_i18n::t!(title, reference = reference).into_owned().into(),
+            text(why),
+            false,
+        ));
+        self
+    }
+}
+
+/// What the item is, for the words and places of its actions.
+pub(crate) struct Context<'a> {
+    /// How it is written: `acme/widget#12`.
+    pub(crate) reference: &'a str,
+    pub(crate) item_type: ItemType,
+    /// How another item is written.
+    pub(crate) name: &'a dyn Fn(&ItemKey) -> String,
+}
+
+/// How `action` is offered on the item `context` tells of; `None` when it is not here (done has
+/// its own button, a review is the code review's).
+fn offer(action: &Action, context: &Context<'_>) -> Option<Offer> {
+    let reference = context.reference;
+    let change = matches!(context.item_type, ItemType::PullRequest | ItemType::MergeRequest);
     Some(match action {
         Action::MarkDone | Action::Review { .. } => return None,
-        Action::Comment { .. } => (Place::Editor, None, "action.comment", "action.done.comment", None),
+        Action::Comment { .. } => Offer::new(Place::Editor, "action.comment", "action.done.comment"),
+        Action::Merge { .. } | Action::AutoMerge { .. } | Action::MergeQueue { .. } | Action::UpdateBranch { .. } => {
+            return merge_offer(action, reference);
+        }
+        Action::RerunFailed { .. } => Offer::new(Place::Checks, "action.rerun", "action.done.rerun"),
+        Action::ReadyForReview => Offer::new(Place::Header, "action.ready", "action.done.ready").ask(
+            "action.ask.ready",
+            "action.ask.ready_why",
+            reference,
+        ),
+        Action::DeleteBranch => {
+            let mut offer = Offer::new(Place::More, "action.delete_branch", "action.done.delete_branch").ask(
+                "action.ask.delete_branch",
+                "action.ask.delete_branch_why",
+                reference,
+            );
+            if let Some(ask) = offer.ask.as_mut() {
+                ask.2 = true;
+            }
+            offer
+        }
+        Action::MarkRead => Offer::new(Place::More, "action.mark_read", "action.done.mark_read"),
+        Action::Unsubscribe => Offer::new(Place::More, "action.unsubscribe", "action.done.unsubscribe"),
+        // A change's header leads with its review: assigning it is less frequent.
+        Action::AssignToMe => Offer::new(
+            if change { Place::More } else { Place::Header },
+            "action.assign",
+            "action.done.assign",
+        )
+        .ask("action.ask.assign", "action.ask.assign_why", reference),
+        Action::Close { with: None } => Offer::new(Place::More, "action.close", "action.done.close").ask(
+            "action.ask.close",
+            "action.ask.close_why",
+            reference,
+        ),
+        Action::Close { with: Some(with) } => {
+            let other = (context.name)(with);
+            Offer {
+                place: Place::Header,
+                suffix: None,
+                label: rust_i18n::t!("action.close_with", change = other).into_owned().into(),
+                done: text("action.done.close"),
+                ask: Some((
+                    rust_i18n::t!("action.ask.close_with", reference = reference, change = other)
+                        .into_owned()
+                        .into(),
+                    rust_i18n::t!("action.ask.close_with_why", change = other)
+                        .into_owned()
+                        .into(),
+                    false,
+                )),
+                input: None,
+            }
+        }
+        Action::Transition { id, to } => Offer {
+            place: Place::Move,
+            suffix: Some(id.clone()),
+            label: to.clone().into(),
+            done: rust_i18n::t!("action.done.move", to = to).into_owned().into(),
+            ask: Some((
+                rust_i18n::t!("action.ask.move", reference = reference, to = to)
+                    .into_owned()
+                    .into(),
+                text("action.ask.move_why"),
+                false,
+            )),
+            input: None,
+        },
+        Action::RequestReview { .. } => Offer {
+            input: Some(Input::Reviewer),
+            ..Offer::new(Place::Reviews, "action.request_review", "action.done.request_review").ask(
+                "action.ask.request_review",
+                "action.ask.request_review_why",
+                reference,
+            )
+        },
+    })
+}
+
+/// How an action of the merge box is offered on the item written `reference`.
+fn merge_offer(action: &Action, reference: &str) -> Option<Offer> {
+    Some(match action {
         Action::Merge { method, .. } => {
             let (suffix, label) = match method {
                 MergeMethod::Merge => ("merge", "action.merge.merge"),
                 MergeMethod::Squash => ("squash", "action.merge.squash"),
                 MergeMethod::Rebase => ("rebase", "action.merge.rebase"),
             };
-            let ask = ("action.ask.merge", "action.ask.merge_why", false);
-            (Place::Merge, Some(suffix), label, "action.done.merge", Some(ask))
+            let mut offer = Offer::new(Place::Merge, label, "action.done.merge").suffix(suffix).ask(
+                "action.ask.merge",
+                "action.ask.merge_why",
+                reference,
+            );
+            // A rebase makes no commit of its own.
+            if *method != MergeMethod::Rebase {
+                offer.input = Some(Input::CommitMessage);
+            }
+            offer
         }
         Action::AutoMerge { enable: true, .. } => {
-            let ask = ("action.ask.auto_merge", "action.ask.auto_merge_why", false);
-            (
-                Place::Merge,
-                Some("on"),
-                "action.auto_merge.on",
-                "action.done.auto_merge_on",
-                Some(ask),
-            )
+            Offer::new(Place::Merge, "action.auto_merge.on", "action.done.auto_merge_on")
+                .suffix("on")
+                .ask("action.ask.auto_merge", "action.ask.auto_merge_why", reference)
         }
-        Action::AutoMerge { enable: false, .. } => (
-            Place::Merge,
-            Some("off"),
-            "action.auto_merge.off",
-            "action.done.auto_merge_off",
-            None,
-        ),
-        Action::MergeQueue { add: true } => {
-            let ask = ("action.ask.queue", "action.ask.queue_why", false);
-            (
-                Place::Merge,
-                Some("add"),
-                "action.queue.add",
-                "action.done.queue_add",
-                Some(ask),
-            )
+        Action::AutoMerge { enable: false, .. } => {
+            Offer::new(Place::Merge, "action.auto_merge.off", "action.done.auto_merge_off").suffix("off")
         }
-        Action::MergeQueue { add: false } => (
-            Place::Merge,
-            Some("remove"),
-            "action.queue.remove",
-            "action.done.queue_remove",
-            None,
-        ),
+        Action::MergeQueue { add: true } => Offer::new(Place::Merge, "action.queue.add", "action.done.queue_add")
+            .suffix("add")
+            .ask("action.ask.queue", "action.ask.queue_why", reference),
+        Action::MergeQueue { add: false } => {
+            Offer::new(Place::Merge, "action.queue.remove", "action.done.queue_remove").suffix("remove")
+        }
         Action::UpdateBranch { rebase } => {
             let (suffix, label) = if *rebase {
                 ("rebase", "action.update.rebase")
             } else {
                 ("merge", "action.update.merge")
             };
-            let ask = ("action.ask.update", "action.ask.update_why", false);
-            (Place::Merge, Some(suffix), label, "action.done.update", Some(ask))
+            Offer::new(Place::Merge, label, "action.done.update")
+                .suffix(suffix)
+                .ask("action.ask.update", "action.ask.update_why", reference)
         }
-        Action::RerunFailed { .. } => (Place::Checks, None, "action.rerun", "action.done.rerun", None),
-        Action::ReadyForReview => {
-            let ask = ("action.ask.ready", "action.ask.ready_why", false);
-            (Place::Header, None, "action.ready", "action.done.ready", Some(ask))
-        }
-        Action::DeleteBranch => {
-            let ask = ("action.ask.delete_branch", "action.ask.delete_branch_why", true);
-            (
-                Place::Header,
-                None,
-                "action.delete_branch",
-                "action.done.delete_branch",
-                Some(ask),
-            )
-        }
-        Action::MarkRead => (Place::Header, None, "action.mark_read", "action.done.mark_read", None),
-        Action::Unsubscribe => (
-            Place::Header,
-            None,
-            "action.unsubscribe",
-            "action.done.unsubscribe",
-            None,
-        ),
+        _ => return None,
     })
 }
 
-/// `actions` as the panel offers them, for item `reference` with `sections`: done has its own
-/// button, and a review is the code review's; the failed runs are rerun with one button.
-pub(crate) fn shown(actions: &[Action], sections: &[Section], reference: &str) -> Vec<ActionShown> {
+/// `actions` as the panel offers them, for the item `context` tells of, with `sections`: done
+/// has its own button, and a review is the code review's; the failed runs are rerun with one
+/// button.
+pub(crate) fn shown(actions: &[Action], sections: &[Section], context: &Context<'_>) -> Vec<ActionShown> {
     let can_merge = sections.iter().find_map(|section| match section {
         Section::Merge(merge) => Some(merge.can_merge),
         _ => None,
     });
     let mut shown: Vec<ActionShown> = Vec::new();
     let mut merged_first = false;
+    let mut closed_with = 0;
     for action in actions {
-        let Some((place, suffix, label, done, ask)) = offer(action) else {
+        let Some(offer) = offer(action, context) else {
             continue;
         };
         if let Action::RerunFailed { .. } = action
@@ -163,25 +290,33 @@ pub(crate) fn shown(actions: &[Action], sections: &[Section], reference: &str) -
             rerun.actions.push(action.clone());
             continue;
         }
+        let suffix = match action {
+            Action::Close { with: Some(_) } => {
+                closed_with += 1;
+                Some(format!("with-{}", closed_with - 1))
+            }
+            _ => offer.suffix,
+        };
         let merging = matches!(action, Action::Merge { .. });
         let primary = merging && !merged_first;
         merged_first |= merging;
         shown.push(ActionShown {
             actions: vec![action.clone()],
-            place,
+            place: offer.place,
             id: match suffix {
                 Some(suffix) => format!("item-action-{}-{suffix}", action.name()).into(),
                 None => format!("item-action-{}", action.name()).into(),
             },
-            label: text(label),
+            label: offer.label,
             primary,
             disabled: merging && can_merge == Some(false),
-            confirm: ask.map(|(title, why, destructive)| Confirm {
-                title: rust_i18n::t!(title, reference = reference).into_owned().into(),
-                description: text(why),
+            confirm: offer.ask.map(|(title, description, destructive)| Confirm {
+                title,
+                description,
                 destructive,
             }),
-            done: text(done),
+            input: offer.input,
+            done: offer.done,
         });
     }
     shown
@@ -193,6 +328,108 @@ mod tests {
 
     use super::*;
 
+    fn context(reference: &'static str, item_type: ItemType) -> Context<'static> {
+        Context {
+            reference,
+            item_type,
+            name: &|key: &ItemKey| gargouille_source::plain_reference(key),
+        }
+    }
+
+    #[test]
+    fn an_issues_actions_go_in_its_header_and_its_more_menu() {
+        let change = ItemKey::change("fake", "example.com", "acme/widget", 2);
+        let actions = [
+            Action::AssignToMe,
+            Action::Close {
+                with: Some(change.clone()),
+            },
+            Action::Close { with: None },
+            Action::Transition {
+                id: "21".into(),
+                to: "In Review".into(),
+            },
+            Action::RequestReview {
+                reviewer: String::new(),
+            },
+        ];
+        let issue = shown(&actions, &[], &context("acme/widget#1", ItemType::Issue));
+        let places: Vec<_> = issue.iter().map(|shown| (shown.id.as_ref(), shown.place)).collect();
+        assert_eq!(
+            places,
+            [
+                ("item-action-assign_to_me", Place::Header),
+                ("item-action-close-with-0", Place::Header),
+                ("item-action-close", Place::More),
+                ("item-action-transition-21", Place::Move),
+                ("item-action-request_review", Place::Reviews),
+            ]
+        );
+        assert_eq!(issue[1].label, "Close with acme/widget#2");
+        assert!(
+            issue.iter().all(|shown| shown.confirm.is_some()),
+            "each one writes outward"
+        );
+        assert_eq!(
+            issue[3].confirm.as_ref().unwrap().title,
+            "Move acme/widget#1 to In Review?"
+        );
+        let change = shown(&actions[..1], &[], &context("acme/widget#2", ItemType::PullRequest));
+        assert_eq!(change[0].place, Place::More, "a change's header leads with its review");
+    }
+
+    #[test]
+    fn what_is_written_first_fills_the_action() {
+        let squash = merge(MergeMethod::Squash);
+        assert_eq!(
+            Input::CommitMessage.fill(&squash, "  Cache the reader \n"),
+            Some(Action::Merge {
+                method: MergeMethod::Squash,
+                head_sha: "abc".into(),
+                message: Some("Cache the reader".into()),
+            })
+        );
+        assert_eq!(
+            Input::CommitMessage.fill(&squash, " "),
+            Some(squash),
+            "the source writes it"
+        );
+        let ask = Action::RequestReview {
+            reviewer: String::new(),
+        };
+        assert_eq!(
+            Input::Reviewer.fill(&ask, " @core "),
+            Some(Action::RequestReview {
+                reviewer: "@core".into()
+            })
+        );
+        assert_eq!(Input::Reviewer.fill(&ask, "@"), None, "nobody named");
+        for malformed in ["@acme/", "@@core", "ada lovelace", "@acme/core/x"] {
+            assert_eq!(
+                Input::Reviewer.fill(&ask, malformed),
+                None,
+                "{malformed:?} names nobody"
+            );
+        }
+        assert_eq!(
+            Input::Reviewer.fill(&ask, "@acme/core-team"),
+            Some(Action::RequestReview {
+                reviewer: "@acme/core-team".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_merge_but_a_rebase_asks_for_its_message() {
+        let shown = shown(
+            &[merge(MergeMethod::Squash), merge(MergeMethod::Rebase)],
+            &[merge_box(true)],
+            &context("x", ItemType::PullRequest),
+        );
+        assert_eq!(shown[0].input, Some(Input::CommitMessage));
+        assert_eq!(shown[1].input, None);
+    }
+
     fn merge_box(can_merge: bool) -> Section {
         Section::Merge(Mergeability {
             status: MergeStatus::Clean,
@@ -203,6 +440,7 @@ mod tests {
             head_sha: "abc".into(),
             auto_merge: false,
             queue: None,
+            auto_merge_allowed: true,
         })
     }
 
@@ -229,7 +467,11 @@ mod tests {
                 method: None,
             },
         ];
-        let shown = shown(&actions, &[merge_box(true)], "acme/widget#1");
+        let shown = shown(
+            &actions,
+            &[merge_box(true)],
+            &context("acme/widget#1", ItemType::PullRequest),
+        );
         let places: Vec<_> = shown
             .iter()
             .map(|shown| (shown.id.as_ref(), shown.place, shown.primary, shown.confirm.is_some()))
@@ -255,9 +497,17 @@ mod tests {
 
     #[test]
     fn merging_is_offered_disabled_while_the_merge_box_says_it_cannot() {
-        let blocked = shown(&[merge(MergeMethod::Squash)], &[merge_box(false)], "x");
+        let blocked = shown(
+            &[merge(MergeMethod::Squash)],
+            &[merge_box(false)],
+            &context("x", ItemType::PullRequest),
+        );
         assert!(blocked[0].disabled);
-        let ready = shown(&[merge(MergeMethod::Squash)], &[merge_box(true)], "x");
+        let ready = shown(
+            &[merge(MergeMethod::Squash)],
+            &[merge_box(true)],
+            &context("x", ItemType::PullRequest),
+        );
         assert!(!ready[0].disabled);
     }
 }

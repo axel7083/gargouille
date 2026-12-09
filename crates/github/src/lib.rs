@@ -303,7 +303,7 @@ impl Connector for GitHubConnector {
         Box::pin(async move {
             match key.item() {
                 ItemRef::Change(number) => details::pull_request(self, key.path(), *number, cached).await,
-                ItemRef::Issue(number) => details::issue(self.read.as_ref(), key.path(), *number, cached).await,
+                ItemRef::Issue(number) => details::issue(self, key.path(), *number, cached).await,
                 ItemRef::Ticket(_) => Err(Error::Unsupported),
             }
         })
@@ -394,7 +394,7 @@ impl Connector for GitHubConnector {
     }
 
     fn actions(&self, item: &Item, sections: &[Section]) -> Vec<Action> {
-        writes::actions(item.state, sections)
+        writes::actions(item, sections)
     }
 
     fn perform<'a>(&'a self, target: &'a Target, action: &'a Action) -> BoxFuture<'a, Result<Receipt>> {

@@ -3,14 +3,14 @@
 use std::collections::HashMap;
 
 use gargouille_model::{
-    Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, MergeMethod, MergeStatus, Mergeability, Review,
-    ReviewState, Section, Timestamp,
+    Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, ItemKey, Link, MergeMethod, MergeStatus,
+    Mergeability, Relation, Review, ReviewState, Section, Timestamp,
 };
-use gargouille_source::http::{Request, Transport};
+use gargouille_source::http::{Method, Request, Transport};
 use gargouille_source::{Error, Fetched, Result, Validator};
 
 use crate::me::Me;
-use crate::{GitHubConnector, api};
+use crate::{GitHubConnector, KIND, api};
 
 /// The latest comments shown.
 const COMMENTS: usize = 50;
@@ -155,14 +155,16 @@ fn status_request(commit: &str) -> Request {
     Request::get(format!("{commit}/status")).query("per_page", "100")
 }
 
-/// The description and the latest comments of issue `number` in `repository`. With `cached`
-/// (the issue's `ETag`: a comment changes it too), a 304 is [`Fetched::Unchanged`].
+/// The description, the changes that close it, and the latest comments of issue `number` in
+/// `repository`. With `cached` (the issue's `ETag`: a comment changes it too), a 304 is
+/// [`Fetched::Unchanged`].
 pub(crate) async fn issue(
-    transport: &dyn Transport,
+    connector: &GitHubConnector,
     repository: &str,
     number: u64,
     cached: Option<&Validator>,
 ) -> Result<Fetched<Vec<Section>>> {
+    let transport = connector.read.as_ref();
     let base = format!("/repos/{repository}");
     let response = transport
         .send(Request::get(format!("{base}/issues/{number}")).etag(cached.map(|cached| cached.0.clone())))
@@ -171,11 +173,59 @@ pub(crate) async fn issue(
         return Ok(Fetched::Unchanged);
     }
     let issue: api::Issue = response.json()?;
-    let comments = comments(transport, &base, number).await?;
+    let (comments, closing) = futures::try_join!(
+        comments(transport, &base, number),
+        closing_changes(connector, repository, number),
+    )?;
+    let mut sections = vec![Section::Description(issue.body)];
+    if !closing.is_empty() {
+        sections.push(Section::Links(closing));
+    }
+    sections.push(Section::Discussion(comments));
     Ok(Fetched::Fresh {
-        value: vec![Section::Description(issue.body), Section::Discussion(comments)],
+        value: sections,
         validator: response.etag().map(|etag| Validator(etag.to_owned())),
     })
+}
+
+/// The open pull requests that close issue `number` of `repository` once merged (GraphQL only
+/// says it); none when GitHub cannot say (an older Enterprise Server).
+async fn closing_changes(connector: &GitHubConnector, repository: &str, number: u64) -> Result<Vec<Link>> {
+    const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { closedByPullRequestsReferences(first: 10) { nodes { number repository { nameWithOwner } } } } } }";
+    let Some((owner, name)) = repository.split_once('/') else {
+        return Ok(Vec::new());
+    };
+    let answer = connector
+        .read
+        .send(Request::new(Method::Post, connector.graphql()).json(serde_json::json!({
+            "query": QUERY,
+            "variables": { "owner": owner, "name": name, "number": number },
+        })))
+        .await
+        .and_then(|response| response.json::<api::Closing>());
+    // The issue reads without them: they only add a way to close it.
+    let answer = match answer {
+        Ok(answer) if answer.errors.is_empty() => answer,
+        Ok(_) => {
+            tracing::debug!("the changes closing an issue are not read: GitHub refused the query");
+            return Ok(Vec::new());
+        }
+        Err(error) => {
+            tracing::debug!("the changes closing an issue are not read: {error}");
+            return Ok(Vec::new());
+        }
+    };
+    Ok(answer
+        .data
+        .and_then(|data| data.repository)
+        .and_then(|repository| repository.issue)
+        .map_or_default(|issue| issue.closed_by_pull_requests_references.nodes)
+        .into_iter()
+        .map(|change| Link {
+            relation: Relation::ClosedBy,
+            key: ItemKey::change(KIND, &connector.host, &change.repository.name_with_owner, change.number),
+        })
+        .collect())
 }
 
 async fn get<T: serde::de::DeserializeOwned>(transport: &dyn Transport, request: Request) -> Result<T> {
@@ -284,6 +334,7 @@ fn mergeability(pull: &api::Pull, settings: &api::RepositorySettings) -> Mergeab
         head_sha: pull.head.sha.clone(),
         auto_merge: pull.auto_merge.is_some(),
         queue: None,
+        auto_merge_allowed: settings.allow_auto_merge,
     }
 }
 

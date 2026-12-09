@@ -11,8 +11,8 @@ use gargouille_model::{
 };
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
-    CheckRow, CheckState, Collapsible, DescriptionList, Item, ItemGroup, ItemIcon, ItemSize, Label, MergeBox,
-    RelativeTime, ReviewState, Reviewer, Segment,
+    Button, ButtonVariant, CheckRow, CheckState, Collapsible, DescriptionList, IconName, Item, ItemGroup, ItemIcon,
+    ItemSize, Label, MergeBox, RelativeTime, ReviewState, Reviewer, Segment,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, ElementId, SharedString, div};
@@ -156,16 +156,20 @@ pub(crate) fn parts(sections: &[Section], engine: &Engine, now: Timestamp) -> Ve
     });
     let mut parts: Vec<Part> = sections
         .iter()
-        .map(|section| match section {
-            Section::Checks(checks) => Part::Checks(checks.iter().map(|check| check_shown(check, now)).collect()),
-            Section::Merge(merge) => Part::Merge(merge_shown(merge, checks, reviews)),
-            Section::Reviews(reviews) => Part::Reviews(reviews.iter().map(review_shown).collect()),
-            Section::Discussion(comments) => {
-                Part::Discussion(comments.iter().map(|comment| comment_shown(comment, now)).collect())
-            }
-            Section::Links(links) => Part::Links(links.iter().map(|link| link_shown(link, engine)).collect()),
-            Section::Facts(facts) => Part::Facts(facts.iter().map(fact_shown).collect()),
-            Section::Description(text) => Part::Description(description_lines(text)),
+        .filter_map(|section| {
+            Some(match section {
+                Section::Checks(checks) => Part::Checks(checks.iter().map(|check| check_shown(check, now)).collect()),
+                Section::Merge(merge) => Part::Merge(merge_shown(merge, checks, reviews)),
+                Section::Reviews(reviews) => Part::Reviews(reviews.iter().map(review_shown).collect()),
+                Section::Discussion(comments) => {
+                    Part::Discussion(comments.iter().map(|comment| comment_shown(comment, now)).collect())
+                }
+                Section::Links(links) => Part::Links(links.iter().map(|link| link_shown(link, engine)).collect()),
+                Section::Facts(facts) => Part::Facts(facts.iter().map(fact_shown).collect()),
+                Section::Description(text) => Part::Description(description_lines(text)),
+                // Where it may move is offered by its actions, not shown as a section.
+                Section::Transitions(_) => return None,
+            })
         })
         .filter(|part| !part.is_empty())
         .collect();
@@ -405,6 +409,7 @@ pub(crate) fn relation_word(relation: Relation) -> SharedString {
     text(match relation {
         Relation::Fixes => "relation.fixes",
         Relation::Closes => "relation.closes",
+        Relation::ClosedBy => "relation.closed_by",
         Relation::Blocks => "relation.blocks",
         Relation::BlockedBy => "relation.blocked_by",
         Relation::Parent => "relation.parent",
@@ -465,6 +470,9 @@ pub(crate) fn full_time(at: Timestamp) -> SharedString {
     }
 }
 
+/// What a comment's Reply does, given its author and its words.
+pub(crate) type ReplyHandler = std::rc::Rc<dyn Fn(&str, &str, &mut gpui_kit::Window, &mut gpui_kit::App)>;
+
 /// What the item's actions add to its sections, each taken by the first section of its kind.
 #[derive(Default)]
 pub(crate) struct Extras {
@@ -472,8 +480,12 @@ pub(crate) struct Extras {
     pub(crate) merge: Vec<AnyElement>,
     /// A tool at the end of the checks' title.
     pub(crate) checks: Option<AnyElement>,
+    /// A tool at the end of the reviews' title.
+    pub(crate) reviews: Option<AnyElement>,
     /// The comment editor, at the end of the discussion.
     pub(crate) editor: Option<AnyElement>,
+    /// What each comment's Reply does, where a comment can be posted.
+    pub(crate) reply: Option<ReplyHandler>,
 }
 
 /// `part`, the `index`th section, drawn with its component and what `extras` it takes.
@@ -481,8 +493,8 @@ pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras) -> AnyEleme
     match part {
         Part::Checks(checks) => render_checks(checks, extras.checks.take()),
         Part::Merge(merge) => render_merge(merge, std::mem::take(&mut extras.merge)),
-        Part::Reviews(reviews) => render_reviews(reviews),
-        Part::Discussion(comments) => render_discussion(comments, extras.editor.take()),
+        Part::Reviews(reviews) => render_reviews(reviews, extras.reviews.take()),
+        Part::Discussion(comments) => render_discussion(comments, extras.editor.take(), extras.reply.as_ref()),
         Part::Links(links) => render_links(index, links),
         Part::Facts(facts) => render_facts(index, facts),
         Part::Description(lines) => render_description(index, lines),
@@ -578,7 +590,7 @@ fn render_merge(merge: &MergeShown, actions: Vec<AnyElement>) -> AnyElement {
     actions.into_iter().fold(merge_box, MergeBox::action).into_any_element()
 }
 
-fn render_reviews(reviews: &[ReviewShown]) -> AnyElement {
+fn render_reviews(reviews: &[ReviewShown], tool: Option<AnyElement>) -> AnyElement {
     let group = ItemGroup::new("item-reviewers", text("item.reviewers")).items(reviews.iter().enumerate().map(
         |(index, review)| {
             Reviewer::new(
@@ -589,16 +601,40 @@ fn render_reviews(reviews: &[ReviewShown]) -> AnyElement {
             )
         },
     ));
-    section("item-reviews", "section.reviews", Some(reviews.len()), group).into_any_element()
+    let reviews_section = section("item-reviews", "section.reviews", Some(reviews.len()), group);
+    match tool {
+        Some(tool) => reviews_section.trailing(tool),
+        None => reviews_section,
+    }
+    .into_any_element()
 }
 
-/// The conversation, `editor` at its end; drawn for the editor alone when nobody said anything.
-pub(crate) fn render_discussion(comments: &[CommentShown], editor: Option<AnyElement>) -> AnyElement {
+/// The conversation, `editor` at its end, each comment replied to with `reply`; drawn for the
+/// editor alone when nobody said anything.
+pub(crate) fn render_discussion(
+    comments: &[CommentShown],
+    editor: Option<AnyElement>,
+    reply: Option<&ReplyHandler>,
+) -> AnyElement {
     let count = comments.len();
     let comments = comments.iter().enumerate().map(|(index, comment)| {
         let id = format!("comment-{index}");
-        let view = gargouille_ui::Comment::new(ElementId::Name(id.clone().into()), comment.author.clone())
-            .size(ControlSize::Sm)
+        let mut view = gargouille_ui::Comment::new(ElementId::Name(id.clone().into()), comment.author.clone())
+            .size(ControlSize::Sm);
+        if let Some(reply) = reply.cloned() {
+            let (author, body) = (comment.author.clone(), comment.body.clone());
+            view = view.action(
+                Button::icon(
+                    ElementId::Name(format!("{id}-reply").into()),
+                    IconName::Reply,
+                    rust_i18n::t!("action.reply", author = author.as_ref()).into_owned(),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(move |_, window, cx| reply(&author, &body, window, cx)),
+            );
+        }
+        let view = view
             .time(comment.time.element(ElementId::Name(format!("{id}-time").into())))
             .body(
                 Label::new(comment.body.clone())
@@ -698,6 +734,7 @@ mod tests {
             head_sha: "abc".into(),
             auto_merge: false,
             queue: None,
+            auto_merge_allowed: true,
         }
     }
 

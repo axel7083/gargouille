@@ -27,6 +27,22 @@ pub(crate) struct Search {
 pub(crate) struct Issue {
     pub key: String,
     pub fields: Fields,
+    /// Where it may move next, when asked for (`expand=transitions`).
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub transitions: Vec<Transition>,
+}
+
+/// A move a ticket's workflow offers the reader.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Transition {
+    pub id: String,
+    pub to: Option<Named>,
+}
+
+/// What a write created.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Created {
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

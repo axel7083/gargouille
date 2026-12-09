@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, Care, CheckStatus, ItemKey, ItemState, ItemType, MergeMethod, MergeStatus, Reason, ReviewState, Section,
+    Action, Care, CheckStatus, ItemKey, ItemState, ItemType, Link, MergeMethod, MergeStatus, Reason, Relation,
+    ReviewState, Section,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
@@ -674,6 +675,7 @@ fn merge_box(status: MergeStatus, auto_merge: bool, can_update_branch: bool) -> 
             head_sha: "abc123".into(),
             auto_merge,
             queue: None,
+            auto_merge_allowed: true,
         }),
         Section::Checks(vec![Check {
             name: "pipeline".into(),
@@ -703,9 +705,13 @@ fn a_merge_requests_actions_follow_its_merge_box_and_pipeline() {
         [
             Action::MarkDone,
             Action::Comment { body: String::new() },
+            Action::AssignToMe,
             merge(MergeMethod::Squash),
             merge(MergeMethod::Merge),
             Action::UpdateBranch { rebase: true },
+            Action::RequestReview {
+                reviewer: String::new()
+            },
             Action::RerunFailed { run_id: "700".into() },
         ]
     );
@@ -1054,6 +1060,181 @@ fn the_new_feeds_are_offered_without_options() {
     }
 }
 
+fn issue(iid: u64) -> ItemKey {
+    ItemKey::issue("gitlab", "gitlab.example.com", "acme/tools/cli", iid)
+}
+
+#[test]
+fn an_issue_has_its_description_the_merge_requests_closing_it_and_its_comments() {
+    let (connector, read, _) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli/issues/4";
+    read.on(
+        Method::Get,
+        base,
+        ok(
+            r#"{"iid": 4, "title": "Crash", "state": "opened", "web_url": "https://gitlab.example.com/acme/tools/cli/-/issues/4",
+              "updated_at": "2026-11-02T08:00:00Z", "description": "It crashes."}"#,
+            &[],
+        ),
+    )
+    .on(Method::Get, &format!("{base}/notes"), ok("[]", &[]))
+    .on(
+        Method::Get,
+        &format!("{base}/closed_by"),
+        ok(
+            r#"[{"iid": 12, "references": {"full": "acme/tools/cli!12"}},
+               {"iid": 3, "references": {"full": "acme/docs!3"}}]"#,
+            &[],
+        ),
+    );
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&issue(4), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    assert_eq!(
+        sections,
+        [
+            Section::Description("It crashes.".into()),
+            Section::Links(vec![
+                Link {
+                    relation: Relation::ClosedBy,
+                    key: request(12),
+                },
+                Link {
+                    relation: Relation::ClosedBy,
+                    key: ItemKey::change("gitlab", "gitlab.example.com", "acme/docs", 3),
+                },
+            ]),
+            Section::Discussion(Vec::new()),
+        ]
+    );
+}
+
+#[test]
+fn an_open_issue_is_assigned_closed_or_closed_with_the_merge_request_closing_it() {
+    let (connector, _, _) = connector();
+    let open = an_item(issue(4), ItemType::Issue, ItemState::Open);
+    let links = [Section::Links(vec![Link {
+        relation: Relation::ClosedBy,
+        key: request(12),
+    }])];
+    assert_eq!(
+        connector.actions(&open, &links),
+        [
+            Action::MarkDone,
+            Action::Comment { body: String::new() },
+            Action::AssignToMe,
+            Action::Close {
+                with: Some(request(12))
+            },
+            Action::Close { with: None },
+        ]
+    );
+    let mut sections = merge_box(MergeStatus::Blocked("ci".into()), false, false);
+    if let Section::Merge(merge) = &mut sections[0] {
+        merge.auto_merge_allowed = false;
+    }
+    let request = an_item(request(12), ItemType::MergeRequest, ItemState::Open);
+    assert!(
+        !connector
+            .actions(&request, &sections)
+            .iter()
+            .any(|action| matches!(action, Action::AutoMerge { enable: true, .. })),
+        "not where the project does not allow it"
+    );
+}
+
+#[test]
+fn assign_to_me_adds_the_tokens_user_to_the_assignees() {
+    let (connector, _, write) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli/issues/4";
+    write
+        .on(Method::Get, "/user", ok(r#"{"id": 42, "username": "grace"}"#, &[]))
+        .on(
+            Method::Get,
+            base,
+            ok(r#"{"iid": 4, "assignees": [{"id": 7, "username": "ada"}]}"#, &[]),
+        )
+        .on(Method::Put, base, ok(r#"{"iid": 4}"#, &QUOTA));
+    let on = Target {
+        key: issue(4),
+        thread: None,
+    };
+    let receipt = block_on(connector.perform(&on, &Action::AssignToMe)).unwrap();
+    assert_eq!(write.sent()[2].body, Some(serde_json::json!({"assignee_ids": [7, 42]})));
+    assert!(receipt.quota.is_some());
+}
+
+#[test]
+fn closing_with_a_merge_request_says_so_first_then_closes() {
+    let (connector, _, write) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli/issues/4";
+    write
+        .on(Method::Post, &format!("{base}/notes"), ok(r#"{"id": 9}"#, &[]))
+        .on(Method::Put, base, ok(r#"{"iid": 4, "state": "closed"}"#, &[]))
+        .on(Method::Put, base, ok(r#"{"iid": 4, "state": "closed"}"#, &[]));
+    let on = Target {
+        key: issue(4),
+        thread: None,
+    };
+    block_on(connector.perform(
+        &on,
+        &Action::Close {
+            with: Some(request(12)),
+        },
+    ))
+    .unwrap();
+    block_on(connector.perform(&on, &Action::Close { with: None })).unwrap();
+    let sent = write.sent();
+    assert_eq!(sent[0].body, Some(serde_json::json!({"body": "Closed with !12."})));
+    assert_eq!(sent[1].body, Some(serde_json::json!({"state_event": "close"})));
+    assert_eq!(sent.len(), 3);
+    let on_request = Target {
+        key: request(12),
+        thread: None,
+    };
+    assert!(matches!(
+        block_on(connector.perform(&on_request, &Action::Close { with: None })),
+        Err(Error::Unsupported)
+    ));
+}
+
+#[test]
+fn a_review_is_asked_of_a_user_found_by_name() {
+    let (connector, _, write) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli/merge_requests/12";
+    write
+        .on(Method::Get, "/users", ok(r#"[{"id": 7, "username": "ada"}]"#, &[]))
+        .on(
+            Method::Get,
+            base,
+            ok(r#"{"iid": 12, "reviewers": [{"id": 3, "username": "alan"}]}"#, &[]),
+        )
+        .on(Method::Put, base, ok(r#"{"iid": 12}"#, &[]))
+        .on(Method::Get, "/users", ok("[]", &[]));
+    let on = Target {
+        key: request(12),
+        thread: None,
+    };
+    let ask = |reviewer: &str| {
+        block_on(connector.perform(
+            &on,
+            &Action::RequestReview {
+                reviewer: reviewer.into(),
+            },
+        ))
+    };
+    ask("ada").unwrap();
+    assert_eq!(write.sent()[0].query, [("username".to_owned(), "ada".to_owned())]);
+    assert_eq!(write.sent()[2].body, Some(serde_json::json!({"reviewer_ids": [3, 7]})));
+    assert!(matches!(ask("nobody"), Err(Error::NotFound)));
+    assert!(
+        matches!(ask("@core"), Err(Error::Unsupported)),
+        "GitLab asks people, not teams"
+    );
+    assert!(ask("").is_err());
+    assert_eq!(write.sent().len(), 4);
+}
+
 /// The projects the user is a member of, for the clone picker: every page, the most recently
 /// active first, with their clone URL and default branch.
 #[test]
@@ -1178,4 +1359,64 @@ fn a_running_pipelines_jobs_are_its_steps_read_again() {
     let answer = block_on(connector.live_checks(&request(12), &value, None)).unwrap();
     assert_eq!(answer, Fetched::Unchanged, "nothing runs: nothing read");
     assert_eq!(read.sent().len(), 2);
+}
+
+#[test]
+fn an_issue_whose_closing_merge_requests_cannot_be_read_still_has_its_details() {
+    let (connector, read, _) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli/issues/4";
+    read.on(
+        Method::Get,
+        base,
+        ok(
+            r#"{"iid": 4, "title": "Crash", "state": "opened", "web_url": "https://gitlab.example.com/acme/tools/cli/-/issues/4",
+              "updated_at": "2026-11-02T08:00:00Z", "description": "It crashes."}"#,
+            &[],
+        ),
+    )
+    .on(Method::Get, &format!("{base}/notes"), ok("[]", &[]))
+    // Merge requests turned off in the project, or a Guest: refused.
+    .on(Method::Get, &format!("{base}/closed_by"), status(403));
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&issue(4), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    assert_eq!(
+        sections,
+        [
+            Section::Description("It crashes.".into()),
+            Section::Discussion(Vec::new()),
+        ]
+    );
+}
+
+#[test]
+fn a_squash_merge_takes_the_edited_message_as_the_squash_commits() {
+    let (connector, _, write) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli/merge_requests/12";
+    let merged = r#"{"iid": 12, "state": "merged"}"#;
+    write.on(Method::Put, &format!("{base}/merge"), ok(merged, &[])).on(
+        Method::Put,
+        &format!("{base}/merge"),
+        ok(merged, &[]),
+    );
+    let on = Target {
+        key: request(12),
+        thread: None,
+    };
+    let merge = |method| Action::Merge {
+        method,
+        head_sha: "abc123".into(),
+        message: Some("Cache the reader".into()),
+    };
+    block_on(connector.perform(&on, &merge(MergeMethod::Squash))).unwrap();
+    block_on(connector.perform(&on, &merge(MergeMethod::Merge))).unwrap();
+    let sent = write.sent();
+    assert_eq!(
+        sent[0].body,
+        Some(serde_json::json!({"sha": "abc123", "squash": true, "squash_commit_message": "Cache the reader"}))
+    );
+    assert_eq!(
+        sent[1].body,
+        Some(serde_json::json!({"sha": "abc123", "squash": false, "merge_commit_message": "Cache the reader"}))
+    );
 }

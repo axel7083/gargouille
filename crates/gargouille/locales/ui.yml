@@ -308,6 +308,60 @@ action.done.mark_read:
   en: "Marked read"
 action.done.unsubscribe:
   en: "Unsubscribed"
+action.assign:
+  en: "Assign to me"
+action.ask.assign:
+  en: "Assign %{reference} to you?"
+action.ask.assign_why:
+  en: "Its source shows you as its assignee, to everyone following it."
+action.done.assign:
+  en: "Assigned to you"
+action.close:
+  en: "Close"
+action.close_with:
+  en: "Close with %{change}"
+action.ask.close:
+  en: "Close %{reference}?"
+action.ask.close_why:
+  en: "It is closed at its source, as completed. It can be reopened there."
+action.ask.close_with:
+  en: "Close %{reference} with %{change}?"
+action.ask.close_with_why:
+  en: "A comment says %{change} did it, then it is closed at its source, as completed."
+action.done.close:
+  en: "Closed"
+action.move:
+  en: "Move to"
+action.ask.move:
+  en: "Move %{reference} to %{to}?"
+action.ask.move_why:
+  en: "Its status changes at its source, for everyone following it."
+action.done.move:
+  en: "Moved to %{to}"
+action.request_review:
+  en: "Request a review"
+action.ask.request_review:
+  en: "Ask for a review of %{reference}"
+action.ask.request_review_why:
+  en: "Who is asked: their login, or a team as @team."
+action.request_review.verb:
+  en: "Ask"
+action.reviewer:
+  en: "Reviewer"
+action.done.request_review:
+  en: "Review requested"
+action.merge_message:
+  en: "Commit message"
+action.merge_message_hint:
+  en: "Left empty, the source writes it."
+action.result_link:
+  en: "See it on the web"
+action.reply:
+  en: "Reply to %{author}"
+item.more:
+  en: "More"
+item.copy_link:
+  en: "Copy link"
 state.open:
   en: Open
 state.draft:
@@ -440,6 +494,8 @@ relation.fixes:
   en: fixes
 relation.closes:
   en: closes
+relation.closed_by:
+  en: closed by
 relation.blocks:
   en: blocks
 relation.blocked_by:

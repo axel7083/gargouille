@@ -374,7 +374,7 @@ impl Connector for GitLabConnector {
                     };
                     details::merge_request(self.read.as_ref(), key.path(), *iid, me.as_deref()).await?
                 }
-                ItemRef::Issue(iid) => details::issue(self.read.as_ref(), key.path(), *iid).await?,
+                ItemRef::Issue(iid) => details::issue(self.read.as_ref(), &self.host, key.path(), *iid).await?,
                 ItemRef::Ticket(_) => return Err(Error::Unsupported),
             };
             Ok(Fetched::Fresh {

@@ -1,13 +1,13 @@
 //! A merge request's or an issue's details, as sections.
 
 use gargouille_model::{
-    Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, MergeMethod, MergeStatus, Mergeability, Review,
-    ReviewState, Section, Timestamp,
+    Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, ItemKey, Link, MergeMethod, MergeStatus,
+    Mergeability, Relation, Review, ReviewState, Section, Timestamp,
 };
 use gargouille_source::http::{Request, Transport};
 use gargouille_source::{Error, Fetched, Result};
 
-use crate::{api, project_id};
+use crate::{KIND, api, project_id};
 
 /// The latest comments shown.
 const COMMENTS: usize = 50;
@@ -121,17 +121,40 @@ fn pushed_since_changes(notes: &[api::Note], reviewer: &str) -> bool {
     })
 }
 
-/// The description and the latest comments of issue `iid` in `project`.
-pub(crate) async fn issue(transport: &dyn Transport, project: &str, iid: u64) -> Result<Vec<Section>> {
+/// The description, the merge requests closing it, and the latest comments of issue `iid` in
+/// `project` on `host`.
+pub(crate) async fn issue(transport: &dyn Transport, host: &str, project: &str, iid: u64) -> Result<Vec<Section>> {
     let base = format!("/projects/{}/issues/{iid}", project_id(project));
-    let (issue, notes) = futures::try_join!(
+    let (issue, notes, closing) = futures::try_join!(
         get::<api::Target>(transport, Request::get(base.clone())),
         notes(transport, &base),
+        async {
+            // The issue reads without them (merge requests turned off, a Guest): they only add a
+            // way to close it.
+            let closing = get::<Vec<api::Closing>>(transport, Request::get(format!("{base}/closed_by"))).await;
+            Ok(closing.unwrap_or_else(|error| {
+                tracing::debug!("the merge requests closing an issue are not read: {error}");
+                Vec::new()
+            }))
+        },
     )?;
-    Ok(vec![
-        Section::Description(issue.description),
-        Section::Discussion(comments(notes)),
-    ])
+    let closing: Vec<Link> = closing
+        .into_iter()
+        .filter_map(|change| {
+            // `acme/tools/cli!12`: the project is before the last `!`.
+            let (path, _) = change.references.full.rsplit_once('!')?;
+            Some(Link {
+                relation: Relation::ClosedBy,
+                key: ItemKey::change(KIND, host, path, change.iid),
+            })
+        })
+        .collect();
+    let mut sections = vec![Section::Description(issue.description)];
+    if !closing.is_empty() {
+        sections.push(Section::Links(closing));
+    }
+    sections.push(Section::Discussion(comments(notes)));
+    Ok(sections)
 }
 
 async fn get<T: serde::de::DeserializeOwned>(transport: &dyn Transport, request: Request) -> Result<T> {
@@ -209,6 +232,7 @@ fn mergeability(request: &api::MergeRequest, settings: &api::ProjectSettings) ->
         head_sha: request.sha.clone(),
         auto_merge: request.merge_when_pipeline_succeeds || request.auto_merge_enabled,
         queue: None,
+        auto_merge_allowed: true,
     }
 }
 

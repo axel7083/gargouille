@@ -169,3 +169,10 @@ pub(crate) struct MemberProject {
     #[serde(default)]
     pub default_branch: Option<String>,
 }
+
+/// A merge request closing an issue (`GET …/issues/:iid/closed_by`).
+#[derive(Debug, Deserialize)]
+pub(crate) struct Closing {
+    pub iid: u64,
+    pub references: References,
+}

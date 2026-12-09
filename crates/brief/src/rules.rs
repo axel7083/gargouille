@@ -258,6 +258,7 @@ mod tests {
             head_sha: "abc".into(),
             auto_merge: false,
             queue: None,
+            auto_merge_allowed: true,
         })
     }
 

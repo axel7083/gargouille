@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use futures::executor::block_on;
-use gargouille_model::{ItemKey, ItemState, ItemType, Reason, Relation, Section, Timestamp};
+use gargouille_model::{ItemKey, ItemState, ItemType, Reason, Relation, Section, Timestamp, Transition};
 use gargouille_source::http::{Method, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
@@ -174,10 +174,31 @@ fn a_ticket_has_its_description_facts_links_and_comments() {
         Section::Facts(facts),
         Section::Links(links),
         Section::Discussion(comments),
+        Section::Transitions(transitions),
     ] = sections.as_slice()
     else {
         panic!("unexpected sections: {sections:#?}");
     };
+    assert!(
+        read.sent()[0]
+            .query
+            .contains(&("expand".to_owned(), "transitions".to_owned())),
+        "read with where it may move"
+    );
+    assert_eq!(
+        transitions,
+        &[
+            Transition {
+                id: "21".into(),
+                to: "In Review".into()
+            },
+            Transition {
+                id: "31".into(),
+                to: "Done".into()
+            },
+        ],
+        "where it is already is not a move"
+    );
     assert_eq!(description, "Steps: log in.");
     let facts: Vec<_> = facts
         .iter()
@@ -428,7 +449,10 @@ fn a_ticket_is_commented_on_with_an_account_only() {
     let (signed_in, _) = connector(Api::Cloud, true);
     assert_eq!(
         signed_in.actions(&item, &[]),
-        [gargouille_model::Action::Comment { body: String::new() }]
+        [
+            gargouille_model::Action::Comment { body: String::new() },
+            gargouille_model::Action::AssignToMe
+        ]
     );
     let (public, _) = connector(Api::Server, false);
     assert_eq!(public.actions(&item, &[]), []);
@@ -499,4 +523,118 @@ fn a_ticket_that_is_no_key_is_not_looked_up() {
         assert_eq!(found, Vec::new());
     }
     assert_eq!(read.sent().len(), 0, "nothing sent");
+}
+
+fn on_ticket(key: &str) -> gargouille_source::Target {
+    gargouille_source::Target {
+        key: ticket(key),
+        thread: None,
+    }
+}
+
+#[test]
+fn a_ticket_moves_along_the_transitions_its_details_carry() {
+    let item = gargouille_model::Item {
+        key: ticket("KEY-1"),
+        connection: "jira".into(),
+        item_type: ItemType::Ticket,
+        title: "A ticket".into(),
+        state: ItemState::Open,
+        url: "https://acme.atlassian.net/browse/KEY-1".into(),
+        author: None,
+        author_is_bot: false,
+        created_at: None,
+        updated_at: Timestamp(0),
+        labels: Vec::new(),
+        ext: None,
+    };
+    let sections = [Section::Transitions(vec![Transition {
+        id: "21".into(),
+        to: "In Review".into(),
+    }])];
+    let (writer, _, write) = connector_writing(Api::Cloud, true);
+    let move_on = gargouille_model::Action::Transition {
+        id: "21".into(),
+        to: "In Review".into(),
+    };
+    assert!(writer.actions(&item, &sections).contains(&move_on));
+    let (public, _) = connector(Api::Cloud, false);
+    assert_eq!(
+        public.actions(&item, &sections),
+        [],
+        "without an account, nothing moves"
+    );
+
+    write.on(Method::Post, "/issue/KEY-1/transitions", status(204));
+    block_on(writer.perform(&on_ticket("KEY-1"), &move_on)).unwrap();
+    assert_eq!(
+        write.sent()[0].body,
+        Some(serde_json::json!({"transition": {"id": "21"}}))
+    );
+    let bad = gargouille_model::Action::Transition {
+        id: "../x".into(),
+        to: "Done".into(),
+    };
+    assert!(
+        block_on(writer.perform(&on_ticket("KEY-1"), &bad)).is_err(),
+        "an id is a number"
+    );
+    assert_eq!(write.sent().len(), 1);
+}
+
+#[test]
+fn assign_to_me_names_the_account_as_each_api_does() {
+    let (cloud, read, write) = connector_writing(Api::Cloud, true);
+    // The read token's account, asked (and kept) for the feeds; the write token's is another.
+    read.on(
+        Method::Get,
+        "/myself",
+        ok(r#"{"accountId": "reader", "displayName": "Bot"}"#, &[]),
+    );
+    assert_eq!(block_on(cloud.me()).unwrap().as_deref(), Some("reader"));
+    write
+        .on(
+            Method::Get,
+            "/myself",
+            ok(r#"{"accountId": "5b10ac", "displayName": "Me"}"#, &[]),
+        )
+        .on(Method::Put, "/issue/KEY-1/assignee", status(204));
+    block_on(cloud.perform(&on_ticket("KEY-1"), &gargouille_model::Action::AssignToMe)).unwrap();
+    assert_eq!(
+        write.sent()[1].body,
+        Some(serde_json::json!({"accountId": "5b10ac"})),
+        "assigned to whom writes, not to whom reads"
+    );
+    assert_eq!(read.sent().len(), 1);
+    assert_eq!(
+        block_on(cloud.me()).unwrap().as_deref(),
+        Some("reader"),
+        "the feeds' account is still the read token's"
+    );
+
+    let (server, _, write) = connector_writing(Api::Server, true);
+    write
+        .on(
+            Method::Get,
+            "/myself",
+            ok(r#"{"name": "grace", "displayName": "Grace"}"#, &[]),
+        )
+        .on(Method::Put, "/issue/KEY-1/assignee", status(204));
+    block_on(server.perform(&on_ticket("KEY-1"), &gargouille_model::Action::AssignToMe)).unwrap();
+    assert_eq!(write.sent()[1].body, Some(serde_json::json!({"name": "grace"})));
+}
+
+#[test]
+fn a_comment_posted_links_to_itself_on_the_tickets_page() {
+    let (cloud, _, write) = connector_writing(Api::Cloud, true);
+    write.on(Method::Post, "/issue/KEY-1288/comment", ok(r#"{"id": "10001"}"#, &[]));
+    let receipt = block_on(cloud.perform(
+        &on_ticket("KEY-1288"),
+        &gargouille_model::Action::Comment { body: "Hi".into() },
+    ))
+    .unwrap();
+    assert_eq!(
+        receipt.link.as_deref(),
+        Some("https://acme.atlassian.net/browse/KEY-1288?focusedCommentId=10001")
+    );
 }

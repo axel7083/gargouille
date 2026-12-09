@@ -621,6 +621,30 @@ fn a_follow_up_is_performed_and_logged_with_its_parent() {
     assert_eq!(follow_up.parent, Some(comment.id));
 }
 
+#[test]
+fn an_item_closed_or_moved_is_read_again_so_its_state_is_the_sources() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::Assigned, Timestamp(100))], "e1")));
+    let engine = start(&dir, &script);
+    eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
+    let stored = |engine: &Engine| engine.shared.store.read(|r| r.item(&key(1))).unwrap().unwrap();
+
+    // A source that finds nothing: the write still succeeds, the item stays as it was.
+    futures::executor::block_on(engine.perform(key(1), Action::AssignToMe, Origin::Click)).unwrap();
+    assert_eq!(stored(&engine).state, ItemState::Open);
+
+    let mut closed = entry(1, Reason::Assigned, Timestamp(200)).item;
+    closed.state = ItemState::Closed;
+    *script.found.lock().unwrap() = vec![closed];
+    futures::executor::block_on(engine.perform(key(1), Action::Close { with: None }, Origin::Click)).unwrap();
+    assert_eq!(stored(&engine).state, ItemState::Closed, "read again after the write");
+}
+
 /// Waits until the feed was read more than `before` times, and the reader is idle again.
 fn polled_after(engine: &Engine, before: u64) {
     let status = engine.status();

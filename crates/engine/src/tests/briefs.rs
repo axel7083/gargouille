@@ -342,6 +342,7 @@ fn mergeable_at(head: &str) -> Vec<Section> {
         head_sha: head.into(),
         auto_merge: false,
         queue: None,
+        auto_merge_allowed: true,
     }));
     sections
 }

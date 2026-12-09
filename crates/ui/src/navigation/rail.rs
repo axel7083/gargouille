@@ -189,12 +189,19 @@ impl Rail {
 
 impl RenderOnce for Rail {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let places = self.items.iter().chain(&self.bottom);
+        // Only the places that go somewhere take the arrows.
+        let places = self
+            .items
+            .iter()
+            .chain(&self.bottom)
+            .filter(|item| item.on_click.is_some());
         let (ids, active): (Vec<ElementId>, Vec<bool>) = places.map(|item| (item.id.clone(), item.active)).unzip();
         let mut rovings =
             keyboard::Roving::group(&ids, active.iter().position(|active| *active), window, cx).into_iter();
         for item in self.items.iter_mut().chain(&mut self.bottom) {
-            item.roving = rovings.next();
+            if item.on_click.is_some() {
+                item.roving = rovings.next();
+            }
         }
         div()
             .id(self.id)

@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon};
-use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
@@ -84,9 +84,9 @@ impl SidebarItem {
 impl RenderOnce for SidebarItem {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
-        // In a group, the arrows go through it; on its own, a tab stop when it goes somewhere.
+        // In a sidebar or a group, the arrows go through it. Anywhere else (a row of a
+        // `GroupedList`), the list it is in keeps the keyboard: no tab stop of its own.
         let roving = self.roving.take();
-        let stop = (roving.is_none() && self.on_click.is_some()).then(|| keyboard::tab_stop(&self.id, window, cx));
 
         let item = self;
         let height = cx.density().row_height(Row::OneLine);
@@ -118,10 +118,6 @@ impl RenderOnce for SidebarItem {
                 row.hover(move |row| row.bg(hover_bg).text_color(fg))
             })
             .when_some(roving, |row, roving| roving.apply(row, window, cx))
-            .when_some(stop, |row, (focus, ring)| {
-                row.track_focus(&focus)
-                    .when(ring, |row| row.focus_ring_style(window, cx))
-            })
             .when_some(on_click, |row, handler| {
                 row.on_click(move |event, window, cx| {
                     // A link: Space is left to scroll.
@@ -224,10 +220,20 @@ impl SidebarGroup {
     }
 }
 
-/// The arrows' way through `items`, the tab stop on the one where the user is.
-fn rovings<'a>(items: impl Iterator<Item = &'a SidebarItem>, window: &mut Window, cx: &mut App) -> Vec<Roving> {
-    let (ids, active): (Vec<ElementId>, Vec<bool>) = items.map(|item| (item.id.clone(), item.active)).unzip();
-    Roving::group(&ids, active.iter().position(|active| *active), window, cx)
+/// The arrows' way through `items` that go somewhere, the tab stop on the one where the user
+/// is; one per item, none for an item without a click.
+fn rovings<'a>(items: impl Iterator<Item = &'a SidebarItem>, window: &mut Window, cx: &mut App) -> Vec<Option<Roving>> {
+    let items: Vec<&SidebarItem> = items.collect();
+    let (ids, active): (Vec<ElementId>, Vec<bool>) = items
+        .iter()
+        .filter(|item| item.on_click.is_some())
+        .map(|item| (item.id.clone(), item.active))
+        .unzip();
+    let mut rovings = Roving::group(&ids, active.iter().position(|active| *active), window, cx).into_iter();
+    items
+        .iter()
+        .map(|item| item.on_click.is_some().then(|| rovings.next()).flatten())
+        .collect()
 }
 
 impl SidebarGroup {
@@ -266,11 +272,16 @@ impl RenderOnce for SidebarGroup {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let rovings = rovings(self.items.iter(), window, cx);
         for (item, roving) in self.items.iter_mut().zip(rovings) {
-            item.roving = Some(roving);
+            item.roving = roving;
         }
         let id = self.id.clone().unwrap_or_else(|| "sidebar-group".into());
         let title = ElementId::Name(format!("{id}-title").into());
-        self.draw(title, cx).id(id).test_support().role(Role::Group)
+        let label = self.label.clone();
+        self.draw(title, cx)
+            .id(id)
+            .test_support()
+            .role(Role::Group)
+            .when_some(label, StatefulInteractiveElement::aria_label)
     }
 }
 
@@ -339,7 +350,7 @@ impl RenderOnce for Sidebar {
         let mut rovings = rovings(self.groups.iter().flat_map(|group| &group.items), window, cx).into_iter();
         let groups = self.groups.into_iter().enumerate().map(|(index, mut group)| {
             for item in &mut group.items {
-                item.roving = rovings.next();
+                item.roving = rovings.next().flatten();
             }
             group.draw(ElementId::Name(format!("{sidebar}-group-{index}").into()), cx)
         });

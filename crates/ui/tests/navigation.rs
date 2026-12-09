@@ -310,3 +310,62 @@ fn a_click_on_a_tab_gives_it_the_focus_with_the_choice(cx: &mut TestAppContext) 
         "Delete closes the tab clicked"
     );
 }
+
+struct Hosted {
+    entry: usize,
+}
+
+impl Render for Hosted {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Rows of a list that keeps the keyboard itself (a `GroupedList`): not tab stops.
+        div().children((0..2).map(|index| {
+            SidebarItem::new(format!("row-{index}"), format!("Row {index}"))
+                .active(index == self.entry)
+                .on_click(cx.listener(move |hosted, _, _, cx| {
+                    hosted.entry = index;
+                    cx.notify();
+                }))
+        }))
+    }
+}
+
+#[gpui_kit::test]
+fn an_entry_outside_a_sidebar_leaves_the_keyboard_to_its_list(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Hosted { entry: 0 });
+    let order = tab_order(cx, &["row-0", "row-1"], 2);
+    assert!(order.is_empty(), "no tab stop of its own: {order:?}");
+}
+
+#[gpui_kit::test]
+fn a_titled_group_on_its_own_is_named_and_skips_what_goes_nowhere(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Partial);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("partial").label(), Some("Sections"));
+    });
+    let order = tab_order(cx, &["p-0", "p-1", "p-2"], 1);
+    assert_eq!(order, ["p-0"]);
+    gargouille_ui::test_support::press(cx, "down");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("p-2").focused(),
+            Some(true),
+            "Down skips the entry that goes nowhere"
+        );
+    });
+}
+
+struct Partial;
+
+impl Render for Partial {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        SidebarGroup::new("Sections")
+            .id("partial")
+            .item(SidebarItem::new("p-0", "First").active(true).on_click(|_, _, _| {}))
+            .item(SidebarItem::new("p-1", "A heading, not a place"))
+            .item(SidebarItem::new("p-2", "Second").on_click(|_, _, _| {}))
+    }
+}

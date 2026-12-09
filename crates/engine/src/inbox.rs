@@ -4,15 +4,18 @@ use gargouille_model::{Action, Care, Item, ItemKey, Reason, Review, Section, Tim
 use gargouille_store::{EntryRow, Store};
 
 use crate::attention::{self, Facts, ReviewFacts, Why};
+use crate::search::Search;
 use crate::{Result, Shared};
 
 /// Which part of the inbox.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InboxQuery {
     /// Include items marked done.
     pub include_done: bool,
     /// Only items with this care.
     pub care: Option<Care>,
+    /// Only items this search matches (all of them when it is empty).
+    pub search: Search,
 }
 
 /// An item of the inbox, merged across the feeds that returned it.
@@ -26,6 +29,8 @@ pub struct InboxRow {
     pub reason: Option<Reason>,
     /// Why, when its reviews decided rather than its feed's reason: shown in its place.
     pub why: Option<Why>,
+    /// Every reason its feeds give, each once.
+    pub reasons: Vec<Reason>,
     /// Unread in at least one feed.
     pub unread: bool,
     /// Marked done, and not changed by its source since.
@@ -83,6 +88,12 @@ pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<Vec<Inbo
         .into_iter()
         .filter(|row| query.include_done || !row.done)
         .filter(|row| query.care.is_none_or(|care| care == row.care))
+        .filter(|row| {
+            query.search.is_empty()
+                || query
+                    .search
+                    .matches(row, &gargouille_source::reference(&shared.kinds, &row.item.key))
+        })
         .collect())
 }
 
@@ -193,6 +204,11 @@ pub(crate) fn merge(entries: Vec<EntryRow>, known: &Known) -> Vec<InboxRow> {
             let merged = &mut rows[at];
             merged.feeds.push(feed);
             merged.unread |= row.unread;
+            if let Some(reason) = row.reason
+                && !merged.reasons.contains(&reason)
+            {
+                merged.reasons.push(reason);
+            }
             // The strongest care wins; on a tie, what the reviews say rather than a feed's reason.
             let rank = (attention::rank(attention.care), attention.why.is_some());
             if rank > (attention::rank(merged.care), merged.why.is_some()) {
@@ -209,6 +225,7 @@ pub(crate) fn merge(entries: Vec<EntryRow>, known: &Known) -> Vec<InboxRow> {
             care: attention.care,
             reason: row.reason,
             why: attention.why,
+            reasons: row.reason.into_iter().collect(),
             unread: row.unread,
             feeds: vec![feed],
         });

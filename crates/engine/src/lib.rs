@@ -45,6 +45,7 @@ mod inbox;
 mod login_cli;
 mod models;
 mod providers;
+mod search;
 mod sources_file;
 mod sync;
 mod tokens;
@@ -86,6 +87,7 @@ pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
 pub use login_cli::{FoundLoginCli, LoginCliError, LoginClis};
 pub use providers::{ConfiguredProvider, KeyChange};
+pub use search::{Filter as SearchFilter, Is as SearchIs, Search, Term as SearchTerm};
 pub use sources_file::{NewConnection, NewFeed, SourcesFile};
 pub use tokens::{TokenStore, account};
 /// Why receiving a notification or a change failed: missed some (`Lagged`), or the engine stopped.

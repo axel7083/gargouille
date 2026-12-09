@@ -29,7 +29,8 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use futures::future::Either;
 use gargouille_engine::{
-    Change, Changed, Engine, InboxQuery, InboxRow, ItemView, RecvError, Status, TryRecvError, ViewId, ViewInfo, ViewRow,
+    Change, Changed, Engine, InboxQuery, InboxRow, ItemView, RecvError, Search, Status, TryRecvError, ViewId, ViewInfo,
+    ViewRow,
 };
 use gargouille_model::agent::{RequestId, SessionKey, SessionState, Update, Window};
 use gargouille_model::{Care, ItemKey, ItemState, ItemType, Timestamp};
@@ -105,7 +106,7 @@ impl Row {
     }
 }
 
-/// A list kept current: the inbox, later saved views and searches. Views observe it.
+/// A list kept current: the inbox, and the inbox searched. Views observe it.
 #[derive(Debug)]
 pub struct LiveQuery {
     query: InboxQuery,
@@ -114,6 +115,12 @@ pub struct LiveQuery {
 }
 
 impl LiveQuery {
+    /// What it keeps.
+    #[must_use]
+    pub fn query(&self) -> &InboxQuery {
+        &self.query
+    }
+
     /// Its rows, in order.
     #[must_use]
     pub fn rows(&self) -> &[Row] {
@@ -128,8 +135,9 @@ impl LiveQuery {
 
     /// Replaces its rows (the bridge, and tests).
     pub fn set(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
-        self.loaded = true;
-        if self.rows != rows {
+        // Read the first time, it says so even with no rows: it is empty, not loading.
+        let first = !std::mem::replace(&mut self.loaded, true);
+        if first || self.rows != rows {
             self.rows = rows;
             cx.notify();
         }
@@ -203,6 +211,8 @@ pub struct Bridge {
     views: Entity<ViewList>,
     /// Open views; an entry leaves when its last tab releases the model.
     open_views: HashMap<ViewId, WeakEntity<ViewModel>>,
+    /// The inbox searched, each kept current with it until released.
+    searches: Vec<WeakEntity<LiveQuery>>,
     /// The sessions with agents.
     sessions: Entity<SessionList>,
     /// Open sessions; an entry leaves when its last view releases the model.
@@ -275,7 +285,7 @@ impl Bridge {
                 // Done too: the inbox shows it in a group of its own.
                 query: InboxQuery {
                     include_done: true,
-                    care: None,
+                    ..InboxQuery::default()
                 },
                 rows: Vec::new(),
                 loaded: false,
@@ -301,6 +311,7 @@ impl Bridge {
                 items: HashMap::new(),
                 views,
                 open_views: HashMap::new(),
+                searches: Vec::new(),
                 sessions,
                 open_sessions: HashMap::new(),
                 unread_windows: HashSet::new(),
@@ -355,6 +366,33 @@ impl Bridge {
         cx.spawn(async move |_, cx| {
             let rows = engine.view(id).await;
             let _ = weak.update(cx, |model, cx| apply_view(&engine, model, rows, cx));
+        })
+        .detach();
+        model
+    }
+
+    /// The inbox searched with `search`, done items included: read now, then kept current with
+    /// the inbox until the last holder releases it.
+    pub fn search(&mut self, search: Search, cx: &mut Context<Self>) -> Entity<LiveQuery> {
+        let query = InboxQuery {
+            include_done: true,
+            search,
+            ..InboxQuery::default()
+        };
+        let model = cx.new(|_| LiveQuery {
+            query: query.clone(),
+            rows: Vec::new(),
+            loaded: false,
+        });
+        self.searches.retain(|search| search.upgrade().is_some());
+        self.searches.push(model.downgrade());
+        let engine = Arc::clone(&self.engine);
+        let weak = model.downgrade();
+        // One-shot: it ends with its answer, and does nothing once the search is gone.
+        #[allow(clippy::disallowed_methods, reason = "one-shot read; the search holds no task")]
+        cx.spawn(async move |_, cx| {
+            let read = engine.inbox(query).await;
+            let _ = weak.update(cx, |search, cx| apply_search(&engine, search, read, cx));
         })
         .detach();
         model
@@ -626,12 +664,13 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
                 }
             }
             while woken.try_recv().is_ok() {}
-            let Ok((query, open, open_views, (open_sessions, parents), fetched_keys)) =
+            let Ok((query, open, open_views, searches, (open_sessions, parents), fetched_keys)) =
                 bridge.read_with(cx, |bridge, cx| {
                     (
-                        bridge.inbox.read(cx).query,
+                        bridge.inbox.read(cx).query.clone(),
                         bridge.items.keys().cloned().collect::<Vec<_>>(),
                         bridge.open_views.keys().cloned().collect::<Vec<_>>(),
+                        bridge.open_searches(cx),
                         bridge.open_for_round(cx),
                         bridge.live.fetched_keys(),
                     )
@@ -647,14 +686,9 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             };
             let (views, view_rows) = read_views(&engine, open_views, inbox_touched).await;
             let fetched = read_fetched(&engine, &touched, rows.as_ref(), fetched_keys, everything).await;
+            let found = read_searches(&engine, searches, inbox_touched).await;
             let context = read_context(&engine, &touched, everything).await;
-            let mut items = Vec::new();
-            for key in open {
-                let name = key.to_string();
-                if everything || touched.iter().any(|change| change.key == name) {
-                    items.push((key.clone(), engine.item(key).await));
-                }
-            }
+            let items = read_open_items(&engine, open, &touched, everything).await;
             let sessions_touched = everything || touched.iter().any(|change| change.entity == Changed::Session);
             let summaries = if sessions_touched {
                 Some(engine.sessions().await)
@@ -677,6 +711,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             let applied = bridge.update(cx, |bridge, cx| {
                 bridge.apply_inbox(rows, &fetched, context, cx);
                 bridge.apply_views(views, view_rows, cx);
+                bridge.apply_searches(found, cx);
                 for (key, view) in items {
                     let Some(model) = bridge.items.get(&key).and_then(WeakEntity::upgrade) else {
                         continue;
@@ -804,6 +839,39 @@ fn follow_wants(
     })
 }
 
+/// The `open` items a round's changes touched (`touched`), or all of them when changes were
+/// missed (`everything`), read again.
+async fn read_open_items(
+    engine: &Engine,
+    open: Vec<ItemKey>,
+    touched: &[Change],
+    everything: bool,
+) -> Vec<(ItemKey, gargouille_engine::Result<Option<ItemView>>)> {
+    let mut items = Vec::new();
+    for key in open {
+        let name = key.to_string();
+        if everything || touched.iter().any(|change| change.key == name) {
+            items.push((key.clone(), engine.item(key).await));
+        }
+    }
+    items
+}
+
+/// What each search keeps, read again with the inbox when it was `touched`.
+async fn read_searches(
+    engine: &Engine,
+    searches: Vec<(WeakEntity<LiveQuery>, InboxQuery)>,
+    touched: bool,
+) -> Vec<(WeakEntity<LiveQuery>, gargouille_engine::Result<Vec<InboxRow>>)> {
+    let mut found = Vec::new();
+    if touched {
+        for (search, query) in searches {
+            found.push((search, engine.inbox(query).await));
+        }
+    }
+    found
+}
+
 /// What texts are read against, read again only when what it holds may have changed (`touched`,
 /// or everything when changes were missed); `None` when not read.
 async fn read_context(
@@ -872,6 +940,40 @@ impl Bridge {
             let engine = Arc::clone(&self.engine);
             model.update(cx, |model, cx| apply_view(&engine, model, read, cx));
         }
+    }
+}
+
+impl Bridge {
+    /// Applies what each search found, in the update the inbox's rows change in.
+    fn apply_searches(
+        &self,
+        found: Vec<(WeakEntity<LiveQuery>, gargouille_engine::Result<Vec<InboxRow>>)>,
+        cx: &mut Context<Self>,
+    ) {
+        for (search, read) in found {
+            let _ = search.update(cx, |search, cx| apply_search(&self.engine, search, read, cx));
+        }
+    }
+
+    /// The searches still held, with what each keeps.
+    fn open_searches(&self, cx: &App) -> Vec<(WeakEntity<LiveQuery>, InboxQuery)> {
+        self.searches
+            .iter()
+            .filter_map(|weak| Some((weak.clone(), weak.upgrade()?.read(cx).query.clone())))
+            .collect()
+    }
+}
+
+/// Sets what `search` keeps, as `read` says; a search that could not be read keeps its rows.
+fn apply_search(
+    engine: &Engine,
+    search: &mut LiveQuery,
+    read: gargouille_engine::Result<Vec<InboxRow>>,
+    cx: &mut Context<LiveQuery>,
+) {
+    match read {
+        Ok(rows) => search.set(rows.iter().map(|row| Row::from_inbox(engine, row)).collect(), cx),
+        Err(error) => tracing::warn!("cannot search the inbox: {error}"),
     }
 }
 

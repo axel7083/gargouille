@@ -2350,3 +2350,63 @@ mod routed;
 mod sessions;
 mod subagents;
 mod views;
+
+/// The inbox searched: free text and qualifiers over what is stored, done items included.
+#[test]
+fn the_inbox_is_searched_with_free_text_and_qualifiers() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let mut cache = entry(1, Reason::ReviewRequested, Timestamp(100));
+    cache.item.title = "Add a cache in front of the reader".into();
+    cache.item.author = Some("ada".into());
+    cache.item.labels = vec![gargouille_model::Label {
+        name: "performance".into(),
+        color: None,
+    }];
+    let mut crash = entry(2, Reason::Assigned, Timestamp(90));
+    crash.item.title = "Crash on start".into();
+    crash.item.item_type = ItemType::Issue;
+    crash.item.key = ItemKey::issue("fake", "example.com", "acme/infra", 2);
+    let mut draft = entry(3, Reason::Author, Timestamp(80));
+    draft.item.state = ItemState::Draft;
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![cache, crash, draft], "e1")));
+    let engine = start(&dir, &script);
+    eventually(|| inbox(&engine, InboxQuery::default()).len() == 3);
+    futures::executor::block_on(engine.mark_done(key(3), Origin::Click)).unwrap();
+
+    let found = |said: &str| -> Vec<String> {
+        inbox(
+            &engine,
+            InboxQuery {
+                include_done: true,
+                care: None,
+                search: crate::Search::parse(said),
+            },
+        )
+        .into_iter()
+        .map(|row| row.item.title)
+        .collect()
+    };
+    assert_eq!(found("").len(), 3, "an empty search keeps everything");
+    assert_eq!(found("CACHE reader"), ["Add a cache in front of the reader"]);
+    assert_eq!(
+        found("performance"),
+        ["Add a cache in front of the reader"],
+        "labels too"
+    );
+    assert_eq!(found("repo:infra"), ["Crash on start"]);
+    assert_eq!(found("author:ada is:pr"), ["Add a cache in front of the reader"]);
+    assert_eq!(found("reason:assigned"), ["Crash on start"]);
+    assert_eq!(found("is:done"), ["Change 3"]);
+    assert_eq!(found("is:draft"), ["Change 3"]);
+    assert_eq!(
+        found("from:inbox -is:done -is:issue"),
+        ["Add a cache in front of the reader"]
+    );
+    assert_eq!(found("from:fake").len(), 3, "the connection, or its kind");
+    assert_eq!(found("from:elsewhere"), Vec::<String>::new());
+}

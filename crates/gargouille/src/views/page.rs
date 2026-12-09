@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gargouille_engine::{Engine, ViewId, ViewInfo};
+use gargouille_engine::{Engine, Search, ViewId, ViewInfo};
 use gargouille_model::{ItemKey, ItemState, SourceIdentity};
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Radius, Space, Width};
@@ -72,8 +72,8 @@ pub struct ViewPage {
     /// A board's view shown as a list, its columns as groups.
     as_list: bool,
     filter: Entity<InputState>,
-    /// What the filter field says, in lower case, word by word.
-    terms: Vec<String>,
+    /// What the filter field says, parsed as the inbox's search is.
+    search: Search,
     /// The groups (or columns) as drawn: computed when the items or the filter change, never in
     /// `render`.
     parts: Vec<Part>,
@@ -127,8 +127,7 @@ impl ViewPage {
             }),
             cx.subscribe(&filter, |page, filter, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    let said = filter.read(cx).value().to_lowercase();
-                    page.terms = said.split_whitespace().map(str::to_owned).collect();
+                    page.search = Search::parse(&filter.read(cx).value());
                     page.regroup(cx);
                     cx.notify();
                 }
@@ -143,7 +142,7 @@ impl ViewPage {
             name: super::name(info),
             as_list: false,
             filter,
-            terms: Vec::new(),
+            search: Search::default(),
             parts: Vec::new(),
             shown: 0,
             folded: HashMap::new(),
@@ -200,13 +199,10 @@ impl ViewPage {
         self.selected.as_ref().map(|preview| &preview.key)
     }
 
-    /// Whether `item` shows through the filter: every word typed is in its title or reference.
+    /// Whether `item` shows through the filter: it matches the search typed (free text in its
+    /// title, reference or labels; qualifiers such as `author:` or `is:draft`).
     fn passes(&self, item: &ViewItem) -> bool {
-        if self.terms.is_empty() {
-            return true;
-        }
-        let said = format!("{} {}", item.row.title, item.reference).to_lowercase();
-        self.terms.iter().all(|term| said.contains(term.as_str()))
+        self.search.is_empty() || self.search.matches(&item.facts, &item.reference)
     }
 
     /// Puts the items that show through the filter in their groups, or their columns.

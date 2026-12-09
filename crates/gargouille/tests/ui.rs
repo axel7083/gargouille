@@ -754,6 +754,104 @@ fn the_inbox_groups_items_by_care_with_their_counts(cx: &mut TestAppContext) {
     );
 }
 
+/// The rows the inbox draws, every group open.
+fn inbox_rows(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<u64> {
+    groups(cx, window)
+        .into_iter()
+        .flat_map(|(_, _, _, rows)| rows)
+        .collect()
+}
+
+#[gpui_kit::test]
+fn the_inbox_is_searched_with_free_text_and_qualifiers(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut cache = entry(1, Reason::ReviewRequested);
+    cache.item.title = "Add a cache in front of the reader".into();
+    cache.item.author = Some("ada".into());
+    let mut crash = entry(2, Reason::Assigned);
+    crash.item.title = "Crash on start".into();
+    crash.item.item_type = ItemType::Issue;
+    let mut draft = entry(3, Reason::Author);
+    draft.item.state = ItemState::Draft;
+    *fake.entries.lock().unwrap() = vec![cache, crash, draft];
+    let (window, _workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
+    let all = inbox_rows(cx, window);
+    assert_eq!(all.len(), 3);
+
+    click(cx, window, "inbox-filter");
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("inbox-search-input").is_some(), "the field opens");
+        assert_eq!(said_label(window, "inbox-search-count").as_deref(), Some("3"));
+    })
+    .unwrap();
+
+    type_in(cx, window, "inbox-search-input", "cache");
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_none());
+    assert_eq!(inbox_rows(cx, window), [1], "free text: the title");
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(said_label(window, "inbox-search-count").as_deref(), Some("1"));
+        assert_eq!(
+            said_label(window, child("inbox-header", "count")).as_deref(),
+            Some("3"),
+            "the place still counts the whole inbox"
+        );
+    })
+    .unwrap();
+
+    let search = |cx: &mut TestAppContext, said: &str| {
+        cx.update_window(window, |_, window, cx| {
+            window.click("inbox-search-input", cx);
+            window.press(&format!("{SECONDARY}-a"), cx);
+            window.press("backspace", cx);
+            window.input(said, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    search(cx, "is:issue");
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_none());
+    assert_eq!(inbox_rows(cx, window), [2]);
+    search(cx, "-is:draft author:ada");
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_none());
+    assert_eq!(inbox_rows(cx, window), [1]);
+    search(cx, "reason:author from:inbox");
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_none());
+    assert_eq!(inbox_rows(cx, window), [3]);
+
+    search(cx, "nothing-like-it");
+    wait_until(cx, window, |window, _| window.try_find("inbox-no-match").is_some());
+
+    // Cleared, the whole inbox again; closed, the field goes.
+    search(cx, "");
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    assert_eq!(inbox_rows(cx, window), all);
+    search(cx, "crash");
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_none());
+    click(cx, window, "inbox-filter");
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("inbox-search-input").is_none(), "closed");
+    })
+    .unwrap();
+    assert_eq!(inbox_rows(cx, window), all);
+}
+
+/// A search follows the engine, as the inbox does.
+#[gpui_kit::test]
+fn the_inbox_searched_follows_the_engine(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    click(cx, window, "inbox-filter");
+    type_in(cx, window, "inbox-search-input", "-is:done");
+    let engine = engine(cx, &workspace);
+    futures::executor::block_on(engine.mark_done(key(1), gargouille_engine::Origin::Click)).unwrap();
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_none());
+    assert_eq!(inbox_rows(cx, window), [2]);
+}
+
 #[gpui_kit::test]
 fn a_change_from_the_engine_moves_a_row_between_groups(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -8961,6 +9059,19 @@ fn a_view_opens_in_its_tab_in_groups_and_the_filter_narrows_it(cx: &mut TestAppC
     })
     .unwrap();
     type_in(cx, window, "view-filter-input", " nothing");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("view-none-match").is_some(), "it says nothing matches");
+        window.click("view-filter-input", cx);
+        window.press(&format!("{SECONDARY}-a"), cx);
+        window.press("backspace", cx);
+        // The inbox's search: qualifiers too.
+        window.input("is:draft", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(view_groups(cx, window), [("Drafts".to_owned(), vec![3])]);
+    type_in(cx, window, "view-filter-input", " -is:draft");
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("view-none-match").is_some(), "it says nothing matches");

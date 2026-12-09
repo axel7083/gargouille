@@ -3,18 +3,25 @@
 //! ([`OpenItem`]). Without a connection, its empty state offers to add one ([`AddConnection`]).
 //! An item moves between the groups by hand, from its menu ([`item_menu`]) or with a key on the
 //! row selected ([`MoveToNeedsMe`], [`MoveToLater`], [`ToggleDone`]).
+//!
+//! Its header's Filter opens a search field over the list ([`InboxView::toggle_search`]): what
+//! is typed is the engine's search ([`gargouille_engine::Search`], the views' filter field
+//! parses the same), free text and qualifiers such as `repo:`, `author:`, `reason:`, `is:` or
+//! `from:`; the list shows what it finds, in the same groups, kept current as the inbox is.
 
 use std::sync::Arc;
 
-use gargouille_engine::{Engine, Origin};
+use gargouille_engine::{Engine, Origin, Search};
 use gargouille_model::{Care, ItemKey, SourceIdentity};
-use gargouille_ui::tokens::ControlSize;
+use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
-    AlertVariant, Button, ButtonVariant, Empty, GroupedList, IconName, ItemRow, ListBox, ListGroup, Menu, MenuItem,
-    Notification, push_notification,
+    AlertVariant, Button, ButtonVariant, Empty, GroupedList, IconName, Input, InputEvent, InputState, ItemRow, Label,
+    ListBox, ListGroup, Menu, MenuItem, Notification, push_notification,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, ElementId, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window, div};
+use gpui_kit::{
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window, div,
+};
 
 gpui_kit::actions!(
     inbox,
@@ -102,10 +109,31 @@ pub struct OpenItem(pub ItemKey);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AddConnection;
 
+/// The inbox searched: the field, and what it finds.
+struct Searching {
+    field: Entity<InputState>,
+    /// What the field says, parsed.
+    search: Search,
+    /// What the list shows: the search's rows, or the inbox's while nothing is typed.
+    shown: Option<Entity<LiveQuery>>,
+    /// A search typed since, until its first read: the list keeps the last one meanwhile.
+    pending: Option<Entity<LiveQuery>>,
+    _field: Subscription,
+    /// Following `shown`, and `pending`.
+    following_shown: Option<Subscription>,
+    following_pending: Option<Subscription>,
+}
+
 /// The inbox's list.
 pub struct InboxView {
+    bridge: Entity<Bridge>,
     engine: Arc<Engine>,
     inbox: Entity<LiveQuery>,
+    /// The search field, while it is open.
+    searching: Option<Searching>,
+    /// How many items of the whole inbox are in each group, searched or not: the counts of the
+    /// header and the rail.
+    totals: [usize; 3],
     /// The sources' marks, by kind, for the rows.
     sources: Vec<SourceIdentity>,
     /// The rows of each group, as indices into the inbox's rows; computed when the inbox
@@ -154,8 +182,11 @@ impl InboxView {
             cx.notify();
         });
         let mut view = Self {
+            bridge: bridge.clone(),
             engine,
             inbox,
+            searching: None,
+            totals: [0; 3],
             sources,
             groups: [Vec::new(), Vec::new(), Vec::new()],
             open: Group::ALL.map(Group::opens),
@@ -169,10 +200,79 @@ impl InboxView {
         view
     }
 
-    /// The list it shows.
+    /// The list it shows: what the search finds, or the whole inbox.
     #[must_use]
     pub fn live_query(&self) -> &Entity<LiveQuery> {
-        &self.inbox
+        self.searching
+            .as_ref()
+            .and_then(|searching| searching.shown.as_ref())
+            .unwrap_or(&self.inbox)
+    }
+
+    /// Whether the search field is open.
+    #[must_use]
+    pub fn is_searching(&self) -> bool {
+        self.searching.is_some()
+    }
+
+    /// Opens the search field, focused, or closes it: the whole inbox shows again.
+    pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.searching.take().is_none() {
+            let field = cx.new(|cx| InputState::new(window, cx).placeholder(text("inbox.search")));
+            field.update(cx, |field, cx| field.focus(window, cx));
+            let subscription = cx.subscribe(&field, |view, field, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let said = field.read(cx).value().to_string();
+                    view.search(&said, cx);
+                }
+            });
+            self.searching = Some(Searching {
+                field,
+                search: Search::default(),
+                shown: None,
+                pending: None,
+                _field: subscription,
+                following_shown: None,
+                following_pending: None,
+            });
+        }
+        self.regroup(cx);
+        cx.notify();
+    }
+
+    /// Searches the inbox for `said`: the engine reads what it finds, and keeps it current.
+    /// Nothing typed (or only a qualifier being typed) shows the whole inbox.
+    pub fn search(&mut self, said: &str, cx: &mut Context<Self>) {
+        let search = Search::parse(said);
+        let Some(searching) = self.searching.as_mut() else {
+            return;
+        };
+        if searching.search == search {
+            return;
+        }
+        searching.search = search.clone();
+        if search.is_empty() {
+            (searching.shown, searching.following_shown) = (None, None);
+            (searching.pending, searching.following_pending) = (None, None);
+        } else {
+            let found = self.bridge.update(cx, |bridge, cx| bridge.search(search, cx));
+            let observed = cx.observe(&found, |view, found, cx| {
+                if let Some(searching) = view.searching.as_mut()
+                    && searching.pending.as_ref() == Some(&found)
+                    && found.read(cx).loaded()
+                {
+                    // Its first read: it replaces what the list showed.
+                    searching.shown = searching.pending.take();
+                    searching.following_shown = searching.following_pending.take();
+                }
+                view.regroup(cx);
+                cx.notify();
+            });
+            searching.pending = Some(found);
+            searching.following_pending = Some(observed);
+        }
+        self.regroup(cx);
+        cx.notify();
     }
 
     /// Chooses `key`: it is selected, and opened in its tab ([`OpenItem`]).
@@ -204,25 +304,36 @@ impl InboxView {
         cx.notify();
     }
 
-    /// How many items are not done: those that need the user, and those that can wait.
+    /// How many items are not done: those that need the user, and those that can wait. The
+    /// whole inbox's, whatever is searched.
     #[must_use]
     pub fn count(&self) -> usize {
-        self.groups[Group::NeedsMe as usize].len() + self.groups[Group::Later as usize].len()
+        self.totals[Group::NeedsMe as usize] + self.totals[Group::Later as usize]
     }
 
-    /// How many items need the user.
+    /// How many items need the user, in the whole inbox.
     #[must_use]
     pub fn needs_me(&self) -> usize {
-        self.groups[Group::NeedsMe as usize].len()
+        self.totals[Group::NeedsMe as usize]
     }
 
     fn regroup(&mut self, cx: &mut Context<Self>) {
-        let rows = self.inbox.read(cx).rows();
+        let mut totals = [0; 3];
+        for row in self.inbox.read(cx).rows() {
+            totals[Group::of(row) as usize] += 1;
+        }
+        self.totals = totals;
+        let rows = self.live_query().read(cx).rows();
         let mut groups = [Vec::new(), Vec::new(), Vec::new()];
         for (at, row) in rows.iter().enumerate() {
             groups[Group::of(row) as usize].push(at);
         }
         self.groups = groups;
+    }
+
+    /// How many items the list shows: every group's, folded or not.
+    fn shown(&self) -> usize {
+        self.groups.iter().map(Vec::len).sum()
     }
 
     /// Where the selected item is: its group, and its place in it.
@@ -239,7 +350,7 @@ impl InboxView {
     /// The item at `place` in `group`, as the list holds it now.
     fn key_at(&self, group: usize, place: usize, cx: &App) -> Option<ItemKey> {
         let at = *self.groups.get(group)?.get(place)?;
-        self.inbox.read(cx).rows().get(at).map(|row| row.key.clone())
+        self.live_query().read(cx).rows().get(at).map(|row| row.key.clone())
     }
 
     /// Moves the row selected to `group` (Done: marks it done, or not done when it is), through
@@ -247,7 +358,7 @@ impl InboxView {
     fn move_selected(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.selected.clone() else { return };
         let Some((from, done)) = self
-            .inbox
+            .live_query()
             .read(cx)
             .rows()
             .iter()
@@ -360,21 +471,49 @@ fn run(call: gargouille_engine::Handle<()>, window: &mut Window, cx: &mut App) {
 
 impl Render for InboxView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list = self.render_list(window, cx);
+        let Some(searching) = &self.searching else {
+            return list.into_any_element();
+        };
+        let field = Input::new("inbox-search-input", &searching.field, text("inbox.search"))
+            .leading_icon(IconName::Search)
+            .trailing(Label::secondary(self.shown().to_string()).id("inbox-search-count"));
+        div()
+            .id("inbox-searching")
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_shrink_0().px(Space::Sm).pb(Space::Xs).child(field))
+            .child(div().flex_1().min_h_0().child(list))
+            .into_any_element()
+    }
+}
+
+impl InboxView {
+    /// What the list says when it has nothing to show: no connection, nothing yet, loading, or
+    /// nothing the search finds; `None` when it has rows.
+    fn render_empty(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let inbox = self.inbox.read(cx);
         if inbox.rows().is_empty() && self.no_connections {
-            return div().id("inbox").size_full().child(
-                Empty::new(
-                    "inbox-no-connections",
-                    IconName::Inbox,
-                    text("inbox.no_connections.title"),
-                )
-                .description(text("inbox.no_connections.description"))
-                .action(
-                    Button::new("inbox-add-connection", text("settings.add.open"))
-                        .variant(ButtonVariant::Primary)
-                        .leading_icon(IconName::Plus)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(AddConnection))),
-                ),
+            return Some(
+                div()
+                    .id("inbox")
+                    .size_full()
+                    .child(
+                        Empty::new(
+                            "inbox-no-connections",
+                            IconName::Inbox,
+                            text("inbox.no_connections.title"),
+                        )
+                        .description(text("inbox.no_connections.description"))
+                        .action(
+                            Button::new("inbox-add-connection", text("settings.add.open"))
+                                .variant(ButtonVariant::Primary)
+                                .leading_icon(IconName::Plus)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(AddConnection))),
+                        ),
+                    )
+                    .into_any_element(),
             );
         }
         if inbox.rows().is_empty() {
@@ -387,11 +526,36 @@ impl Render for InboxView {
             } else {
                 ("inbox-loading", text("inbox.loading"), SharedString::default())
             };
-            return div()
-                .id("inbox")
-                .size_full()
-                .child(Empty::new(id, IconName::Inbox, title).description(description));
+            return Some(
+                div()
+                    .id("inbox")
+                    .size_full()
+                    .child(Empty::new(id, IconName::Inbox, title).description(description))
+                    .into_any_element(),
+            );
         }
+        let inbox = self.live_query().read(cx);
+        if inbox.rows().is_empty() {
+            return Some(
+                div()
+                    .id("inbox")
+                    .size_full()
+                    .child(
+                        Empty::new("inbox-no-match", IconName::Search, text("inbox.no_match.title"))
+                            .description(text("inbox.no_match.description")),
+                    )
+                    .into_any_element(),
+            );
+        }
+        None
+    }
+
+    /// The list, or what it says when it has nothing to show.
+    fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(empty) = self.render_empty(cx) {
+            return empty;
+        }
+        let inbox = self.live_query().read(cx);
         let keyboard = ListBox::shows_focus(&self.focus, window);
         let selected = self.selected_place(inbox.rows());
         // Only the rows drawn are copied out of the list: the open groups', up to their page.
@@ -460,6 +624,7 @@ impl Render for InboxView {
                     }
                 }),
             ))
+            .into_any_element()
     }
 }
 

@@ -1089,9 +1089,26 @@ impl Shell {
         let header = PanelHeader::new(format!("{}-header", place.id()), place.name());
         let panel = SidePanel::new(format!("{}-panel", place.id()), place.name());
         match place {
-            Place::Inbox => panel
-                .header(header.count(self.inbox.read(cx).count()))
-                .child(self.inbox.clone()),
+            Place::Inbox => {
+                let searching = self.inbox.read(cx).is_searching();
+                panel
+                    .header(
+                        header
+                            .count(self.inbox.read(cx).count())
+                            // Open, the search shows the button that closes it.
+                            .show_actions(searching)
+                            .action(
+                                Button::icon("inbox-filter", IconName::ListFilter, text("inbox.filter"))
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ControlSize::Sm)
+                                    .selected(searching)
+                                    .on_click(cx.listener(|shell, _: &ClickEvent, window, cx| {
+                                        shell.inbox.update(cx, |inbox, cx| inbox.toggle_search(window, cx));
+                                    })),
+                            ),
+                    )
+                    .child(self.inbox.clone())
+            }
             Place::Agents => panel
                 .header(
                     header

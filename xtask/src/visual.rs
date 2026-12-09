@@ -24,6 +24,11 @@ pub fn visual(args: &[&str]) -> Result<()> {
     ensure!(cfg!(target_os = "linux"), "golden images are rendered on Linux only");
     let (shard, cargo_args) = split_shard(args)?;
     let target = target_dir()?;
+    // Images of an earlier run would be blessed with this one's.
+    let out = target.join("tmp/visual");
+    if out.exists() {
+        fs::remove_dir_all(&out).with_context(|| format!("removing {}", out.display()))?;
+    }
     let icd = install_mesa(&target)?;
     let lib = target.join(MESA_DIR).join("lib/x86_64-linux-gnu");
     let mut command = Command::new(env!("CARGO"));
@@ -143,6 +148,90 @@ fn images_in(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(images)
 }
 
+/// The image `ci/visual.Containerfile` describes, built once per content and toolchain.
+const CONTAINERFILE: &str = "ci/visual.Containerfile";
+/// Its own target directory and cargo home, kept between runs: never the host's `target/`.
+const CONTAINER_VOLUMES: [&str; 2] = ["gargouille-visual-target:/target", "gargouille-visual-cargo:/cargo"];
+
+/// `cargo xtask visual [args]` in the container (`ci/visual.Containerfile`): CI's Ubuntu, its
+/// libraries and the pinned Mesa, so the images are the ones CI draws.
+pub fn visual_in_container(args: &[&str]) -> Result<()> {
+    let mut command = vec!["cargo", "xtask", "visual"];
+    command.extend(args);
+    in_container(&command)
+}
+
+/// Draws every story in the container, then makes the images that differ the goldens.
+pub fn bless_in_container() -> Result<()> {
+    // `visual` fails when an image differs (or the test does): what differs is blessed, and
+    // `bless` fails when nothing was drawn.
+    in_container(&[
+        "sh",
+        "-c",
+        "if cargo xtask visual; then echo 'Every image matches its golden: nothing to bless.'; else cargo xtask bless; fi",
+    ])
+}
+
+/// Runs `command` in the repository (`/src`) inside the visual container, with podman.
+fn in_container(command: &[&str]) -> Result<()> {
+    let metadata = MetadataCommand::new().no_deps().exec().context("cargo metadata")?;
+    let root = metadata.workspace_root.into_std_path_buf();
+    let containerfile = fs::read(root.join(CONTAINERFILE)).with_context(|| format!("reading {CONTAINERFILE}"))?;
+    let toolchain = toolchain_channel(&fs::read_to_string(root.join("rust-toolchain.toml"))?)
+        .context("no channel in rust-toolchain.toml")?;
+    let tag = image_tag(&containerfile, &toolchain);
+    let exists = Command::new("podman")
+        .args(["image", "exists", &tag])
+        .status()
+        .context("running podman")?;
+    if !exists.success() {
+        let status = Command::new("podman")
+            .args(["build", "--build-arg"])
+            .arg(format!("RUST_TOOLCHAIN={toolchain}"))
+            .args(["--tag", &tag, "--file"])
+            .arg(root.join(CONTAINERFILE))
+            .arg(root.join("ci"))
+            .status()
+            .context("running podman build")?;
+        ensure!(status.success(), "could not build {tag}");
+    }
+    let mut run = Command::new("podman");
+    // Rootless podman: the container's root is the user, so the goldens written stay theirs.
+    // No relabelling of the repository (its target/ can be huge): labels off for this container.
+    run.args(["run", "--rm", "--init", "--security-opt", "label=disable"])
+        .arg("--volume")
+        .arg(format!("{}:/src", root.display()));
+    for volume in CONTAINER_VOLUMES {
+        run.args(["--volume", volume]);
+    }
+    let status = run
+        .args(["--env", "CARGO_TARGET_DIR=/target", "--env", "CARGO_HOME=/cargo"])
+        .args(["--env", "CARGO_BUILD_JOBS=4", "--workdir", "/src", &tag])
+        .args(["nice", "-n", "19"])
+        .args(command)
+        .status()
+        .context("running podman")?;
+    ensure!(status.success(), "{} failed in the container", command.join(" "));
+    Ok(())
+}
+
+/// `localhost/gargouille-visual:<digest>`: a new image when the Containerfile or the toolchain
+/// changes.
+fn image_tag(containerfile: &[u8], toolchain: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(containerfile);
+    digest.update(toolchain.as_bytes());
+    format!("localhost/gargouille-visual:{}", &hex(&digest.finalize())[..16])
+}
+
+/// The `channel` of a `rust-toolchain.toml`.
+fn toolchain_channel(toml: &str) -> Option<String> {
+    toml.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("channel")?.trim_start().strip_prefix('=')?;
+        Some(value.trim().trim_matches('"').to_owned())
+    })
+}
+
 fn target_dir() -> Result<PathBuf> {
     let metadata = MetadataCommand::new().no_deps().exec().context("cargo metadata")?;
     Ok(metadata.target_directory.into_std_path_buf())
@@ -212,6 +301,22 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_toolchain_channel_is_read() {
+        let toml = "[toolchain]\nchannel = \"1.100.1\"\ncomponents = [\"rustfmt\"]\n";
+        assert_eq!(toolchain_channel(toml).as_deref(), Some("1.100.1"));
+        assert_eq!(toolchain_channel("[toolchain]\n"), None);
+    }
+
+    #[test]
+    fn the_image_changes_with_its_containerfile_and_toolchain() {
+        let tag = image_tag(b"FROM a", "1.100.1");
+        assert!(tag.starts_with("localhost/gargouille-visual:"));
+        assert_eq!(tag, image_tag(b"FROM a", "1.100.1"));
+        assert_ne!(tag, image_tag(b"FROM b", "1.100.1"));
+        assert_ne!(tag, image_tag(b"FROM a", "1.101.0"));
+    }
 
     #[test]
     fn a_shard_is_k_of_n() {

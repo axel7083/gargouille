@@ -118,19 +118,29 @@ a failed shard uploads both as its `visual-images-<k>` artifact.
 
 ### Changing a component
 
-1. Change it, push, and let the `visual` job fail: it reports which images differ.
-2. Look at the `visual-images-<k>` artifacts of that run (`actual/` and `diff/`).
-3. If the new images are right: `cargo xtask bless --from-run <run id>` copies every shard's into
-   `tests/goldens/` (it uses the [GitHub CLI](https://cli.github.com)). Commit them: a changed
-   golden is reviewed like code.
+1. Change it, then `cargo xtask bless --container`: it draws every story in the visual container
+   (below) and copies the images that differ into `tests/goldens/`.
+2. Look at the changed goldens (`git status`, an image viewer) and commit them with the change: a
+   changed golden is reviewed like code. CI's `visual` then passes on the first push.
 
-A new story has no golden: its first run fails the same way, and is blessed the same way.
+A new story has no golden: it is blessed the same way.
+
+The fallback, without podman: push, let the `visual` job fail, look at the `visual-images-<k>`
+artifacts of that run (`actual/` and `diff/`), then `cargo xtask bless --from-run <run id>`
+copies every shard's images into `tests/goldens/` (it uses the [GitHub
+CLI](https://cli.github.com)).
 
 ### Running it locally
 
-`cargo xtask visual` downloads the pinned Mesa build into `target/` and runs the test with it.
-It needs a Linux host providing `libLLVM.so.22.1`, like the CI runner (Ubuntu 26.04). Goldens
-come from CI only: images rendered by another Mesa or a GPU are not blessed.
+`cargo xtask visual --container` runs the test in `ci/visual.Containerfile` with podman: the
+CI runner's Ubuntu 26.04 and libraries, the toolchain of `rust-toolchain.toml`, and the pinned
+Mesa. The image is built on first use, and again when the Containerfile or the toolchain changes.
+The container has its own target directory and cargo home (the podman volumes
+`gargouille-visual-target` and `gargouille-visual-cargo`), so it never touches `target/`.
+Its images are CI's, and only they, or CI's own, are blessed.
+
+`cargo xtask visual`, without the container, downloads the pinned Mesa build into `target/` and
+runs the test with it. It needs a Linux host providing `libLLVM.so.22.1`, like the CI runner.
 
 To look at images while changing a component, without the pinned Mesa:
 `cargo test -p gargouille-ui --features test-support --test visual` renders every story with the

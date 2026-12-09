@@ -158,3 +158,48 @@ fn suggestions_come_last_so_nothing_above_moves(cx: &mut TestAppContext) {
         );
     });
 }
+
+struct Narrow;
+
+impl Render for Narrow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mark = || {
+            gargouille_ui::ItemMark::new(
+                gargouille_model::ItemType::Issue,
+                gargouille_model::ItemState::Unknown,
+                gargouille_ui::samples::GITHUB,
+            )
+        };
+        div().w(gargouille_ui::tokens::Width::Rail).child(
+            gargouille_ui::LinkedItems::new("narrow", "Linked")
+                .item(
+                    gargouille_ui::LinkedItem::untitled("slow", mark(), "acme/widget#10")
+                        .loading("Still loading the title of this item, a long way"),
+                )
+                .item(gargouille_ui::LinkedItem::untitled("blank", mark(), "acme/widget#11").missing("")),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_narrow_loading_row_keeps_its_spinner_and_an_empty_reason_says_nothing(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Narrow);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let spinner = window.find((gpui_kit::ElementId::from("slow"), "spinner")).bounds();
+        assert!(
+            spinner.size.width >= spinner.size.height,
+            "the spinner keeps its size: {:?}",
+            spinner.size
+        );
+        assert_eq!(
+            window.find("blank").label(),
+            Some("acme/widget#11"),
+            "no trailing comma"
+        );
+    });
+}

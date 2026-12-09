@@ -98,7 +98,7 @@ enum Title {
     Known(SharedString),
     /// Nothing: only the key is known.
     None,
-    /// A line still loading; its words for assistive technology.
+    /// Still loading: a spinner and its words.
     Loading(SharedString),
     /// Why there is none ("Not found, or no access"), muted.
     Missing(SharedString),
@@ -135,8 +135,7 @@ impl LinkedItem {
         item
     }
 
-    /// Its title is being read: a line where it goes; `label` ("Loading") says so to assistive
-    /// technology.
+    /// Its title is being read: a spinner and `label` ("Loading…") where it goes.
     #[must_use]
     pub fn loading(mut self, label: impl Into<SharedString>) -> Self {
         self.title = Title::Loading(label.into());
@@ -218,7 +217,9 @@ impl From<LinkedItem> for Item {
         let style = std::mem::take(&mut linked.style);
         let id = linked.id.clone();
         let said = match &linked.title {
-            Title::Known(text) | Title::Loading(text) | Title::Missing(text) => Some(text.clone()),
+            Title::Known(text) | Title::Loading(text) | Title::Missing(text) => {
+                (!text.is_empty()).then(|| text.clone())
+            }
             Title::None => None,
         };
         let name: SharedString = [Some(linked.reference.clone()), linked.relation.clone(), said]
@@ -244,11 +245,16 @@ impl From<LinkedItem> for Item {
                     .flex()
                     .items_center()
                     .gap(Space::Xs)
-                    .child(Spinner::new((id.clone(), "spinner"), label.clone()).size(ControlSize::Sm))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .child(Spinner::new((id.clone(), "spinner"), label.clone()).size(ControlSize::Sm)),
+                    )
                     .child(
                         Label::secondary(label)
                             .id((id.clone(), "title"))
-                            .typography(Typography::Sm)
+                            .flex_1()
+                            .min_w_0()
                             .truncate(),
                     )
                     .into_any_element(),

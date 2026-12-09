@@ -1158,9 +1158,10 @@ pub(crate) async fn delete(shared: Arc<Shared>, key: SessionKey) -> Result<Agent
     };
     shared.transcripts.flush().await;
     let worktree = crate::git::worktree_of(&shared, key).await;
-    written(&shared, move |w| w.delete_session(key)).await?;
-    // Its worktree with it, when Gargouille created it: never the clone.
+    // Its worktree with it, when Gargouille created it (never the clone): removed before the
+    // session is, so that once it is gone, so is its worktree.
     crate::git::session_deleted(&shared, key, worktree).await;
+    written(&shared, move |w| w.delete_session(key)).await?;
     Ok(at_agent)
 }
 

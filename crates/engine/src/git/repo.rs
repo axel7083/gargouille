@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
+use gargouille_model::agent::UnsavedWork;
+
 use super::process::{Credentials, Git, Run};
 use crate::{Error, Result};
 
@@ -118,9 +120,15 @@ pub(crate) async fn remove_worktree(
             "remove".into(),
             "--force".into(),
             "--".into(),
-            path.into(),
+            path.clone().into(),
         ];
-        git.output(Run::new(&clone, args)).await?;
+        if let Err(error) = git.output(Run::new(&clone, args)).await {
+            // Git could not delete every file (on Windows: one read-only, or still open a
+            // moment): deleted here, then forgotten by git.
+            tracing::debug!(path = %path.display(), "git did not remove the worktree, removed here: {error}");
+            remove_dir(&path).await?;
+            git.output(Run::new(&clone, ["worktree", "prune"])).await?;
+        }
     } else {
         git.output(Run::new(&clone, ["worktree", "prune"])).await?;
     }
@@ -135,6 +143,57 @@ pub(crate) async fn remove_worktree(
         }
     }
     Ok(())
+}
+
+/// How many times a folder is deleted before giving up: Windows refuses to delete a file
+/// another process still holds, for a moment.
+const REMOVE_ATTEMPTS: u32 = 10;
+
+/// Deletes folder `path` and all it holds, read-only files too (git's objects are), trying again
+/// for a moment while a file is still held.
+pub(crate) async fn remove_dir(path: &Path) -> Result<()> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let owned = path.to_owned();
+        let removed = tokio::task::spawn_blocking(move || {
+            writable(&owned);
+            std::fs::remove_dir_all(&owned)
+        })
+        .await
+        .map_err(|error| Error::Git(format!("cannot remove {}: {error}", path.display())))?;
+        match removed {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if attempt >= REMOVE_ATTEMPTS => {
+                return Err(Error::Git(format!("cannot remove {}: {error}", path.display())));
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+        }
+    }
+}
+
+/// Makes `path` and all under it writable (links not followed), so that it can be deleted.
+fn writable(path: &Path) {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if metadata.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            writable(&entry.path());
+        }
+    }
+    let mut permissions = metadata.permissions();
+    if !metadata.file_type().is_symlink() && permissions.readonly() {
+        #[allow(
+            clippy::permissions_set_readonly_false,
+            reason = "only to delete it: the folder goes right after"
+        )]
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
 }
 
 /// Where `path` really is: absolute, its links followed as far as it exists (the rest, not there
@@ -176,16 +235,17 @@ pub(crate) async fn valid_branch(git: &Git, dir: &Path, branch: &str) -> Result<
     git.status(Run::new(dir, ["check-ref-format", name.as_str()])).await
 }
 
-/// Pushes `HEAD` of `dir` to `branch` of `url`: created, or moved forward; never forced, and no
-/// hook runs (`--no-verify`).
+/// Pushes commit `commit` of `dir` (an id, or `HEAD`) to `branch` of `url`: created, or moved
+/// forward; never forced, and no hook runs (`--no-verify`).
 pub(crate) async fn push(
     git: &Git,
     dir: &Path,
+    commit: &str,
     url: &str,
     branch: &str,
     credentials: Option<&Credentials>,
 ) -> Result<()> {
-    let refspec = format!("HEAD:refs/heads/{branch}");
+    let refspec = format!("{commit}:refs/heads/{branch}");
     git.output(
         Run::new(
             dir,
@@ -273,4 +333,79 @@ pub(crate) async fn remotes(git: &Git, dir: &Path) -> Result<Vec<String>> {
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect())
+}
+
+/// What the working tree at `dir` would lose were it removed: its tracked files changed and not
+/// committed, its untracked files (each, ignored ones not), and the commits of its `HEAD` on no
+/// remote-tracking branch nor under `known` (refs whose commits are saved; one not there is
+/// skipped). Its branch is not said.
+pub(crate) async fn unsaved(git: &Git, dir: &Path, known: &[String]) -> Result<UnsavedWork> {
+    let status = git
+        .output(Run::new(
+            dir,
+            [
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=all",
+                "--ignore-submodules=none",
+            ],
+        ))
+        .await?;
+    let (mut changed, mut untracked) = (0, 0);
+    for line in status.lines().filter(|line| !line.is_empty()) {
+        if line.starts_with("??") {
+            untracked += 1;
+        } else {
+            changed += 1;
+        }
+    }
+    let head = git
+        .status(Run::new(dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]))
+        .await?;
+    let mut unpushed = 0;
+    if head {
+        let mut args: Vec<OsString> = vec![
+            "rev-list".into(),
+            "--count".into(),
+            "HEAD".into(),
+            "--not".into(),
+            "--remotes".into(),
+        ];
+        for name in known {
+            let verify = format!("{name}^{{commit}}");
+            if git
+                .status(Run::new(dir, ["rev-parse", "--verify", "--quiet", verify.as_str()]))
+                .await?
+            {
+                args.push(name.into());
+            }
+        }
+        let count = git.output(Run::new(dir, args)).await?;
+        unpushed = count
+            .trim()
+            .parse()
+            .map_err(|_| Error::Git(format!("git rev-list --count answered {count:?}")))?;
+    }
+    Ok(UnsavedWork {
+        branch: None,
+        changed,
+        untracked,
+        unpushed,
+    })
+}
+
+/// The commit `HEAD` of `dir` is at, by its id.
+pub(crate) async fn head(git: &Git, dir: &Path) -> Result<String> {
+    git.output(Run::new(dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]))
+        .await
+}
+
+/// The branch checked out in `dir` now (`fix`), `None` when it is on none (detached).
+pub(crate) async fn current_branch(git: &Git, dir: &Path) -> Result<Option<String>> {
+    let run = Run::new(dir, ["symbolic-ref", "--short", "-q", "HEAD"]);
+    match git.output(run).await {
+        Ok(branch) if !branch.is_empty() => Ok(Some(branch)),
+        Ok(_) | Err(Error::Git(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
 }

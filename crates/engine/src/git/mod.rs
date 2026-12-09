@@ -36,8 +36,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use gargouille_model::agent::{
-    LinkFound, LinkState, OpenChange, PushOptions, Pushed, SessionKey, SessionLink, Snapshot, SnapshotPoint, Update,
-    Worktree, WorktreeAt, WorktreeRequest,
+    LinkFound, LinkState, OpenChange, PushOptions, Pushed, SessionKey, SessionLink, Snapshot, SnapshotPoint,
+    UnsavedWork, Update, Worktree, WorktreeAt, WorktreeRequest,
 };
 use gargouille_model::{ItemKey, Timestamp};
 use gargouille_source::{Auth, ChangeRequest, ConnectionConfig, GitAccess, Secrets as _, SourceKind, TokenUse};
@@ -563,6 +563,30 @@ pub(crate) async fn session_deleted(shared: &Shared, key: SessionKey, worktree: 
     shared.git.forget(key);
 }
 
+/// What deleting session `key` would lose of its worktree, its lock held: `None` without a
+/// worktree Gargouille created (the clone itself stays), one already gone, or nothing to lose.
+async fn unsaved_work(shared: &Shared, key: SessionKey) -> Result<Option<UnsavedWork>> {
+    let lock = shared.git.lock(key);
+    let _held = lock.lock().await;
+    let Some(worktree) = shared
+        .store(move |store| store.read(|r| r.session_worktree(key)))
+        .await?
+    else {
+        return Ok(None);
+    };
+    if !worktree.created || !worktree.path.exists() {
+        return Ok(None);
+    }
+    let known = [snapshot::base_ref(key), snapshot::pushed_ref(key)];
+    let work = repo::unsaved(&shared.git.git, &worktree.path, &known).await?;
+    if work.is_empty() {
+        return Ok(None);
+    }
+    // The branch it is on now: the agent may have made another, or left it on none.
+    let branch = repo::current_branch(&shared.git.git, &worktree.path).await?;
+    Ok(Some(UnsavedWork { branch, ..work }))
+}
+
 /// Session `key`'s worktree: [`Error::NoWorktree`] without one.
 async fn required(shared: &Shared, key: SessionKey) -> Result<Worktree> {
     shared
@@ -594,9 +618,33 @@ async fn push(shared: Arc<Shared>, key: SessionKey, options: PushOptions) -> Res
         None,
     )
     .await?;
-    let outcome = repo::push(git, &worktree.path, &forge.url, &branch, forge.credentials.as_ref()).await;
+    // The commit pushed, by its id: a commit made while it is pushed is not marked pushed.
+    let outcome = match repo::head(git, &worktree.path).await {
+        Ok(commit) => repo::push(
+            git,
+            &worktree.path,
+            &commit,
+            &forge.url,
+            &branch,
+            forge.credentials.as_ref(),
+        )
+        .await
+        .map(|()| commit),
+        Err(error) => Err(error),
+    };
     finished(&shared, id, outcome.as_ref().err().map(ToString::to_string), None).await?;
-    outcome?;
+    let commit = outcome?;
+    // What was pushed is saved: deleting the session does not warn about it.
+    let pushed_ref = snapshot::pushed_ref(key);
+    if let Err(error) = git
+        .output(process::Run::new(
+            &worktree.path,
+            ["update-ref", "--", pushed_ref.as_str(), commit.as_str()],
+        ))
+        .await
+    {
+        tracing::warn!(%key, "cannot mark what was pushed: {error}");
+    }
     let mut pushed = Pushed {
         branch: branch.clone(),
         change: None,
@@ -728,6 +776,14 @@ impl Engine {
                 Ok(branch.strip_prefix("refs/heads/").unwrap_or(&branch).to_owned())
             })
         })
+    }
+
+    /// What deleting `session` would lose of the worktree Gargouille created for it, to warn
+    /// first: changes not committed, untracked files (ignored ones not), commits since it
+    /// started that were never pushed (to a branch the clone tracks, or by Gargouille). `None`
+    /// when nothing would be: no worktree, the clone itself (it stays), or all saved.
+    pub fn unsaved_work(&self, session: SessionKey) -> Handle<Option<UnsavedWork>> {
+        self.spawn(move |shared| Box::pin(async move { unsaved_work(&shared, session).await }))
     }
 
     /// Where `session` works in git; `None` when it was started without a worktree.

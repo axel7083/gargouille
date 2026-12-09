@@ -485,7 +485,15 @@ fn the_token_is_never_written_to_disk() {
         "refs/gargouille/fetch/w1",
     ))
     .unwrap();
-    block_on(repo::push(&git, &path, &url, "fix-from-gargouille", Some(&credentials))).unwrap();
+    block_on(repo::push(
+        &git,
+        &path,
+        "HEAD",
+        &url,
+        "fix-from-gargouille",
+        Some(&credentials),
+    ))
+    .unwrap();
     block_on(repo::clone(
         &git,
         &url,
@@ -522,14 +530,14 @@ fn a_push_is_never_forced() {
     let url = format!("{base}acme/widget.git");
     // The forge's `main` has the first commit; the pull request's head is not on it: a push of
     // an older commit onto the pull request's ref is not a fast-forward.
-    block_on(repo::push(&git, &clone, &url, "main", None)).unwrap();
+    block_on(repo::push(&git, &clone, "HEAD", &url, "main", None)).unwrap();
     scratch.run(&clone, &["checkout", "-q", "--detach", "HEAD"]);
     std::fs::write(clone.join("other.txt"), "other\n").unwrap();
     scratch.run(&clone, &["add", "-A"]);
     scratch.run(&clone, &["commit", "-qm", "other"]);
     scratch.run(&clone, &["push", "-q", "origin", "HEAD:refs/heads/moved"]);
     scratch.run(&clone, &["reset", "-q", "--hard", "HEAD^"]);
-    assert!(block_on(repo::push(&git, &clone, &url, "moved", None)).is_err());
+    assert!(block_on(repo::push(&git, &clone, "HEAD", &url, "moved", None)).is_err());
     assert!(!block_on(repo::valid_branch(&git, &clone, "bad..name")).unwrap());
     assert!(!block_on(repo::valid_branch(&git, &clone, "-x")).unwrap());
     assert!(!block_on(repo::valid_branch(&git, &clone, "@{-1}")).unwrap());
@@ -966,4 +974,84 @@ fn redirected_with_config(config: impl Fn(&str, &str) -> String) {
         let error = result.unwrap_err().to_string();
         assert!(!error.contains(TOKEN), "{error}");
     }
+}
+
+/// What a worktree would lose: tracked files changed (staged or not, deleted), untracked files
+/// (each, in folders too; ignored ones not), and commits on no remote-tracking branch nor under
+/// the refs known to be saved (where the session started, what Gargouille pushed).
+#[test]
+fn unsaved_work_counts_changes_untracked_files_and_commits_on_no_remote() {
+    let scratch = Scratch::new();
+    let base = scratch.forge();
+    let clone = scratch.clone_of(&base);
+    let git = scratch.git();
+    let saved = |known: &[String]| block_on(repo::unsaved(&git, &clone, known)).unwrap();
+
+    assert!(saved(&[]).is_empty(), "a fresh clone loses nothing");
+
+    std::fs::write(clone.join("README.md"), "widget, changed\n").unwrap();
+    std::fs::write(clone.join(".gitignore"), "*.log\nmore\n").unwrap();
+    scratch.run(&clone, &["add", ".gitignore"]);
+    std::fs::write(clone.join("debug.log"), "ignored\n").unwrap();
+    std::fs::create_dir_all(clone.join("notes/deep")).unwrap();
+    std::fs::write(clone.join("notes/a.txt"), "a\n").unwrap();
+    std::fs::write(clone.join("notes/deep/b.txt"), "b\n").unwrap();
+    let work = saved(&[]);
+    assert_eq!((work.changed, work.untracked, work.unpushed), (2, 2, 0));
+
+    scratch.run(&clone, &["add", "-A"]);
+    scratch.run(&clone, &["commit", "-qm", "one"]);
+    std::fs::write(clone.join("two.txt"), "two\n").unwrap();
+    scratch.run(&clone, &["add", "-A"]);
+    scratch.run(&clone, &["commit", "-qm", "two"]);
+    let work = saved(&[]);
+    assert_eq!((work.changed, work.untracked, work.unpushed), (0, 0, 2));
+
+    // Known saved: the first commit (where a session started), then both (pushed).
+    scratch.run(&clone, &["update-ref", "refs/gargouille/5/base", "HEAD^"]);
+    assert_eq!(saved(&["refs/gargouille/5/base".into()]).unpushed, 1);
+    scratch.run(&clone, &["update-ref", "refs/gargouille/5/pushed", "HEAD"]);
+    let known = ["refs/gargouille/5/base".into(), "refs/gargouille/5/pushed".into()];
+    assert!(saved(&known).is_empty());
+    // A ref not there (never pushed) is no error.
+    assert_eq!(saved(&["refs/gargouille/6/pushed".into()]).unpushed, 2);
+
+    // On a remote-tracking branch: saved.
+    scratch.run(&clone, &["push", "-q", "origin", "HEAD:refs/heads/fix"]);
+    scratch.run(&clone, &["fetch", "-q", "origin"]);
+    assert!(saved(&[]).is_empty());
+}
+
+/// A repository without a commit: its files are untracked, no commit is unpushed.
+#[test]
+fn unsaved_work_before_the_first_commit() {
+    let scratch = Scratch::new();
+    let dir = scratch.path("empty");
+    std::fs::create_dir_all(&dir).unwrap();
+    scratch.run(&dir, &["init", "-q"]);
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    let work = block_on(repo::unsaved(&scratch.git(), &dir, &[])).unwrap();
+    assert_eq!((work.changed, work.untracked, work.unpushed), (0, 1, 0));
+}
+
+/// A worktree git cannot delete whole (read-only files and folders, as git's objects are, which
+/// Windows refuses to delete) is deleted all the same.
+#[test]
+fn a_folder_with_read_only_files_and_folders_is_removed() {
+    let scratch = Scratch::new();
+    let dir = scratch.path("worktree");
+    std::fs::create_dir_all(dir.join("objects/ab")).unwrap();
+    let file = dir.join("objects/ab/cdef");
+    std::fs::write(&file, "object").unwrap();
+    for path in [file.as_path(), &dir.join("objects/ab"), &dir.join("objects")] {
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(path, permissions).unwrap();
+    }
+
+    block_on(repo::remove_dir(&dir)).unwrap();
+
+    assert!(!dir.exists());
+    // Already gone: nothing to do.
+    block_on(repo::remove_dir(&dir)).unwrap();
 }

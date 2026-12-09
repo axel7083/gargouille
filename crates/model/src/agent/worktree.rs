@@ -108,6 +108,29 @@ pub struct Pushed {
     pub url: Option<String>,
 }
 
+/// What deleting a session would lose of the worktree Gargouille created for it: what is not
+/// committed, and the commits made since it started that are on no branch at the source (as the
+/// clone knows them, or as Gargouille pushed them). Never about the clone itself, which stays.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnsavedWork {
+    /// The worktree's branch.
+    pub branch: Option<String>,
+    /// Files changed, added or deleted and not committed (tracked ones).
+    pub changed: usize,
+    /// Files not tracked, ignored ones not counted.
+    pub untracked: usize,
+    /// Commits since the session started that were never pushed.
+    pub unpushed: usize,
+}
+
+impl UnsavedWork {
+    /// Nothing would be lost.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.changed == 0 && self.untracked == 0 && self.unpushed == 0
+    }
+}
+
 /// An item linked to a session, or offered for linking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionLink {

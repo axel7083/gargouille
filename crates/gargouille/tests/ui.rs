@@ -6868,6 +6868,124 @@ fn a_session_pushes_and_opens_a_pull_request_on_the_users_click(cx: &mut TestApp
     assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#33".to_owned(), true)));
 }
 
+/// Deleting checks the worktree first: meanwhile its button shows it is busy and a second click
+/// asks nothing more; a session deleted meanwhile gets no question at all.
+#[gpui_kit::test]
+fn one_delete_check_at_a_time_and_none_for_a_session_gone(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let (_dir, _fake, window, workspace) = open_on_forge(cx, &forge, Vec::new(), &[]);
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_git(
+        cx,
+        window,
+        &workspace,
+        &forge,
+        gargouille_model::agent::WorktreeAt::DefaultBranch,
+    );
+
+    // Clicked twice before the check answers: busy, and one question.
+    cx.update_window(window, |_, window, cx| {
+        window.click("session-delete", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("session-delete").disabled(), Some(true), "checking");
+        window.click("session-delete", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    click(cx, window, "cancel");
+    for _ in 0..30 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("ok").is_none(), "a second question");
+        assert_ne!(window.find("session-delete").disabled(), Some(true));
+    })
+    .unwrap();
+
+    // Deleted elsewhere while its check runs: no question.
+    cx.update_window(window, |_, window, cx| window.click("session-delete", cx))
+        .unwrap();
+    futures::executor::block_on(engine(cx, &workspace).delete_session(key)).unwrap();
+    for _ in 0..30 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("ok").is_none(), "a question about a session gone");
+    })
+    .unwrap();
+}
+
+/// Deleting a session whose worktree holds work not saved says what would be lost (how many
+/// files, commits, on which branch) first; Cancel keeps it all. Nothing to lose: the usual
+/// question. Either way, confirmed, the worktree goes.
+#[gpui_kit::test]
+fn deleting_a_session_warns_about_the_work_its_worktree_would_lose(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let (_dir, _fake, window, workspace) = open_on_forge(cx, &forge, Vec::new(), &[]);
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_in_git(
+        cx,
+        window,
+        &workspace,
+        &forge,
+        gargouille_model::agent::WorktreeAt::DefaultBranch,
+    );
+    let worktree = futures::executor::block_on(engine(cx, &workspace).worktree(key))
+        .unwrap()
+        .unwrap();
+    let (path, branch) = (worktree.path, worktree.branch.unwrap());
+
+    // Nothing to lose: the usual question.
+    cx.update_window(window, |_, window, cx| window.click("session-delete", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("ok").label(), Some("Delete"));
+        let text = painted(window);
+        assert!(text.contains("Its conversation is deleted too."), "{text}");
+        assert!(!text.contains("would be lost"), "{text}");
+    })
+    .unwrap();
+    click(cx, window, "cancel");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_none());
+
+    std::fs::write(path.join("fix.rs"), "fn fixed() {}\n").unwrap();
+    forge.run(&path, &["add", "-A"]);
+    forge.run(&path, &["commit", "-qm", "the fix"]);
+    std::fs::write(path.join("README.md"), "changed\n").unwrap();
+    std::fs::write(path.join("notes.txt"), "notes\n").unwrap();
+    std::fs::write(path.join("todo.txt"), "todo\n").unwrap();
+
+    cx.update_window(window, |_, window, cx| window.click("session-delete", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("ok").label(), Some("Delete anyway"));
+        let text = painted(window);
+        assert!(
+            text.contains(&format!(
+                "1 changed file, 2 untracked files and 1 commit not pushed, on branch {branch}"
+            )),
+            "{text}"
+        );
+    })
+    .unwrap();
+    click(cx, window, "cancel");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_none());
+    assert!(path.join("notes.txt").exists(), "cancelled: kept");
+
+    cx.update_window(window, |_, window, cx| window.click("session-delete", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    click(cx, window, "ok");
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_none());
+    assert!(!path.exists());
+}
+
 #[gpui_kit::test]
 fn the_keyboard_reaches_the_changes_the_push_and_a_suggested_link(cx: &mut TestAppContext) {
     let forge = Forge::new();

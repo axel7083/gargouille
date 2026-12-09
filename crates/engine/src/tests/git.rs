@@ -529,6 +529,53 @@ fn a_worktree_goes_with_its_session_never_the_clone() {
     assert!(setup.clone.join("mine.txt").exists() && setup.clone.join("README.md").exists());
 }
 
+/// Before deleting a session, what its worktree would lose: nothing for a worktree just made
+/// (at a pull request's head, on no branch the clone tracks) nor for the clone itself; changes
+/// not committed and untracked files; commits never pushed, saved once Gargouille pushes them.
+#[test]
+fn deleting_a_session_tells_what_its_worktree_would_lose() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let key = setup.start(&engine, "fake", WorktreeAt::Change(7)).unwrap();
+    let in_clone = setup.start(&engine, "fake", WorktreeAt::Clone).unwrap();
+    let worktree = block_on(engine.worktree(key)).unwrap().unwrap();
+    let path = worktree.path.clone();
+    assert_eq!(block_on(engine.unsaved_work(key)).unwrap(), None);
+
+    std::fs::write(path.join("README.md"), "widget, changed\n").unwrap();
+    std::fs::write(path.join("notes.txt"), "notes\n").unwrap();
+    std::fs::write(setup.clone.join("mine.txt"), "the user's\n").unwrap();
+    let work = block_on(engine.unsaved_work(key)).unwrap().unwrap();
+    assert_eq!(work.branch, worktree.branch);
+    assert_eq!((work.changed, work.untracked, work.unpushed), (1, 1, 0));
+    // The clone stays with its session deleted: nothing of it is lost.
+    assert_eq!(block_on(engine.unsaved_work(in_clone)).unwrap(), None);
+
+    setup.git(&path, &["add", "-A"]);
+    setup.git(&path, &["commit", "-qm", "the fix"]);
+    let work = block_on(engine.unsaved_work(key)).unwrap().unwrap();
+    assert_eq!((work.changed, work.untracked, work.unpushed), (0, 0, 1));
+
+    block_on(engine.push(
+        key,
+        PushOptions {
+            branch: "fix-cache".into(),
+            open_change: None,
+        },
+    ))
+    .unwrap();
+    assert_eq!(block_on(engine.unsaved_work(key)).unwrap(), None);
+
+    // What it would lose was told; it goes all the same, with what tells it was pushed.
+    std::fs::write(path.join("later.txt"), "later\n").unwrap();
+    assert!(block_on(engine.unsaved_work(key)).unwrap().is_some());
+    block_on(engine.delete_session(key)).unwrap();
+    assert!(!path.exists());
+    let refs = format!("refs/gargouille/{}/", key.0);
+    assert_eq!(setup.git(&setup.clone, &["for-each-ref", refs.as_str()]), "");
+    assert_eq!(block_on(engine.unsaved_work(key)).unwrap(), None);
+}
+
 /// On the user's click: the worktree's branch is pushed with Gargouille's token, logged, and a
 /// pull request opened through the source, logged after it and linked to the session.
 #[test]
@@ -781,6 +828,67 @@ fn logging_git(scratch: &Scratch) -> (PathBuf, PathBuf) {
 #[cfg(unix)]
 const TOKEN_CONNECTION: &str =
     "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
+
+/// What a push marks pushed is what it pushed: a commit made while it runs (git wrapped to
+/// commit just before it pushes) is pushed by none, and still counted unpushed.
+#[cfg(unix)]
+#[test]
+fn a_commit_made_while_pushing_is_not_marked_pushed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let setup = Setup::new();
+    let wrapper = setup.scratch.path("committing-git");
+    let real = gargouille_platform::find_program("git").unwrap();
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *\" push \"*) '{real}' commit -q --allow-empty -m meanwhile ;; esac\nexec '{real}' \"$@\"\n",
+            real = real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let sources = "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
+    let engine = setup.engine_with(sources, Arc::new(ForgeTokens), Some(wrapper));
+    let key = setup.start(&engine, "fake", WorktreeAt::DefaultBranch).unwrap();
+    let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
+    std::fs::write(path.join("fix.rs"), "fn fixed() {}\n").unwrap();
+    setup.git(&path, &["add", "-A"]);
+    setup.git(&path, &["commit", "-qm", "the fix"]);
+    let fix = setup.git(&path, &["rev-parse", "HEAD"]);
+
+    block_on(engine.push(
+        key,
+        PushOptions {
+            branch: "fix-cache".into(),
+            open_change: None,
+        },
+    ))
+    .unwrap();
+
+    assert_eq!(setup.git(&setup.bare(), &["rev-parse", "refs/heads/fix-cache"]), fix);
+    assert_eq!(setup.git(&path, &["log", "-1", "--format=%s"]), "meanwhile");
+    let work = block_on(engine.unsaved_work(key))
+        .unwrap()
+        .expect("the commit made meanwhile");
+    assert_eq!(work.unpushed, 1);
+}
+
+/// What deleting would lose names the branch the worktree is on now (the agent may have made
+/// another), none when it is on no branch.
+#[test]
+fn unsaved_work_names_the_branch_checked_out_now() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let key = setup.start(&engine, "fake", WorktreeAt::DefaultBranch).unwrap();
+    let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
+    std::fs::write(path.join("notes.txt"), "notes\n").unwrap();
+    setup.git(&path, &["switch", "-q", "-c", "agent-made"]);
+    let work = block_on(engine.unsaved_work(key)).unwrap().unwrap();
+    assert_eq!(work.branch.as_deref(), Some("agent-made"));
+    setup.git(&path, &["switch", "-q", "--detach"]);
+    let work = block_on(engine.unsaved_work(key)).unwrap().unwrap();
+    assert_eq!(work.branch, None);
+}
 
 /// A connection authenticated by a token that did not connect, or has no token: nothing reaches
 /// its forge, unauthenticated or not; each says it is not connected.

@@ -332,7 +332,7 @@ impl Shown {
                 })
                 .collect(),
             done: view.row.done,
-            parts: sections::parts(sections, engine, now),
+            parts: sections::parts(sections, &item.key, engine, now),
         }
     }
 }
@@ -1233,7 +1233,7 @@ impl ItemPanel {
         let mut parts: Vec<Part> = shown
             .parts
             .iter()
-            .filter(|part| matches!(part, Part::Description(_) | Part::Facts(_)))
+            .filter(|part| matches!(part, Part::Description(..) | Part::Facts(_)))
             .cloned()
             .collect();
         if !self.view_facts.is_empty() {

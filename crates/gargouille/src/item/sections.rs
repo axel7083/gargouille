@@ -1,28 +1,30 @@
 //! An item's sections as the design system draws them: each [`Section`] mapped once to the
 //! words and states its components take ([`Part`]), then drawn with them.
 //!
-//! What the source wrote (descriptions, comments, reasons) is shown as plain text, as written:
-//! never as Markdown, never followed.
+//! What the source wrote (descriptions, comments) is untrusted: anyone may write it. It shows as
+//! the design system's safe [`Markdown`]: a link opens only on the web, an image is its words and
+//! is never fetched, HTML is the text written, an item it names is a live chip. Nothing in it is
+//! followed or run.
 
 use gargouille_engine::Engine;
 use gargouille_model::{
     Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemRef, ItemState, ItemType, Link, MergeRequirement,
     MergeRule, MergeStatus, Mergeability, Relation, Review, RuleState, Section, Timestamp,
 };
-use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
+use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     Button, ButtonVariant, CheckRow, CheckState, Collapsible, DescriptionList, IconName, Item, ItemGroup, ItemIcon,
-    ItemSize, Label, MergeBox, RelativeTime, ReviewState, Reviewer, Segment,
+    ItemSize, Markdown, MergeBox, RelativeTime, ReviewState, Reviewer, Segment,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, ElementId, SharedString, div};
 
 use crate::text;
 
-/// The description lines shown; the rest is in the browser.
+/// The description lines shown (blank ones aside); the rest is in the browser.
 const DESCRIPTION_LINES: usize = 40;
 
-/// The lines of a comment shown; the rest is in the browser.
+/// The lines of a comment shown (blank ones aside); the rest is in the browser.
 const COMMENT_LINES: usize = 20;
 
 /// A section, in the words and states its components take.
@@ -40,8 +42,8 @@ pub(crate) enum Part {
     Links(Vec<LinkShown>),
     /// Names and values.
     Facts(Vec<(SharedString, SharedString)>),
-    /// The lines of its description, as written.
-    Description(Vec<SharedString>),
+    /// Its description, in Markdown as written, and the item its references are read against.
+    Description(SharedString, ItemKey),
 }
 
 impl Part {
@@ -49,7 +51,7 @@ impl Part {
     /// and why, who reviews it, its facts, then what was said.
     fn rank(&self) -> u8 {
         match self {
-            Self::Description(_) => 0,
+            Self::Description(..) => 0,
             Self::Merge(_) => 1,
             Self::Checks(_) => 2,
             Self::Reviews(_) => 3,
@@ -68,7 +70,7 @@ impl Part {
             Self::Discussion(comments) => comments.is_empty(),
             Self::Links(links) => links.is_empty(),
             Self::Facts(facts) => facts.is_empty(),
-            Self::Description(lines) => lines.is_empty(),
+            Self::Description(text, _) => text.is_empty(),
         }
     }
 }
@@ -112,7 +114,10 @@ pub(crate) struct CommentShown {
     pub(crate) author: SharedString,
     pub(crate) bot: bool,
     pub(crate) time: TimeShown,
+    /// Its words, in Markdown as written.
     pub(crate) body: SharedString,
+    /// The item it is on: its references are read against it.
+    pub(crate) home: ItemKey,
 }
 
 /// A linked item: its kind, its reference, how it relates.
@@ -144,8 +149,9 @@ impl TimeShown {
     }
 }
 
-/// `sections` in the words their components take, seen at `now`; the empty ones left out.
-pub(crate) fn parts(sections: &[Section], engine: &Engine, now: Timestamp) -> Vec<Part> {
+/// `sections` of the item `home` in the words their components take, seen at `now`; the empty
+/// ones left out.
+pub(crate) fn parts(sections: &[Section], home: &ItemKey, engine: &Engine, now: Timestamp) -> Vec<Part> {
     let checks = sections.iter().find_map(|section| match section {
         Section::Checks(checks) => Some(checks.as_slice()),
         _ => None,
@@ -161,12 +167,15 @@ pub(crate) fn parts(sections: &[Section], engine: &Engine, now: Timestamp) -> Ve
                 Section::Checks(checks) => Part::Checks(checks.iter().map(|check| check_shown(check, now)).collect()),
                 Section::Merge(merge) => Part::Merge(merge_shown(merge, checks, reviews)),
                 Section::Reviews(reviews) => Part::Reviews(reviews.iter().map(review_shown).collect()),
-                Section::Discussion(comments) => {
-                    Part::Discussion(comments.iter().map(|comment| comment_shown(comment, now)).collect())
-                }
+                Section::Discussion(comments) => Part::Discussion(
+                    comments
+                        .iter()
+                        .map(|comment| comment_shown(comment, home, now))
+                        .collect(),
+                ),
                 Section::Links(links) => Part::Links(links.iter().map(|link| link_shown(link, engine)).collect()),
                 Section::Facts(facts) => Part::Facts(facts.iter().map(fact_shown).collect()),
-                Section::Description(text) => Part::Description(description_lines(text)),
+                Section::Description(text) => Part::Description(cut(text, DESCRIPTION_LINES).into(), home.clone()),
                 // Where it may move is offered by its actions, not shown as a section.
                 Section::Transitions(_) => return None,
             })
@@ -471,12 +480,13 @@ pub(crate) fn web_url(url: &str) -> Option<SharedString> {
     gargouille_model::is_web_url(url).then(|| SharedString::from(url.to_owned()))
 }
 
-fn comment_shown(comment: &Comment, now: Timestamp) -> CommentShown {
+fn comment_shown(comment: &Comment, home: &ItemKey, now: Timestamp) -> CommentShown {
     CommentShown {
         author: comment.author.clone().into(),
         bot: comment.author_is_bot,
         time: TimeShown::new(comment.at, now),
-        body: plain_lines(&comment.body, COMMENT_LINES).join("\n").into(),
+        body: cut(&comment.body, COMMENT_LINES).into(),
+        home: home.clone(),
     }
 }
 
@@ -522,21 +532,39 @@ fn fact_shown(fact: &Fact) -> (SharedString, SharedString) {
     (name.into(), fact.value.clone().into())
 }
 
-/// A description as written, its blank lines left out, cut after [`DESCRIPTION_LINES`].
-fn description_lines(text: &str) -> Vec<SharedString> {
-    plain_lines(text, DESCRIPTION_LINES)
-        .into_iter()
-        .map(SharedString::from)
-        .collect()
-}
-
-/// The first `most` lines of `text` that are not blank, as written.
-fn plain_lines(text: &str, most: usize) -> Vec<String> {
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .take(most)
-        .map(str::to_owned)
-        .collect()
+/// `text` as written, up to its `most`th line that is not blank: the blank lines around it are
+/// left out (only blank, it is empty), a run of them between two lines is one, a paragraph's
+/// break, as Markdown reads it. In a fenced code block, a blank line is the code's: kept, and
+/// counted as a line. Untrusted: thousands of blank lines cost nothing, shown or quoted.
+fn cut(text: &str, most: usize) -> String {
+    let blank = |line: &str| line.trim().is_empty();
+    let mut lines: Vec<&str> = Vec::new();
+    let (mut written, mut fenced) = (0, false);
+    for line in text.lines() {
+        let empty = blank(line);
+        if empty && !fenced && lines.last().is_none_or(|last| blank(last)) {
+            // Before the first line, or after a blank one: nothing more to say.
+            continue;
+        }
+        if !empty || fenced {
+            written += 1;
+            if written > most {
+                break;
+            }
+        }
+        // A line opening or closing a fence: three backticks or tildes (approximate, and cheap).
+        let marker = line.trim_start();
+        if marker.starts_with("```") || marker.starts_with("~~~") {
+            fenced = !fenced;
+        }
+        // A paragraph's break is an empty line, whatever spaces it was written with.
+        lines.push(if empty && !fenced { "" } else { line });
+    }
+    // Blank lines at the end are left out, but for a fence cut open: they are its code.
+    while !fenced && lines.last().is_some_and(|last| blank(last)) {
+        lines.pop();
+    }
+    lines.join("\n")
 }
 
 /// How long ago `at` was, short: "now", "5m", "3h", "2d", "4mo", "1y".
@@ -589,7 +617,7 @@ pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras) -> AnyEleme
         Part::Discussion(comments) => render_discussion(comments, extras.editor.take(), extras.reply.as_ref()),
         Part::Links(links) => render_links(index, links),
         Part::Facts(facts) => render_facts(index, facts),
-        Part::Description(lines) => render_description(index, lines),
+        Part::Description(text, home) => render_description(index, text, home),
     }
 }
 
@@ -729,9 +757,8 @@ pub(crate) fn render_discussion(
         let view = view
             .time(comment.time.element(ElementId::Name(format!("{id}-time").into())))
             .body(
-                Label::new(comment.body.clone())
-                    .id(ElementId::Name(format!("{id}-body").into()))
-                    .typography(Typography::Sm),
+                Markdown::new(ElementId::Name(format!("{id}-body").into()), comment.body.clone())
+                    .home(comment.home.clone()),
             );
         if comment.bot {
             view.role(text("comment.bot"))
@@ -770,17 +797,12 @@ fn render_facts(index: usize, facts: &[(SharedString, SharedString)]) -> AnyElem
     section(("item-details", index), "section.details", None, list).into_any_element()
 }
 
-fn render_description(index: usize, lines: &[SharedString]) -> AnyElement {
-    let lines = lines.iter().enumerate().map(|(at, line)| {
-        Label::new(line.clone())
-            .id(ElementId::Name(format!("description-{index}-{at}").into()))
-            .typography(Typography::Sm)
-    });
+fn render_description(index: usize, text: &SharedString, home: &ItemKey) -> AnyElement {
     section(
         ("item-description", index),
         "section.description",
         None,
-        column(Space::Sm).children(lines),
+        Markdown::new(("item-description-text", index), text.clone()).home(home.clone()),
     )
     .into_any_element()
 }
@@ -1005,26 +1027,54 @@ mod tests {
     }
 
     #[test]
-    fn comments_and_descriptions_stay_plain_text_and_are_cut() {
+    fn comments_and_descriptions_stay_as_written_and_are_cut() {
         let long = (0..60).fold(String::new(), |long, line| long + &format!("line {line}\n\n"));
+        let home = ItemKey::issue("fake", "example.com", "acme/widget", 1);
         let comment = comment_shown(
             &Comment {
                 author: "ci-bot".into(),
                 author_is_bot: true,
-                body: format!("**bold** [link](https://example.com)\n{long}"),
+                body: format!("\n \n**bold** [link](https://example.com)\n{long}"),
                 at: Timestamp(0),
             },
+            &home,
             Timestamp(2 * 3_600_000),
         );
         assert!(comment.bot);
         assert_eq!(comment.time.short, "2h");
         assert_eq!(comment.time.full, "1970-01-01 00:00 UTC");
+        assert_eq!(comment.home, home, "its references are read against its item");
         assert!(
-            comment.body.starts_with("**bold** [link](https://example.com)\nline 0"),
-            "as written"
+            comment
+                .body
+                .starts_with("**bold** [link](https://example.com)\nline 0\n\nline 1"),
+            "Markdown as written, its blank lines between kept, none before: {}",
+            comment.body
         );
-        assert_eq!(comment.body.lines().count(), COMMENT_LINES);
-        assert_eq!(description_lines(&long).len(), DESCRIPTION_LINES);
+        let written = |text: &str| text.lines().filter(|line| !line.trim().is_empty()).count();
+        assert_eq!(written(&comment.body), COMMENT_LINES);
+        assert!(!comment.body.ends_with('\n'), "no blank line after");
+        assert_eq!(written(&cut(&long, DESCRIPTION_LINES)), DESCRIPTION_LINES);
+        assert_eq!(cut(" \n\n", DESCRIPTION_LINES), "", "only blank: nothing to show");
+        // A fence cut open runs to the end, as Markdown reads it: no harm.
+        assert_eq!(cut("```\na\nb\n```", 2), "```\na");
+    }
+
+    #[test]
+    fn a_run_of_blank_lines_is_one_and_a_fences_blank_lines_count() {
+        // Untrusted: thousands of blank lines between two words are one paragraph break.
+        let padded = format!("a{}b", "\n \n".repeat(5_000));
+        assert!(cut(&padded, COMMENT_LINES) == "a\n\nb", "one paragraph break");
+        // In a fence, blank lines are its content: kept, and counted as lines.
+        let fenced = format!("```\na{}b\n```", "\n".repeat(5_000));
+        let shown = cut(&fenced, COMMENT_LINES);
+        assert_eq!(shown.split('\n').count(), COMMENT_LINES, "bounded");
+        assert!(
+            shown.starts_with("```\na\n\n"),
+            "the fence's blank lines stay: {shown:?}"
+        );
+        // A paragraph break and a fence's blank line are kept as written.
+        assert_eq!(cut("a\n\nb\n```\nc\n\nd\n```", 20), "a\n\nb\n```\nc\n\nd\n```");
     }
 
     #[test]
@@ -1117,18 +1167,19 @@ mod tests {
 
     #[test]
     fn an_empty_section_is_left_out() {
+        let home = || ItemKey::issue("fake", "example.com", "acme/widget", 1);
         let empty = [
             Part::Checks(Vec::new()),
             Part::Reviews(Vec::new()),
             Part::Discussion(Vec::new()),
             Part::Links(Vec::new()),
             Part::Facts(Vec::new()),
-            Part::Description(description_lines("  \n\n \t\n")),
+            Part::Description(cut("  \n\n \t\n", DESCRIPTION_LINES).into(), home()),
         ];
         for part in empty {
             assert!(part.is_empty(), "{part:?}");
         }
-        assert!(!Part::Description(description_lines("text")).is_empty());
+        assert!(!Part::Description(cut("text", DESCRIPTION_LINES).into(), home()).is_empty());
         assert!(!Part::Merge(merge_shown(&mergeability(MergeStatus::Clean), None, None)).is_empty());
     }
 }

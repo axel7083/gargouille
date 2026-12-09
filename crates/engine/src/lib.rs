@@ -35,6 +35,7 @@
 mod agents;
 mod attention;
 mod config;
+mod details;
 mod git;
 mod handle;
 mod inbox;
@@ -57,7 +58,7 @@ use gargouille_model::agent::{
     SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, TranscriptEntry, Window,
 };
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
-use gargouille_source::{Account, Auth, ConnectionConfig, Connector, Fetched, Quota, Receipt, SourceKind};
+use gargouille_source::{Account, Auth, ConnectionConfig, Connector, Quota, Receipt, SourceKind};
 use gargouille_store::Store;
 use tokio::sync::{broadcast, watch};
 
@@ -353,6 +354,10 @@ pub(crate) struct Shared {
     config_warnings: Vec<String>,
     /// The feeds are read in the background.
     background: std::sync::atomic::AtomicBool,
+    /// The background reads of details: what was read when.
+    details: details::Schedule,
+    /// Wakes the background reads of details: a feed was read.
+    details_wake: tokio::sync::Notify,
     /// Items updated before this were known before the engine started: no notification for them.
     /// A few minutes before the start: forges stamp to the second, and their clock and ours differ.
     started_at: Timestamp,
@@ -467,6 +472,8 @@ impl Engine {
             wake: watch::channel(0).0,
             poll_interval: options.poll_interval,
             background: std::sync::atomic::AtomicBool::new(false),
+            details: details::Schedule::default(),
+            details_wake: tokio::sync::Notify::new(),
             started_at: Timestamp(Timestamp::now().0 - NOTIFY_GRACE_MS),
             connection_locks: std::sync::Mutex::default(),
             #[cfg(test)]
@@ -539,33 +546,20 @@ impl Engine {
     }
 
     /// Reads `key`'s details from its source and stores them; a change is published when they
-    /// differ from the cached ones.
+    /// differ from the cached ones. The open items that need the user are also read in the
+    /// background, on each sync round (see [`Connector::refresh_every`]).
     pub fn refresh_details(&self, key: ItemKey) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
                 ready(&shared).await?;
                 let lookup = key.clone();
-                let (item, cached) = shared
-                    .store(move |store| Ok((store.read(|r| r.item(&lookup))?, store.read(|r| r.details(&lookup))?)))
-                    .await?;
-                let item = item.ok_or_else(|| Error::UnknownItem(key.clone()))?;
+                let item = shared
+                    .store(move |store| store.read(|r| r.item(&lookup)))
+                    .await?
+                    .ok_or_else(|| Error::UnknownItem(key.clone()))?;
                 let connector = shared.connector(&item.connection)?;
-                let validator = cached
-                    .and_then(|cached| cached.validator)
-                    .map(gargouille_source::Validator);
-                let fetched = connector.details(&key, validator.as_ref()).await?;
-                let now = Timestamp::now();
-                let ((), commit) = shared
-                    .store(move |store| {
-                        store.write(|w| match fetched {
-                            Fetched::Fresh { value, validator } => {
-                                w.put_details(&key, &value, validator.as_ref().map(|v| v.0.as_str()), now)
-                            }
-                            Fetched::Unchanged => Ok(()),
-                        })
-                    })
-                    .await?;
-                shared.publish(commit);
+                details::read(&shared, connector.as_ref(), &item).await?;
+                shared.details.read(&item, std::time::Instant::now());
                 Ok(())
             })
         })
@@ -650,7 +644,8 @@ impl Engine {
         });
     }
 
-    /// Reads every feed once, now; resolves when all are stored.
+    /// Reads every feed once, now, then the details due of the open items that need the user;
+    /// resolves when all are stored.
     pub fn sync_once(&self) -> Handle<()> {
         self.spawn(|shared| {
             Box::pin(async move {

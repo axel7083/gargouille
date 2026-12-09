@@ -4,12 +4,12 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, CheckStatus, ItemKey, ItemState, ItemType, MergeMethod, MergeStatus, Reason, ReviewState, Section,
+    Action, Care, CheckStatus, ItemKey, ItemState, ItemType, MergeMethod, MergeStatus, Reason, ReviewState, Section,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
-    Account, Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Scopes, Secrets,
+    Account, Auth, CHECKS_EVERY, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Scopes, Secrets,
     SourceKind as _, Target, TokenUse, Unreported,
 };
 
@@ -690,4 +690,41 @@ fn a_merge_request_merges_rebases_retries_and_merges_when_the_pipeline_succeeds(
         Err(Error::Unsupported)
     ));
     assert!(perform(Action::RerunFailed { run_id: "7/x".into() }).is_err());
+}
+
+#[test]
+fn open_merge_requests_that_need_me_have_their_pipeline_read_every_ten_minutes() {
+    let (connector, _, _) = connector();
+    let item = |item_type, state| gargouille_model::Item {
+        key: request(4),
+        connection: "work".into(),
+        item_type,
+        title: "Fix".into(),
+        state,
+        url: "https://gitlab.example.com/acme/tools/cli/-/merge_requests/4".into(),
+        author: None,
+        author_is_bot: false,
+        created_at: None,
+        updated_at: gargouille_model::Timestamp(0),
+        labels: Vec::new(),
+        ext: None,
+    };
+    let every = |item: &gargouille_model::Item, care| connector.refresh_every(item, Some(care));
+    let open = item(ItemType::MergeRequest, ItemState::Open);
+
+    assert_eq!(every(&open, Care::NeedsMe), Some(CHECKS_EVERY));
+    assert_eq!(
+        every(&item(ItemType::MergeRequest, ItemState::Draft), Care::NeedsMe),
+        Some(CHECKS_EVERY)
+    );
+    assert_eq!(every(&open, Care::Later), None);
+    assert_eq!(
+        every(&item(ItemType::MergeRequest, ItemState::Merged), Care::NeedsMe),
+        None
+    );
+    assert_eq!(
+        every(&item(ItemType::Issue, ItemState::Open), Care::NeedsMe),
+        None,
+        "no pipeline"
+    );
 }

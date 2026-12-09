@@ -152,7 +152,10 @@ pub trait Connector: Send + Sync {
     }
 
     /// How often to re-read an item's details in the background, given how much it matters to
-    /// the user (the checks of a "needs me" pull request).
+    /// the user: the checks of a "needs me" pull request every [`CHECKS_EVERY`]. The engine
+    /// asks only about the open items that need the user; it reads one asked about whenever its
+    /// update time changes, and at least this often. `None` (the default): never in the
+    /// background, only when it is opened.
     fn refresh_every(&self, _item: &Item, _care: Option<Care>) -> Option<Duration> {
         None
     }
@@ -185,6 +188,10 @@ pub trait Connector: Send + Sync {
         unsupported()
     }
 }
+
+/// How often the checks of an open pull or merge request that needs the user are read again in
+/// the background ([`Connector::refresh_every`]).
+pub const CHECKS_EVERY: Duration = Duration::from_mins(10);
 
 fn unsupported<'a, T: Send + 'a>() -> BoxFuture<'a, Result<T>> {
     Box::pin(async { Err(Error::Unsupported) })

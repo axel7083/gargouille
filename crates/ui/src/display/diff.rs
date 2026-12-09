@@ -66,6 +66,83 @@ fn counts<'text>(diff: &TextDiff<'text, 'text, str>) -> (usize, usize) {
         })
 }
 
+/// The files of `patch`, as gpui-kit's diff reads them.
+///
+/// The kit refuses a whole patch when one hunk's header counts more or fewer lines than the hunk
+/// has (a patch cut at a size limit, or written by hand), and a diff of no file is blank: its
+/// frame without a line (#380). Such a patch is read again with each hunk's header counted from
+/// its lines.
+pub(crate) fn parse(patch: &str) -> Vec<DiffFile> {
+    DiffFile::parse(patch)
+        .or_else(|_| DiffFile::parse(&recounted(patch)))
+        .unwrap_or_default()
+}
+
+/// `patch` with each hunk's header counting the lines the hunk has: a hunk is its header's
+/// lines up to one that is not a hunk's (another header, a file's).
+fn recounted(patch: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    // The hunk being read: its header's place in `out`, and its lines before and after.
+    let mut hunk: Option<(usize, usize, usize)> = None;
+    let close = |out: &mut Vec<String>, hunk: &mut Option<(usize, usize, usize)>| {
+        if let Some((at, mut old, mut new)) = hunk.take() {
+            // Empty lines at its end are what the patch ends with, not empty context lines.
+            while out.len() > at + 1 && out.last().is_some_and(String::is_empty) {
+                out.pop();
+                (old, new) = (old - 1, new - 1);
+            }
+            out[at] = recount(&out[at], old, new);
+        }
+    };
+    for line in patch.lines() {
+        if let Some((_, old, new)) = hunk.as_mut() {
+            match line.as_bytes().first() {
+                None | Some(b' ') => {
+                    *old += 1;
+                    *new += 1;
+                    out.push(line.to_owned());
+                    continue;
+                }
+                Some(b'-') => {
+                    *old += 1;
+                    out.push(line.to_owned());
+                    continue;
+                }
+                Some(b'+') => {
+                    *new += 1;
+                    out.push(line.to_owned());
+                    continue;
+                }
+                Some(b'\\') => {
+                    out.push(line.to_owned());
+                    continue;
+                }
+                _ => close(&mut out, &mut hunk),
+            }
+        }
+        if line.starts_with("@@ ") {
+            hunk = Some((out.len(), 0, 0));
+        }
+        out.push(line.to_owned());
+    }
+    close(&mut out, &mut hunk);
+    out.join("\n") + "\n"
+}
+
+/// The hunk header `header` counting `old` and `new` lines, from where it says.
+fn recount(header: &str, old: usize, new: usize) -> String {
+    let start = |side: &str| side.split_once(',').map_or(side, |(start, _)| start).to_owned();
+    let mut parts = header.splitn(4, ' ');
+    let (Some("@@"), Some(from), Some(to)) = (parts.next(), parts.next(), parts.next()) else {
+        return header.to_owned();
+    };
+    let rest = parts.next().unwrap_or("@@");
+    let (Some(from), Some(to)) = (from.strip_prefix('-'), to.strip_prefix('+')) else {
+        return header.to_owned();
+    };
+    format!("@@ -{},{old} +{},{new} {rest}", start(from), start(to))
+}
+
 /// How many rows the change of `patch` takes in a [`Diff`]: its file's bar, then a row per
 /// hunk header and per line, or side by side a row per pair of removed and added lines.
 #[must_use]
@@ -147,7 +224,7 @@ impl Diff {
 
     /// The state of a change from its patch, made by its owner.
     pub fn state(patch: &str, cx: &mut App) -> Entity<DiffState> {
-        let files = DiffFile::parse(patch).unwrap_or_default();
+        let files = parse(patch);
         cx.new(|cx| DiffState::new(files, cx))
     }
 }
@@ -300,8 +377,7 @@ impl RenderOnce for DiffStat {
             let lines = patch_rows(&patch, false);
             let parsed = patch.clone();
             let state = window.use_keyed_state((self.id.clone(), "diff"), cx, move |_, cx| {
-                let files = DiffFile::parse(&parsed).unwrap_or_default();
-                DiffState::new(files, cx)
+                DiffState::new(parse(&parsed), cx)
             });
             // A change revised while shown (the agent updated its tool call) is parsed again.
             let shown = window.use_keyed_state((self.id.clone(), "shown"), cx, {
@@ -309,7 +385,7 @@ impl RenderOnce for DiffStat {
                 move |_, _| patch
             });
             if *shown.read(cx) != patch {
-                let files = DiffFile::parse(&patch).unwrap_or_default();
+                let files = parse(&patch);
                 state.update(cx, |state, cx| state.set_files(files, cx));
                 shown.update(cx, |shown, _| *shown = patch);
             }
@@ -358,6 +434,42 @@ mod tests {
         assert_eq!((change.added, change.removed), (0, 1));
         // The removed `-- old` line is a row, not a header.
         assert_eq!(patch_rows(&change.patch, false), 1 + 1 + 1 + 2);
+    }
+
+    /// tokio-rs/tokio#8870's `mod.rs`: one hunk, 6 lines before and 7 after.
+    const MOD: &str = "diff --git a/tokio/src/runtime/task/mod.rs b/tokio/src/runtime/task/mod.rs\n\
+        --- a/tokio/src/runtime/task/mod.rs\n+++ b/tokio/src/runtime/task/mod.rs\n\
+        @@ -186,6 +186,7 @@ mod error;\n pub use self::error::JoinError;\n \n mod harness;\n\
+        +pub(crate) use self::harness::catch_unwind;\n use self::harness::Harness;\n \n mod id;\n";
+
+    #[test]
+    fn a_whole_patch_parses_as_the_kit_parses_it() {
+        let files = parse(MOD);
+        assert_eq!(files.len(), 1);
+        assert_eq!((files[0].additions(), files[0].deletions()), (1, 0));
+        assert!(DiffFile::parse(MOD).is_ok());
+    }
+
+    #[test]
+    fn a_patch_cut_short_shows_the_lines_it_has() {
+        // Cut after the line added: its hunk says 7 lines, 4 are there.
+        let cut = MOD.split_inclusive('\n').take(8).collect::<String>();
+        assert!(DiffFile::parse(&cut).is_err(), "the kit refuses it whole");
+        let files = parse(&cut);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path().as_ref(), "tokio/src/runtime/task/mod.rs");
+        assert_eq!((files[0].additions(), files[0].deletions()), (1, 0));
+    }
+
+    #[test]
+    fn a_hunk_counted_wrong_shows_its_lines() {
+        // Its header says one line less on each side than the hunk has, then the next file.
+        let wrong = MOD.replace("@@ -186,6 +186,7 @@", "@@ -186,5 +186,6 @@") + &unified_patch("lib.rs", "a\n", "b\n");
+        assert!(DiffFile::parse(&wrong).is_err(), "the kit refuses it whole");
+        let files = parse(&wrong);
+        assert_eq!(files.len(), 2);
+        assert_eq!((files[0].additions(), files[0].deletions()), (1, 0));
+        assert_eq!((files[1].additions(), files[1].deletions()), (1, 1));
     }
 
     #[test]

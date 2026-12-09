@@ -7,6 +7,6 @@ mod text;
 pub mod typeahead;
 
 pub use choice::{Checkbox, ChoiceCard, RadioGroup, Switch};
-pub use field::{Field, Form};
+pub use field::{Field, Form, FormSection};
 pub use select::{Combobox, Select};
 pub use text::{Input, Textarea};

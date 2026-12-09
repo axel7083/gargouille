@@ -23,9 +23,9 @@ use crate::samples;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{
     Button, ButtonVariant, ChoiceCard, Collapsible, DescriptionList, Dialog, DocumentHead, DropdownMenu, Field,
-    IconName, IndexPath, Input, InputState, Item, ItemGroup, ItemMark, ItemSize, Label, Menu, MenuItem, RadioGroup,
-    SearchableVec, Select, SelectState, Separator, SidePanel, SidebarItem, SourceMark, Switch, Tab, TabBar, TabVariant,
-    Toggle, ToggleGroup,
+    FormSection, IconName, IndexPath, Input, InputState, Item, ItemGroup, ItemMark, ItemSize, Label, Menu, MenuItem,
+    RadioGroup, SearchableVec, Select, SelectState, SidePanel, SidebarItem, SourceMark, Switch, Tab, TabBar,
+    TabVariant, Toggle, ToggleGroup,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -127,7 +127,7 @@ fn sections_panel(selected: &str) -> SidePanel {
 }
 
 /// A page of settings: its sections one under the other, at a page's width.
-fn page(sections: impl IntoIterator<Item = Div>) -> Div {
+fn page(sections: impl IntoIterator<Item = impl IntoElement>) -> Div {
     column().flex_1().h_full().overflow_hidden().child(
         column()
             .w_full()
@@ -139,20 +139,9 @@ fn page(sections: impl IntoIterator<Item = Div>) -> Div {
     )
 }
 
-/// A titled part of a page: its name and a rule, then its body. Drawn by hand: the catalogue has
-/// no form section (shadcn's field set legend) yet.
-fn section(id: &'static str, title: &'static str, body: impl IntoElement) -> Div {
-    column()
-        .gap(Space::Sm)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(Space::Sm)
-                .child(Label::secondary(title).id(eid(id, "title")))
-                .child(Separator::horizontal().id(eid(id, "rule")).flex_1()),
-        )
-        .child(body)
+/// A titled part of a page: its name and a rule, then its body.
+fn section(id: &'static str, title: &'static str, body: impl IntoElement) -> FormSection {
+    FormSection::new(id, title).child(body)
 }
 
 /// Rows on one muted surface, as an IDE groups the rows of a settings page.
@@ -1048,7 +1037,7 @@ fn menu_row(id: &'static str, title: &'static str, description: &'static str, va
 }
 
 /// What keeps running once the window is closed: the same in both variants.
-fn background_section(cx: &App) -> Div {
+fn background_section(cx: &App) -> FormSection {
     section(
         "background",
         "In the background",
@@ -1078,7 +1067,7 @@ fn background_section(cx: &App) -> Div {
     )
 }
 
-fn delivery_section(cx: &App) -> Div {
+fn delivery_section(cx: &App) -> FormSection {
     section(
         "delivery",
         "Delivery",

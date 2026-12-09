@@ -11,12 +11,18 @@ use gpui_kit::{AnyElement, App, Div, Window, div, rems, size};
 use super::Story;
 use crate::tokens::{ControlSize, Space, Width};
 use crate::{
-    Button, ButtonVariant, Checkbox, Combobox, ComboboxState, Field, Form, IconName, IndexPath, Input, InputState,
-    RadioGroup, SearchableVec, Select, SelectState, Switch, Textarea, TextareaState,
+    Button, ButtonVariant, Checkbox, Combobox, ComboboxState, Field, Form, FormSection, IconName, IndexPath, Input,
+    InputState, RadioGroup, SearchableVec, Select, SelectState, Switch, Textarea, TextareaState,
 };
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        Story {
+            component: "FormSection",
+            name: "form-sections",
+            size: size(rems(36.), rems(19.)),
+            render: form_sections,
+        },
         Story {
             component: "Checkbox",
             name: "checkboxes",
@@ -223,6 +229,35 @@ fn fields(window: &mut Window, cx: &mut App) -> AnyElement {
                 .required("required")
                 .error(Some("A token is needed to read your merge requests.".into()))
                 .control(Input::new("token-input", &token, "Token")),
+        )
+        .into_any_element()
+}
+
+/// Parts of a page under their names: fields, then switches.
+fn form_sections(window: &mut Window, cx: &mut App) -> AnyElement {
+    let name = window.use_keyed_state("section-name", cx, |window, cx| {
+        InputState::new(window, cx).default_value("Work")
+    });
+    column()
+        .w(Width::Dialog)
+        .gap(Space::Xl)
+        .child(
+            FormSection::new("section-account", "Account")
+                .child(Field::new("section-name", "Name").control(Input::new("section-name-input", &name, "Name"))),
+        )
+        .child(
+            FormSection::new("section-notify", "Notifications")
+                .child(Switch::new("section-review", "When a review is requested").checked(true))
+                .child(Switch::new("section-mention", "When I am mentioned"))
+                // A row its title names: the switch ends it, its label only read out.
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(crate::Label::new("Start at login").id("section-login-title"))
+                        .child(Switch::new("section-login", "Start at login").label_hidden(true)),
+                ),
         )
         .into_any_element()
 }

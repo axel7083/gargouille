@@ -122,13 +122,14 @@ in the view that owns the form; `gargouille-ui` re-exports those types.
 | Component | For | Follows | Variants and states |
 |---|---|---|---|
 | `Field` | A control with a label above, a description or an error under it | [Field](https://www.shadcn-svelte.com/docs/components/field) | required, error |
+| `FormSection` | A titled part of a form or a settings page: a quiet label with a rule to its right, then its body | [Field set](https://www.shadcn-svelte.com/docs/components/field) and its legend | a group named by its label |
 | `Form` | Fields one under the other, and the actions that submit them (the primary one last) | [Field](https://www.shadcn-svelte.com/docs/components/field) | |
 | `Input` | One line of text; an icon before, an element after | [Input](https://www.shadcn-svelte.com/docs/components/input), [Input Group](https://www.shadcn-svelte.com/docs/components/input-group) | placeholder, filled, disabled, cleanable; `Sm`, `Md`, `Lg` |
 | `Textarea` | Several lines of text | [Textarea](https://www.shadcn-svelte.com/docs/components/textarea) | disabled |
 | `Select` | One choice among many, in a menu: every such choice in the app | [Select](https://www.shadcn-svelte.com/docs/components/select) | placeholder, chosen, disabled |
 | `Combobox` | One or several choices found by typing | [Combobox](https://www.shadcn-svelte.com/docs/components/combobox) | single, multiple |
 | `Checkbox` | Options that can all be on | [Checkbox](https://www.shadcn-svelte.com/docs/components/checkbox) | checked, indeterminate, disabled |
-| `Switch` | An on or off that takes effect at once | [Switch](https://www.shadcn-svelte.com/docs/components/switch) | checked, disabled |
+| `Switch` | An on or off that takes effect at once | [Switch](https://www.shadcn-svelte.com/docs/components/switch) | checked, disabled; its label hidden (named only) when the row it ends says what it switches |
 | `RadioGroup` | One choice among a few, all visible | [Radio Group](https://www.shadcn-svelte.com/docs/components/radio-group) | vertical, horizontal |
 | `ChoiceCard` | One choice as a card: its mark, label, what it means, the key that picks it | The choices of [Questionnaire](https://www.shadcn-svelte.com/docs/components/questionnaire) | one (a dot) or several (a box); selected; a tab stop, Enter or Space picks it |
 

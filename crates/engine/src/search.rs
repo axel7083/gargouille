@@ -17,8 +17,9 @@
 //! - `label:bug` keeps the items with that label.
 //!
 //! A `-` before a word keeps what does **not** match it (`-is:draft`, `-author:renovate`);
-//! double quotes keep spaces in a word (`label:"good first issue"`). A qualifier not known stays
-//! free text; one with nothing after its colon yet (being typed) is left out; a value `reason:`
+//! double quotes keep spaces in a word (`label:"good first issue"`), and what they hold is free
+//! text (`"is:open"`, `"-foo"`). A qualifier not known stays free text; one with nothing after
+//! its colon yet (being typed: `author:`, `author:@`, `repo:/`) is left out; a value `reason:`
 //! or `is:` does not know keeps nothing.
 
 use gargouille_model::{Care, ItemState, ItemType, Reason};
@@ -84,7 +85,7 @@ impl Search {
     #[must_use]
     pub fn parse(said: &str) -> Self {
         Self {
-            terms: words(said).into_iter().filter_map(|word| term(&word)).collect(),
+            terms: words(said).iter().filter_map(term).collect(),
         }
     }
 
@@ -168,42 +169,62 @@ fn holds(is: Is, row: &InboxRow) -> bool {
     }
 }
 
+/// A word of what was typed, and where its first double quote opened (in characters), if any.
+struct Word {
+    text: String,
+    quoted_at: Option<usize>,
+}
+
 /// Splits `said` on spaces, keeping what is in double quotes together (the quotes go).
-fn words(said: &str) -> Vec<String> {
+fn words(said: &str) -> Vec<Word> {
     let mut words = Vec::new();
-    let mut word = String::new();
+    let mut word = Word {
+        text: String::new(),
+        quoted_at: None,
+    };
     let mut quoted = false;
     for c in said.chars() {
         match c {
-            '"' => quoted = !quoted,
+            '"' => {
+                quoted = !quoted;
+                word.quoted_at.get_or_insert(word.text.chars().count());
+            }
             c if c.is_whitespace() && !quoted => {
-                if !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
+                if !word.text.is_empty() {
+                    words.push(std::mem::replace(
+                        &mut word,
+                        Word {
+                            text: String::new(),
+                            quoted_at: None,
+                        },
+                    ));
                 }
             }
-            c => word.push(c),
+            c => word.text.push(c),
         }
     }
-    if !word.is_empty() {
+    if !word.text.is_empty() {
         words.push(word);
     }
     words
 }
 
-/// The term `word` is; `None` when it says nothing yet (`-`, `author:`).
-fn term(word: &str) -> Option<Term> {
-    let (negated, word) = match word.strip_prefix('-') {
-        Some(rest) if !rest.is_empty() => (true, rest),
+/// The term `word` is; `None` when it says nothing yet (`-`, `author:`, `author:@`). What is
+/// quoted is free text: a dash or a colon inside the quotes is part of it (`"-foo"`,
+/// `-"is:open"`).
+fn term(word: &Word) -> Option<Term> {
+    // Where the quotes opened, from the start of what follows a negating dash.
+    let (negated, text, quoted_at) = match word.text.strip_prefix('-') {
+        Some(_) if word.quoted_at == Some(0) => (false, word.text.as_str(), Some(0)),
+        Some(rest) if !rest.is_empty() => (true, rest, word.quoted_at.map(|at| at.saturating_sub(1))),
         Some(_) => return None,
-        None => (false, word),
+        None => (false, word.text.as_str(), word.quoted_at),
     };
-    let lower = word.to_lowercase();
+    let lower = text.to_lowercase();
     let filter = match lower.split_once(':') {
-        Some((name, value)) if QUALIFIERS.contains(&name) => {
-            if value.is_empty() {
-                return None;
-            }
-            qualifier(name, value)
+        // A qualifier's name is never quoted: `"is:open"` is the words, `label:"a b"` a label.
+        Some((name, value)) if QUALIFIERS.contains(&name) && quoted_at.is_none_or(|at| at > name.chars().count()) => {
+            qualifier(name, value)?
         }
         _ => Filter::Text(lower),
     };
@@ -213,17 +234,27 @@ fn term(word: &str) -> Option<Term> {
 /// The qualifiers known, before their colon.
 const QUALIFIERS: [&str; 6] = ["repo", "author", "label", "reason", "is", "from"];
 
-/// The filter of qualifier `name` with `value` (both in lower case, `value` not empty).
-fn qualifier(name: &str, value: &str) -> Filter {
-    let value = value.to_owned();
-    match name {
-        "repo" => Filter::Repo(value.trim_matches('/').to_owned()),
-        "author" => Filter::Author(value.trim_start_matches('@').to_owned()),
+/// The filter of qualifier `name` with `value` (both in lower case); `None` while the value says
+/// nothing yet (`author:`, `author:@`, `repo:/`): it is being typed.
+fn qualifier(name: &str, value: &str) -> Option<Filter> {
+    let value = match name {
+        "repo" => value.trim_matches('/'),
+        "author" => value.trim_start_matches('@'),
+        _ => value,
+    }
+    .trim()
+    .to_owned();
+    if value.is_empty() {
+        return None;
+    }
+    Some(match name {
+        "repo" => Filter::Repo(value),
+        "author" => Filter::Author(value),
         "label" => Filter::Label(value),
         "reason" => Filter::Reason(value.replace('-', "_").parse().ok()),
         "is" => Filter::Is(is(&value)),
         _ => Filter::From(value),
-    }
+    })
 }
 
 /// What `is:value` asks; `None` when the value is not known.
@@ -336,6 +367,23 @@ mod tests {
         assert_eq!(filters("http://x"), [(false, Filter::Text("http://x".into()))]);
         assert_eq!(filters("is:nope"), [(false, Filter::Is(None))]);
         assert_eq!(filters("reason:nope"), [(false, Filter::Reason(None))]);
+    }
+
+    #[test]
+    fn a_qualifier_with_only_its_punctuation_is_still_being_typed() {
+        assert!(Search::parse("author:@ repo:/ repo:// -author:@").is_empty());
+    }
+
+    #[test]
+    fn what_is_quoted_is_free_text() {
+        assert_eq!(
+            filters(r#""-foo" "is:open" -"is:draft""#),
+            [
+                (false, Filter::Text("-foo".into())),
+                (false, Filter::Text("is:open".into())),
+                (true, Filter::Text("is:draft".into())),
+            ]
+        );
     }
 
     fn row() -> InboxRow {

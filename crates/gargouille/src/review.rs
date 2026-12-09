@@ -1,27 +1,28 @@
-//! A pull or merge request's review, in a tab of its own (round 8, "code review B"): its files
-//! at the left (a list or a tree, with what the user has viewed), its changes file by file with
-//! the review threads and the user's drafts under each, the commits it covers picked in the head,
-//! and "Finish review" opening the review being written (its drafts, a summary, a verdict).
+//! A pull or merge request's review, in a tab of its own (round 8, "code review B"), built from
+//! the kit's review components: its files at the left (`FileTree`: a list or a tree, with what
+//! the user has viewed), its changes file by file (`Diff`, one column or side by side, as the
+//! head's `ViewSwitch` says) with the review threads and the user's drafts under each, the
+//! commits it covers picked in the head (`CommitPicker`), and "Finish review" opening the review
+//! being written (`FinishReview`: its drafts, a summary, a verdict).
 //!
 //! Everything is read through the bridge's [`ReviewModel`]; every write (a draft, a file viewed,
 //! the review, a reply) goes through the engine, and comes back through the bridge.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use gargouille_engine::{Engine, Origin};
-use gargouille_model::{
-    Action, ChangeRange, ItemKey, NewReviewDraft, ReviewDraft, ReviewThread, Side, Timestamp, Verdict,
-};
+use gargouille_model::{Action, ChangeRange, ItemKey, NewReviewDraft, ReviewDraft, ReviewThread, Side, Timestamp};
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use gargouille_ui::{
-    Alert, AlertVariant, Button, ButtonVariant, Card, Checkbox, Comment, DiffStat, DropdownMenu, Empty, IconName,
-    Input, InputState, Label, Menu, MenuItem, Popover, Progress, RadioGroup, Separator, Tab, TabBar, TabVariant, Tag,
-    TagVariant, Textarea, TextareaState,
+    Alert, AlertVariant, Button, ButtonVariant, Card, Comment, Commit, CommitPicker, CommitSelection, Diff, Empty,
+    FileTree, FileTreeEvent, FileTreeState, FinishReview, IconName, Input, InputState, Label, PendingComment,
+    Separator, Tag, TagVariant, Textarea, TextareaState, ViewSwitch, patch_rows,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, Role, SharedString, Subscription, Task, TestSupportExt as _,
-    WeakEntity, Window, div,
+    AnyElement, App, Context, ElementId, Entity, Role, ScrollHandle, SharedString, Subscription, Task,
+    TestSupportExt as _, Window, div,
 };
 
 use crate::item::{full_time, short_time};
@@ -37,23 +38,53 @@ struct Composing {
     body: Entity<TextareaState>,
 }
 
+/// A file's diff, its state the kit's: drawn as a `Diff` (an id, side by side or not, how many
+/// rows), folded or unfolded.
+struct FileDiff {
+    draw: Box<dyn Fn(ElementId, bool, usize) -> Diff>,
+    fold: Box<Fold>,
+}
+
+/// Folds a file's diff, or unfolds it.
+type Fold = dyn Fn(bool, &mut App);
+
+/// The diffs of the files read: one per file the source shows, made once per read.
+struct Shown {
+    files: Arc<ReviewFiles>,
+    diffs: Vec<Option<FileDiff>>,
+    /// Which files are folded: those viewed.
+    folded: Vec<bool>,
+    /// A diff prepares its lines off the main thread, then says so: drawn again.
+    _diffs: Vec<Subscription>,
+}
+
 /// A review's tab.
 pub struct ReviewPage {
     engine: Arc<Engine>,
     model: Entity<ReviewModel>,
-    /// The verdicts its source offers, in its order.
-    verdicts: Vec<Verdict>,
-    tree: bool,
+    /// The files at the left.
+    tree: Entity<FileTreeState>,
+    shown: Option<Shown>,
+    /// The old and the new side by side, or one column.
+    split: bool,
+    /// The changes' column, scrolled to a file opened in the tree.
+    scroll: ScrollHandle,
     composing: Option<Composing>,
     editing: Option<(i64, Entity<TextareaState>)>,
     replying: Option<(String, Entity<TextareaState>)>,
     summary: Entity<TextareaState>,
-    verdict: usize,
+    verdict: gargouille_ui::Verdict,
+    /// Whether "Finish review" is open: closed once the review is sent.
+    finishing: bool,
+    /// The review was sent: its summary is emptied when next drawn (emptying a text wants
+    /// its window).
+    sent: bool,
     /// The write under way (a draft, a review, a reply): one at a time.
     writing: Option<Task<()>>,
     /// How the last write went, when it failed.
     said: Option<SharedString>,
     _model: Subscription,
+    _tree: Subscription,
 }
 
 impl std::fmt::Debug for ReviewPage {
@@ -63,53 +94,142 @@ impl std::fmt::Debug for ReviewPage {
 }
 
 impl ReviewPage {
-    /// The review of `key`, offering the verdicts its source offers (`actions`, as the item's).
-    pub fn new(
-        bridge: &Entity<Bridge>,
-        key: ItemKey,
-        actions: &[Action],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    /// The review of `key`.
+    pub fn new(bridge: &Entity<Bridge>, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let engine = Arc::clone(bridge.read(cx).engine());
         let model = bridge.update(cx, |bridge, cx| bridge.open_review(key, cx));
-        let observe = cx.observe(&model, |_, _, cx| cx.notify());
-        let mut verdicts: Vec<Verdict> = actions
-            .iter()
-            .filter_map(|action| match action {
-                Action::Review { verdict, .. } => Some(*verdict),
-                _ => None,
-            })
-            .collect();
-        verdicts.dedup();
-        if verdicts.is_empty() {
-            verdicts.push(Verdict::Comment);
-        }
+        let observe = cx.observe(&model, |page, _, cx| {
+            page.follow(cx);
+            cx.notify();
+        });
+        let tree = cx.new(|cx| FileTreeState::new([], cx));
+        let heard = cx.subscribe(&tree, |page, _, event: &FileTreeEvent, cx| page.heard(event, cx));
         let summary = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(text("review.summary.placeholder"))
                 .rows(3)
         });
-        Self {
+        let mut page = Self {
             engine,
             model,
-            verdicts,
-            tree: true,
+            tree,
+            shown: None,
+            split: true,
+            scroll: ScrollHandle::new(),
             composing: None,
             editing: None,
             replying: None,
             summary,
-            verdict: 0,
+            verdict: gargouille_ui::Verdict::Comment,
+            finishing: false,
+            sent: false,
             writing: None,
             said: None,
             _model: observe,
-        }
+            _tree: heard,
+        };
+        page.follow(cx);
+        page
     }
 
     /// The pull or merge request.
     #[must_use]
     pub fn key(&self, cx: &App) -> ItemKey {
         self.model.read(cx).key().clone()
+    }
+
+    /// Follows the model: the diffs of the files read (made once per read), the files at the
+    /// left with what is viewed and commented, the viewed ones folded.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let ChangesRead::Read(files) = self.model.read(cx).changes().clone() else {
+            return;
+        };
+        if self
+            .shown
+            .as_ref()
+            .is_none_or(|shown| !Arc::ptr_eq(&shown.files, &files))
+        {
+            let mut observed = Vec::new();
+            let mut diffs = Vec::with_capacity(files.patches.len());
+            for (patch, file) in files.patches.iter().zip(&files.changes.files) {
+                let Some(patch) = patch else {
+                    diffs.push(None);
+                    continue;
+                };
+                let state = Diff::state(patch, cx);
+                observed.push(cx.observe(&state, |_, _, cx| cx.notify()));
+                let (drawn, folded, file_path) = (state.clone(), state, file.path.clone());
+                diffs.push(Some(FileDiff {
+                    draw: Box::new(move |id, split, rows| Diff::new(id, &drawn).split(split).lines(rows)),
+                    fold: Box::new(move |fold, cx| {
+                        folded.update(cx, |diff, cx| diff.set_file_collapsed(file_path.as_str(), fold, cx));
+                    }),
+                }));
+            }
+            self.shown = Some(Shown {
+                folded: vec![false; files.changes.files.len()],
+                files: Arc::clone(&files),
+                diffs,
+                _diffs: observed,
+            });
+        }
+        let model = self.model.read(cx);
+        let mut listed = Vec::with_capacity(files.changes.files.len());
+        let mut viewed = Vec::with_capacity(files.changes.files.len());
+        for (index, file) in files.changes.files.iter().enumerate() {
+            let version = files.versions.get(index).map_or("", String::as_str);
+            let seen = model.is_viewed(&file.path, version);
+            let comments = files
+                .changes
+                .threads
+                .iter()
+                .filter(|thread| thread.path == file.path)
+                .count()
+                + model.drafts().iter().filter(|draft| draft.path == file.path).count();
+            listed.push(
+                gargouille_ui::ChangedFile::new(
+                    file.path.clone(),
+                    usize::try_from(file.added).unwrap_or(usize::MAX),
+                    usize::try_from(file.removed).unwrap_or(usize::MAX),
+                )
+                .comments(comments)
+                .viewed(seen),
+            );
+            viewed.push(seen);
+        }
+        if self.tree.read(cx).files() != listed.as_slice() {
+            self.tree.update(cx, |tree, cx| tree.set_files(listed, cx));
+        }
+        let Some(shown) = &mut self.shown else { return };
+        for (index, seen) in viewed.into_iter().enumerate() {
+            if shown.folded[index] == seen {
+                continue;
+            }
+            shown.folded[index] = seen;
+            if let Some(diff) = &shown.diffs[index] {
+                (diff.fold)(seen, cx);
+            }
+        }
+    }
+
+    /// What the files at the left ask: show a file's change, mark it viewed or not.
+    fn heard(&mut self, event: &FileTreeEvent, cx: &mut Context<Self>) {
+        let Some(shown) = &self.shown else { return };
+        let files = Arc::clone(&shown.files);
+        let index_of = |path: &str| files.changes.files.iter().position(|file| file.path == path);
+        match event {
+            FileTreeEvent::Open(path) => {
+                if let Some(index) = index_of(path) {
+                    self.scroll.scroll_to_item(index);
+                    cx.notify();
+                }
+            }
+            FileTreeEvent::Viewed { path, viewed } => {
+                let Some(index) = index_of(path) else { return };
+                let version = viewed.then(|| files.versions.get(index).cloned().unwrap_or_default());
+                self.set_viewed(path.to_string(), version, cx);
+            }
+        }
     }
 
     /// Runs `write` (an engine call) as the page's one write; a failure is said.
@@ -224,23 +344,37 @@ impl ReviewPage {
         );
     }
 
-    /// Submits the review: the verdict chosen, the summary, the drafts, on the head read.
-    fn submit(&mut self, cx: &mut Context<Self>) {
+    /// Submits the review: `verdict`, the summary, the drafts, on the head read.
+    fn submit(&mut self, verdict: gargouille_ui::Verdict, cx: &mut Context<Self>) {
         let ChangesRead::Read(files) = self.model.read(cx).changes() else {
             return;
         };
         let head = Some(files.changes.head.clone()).filter(|head| !head.is_empty());
-        let verdict = self.verdicts.get(self.verdict).copied().unwrap_or(Verdict::Comment);
+        let verdict = match verdict {
+            gargouille_ui::Verdict::Comment => gargouille_model::Verdict::Comment,
+            gargouille_ui::Verdict::Approve => gargouille_model::Verdict::Approve,
+            gargouille_ui::Verdict::RequestChanges => gargouille_model::Verdict::RequestChanges,
+        };
         let body = self.summary.read(cx).value().trim().to_owned();
         let submit = self.engine.submit_review(self.key(cx), verdict, body, head);
         let model = self.model.clone();
         self.write(
             submit,
-            move |_, _, cx| {
+            move |page, _, cx| {
+                page.finishing = false;
+                page.verdict = gargouille_ui::Verdict::Comment;
+                page.sent = true;
                 model.update(cx, ReviewModel::read_changes);
             },
             cx,
         );
+    }
+
+    /// Forgets the review being written: its drafts and its summary.
+    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let discarding = self.engine.discard_review_drafts(self.key(cx));
+        self.summary.update(cx, |summary, cx| summary.set_value("", window, cx));
+        self.write(discarding, |_, _, _| {}, cx);
     }
 
     /// Marks file `path` viewed in `version`, or not.
@@ -249,271 +383,90 @@ impl ReviewPage {
         self.write(set, |_, (), _| {}, cx);
     }
 
-    /// What the head shows at its end: the commits covered, Finish review.
+    /// What the head shows at its end: the commits covered, one column or side by side, Finish
+    /// review.
     pub fn head_trailing(page: &Entity<Self>, cx: &App) -> Vec<AnyElement> {
         let this = page.read(cx);
         let model = this.model.read(cx);
-        let weak = page.downgrade();
         let mut trailing = Vec::new();
         if let ChangesRead::Read(files) = model.changes() {
-            trailing.push(commits_menu(&weak, files, model.range()).into_any_element());
+            trailing.push(commit_picker(page, files, model.range()).into_any_element());
         }
-        let pending = model.drafts().len();
-        let finish = Button::new(
-            "review-finish",
-            rust_i18n::t!("review.finish", count = pending).into_owned(),
-        )
-        .variant(ButtonVariant::Primary)
-        .size(ControlSize::Sm);
-        let form = page.clone();
+        let mode = page.downgrade();
         trailing.push(
-            Popover::new("review-finish-popover", finish, move |_, cx| {
-                form.read(cx).finish_form(&form.downgrade(), cx).into_any_element()
-            })
-            .into_any_element(),
+            ViewSwitch::new("review-mode", text("review.mode"))
+                .view(text("review.mode.unified"))
+                .view(text("review.mode.split"))
+                .selected(usize::from(this.split))
+                .size(ControlSize::Sm)
+                .on_select(move |index, _, cx| {
+                    let _ = mode.update(cx, |page, cx| {
+                        page.split = *index == 1;
+                        cx.notify();
+                    });
+                })
+                .into_any_element(),
+        );
+        let pending: Vec<PendingComment> = model
+            .drafts()
+            .iter()
+            .map(|draft| PendingComment::new(format!("{}:{}", file_name(&draft.path), draft.line), draft.body.clone()))
+            .collect();
+        let (open, verdict, submit, discard) = (page.downgrade(), page.downgrade(), page.downgrade(), page.downgrade());
+        trailing.push(
+            FinishReview::new("review-finish", &this.summary)
+                .pending(pending)
+                .verdict(this.verdict)
+                .submitting(this.finishing && this.writing.is_some())
+                .open(this.finishing)
+                .on_open_change(move |shown, _, cx| {
+                    let _ = open.update(cx, |page, cx| {
+                        page.finishing = *shown;
+                        cx.notify();
+                    });
+                })
+                .on_verdict(move |chosen, _, cx| {
+                    let _ = verdict.update(cx, |page, cx| {
+                        page.verdict = *chosen;
+                        cx.notify();
+                    });
+                })
+                .on_submit(move |chosen, _, cx| {
+                    let _ = submit.update(cx, |page, cx| page.submit(*chosen, cx));
+                })
+                .on_discard(move |window, cx| {
+                    let _ = discard.update(cx, |page, cx| page.discard(window, cx));
+                })
+                .into_any_element(),
         );
         trailing
     }
 
-    /// The review being written: its drafts, a summary, the verdict, Submit and Discard.
-    fn finish_form(&self, weak: &WeakEntity<Self>, cx: &App) -> AnyElement {
-        let drafts = self.model.read(cx).drafts();
-        let listed = drafts.iter().map(|draft| {
-            let at = format!("{}:{}", file_name(&draft.path), draft.line);
-            div()
-                .flex()
-                .items_center()
-                .gap(Space::Xs)
-                .child(
-                    Label::new(at)
-                        .id(ElementId::Name(format!("review-pending-{}", draft.id).into()))
-                        .typography(Typography::Mono),
-                )
-                .child(
-                    Label::secondary(draft.body.clone())
-                        .id(ElementId::Name(format!("review-pending-{}-text", draft.id).into()))
-                        .truncate(),
-                )
-        });
-        let verdicts = self.verdicts.iter().fold(
-            RadioGroup::new("review-verdict", text("review.verdict")),
-            |group, verdict| group.option(verdict_said(*verdict)),
-        );
-        let (submit, discard) = (weak.clone(), weak.clone());
-        let pick = weak.clone();
-        let key = self.model.read(cx).key().clone();
-        let engine = Arc::clone(&self.engine);
-        div()
-            .id("review-finish-form")
-            .test_support()
-            .role(Role::Form)
-            .aria_label(text("review.yours"))
-            .w(Width::Margin)
-            .p(Space::Md)
-            .flex()
-            .flex_col()
-            .gap(Space::Sm)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(
-                        Label::new(text("review.yours"))
-                            .id("review-yours")
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .flex_1(),
-                    )
-                    .child(
-                        Tag::new(
-                            "review-pending-count",
-                            rust_i18n::t!("review.pending", count = drafts.len()).into_owned(),
-                        )
-                        .variant(TagVariant::Warning)
-                        .size(ControlSize::Sm),
-                    ),
-            )
-            .children(listed)
-            .child(Textarea::new("review-summary", &self.summary, text("review.summary")))
-            .child(
-                verdicts
-                    .selected(Some(self.verdict))
-                    .on_change(move |index: &usize, _, cx| {
-                        let _ = pick.update(cx, |page, cx| {
-                            page.verdict = *index;
-                            cx.notify();
-                        });
-                    }),
-            )
-            .children(
-                self.said
-                    .clone()
-                    .map(|said| Alert::new("review-said", AlertVariant::Destructive, said)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(Space::Sm)
-                    .child(
-                        Button::new("review-submit", text("review.submit"))
-                            .variant(ButtonVariant::Primary)
-                            .size(ControlSize::Sm)
-                            .loading(self.writing.is_some())
-                            .on_click(move |_, _, cx| {
-                                let _ = submit.update(cx, |page, cx| page.submit(cx));
-                            }),
-                    )
-                    .child(
-                        Button::new("review-discard", text("review.discard"))
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Sm)
-                            .disabled(drafts.is_empty())
-                            .on_click(move |_, _, cx| {
-                                let discarding = engine.discard_review_drafts(key.clone());
-                                let _ = discard.update(cx, |page, cx| page.write(discarding, |_, _, _| {}, cx));
-                            }),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    /// The files at the left: how many are viewed, a list or a tree, each with its counts.
-    #[allow(clippy::too_many_lines, reason = "the files' part, top to bottom")]
-    fn files_panel(&self, files: &ReviewFiles, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let model = self.model.read(cx);
-        let total = files.changes.files.len();
-        let viewed = files
-            .changes
-            .files
-            .iter()
-            .zip(&files.versions)
-            .filter(|(file, version)| model.is_viewed(&file.path, version))
-            .count();
-        let threads = |path: &str| {
-            files
-                .changes
-                .threads
-                .iter()
-                .filter(|thread| thread.path == path)
-                .count()
-        };
-        let mut rows = div().flex().flex_col().gap(Space::Xxs).pt(Space::Xs);
-        let mut folder: Option<&str> = None;
-        for (index, file) in files.changes.files.iter().enumerate() {
-            let (dir, name) = split_path(&file.path);
-            if self.tree && folder != Some(dir) {
-                folder = Some(dir);
-                rows = rows.child(
-                    div().flex().items_center().gap(Space::Xs).py(Space::Xxs).child(
-                        Label::new(if dir.is_empty() { "/" } else { dir })
-                            .id(ElementId::Name(format!("review-folder-{index}").into()))
-                            .typography(Typography::Sm),
-                    ),
-                );
-            }
-            let version = files.versions.get(index).cloned().unwrap_or_default();
-            let seen = model.is_viewed(&file.path, &version);
-            let path = file.path.clone();
-            let label = if self.tree { name.to_owned() } else { file.path.clone() };
-            let weak = cx.entity().downgrade();
-            let comments = threads(&file.path);
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap(Space::Sm)
-                .when(self.tree, |row| row.pl(Space::Md))
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Checkbox::new(ElementId::Name(format!("review-viewed-{index}").into()), label)
-                            .size(ControlSize::Sm)
-                            .checked(seen)
-                            .on_change(move |checked: &bool, _, cx| {
-                                let version = checked.then(|| version.clone());
-                                let path = path.clone();
-                                let _ = weak.update(cx, |page, cx| page.set_viewed(path, version, cx));
-                            }),
-                    ),
-                );
-            if comments > 0 {
-                row = row.child(
-                    Label::secondary(comments.to_string())
-                        .id(ElementId::Name(format!("review-file-{index}-threads").into()))
-                        .typography(Typography::Xs),
-                );
-            }
-            rows = rows.child(row);
-        }
-        let weak = cx.entity().downgrade();
-        let percent = if total == 0 {
-            0.
-        } else {
-            #[allow(clippy::cast_precision_loss, reason = "a count of files, far below 2^23")]
-            let done = viewed as f32 / total as f32 * 100.;
-            done
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(Space::Xs)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Space::Sm)
-                    .child(
-                        Label::new(text("review.files"))
-                            .id("review-files")
-                            .font_weight(gpui_kit::FontWeight::MEDIUM),
-                    )
-                    .child(
-                        Label::secondary(rust_i18n::t!("review.viewed", viewed = viewed, total = total).into_owned())
-                            .id("review-viewed")
-                            .flex_1(),
-                    )
-                    .child(
-                        TabBar::new("review-files-as")
-                            .variant(TabVariant::Segmented)
-                            .label(text("review.files.as"))
-                            .tab(Tab::new(text("review.files.list")).icon(IconName::List))
-                            .tab(Tab::new(text("review.files.tree")).icon(IconName::FolderTree))
-                            .selected(usize::from(self.tree))
-                            .on_select(move |index: &usize, _, cx| {
-                                let _ = weak.update(cx, |page, cx| {
-                                    page.tree = *index == 1;
-                                    cx.notify();
-                                });
-                            }),
-                    ),
-            )
-            .child(Progress::new("review-progress", text("review.progress")).value(percent))
-            .child(rows)
-    }
-
-    /// File `index`: its diff (open unless viewed), its threads and drafts, where a line comment
+    /// File `index`: its diff (folded when viewed), its threads and drafts, where a line comment
     /// is written.
-    #[allow(clippy::too_many_lines, reason = "one file's part, top to bottom")]
     fn file_part(&self, files: &ReviewFiles, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let model = self.model.read(cx);
         let file = &files.changes.files[index];
-        let version = files.versions.get(index).map_or("", String::as_str);
-        let seen = model.is_viewed(&file.path, version);
-        let diff = match files.patches.get(index).cloned().flatten() {
-            Some(patch) => div()
-                .id(ElementId::Name(format!("review-diff-{index}").into()))
-                .test_support()
-                .role(Role::Group)
-                .aria_label(text("review.changes"))
-                .child(
-                    DiffStat::counted(
-                        ElementId::Name(format!("review-diffstat-{index}").into()),
-                        file.path.clone(),
-                        usize::try_from(file.added).unwrap_or(usize::MAX),
-                        usize::try_from(file.removed).unwrap_or(usize::MAX),
-                    )
-                    .patch(patch)
-                    .default_open(!seen),
-                )
-                .into_any_element(),
-            None => div()
+        let shown = self.shown.as_ref();
+        let state = shown.and_then(|shown| shown.diffs.get(index)).and_then(Option::as_ref);
+        let folded = shown.is_some_and(|shown| shown.folded.get(index).copied().unwrap_or(false));
+        let diff = match (state, files.patches.get(index).cloned().flatten()) {
+            (Some(state), Some(patch)) => {
+                // Folded, its file's bar alone (taller than a line).
+                let rows = if folded { 2 } else { patch_rows(&patch, self.split) };
+                div()
+                    .id(ElementId::Name(format!("review-diff-{index}").into()))
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label(text("review.changes"))
+                    .child((state.draw)(
+                        ElementId::Name(format!("review-diff-{index}-lines").into()),
+                        self.split,
+                        rows,
+                    ))
+                    .into_any_element()
+            }
+            _ => div()
                 .flex()
                 .flex_col()
                 .gap(Space::Xxs)
@@ -634,11 +587,12 @@ impl ReviewPage {
                 }),
             ),
         };
+        let at = lines_said(thread.side, thread.start_line, thread.line);
         div()
             .id(ElementId::Name(format!("review-thread-{id}").into()))
             .test_support()
             .role(Role::Group)
-            .aria_label(lines_said(thread.side, thread.start_line, thread.line))
+            .aria_label(at.clone())
             .mx(Space::Md)
             .child(
                 Card::new(ElementId::Name(format!("review-thread-{id}-card").into()))
@@ -652,7 +606,7 @@ impl ReviewPage {
                             .items_center()
                             .gap(Space::Xs)
                             .child(
-                                Label::secondary(lines_said(thread.side, thread.start_line, thread.line))
+                                Label::secondary(at)
                                     .id(ElementId::Name(format!("review-thread-{id}-at").into()))
                                     .typography(Typography::Xs),
                             )
@@ -704,63 +658,62 @@ impl ReviewPage {
             )
             .into_any_element()
         } else {
-            {
-                let (edit, delete) = (cx.entity().downgrade(), cx.entity().downgrade());
-                let shown = draft.clone();
-                let engine = Arc::clone(&self.engine);
-                Comment::new(
-                    ElementId::Name(format!("review-draft-{id}-comment").into()),
-                    text("review.you"),
-                )
-                .size(ControlSize::Sm)
-                .role(text("review.pending.role"))
-                .body(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(Space::Xs)
-                        .child(
-                            Label::new(draft.body.clone())
-                                .id(ElementId::Name(format!("review-draft-{id}-body").into()))
-                                .typography(Typography::Sm),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap(Space::Sm)
-                                .child(
-                                    Button::new(
-                                        ElementId::Name(format!("review-draft-{id}-edit").into()),
-                                        text("review.draft.edit"),
-                                    )
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ControlSize::Sm)
-                                    .on_click(move |_, window, cx| {
-                                        let _ = edit.update(cx, |page, cx| page.edit(&shown, window, cx));
-                                    }),
+            let (edit, delete) = (cx.entity().downgrade(), cx.entity().downgrade());
+            let shown = draft.clone();
+            let engine = Arc::clone(&self.engine);
+            Comment::new(
+                ElementId::Name(format!("review-draft-{id}-comment").into()),
+                text("review.you"),
+            )
+            .size(ControlSize::Sm)
+            .role(text("review.pending.role"))
+            .body(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Space::Xs)
+                    .child(
+                        Label::new(draft.body.clone())
+                            .id(ElementId::Name(format!("review-draft-{id}-body").into()))
+                            .typography(Typography::Sm),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(Space::Sm)
+                            .child(
+                                Button::new(
+                                    ElementId::Name(format!("review-draft-{id}-edit").into()),
+                                    text("review.draft.edit"),
                                 )
-                                .child(
-                                    Button::new(
-                                        ElementId::Name(format!("review-draft-{id}-delete").into()),
-                                        text("review.draft.delete"),
-                                    )
-                                    .variant(ButtonVariant::Ghost)
-                                    .size(ControlSize::Sm)
-                                    .on_click(move |_, _, cx| {
-                                        let deleting = engine.delete_review_draft(id);
-                                        let _ = delete.update(cx, |page, cx| page.write(deleting, |_, _, _| {}, cx));
-                                    }),
-                                ),
-                        ),
-                )
-                .into_any_element()
-            }
+                                .variant(ButtonVariant::Ghost)
+                                .size(ControlSize::Sm)
+                                .on_click(move |_, window, cx| {
+                                    let _ = edit.update(cx, |page, cx| page.edit(&shown, window, cx));
+                                }),
+                            )
+                            .child(
+                                Button::new(
+                                    ElementId::Name(format!("review-draft-{id}-delete").into()),
+                                    text("review.draft.delete"),
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ControlSize::Sm)
+                                .on_click(move |_, _, cx| {
+                                    let deleting = engine.delete_review_draft(id);
+                                    let _ = delete.update(cx, |page, cx| page.write(deleting, |_, _, _| {}, cx));
+                                }),
+                            ),
+                    ),
+            )
+            .into_any_element()
         };
+        let at = lines_said(draft.side, draft.start_line, Some(draft.line));
         div()
             .id(ElementId::Name(format!("review-draft-{id}").into()))
             .test_support()
             .role(Role::Group)
-            .aria_label(lines_said(draft.side, draft.start_line, Some(draft.line)))
+            .aria_label(at.clone())
             .mx(Space::Md)
             .child(
                 Card::new(ElementId::Name(format!("review-draft-{id}-card").into()))
@@ -769,7 +722,7 @@ impl ReviewPage {
                     .flex_col()
                     .gap(Space::Xxs)
                     .child(
-                        Label::secondary(lines_said(draft.side, draft.start_line, Some(draft.line)))
+                        Label::secondary(at)
                             .id(ElementId::Name(format!("review-draft-{id}-at").into()))
                             .typography(Typography::Xs),
                     )
@@ -781,13 +734,12 @@ impl ReviewPage {
     /// Where a line comment is written: its side, its line, its text.
     fn composer(&self, composing: &Composing, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.entity().downgrade();
-        let side = TabBar::new("review-draft-side")
-            .variant(TabVariant::Segmented)
-            .label(text("review.draft.side"))
-            .tab(Tab::new(text("review.side.old")))
-            .tab(Tab::new(text("review.side.new")))
+        let side = ViewSwitch::new("review-draft-side", text("review.draft.side"))
+            .view(text("review.side.old"))
+            .view(text("review.side.new"))
             .selected(usize::from(composing.side == Side::New))
-            .on_select(move |index: &usize, _, cx| {
+            .size(ControlSize::Sm)
+            .on_select(move |index, _, cx| {
                 let _ = weak.update(cx, |page, cx| {
                     if let Some(composing) = &mut page.composing {
                         composing.side = if *index == 1 { Side::New } else { Side::Old };
@@ -841,13 +793,6 @@ impl ReviewPage {
                 state,
                 label,
             ))
-            .children(self.said.clone().map(|said| {
-                Alert::new(
-                    ElementId::Name(format!("{id}-said").into()),
-                    AlertVariant::Destructive,
-                    said,
-                )
-            }))
             .child(
                 div()
                     .flex()
@@ -869,58 +814,55 @@ impl ReviewPage {
     }
 }
 
-/// The picker of the commits covered: all of them, or one.
-fn commits_menu(page: &WeakEntity<ReviewPage>, files: &ReviewFiles, range: &ChangeRange) -> DropdownMenu {
-    let commits = files.changes.commits.clone();
-    let label: SharedString = match range {
-        ChangeRange::All => rust_i18n::t!("review.commits.all_count", count = commits.len())
-            .into_owned()
-            .into(),
-        ChangeRange::Commits { first, .. } => commits.iter().find(|commit| commit.sha == *first).map_or_else(
-            || text("review.commits.one"),
-            |commit| commit.short_sha().to_owned().into(),
-        ),
+/// The commits the review covers, picked under its button: all of them, or a run of them (the
+/// source reads a range: from the first picked to the last).
+fn commit_picker(page: &Entity<ReviewPage>, files: &ReviewFiles, range: &ChangeRange) -> CommitPicker {
+    let now = Timestamp::now();
+    let commits = &files.changes.commits;
+    let index = |sha: &str| commits.iter().position(|commit| commit.sha == sha);
+    let selection = match range {
+        ChangeRange::All => CommitSelection::All,
+        ChangeRange::Commits { first, last } => match (index(first), index(last)) {
+            (Some(first), Some(last)) if first <= last => CommitSelection::Some((first..=last).collect()),
+            _ => CommitSelection::All,
+        },
     };
-    let (page, range) = (page.clone(), range.clone());
-    DropdownMenu::new(
-        Button::new("review-commits", label)
-            .leading_icon(IconName::GitCommitHorizontal)
-            .size(ControlSize::Sm),
-        move |_, _| {
-            let pick = |range: ChangeRange| {
-                let page = page.clone();
-                move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                    let range = range.clone();
-                    let _ = page.update(cx, |page, cx| {
-                        page.model.update(cx, |model, cx| model.set_range(range, cx));
-                    });
-                }
-            };
-            let all = MenuItem::new(text("review.commits.all"))
-                .checked(range == ChangeRange::All)
-                .on_click(pick(ChangeRange::All));
-            commits.iter().fold(Menu::new().item(all).separator(), |menu, commit| {
-                let one = ChangeRange::Commits {
-                    first: commit.sha.clone(),
-                    last: commit.sha.clone(),
-                };
-                menu.item(
-                    MenuItem::new(commit.title.clone())
-                        .checked(range == one)
-                        .on_click(pick(one)),
+    let shas: Vec<String> = commits.iter().map(|commit| commit.sha.clone()).collect();
+    let page = page.downgrade();
+    CommitPicker::new(
+        "review-commits",
+        commits
+            .iter()
+            .map(|commit| {
+                Commit::new(
+                    commit.short_sha().to_owned(),
+                    commit.title.clone(),
+                    commit.at.map_or_else(SharedString::default, |at| short_time(at, now)),
                 )
             })
-        },
+            .collect::<Vec<_>>(),
     )
+    .selection(selection)
+    .size(ControlSize::Sm)
+    .on_change(move |selection, _, cx| {
+        let range = range_of(selection, &shas);
+        let _ = page.update(cx, |page, cx| {
+            page.model.update(cx, |model, cx| model.set_range(range, cx));
+        });
+    })
 }
 
-/// How a verdict is said.
-fn verdict_said(verdict: Verdict) -> SharedString {
-    text(match verdict {
-        Verdict::Comment => "review.verdict.comment",
-        Verdict::Approve => "review.verdict.approve",
-        Verdict::RequestChanges => "review.verdict.request_changes",
-    })
+/// The range a selection of the commits `shas` reads: all of them, or from the first picked to
+/// the last.
+fn range_of(selection: &CommitSelection, shas: &[String]) -> ChangeRange {
+    let picked: BTreeSet<usize> = selection.commits(shas.len(), None);
+    match (picked.first(), picked.last()) {
+        (Some(&first), Some(&last)) if picked.len() < shas.len() => ChangeRange::Commits {
+            first: shas[first].clone(),
+            last: shas[last].clone(),
+        },
+        _ => ChangeRange::All,
+    }
 }
 
 /// Where comments are: "Line 12", "Lines 4–6", before the change "(before)".
@@ -938,18 +880,17 @@ fn lines_said(side: Side, start: Option<u32>, line: Option<u32>) -> SharedString
     }
 }
 
-/// The folder of `path` and its name.
-fn split_path(path: &str) -> (&str, &str) {
-    path.rsplit_once('/').unwrap_or(("", path))
-}
-
 /// The name of `path`'s file.
 fn file_name(path: &str) -> &str {
-    split_path(path).1
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
 impl Render for ReviewPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    #[allow(clippy::too_many_lines, reason = "the tab, top to bottom")]
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.sent) {
+            self.summary.update(cx, |summary, cx| summary.set_value("", window, cx));
+        }
         let changes = self.model.read(cx).changes().clone();
         let body = match changes {
             ChangesRead::Reading => Label::secondary(text("review.reading"))
@@ -981,7 +922,20 @@ impl Render for ReviewPage {
                         .test_support()
                         .role(Role::Alert)
                         .aria_label(said.clone())
+                        .px(Space::Md)
+                        .pt(Space::Md)
                         .child(Alert::new("review-left-out-alert", AlertVariant::Warning, said))
+                });
+                // A write that failed (the review refused): said above the changes.
+                let said = self.said.clone().map(|said| {
+                    div()
+                        .id("review-said")
+                        .test_support()
+                        .role(Role::Alert)
+                        .aria_label(said.clone())
+                        .px(Space::Md)
+                        .pt(Space::Md)
+                        .child(Alert::new("review-said-alert", AlertVariant::Destructive, said))
                 });
                 let parts: Vec<_> = (0..files.changes.files.len())
                     .map(|index| self.file_part(&files, index, cx))
@@ -991,12 +945,17 @@ impl Render for ReviewPage {
                     .flex()
                     .child(
                         div()
-                            .id("review-files-panel")
                             .w(Width::Side)
                             .flex_shrink_0()
+                            .h_full()
                             .p(Space::Md)
-                            .overflow_y_scroll()
-                            .child(self.files_panel(&files, cx)),
+                            .flex()
+                            .flex_col()
+                            .child(
+                                FileTree::new("review-files", &self.tree)
+                                    .title(text("review.files"))
+                                    .flex_1(),
+                            ),
                     )
                     .child(Separator::vertical())
                     .child(
@@ -1008,13 +967,23 @@ impl Render for ReviewPage {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .overflow_y_scroll()
-                            .p(Space::Md)
                             .flex()
                             .flex_col()
-                            .gap(Space::Sm)
                             .children(left_out)
-                            .children(parts),
+                            .children(said)
+                            .child(
+                                div()
+                                    .id("review-parts")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .p(Space::Md)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(Space::Sm)
+                                    .children(parts),
+                            ),
                     )
                     .into_any_element()
             }
@@ -1034,8 +1003,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_path_is_its_folder_and_its_name() {
-        assert_eq!(split_path("src/runtime/task.rs"), ("src/runtime", "task.rs"));
-        assert_eq!(split_path("README.md"), ("", "README.md"));
+    fn a_files_name_is_after_its_last_slash() {
+        assert_eq!(file_name("src/runtime/task.rs"), "task.rs");
+        assert_eq!(file_name("README.md"), "README.md");
+    }
+
+    #[test]
+    fn commits_picked_are_read_from_the_first_to_the_last() {
+        let shas: Vec<String> = ["a", "b", "c", "d"].map(str::to_owned).to_vec();
+        assert_eq!(range_of(&CommitSelection::All, &shas), ChangeRange::All);
+        let range = |first: &str, last: &str| ChangeRange::Commits {
+            first: first.into(),
+            last: last.into(),
+        };
+        assert_eq!(range_of(&CommitSelection::Some([1].into()), &shas), range("b", "b"));
+        // The source reads a range: a gap is read too.
+        assert_eq!(range_of(&CommitSelection::Some([0, 2].into()), &shas), range("a", "c"));
+        assert_eq!(
+            range_of(&CommitSelection::Some([0, 1, 2, 3].into()), &shas),
+            ChangeRange::All
+        );
     }
 }

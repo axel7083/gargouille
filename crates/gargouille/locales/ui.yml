@@ -1632,22 +1632,18 @@ review.label:
   en: Code review
 review.changes:
   en: Changes
+review.mode:
+  en: Show the changes
+review.mode.unified:
+  en: Unified
+review.mode.split:
+  en: Split
 review.reading:
   en: Reading the changes…
 review.none:
   en: No file changed
 review.files:
   en: Files
-review.files.as:
-  en: Show the files as
-review.files.list:
-  en: List
-review.files.tree:
-  en: Tree
-review.viewed:
-  en: "%{viewed} of %{total} viewed"
-review.progress:
-  en: Files viewed
 review.left_out:
   en: "Showing the first %{shown} files: the change has more than a review reads."
 review.left_out_of:
@@ -1656,12 +1652,6 @@ review.not_shown:
   en: "Not shown: binary, or too large to show here."
 review.thread:
   en: Review thread
-review.commits.all:
-  en: All commits
-review.commits.all_count:
-  en: "All commits · %{count}"
-review.commits.one:
-  en: One commit
 review.comment:
   en: Comment on a line
 review.line:
@@ -1710,25 +1700,5 @@ review.draft.delete:
   en: Delete
 review.cancel:
   en: Cancel
-review.finish:
-  en: "Finish review · %{count}"
-review.yours:
-  en: Your review
-review.pending:
-  en: "%{count} pending"
-review.summary:
-  en: Summary
 review.summary.placeholder:
   en: Leave a summary (optional)
-review.verdict:
-  en: Verdict
-review.verdict.comment:
-  en: Comment
-review.verdict.approve:
-  en: Approve
-review.verdict.request_changes:
-  en: Request changes
-review.submit:
-  en: Submit review
-review.discard:
-  en: Discard

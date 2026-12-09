@@ -11891,6 +11891,11 @@ fn type_in_textarea(cx: &mut TestAppContext, window: AnyWindowHandle, label: &st
     cx.run_until_parked();
 }
 
+/// The part `part` of the review's component `id` ("review-finish", "trigger").
+fn review_part(id: &'static str, part: &str) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::NamedChild(Arc::new(gpui_kit::ElementId::from(id)), part.to_owned().into())
+}
+
 /// Opens pull request 1 and its review, once its changes are shown.
 fn open_review(cx: &mut TestAppContext, dir: &TempDir, fake: &Arc<Fake>) -> AnyWindowHandle {
     *fake.changes.lock().unwrap() = Some(review_changes());
@@ -11922,7 +11927,12 @@ fn review_code_opens_the_changes_in_a_tab_with_their_files_and_threads(cx: &mut 
         assert!(window.try_find("review-thread-t1").is_some());
         assert!(window.try_find("review-not-shown-1").is_some());
         assert_eq!(window.find("review-left-out").role(), Some(Role::Alert));
-        assert_eq!(said(window, "review-viewed").as_deref(), Some("0 of 2 viewed"));
+        // The files at the left, as the kit's tree.
+        assert_eq!(
+            said(window, review_part("review-files", "viewed")).as_deref(),
+            Some("0 of 2 viewed")
+        );
+        assert!(window.try_find(review_part("review-files", "src/lib.rs")).is_some());
     })
     .unwrap();
     assert_eq!(*fake.changes_read.lock().unwrap(), [gargouille_model::ChangeRange::All]);
@@ -11941,9 +11951,19 @@ fn a_line_comment_is_a_draft_until_the_review_is_submitted(cx: &mut TestAppConte
     wait_until(cx, window, |window, _| window.try_find("review-draft-1").is_some());
     assert_eq!(performed(&fake), [], "a draft stays here");
 
-    click(cx, window, "review-finish");
+    click(cx, window, review_part("review-finish", "trigger"));
     type_in_textarea(cx, window, "Summary", "Thanks!");
-    click(cx, window, "review-submit");
+    let mut approve = None;
+    wait_until(cx, window, |window, _| {
+        approve = window
+            .find_all_by_role(Role::RadioButton)
+            .into_iter()
+            .find(|radio| radio.label() == Some("Approve"))
+            .and_then(|radio| radio.path().last().cloned());
+        approve.is_some()
+    });
+    click(cx, window, approve.unwrap());
+    click(cx, window, review_part("review-finish", "submit"));
     wait_until(cx, window, |_, _| !performed(&fake).is_empty());
     assert_eq!(
         performed(&fake),
@@ -11985,11 +12005,27 @@ fn a_reply_is_sent_into_its_thread(cx: &mut TestAppContext) {
 fn one_commit_is_reviewed_alone(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open_review(cx, &dir, &fake);
-    let items = menu_items(cx, window, "review-commits");
-    assert_eq!(labels(&items), ["All commits", "Release the reference", "Add a test"]);
-    let first = items[1].1.clone();
-    cx.update_window(window, |_, window, cx| window.click(first, cx))
-        .unwrap();
+    click(cx, window, review_part("review-commits", "trigger"));
+    wait_until(cx, window, |window, _| {
+        window.try_find(review_part("review-commits", "menu")).is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        let titles: Vec<_> = (0..2)
+            .map(|at| {
+                window
+                    .find(review_part("review-commits", &format!("commit-{at}-check")))
+                    .label()
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(
+            titles,
+            [Some("Release the reference".to_owned()), Some("Add a test".to_owned())]
+        );
+    })
+    .unwrap();
+    // The last one unticked: the first alone.
+    click(cx, window, review_part("review-commits", "commit-1"));
     let one = gargouille_model::ChangeRange::Commits {
         first: FIRST_COMMIT.into(),
         last: FIRST_COMMIT.into(),
@@ -12003,8 +12039,8 @@ fn one_commit_is_reviewed_alone(cx: &mut TestAppContext) {
 fn a_file_marked_viewed_is_counted_and_kept(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open_review(cx, &dir, &fake);
-    click(cx, window, "review-viewed-0");
+    click(cx, window, review_part("review-files", "src/lib.rs/viewed"));
     wait_until(cx, window, |window, _| {
-        said(window, "review-viewed").as_deref() == Some("1 of 2 viewed")
+        said(window, review_part("review-files", "viewed")).as_deref() == Some("1 of 2 viewed")
     });
 }

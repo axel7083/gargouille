@@ -19,7 +19,7 @@ anyhow = "1"
 base64 = "0.23"
 # A git revision for the updater's version-in-signature check (anti-rollback), not released yet.
 # The signing CLI in CI is installed from the same revision (docs/updates.md).
-cargo-packager-updater = { git = "https://github.com/crabnebula-dev/cargo-packager", rev = "364d4858155c3268c7a482d618050e1b51a1ed5f", default-features = false, features = ["rustls-tls"] }
+cargo-packager-updater = { git = "https://github.com/crabnebula-dev/cargo-packager", rev = "6f35e54192ff4f6f3334ee447277c8ad4326239d", default-features = false, features = ["rustls-tls"] }
 cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
 etcetera = "0.11"

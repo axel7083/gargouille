@@ -22,9 +22,9 @@ use futures::future::BoxFuture;
 use gargouille_model::{Action, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, Label, Section, Timestamp};
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
-    Account, Auth, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched,
-    GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Secrets, SourceKind, Target, TokenUse,
-    Validator,
+    Account, Auth, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedLimit, FeedState,
+    Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets, SourceKind,
+    Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -99,6 +99,10 @@ impl SourceKind for GitHub {
             Auth::Token => connector,
             Auth::None => connector.without_account(),
         }))
+    }
+
+    fn writes(&self) -> bool {
+        true
     }
 
     fn login_cli(&self, url: &str) -> Option<LoginCli> {
@@ -222,22 +226,7 @@ impl Connector for GitHubConnector {
             }
             let response = self.read.send(Request::get("/user")).await?;
             let user: api::User = response.json()?;
-            let listed = scopes(&response);
-            // Writes use the write token (the read one when there is no other): check that one.
-            let written = self.write.send(Request::get("/user")).await?;
-            let can_write = match written.header("x-oauth-scopes") {
-                // A classic token lists its scopes, possibly none.
-                Some(_) => scopes(&written)
-                    .iter()
-                    .any(|scope| scope == "repo" || scope == "public_repo"),
-                // A fine-grained token does not say; it can do what it was given.
-                None => true,
-            };
-            Ok(Account {
-                login: user.login,
-                scopes: listed,
-                can_write,
-            })
+            Ok(account(user.login, &response))
         })
     }
 
@@ -384,6 +373,42 @@ fn api_base(host: &str) -> String {
         format!("https://api.{host}")
     } else {
         format!("https://{host}/api/v3")
+    }
+}
+
+/// Who a token is and what it may do, from its `GET /user`: a classic token lists its scopes in
+/// `X-OAuth-Scopes` (possibly none), a fine-grained one sends no such header.
+fn account(login: String, response: &gargouille_source::http::Response) -> Account {
+    if response.header("x-oauth-scopes").is_none() {
+        return Account {
+            login,
+            scopes: Scopes::FineGrained,
+            // GitHub's notifications API refuses fine-grained tokens, whatever they are given.
+            cannot_read: vec![FeedLimit {
+                feed: notifications::FEED.to_owned(),
+                why: "GitHub notifications need a classic token or your gh login".to_owned(),
+            }],
+            missing_to_read: Vec::new(),
+            missing_to_write: Vec::new(),
+        };
+    }
+    let listed = scopes(response);
+    let has = |wanted: &[&str]| listed.iter().any(|scope| wanted.contains(&scope.as_str()));
+    // Notifications need `notifications` (or `repo`). Acting needs `repo` (`public_repo` for
+    // public repositories only), and marking done deletes a notification's thread: `notifications`
+    // too, which `repo` covers.
+    let missing = |wanted: &[&str], name: &str| if has(wanted) { Vec::new() } else { vec![name.to_owned()] };
+    let missing_to_write = if has(&["public_repo"]) {
+        missing(&["notifications", "repo"], "notifications")
+    } else {
+        missing(&["repo"], "repo")
+    };
+    Account {
+        login,
+        cannot_read: Vec::new(),
+        missing_to_read: missing(&["notifications", "repo"], "notifications"),
+        missing_to_write,
+        scopes: Scopes::Listed(listed),
     }
 }
 

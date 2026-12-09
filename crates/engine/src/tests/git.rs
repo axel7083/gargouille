@@ -114,8 +114,10 @@ impl Connector for ForgeConnector {
         Box::pin(async {
             Ok(Account {
                 login: "me".into(),
-                scopes: Vec::new(),
-                can_write: true,
+                cannot_read: Vec::new(),
+                scopes: gargouille_source::Scopes::NotListed,
+                missing_to_read: Vec::new(),
+                missing_to_write: Vec::new(),
             })
         })
     }

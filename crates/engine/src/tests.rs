@@ -10,8 +10,8 @@ use futures::future::BoxFuture;
 use gargouille_model::agent::StartOptions;
 use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Timestamp};
 use gargouille_source::{
-    Account, ConnectionConfig, Connector, Error as SourceError, FeedConfig, FeedKind, FeedState, Poll, PollReport,
-    Receipt, Secrets, SourceKind, Target, TokenUse,
+    Account, ConnectionConfig, Connector, Error as SourceError, FeedConfig, FeedKind, FeedLimit, FeedState, Poll,
+    PollReport, Receipt, Scopes, Secrets, SourceKind, Target, TokenUse,
 };
 
 use crate::{AgentsConfig, Engine, EngineOptions, Error, InboxQuery, Origin, SourcesConfig, TokenStore};
@@ -23,6 +23,10 @@ struct Script {
     polls: Mutex<VecDeque<Result<Poll, SourceError>>>,
     performed: Mutex<Vec<(ItemKey, Action)>>,
     tokens_seen: Mutex<Option<String>>,
+    /// The token each write was performed with.
+    written_with: Mutex<Vec<Option<String>>>,
+    /// The feeds its account says it cannot read.
+    cannot_read: Mutex<Vec<FeedLimit>>,
     follow_up: Mutex<Option<Action>>,
     threads: Mutex<Vec<Option<String>>>,
     /// The state each poll was given.
@@ -50,7 +54,8 @@ struct Staged {
 }
 
 struct FakeKind(Arc<Script>);
-struct FakeConnector(Arc<Script>);
+/// The fake's connector, with the read and write tokens it was connected with.
+struct FakeConnector(Arc<Script>, Option<String>, Option<String>);
 
 impl SourceKind for FakeKind {
     fn identity(&self) -> gargouille_model::SourceIdentity {
@@ -79,18 +84,31 @@ impl SourceKind for FakeKind {
         connection: &ConnectionConfig,
         secrets: &dyn Secrets,
     ) -> gargouille_source::Result<Arc<dyn Connector>> {
-        *self.0.tokens_seen.lock().unwrap() = secrets.token(&connection.id, TokenUse::Read);
-        Ok(Arc::new(FakeConnector(Arc::clone(&self.0))))
+        let (read, write) = (
+            secrets.token(&connection.id, TokenUse::Read),
+            secrets.token(&connection.id, TokenUse::Write),
+        );
+        self.0.tokens_seen.lock().unwrap().clone_from(&read);
+        Ok(Arc::new(FakeConnector(Arc::clone(&self.0), read, write)))
     }
 }
 
 impl Connector for FakeConnector {
     fn account(&self) -> BoxFuture<'_, gargouille_source::Result<Account>> {
-        Box::pin(async {
+        // Its read token says which: `write-token` can act, any other only reads.
+        let token = self.1.clone().unwrap_or_default();
+        let cannot_read = self.0.cannot_read.lock().unwrap().clone();
+        Box::pin(async move {
             Ok(Account {
                 login: "me".into(),
-                scopes: Vec::new(),
-                can_write: true,
+                cannot_read,
+                missing_to_read: Vec::new(),
+                missing_to_write: if token == "write-token" {
+                    Vec::new()
+                } else {
+                    vec!["write".into()]
+                },
+                scopes: Scopes::Listed(vec![token]),
             })
         })
     }
@@ -167,6 +185,7 @@ impl Connector for FakeConnector {
             .unwrap()
             .push((target.key.clone(), action.clone()));
         self.0.threads.lock().unwrap().push(target.thread.clone());
+        self.0.written_with.lock().unwrap().push(self.2.clone());
         let follow_ups = match action {
             Action::Comment { .. } => self.0.follow_up.lock().unwrap().take().into_iter().collect(),
             _ => Vec::new(),
@@ -237,11 +256,18 @@ fn entry(number: u64, reason: Reason, updated_at: Timestamp) -> FeedEntry {
 
 // ----- a token store and a temp folder -----
 
-struct FakeTokens;
+/// The keychain: `read-token` for connection `fake`, and its write token when there is one.
+#[derive(Default)]
+struct FakeTokens(Option<&'static str>);
 
 impl TokenStore for FakeTokens {
     fn get<'a>(&'a self, account: &'a str) -> BoxFuture<'a, crate::Result<Option<String>>> {
-        Box::pin(async move { Ok((account == "fake").then(|| "read-token".to_owned())) })
+        let token = match account {
+            "fake" => Some("read-token"),
+            "fake:write" => self.0,
+            _ => None,
+        };
+        Box::pin(async move { Ok(token.map(str::to_owned)) })
     }
 }
 
@@ -300,6 +326,17 @@ fn start_with_agents(dir: &TempDir, script: &Arc<Script>, agents: AgentsConfig) 
 
 /// An engine on `sources` with `agents`, reading its feeds only when asked.
 fn start_with(dir: &TempDir, script: &Arc<Script>, sources: &str, agents: AgentsConfig) -> Engine {
+    start_with_tokens(dir, script, sources, agents, FakeTokens::default())
+}
+
+/// An engine on `sources` with `agents` and `tokens`, reading its feeds only when asked.
+fn start_with_tokens(
+    dir: &TempDir,
+    script: &Arc<Script>,
+    sources: &str,
+    agents: AgentsConfig,
+    tokens: FakeTokens,
+) -> Engine {
     Engine::start(EngineOptions {
         database: dir.0.join("gargouille.db"),
         sources: SourcesConfig::parse(sources).unwrap(),
@@ -307,7 +344,7 @@ fn start_with(dir: &TempDir, script: &Arc<Script>, sources: &str, agents: Agents
         providers: dir.0.join("providers.toml"),
         llm: Arc::new(gargouille_llm::HttpConnect),
         kinds: vec![Arc::new(FakeKind(Arc::clone(script)))],
-        tokens: Arc::new(FakeTokens),
+        tokens: Arc::new(tokens),
         poll_interval: Duration::from_secs(3600),
         git: crate::GitOptions::new(dir.0.join("data")),
     })
@@ -965,12 +1002,86 @@ fn feeds_are_read_only_once_asked() {
 fn the_account_of_a_connection_is_asked_to_its_source() {
     let dir = TempDir::new();
     let engine = start_idle(&dir, &Arc::new(Script::default()));
-    let account = futures::executor::block_on(engine.account("fake".into())).unwrap();
-    assert_eq!(account.login, "me");
+    let check = futures::executor::block_on(engine.account("fake".into())).unwrap();
+    assert_eq!(check.read.login, "me");
+    assert_eq!(check.read.can_write(), Some(false), "the read token's own scopes");
+    assert_eq!(check.write, None, "no write token: the read token is the one acting");
     assert!(matches!(
         futures::executor::block_on(engine.account("nope".into())),
         Err(Error::NotConnected(_))
     ));
+}
+
+#[test]
+fn a_stored_write_token_is_checked_too() {
+    let dir = TempDir::new();
+    let engine = start_with_tokens(
+        &dir,
+        &Arc::new(Script::default()),
+        SOURCES,
+        AgentsConfig::default(),
+        FakeTokens(Some("write-token")),
+    );
+    let check = futures::executor::block_on(engine.account("fake".into())).unwrap();
+    assert_eq!(check.read.scopes, Scopes::Listed(vec!["read-token".into()]));
+    assert_eq!(check.read.can_write(), Some(false));
+    let write = check
+        .write
+        .clone()
+        .expect("a write token is stored")
+        .expect("it signs in");
+    assert_eq!(
+        write.scopes,
+        Scopes::Listed(vec!["write-token".into()]),
+        "asked with it"
+    );
+    assert_eq!(write.can_write(), Some(true));
+    assert_eq!(
+        check.can_write(),
+        Some(true),
+        "the connection acts with the write token"
+    );
+}
+
+#[test]
+fn a_check_says_which_of_the_connections_feeds_its_token_cannot_read() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let limit = |feed: &str| FeedLimit {
+        feed: feed.into(),
+        why: format!("no {feed} with this token"),
+    };
+    *script.cannot_read.lock().unwrap() = vec![limit("notifications"), limit("board")];
+    let engine = start_idle(&dir, &script);
+    let check = futures::executor::block_on(engine.account("fake".into())).unwrap();
+    assert_eq!(
+        check.unreadable,
+        ["no notifications with this token"],
+        "only the feeds it has: no board is read"
+    );
+}
+
+/// Marks item 1 done on an engine whose keychain holds `write` as the write token; the token the
+/// source was told with.
+fn written_with(write: Option<&'static str>) -> Vec<Option<String>> {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::Mention, Timestamp(100))], "e1")));
+    let engine = start_with_tokens(&dir, &script, SOURCES, AgentsConfig::default(), FakeTokens(write));
+    engine.sync_in_background();
+    eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
+    futures::executor::block_on(engine.mark_done(key(1), Origin::Click)).unwrap();
+    script.written_with.lock().unwrap().clone()
+}
+
+#[test]
+fn writes_use_the_write_token_when_one_is_stored_and_the_read_token_otherwise() {
+    assert_eq!(written_with(Some("write-token")), [Some("write-token".to_owned())]);
+    assert_eq!(written_with(None), [Some("read-token".to_owned())]);
 }
 
 #[test]
@@ -985,6 +1096,7 @@ fn a_connection_not_saved_is_tested_with_the_token_given_and_left_out() {
     let account =
         futures::executor::block_on(engine.test_connection(connection.clone(), Some("t0ken".into()))).unwrap();
     assert_eq!(account.login, "me");
+    assert_eq!(account.scopes, Scopes::Listed(vec!["t0ken".into()]));
     assert_eq!(
         script.tokens_seen.lock().unwrap().as_deref(),
         Some("t0ken"),

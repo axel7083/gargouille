@@ -410,6 +410,34 @@ settings.access.write:
   en: Can write
 settings.access.read:
   en: Read only
+settings.access.fine_grained:
+  en: Fine-grained, scopes not listed
+settings.scopes.missing:
+  en: "missing %{scopes}"
+settings.write_token:
+  en: Write token
+settings.write_token.none:
+  en: Uses the read token
+settings.write_token.stored:
+  en: Token in the keychain
+settings.write_token.add:
+  en: Add a write token…
+settings.write_token.replace:
+  en: Replace…
+settings.write_token.remove:
+  en: Remove write token…
+settings.write_token.add.title:
+  en: "Add a write token to %{connection}"
+settings.write_token.replace.title:
+  en: "Replace the write token of %{connection}"
+settings.write_token.save:
+  en: Add
+settings.write_token.description:
+  en: "Used only to act: marking done, pushing, opening pull requests. Kept in the system keychain, never in a file."
+settings.write_token.remove.title:
+  en: "Remove the write token of %{connection}?"
+settings.write_token.remove.description:
+  en: Gargouille then acts with the read token.
 settings.account:
   en: Account
 settings.account.none:
@@ -540,6 +568,10 @@ settings.test.write:
   en: can write
 settings.test.read:
   en: read only
+settings.test.fine_grained:
+  en: fine-grained, scopes not listed
+settings.test.signed_only:
+  en: "Signed in as %{login}"
 settings.token.from_cli:
   en: "Use your %{program} login"
 settings.email:

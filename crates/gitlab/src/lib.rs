@@ -21,8 +21,8 @@ use gargouille_model::{Action, CheckStatus, Item, ItemKey, ItemRef, Section};
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
     Account, Auth, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched,
-    GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Secrets, SourceKind, Target, TokenUse,
-    Validator,
+    GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets, SourceKind, Target,
+    TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -111,6 +111,10 @@ impl SourceKind for GitLab {
             Auth::Token => connector,
             Auth::None => connector.without_account(),
         }))
+    }
+
+    fn writes(&self) -> bool {
+        true
     }
 
     fn login_cli(&self, url: &str) -> Option<LoginCli> {
@@ -219,24 +223,41 @@ impl Connector for GitLabConnector {
                 ));
             }
             let user: api::User = self.read.send(Request::get("/user")).await?.json()?;
-            let scopes = |token: api::Token| token.scopes;
-            let read = scopes(
-                self.read
-                    .send(Request::get("/personal_access_tokens/self"))
-                    .await?
-                    .json()?,
-            );
-            // Writes use the write token (the read one when there is no other): check that one.
-            let written = scopes(
-                self.write
-                    .send(Request::get("/personal_access_tokens/self"))
-                    .await?
-                    .json()?,
-            );
+            // The token's own scopes, when it is a personal (or project, group) access token on a
+            // GitLab that says them; otherwise what `/user` answered is all there is.
+            let token = match self.read.send(Request::get("/personal_access_tokens/self")).await {
+                Ok(response) => Some(response.json::<api::Token>()?),
+                // The endpoint itself needs `read_api` or `api`: refused for its scope, the token
+                // has neither.
+                Err(Error::Unauthorized(message)) if message.contains("insufficient_scope") => {
+                    return Ok(Account {
+                        login: user.username,
+                        cannot_read: Vec::new(),
+                        scopes: Scopes::NotListed,
+                        missing_to_read: vec!["read_api".to_owned()],
+                        missing_to_write: vec!["api".to_owned()],
+                    });
+                }
+                Err(Error::NotFound | Error::Unauthorized(_)) => None,
+                Err(error) => return Err(error),
+            };
+            let Some(token) = token else {
+                return Ok(Account {
+                    login: user.username,
+                    cannot_read: Vec::new(),
+                    scopes: Scopes::NotListed,
+                    missing_to_read: Vec::new(),
+                    missing_to_write: Vec::new(),
+                });
+            };
+            let has = |wanted: &[&str]| token.scopes.iter().any(|scope| wanted.contains(&scope.as_str()));
+            let missing = |wanted: &[&str], name: &str| if has(wanted) { Vec::new() } else { vec![name.to_owned()] };
             Ok(Account {
                 login: user.username,
-                scopes: read,
-                can_write: written.iter().any(|scope| scope == "api"),
+                cannot_read: Vec::new(),
+                missing_to_read: missing(&["read_api", "api"], "read_api"),
+                missing_to_write: missing(&["api"], "api"),
+                scopes: Scopes::Listed(token.scopes),
             })
         })
     }

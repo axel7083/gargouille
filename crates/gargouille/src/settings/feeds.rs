@@ -181,7 +181,7 @@ pub fn add_feed(settings: &Entity<Settings>, id: &str, window: &mut Window, cx: 
     let (setup, connection, login) = {
         let settings = settings.read(cx);
         let login = match settings.checks.get(id) {
-            Some(Check::Signed { login, .. }) => Some(login.clone()),
+            Some(Check::Signed { check, .. }) => Some(SharedString::from(check.read.login.clone())),
             _ => None,
         };
         (Arc::clone(settings.setup()), settings.connection(id).cloned(), login)

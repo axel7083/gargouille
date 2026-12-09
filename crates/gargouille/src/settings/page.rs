@@ -3,8 +3,9 @@
 
 use std::rc::Rc;
 
+use gargouille_engine::ConnectionCheck;
 use gargouille_model::Timestamp;
-use gargouille_source::{Auth, ConnectionConfig, FeedConfig};
+use gargouille_source::{Account, Auth, ConnectionConfig, FeedConfig, Scopes};
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
@@ -14,7 +15,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, Window, div};
 
 use super::layout::{column, form_section, page, surface};
-use super::{Check, OpenPage, Section, Settings, SettingsPage, Token, add_connection, add_feed, confirm_remove, host};
+use super::{
+    Check, OpenPage, Section, Settings, SettingsPage, Token, add_connection, add_feed, confirm_remove,
+    confirm_remove_write_token, host, write_token,
+};
 use crate::text;
 
 /// The page of a settings tab, drawn from the shared [`Settings`].
@@ -64,13 +68,30 @@ pub(super) fn problem_line(id: ElementId, line: SharedString, cx: &App) -> Label
         .text_color(cx.colors().danger)
 }
 
-/// "Can write" or "Read only".
-fn access(can_write: bool) -> SharedString {
-    text(if can_write {
-        "settings.access.write"
-    } else {
-        "settings.access.read"
-    })
+/// What a token may do, at the end of its row: "Can write", "Read only", or that a fine-grained
+/// token does not list its scopes; nothing when the source does not say.
+fn access(account: &Account) -> Option<SharedString> {
+    match (account.can_write(), &account.scopes) {
+        (Some(true), _) => Some(text("settings.access.write")),
+        (Some(false), _) => Some(text("settings.access.read")),
+        (None, Scopes::FineGrained) => Some(text("settings.access.fine_grained")),
+        (None, _) => None,
+    }
+}
+
+/// What a connection may do, with the token it acts with: its write token when one is stored
+/// (one that failed cannot act), else its read token.
+fn connection_access(check: &ConnectionCheck) -> Option<SharedString> {
+    match &check.write {
+        Some(Ok(write)) => access(write),
+        Some(Err(_)) => Some(text("settings.access.read")),
+        None => access(&check.read),
+    }
+}
+
+/// The scopes a token lacks, said in its row: "missing repo"; nothing when it lacks none.
+pub(super) fn missing(scopes: &[String]) -> Option<String> {
+    (!scopes.is_empty()).then(|| rust_i18n::t!("settings.scopes.missing", scopes = scopes.join(", ")).into_owned())
 }
 
 /// How long ago `at` was, said of a test: "tested just now", "tested 3 min ago".
@@ -207,8 +228,8 @@ impl SettingsPageView {
             let check = settings.checks.get(id);
             let who: Option<SharedString> = if public {
                 Some(text("settings.account.none"))
-            } else if let Some(Check::Signed { login, .. }) = check {
-                Some(login.clone())
+            } else if let Some(Check::Signed { check, .. }) = check {
+                Some(check.read.login.clone().into())
             } else {
                 None
             };
@@ -224,12 +245,12 @@ impl SettingsPageView {
             };
             let item = item.description(about);
             let can = match check {
-                _ if public => Some(false),
-                Some(Check::Signed { can_write, .. }) => Some(*can_write),
+                _ if public => Some(text("settings.access.read")),
+                Some(Check::Signed { check, .. }) => connection_access(check),
                 _ => None,
             };
             match can {
-                Some(can) => item.action(note(eid("connection-access", id), access(can))),
+                Some(can) => item.action(note(eid("connection-access", id), can)),
                 None => item,
             }
         };
@@ -302,6 +323,10 @@ impl SettingsPageView {
         let host = host(&connection.url);
         let account =
             ItemGroup::new("account", text("settings.account")).item(self.account_row(settings, connection, cx));
+        let account = match self.write_token_row(settings, connection, cx) {
+            Some(row) => account.item(row),
+            None => account,
+        };
         let feeds = self.feed_rows(settings, connection, cx);
         let (entity, key) = (self.settings.clone(), id.to_owned());
         page(
@@ -346,13 +371,19 @@ impl SettingsPageView {
             }
         };
         let title: SharedString = match check {
-            Some(Check::Signed { login, .. }) => login.clone(),
+            Some(Check::Signed { check, .. }) => check.read.login.clone().into(),
             _ if public => text("settings.account.public"),
             _ => host.clone().into(),
         };
         let mut about = vec![host.clone(), how.to_string()];
-        if let Some(Check::Signed { at, .. }) = check {
+        if let Some(Check::Signed { check, at }) = check {
             about.push(tested(*at, Timestamp::now()).to_string());
+            // What it lacks to act matters only while it is the token acting.
+            let mut lacks = check.read.missing_to_read.clone();
+            if check.write.is_none() {
+                lacks.extend(check.read.missing_to_write.iter().cloned());
+            }
+            about.extend(missing(&lacks));
         }
         let row = Item::new("account-row").size(ItemSize::Sm).title(title);
         let row = match source {
@@ -365,11 +396,17 @@ impl SettingsPageView {
                 row.description_element(problem_line("account-problem".into(), error.clone(), cx))
             }
             (None, Some(Check::Checking)) => row.description(text("settings.check.checking")),
+            (None, Some(Check::Signed { check, .. })) if !check.unreadable.is_empty() => row.description_element(
+                problem_line("account-problem".into(), check.unreadable.join(" · ").into(), cx),
+            ),
             _ => row.description(about.join(" · ")),
         };
         let row = match check {
-            Some(Check::Signed { can_write, .. }) => row.action(note("account-access".into(), access(*can_write))),
-            _ if public => row.action(note("account-access".into(), access(false))),
+            Some(Check::Signed { check, .. }) => match access(&check.read) {
+                Some(access) => row.action(note("account-access".into(), access)),
+                None => row,
+            },
+            _ if public => row.action(note("account-access".into(), text("settings.access.read"))),
             _ => row,
         };
         // Without an account there is nobody to sign in as: nothing to test.
@@ -390,6 +427,81 @@ impl SettingsPageView {
                 .size(ControlSize::Sm),
             self.connection_menu(connection, false),
         ))
+    }
+
+    /// A connection's write token, when its kind acts and it signs in with a token: none (it acts
+    /// with its read token) or kept, and what its last test said; adding, replacing or removing
+    /// it. The token itself is never shown.
+    fn write_token_row(&self, settings: &Settings, connection: &ConnectionConfig, cx: &App) -> Option<Item> {
+        let id = connection.id.as_str();
+        let writes = settings.setup.kind(&connection.kind).is_some_and(|kind| kind.writes());
+        if !writes || connection.auth != Auth::Token {
+            return None;
+        }
+        let stored = settings.write_tokens.contains(id);
+        let row = Item::new("write-token-row")
+            .size(ItemSize::Sm)
+            .media(IconName::Pencil)
+            .title(text("settings.write_token"));
+        let check = settings.checks.get(id);
+        let written = match check {
+            Some(Check::Signed { check, .. }) if stored => check.write.as_ref(),
+            _ => None,
+        };
+        let row = match (stored, written, check) {
+            (false, _, _) => row.description(text("settings.write_token.none")),
+            (true, Some(Ok(account)), _) => {
+                let mut about = vec![account.login.clone(), text("settings.token.stored").to_string()];
+                // Only what acting needs: reading is the read token's.
+                about.extend(missing(&account.missing_to_write));
+                let row = row.description(about.join(" · "));
+                match access(account) {
+                    Some(access) => row.action(note("write-token-access".into(), access)),
+                    None => row,
+                }
+            }
+            (true, Some(Err(error)), _) => {
+                row.description_element(problem_line("write-token-problem".into(), error.clone().into(), cx))
+            }
+            (true, None, Some(Check::Checking)) => row.description(text("settings.check.checking")),
+            (true, None, _) => row.description(text("settings.write_token.stored")),
+        };
+        let (entity, key) = (self.settings.clone(), id.to_owned());
+        let open = move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+            write_token(&entity, &key, window, cx);
+        };
+        if !stored {
+            return Some(
+                row.action(
+                    Button::new("write-token-add", text("settings.write_token.add"))
+                        .size(ControlSize::Sm)
+                        .on_click(open),
+                ),
+            );
+        }
+        let (entity, key) = (self.settings.clone(), id.to_owned());
+        let menu = move |_: &mut Window, _: &mut App| {
+            let (entity, key) = (entity.clone(), key.clone());
+            Menu::new().item(
+                MenuItem::new(text("settings.write_token.remove"))
+                    .destructive()
+                    .on_click(move |_, window, cx| confirm_remove_write_token(&entity, &key, window, cx)),
+            )
+        };
+        Some(
+            row.action(
+                Button::new("write-token-replace", text("settings.write_token.replace"))
+                    .size(ControlSize::Sm)
+                    .on_click(open),
+            )
+            .action(DropdownMenu::new(
+                Button::icon("write-token-more", IconName::Ellipsis, text("settings.more"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm),
+                menu.clone(),
+            ))
+            .context_menu(menu),
+        )
     }
 
     /// A connection's feeds: what each reads, or what went wrong reading it; its menu.

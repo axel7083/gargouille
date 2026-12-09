@@ -6,11 +6,11 @@ use futures::executor::block_on;
 use gargouille_model::{
     Action, CheckStatus, ItemKey, ItemState, ItemType, MergeMethod, MergeStatus, Reason, ReviewState, Section,
 };
-use gargouille_source::http::{Method, Transport};
+use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
-    Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Secrets, SourceKind as _, Target,
-    TokenUse, Unreported,
+    Account, Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Scopes, Secrets,
+    SourceKind as _, Target, TokenUse, Unreported,
 };
 
 use crate::{GitLab, GitLabConnector, site};
@@ -251,27 +251,92 @@ fn a_connection_without_an_account_is_not_asked_who_it_is() {
     assert!(read.sent().is_empty() && write.sent().is_empty(), "nothing is asked");
 }
 
+/// The account of a token whose `GET /personal_access_tokens/self` answers `scopes` (as JSON), or
+/// `status` when it is a number.
+fn account_with(token: Result<&str, u16>) -> Account {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/user", ok(r#"{"username": "me"}"#, &[]));
+    match token {
+        Ok(scopes) => read.on(
+            Method::Get,
+            "/personal_access_tokens/self",
+            ok(&format!(r#"{{"scopes": {scopes}}}"#), &[]),
+        ),
+        Err(code) => read.on(Method::Get, "/personal_access_tokens/self", status(code)),
+    };
+    block_on(connector.account()).unwrap()
+}
+
 #[test]
-fn the_account_reports_the_scopes_and_whether_the_write_token_can_write() {
+fn a_token_with_api_reads_and_writes() {
+    let account = account_with(Ok(r#"["api"]"#));
+    assert_eq!(account.login, "me");
+    assert_eq!(account.scopes, Scopes::Listed(vec!["api".into()]));
+    assert!(account.can_read());
+    assert_eq!(account.can_write(), Some(true));
+}
+
+#[test]
+fn a_token_with_read_api_reads_only_and_lacks_api() {
+    let account = account_with(Ok(r#"["read_api"]"#));
+    assert!(account.can_read());
+    assert_eq!(account.can_write(), Some(false));
+    assert_eq!(account.missing_to_write, ["api"]);
+}
+
+#[test]
+fn a_token_with_neither_says_both_are_missing() {
+    let account = account_with(Ok(r#"["read_user"]"#));
+    assert!(!account.can_read());
+    assert_eq!(account.missing_to_read, ["read_api"]);
+    assert_eq!(account.missing_to_write, ["api"]);
+}
+
+#[test]
+fn a_token_that_cannot_say_its_scopes_is_not_guessed() {
+    // An older GitLab, or a token that is not a personal access token.
+    let account = account_with(Err(404));
+    assert_eq!(account.login, "me");
+    assert_eq!(account.scopes, Scopes::NotListed);
+    assert_eq!(account.can_write(), None);
+    assert!(account.can_read(), "it answered");
+}
+
+#[test]
+fn a_token_refused_its_own_scopes_lacks_the_api_ones() {
+    // `/personal_access_tokens/self` needs read_api or api itself: a `read_user` token is
+    // refused there for its scope.
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/user", ok(r#"{"username": "me"}"#, &[])).on(
+        Method::Get,
+        "/personal_access_tokens/self",
+        Response {
+            status: 403,
+            headers: Vec::new(),
+            body: br#"{"error":"insufficient_scope","error_description":"The request requires higher privileges than provided by the access token.","scope":"api read_api"}"#.to_vec(),
+        },
+    );
+    let account = block_on(connector.account()).unwrap();
+    assert!(!account.can_read(), "it cannot read the API");
+    assert_eq!(account.missing_to_read, ["read_api"]);
+    assert_eq!(account.missing_to_write, ["api"]);
+    assert_eq!(account.can_write(), Some(false));
+}
+
+#[test]
+fn the_account_is_asked_with_the_read_token_only() {
     let (connector, read, write) = connector();
     read.on(Method::Get, "/user", ok(r#"{"username": "me"}"#, &[])).on(
         Method::Get,
         "/personal_access_tokens/self",
-        ok(r#"{"scopes": ["read_api"]}"#, &[]),
-    );
-    write.on(
-        Method::Get,
-        "/personal_access_tokens/self",
         ok(r#"{"scopes": ["api"]}"#, &[]),
     );
-
-    let account = block_on(connector.account()).unwrap();
-
-    assert_eq!(
-        (account.login.as_str(), account.scopes.as_slice()),
-        ("me", &["read_api".to_owned()][..])
+    block_on(connector.account()).unwrap();
+    assert!(
+        write.sent().is_empty(),
+        "a write token is checked through a connector of its own"
     );
-    assert!(account.can_write);
+    assert!(GitLab.writes(), "the settings offer a write token");
 }
 
 #[test]

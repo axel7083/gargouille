@@ -57,7 +57,7 @@ use gargouille_model::agent::{
     SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, TranscriptEntry, Window,
 };
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
-use gargouille_source::{Account, ConnectionConfig, Connector, Fetched, Quota, Receipt, SourceKind};
+use gargouille_source::{Account, Auth, ConnectionConfig, Connector, Fetched, Quota, Receipt, SourceKind};
 use gargouille_store::Store;
 use tokio::sync::{broadcast, watch};
 
@@ -576,12 +576,34 @@ impl Engine {
         self.spawn(|shared| Box::pin(async move { ready(&shared).await }))
     }
 
-    /// Who `connection`'s token belongs to, asked to the source (the "test" of a connection).
-    pub fn account(&self, connection: String) -> Handle<Account> {
+    /// Who `connection`'s tokens belong to and what each may do, asked to the source (the "test"
+    /// of a connection): its read token through its connector, and its write token, when one is
+    /// stored, through a connector given it alone (read from the keychain now, dropped after).
+    pub fn account(&self, connection: String) -> Handle<ConnectionCheck> {
         self.spawn(move |shared| {
             Box::pin(async move {
                 ready(&shared).await?;
-                Ok(shared.connector(&connection)?.account().await?)
+                let read = shared.connector(&connection)?.account().await?;
+                let write = check_write_token(&shared, &connection)
+                    .await
+                    .map(|checked| checked.map_err(|error| error.to_string()));
+                let unreadable = read
+                    .cannot_read
+                    .iter()
+                    .filter(|limit| {
+                        shared
+                            .sources
+                            .feeds
+                            .iter()
+                            .any(|feed| feed.connection == connection && feed.kind == limit.feed)
+                    })
+                    .map(|limit| limit.why.clone())
+                    .collect();
+                Ok(ConnectionCheck {
+                    read,
+                    write,
+                    unreadable,
+                })
             })
         })
     }
@@ -1094,6 +1116,52 @@ async fn ready(shared: &Shared) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+/// What a test of a connection found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionCheck {
+    /// Who its read token belongs to and what it may do.
+    pub read: Account,
+    /// Its write token's, when one is stored: who it belongs to and what it may do, or why it
+    /// failed.
+    pub write: Option<std::result::Result<Account, String>>,
+    /// Why the read token cannot read some of the connection's feeds, whatever it is given.
+    pub unreadable: Vec<String>,
+}
+
+impl ConnectionCheck {
+    /// Whether the connection can act, with the token it acts with (the write token when one is
+    /// stored, else the read token); `None` when that token does not say.
+    #[must_use]
+    pub fn can_write(&self) -> Option<bool> {
+        match &self.write {
+            Some(Ok(write)) => write.can_write(),
+            Some(Err(_)) => Some(false),
+            None => self.read.can_write(),
+        }
+    }
+}
+
+/// Checks the write token of `connection`, when it has one stored: the source is asked through a
+/// connector given that token alone.
+async fn check_write_token(shared: &Shared, connection: &str) -> Option<Result<Account>> {
+    let config = shared
+        .sources
+        .connections
+        .iter()
+        .find(|config| config.id == connection && config.auth == Auth::Token)?;
+    let token = match shared
+        .tokens
+        .get(&account(connection, gargouille_source::TokenUse::Write))
+        .await
+    {
+        Ok(token) => token?,
+        Err(error) => return Some(Err(error)),
+    };
+    let kind = shared.kinds.iter().find(|kind| kind.id() == config.kind)?;
+    let tokens = tokens::Tokens::given(Some(token));
+    Some(async { Ok(kind.connect(config, &tokens)?.account().await?) }.await)
+}
 
 /// The host of a connection's URL, in lower case: `https://GitHub.com/` gives `github.com`.
 fn connection_host(url: &str) -> Option<String> {

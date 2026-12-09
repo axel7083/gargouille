@@ -79,6 +79,12 @@ pub trait SourceKind: Send + Sync {
         None
     }
 
+    /// Whether its connectors act at the source (mark done, open a pull request): the settings
+    /// then offer a connection a token of its own to write with. False by default.
+    fn writes(&self) -> bool {
+        false
+    }
+
     /// Whether a connection of this kind is worth adding without an account, for public data
     /// only (a public Jira): the settings offer it then. False by default: a forge is read with
     /// the user's account.
@@ -110,7 +116,8 @@ pub trait SourceKind: Send + Sync {
 
 /// One configured connection of a kind.
 pub trait Connector: Send + Sync {
-    /// Who the token belongs to and what it may do (the settings' "Test" button, onboarding).
+    /// Who its read token belongs to and what that token may do (the settings' "Test" button,
+    /// onboarding). A write token is checked through a connector given it alone.
     fn account(&self) -> BoxFuture<'_, Result<Account>>;
 
     /// The choices for a feed's settings: my projects, my filters…
@@ -290,15 +297,62 @@ pub enum Lookup {
     Search(String),
 }
 
-/// Who a token belongs to.
+/// What a token says of what it may do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scopes {
+    /// Its scopes, as the source names them (a GitHub classic token, a GitLab token).
+    Listed(Vec<String>),
+    /// A fine-grained token: it has permissions, which the source does not list.
+    FineGrained,
+    /// The source says nothing of them: the token may do what its account may (Jira).
+    NotListed,
+}
+
+/// Who one token belongs to, and what it may do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     /// The login.
     pub login: String,
-    /// The scopes the token has, as the source names them.
-    pub scopes: Vec<String>,
-    /// Whether it can write.
-    pub can_write: bool,
+    /// What the token says it may do.
+    pub scopes: Scopes,
+    /// The scopes it lacks to read what Gargouille reads, as the source names them; only from
+    /// listed scopes.
+    pub missing_to_read: Vec<String>,
+    /// The scopes it lacks to act (mark done, open a pull request).
+    pub missing_to_write: Vec<String>,
+    /// The feeds it cannot read whatever it is given (a GitHub fine-grained token and the
+    /// notifications), and why.
+    pub cannot_read: Vec<FeedLimit>,
+}
+
+/// A kind of feed a token cannot read, and why, in the user's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedLimit {
+    /// The kind of feed (`FeedKind::id`).
+    pub feed: String,
+    /// Why, and what to use instead.
+    pub why: String,
+}
+
+impl Account {
+    /// Whether it reads what Gargouille reads: none of the scopes it needs is missing.
+    #[must_use]
+    pub fn can_read(&self) -> bool {
+        self.missing_to_read.is_empty()
+    }
+
+    /// Whether it can act: not when a scope it needs is known to be missing; `None` when the
+    /// token does not say (its scopes are not listed).
+    #[must_use]
+    pub fn can_write(&self) -> Option<bool> {
+        if !self.missing_to_write.is_empty() {
+            return Some(false);
+        }
+        match self.scopes {
+            Scopes::Listed(_) => Some(true),
+            Scopes::FineGrained | Scopes::NotListed => None,
+        }
+    }
 }
 
 /// A choice for a feed's settings.
@@ -406,8 +460,10 @@ mod tests {
             Box::pin(async {
                 Ok(Account {
                     login: "me".into(),
-                    scopes: Vec::new(),
-                    can_write: false,
+                    cannot_read: Vec::new(),
+                    scopes: Scopes::NotListed,
+                    missing_to_read: Vec::new(),
+                    missing_to_write: Vec::new(),
                 })
             })
         }

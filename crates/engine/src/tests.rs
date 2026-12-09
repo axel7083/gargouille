@@ -1134,7 +1134,9 @@ fn checking_an_agent_tells_what_it_said_about_itself() {
     let sign_in = dir.0.join("signed-in");
     let engine = start_with_fake_agent(&dir, &["--sign-in", sign_in.to_str().unwrap(), "--logout"]);
 
-    let report = futures::executor::block_on(engine.check_agent("fake".into())).unwrap();
+    let report = futures::executor::block_on(engine.check_agent("fake".into()))
+        .unwrap()
+        .report;
 
     assert_eq!(report.info.unwrap().name, "fake-agent");
     assert_eq!(report.protocol_version, 1);
@@ -1164,7 +1166,9 @@ fn checking_an_agent_tells_its_sign_in_state_and_providers_when_it_advertises_th
         ],
     );
 
-    let report = futures::executor::block_on(engine.check_agent("fake".into())).unwrap();
+    let report = futures::executor::block_on(engine.check_agent("fake".into()))
+        .unwrap()
+        .report;
 
     assert_eq!(
         report.sign_in_status,
@@ -1519,5 +1523,6 @@ mod background;
 mod git;
 mod prompt;
 mod providers;
+mod routed;
 mod sessions;
 mod subagents;

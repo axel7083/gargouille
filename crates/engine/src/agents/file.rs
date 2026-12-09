@@ -63,8 +63,9 @@ impl AgentsFile {
         AgentsConfig::parse(&self.document.to_string())
     }
 
-    /// Adds `agent`, or replaces the file's agent with its id where it is (its comments stay). An
-    /// id of a built-in agent replaces that one.
+    /// Adds `agent`, or replaces the file's agent with its id where it is (its comments stay, and
+    /// so does its `provider`: [`AgentsFile::set_provider`] changes it). An id of a built-in agent
+    /// replaces that one.
     ///
     /// # Errors
     ///
@@ -93,6 +94,9 @@ impl AgentsFile {
                 match index.and_then(|index| tables.get_mut(index)) {
                     Some(existing) => {
                         let decor = existing.decor().clone();
+                        if let Some(provider) = existing.get("provider") {
+                            table.insert("provider", provider.clone());
+                        }
                         *existing = table;
                         *existing.decor_mut() = decor;
                     }
@@ -127,6 +131,71 @@ impl AgentsFile {
             return Err(Error::Config(format!("agents.toml has no agent {id:?}")));
         };
         tables.remove(index);
+        self.replace(changed)
+    }
+
+    /// Agent `id` reaches its model through provider `provider` (of `providers.toml`); `None`:
+    /// through its own sign-in. A built-in agent the file does not have is written to it whole,
+    /// with the provider; one back to its own sign-in that is then the same as the built-in one is
+    /// taken out of the file, so that the built-in one comes back.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such agent, or `provider` cannot be a provider's id.
+    pub fn set_provider(&mut self, id: &str, provider: Option<&str>) -> Result<()> {
+        let config = self.config()?;
+        let agent = config
+            .agent(id)
+            .ok_or_else(|| Error::Config(format!("agents.toml has no agent {id:?}")))?;
+        let builtin = AgentsConfig::default();
+        let builtin = builtin.agent(id);
+        let mut changed = self.document.clone();
+        let index = match changed.get("agent") {
+            Some(Item::ArrayOfTables(tables)) => tables
+                .iter()
+                .position(|table| table.get("id").and_then(Item::as_str) == Some(id)),
+            Some(_) => return Err(Error::Config("`agent` is not a list of tables".to_owned())),
+            None => None,
+        };
+        let Some(index) = index else {
+            if provider.is_none() {
+                return Ok(());
+            }
+            // A built-in one: written whole, as it is.
+            self.set_agent(&NewAgent {
+                id: agent.id.clone(),
+                name: agent.name.clone(),
+                command: agent.command.clone(),
+                args: agent.args.clone(),
+                env: agent
+                    .env
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
+            })?;
+            return self.set_provider(id, provider);
+        };
+        let Some(Item::ArrayOfTables(tables)) = changed.get_mut("agent") else {
+            unreachable!("found above");
+        };
+        let table = tables.get_mut(index).unwrap_or_else(|| unreachable!("found above"));
+        if let Some(provider) = provider {
+            table.insert("provider", value(provider));
+            return self.replace(changed);
+        }
+        table.remove("provider");
+        let same = builtin.is_some_and(|builtin| {
+            builtin.name == agent.name
+                && builtin.command == agent.command
+                && builtin.args == agent.args
+                && builtin.env == agent.env
+        });
+        if same {
+            tables.remove(index);
+            if tables.is_empty() {
+                changed.remove("agent");
+            }
+        }
         self.replace(changed)
     }
 
@@ -300,6 +369,64 @@ mod tests {
         let config = file.config().unwrap();
         assert_eq!(config.default.as_deref(), Some("mine"));
         assert_eq!(config.agent("mine").unwrap().command, "/opt/mine/agent");
+    }
+
+    #[test]
+    fn an_agents_provider_is_set_and_taken_off_and_kept_when_the_agent_changes() {
+        let dir = TempDir::new();
+        let path = dir.0.join("agents.toml");
+        let mut file = AgentsFile::open(&path).unwrap();
+        file.set_agent(&mine()).unwrap();
+        file.set_provider("mine", Some("company")).unwrap();
+        assert_eq!(
+            file.config().unwrap().agent("mine").unwrap().provider.as_deref(),
+            Some("company")
+        );
+
+        file.set_agent(&NewAgent {
+            name: "Mine, renamed".into(),
+            ..mine()
+        })
+        .unwrap();
+        let config = file.config().unwrap();
+        let agent = config.agent("mine").unwrap();
+        assert_eq!(
+            (agent.name.as_str(), agent.provider.as_deref()),
+            ("Mine, renamed", Some("company"))
+        );
+
+        file.set_provider("mine", None).unwrap();
+        assert_eq!(file.config().unwrap().agent("mine").unwrap().provider, None);
+        assert!(file.set_provider("nobody", Some("company")).is_err());
+        assert!(file.set_provider("mine", Some("not/an id")).is_err());
+    }
+
+    #[test]
+    fn a_built_in_agents_provider_writes_it_whole_and_its_own_sign_in_brings_it_back() {
+        let dir = TempDir::new();
+        let path = dir.0.join("agents.toml");
+        let mut file = AgentsFile::open(&path).unwrap();
+        file.set_provider("claude", Some("company")).unwrap();
+        file.save().unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("version = 1\n"), "{text}");
+        let config = AgentsConfig::load(&path).unwrap();
+        let claude = config.agent("claude").unwrap();
+        let builtin = AgentsConfig::default();
+        let builtin = builtin.agent("claude").unwrap();
+        assert_eq!(claude.provider.as_deref(), Some("company"));
+        assert_eq!(
+            (&claude.command, &claude.env, claude.built_in),
+            (&builtin.command, &builtin.env, true)
+        );
+
+        file.set_provider("claude", None).unwrap();
+        file.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "version = 1\n");
+        assert_eq!(AgentsConfig::load(&path).unwrap(), AgentsConfig::default());
+        file.set_provider("codex", None).unwrap();
+        assert_eq!(file.config().unwrap(), AgentsConfig::default(), "nothing to take off");
     }
 
     #[test]

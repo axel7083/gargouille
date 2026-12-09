@@ -26,12 +26,14 @@
 //!
 //! - `config`: `agents.toml` read, over Gargouille's own agents (`defaults.toml`);
 //! - `file`: `agents.toml` changed in place;
+//! - `route`: an agent's provider of `providers.toml`, set on every start before any session;
 //! - `transcript`: what agents tell, written to the store in order, in batches.
 //!
 //! Nothing here depends on which agent it is: what one needs is in its configuration.
 
 mod config;
 mod file;
+mod route;
 mod transcript;
 
 use std::collections::{HashMap, HashSet};
@@ -42,7 +44,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use gargouille_agent::{AgentCommand, Connection, SessionSetup};
 use gargouille_model::Timestamp;
 use gargouille_model::agent::{
-    AgentDeletion, AgentFailure, AgentReport, AgentSession, ConfigOption, ConfigValue, ConfiguredAgent, Event,
+    AgentDeletion, AgentFailure, AgentSession, CheckedAgent, ConfigOption, ConfigValue, ConfiguredAgent, Event,
     MAX_SUBAGENTS, PermissionAnswer, PromptContent, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionId,
     SessionKey, SessionStatus, SessionSummary, StartOptions, StopReason, SystemPromptSent, Update,
 };
@@ -51,6 +53,7 @@ use tokio::sync::broadcast;
 
 pub use config::{AGENTS_VERSION, AgentConfig, AgentsConfig};
 pub use file::{AgentsFile, NewAgent};
+pub(crate) use route::users as provider_users;
 pub(crate) use transcript::Queue;
 
 use crate::{Error, Result, Shared};
@@ -177,6 +180,7 @@ pub(crate) fn list(shared: &Shared) -> Vec<ConfiguredAgent> {
             installed: path.find(&agent.command).is_some(),
             is_default: shared.agents.default.as_ref() == Some(&agent.id),
             built_in: agent.built_in,
+            provider: agent.provider.clone(),
         })
         .collect()
 }
@@ -605,10 +609,17 @@ async fn end(connection: Arc<Connection>) {
     }
 }
 
-pub(crate) async fn check(shared: &Shared, id: &str) -> Result<AgentReport> {
+/// What agent `id` says about itself, and how it reaches its model: its provider set, as on every
+/// start, a failure to set it told rather than failing the check.
+pub(crate) async fn check(shared: &Shared, id: &str) -> Result<CheckedAgent> {
     let connection = started(shared, id).await?;
     let report = connection.report().clone();
-    stopped(connection, Ok(report)).await
+    let access = route::access(shared, id, &connection).await;
+    end(connection).await;
+    Ok(CheckedAgent {
+        report,
+        access: access?,
+    })
 }
 
 pub(crate) async fn sign_in(shared: &Shared, id: &str, method: &str) -> Result<()> {
@@ -674,6 +685,11 @@ async fn open(
         .collect::<Result<Vec<_>>>()?;
     let system_prompt = options.system_prompt.filter(|prompt| !prompt.trim().is_empty());
     let (connection, publish) = spawn(&shared, &command, &folder).await?;
+    // Its provider, before any session: none set, no session.
+    if let Err(error) = route::apply(&shared, &agent, &connection).await {
+        end(connection).await;
+        return Err(error);
+    }
     // Sent with the session when the agent takes it; before the first prompt's text otherwise.
     let sent = (system_prompt.is_some() && connection.report().sessions.system_prompt).then_some(SystemPromptSent::Acp);
     let setup = SessionSetup {
@@ -994,6 +1010,11 @@ pub(crate) async fn resume(shared: Arc<Shared>, key: SessionKey) -> Result<()> {
             },
         )
         .await;
+    }
+    // Its provider, set again on this process: none set, not resumed.
+    if let Err(error) = route::apply(&shared, &summary.agent, &connection).await {
+        end(connection).await;
+        return Err(error);
     }
     if !summary.additional_directories.is_empty() && !supports.additional_directories {
         tracing::warn!(%key, "the agent no longer takes additional directories: resumed without them");

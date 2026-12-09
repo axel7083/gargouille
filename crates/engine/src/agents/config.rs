@@ -27,6 +27,7 @@ const DEFAULTS: &str = include_str!("defaults.toml");
 /// command = "claude-agent-acp"
 /// args = []
 /// env = { CLAUDE_CODE_ENABLE_TODO_TOOLS = "1" }
+/// provider = "company"   # optional: reaches its model through this provider of providers.toml
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentsConfig {
@@ -54,6 +55,10 @@ pub struct AgentConfig {
     pub env: BTreeMap<String, String>,
     /// It comes with Gargouille (the user's file may replace it).
     pub built_in: bool,
+    /// The provider of `providers.toml` it reaches its model through, set on it each time it
+    /// starts; `None`: its own sign-in. An optional key added to version 1 (additive: a file
+    /// without it is as before, and an older build reading one with it warns and leaves it out).
+    pub provider: Option<String>,
 }
 
 /// The file as written.
@@ -77,6 +82,7 @@ struct Entry {
     args: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    provider: Option<String>,
     #[serde(flatten)]
     other: toml::Table,
 }
@@ -189,6 +195,14 @@ fn read(name: &str, text: &str) -> Result<AgentsConfig> {
                 )));
             }
         }
+        if let Some(provider) = &entry.provider
+            && !gargouille_llm::valid_id(provider)
+        {
+            return Err(Error::Config(format!(
+                "{name}: agent {:?}: provider {provider:?} is not a provider's id (letters, digits, `-`, `_` and `.`)",
+                entry.id
+            )));
+        }
         warnings.extend(entry.other.keys().map(|key| {
             format!(
                 "{name}: agent {:?}: `{key}` is unknown to this version, left out",
@@ -202,6 +216,7 @@ fn read(name: &str, text: &str) -> Result<AgentsConfig> {
             args: entry.args,
             env: entry.env,
             built_in: false,
+            provider: entry.provider,
         });
     }
     Ok(AgentsConfig {
@@ -299,6 +314,28 @@ mod tests {
                 "agents.toml: agent \"a\": `model` is unknown to this version, left out",
             ]
         );
+    }
+
+    #[test]
+    fn an_agent_may_name_the_provider_it_reaches_its_model_through() {
+        let config = AgentsConfig::parse(
+            "version = 1\n[[agent]]\nid = \"a\"\nname = \"A\"\ncommand = \"a\"\nprovider = \"company-litellm\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.agent("a").unwrap().provider.as_deref(), Some("company-litellm"));
+        assert_eq!(config.warnings, Vec::<String>::new());
+        assert!(
+            AgentsConfig::default()
+                .agents
+                .iter()
+                .all(|agent| agent.provider.is_none()),
+            "Gargouille's own reach their model by their own sign-in"
+        );
+        let invalid = AgentsConfig::parse(
+            "version = 1\n[[agent]]\nid = \"a\"\nname = \"A\"\ncommand = \"a\"\nprovider = \"a/b\"\n",
+        )
+        .unwrap_err();
+        assert!(invalid.to_string().contains("not a provider's id"), "{invalid}");
     }
 
     #[test]

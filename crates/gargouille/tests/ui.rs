@@ -7529,6 +7529,44 @@ fn the_session_list_follows_the_engine(cx: &mut TestAppContext) {
     assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
 }
 
+#[gpui_kit::test]
+fn a_sessions_state_agent_folder_and_actions_are_in_the_head(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    start_from_the_form(cx, window, &workspace, &dir.0);
+
+    wait_until(cx, window, |window, _| window.try_find("head-part-1").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let said = |id: &str| {
+            let part = window.find(id.to_owned());
+            part.value().or(part.label()).unwrap_or_default().to_owned()
+        };
+        assert_eq!(said("head-part-0"), "Fake", "its agent");
+        let folder = dir.0.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(said("head-part-1"), folder, "its folder");
+        let in_head = |id: &str| window.find(id.to_owned()).path().contains(&"head".into());
+        for id in [
+            "session-state",
+            "session-toolbar",
+            "session-rename",
+            "session-done",
+            "session-close",
+            "session-delete",
+        ] {
+            assert!(in_head(id), "{id} in the head");
+        }
+        assert_eq!(window.find("session-toolbar").role(), Some(Role::Toolbar));
+        // The content starts under the head's rule.
+        let head = window.find("head").bounds();
+        let conversation = window.find("session-conversation").bounds();
+        assert!(head.origin.y + head.size.height <= conversation.origin.y);
+    })
+    .unwrap();
+}
+
 /// Scrolls the conversation up until it reads the entries before (as a reader would, a wheel
 /// turn at a time, stopping once it does), then waits for them and a few frames more.
 fn scroll_once_to_the_top(cx: &mut TestAppContext, window: AnyWindowHandle, model: &gpui_kit::Entity<SessionModel>) {
@@ -8245,31 +8283,50 @@ fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<gpui_ki
     .unwrap()
 }
 
+/// Chooses the entry `label` of the menu open.
+fn choose_in_menu(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    items: &[(String, gpui_kit::ElementId)],
+    label: &str,
+) {
+    let id = items
+        .iter()
+        .find(|(said, _)| said == label)
+        .map_or_else(|| panic!("an entry {label}"), |(_, id)| id.clone());
+    cx.update_window(window, |_, window, cx| window.click(id, cx)).unwrap();
+}
+
 #[gpui_kit::test]
 fn a_config_option_set_reaches_the_agent_and_the_one_depending_on_it_follows(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     write_agents(&dir, &["--config-options"]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    start_from_the_form(cx, window, &workspace, &dir.0);
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
 
+    // The agent and its model on one picker; every other option in one menu after it, which
+    // says the first choice and the switches on.
     wait_until(cx, window, |window, _| {
         window
             .try_find("session-config-model")
-            .is_some_and(|picker| picker.label() == Some("Model: Fast"))
+            .is_some_and(|picker| picker.label() == Some("Fake · Fast"))
     });
-    // By the composer, in the agent's order, but the speed by the model: model, fast mode, effort.
     cx.update_window(window, |_, window, _| {
         let x = |id: &str| window.find(id.to_owned()).bounds().origin.x;
-        // Speed goes next to the model, before the agent's next option.
-        assert!(x("session-config-model") < x("session-config-fast"));
-        assert!(x("session-config-fast") < x("session-config-effort"));
-        assert_eq!(window.find("session-config-fast").checked(), Some(false));
+        assert!(x("session-config-model") < x("session-settings"));
+        assert_eq!(window.find("session-settings").label(), Some("LOW"));
+        assert!(
+            window.try_find("session-config-effort").is_none(),
+            "no picker of its own"
+        );
+        assert!(window.try_find("session-config-fast").is_none(), "no toggle of its own");
     })
     .unwrap();
+    // Each choice a titled section, then the switches.
     assert_eq!(
-        labels(&menu_items(cx, window, "session-config-effort")),
-        ["LOW", "MEDIUM"]
+        labels(&menu_items(cx, window, "session-settings")),
+        ["Effort", "LOW", "MEDIUM", "Fast mode"]
     );
     close_menu(cx, window);
 
@@ -8277,24 +8334,33 @@ fn a_config_option_set_reaches_the_agent_and_the_one_depending_on_it_follows(cx:
     let models = menu_items(cx, window, "session-config-model");
     // In the agent's groups, under their headers.
     assert_eq!(labels(&models), ["Recommended", "Fast", "More", "Smart"]);
-    let smart = models[3].1.clone();
-    cx.update_window(window, |_, window, cx| window.click(smart, cx))
-        .unwrap();
+    choose_in_menu(cx, window, &models, "Smart");
     wait_until(cx, window, |window, _| {
-        window.find("session-config-model").label() == Some("Model: Smart")
+        window.find("session-config-model").label() == Some("Fake · Smart")
     });
     assert_eq!(
-        labels(&menu_items(cx, window, "session-config-effort")),
-        ["LOW", "MEDIUM", "HIGH"]
+        labels(&menu_items(cx, window, "session-settings")),
+        ["Effort", "LOW", "MEDIUM", "HIGH", "Fast mode"]
     );
     close_menu(cx, window);
 
-    // A boolean: a toggle.
-    cx.update_window(window, |_, window, cx| window.click("session-config-fast", cx))
-        .unwrap();
+    // A boolean: a switch of the menu.
+    let items = menu_items(cx, window, "session-settings");
+    choose_in_menu(cx, window, &items, "Fast mode");
     wait_until(cx, window, |window, _| {
-        window.find("session-config-fast").checked() == Some(true)
+        window.find("session-settings").label() == Some("LOW · Fast mode")
     });
+
+    // The agent drops an option and adds one: the menu follows.
+    send(cx, window, &workspace, key, "config-fewer");
+    wait_until(cx, window, |window, _| {
+        window.find("session-settings").label() == Some("Fast mode")
+    });
+    assert_eq!(
+        labels(&menu_items(cx, window, "session-settings")),
+        ["Fast mode", "Verbose"]
+    );
+    close_menu(cx, window);
 }
 
 #[gpui_kit::test]
@@ -8304,10 +8370,10 @@ fn a_config_option_the_agent_refuses_says_why(cx: &mut TestAppContext) {
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     start_from_the_form(cx, window, &workspace, &dir.0);
-    wait_until(cx, window, |window, _| window.try_find("session-config-fast").is_some());
+    wait_until(cx, window, |window, _| window.try_find("session-settings").is_some());
 
-    cx.update_window(window, |_, window, cx| window.click("session-config-fast", cx))
-        .unwrap();
+    let items = menu_items(cx, window, "session-settings");
+    choose_in_menu(cx, window, &items, "Fast mode");
     let problem = gpui_kit::ElementId::from(("session-problem", 0usize));
     wait_until(cx, window, |window, _| window.try_find(problem.clone()).is_some());
     cx.update_window(window, |_, window, _| {
@@ -8433,14 +8499,33 @@ fn the_context_used_and_the_cost_show_once_the_agent_tells(cx: &mut TestAppConte
     .unwrap();
 }
 
-/// The open session's background item `id` (`background-<kind>-<id>`), once drawn: its label.
+/// The header of the open session's background work, above its composer: it folds the list.
+fn background_header() -> gpui_kit::ElementId {
+    gpui_kit::ElementId::from((child("session-background", "strip"), "header"))
+}
+
+/// Unfolds the open session's background work, once it shows, and waits for item `id`
+/// (`background-<kind>-<id>`): its name.
 fn background_item(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> String {
+    wait_until(cx, window, |window, _| window.try_find(background_header()).is_some());
+    let open = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find(background_header()).expanded()
+        })
+        .unwrap();
+    if open != Some(true) {
+        cx.update_window(window, |_, window, cx| window.click(background_header(), cx))
+            .unwrap();
+    }
     wait_until(cx, window, |window, _| window.try_find(id.to_owned()).is_some());
     label_of(cx, window, id.to_owned())
 }
 
 #[gpui_kit::test]
-fn background_work_shows_its_state_and_a_terminal_is_stopped_and_its_output_read(cx: &mut TestAppContext) {
+fn background_work_shows_above_the_composer_folded_and_a_terminal_is_stopped_and_its_output_read(
+    cx: &mut TestAppContext,
+) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     write_agents(&dir, &["--protocol", "2"]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
@@ -8448,19 +8533,35 @@ fn background_work_shows_its_state_and_a_terminal_is_stopped_and_its_output_read
     let key = start_from_the_form(cx, window, &workspace, &dir.0);
     let model = session_model(cx, &workspace, key);
 
-    // A tool call that goes on paused, which may be cancelled.
+    // A tool call that goes on paused, which may be cancelled: folded, the strip counts it.
     send(cx, window, &workspace, key, "background-tool");
-    wait_until(cx, window, |window, _| {
-        window
-            .try_find("background-tool-watch-1")
-            .is_some_and(|item| item.label() == Some("Watch the logs, Paused"))
-    });
-    assert!(shown(cx, window, child("background-tool-watch-1", "cancel")));
+    wait_until(cx, window, |window, _| window.try_find(background_header()).is_some());
+    cx.update_window(window, |_, window, _| {
+        let strip = window.find("session-background");
+        assert!(
+            strip.path().contains(&"session-panel".into()),
+            "in the session's tab, not in the details"
+        );
+        let header = window.find(background_header());
+        assert_eq!(header.expanded(), Some(false), "folded by default");
+        assert!(painted(window).contains("1 running"));
+        assert!(window.try_find("background-tool-watch-1").is_none());
+        let composer = window.find("session-composer").bounds();
+        assert!(header.bounds().origin.y < composer.origin.y, "above the composer");
+    })
+    .unwrap();
+    assert_eq!(background_item(cx, window, "background-tool-watch-1"), "Watch the logs");
+    cx.update_window(window, |_, window, _| {
+        assert!(painted(window).contains("Paused"), "says where it stands");
+    })
+    .unwrap();
+    assert!(shown(cx, window, child("background-tool-watch-1", "stop")));
 
     // A terminal, which may be stopped; its output is read once it is opened.
     send(cx, window, &workspace, key, "background-terminal");
     let terminal = "background-terminal-term-2";
-    assert_eq!(background_item(cx, window, terminal), "npm run dev, Running");
+    assert_eq!(background_item(cx, window, terminal), "npm run dev");
+    wait_until(cx, window, |window, _| painted(window).contains("2 running"));
     cx.update_window(window, |_, window, _| {
         assert!(!painted(window).contains("ready"), "not read before it is opened");
     })
@@ -8484,7 +8585,7 @@ fn background_work_shows_its_state_and_a_terminal_is_stopped_and_its_output_read
     .unwrap();
 
     // Stopped: its exit confirms, and the list no longer names it.
-    cx.update_window(window, |_, window, cx| window.click(child(terminal, "cancel"), cx))
+    cx.update_window(window, |_, window, cx| window.click(child(terminal, "stop"), cx))
         .unwrap();
     wait_until(cx, window, |window, _| window.try_find(terminal).is_none());
     let exit = find_entry(cx, &model, |entry| match entry {
@@ -8493,35 +8594,31 @@ fn background_work_shows_its_state_and_a_terminal_is_stopped_and_its_output_read
     });
     assert_eq!(exit.unwrap().1.signal.as_deref(), Some("SIGTERM"));
 
-    // The tool call cancelled too: nothing runs.
+    // The tool call cancelled too: nothing runs, nothing shows.
     cx.update_window(window, |_, window, cx| {
-        window.click(child("background-tool-watch-1", "cancel"), cx);
+        window.click(child("background-tool-watch-1", "stop"), cx);
     })
     .unwrap();
-    wait_until(cx, window, |window, _| {
-        window.try_find("session-background-none").is_some()
-    });
-    cx.update_window(window, |_, window, _| {
-        assert!(painted(window).contains("Nothing runs in the background"));
-    })
-    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-background").is_none());
 }
 
 #[gpui_kit::test]
-fn background_work_not_reported_is_not_said_to_be_nothing(cx: &mut TestAppContext) {
+fn no_background_work_shows_no_strip(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     write_agents(&dir, &["--protocol", "2"]);
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let model = session_model(cx, &workspace, key);
 
     send(cx, window, &workspace, key, "hello");
     wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
     assert!(!shown(cx, window, "session-background"), "not reported");
     send(cx, window, &workspace, key, "background-empty");
-    wait_until(cx, window, |window, _| {
-        window.try_find("session-background-none").is_some()
+    wait_until(cx, window, |_, cx| {
+        model.read(cx).background().is_some_and(<[_]>::is_empty)
     });
+    assert!(!shown(cx, window, "session-background"), "nothing runs");
 }
 
 #[gpui_kit::test]
@@ -8689,11 +8786,11 @@ fn the_keyboard_reaches_the_config_options_and_the_background_work(cx: &mut Test
     background_item(cx, window, terminal);
 
     for id in [
-        gpui_kit::ElementId::from("session-config-model"),
-        "session-config-effort".into(),
-        "session-config-fast".into(),
+        background_header(),
         child(terminal, "output"),
-        child(terminal, "cancel"),
+        child(terminal, "stop"),
+        "session-config-model".into(),
+        "session-settings".into(),
     ] {
         tab_to(cx, window, &id);
     }

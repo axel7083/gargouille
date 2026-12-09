@@ -1254,6 +1254,10 @@ session.composer.stop:
   en: Stop
 session.composer.hint:
   en: "Enter to insert · Esc to close"
+session.config.agent_model:
+  en: "%{agent} · %{model}"
+session.config.settings:
+  en: Session settings
 session.config.refused:
   en: "%{option} could not be changed: %{why}"
 session.usage.context:
@@ -1279,13 +1283,19 @@ session.subagent.no_prompt:
 session.subagent.parent:
   en: Open its parent
 session.background:
-  en: Background work
-session.background.none:
-  en: Nothing runs in the background
-session.background.label:
-  en: "%{title}, %{state}"
-session.background.running:
-  en: Running
+  en: Background
+session.background.summary.running:
+  en: "%{count} running"
+session.background.summary.failed:
+  en: "%{count} failed"
+session.background.summary.ended:
+  en: "%{count} ended"
+session.background.stop:
+  en: Stop
+session.background.show_output:
+  en: Output
+session.background.hide_output:
+  en: Hide output
 session.background.pending:
   en: Pending
 session.background.paused:
@@ -1302,14 +1312,6 @@ session.background.signalled:
   en: "Stopped by %{signal}"
 session.background.ended:
   en: Ended
-session.background.cancel:
-  en: "Cancel %{title}"
-session.background.stop:
-  en: "Stop %{title}"
-session.background.show_output:
-  en: "Show the output of %{title}"
-session.background.hide_output:
-  en: "Hide the output of %{title}"
 session.background.output:
   en: "Output of %{title}"
 session.background.reading:

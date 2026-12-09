@@ -1,12 +1,14 @@
 //! Sessions with coding agents: the Agents place's list ([`SessionsView`]), a session's tab
-//! ([`SessionPanel`]: its conversation, config options, commands and usage; for a session working
-//! in git, its changes ([`SessionChanges`]) and pushing its worktree) and its details
-//! ([`SessionDetails`]: where it works, its sub-agents and background work), the items linked to
+//! ([`SessionPanel`]: its head (agent, folder, state, actions), its conversation, config options,
+//! commands, usage and background work; for a session working in git, its changes
+//! ([`SessionChanges`]) and pushing its worktree) and its details ([`SessionDetails`]: where it
+//! works, its sub-agents), the items linked to
 //! it ([`Margin`]: those its turns opened or pushed offered first), starting a session
 //! ([`new_session`], in a worktree for an item of a repository Gargouille's git reaches), and what
 //! can be done to one ([`act`]: rename, mark done, close, delete). Every change goes through the
 //! engine; the views see it through the bridge.
 
+mod background;
 mod changes;
 mod conversation;
 mod details;

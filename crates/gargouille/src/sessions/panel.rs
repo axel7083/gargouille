@@ -8,13 +8,13 @@ use std::sync::Arc;
 use gargouille_engine::{Engine, Error};
 use gargouille_model::ItemKey;
 use gargouille_model::agent::{
-    Command, ConfigCategory, ConfigOption, ConfigValue, PermissionAnswer, PromptContent, QuestionAnswer, RequestId,
-    SessionAbout, SessionState, SessionStatus, ToolCallContent,
+    Command, ConfigCategory, ConfigChoice, ConfigChoices, ConfigKind, ConfigOption, ConfigValue, PermissionAnswer,
+    PromptContent, QuestionAnswer, RequestId, SessionAbout, SessionState, SessionStatus, ToolCallContent,
 };
 use gargouille_ui::{
     AgentStatus, Alert, AlertVariant, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ComposerStatus,
-    ConfigPicker, ContextUsage, Conversation, IconName, MessageScrollerState, QuestionEvent, QuestionFormState,
-    Toolbar,
+    ConfigMenu, ContextUsage, Conversation, DocumentHead, DropdownMenu, IconName, Menu, MenuItem, MessageScrollerState,
+    QuestionEvent, QuestionFormState,
     tokens::{ControlSize, Space, Width},
 };
 use gpui_kit::prelude::*;
@@ -22,6 +22,7 @@ use gpui_kit::{
     Context, Entity, EventEmitter, Role, SharedString, Subscription, Task, TestSupportExt as _, Window, div,
 };
 
+use super::background::SessionBackground;
 use super::changes::SessionChanges;
 use super::conversation::{self, ConvRow};
 use super::details::{context_said, cost_said};
@@ -87,6 +88,8 @@ pub struct SessionPanel {
     view: SessionView,
     /// What its worktree changed.
     changes: Entity<SessionChanges>,
+    /// What it runs in the background, above its composer.
+    background: Entity<SessionBackground>,
     /// The last push the user asked for, done.
     pushed: Option<gargouille_model::agent::Pushed>,
     subscriptions: Vec<Subscription>,
@@ -143,6 +146,10 @@ impl SessionPanel {
             let model = model.clone();
             cx.new(|cx| SessionChanges::new(model, cx))
         };
+        let background = {
+            let (engine, model) = (Arc::clone(&engine), model.clone());
+            cx.new(|cx| SessionBackground::new(engine, model, cx))
+        };
         let subscriptions = vec![
             cx.observe_in(&model, window, |panel, _, window, cx| panel.model_changed(window, cx)),
             cx.subscribe_in(
@@ -196,6 +203,7 @@ impl SessionPanel {
             cancelling_subagent: None,
             view: SessionView::Conversation,
             changes,
+            background,
             pushed: None,
             subscriptions,
         };
@@ -627,22 +635,83 @@ impl SessionPanel {
         cx.notify();
     }
 
-    /// The config options' pickers, in the agent's order (those about the model by it).
-    fn config_pickers(&self, cx: &mut Context<Self>) -> Vec<ConfigPicker> {
-        let options = ordered(self.model.read(cx).config_options());
-        options
+    /// The agent and its model, on one picker of the model's values: none when the agent offers
+    /// no model to choose.
+    fn model_picker(&self, cx: &mut Context<Self>) -> Option<DropdownMenu> {
+        let option = self
+            .model
+            .read(cx)
+            .config_options()
+            .iter()
+            .find(|option| is_model(option))?
+            .clone();
+        let ConfigKind::Select { current, options } = option.kind else {
+            return None;
+        };
+        let value = choices(&options)
             .into_iter()
-            .map(|option| {
-                let (id, name) = (option.id.clone(), option.name.clone());
-                ConfigPicker::new(
-                    gpui_kit::ElementId::Name(format!("session-config-{id}").into()),
-                    option,
-                    cx.listener(move |panel, value: &ConfigValue, _, cx| {
-                        panel.set_config_option(id.clone(), name.clone(), value.clone(), cx);
+            .find(|choice| choice.value == current)
+            .map_or_else(|| option.name.clone(), |choice| choice.name.clone());
+        let said = rust_i18n::t!("session.config.agent_model", agent = self.agent, model = value).into_owned();
+        let (id, name) = (option.id.clone(), option.name.clone());
+        let panel = cx.entity().downgrade();
+        Some(DropdownMenu::new(
+            Button::new(gpui_kit::ElementId::Name(format!("session-config-{id}").into()), said)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+            move |_, _| {
+                let item = |choice: &ConfigChoice| {
+                    let (panel, id, name) = (panel.clone(), id.clone(), name.clone());
+                    let value = ConfigValue::Id(choice.value.clone());
+                    MenuItem::new(choice.name.clone())
+                        .checked(choice.value == current)
+                        .on_click(move |_, _, cx| {
+                            let _ = panel.update(cx, |panel, cx| {
+                                panel.set_config_option(id.clone(), name.clone(), value.clone(), cx);
+                            });
+                        })
+                };
+                match &options {
+                    ConfigChoices::Flat(values) => {
+                        values.iter().fold(Menu::new(), |menu, choice| menu.item(item(choice)))
+                    }
+                    ConfigChoices::Grouped(groups) => groups.iter().fold(Menu::new(), |menu, group| {
+                        group
+                            .options
+                            .iter()
+                            .fold(menu.header(group.name.clone()), |menu, choice| menu.item(item(choice)))
                     }),
-                )
-            })
-            .collect()
+                }
+            },
+        ))
+    }
+
+    /// Every config option but the model, in one menu: the choices as titled sections, the
+    /// switches after them. None when the agent offers no other.
+    fn settings_menu(&self, cx: &mut Context<Self>) -> Option<ConfigMenu> {
+        let options: Vec<ConfigOption> = ordered(self.model.read(cx).config_options())
+            .into_iter()
+            .filter(|option| !is_model(option))
+            .collect();
+        if options.is_empty() {
+            return None;
+        }
+        let names: HashMap<String, String> = options
+            .iter()
+            .map(|option| (option.id.clone(), option.name.clone()))
+            .collect();
+        let panel = cx.entity().downgrade();
+        Some(ConfigMenu::new(
+            "session-settings",
+            text("session.config.settings"),
+            options,
+            move |id, value, _, cx| {
+                let name = names.get(id).cloned().unwrap_or_else(|| id.to_owned());
+                let _ = panel.update(cx, |panel, cx| {
+                    panel.set_config_option(id.to_owned(), name, value.clone(), cx);
+                });
+            },
+        ))
     }
 
     /// How full the context is, when the agent said.
@@ -708,10 +777,8 @@ impl SessionPanel {
         }
     }
 
-    /// Where its agent stands, in a word: for the head of the page it shows in (its folder is
-    /// in the margin's details).
-    #[must_use]
-    pub fn agent_status(&self, cx: &gpui_kit::App) -> AgentStatus {
+    /// Where its agent stands, in a word: for the head of the page it shows in.
+    fn agent_status(&self, cx: &gpui_kit::App) -> AgentStatus {
         let model = self.model.read(cx);
         let status = model.summary().map_or(SessionStatus::Open, |summary| summary.status);
         // A prompt sent runs before its agent says so.
@@ -724,7 +791,35 @@ impl SessionPanel {
         AgentStatus::new("session-state", state, label)
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> Toolbar {
+    /// The head of the page it shows in, given `head` (with where its item lives, when it is
+    /// about one): its agent and its folder (in git: the repository and the branch), where its
+    /// agent stands, then its actions.
+    pub fn head(&self, head: DocumentHead, cx: &mut Context<Self>) -> DocumentHead {
+        let mut head = head.part(IconName::Bot, self.agent.clone());
+        if let Some(summary) = self.model.read(cx).summary() {
+            head = match self.model.read(cx).worktree() {
+                Some(worktree) => head.part(IconName::FolderGit2, worktree.repository.clone()).part(
+                    IconName::GitBranch,
+                    worktree
+                        .branch
+                        .clone()
+                        .map_or_else(|| text("session.details.in_clone"), SharedString::from),
+                ),
+                None => head.part(
+                    IconName::Folder,
+                    summary.folder.file_name().map_or_else(
+                        || summary.folder.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    ),
+                ),
+            };
+        }
+        head.status(self.agent_status(cx)).trailing(self.render_actions(cx))
+    }
+
+    /// Its actions, at the end of its head: in git, what it shows and its push; then rename,
+    /// done, close, delete.
+    fn render_actions(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let in_git = {
             let model = self.model.read(cx);
             !model.is_subagent() && model.worktree().is_some()
@@ -759,24 +854,32 @@ impl SessionPanel {
                 .size(ControlSize::Sm)
                 .on_click(move |_, window, cx| act(&engine, key, title.clone(), done, action, window, cx))
         };
-        let mut toolbar = Toolbar::new("session-toolbar", text("session.toolbar"))
+        // A group of its own, for assistive technology: the head is the page's banner.
+        let mut toolbar = div()
+            .id("session-toolbar")
+            .test_support()
+            .role(Role::Toolbar)
+            .aria_label(text("session.toolbar"))
+            .flex()
+            .items_center()
+            .gap(Space::Xs)
             .when_some(git, |toolbar, ([conversation, changes], push)| {
-                toolbar.start(conversation).start(changes).end(push)
+                toolbar.child(conversation).child(changes).child(push)
             })
-            .end(act(
+            .child(act(
                 "session-rename",
                 IconName::FilePen,
                 text("session.rename"),
                 SessionAction::Rename,
             ))
-            .end(act(
+            .child(act(
                 "session-done",
                 if done { IconName::Undo2 } else { IconName::Check },
                 text(if done { "session.not_done" } else { "session.done" }),
                 SessionAction::ToggleDone,
             ));
         if open {
-            toolbar = toolbar.end(act(
+            toolbar = toolbar.child(act(
                 "session-close",
                 IconName::CircleX,
                 text("session.close"),
@@ -784,7 +887,7 @@ impl SessionPanel {
             ));
         }
         if cancellable {
-            toolbar = toolbar.end(
+            toolbar = toolbar.child(
                 Button::icon(
                     "session-cancel-subagent",
                     IconName::CircleX,
@@ -797,19 +900,21 @@ impl SessionPanel {
             );
         }
         if child.is_some() {
-            return toolbar;
+            return toolbar.into_any_element();
         }
         let checking = super::checking_delete(key, cx);
-        toolbar.end(
-            act(
-                "session-delete",
-                IconName::Trash,
-                text("session.delete"),
-                SessionAction::Delete,
+        toolbar
+            .child(
+                act(
+                    "session-delete",
+                    IconName::Trash,
+                    text("session.delete"),
+                    SessionAction::Delete,
+                )
+                .loading(checking)
+                .disabled(checking),
             )
-            .loading(checking)
-            .disabled(checking),
-        )
+            .into_any_element()
     }
 
     /// What the last push did: the branch pushed to, the pull request opened (which opens in
@@ -926,8 +1031,11 @@ impl Render for SessionPanel {
         )
         .hint(text("session.composer.hint"))
         .status(status);
-        for picker in self.config_pickers(cx) {
-            composer = composer.setting(picker);
+        if let Some(picker) = self.model_picker(cx) {
+            composer = composer.agent(picker);
+        }
+        if let Some(menu) = self.settings_menu(cx) {
+            composer = composer.setting(menu);
         }
         if let Some(usage) = self.usage(cx) {
             composer = composer.usage(usage);
@@ -942,7 +1050,6 @@ impl Render for SessionPanel {
             .size_full()
             .flex()
             .flex_col()
-            .child(self.render_toolbar(cx))
             .child(div().flex_1().min_h_0().map(|center| match changes {
                 Some(changes) => center.child(changes),
                 None => center.child(conversation),
@@ -971,7 +1078,9 @@ impl Render for SessionPanel {
                             ))
                     }))
                     .children(pushed)
-                    .when(self.view == SessionView::Conversation, |bottom| bottom.child(composer)),
+                    .when(self.view == SessionView::Conversation, |bottom| {
+                        bottom.child(self.background.clone()).child(composer)
+                    }),
             )
     }
 }
@@ -1004,10 +1113,22 @@ fn ordered(options: &[ConfigOption]) -> Vec<ConfigOption> {
     ordered
 }
 
+/// Whether `option` chooses the model: it has a picker of its own.
+fn is_model(option: &ConfigOption) -> bool {
+    option.category == Some(ConfigCategory::Model) && matches!(option.kind, ConfigKind::Select { .. })
+}
+
+/// Every value of an option, groups flattened.
+fn choices(options: &ConfigChoices) -> Vec<&ConfigChoice> {
+    match options {
+        ConfigChoices::Flat(choices) => choices.iter().collect(),
+        ConfigChoices::Grouped(groups) => groups.iter().flat_map(|group| &group.options).collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gargouille_model::agent::ConfigKind;
 
     fn option(id: &str, category: Option<ConfigCategory>) -> ConfigOption {
         ConfigOption {

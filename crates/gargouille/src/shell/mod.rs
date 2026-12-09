@@ -1289,9 +1289,10 @@ impl Shell {
                     .description(text("center.none.description")),
             ),
         };
-        // Where its agent stands, at the head's end, as the frame's mockups show it.
+        // Its session's agent, folder, state and actions, after where its item lives, as the
+        // frame's mockups show them.
         if let Some(conversation) = self.tabs.active().and_then(OpenTab::conversation) {
-            head = head.status(conversation.panel.read(cx).agent_status(cx));
+            head = conversation.panel.update(cx, |panel, cx| panel.head(head, cx));
         }
         div()
             .id("center")

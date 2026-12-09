@@ -1,0 +1,210 @@
+# What is too slow to wait for on every pull request, run on main every night and on demand:
+# Windows and macOS, the packaged apps, the update end-to-end test, the Flatpak, cargo-deny and
+# the link check. A failure opens (or comments on) one issue labelled `nightly-failure`.
+# ci.yml keeps the fast Linux checks. docs/testing.md
+name: Nightly
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+# No job saves a Rust cache: the repository's 10 GB belong to ci.yml's caches on main.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache-save-if: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest
+      - name: Clippy
+        run: cargo clippy --profile ci --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Tests
+        run: cargo nextest run --cargo-profile ci --workspace --all-features --locked
+
+  release-channel:
+    name: release channel (ubuntu-26.04)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Linux libraries for gpui
+        uses: awalsh128/cache-apt-pkgs-action@e229f87d784465340debff6031d8a0debd72b2ee # v2.0.3
+        with:
+          packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1
+          version: "1"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache-save-if: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest
+      # ci.yml tests with `--all-features`, which turns on `e2e-key`: the release channel's own
+      # tests run without it.
+      - name: Tests, default features (the release channel)
+        run: cargo nextest run --cargo-profile ci --workspace --locked
+      - name: The end-to-end key cannot reach a release build
+        shell: bash
+        # It must fail, and for that reason, not another.
+        run: |
+          if cargo check --release --locked -p gargouille-update --features e2e-key > guard.log 2>&1; then
+            echo "::error::a release build with the e2e-key feature compiled"
+            exit 1
+          fi
+          grep -q "must never reach a release build" guard.log || { cat guard.log; exit 1; }
+
+  smoke:
+    name: smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache-save-if: false
+      - name: The packaged app installs, starts and opens its window
+        run: cargo xtask smoke --packaged --profile ci
+
+  update:
+    name: update (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache-save-if: false
+      - name: An installed 0.0.1 updates itself to 0.0.2, and refuses bad packages
+        run: cargo xtask update-e2e
+
+  flatpak:
+    name: flatpak
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Plain apt: cache-apt-pkgs-action runs maintainer scripts outside dpkg, and flatpak's refuse
+      # that (DPKG_MAINTSCRIPT_NAME). No maintained action installs it with its scripts.
+      - name: Flatpak
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends flatpak flatpak-builder elfutils
+      - name: Flatpak runtime, SDK and builder
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/flatpak
+          key: flatpak-${{ hashFiles('flatpak/*.yml') }}
+          restore-keys: flatpak-
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache-save-if: false
+      - name: Build, lint, install and run the Flatpak
+        run: cargo xtask flatpak
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gargouille-flatpak
+          path: target/flatpak/gargouille.flatpak
+          retention-days: 7
+
+  deny:
+    name: dependencies
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dependencies (licences, advisories, sources)
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+
+  links:
+    name: links
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Links
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: --config lychee.toml --no-progress './**/*.md'
+          format: detailed
+          output: ${{ runner.temp }}/lychee.md
+          jobSummary: true
+
+  report:
+    name: report
+    needs: [test, release-channel, smoke, update, flatpak, deny, links]
+    # A job GitHub cancelled (macOS runners, #285) is not a failure of ours.
+    if: failure()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or comment on the nightly-failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          gh label create nightly-failure --color B60205 --description "The nightly workflow failed" --force
+          body="The [nightly run]($RUN_URL) failed on $SHA."
+          issue=$(gh issue list --label nightly-failure --state open --limit 1 --json number --jq '.[0].number')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "Nightly CI failed" --label nightly-failure --body "$body Close this issue once main is green again."
+          fi

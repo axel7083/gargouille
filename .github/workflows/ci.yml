@@ -1,3 +1,5 @@
+# The checks every pull request waits for: Linux only, kept short. Windows, macOS, the packaged
+# apps, the update test, the Flatpak, cargo-deny and the link check run in nightly.yml.
 name: CI
 
 on:
@@ -31,7 +33,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Linux libraries for gpui
-        if: runner.os == 'Linux'
         uses: awalsh128/cache-apt-pkgs-action@e229f87d784465340debff6031d8a0debd72b2ee # v2.0.3
         with:
           packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1
@@ -41,8 +42,6 @@ jobs:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format
         run: cargo fmt --check
-      - name: Dependencies (licences, advisories, sources)
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
       # typos through install-action (checksums, retried downloads): crate-ci/typos downloads its
       # binary with a single wget and failed on GitHub's asset server (HTTP 618).
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
@@ -64,13 +63,6 @@ jobs:
         run: cargo xtask check-deps
       - name: Sizes from the design tokens, components from gargouille-ui
         run: cargo xtask check-ui
-      - name: Links
-        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
-        with:
-          args: --config lychee.toml --no-progress './**/*.md'
-          format: detailed
-          output: ${{ runner.temp }}/lychee.md
-          jobSummary: true
 
   dependency-review:
     name: dependency review
@@ -89,12 +81,8 @@ jobs:
           fail-on-severity: low
 
   test:
-    name: test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-26.04, windows-2025]
-    runs-on: ${{ matrix.os }}
+    name: test (ubuntu-26.04)
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -103,7 +91,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Linux libraries for gpui
-        if: runner.os == 'Linux'
         uses: awalsh128/cache-apt-pkgs-action@e229f87d784465340debff6031d8a0debd72b2ee # v2.0.3
         with:
           packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1
@@ -118,20 +105,6 @@ jobs:
         run: cargo clippy --profile ci --workspace --all-targets --all-features --locked -- -D warnings
       - name: Tests
         run: cargo nextest run --cargo-profile ci --workspace --all-features --locked
-      # `--all-features` turns on `e2e-key`: the release channel's own tests run without it.
-      - name: Tests, default features (the release channel)
-        if: runner.os == 'Linux'
-        run: cargo nextest run --cargo-profile ci --workspace --locked
-      - name: The end-to-end key cannot reach a release build
-        if: runner.os == 'Linux'
-        shell: bash
-        # It must fail, and for that reason, not another.
-        run: |
-          if cargo check --release --locked -p gargouille-update --features e2e-key > guard.log 2>&1; then
-            echo "::error::a release build with the e2e-key feature compiled"
-            exit 1
-          fi
-          grep -q "must never reach a release build" guard.log || { cat guard.log; exit 1; }
 
   visual:
     name: visual
@@ -163,55 +136,7 @@ jobs:
           retention-days: 14
 
   smoke:
-    name: smoke (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-26.04, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Linux libraries for gpui, a virtual display, software Vulkan
-        if: runner.os == 'Linux'
-        uses: awalsh128/cache-apt-pkgs-action@e229f87d784465340debff6031d8a0debd72b2ee # v2.0.3
-        with:
-          packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1 xvfb mesa-vulkan-drivers
-          version: "1"
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-        with:
-          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: The app starts and opens its window (Linux, on Xvfb)
-        if: runner.os == 'Linux'
-        run: xvfb-run --auto-servernum cargo xtask smoke --profile ci
-      - name: The packaged app installs, starts and opens its window
-        if: runner.os != 'Linux'
-        run: cargo xtask smoke --packaged --profile ci
-
-  update:
-    name: update (macos-26)
-    # Skipped for now, with macOS in the matrices above: slow, and cancelled by GitHub (#285).
-    if: false
-    runs-on: macos-26
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-        with:
-          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: An installed 0.0.1 updates itself to 0.0.2, and refuses bad packages
-        run: cargo xtask update-e2e
-
-  flatpak:
-    name: flatpak
+    name: smoke (ubuntu-26.04)
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
@@ -220,23 +145,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Plain apt: cache-apt-pkgs-action runs maintainer scripts outside dpkg, and flatpak's refuse
-      # that (DPKG_MAINTSCRIPT_NAME). No maintained action installs it with its scripts.
-      - name: Flatpak
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends flatpak flatpak-builder elfutils
-      - name: Flatpak runtime, SDK and builder
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Linux libraries for gpui, a virtual display, software Vulkan
+        uses: awalsh128/cache-apt-pkgs-action@e229f87d784465340debff6031d8a0debd72b2ee # v2.0.3
         with:
-          path: ~/.local/share/flatpak
-          key: flatpak-${{ hashFiles('flatpak/*.yml') }}
-          restore-keys: flatpak-
+          packages: libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libzstd-dev libvulkan1 xvfb mesa-vulkan-drivers
+          version: "1"
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build, lint, install and run the Flatpak
-        run: cargo xtask flatpak
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: gargouille-flatpak
-          path: target/flatpak/gargouille.flatpak
-          retention-days: 7
+      - name: The app starts and opens its window (Linux, on Xvfb)
+        run: xvfb-run --auto-servernum cargo xtask smoke --profile ci

@@ -43,10 +43,14 @@ cargo xtask check-deps
 cargo xtask check-ui
 ```
 
-CI ([`ci.yml`](.github/workflows/ci.yml)) runs them on every pull request: clippy and the tests on
-Linux and Windows (macOS is skipped for now, [#285](https://github.com/axel7083/gargouille/issues/285)); the [visual tests](docs/testing.md) on Linux; formatting, `cargo deny`, spelling ([typos](https://github.com/crate-ci/typos)),
-workflow analysis ([zizmor](https://docs.zizmor.sh)), rustdoc with `-D warnings` and a link check
-([lychee](https://lychee.cli.rs), `lychee.toml`) on Linux.
+CI ([`ci.yml`](.github/workflows/ci.yml)) runs on every pull request, on Linux only, to keep it
+short: clippy and the tests with every feature, the [visual tests](docs/testing.md), the smoke
+test, formatting, spelling ([typos](https://github.com/crate-ci/typos)), workflow analysis
+([zizmor](https://docs.zizmor.sh)) and rustdoc with `-D warnings`. The rest runs on `main` every
+night and on demand ([`nightly.yml`](.github/workflows/nightly.yml)): clippy and the tests on
+Windows and macOS, the tests with the default features (the release channel), the packaged apps'
+smoke and update tests, the Flatpak, `cargo deny` and a link check ([lychee](https://lychee.cli.rs),
+`lychee.toml`). A failed night opens an issue labelled `nightly-failure`.
 
 CI builds with the `ci` profile (`Cargo.toml`): no debug info and no optimisation, which keeps cold
 builds and caches small; `Swatinem/rust-cache` (through the toolchain action) restores `target/`

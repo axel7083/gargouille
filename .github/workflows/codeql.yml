@@ -1,10 +1,9 @@
-# CodeQL code scanning: the Rust code and the workflows. Results in Security → Code scanning.
+# CodeQL code scanning: the Rust code and the workflows, on every change to main (not on pull
+# requests, to keep their CI short) and weekly. Results in Security → Code scanning.
 name: CodeQL
 
 on:
   push:
-    branches: [main]
-  pull_request:
     branches: [main]
   schedule:
     - cron: "41 4 * * 1"
@@ -16,9 +15,6 @@ jobs:
     name: codeql (${{ matrix.language }})
     runs-on: ubuntu-26.04
     timeout-minutes: 30
-    # A fork's pull request gets a read-only token: its results could not be uploaded. Forks are
-    # analysed once merged (push) and weekly.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: read
       security-events: write

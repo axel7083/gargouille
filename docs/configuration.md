@@ -35,6 +35,7 @@ version does not know are logged and left out.
 ```toml
 version = 1
 on_close = "ask"            # closing the main window: "ask" (the first close asks), "keep-running", "quit"
+tray = true                 # the icon in the system tray, while Gargouille runs
 ```
 
 Closing the window with `keep-running`, Gargouille goes on in the background: it keeps syncing,
@@ -42,6 +43,13 @@ the agents keep working, and what needs the user arrives as a system notificatio
 opens the window on it. Quitting is explicit (the menu, the shortcut), and asks first while agents
 work. The first close asks which, with "Don't ask again" ticked: the answer is written here. Started
 again while it runs, Gargouille brings the window of the one running forward.
+
+The tray icon has a dot while something needs the user. Its native menu says how many things need
+the user and how many agents work; lists what needs the user, each item with Open, Mark done,
+Move to Later and Open in the browser; the agents working; pausing notifications for an hour or
+eight (what the agents ask still shows); Sync now, Open and Quit. On Linux it is a
+StatusNotifierItem: KDE shows it, GNOME with the AppIndicator extension only (the Flatpak may talk to
+`org.kde.StatusNotifierWatcher`). Where the desktop shows none, the first close says so.
 
 Without the file, closing asks. A file without a `version`, with one there is none of, of another
 shape, or written by a newer Gargouille (its `version` is read first) is not read: Gargouille goes

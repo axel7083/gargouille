@@ -6,14 +6,17 @@
 //! click on a notification, the tray, or Gargouille started again opens the window anew. Quitting
 //! is explicit, and asks first while agents work.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gargouille_engine::Engine;
-use gargouille_model::ItemKey;
+use gargouille_engine::{Engine, Origin};
 use gargouille_model::agent::{SessionKey, SessionState, SessionStatus};
+use gargouille_model::{Care, ItemKey};
+use gargouille_platform::desktop::Asked;
 use gargouille_platform::instance::Instance;
+use gargouille_platform::tray::Tray;
 use gargouille_ui::tokens::{Space, Typography, TypographyExt as _};
 use gargouille_ui::{Checkbox, Dialog, Label, open_dialog};
 use gpui_kit::prelude::*;
@@ -23,7 +26,9 @@ use gpui_kit::{
 };
 
 use crate::notifications::{NotificationSettings, NotificationsFile, OnClose};
+use crate::shell::{Place, Shell};
 use crate::state::{Ask, Bridge, Interrupt};
+use crate::tray::{self, TrayAction};
 use crate::{Setup, Workspace, text};
 
 /// How often a running Gargouille looks for another one's request to open its window.
@@ -50,6 +55,10 @@ pub struct Background {
     told: Vec<(SharedString, Told)>,
     /// Whether the desktop shows Gargouille's tray icon now.
     tray_shown: bool,
+    /// The tray icon, while `notifications.toml` wants one and the platform gave it.
+    tray: Option<TrayHost>,
+    /// Until when what can wait is not told.
+    paused_until: Option<Instant>,
     /// Work started for the user: opening what a notification told, asking before quitting.
     work: Vec<Task<()>>,
     /// Looking for another Gargouille's request to open the window.
@@ -80,6 +89,16 @@ struct Running {
     engine: Arc<Engine>,
     bridge: Entity<Bridge>,
     _interrupts: Subscription,
+    /// The tray's menu follows the inbox, the sessions and the status.
+    _tray: Vec<Subscription>,
+}
+
+/// The tray icon and what its menu's entries do.
+struct TrayHost {
+    tray: Box<dyn Tray>,
+    actions: HashMap<String, TrayAction>,
+    /// What the user chooses in it.
+    _chosen: Task<()>,
 }
 
 /// What a click on a system notification opens.
@@ -121,6 +140,8 @@ impl Background {
                 opening: None,
                 told: Vec::new(),
                 tray_shown: false,
+                tray: None,
+                paused_until: None,
                 work: Vec::new(),
                 instance: None,
                 last_engine: std::sync::Weak::new(),
@@ -136,6 +157,7 @@ impl Background {
                 _window_closed: window_closed,
             };
             background.start_engine(cx);
+            background.update_tray(cx);
             background
         });
         cx.set_global(Installed(background.clone()));
@@ -168,10 +190,21 @@ impl Background {
                 self.last_engine = Arc::downgrade(&engine);
                 let bridge = Bridge::new(Arc::clone(&engine), cx);
                 let interrupts = cx.subscribe(&bridge, |this, bridge, interrupt, cx| this.tell(&bridge, interrupt, cx));
+                let (inbox, sessions, status) = {
+                    let read = bridge.read(cx);
+                    (read.inbox().clone(), read.sessions().clone(), read.status().clone())
+                };
+                let tray = vec![
+                    cx.observe(&bridge, |this, _, cx| this.refresh_tray(cx)),
+                    cx.observe(&inbox, |this, _, cx| this.refresh_tray(cx)),
+                    cx.observe(&sessions, |this, _, cx| this.refresh_tray(cx)),
+                    cx.observe(&status, |this, _, cx| this.refresh_tray(cx)),
+                ];
                 Ok(Running {
                     engine,
                     bridge,
                     _interrupts: interrupts,
+                    _tray: tray,
                 })
             }
             Err(error) => {
@@ -231,7 +264,170 @@ impl Background {
         if let Err(error) = self.notifications.save(settings) {
             tracing::warn!("cannot write {}: {error}", self.notifications.path().display());
         }
+        self.update_tray(cx);
         cx.notify();
+    }
+
+    /// Shows the tray icon when `notifications.toml` wants one, or takes it away; then what the
+    /// desktop shows of it.
+    fn update_tray(&mut self, cx: &mut Context<Self>) {
+        if !self.notifications().tray {
+            self.tray = None;
+            self.tray_shown = false;
+            return;
+        }
+        if self.tray.is_none() {
+            let (sender, mut chosen) = futures::channel::mpsc::unbounded();
+            let desktop = Arc::clone(&self.setup.desktop);
+            let tray = desktop.tray(
+                &text("app.name"),
+                Box::new(move |id| {
+                    let _ = sender.unbounded_send(id);
+                }),
+            );
+            match tray {
+                Ok(tray) => {
+                    let follow = cx.spawn(async move |this, cx| {
+                        while let Some(id) = futures::StreamExt::next(&mut chosen).await {
+                            if this.update(cx, |this, cx| this.chosen(id.as_deref(), cx)).is_err() {
+                                return;
+                            }
+                        }
+                    });
+                    self.tray = Some(TrayHost {
+                        tray,
+                        actions: HashMap::new(),
+                        _chosen: follow,
+                    });
+                    // Whether the desktop shows it: asked off this thread (a bus call on Linux).
+                    let shown = off_the_ui(desktop.tray_shown());
+                    let asked = cx.spawn(async move |this, cx| {
+                        let shown = shown.await.unwrap_or(false);
+                        let _ = this.update(cx, |this, _| this.tray_shown = shown && this.tray.is_some());
+                    });
+                    self.keep(asked);
+                }
+                Err(error) => {
+                    tracing::warn!("no tray icon: {error}");
+                    return;
+                }
+            }
+        }
+        self.refresh_tray(cx);
+    }
+
+    /// The tray's menu says what runs now.
+    fn refresh_tray(&mut self, cx: &mut Context<Self>) {
+        let paused = self.paused(Instant::now());
+        let Some(host) = &mut self.tray else { return };
+        let Ok(running) = &self.engine else { return };
+        let (menu, actions) = tray::menu(running.bridge.read(cx), &running.engine, paused, cx);
+        host.actions = actions;
+        if let Err(error) = host.tray.show(&menu) {
+            tracing::warn!("the tray icon: {error}");
+        }
+    }
+
+    /// Whether what can wait is not told at `now`.
+    fn paused(&self, now: Instant) -> bool {
+        self.paused_until.is_some_and(|until| now < until)
+    }
+
+    /// The user chose `id` in the tray's menu, or clicked the icon (`None`).
+    fn chosen(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        let action = match id {
+            None => Some(TrayAction::Open),
+            Some(id) => self.tray.as_ref().and_then(|host| host.actions.get(id).cloned()),
+        };
+        let Some(action) = action else { return };
+        let engine = self.engine().cloned();
+        match action {
+            TrayAction::Open => cx.defer(Self::open_window),
+            TrayAction::Inbox => {
+                let this = cx.entity();
+                cx.defer(move |cx| {
+                    Self::open_on(&this, cx, |shell, _, cx| shell.show(Place::Inbox, cx));
+                });
+            }
+            TrayAction::Sync => {
+                if let Some(engine) = engine {
+                    engine.sync_now();
+                }
+            }
+            TrayAction::Quit => Self::quit(cx),
+            TrayAction::Pause(minutes) => {
+                self.paused_until = Some(Instant::now() + Duration::from_secs(minutes * 60));
+                // The menu says when it is over.
+                let over = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(minutes * 60)).await;
+                    let _ = this.update(cx, |this, cx| this.refresh_tray(cx));
+                });
+                self.keep(over);
+                self.refresh_tray(cx);
+            }
+            TrayAction::Resume => {
+                self.paused_until = None;
+                self.refresh_tray(cx);
+            }
+            TrayAction::OpenItem(key) => {
+                let this = cx.entity();
+                cx.defer(move |cx| {
+                    Self::open_on(&this, cx, move |shell, window, cx| shell.open_item(key, window, cx));
+                });
+            }
+            TrayAction::Session(session) => {
+                let this = cx.entity();
+                cx.defer(move |cx| {
+                    Self::open_on(&this, cx, move |shell, window, cx| {
+                        shell.open_session(session, window, cx);
+                    });
+                });
+            }
+            TrayAction::Done(key) => {
+                if let Some(engine) = engine {
+                    self.keep_call(engine.mark_done(key, Origin::Click), cx);
+                }
+            }
+            TrayAction::Later(key) => {
+                if let Some(engine) = engine {
+                    self.keep_call(engine.move_to(key, Care::Later), cx);
+                }
+            }
+            TrayAction::Browser(url) => cx.open_url(&url),
+        }
+    }
+
+    /// Waits for an engine call made from the tray; a failure is logged, there may be no window
+    /// to show it in. What it changes shows through the bridge.
+    fn keep_call(&mut self, call: gargouille_engine::Handle<()>, cx: &mut Context<Self>) {
+        let waiting = cx.spawn(async move |_, _| {
+            if let Err(error) = call.await {
+                tracing::warn!("from the tray: {error}");
+            }
+        });
+        self.keep(waiting);
+    }
+
+    /// Opens the window (or brings it forward), then does `act` on its frame.
+    fn open_on(
+        this: &Entity<Self>,
+        cx: &mut App,
+        act: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+    ) {
+        let opening = Self::show_window(this, cx);
+        let opened = cx.spawn(async move |cx| {
+            let Ok((handle, workspace)) = opening.await else { return };
+            let _ = handle.update(cx, |_, window, cx| {
+                window.activate_window();
+                workspace.update(cx, |workspace, cx| {
+                    let Some(shell) = workspace.shell().cloned() else {
+                        return;
+                    };
+                    shell.update(cx, |shell, cx| act(shell, window, cx));
+                });
+            });
+        });
+        this.update(cx, |this, _| this.keep(opened));
     }
 
     /// Whether the desktop shows Gargouille's tray icon now.
@@ -427,6 +623,7 @@ impl Background {
         crate::live::install(None, cx);
         self.instance = None;
         self.opening = None;
+        self.tray = None;
         self.work.clear();
         cx.notify();
     }
@@ -441,6 +638,10 @@ impl Background {
     /// A click opens the window on it.
     fn tell(&mut self, bridge: &Entity<Bridge>, interrupt: &Interrupt, cx: &mut Context<Self>) {
         if self.in_the_window(cx) {
+            return;
+        }
+        // Paused, what can wait does; what an agent asks does not.
+        if matches!(interrupt, Interrupt::Item { .. }) && self.paused(Instant::now()) {
             return;
         }
         let (tag, title, body, told): (SharedString, SharedString, String, Told) = match interrupt {
@@ -520,25 +721,25 @@ impl Background {
             .find(|(tag, _)| *tag == response.tag)
             .map(|(_, told)| told.clone());
         cx.activate(true);
-        let opening = Self::show_window(&this, cx);
-        let opened = cx.spawn(async move |cx| {
-            let Ok((handle, workspace)) = opening.await else { return };
-            let _ = handle.update(cx, |_, window, cx| {
-                window.activate_window();
-                let Some(told) = told else { return };
-                workspace.update(cx, |workspace, cx| {
-                    let Some(shell) = workspace.shell().cloned() else {
-                        return;
-                    };
-                    shell.update(cx, |shell, cx| match told {
-                        Told::Item(key) => shell.open_item(key, window, cx),
-                        Told::Session(session) => shell.open_asking(session, window, cx),
-                    });
-                });
-            });
+        Self::open_on(&this, cx, move |shell, window, cx| match told {
+            Some(Told::Item(key)) => shell.open_item(key, window, cx),
+            Some(Told::Session(session)) => shell.open_asking(session, window, cx),
+            None => {}
         });
-        this.update(cx, |this, _| this.keep(opened));
     }
+}
+
+/// Resolves with what `asked` answers, awaited on a thread of its own (a bus call may block a
+/// while); `None` when that thread could not start.
+async fn off_the_ui<T: Send + 'static>(asked: Asked<T>) -> Option<T> {
+    let (answer, answered) = futures::channel::oneshot::channel();
+    std::thread::Builder::new()
+        .name("desktop".to_owned())
+        .spawn(move || {
+            let _ = answer.send(futures::executor::block_on(asked));
+        })
+        .ok()?;
+    answered.await.ok()
 }
 
 /// `text` safe in a notification body, which some daemons read as markup.
@@ -602,7 +803,11 @@ fn ask_on_close(this: Entity<Background>, window: &mut Window, cx: &mut App) {
 /// Writes what closing does from now on.
 fn remember_on_close(this: &WeakEntity<Background>, on_close: OnClose, cx: &mut App) {
     let _ = this.update(cx, |this, cx| {
-        this.set_notifications(NotificationSettings { on_close }, cx);
+        let settings = NotificationSettings {
+            on_close,
+            ..this.notifications()
+        };
+        this.set_notifications(settings, cx);
     });
 }
 

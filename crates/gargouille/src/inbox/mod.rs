@@ -756,6 +756,7 @@ mod tests {
             group: None,
             moved: false,
             done,
+            url: None,
         }
     }
 

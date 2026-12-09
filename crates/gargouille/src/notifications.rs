@@ -25,10 +25,21 @@ pub enum OnClose {
 }
 
 /// What `notifications.toml` says.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotificationSettings {
     /// What closing the window does.
     pub on_close: OnClose,
+    /// Its icon in the system tray, while it runs.
+    pub tray: bool,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            on_close: OnClose::Ask,
+            tray: true,
+        }
+    }
 }
 
 impl NotificationSettings {
@@ -44,6 +55,7 @@ impl NotificationSettings {
 #[derive(Deserialize)]
 struct File {
     on_close: Option<OnClose>,
+    tray: Option<bool>,
     /// Anything else (`version` included, read first): a newer version's additions, or a typo.
     #[serde(flatten)]
     other: toml::Table,
@@ -100,6 +112,7 @@ impl NotificationSettings {
         Ok((
             Self {
                 on_close: file.on_close.unwrap_or(defaults.on_close),
+                tray: file.tray.unwrap_or(defaults.tray),
             },
             warnings,
         ))
@@ -110,6 +123,7 @@ impl NotificationSettings {
     fn apply(self, document: &mut toml_edit::DocumentMut) {
         document["version"] = toml_edit::value(i64::from(NOTIFICATIONS_VERSION));
         document["on_close"] = toml_edit::value(self.on_close.as_str());
+        document["tray"] = toml_edit::value(self.tray);
     }
 
     /// The text of a new `notifications.toml` for these settings.
@@ -268,8 +282,10 @@ mod tests {
         let defaults = NotificationSettings::default();
         assert_eq!(defaults.on_close, OnClose::Ask);
         assert!(defaults.keeps_running());
+        assert!(defaults.tray, "the tray icon shows unless turned off");
         let quits = NotificationSettings {
             on_close: OnClose::Quit,
+            ..defaults
         };
         assert!(!quits.keeps_running());
     }
@@ -285,6 +301,7 @@ mod tests {
         );
         let changed = NotificationSettings {
             on_close: OnClose::Quit,
+            tray: false,
         };
         let written = changed.to_toml();
         assert!(written.starts_with("version = 1\n"), "{written}");
@@ -314,6 +331,7 @@ mod tests {
         let mut file = NotificationsFile::load(path.clone());
         let quit = NotificationSettings {
             on_close: OnClose::Quit,
+            ..NotificationSettings::default()
         };
         file.save(quit).unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
@@ -335,6 +353,7 @@ mod tests {
         std::fs::write(path.parent().unwrap(), "").unwrap();
         let quit = NotificationSettings {
             on_close: OnClose::Quit,
+            ..NotificationSettings::default()
         };
         assert!(file.save(quit).is_err());
         assert_eq!(file.settings(), quit, "it holds for this run");
@@ -354,6 +373,7 @@ mod tests {
         assert_eq!(file.settings(), NotificationSettings::default());
         let quit = NotificationSettings {
             on_close: OnClose::Quit,
+            ..NotificationSettings::default()
         };
         assert!(file.save(quit).is_err(), "not this version's to write");
         assert_eq!(file.settings(), quit, "it holds for this run");

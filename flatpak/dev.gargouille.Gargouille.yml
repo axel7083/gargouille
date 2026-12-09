@@ -12,6 +12,8 @@ finish-args:
   - --socket=fallback-x11
   - --device=dri
   - --share=ipc
+  # The tray icon (StatusNotifierItem): registering with the desktop's watcher.
+  - --talk-name=org.kde.StatusNotifierWatcher
 modules:
   - name: gargouille
     buildsystem: simple

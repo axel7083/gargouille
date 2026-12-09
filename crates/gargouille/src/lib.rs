@@ -29,6 +29,7 @@ mod setup;
 pub mod shell;
 pub mod state;
 pub mod status;
+pub mod tray;
 pub mod ui_state;
 pub mod update;
 pub mod views;

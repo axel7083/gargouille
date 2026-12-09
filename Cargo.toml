@@ -16,6 +16,9 @@ publish = false
 # with tokio).
 agent-client-protocol = "5.6"
 anyhow = "1"
+# Linux: the session bus (whether a tray is shown) and the desktop portals, through the version and
+# runtime oo7 already uses.
+ashpd = { version = "0.14", default-features = false, features = ["async-io"] }
 base64 = "0.23"
 # A git revision for the updater's version-in-signature check (anti-rollback), not released yet.
 # The signing CLI in CI is installed from the same revision (docs/updates.md).
@@ -47,6 +50,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # The version and features gpui already uses on Linux: one oo7, and no tokio runtime needed.
 oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
 markdown = "1"
+# Decoding the tray icon: the version tray-icon and gpui already use.
+png = "0.18"
 # The version cargo-packager's updater verifies signatures with.
 minisign-verify = "0.3"
 regex = "1"
@@ -64,6 +69,8 @@ serde_json = "1"
 sha2 = "0.11"
 thiserror = "2"
 tokio = "1"
+# The tray icon and its native menu; on Linux over D-Bus (ksni), without GTK.
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 # Bridging tokio's pipes to the futures I/O traits the ACP SDK reads and writes.
 tokio-util = "0.7"
 toml = "1"

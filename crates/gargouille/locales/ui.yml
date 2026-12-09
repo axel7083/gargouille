@@ -612,6 +612,52 @@ background.and:
   en: "%{rest} and %{last}"
 background.quitting:
   en: Gargouille is quitting
+tray.needs.none:
+  en: Nothing needs you
+tray.needs.one:
+  en: 1 needs you
+tray.needs.other:
+  en: "%{count} need you"
+tray.working.one:
+  en: 1 agent working
+tray.working.other:
+  en: "%{count} agents working"
+tray.paused:
+  en: notifications paused
+tray.counted:
+  en: "%{label} (%{count})"
+tray.needs_you:
+  en: Needs you
+tray.agents:
+  en: Agents
+tray.inbox:
+  en: Open the inbox
+tray.item.open:
+  en: Open
+tray.item.done:
+  en: Mark done
+tray.item.later:
+  en: Move to Later
+tray.item.browser:
+  en: Open in the browser
+tray.pause:
+  en: Pause notifications
+tray.pause.hour:
+  en: For 1 hour
+tray.pause.hours:
+  en: For 8 hours
+tray.resume:
+  en: Resume notifications
+tray.sync:
+  en: Sync now
+tray.open:
+  en: Open Gargouille
+tray.quit:
+  en: Quit Gargouille
+tray.tooltip:
+  en: "%{name} · %{what}"
+tray.offline:
+  en: offline
 app.title_count:
   en: "%{name} (%{count})"
 status.connecting:

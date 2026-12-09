@@ -6,12 +6,14 @@
     reason = "a story's canvas is a fixed size, not part of the interface"
 )]
 
+use std::rc::Rc;
+
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Window, div, rems, size};
 
 use super::Story;
 use crate::tokens::Space;
-use crate::{Commit, CommitPicker, CommitSelection, PointPicker};
+use crate::{Commit, CommitPicker, CommitPickerLabels, CommitSelection, PointPicker};
 
 pub(super) fn stories() -> Vec<Story> {
     let story = |component, name, width: f32, height: f32, render| Story {
@@ -32,6 +34,23 @@ pub(super) fn stories() -> Vec<Story> {
         }),
         story("PointPicker", "point-picker", 44., 14., point_picker),
     ]
+}
+
+/// The picker's words, in English.
+pub(super) fn commit_picker_labels() -> CommitPickerLabels {
+    CommitPickerLabels {
+        all: "All commits".into(),
+        since_last_review: "Since your last review".into(),
+        choose: "Or choose".into(),
+        new: "New".into(),
+        menu: "Commits to review".into(),
+        commits: Rc::new(|count| match count {
+            1 => "1 commit".into(),
+            count => format!("{count} commits").into(),
+        }),
+        some: Rc::new(|some, count| format!("{some} of {count} commits").into()),
+        one: Rc::new(|sha| format!("Commit {sha}").into()),
+    }
 }
 
 /// The pull request's commits, oldest first.
@@ -59,7 +78,7 @@ fn at_end(element: impl IntoElement) -> AnyElement {
 
 fn commit_picker(id: &'static str, selection: CommitSelection, _: &mut Window, _: &mut App) -> AnyElement {
     at_end(
-        CommitPicker::new(id, tokio_commits())
+        CommitPicker::new(id, tokio_commits(), commit_picker_labels())
             .selection(selection)
             .last_reviewed(2, "4 Dec")
             .default_open(true),

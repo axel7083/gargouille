@@ -21,6 +21,36 @@ use crate::{
 type SelectionHandler = Rc<dyn Fn(&CommitSelection, &mut Window, &mut App)>;
 type PointHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 
+/// The words of a [`CommitPicker`], translated by its owner: counts too, so each language says
+/// them its own way.
+#[derive(Clone)]
+pub struct CommitPickerLabels {
+    /// "All commits".
+    pub all: SharedString,
+    /// "Since your last review".
+    pub since_last_review: SharedString,
+    /// Above the commits, to tick some: "Or choose".
+    pub choose: SharedString,
+    /// A commit made since your last review: "New".
+    pub new: SharedString,
+    /// The list's name: "Commits to review".
+    pub menu: SharedString,
+    /// A number of commits: "1 commit", "3 commits".
+    pub commits: Rc<dyn Fn(usize) -> SharedString>,
+    /// Some of them, of how many: "2 of 4 commits".
+    pub some: Rc<dyn Fn(usize, usize) -> SharedString>,
+    /// One of them, given its hash: "Commit 55c00d5".
+    pub one: Rc<dyn Fn(&str) -> SharedString>,
+}
+
+impl std::fmt::Debug for CommitPickerLabels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommitPickerLabels")
+            .field("all", &self.all)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A commit of a change: its short hash, its title, when (short, then in full).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commit {
@@ -91,21 +121,21 @@ impl CommitSelection {
         }
     }
 
-    /// What its button reads: "All commits · 4", "Since your last review · 1", "2 of 4
-    /// commits", or the one commit's hash.
+    /// What its button reads, in `labels`' words: "All commits · 4", "Since your last review ·
+    /// 1", "2 of 4 commits", or the one commit ("Commit 55c00d5").
     #[must_use]
-    pub fn label(&self, commits: &[Commit], reviewed: Option<usize>) -> String {
+    pub fn label(&self, commits: &[Commit], reviewed: Option<usize>, labels: &CommitPickerLabels) -> SharedString {
         let count = commits.len();
         match self {
-            Self::All => format!("All commits · {count}"),
+            Self::All => format!("{} · {count}", labels.all).into(),
             Self::SinceLastReview => {
-                format!("Since your last review · {}", self.commits(count, reviewed).len())
+                format!("{} · {}", labels.since_last_review, self.commits(count, reviewed).len()).into()
             }
             Self::Some(_) => {
                 let some = self.commits(count, reviewed);
                 match (some.len(), some.first()) {
-                    (1, Some(at)) => format!("Commit {}", commits[*at].sha),
-                    (picked, _) => format!("{picked} of {count} commits"),
+                    (1, Some(at)) => (labels.one)(&commits[*at].sha),
+                    (picked, _) => (labels.some)(picked, count),
                 }
             }
         }
@@ -165,17 +195,23 @@ pub struct CommitPicker {
     selection: CommitSelection,
     reviewed: Option<usize>,
     reviewed_when: Option<SharedString>,
+    labels: CommitPickerLabels,
     default_open: bool,
     size: ControlSize,
     on_change: Option<SelectionHandler>,
 }
 
 impl CommitPicker {
-    /// A picker of `commits`, oldest first, all of them chosen.
-    pub fn new(id: impl Into<ElementId>, commits: impl IntoIterator<Item = Commit>) -> Self {
+    /// A picker of `commits`, oldest first, all of them chosen, in `labels`' words.
+    pub fn new(
+        id: impl Into<ElementId>,
+        commits: impl IntoIterator<Item = Commit>,
+        labels: CommitPickerLabels,
+    ) -> Self {
         Self {
             id: id.into(),
             commits: Rc::new(commits.into_iter().collect()),
+            labels,
             selection: CommitSelection::All,
             reviewed: None,
             reviewed_when: None,
@@ -257,9 +293,50 @@ pub(super) fn mark(on: bool) -> gpui_kit::Div {
         .when(on, |mark| mark.child(Icon::new(IconName::Check).size(IconSize::Sm)))
 }
 
+/// A row that is the whole choice (All commits, Since your last review): its name, and a
+/// detail after it.
+struct WholeRow {
+    id: ElementId,
+    checked: bool,
+    label: SharedString,
+    detail: SharedString,
+}
+
+/// A whole choice's row: its tick, its name, its detail; read as "name, detail".
+fn whole_row<F: Fn(&mut Window, &mut App) + 'static>(
+    row: WholeRow,
+    roving: Roving,
+    on_click: F,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<F> {
+    let WholeRow {
+        id,
+        checked,
+        label,
+        detail,
+    } = row;
+    let (label_id, detail_id) = (child(&id, "label"), child(&id, "count"));
+    choice(
+        ChoiceRow {
+            id,
+            role: Role::MenuItemRadio,
+            checked,
+            label: format!("{label}, {detail}").into(),
+        },
+        roving,
+        on_click,
+        window,
+        cx,
+    )
+    .child(mark(checked))
+    .child(Label::new(label).id(label_id).flex_1())
+    .child(Label::secondary(detail).id(detail_id))
+}
+
 /// The popover's list.
 fn commit_menu(picker: &CommitPicker, dismiss: &PopoverDismiss, window: &mut Window, cx: &mut App) -> AnyElement {
-    let (id, commits, reviewed) = (&picker.id, &picker.commits, picker.reviewed);
+    let (id, commits, reviewed, labels) = (&picker.id, &picker.commits, picker.reviewed, &picker.labels);
     let count = commits.len();
     let selection = &picker.selection;
     let ticked = selection.commits(count, reviewed);
@@ -285,56 +362,40 @@ fn commit_menu(picker: &CommitPicker, dismiss: &PopoverDismiss, window: &mut Win
         .id(child(id, "menu"))
         .test_support()
         .role(Role::Menu)
-        .aria_label("Commits to review")
+        .aria_label(labels.menu.clone())
         .w(Width::Dialog)
         .flex()
         .flex_col()
         .gap(Space::Xxs)
-        .child(
-            choice(
-                ChoiceRow {
-                    id: ids[0].clone(),
-                    role: Role::MenuItemRadio,
-                    checked: all_on,
-                    label: format!("All commits, {count}").into(),
-                },
-                roving.next().expect("a row per id"),
-                take(CommitSelection::All),
-                window,
-                cx,
-            )
-            .child(mark(all_on))
-            .child(Label::new("All commits").id(child(id, "all-label")).flex_1())
-            .child(Label::secondary(count.to_string()).id(child(id, "all-count"))),
-        );
+        .child(whole_row(
+            WholeRow {
+                id: ids[0].clone(),
+                checked: all_on,
+                label: labels.all.clone(),
+                detail: count.to_string().into(),
+            },
+            roving.next().expect("a row per id"),
+            take(CommitSelection::All),
+            window,
+            cx,
+        ));
     if since.is_some() {
-        let on = *selection == CommitSelection::SinceLastReview;
         let when = picker.reviewed_when.clone().unwrap_or_default();
-        let detail = format!("{new} commit{} · {when}", if new == 1 { "" } else { "s" });
-        menu = menu.child(
-            choice(
-                ChoiceRow {
-                    id: ids[1].clone(),
-                    role: Role::MenuItemRadio,
-                    checked: on,
-                    label: format!("Since your last review, {detail}").into(),
-                },
-                roving.next().expect("a row per id"),
-                take(CommitSelection::SinceLastReview),
-                window,
-                cx,
-            )
-            .child(mark(on))
-            .child(
-                Label::new("Since your last review")
-                    .id(child(id, "since-label"))
-                    .flex_1(),
-            )
-            .child(Label::secondary(detail).id(child(id, "since-count"))),
-        );
+        menu = menu.child(whole_row(
+            WholeRow {
+                id: ids[1].clone(),
+                checked: *selection == CommitSelection::SinceLastReview,
+                label: labels.since_last_review.clone(),
+                detail: format!("{} · {when}", (labels.commits)(new)).into(),
+            },
+            roving.next().expect("a row per id"),
+            take(CommitSelection::SinceLastReview),
+            window,
+            cx,
+        ));
     }
     menu = menu.child(Separator::horizontal()).child(
-        Label::secondary("Or choose")
+        Label::secondary(labels.choose.clone())
             .id(child(id, "choose"))
             .typography(Typography::Xs)
             .px(Space::Sm)
@@ -357,14 +418,28 @@ fn commit_menu(picker: &CommitPicker, dismiss: &PopoverDismiss, window: &mut Win
                 window,
                 cx,
             )
-            .children(commit_details(id, at, commit, on, is_new, cx)),
+            .children(commit_details(
+                id,
+                at,
+                commit,
+                on,
+                is_new.then(|| labels.new.clone()),
+                cx,
+            )),
         );
     }
     menu.into_any_element()
 }
 
-/// What a commit's row shows: its box, its title, whether it is new, its hash and date.
-fn commit_details(id: &ElementId, at: usize, commit: &Commit, on: bool, is_new: bool, cx: &App) -> Vec<AnyElement> {
+/// What a commit's row shows: its box, its title, `new` when it is new, its hash and date.
+fn commit_details(
+    id: &ElementId,
+    at: usize,
+    commit: &Commit,
+    on: bool,
+    new: Option<SharedString>,
+    cx: &App,
+) -> Vec<AnyElement> {
     let muted = cx.theme().muted_foreground;
     let mut parts = vec![
         // Its box shows the choice; the row takes the click and the keys.
@@ -376,9 +451,9 @@ fn commit_details(id: &ElementId, at: usize, commit: &Commit, on: bool, is_new: 
             .min_w_0()
             .into_any_element(),
     ];
-    if is_new {
+    if let Some(new) = new {
         parts.push(
-            Tag::new(child(id, format!("commit-{at}-new")), "New")
+            Tag::new(child(id, format!("commit-{at}-new")), new)
                 .variant(TagVariant::Info)
                 .size(ControlSize::Sm)
                 .into_any_element(),
@@ -402,7 +477,7 @@ fn commit_details(id: &ElementId, at: usize, commit: &Commit, on: bool, is_new: 
 
 impl RenderOnce for CommitPicker {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let label = self.selection.label(&self.commits, self.reviewed);
+        let label = self.selection.label(&self.commits, self.reviewed, &self.labels);
         let trigger = Button::new(child(&self.id, "trigger"), label)
             .leading_icon(IconName::GitCommitHorizontal)
             .size(self.size);
@@ -585,6 +660,19 @@ impl RenderOnce for PointPicker {
 mod tests {
     use super::*;
 
+    fn labels() -> CommitPickerLabels {
+        CommitPickerLabels {
+            all: "All commits".into(),
+            since_last_review: "Since your last review".into(),
+            choose: "Or choose".into(),
+            new: "New".into(),
+            menu: "Commits to review".into(),
+            commits: Rc::new(|count| format!("{count} commits").into()),
+            some: Rc::new(|some, count| format!("{some} of {count} commits").into()),
+            one: Rc::new(|sha| format!("Commit {sha}").into()),
+        }
+    }
+
     fn tokio() -> Vec<Commit> {
         vec![
             Commit::new(
@@ -606,7 +694,7 @@ mod tests {
     fn unticking_one_of_all_leaves_the_others_and_ticking_it_back_is_all() {
         let some = CommitSelection::All.toggle(1, 4, None);
         assert_eq!(some, CommitSelection::Some([0, 2, 3].into()));
-        assert_eq!(some.label(&tokio(), None), "3 of 4 commits");
+        assert_eq!(some.label(&tokio(), None, &labels()), "3 of 4 commits");
         assert_eq!(some.toggle(1, 4, None), CommitSelection::All);
     }
 
@@ -614,9 +702,9 @@ mod tests {
     fn the_commits_since_your_last_review_are_named_so() {
         let since = CommitSelection::SinceLastReview;
         assert_eq!(since.commits(4, Some(2)), [3].into());
-        assert_eq!(since.label(&tokio(), Some(2)), "Since your last review · 1");
+        assert_eq!(since.label(&tokio(), Some(2), &labels()), "Since your last review · 1");
         let some = CommitSelection::Some([3].into());
-        assert_eq!(some.label(&tokio(), None), "Commit 55c00d5");
+        assert_eq!(some.label(&tokio(), None, &labels()), "Commit 55c00d5");
         // Ticking down to the new commits is choosing them.
         let narrowed = CommitSelection::Some([2, 3].into()).toggle(2, 4, Some(2));
         assert_eq!(narrowed, CommitSelection::SinceLastReview);
@@ -637,6 +725,6 @@ mod tests {
 
     #[test]
     fn all_reads_its_count() {
-        assert_eq!(CommitSelection::All.label(&tokio(), None), "All commits · 4");
+        assert_eq!(CommitSelection::All.label(&tokio(), None, &labels()), "All commits · 4");
     }
 }

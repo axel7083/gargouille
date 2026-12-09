@@ -2,6 +2,7 @@
 //! changed. Virtualised, so a change of thousands of files stays fast.
 
 use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
 
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
@@ -566,6 +567,46 @@ impl FileTreeState {
     }
 }
 
+/// The words of a [`FileTree`], translated by its owner: counts too, so each language says
+/// them its own way.
+#[derive(Clone)]
+pub struct FileTreeLabels {
+    /// Its title, and the tree's name: "Files".
+    pub title: SharedString,
+    /// The switch between list and tree: "Show the files as".
+    pub show_as: SharedString,
+    /// The switch's list: "List".
+    pub list: SharedString,
+    /// The switch's tree: "Tree".
+    pub tree: SharedString,
+    /// "Collapse all".
+    pub collapse_all: SharedString,
+    /// "Expand all".
+    pub expand_all: SharedString,
+    /// The bar of the files viewed: "Files viewed".
+    pub progress: SharedString,
+    /// With no file: "No changed files".
+    pub empty: SharedString,
+    /// Under it: "This change touches no file."
+    pub empty_description: SharedString,
+    /// Read after a viewed file's path: "viewed".
+    pub file_viewed: SharedString,
+    /// How many files are viewed, of how many: "2 of 4 viewed".
+    pub viewed: Rc<dyn Fn(usize, usize) -> SharedString>,
+    /// A file's comments, read after its lines: "1 comment", "5 comments".
+    pub comments: Rc<dyn Fn(usize) -> SharedString>,
+    /// A file's box, given its path: "Viewed tokio/src/lib.rs".
+    pub mark_viewed: Rc<dyn Fn(&str) -> SharedString>,
+}
+
+impl std::fmt::Debug for FileTreeLabels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileTreeLabels")
+            .field("title", &self.title)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The files a change touches, as a tree of folders or a list: per file whether you viewed it
 /// (a box), its comments and its lines added and removed; above them how many you viewed, the
 /// switch between list and tree, and Collapse all and Expand all.
@@ -579,26 +620,19 @@ impl FileTreeState {
 pub struct FileTree {
     id: ElementId,
     state: gpui_kit::Entity<FileTreeState>,
-    title: SharedString,
+    labels: Rc<FileTreeLabels>,
     style: StyleRefinement,
 }
 
 impl FileTree {
-    /// The tree `state` holds, titled "Files".
-    pub fn new(id: impl Into<ElementId>, state: &gpui_kit::Entity<FileTreeState>) -> Self {
+    /// The tree `state` holds, in `labels`' words.
+    pub fn new(id: impl Into<ElementId>, state: &gpui_kit::Entity<FileTreeState>, labels: FileTreeLabels) -> Self {
         Self {
             id: id.into(),
             state: state.clone(),
-            title: "Files".into(),
+            labels: Rc::new(labels),
             style: StyleRefinement::default(),
         }
-    }
-
-    /// Its title, instead of "Files".
-    #[must_use]
-    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title = title.into();
-        self
     }
 }
 
@@ -668,6 +702,7 @@ fn file_row(
     model: &Model,
     file_index: usize,
     depth: usize,
+    labels: &FileTreeLabels,
     cx: &App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = cx.theme();
@@ -692,18 +727,17 @@ fn file_row(
                     .muted(true),
             )
     });
-    let comments_said = match file.comments {
-        0 => String::new(),
-        1 => ", 1 comment".to_owned(),
-        n => format!(", {n} comments"),
-    };
-    let said = format!(
-        "{}{}, +{} −{}{comments_said}",
-        file.path,
-        if file.viewed { ", viewed" } else { "" },
-        file.added,
-        file.removed
-    );
+    // Its path, whether it is viewed, its lines, its comments: "harness.rs, viewed, +10 −6,
+    // 1 comment", in the owner's words.
+    let mut said = vec![file.path.clone()];
+    if file.viewed {
+        said.push(labels.file_viewed.clone());
+    }
+    said.push(format!("+{} −{}", file.added, file.removed).into());
+    if file.comments > 0 {
+        said.push((labels.comments)(file.comments));
+    }
+    let said = said.join(", ");
     div()
         .id(child(id, path.clone()))
         .role(Role::TreeItem)
@@ -718,7 +752,7 @@ fn file_row(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     Checkbox::new(child(id, format!("{path}/viewed")), "")
-                        .accessible_label(format!("Viewed {path}"))
+                        .accessible_label((labels.mark_viewed)(&path))
                         .size(ControlSize::Sm)
                         .tab_stop(false)
                         .checked(file.viewed)
@@ -778,6 +812,7 @@ fn row(
     state: &gpui_kit::Entity<FileTreeState>,
     node: usize,
     focused: bool,
+    labels: &FileTreeLabels,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui_kit::AnyElement {
@@ -788,7 +823,7 @@ fn row(
     let height = cx.density().row_height(Row::OneLine);
     let base = match &model.nodes[node] {
         Node::Folder { path, label, depth, .. } => folder_row(id, model, node, path, label, *depth),
-        Node::File { file, depth } => file_row(id, state, model, *file, *depth, cx),
+        Node::File { file, depth } => file_row(id, state, model, *file, *depth, labels, cx),
     };
     let click = state.clone();
     base.test_support()
@@ -827,9 +862,9 @@ impl FileTree {
             let state = self.state.clone();
             TabBar::new(child(id, "mode"))
                 .variant(TabVariant::Segmented)
-                .label("Show the files as")
-                .tab(Tab::new("List"))
-                .tab(Tab::new("Tree"))
+                .label(self.labels.show_as.clone())
+                .tab(Tab::new(self.labels.list.clone()))
+                .tab(Tab::new(self.labels.tree.clone()))
                 .selected(usize::from(mode == FileTreeMode::Tree))
                 .on_select(move |index, _, cx| {
                     let mode = if *index == 0 {
@@ -840,9 +875,9 @@ impl FileTree {
                     state.update(cx, |state, cx| state.set_mode(mode, cx));
                 })
         };
-        let fold = |name: &'static str, icon, label: &'static str, open: bool| {
+        let fold = |name: &'static str, icon, label: SharedString, open: bool| {
             let state = self.state.clone();
-            Button::icon(child(id, name), icon, label)
+            Button::icon(child(id, name), icon, label.clone())
                 .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Sm)
                 .tooltip(label)
@@ -868,12 +903,12 @@ impl FileTree {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        Label::new(self.title.clone())
+                        Label::new(self.labels.title.clone())
                             .id(child(id, "title"))
                             .font_weight(gpui_kit::FontWeight::MEDIUM),
                     )
                     .child(
-                        Label::secondary(format!("{viewed} of {count} viewed"))
+                        Label::secondary((self.labels.viewed)(viewed, count))
                             .id(child(id, "viewed"))
                             .typography(Typography::Sm)
                             .truncate(),
@@ -882,9 +917,19 @@ impl FileTree {
             .child(switch)
             .when(mode == FileTreeMode::Tree && has_folders, |header| {
                 header.child(if any_open {
-                    fold("collapse-all", IconName::ChevronsDownUp, "Collapse all", false)
+                    fold(
+                        "collapse-all",
+                        IconName::ChevronsDownUp,
+                        self.labels.collapse_all.clone(),
+                        false,
+                    )
                 } else {
-                    fold("expand-all", IconName::ChevronsUpDown, "Expand all", true)
+                    fold(
+                        "expand-all",
+                        IconName::ChevronsUpDown,
+                        self.labels.expand_all.clone(),
+                        true,
+                    )
                 })
             })
     }
@@ -906,18 +951,18 @@ impl RenderOnce for FileTree {
             viewed as f32 * 100. / count as f32
         };
         let list = if count == 0 {
-            Empty::new(child(&id, "empty"), IconName::FileDiff, "No changed files")
-                .description("This change touches no file.")
+            Empty::new(child(&id, "empty"), IconName::FileDiff, self.labels.empty.clone())
+                .description(self.labels.empty_description.clone())
                 .into_any_element()
         } else {
-            let (rows_state, rows_id) = (self.state.clone(), id.clone());
+            let (rows_state, rows_id, rows_labels) = (self.state.clone(), id.clone(), self.labels.clone());
             let keys = self.state.clone();
             let click_focus = focus.clone();
             div()
                 .id(child(&id, "tree"))
                 .test_support()
                 .role(Role::Tree)
-                .aria_label(self.title.clone())
+                .aria_label(self.labels.title.clone())
                 .track_focus(&focus)
                 .flex_1()
                 .min_h_0()
@@ -941,7 +986,7 @@ impl RenderOnce for FileTree {
                         let nodes: Vec<usize> = rows_state.read(cx).model.visible[range].to_vec();
                         nodes
                             .into_iter()
-                            .map(|node| row(&rows_id, &rows_state, node, focused, window, cx))
+                            .map(|node| row(&rows_id, &rows_state, node, focused, &rows_labels, window, cx))
                             .collect()
                     })
                     .track_scroll(&scroll)
@@ -956,7 +1001,7 @@ impl RenderOnce for FileTree {
             .gap(Space::Xs)
             .min_h_0()
             .child(header)
-            .child(Progress::new(child(&id, "progress"), "Files viewed").value(progress))
+            .child(Progress::new(child(&id, "progress"), self.labels.progress.clone()).value(progress))
             .child(list)
             .refine_style(&self.style)
     }

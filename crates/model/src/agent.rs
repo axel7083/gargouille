@@ -56,8 +56,8 @@ pub use subagent::{
     SubagentUpdate,
 };
 pub use worktree::{
-    LinkFound, LinkState, OpenChange, PushOptions, Pushed, SessionLink, Snapshot, SnapshotPoint, UnsavedWork, Worktree,
-    WorktreeAt, WorktreeRequest,
+    LinkFound, LinkState, ListedRepository, OpenChange, PushOptions, Pushed, RepositoryList, SessionLink, Snapshot,
+    SnapshotPoint, UnsavedWork, Worktree, WorktreeAt, WorktreeRequest,
 };
 
 /// A session, as the agent named it.

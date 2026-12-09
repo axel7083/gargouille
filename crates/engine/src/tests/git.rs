@@ -38,6 +38,8 @@ struct Forge {
     base_url: String,
     lookups: Mutex<Vec<Lookup>>,
     opened: Mutex<Vec<(String, ChangeRequest)>>,
+    /// How many times its repositories were listed.
+    listed: std::sync::atomic::AtomicUsize,
 }
 
 struct ForgeKind(Arc<Forge>);
@@ -141,6 +143,21 @@ impl Connector for ForgeConnector {
                 Lookup::Branch { branch, .. } if branch == "reused-branch" => (100..180).map(item).collect(),
                 _ => Vec::new(),
             })
+        })
+    }
+
+    /// `acme/widget`, and a path Gargouille's git would refuse (left out).
+    fn repositories(&self) -> BoxFuture<'_, gargouille_source::Result<Vec<gargouille_source::Repository>>> {
+        Box::pin(async move {
+            self.0.listed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(["acme/widget", "acme/../escape", "acme/api"]
+                .into_iter()
+                .map(|path| gargouille_source::Repository {
+                    path: path.to_owned(),
+                    clone_url: format!("{}{path}.git", self.0.base_url),
+                    default_branch: Some("main".into()),
+                })
+                .collect())
         })
     }
 
@@ -574,6 +591,59 @@ fn deleting_a_session_tells_what_its_worktree_would_lose() {
     let refs = format!("refs/gargouille/{}/", key.0);
     assert_eq!(setup.git(&setup.clone, &["for-each-ref", refs.as_str()]), "");
     assert_eq!(block_on(engine.unsaved_work(key)).unwrap(), None);
+}
+
+/// A connection's repositories are listed once and cached: read again when the cache is older
+/// than [`crate::REPOSITORIES_FRESH`], or when the user asks. A path Gargouille's git would
+/// refuse is left out.
+#[test]
+fn a_connections_repositories_are_cached_and_read_again_when_stale_or_asked() {
+    use std::sync::atomic::Ordering;
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let listed = || setup.forge.listed.load(Ordering::SeqCst);
+
+    let first = block_on(engine.repositories("forge".into(), false)).unwrap();
+    let paths: Vec<&str> = first.repositories.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, ["acme/widget", "acme/api"]);
+    assert_eq!(listed(), 1);
+    assert_eq!(block_on(engine.repositories("forge".into(), false)).unwrap(), first);
+    assert_eq!(listed(), 1, "fresh: from the cache");
+
+    block_on(engine.repositories("forge".into(), true)).unwrap();
+    assert_eq!(listed(), 2, "asked: read again");
+
+    let stale = Timestamp(Timestamp::now().0 - i64::try_from(crate::REPOSITORIES_FRESH.as_millis()).unwrap() - 1);
+    let repositories = first.repositories.clone();
+    engine
+        .shared
+        .store
+        .write(|w| w.set_repositories("forge", &repositories, stale))
+        .unwrap();
+    block_on(engine.repositories("forge".into(), false)).unwrap();
+    assert_eq!(listed(), 3, "stale: read again");
+
+    assert!(block_on(engine.repositories("nowhere".into(), false)).is_err());
+}
+
+/// A repository is cloned on demand under the root, from the forge (a local bare repository):
+/// before, it is not there; after, its clone is.
+#[test]
+fn a_repository_is_cloned_on_demand_under_the_root() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    assert_eq!(
+        block_on(engine.cloned("forge".into(), "acme/widget".into())).unwrap(),
+        None
+    );
+    let path = block_on(engine.clone_repository("forge".into(), "acme/widget".into())).unwrap();
+    assert!(path.starts_with(setup.root().join("clones").join("forge")));
+    assert!(path.join("README.md").exists());
+    assert_eq!(
+        block_on(engine.cloned("forge".into(), "acme/widget".into())).unwrap(),
+        Some(path)
+    );
+    assert!(block_on(engine.cloned("forge".into(), "acme/../x".into())).is_err());
 }
 
 /// On the user's click: the worktree's branch is pushed with Gargouille's token, logged, and a

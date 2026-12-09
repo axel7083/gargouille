@@ -209,3 +209,12 @@ pub(crate) struct RepositorySettings {
 fn yes() -> bool {
     true
 }
+
+/// A repository in `GET /user/repos`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct OwnRepository {
+    pub full_name: String,
+    pub clone_url: String,
+    #[serde(default)]
+    pub default_branch: Option<String>,
+}

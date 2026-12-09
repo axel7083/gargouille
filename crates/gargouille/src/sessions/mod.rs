@@ -13,6 +13,7 @@ mod details;
 mod links;
 mod panel;
 mod push;
+mod repository;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -359,6 +360,13 @@ struct NewSessionForm {
     git: Option<String>,
     places: Vec<Place>,
     place: usize,
+    /// The repository it works in, for an item Gargouille's git reaches: picked, cloned on
+    /// demand.
+    repository: Option<repository::RepositoryPicker>,
+    /// What the form last wrote in the folder field (a clone it found): replaced when another
+    /// is found, unless the user wrote their own.
+    folder_suggested: String,
+    engine: Arc<Engine>,
     /// What is wrong with the agent: none chosen, or it could not start.
     agent_error: Option<SharedString>,
     /// What is wrong with the folder.
@@ -410,6 +418,10 @@ pub fn new_session(
     cx: &mut App,
 ) {
     let git = about.as_ref().and_then(|about| about.git.clone());
+    let picked = match (&about, &git) {
+        (Some(about), Some(connection)) => Some((connection.clone(), about.key.path().to_owned())),
+        _ => None,
+    };
     let places = match (&about, &git) {
         (Some(about), Some(_)) => places(&about.key),
         _ => Vec::new(),
@@ -427,8 +439,10 @@ pub fn new_session(
         .or_else(std::env::home_dir)
         .map_or_else(String::new, |folder| folder.display().to_string());
     let agent = cx.new(|cx| SelectState::new(SearchableVec::new(Vec::new()), None, window, cx));
+    let suggested = folder.clone();
     let folder = cx.new(|cx| InputState::new(window, cx).default_value(folder));
-    let form = cx.new(|_| NewSessionForm {
+    let form_engine = Arc::clone(&engine);
+    let form = cx.new(|cx| NewSessionForm {
         agents: Vec::new(),
         agent,
         folder,
@@ -436,11 +450,18 @@ pub fn new_session(
         git,
         places,
         place: 0,
+        repository: picked.map(|(connection, item)| repository::RepositoryPicker::new(connection, item, window, cx)),
+        folder_suggested: suggested,
+        engine: form_engine,
         agent_error: None,
         folder_error: None,
         place_error: None,
         starting: None,
         following: None,
+    });
+    form.update(cx, |form, cx| {
+        form.list_repositories(false, window, cx);
+        form.check_clone(window, cx);
     });
     fill_agents(&form, &list, window, cx);
     // The agents are read with the first sessions: a form opened before shows them once read.
@@ -460,7 +481,14 @@ pub fn new_session(
     };
     open_dialog(window, cx, move |_, cx| {
         let (body, start, engine, started) = (form.clone(), form.clone(), Arc::clone(&engine), started.clone());
-        let starting = form.read(cx).starting.is_some();
+        let starting = {
+            let form = form.read(cx);
+            form.starting.is_some()
+                || form
+                    .repository
+                    .as_ref()
+                    .is_some_and(repository::RepositoryPicker::cloning)
+        };
         Dialog::new(title.clone())
             .description(text("session.new.description"))
             .body(move |_, cx| render_new_session(&body, cx))
@@ -487,29 +515,34 @@ fn render_new_session(body: &Entity<NewSessionForm>, cx: &App) -> gpui_kit::AnyE
     let place = form.places.get(form.place).copied();
     let folder_said = match place {
         Some(Place::Git(WorktreeAt::Clone)) => "session.new.folder.clone",
+        Some(Place::Git(_)) if form.repository.is_some() => "session.new.folder.worktree_or_clone",
         Some(Place::Git(_)) => "session.new.folder.worktree",
         Some(Place::Folder) | None => "session.new.folder.description",
     };
-    let fields = Form::new("new-session-form", text("session.new.title"))
-        .field(
-            Field::new("new-session-agent", text("session.new.agent"))
-                .error(form.agent_error.clone())
-                .control(Select::new(
-                    "new-session-agent-select",
-                    &form.agent,
-                    text("session.new.agent"),
-                )),
-        )
-        .field(
-            Field::new("new-session-folder", text("session.new.folder"))
-                .description(text(folder_said))
-                .error(form.folder_error.clone())
-                .control(Input::new(
-                    "new-session-folder-input",
-                    &form.folder,
-                    text("session.new.folder"),
-                )),
-        );
+    let fields = Form::new("new-session-form", text("session.new.title")).field(
+        Field::new("new-session-agent", text("session.new.agent"))
+            .error(form.agent_error.clone())
+            .control(Select::new(
+                "new-session-agent-select",
+                &form.agent,
+                text("session.new.agent"),
+            )),
+    );
+    let fields = if form.repository.is_some() {
+        fields.field(repository::render_repository(body, cx))
+    } else {
+        fields
+    };
+    let fields = fields.field(
+        Field::new("new-session-folder", text("session.new.folder"))
+            .description(text(folder_said))
+            .error(form.folder_error.clone())
+            .control(Input::new(
+                "new-session-folder-input",
+                &form.folder,
+                text("session.new.folder"),
+            )),
+    );
     if form.places.is_empty() {
         return fields.into_any_element();
     }
@@ -546,9 +579,31 @@ fn start_from(
     window: &mut Window,
     cx: &mut App,
 ) {
+    // In git with no folder written: in Gargouille's own clone, cloned first when it is not.
+    let clone_first = {
+        let state = form.read(cx);
+        matches!(state.places.get(state.place), Some(Place::Git(_)))
+            && state
+                .repository
+                .as_ref()
+                .is_some_and(|repository| !matches!(repository.clone, repository::CloneState::Cloned(_)))
+            && state.folder.read(cx).value().trim().is_empty()
+    };
+    if clone_first {
+        let engine = Arc::clone(engine);
+        form.update(cx, |form, cx| {
+            form.clone_repository(Some((engine, started)), window, cx);
+        });
+        return;
+    }
     let (agent, folder, about, worktree) = {
         let state = form.read(cx);
-        if state.starting.is_some() {
+        if state.starting.is_some()
+            || state
+                .repository
+                .as_ref()
+                .is_some_and(repository::RepositoryPicker::cloning)
+        {
             return;
         }
         // By its place in the picker: two agents may share a name.
@@ -563,7 +618,10 @@ fn start_from(
         let worktree = match (state.places.get(state.place), &state.git, &state.about) {
             (Some(Place::Git(at)), Some(connection), Some(about)) => Some(WorktreeRequest {
                 connection: connection.clone(),
-                repository: about.path().to_owned(),
+                repository: state
+                    .repository
+                    .as_ref()
+                    .map_or_else(|| about.path().to_owned(), |repository| repository.chosen.clone()),
                 at: *at,
             }),
             _ => None,

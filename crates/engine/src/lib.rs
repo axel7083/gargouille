@@ -81,7 +81,7 @@ pub use gargouille_model::agent::AgentFailure;
 /// Finding the items a text names.
 pub use gargouille_source::{Container, Found, ReferenceContext, SourceHost};
 pub use gargouille_store::{Change, Commit, Entity as Changed, LlmCallRow, NewPrice, Origin, SpendRow};
-pub use git::GitOptions;
+pub use git::{GitOptions, REPOSITORIES_FRESH};
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
 pub use login_cli::{FoundLoginCli, LoginCliError, LoginClis};

@@ -15,6 +15,7 @@
 
 mod llm_calls;
 mod read;
+mod repositories;
 mod sessions;
 mod worktrees;
 mod write;
@@ -35,6 +36,8 @@ pub const CACHE_VERSION: i64 = 2;
 
 const CACHE: &str = include_str!("../sql/cache.sql");
 const CACHE_TABLES: &[&str] = &[
+    "repositories",
+    "repository_lists",
     "item_labels",
     "feed_items",
     "details",

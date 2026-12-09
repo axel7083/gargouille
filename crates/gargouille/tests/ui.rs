@@ -58,6 +58,8 @@ struct Fake {
     found: Mutex<Vec<Item>>,
     /// The keys looked up, in order.
     looked_up: Mutex<Vec<ItemKey>>,
+    /// The repositories it lists, for the clone picker.
+    repositories: Mutex<Vec<String>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -270,6 +272,20 @@ impl Connector for FakeConnector {
             .cloned()
             .collect();
         Box::pin(async move { Ok(found) })
+    }
+
+    fn repositories(&self) -> BoxFuture<'_, gargouille_source::Result<Vec<gargouille_source::Repository>>> {
+        let listed = self.0.repositories.lock().unwrap().clone();
+        Box::pin(async move {
+            Ok(listed
+                .into_iter()
+                .map(|path| gargouille_source::Repository {
+                    clone_url: format!("https://example.com/{path}.git"),
+                    path,
+                    default_branch: Some("main".into()),
+                })
+                .collect())
+        })
     }
 
     /// Pull request 33.
@@ -6815,6 +6831,81 @@ fn a_link_the_agent_suggests_is_linked_or_dismissed_from_the_details(cx: &mut Te
     })
     .unwrap();
     assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#12".to_owned(), true)));
+}
+
+/// A session about an item whose repository Gargouille has not cloned: the form offers the
+/// connection's repositories (the item's first, searchable) and says it is not cloned; starting
+/// with no folder written clones it into Gargouille's own clones first, then starts there. Next
+/// time, the form finds the clone.
+#[gpui_kit::test]
+fn a_new_session_clones_its_repository_on_demand(cx: &mut TestAppContext) {
+    let forge = Forge::new();
+    let (dir, fake, window, workspace) = open_on_forge(cx, &forge, vec![entry(1, Reason::ReviewRequested)], &[]);
+    *fake.repositories.lock().unwrap() = vec!["acme/api".into(), "acme/widget".into()];
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    let open_form = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+            .unwrap();
+        wait_until(cx, window, |window, cx| {
+            let shell = workspace.read(cx).shell().unwrap().read(cx);
+            window.try_find("item-work").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+        });
+        cx.update_window(window, |_, window, cx| window.click("item-work", cx))
+            .unwrap();
+        wait_until(cx, window, |window, _| {
+            window.try_find("new-session-repository").is_some()
+        });
+    };
+    open_form(cx);
+    wait_until(cx, window, |window, _| window.try_find("new-session-clone").is_some());
+    cx.update_window(window, |_, window, _| {
+        let text = painted(window);
+        assert!(text.contains("Not cloned yet."), "{text}");
+        assert!(text.contains("acme/widget"), "{text}");
+        assert_eq!(
+            value_in(window, "new-session-folder-input"),
+            "",
+            "Gargouille's own clone"
+        );
+        assert_eq!(window.find("new-session-repository-select").label(), Some("Repository"));
+    })
+    .unwrap();
+    // The connection's repositories were listed once, for the picker, and cached.
+    let listed = futures::executor::block_on(engine(cx, &workspace).repositories("fake".into(), false)).unwrap();
+    let paths: Vec<&str> = listed.repositories.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, ["acme/api", "acme/widget"]);
+
+    cx.update_window(window, |_, window, cx| {
+        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .unwrap();
+    let worktree = futures::executor::block_on(engine(cx, &workspace).worktree(key))
+        .unwrap()
+        .expect("it works in a worktree");
+    assert!(
+        worktree.clone.starts_with(&dir.0) && worktree.clone.ends_with("clones/fake/acme/widget"),
+        "{}",
+        worktree.clone.display()
+    );
+    assert!(worktree.clone.join("README.md").exists());
+    assert_eq!(
+        forge.run(&worktree.path, &["rev-parse", "HEAD"]),
+        forge.run(&forge.bare(), &["rev-parse", "refs/pull/1/head"])
+    );
+
+    // Next time: found.
+    open_form(cx);
+    let clone = worktree.clone.display().to_string();
+    wait_until(cx, window, |window, _| painted(window).contains("Cloned in"));
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(value_in(window, "new-session-folder-input"), clone);
+        assert!(window.try_find("new-session-clone").is_none());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

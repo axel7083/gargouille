@@ -36,8 +36,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use gargouille_model::agent::{
-    LinkFound, LinkState, OpenChange, PushOptions, Pushed, SessionKey, SessionLink, Snapshot, SnapshotPoint,
-    UnsavedWork, Update, Worktree, WorktreeAt, WorktreeRequest,
+    LinkFound, LinkState, ListedRepository, OpenChange, PushOptions, Pushed, RepositoryList, SessionKey, SessionLink,
+    Snapshot, SnapshotPoint, UnsavedWork, Update, Worktree, WorktreeAt, WorktreeRequest,
 };
 use gargouille_model::{ItemKey, Timestamp};
 use gargouille_source::{Auth, ChangeRequest, ConnectionConfig, GitAccess, Secrets as _, SourceKind, TokenUse};
@@ -721,12 +721,9 @@ async fn finished(shared: &Shared, id: i64, error: Option<String>, link: Option<
 /// Clones `repository` of `connection` under the root (`clones/<connection>/<repository>`) with
 /// the connection's read token, unless it is there already: its path.
 async fn clone_repository(shared: &Shared, connection: &str, repository: &str) -> Result<PathBuf> {
-    if !valid_repository(connection) || connection.contains('/') {
-        return Err(Error::NotConnected(connection.to_owned()));
-    }
+    let path = clone_path(shared, connection, repository)?;
     crate::ready(shared).await?;
     let forge = forge(shared, connection, repository, TokenUse::Read)?;
-    let path = shared.git.root.join("clones").join(connection).join(repository);
     let _cloning = shared.git.cloning.lock().await;
     if !path.join(".git").exists() {
         repo::clone(&shared.git.git, &forge.url, &path, forge.credentials.as_ref()).await?;
@@ -734,7 +731,107 @@ async fn clone_repository(shared: &Shared, connection: &str, repository: &str) -
     Ok(path)
 }
 
+/// How long a connection's cached list of repositories is used before it is read again.
+pub const REPOSITORIES_FRESH: std::time::Duration = std::time::Duration::from_hours(12);
+
+/// Where Gargouille clones `repository` of `connection`: `clones/<connection>/<repository>` under
+/// the root. [`Error::NotConnected`] for a connection id, [`Error::Config`] for a path, that would
+/// leave it.
+fn clone_path(shared: &Shared, connection: &str, repository: &str) -> Result<PathBuf> {
+    if !valid_repository(connection) || connection.contains('/') {
+        return Err(Error::NotConnected(connection.to_owned()));
+    }
+    if !valid_repository(repository) {
+        return Err(Error::Config(format!("{repository:?} is not a repository path")));
+    }
+    Ok(shared.git.root.join("clones").join(connection).join(repository))
+}
+
+/// What `connection` lists, from the cache when fresh (and `refresh` not asked), else read from
+/// its source and cached. A source that lists none lists an empty list. Read again and failing,
+/// a cached list is used all the same, unless the user asked.
+async fn repositories(shared: &Shared, connection: String, refresh: bool) -> Result<RepositoryList> {
+    if !reaches_with_git(shared, &connection) {
+        return Err(Error::Config(format!(
+            "Gargouille's git does not reach {connection:?}'s repositories"
+        )));
+    }
+    let key = connection.clone();
+    let cached = shared.store(move |store| store.read(|r| r.repositories(&key))).await?;
+    let now = Timestamp::now();
+    let fresh_for = i64::try_from(REPOSITORIES_FRESH.as_millis()).unwrap_or(i64::MAX);
+    if let Some(cached) = &cached
+        && !refresh
+        && now.0.saturating_sub(cached.read_at.0) < fresh_for
+    {
+        return Ok(cached.clone());
+    }
+    crate::ready(shared).await?;
+    let listed = match shared.connector(&connection)?.repositories().await {
+        Ok(listed) => listed,
+        Err(gargouille_source::Error::Unsupported) => Vec::new(),
+        Err(error) => {
+            return match cached {
+                Some(cached) if !refresh => {
+                    tracing::warn!(connection, "cannot list the repositories again: {error}");
+                    Ok(cached)
+                }
+                _ => Err(error.into()),
+            };
+        }
+    };
+    let repositories: Vec<ListedRepository> = listed
+        .into_iter()
+        .filter(|repository| valid_repository(&repository.path))
+        .map(|repository| ListedRepository {
+            path: repository.path,
+            default_branch: repository.default_branch,
+        })
+        .collect();
+    let stored = repositories.clone();
+    crate::agents::written(shared, move |w| w.set_repositories(&connection, &stored, now)).await?;
+    Ok(RepositoryList {
+        repositories,
+        read_at: now,
+    })
+}
+
+/// Whether Gargouille's git reaches the repositories of `connection`.
+fn reaches_with_git(shared: &Shared, connection: &str) -> bool {
+    shared
+        .sources
+        .connections
+        .iter()
+        .find(|config| config.id == connection)
+        .is_some_and(|config| {
+            shared
+                .kinds
+                .iter()
+                .find(|kind| kind.id() == config.kind)
+                .is_some_and(|kind| kind.git_access(config).is_some())
+        })
+}
+
 impl Engine {
+    /// The repositories `connection` lists (those the user works on), for the clone picker:
+    /// cached, read again from the source once older than [`REPOSITORIES_FRESH`] or when
+    /// `refresh` asks. [`Error::Config`] for a connection Gargouille's git does not reach.
+    pub fn repositories(&self, connection: String, refresh: bool) -> Handle<RepositoryList> {
+        self.spawn(move |shared| Box::pin(async move { repositories(&shared, connection, refresh).await }))
+    }
+
+    /// Where Gargouille's clone of `repository` of `connection` is, when it was cloned
+    /// ([`Engine::clone_repository`]); `None` before.
+    pub fn cloned(&self, connection: String, repository: String) -> Handle<Option<PathBuf>> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let path = clone_path(&shared, &connection, &repository)?;
+                let there = tokio::fs::try_exists(path.join(".git")).await.unwrap_or(false);
+                Ok(there.then_some(path))
+            })
+        })
+    }
+
     /// Clones `repository` (`acme/widget`) of `connection` into Gargouille's own clones, with
     /// the connection's read token (never written anywhere), unless it is there already: its
     /// path, to start a session in ([`WorktreeRequest`]).
@@ -746,19 +843,7 @@ impl Engine {
     /// session about one of its items can work in a worktree. Whether it connected is not said.
     #[must_use]
     pub fn reaches_with_git(&self, connection: &str) -> bool {
-        let shared = &self.shared;
-        shared
-            .sources
-            .connections
-            .iter()
-            .find(|config| config.id == connection)
-            .is_some_and(|config| {
-                shared
-                    .kinds
-                    .iter()
-                    .find(|kind| kind.id() == config.kind)
-                    .is_some_and(|kind| kind.git_access(config).is_some())
-            })
+        reaches_with_git(&self.shared, connection)
     }
 
     /// The default branch of the repository `session` works on, as the source has it (`main`),

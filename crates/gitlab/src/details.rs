@@ -43,7 +43,11 @@ pub(crate) async fn merge_request(
     if request.state == "opened" {
         sections.push(Section::Merge(mergeability(&request, &settings)));
     }
-    sections.push(Section::Reviews(reviews(reviewers, rules, &notes, me)));
+    let by_me = request
+        .author
+        .as_ref()
+        .is_some_and(|author| me.is_some_and(|me| me.eq_ignore_ascii_case(&author.username)));
+    sections.push(Section::Reviews(reviews(reviewers, rules, &notes, me, by_me)));
     sections.push(Section::Checks(
         request.head_pipeline.into_iter().map(pipeline).collect(),
     ));
@@ -61,8 +65,8 @@ async fn approval_rules(transport: &dyn Transport, base: &str) -> Result<Vec<api
     }
 }
 
-/// The reviewers, then each approval rule still to meet as `@rule`. With `me`, the user's are
-/// marked: their own review, or asked of them as a reviewer or an approver of a rule they did not
+/// The reviewers, then each approval rule still to meet as `@rule`. With `me` (and `by_me` when
+/// the change is the user's), the user's are marked: their own review, or asked of them as a reviewer or an approver of a rule they did not
 /// approve yet. A request for changes followed by a push (GitLab's "added a commit" event) is out
 /// of date.
 fn reviews(
@@ -70,6 +74,7 @@ fn reviews(
     rules: Vec<api::ApprovalRule>,
     notes: &[api::Note],
     me: Option<&str>,
+    by_me: bool,
 ) -> Vec<Review> {
     let is_me = |username: &str| me.is_some_and(|me| me.eq_ignore_ascii_case(username));
     let mut reviews: Vec<Review> = reviewers
@@ -90,7 +95,8 @@ fn reviews(
             state: ReviewState::Requested,
             body: None,
             at: None,
-            mine: eligible && !approved,
+            // The author may be eligible: never asked to approve their own change.
+            mine: eligible && !approved && !by_me,
             outdated: false,
         });
     }
@@ -103,7 +109,7 @@ fn pushed_since_changes(notes: &[api::Note], reviewer: &str) -> bool {
     let event = |note: &&api::Note, starts: &str| note.system && note.body.starts_with(starts);
     let Some(asked) = notes
         .iter()
-        .find(|note| event(note, "requested changes") && note.author.username == reviewer)
+        .find(|note| event(note, "requested changes") && note.author.username.eq_ignore_ascii_case(reviewer))
         .and_then(|note| Timestamp::parse(&note.created_at))
     else {
         return false;

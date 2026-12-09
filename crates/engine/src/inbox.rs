@@ -162,7 +162,9 @@ pub(crate) fn merge(entries: Vec<EntryRow>, known: &Known) -> Vec<InboxRow> {
             let merged = &mut rows[at];
             merged.feeds.push(feed);
             merged.unread |= row.unread;
-            if attention::rank(attention.care) > attention::rank(merged.care) {
+            // The strongest care wins; on a tie, what the reviews say rather than a feed's reason.
+            let rank = (attention::rank(attention.care), attention.why.is_some());
+            if rank > (attention::rank(merged.care), merged.why.is_some()) {
                 merged.care = attention.care;
                 merged.reason = row.reason;
                 merged.why = attention.why;
@@ -181,4 +183,76 @@ pub(crate) fn merge(entries: Vec<EntryRow>, known: &Known) -> Vec<InboxRow> {
         });
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use gargouille_model::{ItemState, ItemType, ReviewState};
+    use gargouille_store::{FeedRow, UserState};
+
+    use super::*;
+
+    fn entry(feed: &str, reason: Reason) -> EntryRow {
+        EntryRow {
+            feed: feed.into(),
+            row: FeedRow {
+                item: Item {
+                    key: ItemKey::change("fake", "example.com", "acme/widget", 1),
+                    connection: "fake".into(),
+                    item_type: ItemType::PullRequest,
+                    title: "Change".into(),
+                    state: ItemState::Open,
+                    url: "https://example.com/acme/widget/pull/1".into(),
+                    author: Some("someone".into()),
+                    author_is_bot: false,
+                    created_at: None,
+                    updated_at: Timestamp(100),
+                    labels: Vec::new(),
+                    ext: None,
+                },
+                reason: Some(reason),
+                unread: false,
+                thread: None,
+                position: None,
+                board_status: None,
+                board_color: None,
+                state: UserState::default(),
+            },
+        }
+    }
+
+    #[test]
+    fn across_feeds_tying_on_care_what_the_reviews_say_wins() {
+        let given = Review {
+            reviewer: "me".into(),
+            state: ReviewState::Approved,
+            body: None,
+            at: None,
+            mine: true,
+            outdated: false,
+        };
+        let key = ItemKey::change("fake", "example.com", "acme/widget", 1);
+        let known = Known {
+            reviews: HashMap::from([(key, (Timestamp(100), vec![given]))]),
+            logins: HashMap::new(),
+        };
+        // Both Later: a feed watching it, and the review request I answered.
+        let rows = merge(
+            vec![
+                entry("board", Reason::Watching),
+                entry("inbox", Reason::ReviewRequested),
+            ],
+            &known,
+        );
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].care, rows[0].why, rows[0].reason),
+            (
+                Care::Later,
+                Some(Why::ReviewNoLongerPending),
+                Some(Reason::ReviewRequested)
+            )
+        );
+    }
 }

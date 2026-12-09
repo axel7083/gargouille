@@ -110,7 +110,9 @@ pub fn attention(facts: Facts) -> Attention {
         care: facts.user_care.unwrap_or(care),
         why: Some(why),
     };
-    if reviews.pending_on_me {
+    // The author is never asked to review their own change (their team or an approval rule they
+    // may approve under can be).
+    if reviews.pending_on_me && !facts.by_me {
         // As direct as a review request a feed reports: a bot's change asks it too.
         return decided(Care::NeedsMe, Why::ReviewRequested);
     }
@@ -278,6 +280,27 @@ mod tests {
             ..reviewed(Reason::Subscribed, PENDING_ON_ME)
         };
         assert_eq!(care(bot), Care::NeedsMe, "a bot's change asks me directly");
+    }
+
+    #[test]
+    fn i_am_never_pending_on_my_own_change() {
+        // My team, or an approval rule I may approve under, asked on my own change.
+        let mine = |reviews| Facts {
+            by_me: true,
+            ..reviewed(Reason::Author, reviews)
+        };
+        assert_eq!(
+            attention(mine(PENDING_ON_ME)),
+            Attention {
+                care: Care::Later,
+                why: None,
+            }
+        );
+        let pushed = ReviewFacts {
+            pending_on_me: true,
+            ..PUSHED_PAST_CHANGES
+        };
+        assert_eq!(attention(mine(pushed)).why, Some(Why::WaitingOnReviewers));
     }
 
     #[test]

@@ -224,6 +224,58 @@ fn reviews_asked_of_me_directly_or_through_an_approval_rule_are_mine() {
 }
 
 #[test]
+fn an_approval_rule_on_my_own_merge_request_is_not_pending_on_me() {
+    let (connector, read, _) = connector();
+    let mut body: serde_json::Value = serde_json::from_str(fixture!("merge-request-12.json")).unwrap();
+    body["author"] = serde_json::json!({"username": "ME"});
+    // Recorded before the usual routes: it answers first.
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/merge_requests/12",
+        ok(&body.to_string(), &[]),
+    );
+    merge_request_routes(&read, Ok(fixture!("approval-state-12.json")));
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let backend = reviews_in(&sections)
+        .into_iter()
+        .find(|(reviewer, ..)| reviewer == "@Backend");
+    assert_eq!(
+        backend,
+        Some(("@Backend".to_owned(), ReviewState::Requested, false, false)),
+        "the author is eligible, never asked"
+    );
+}
+
+#[test]
+fn a_request_for_changes_is_found_whatever_the_case_of_its_author() {
+    let (connector, read, _) = connector();
+    let notes = serde_json::json!([
+        {"author": {"username": "octo"}, "body": "added 1 commit", "created_at": "2026-11-30T10:30:00Z", "system": true},
+        {"author": {"username": "Carol"}, "body": "requested changes", "created_at": "2026-11-30T09:00:00Z", "system": true}
+    ]);
+    // Recorded before the usual routes: it answers first.
+    read.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli/merge_requests/12/notes",
+        ok(&notes.to_string(), &[]),
+    );
+    merge_request_routes(&read, Ok(r#"{"rules": []}"#));
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    assert!(
+        reviews_in(&sections).contains(&("carol".to_owned(), ReviewState::ChangesRequested, false, true)),
+        "pushed past"
+    );
+}
+
+#[test]
 fn approval_rules_a_gitlab_does_not_have_leave_the_reviewers() {
     let (connector, read, _) = connector();
     merge_request_routes(&read, Err(404));

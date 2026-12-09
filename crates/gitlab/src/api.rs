@@ -65,6 +65,7 @@ pub(crate) struct References {
 )]
 pub(crate) struct MergeRequest {
     pub state: String,
+    pub author: Option<User>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub draft: bool,
     #[serde(default, deserialize_with = "null_as_default")]

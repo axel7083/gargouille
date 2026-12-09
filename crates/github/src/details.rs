@@ -325,12 +325,15 @@ fn reviews_of(pull: &api::Pull, reviews: Vec<api::Review>, me: Option<&Me>, owne
     for user in &pull.requested_reviewers {
         ask(&mut latest, &index, user.login.clone(), is_me(&user.login));
     }
-    // Reviewed already (not asked again): the user did their part for any team of theirs.
-    let reviewed = latest
-        .iter()
-        .any(|review| review.mine && review.state != ReviewState::Requested);
+    // Reviewed already, on the head and standing (not asked again, dismissed or pushed past): the
+    // user did their part for any team of theirs. On their own change, a team of theirs is not
+    // asking them.
+    let reviewed = latest.iter().any(|review| {
+        review.mine && !review.outdated && !matches!(review.state, ReviewState::Requested | ReviewState::Dismissed)
+    });
+    let author = pull.user.as_ref().is_some_and(|user| is_me(&user.login));
     for team in &pull.requested_teams {
-        let mine = !reviewed && me.is_some_and(|me| me.may_be_in(owner, &team.slug));
+        let mine = !reviewed && !author && me.is_some_and(|me| me.may_be_in(owner, &team.slug));
         ask(&mut latest, &index, format!("@{}", team.slug), mine);
     }
     latest

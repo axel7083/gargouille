@@ -570,9 +570,19 @@ fn reviews_with_teams(
     read: &Replay,
     teams: serde_json::Value,
 ) -> Vec<(String, ReviewState, bool, bool)> {
+    reviews_with(connector, read, |body| body["requested_teams"] = teams)
+}
+
+/// Pull request 12 asking for no one, as `edit` changes it, read once: its reviews.
+fn reviews_with(
+    connector: &GitHubConnector,
+    read: &Replay,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> Vec<(String, ReviewState, bool, bool)> {
     let mut body: serde_json::Value = serde_json::from_str(fixture!("pull-12.json")).unwrap();
     body["requested_reviewers"] = serde_json::json!([]);
-    body["requested_teams"] = teams;
+    body["requested_teams"] = serde_json::json!([]);
+    edit(&mut body);
     // Recorded before the usual routes: it answers first.
     read.on(Method::Get, "/repos/acme/widget/pulls/12", ok(&body.to_string(), &[]));
     pull_request_routes(read);
@@ -601,6 +611,47 @@ fn a_team_of_another_organisation_or_one_i_reviewed_for_is_not_pending_on_me() {
         ],
         "I reviewed already, for core; docs is another organisation's team"
     );
+}
+
+#[test]
+fn my_team_asked_on_my_own_pull_request_is_not_pending_on_me() {
+    let (connector, read, _) = connector();
+    // No review yet: recorded before the usual routes, it answers first.
+    read.on(Method::Get, "/repos/acme/widget/pulls/12/reviews", ok("[]", &[]));
+
+    let reviews = reviews_with(&connector, &read, |body| {
+        body["user"] = serde_json::json!({"login": "me", "type": "User"});
+        body["requested_teams"] = serde_json::json!([{"slug": "core"}]);
+    });
+
+    assert_eq!(
+        reviews.last().unwrap(),
+        &("@core".to_owned(), ReviewState::Requested, false, false),
+        "CODEOWNERS asked my team on my own change"
+    );
+}
+
+#[test]
+fn a_dismissed_or_out_of_date_review_of_mine_leaves_my_team_asked() {
+    for (state, commit) in [("DISMISSED", "abc123"), ("APPROVED", "old456")] {
+        let (connector, read, _) = connector();
+        let mine = serde_json::json!([{"user": {"login": "me", "type": "User"}, "state": state, "body": "",
+            "submitted_at": "2026-11-24T08:00:00Z", "commit_id": commit}]);
+        // Recorded before the usual routes: it answers first.
+        read.on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12/reviews",
+            ok(&mine.to_string(), &[]),
+        );
+
+        let reviews = reviews_with_teams(&connector, &read, serde_json::json!([{"slug": "core"}]));
+
+        assert_eq!(
+            reviews.last().unwrap(),
+            &("@core".to_owned(), ReviewState::Requested, true, false),
+            "{state} on {commit}"
+        );
+    }
 }
 
 #[test]

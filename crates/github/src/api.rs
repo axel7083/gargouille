@@ -92,6 +92,7 @@ pub(crate) struct Label {
 #[derive(Debug, Deserialize)]
 pub(crate) struct Pull {
     pub state: String,
+    pub user: Option<User>,
     #[serde(default)]
     pub draft: bool,
     #[serde(default)]

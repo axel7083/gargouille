@@ -1,0 +1,4 @@
+# typos (the lint job): words it would correct that are right here.
+[default.extend-words]
+# GnuPG's fingerprint record, in `gpg --with-colons` output (xtask/src/flatpak_repo.rs).
+fpr = "fpr"

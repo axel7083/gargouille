@@ -9,6 +9,8 @@
 //! - `visual [cargo test arguments]`: the golden-image test of the component stories, with the
 //!   pinned Mesa (Linux).
 //! - `flatpak`: the Flatpak, built, linted, installed for the user and run (Linux).
+//! - `flatpak-repo <command>`: the release workflow's steps for the signed Flatpak repository:
+//!   pull the published one, add and sign a build, bundle it, verify it, write the site's files.
 //! - `package [--profile P] [--features F] [--formats F]`: the app's package for this OS (macOS,
 //!   Windows).
 //! - `smoke [cargo build arguments | --packaged [--profile P] [--features F]]`: the app prints its
@@ -27,6 +29,7 @@
 //!   for the replay in tests (docs/testing.md).
 
 mod flatpak;
+mod flatpak_repo;
 mod package;
 mod record_agent;
 mod release;
@@ -55,6 +58,7 @@ commands:
   check-ui
   visual [cargo test arguments]
   flatpak
+  flatpak-repo pull | add | bundle | verify | site …
   package [--profile P] [--features F] [--formats F]
   smoke [cargo build arguments | --packaged [--profile P] [--features F]]
   update-e2e
@@ -72,6 +76,7 @@ fn main() -> ExitCode {
         ["check-ui"] => workspace_root().and_then(|root| ui_check::check_ui(&root)),
         ["visual", cargo_args @ ..] => visual::visual(cargo_args),
         ["flatpak"] => flatpak::flatpak(),
+        ["flatpak-repo", args @ ..] => flatpak_repo::flatpak_repo(args),
         ["package", args @ ..] => package::Build::parse(args)
             .and_then(|build| package::package(&build))
             .map(drop),

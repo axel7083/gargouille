@@ -4,7 +4,7 @@
 |---|---|---|---|
 | macOS (15+) | `Gargouille.app` (and a `.dmg` in releases) | cargo-packager, formats `app` and `dmg` | the app ([updates](updates.md)) |
 | Windows | NSIS installer, per user (no administrator rights) | cargo-packager, format `nsis` | the app |
-| Linux | Flatpak `dev.gargouille.Gargouille`, without the updater | `cargo xtask flatpak` | Flatpak |
+| Linux | Flatpak `dev.gargouille.Gargouille`, without the updater | `cargo xtask flatpak` | Flatpak, from [our repository](#the-flatpak-repository) |
 
 ```sh
 cargo xtask package                       # dev profile
@@ -44,7 +44,75 @@ linter). It:
 access: a test fails if the manifest asks for either.
 
 **Not for Flathub as is:** Flathub builds from source inside flatpak-builder; this manifest
-installs a binary compiled beforehand.
+installs a binary compiled beforehand. Releases ship it from [our own
+repository](#the-flatpak-repository) instead.
+
+## The Flatpak repository
+
+Each release adds its Flatpak to an OSTree repository served by this repository's GitHub Pages
+site, signed with the project's GPG key, so Flatpak, GNOME Software and KDE Discover update
+Gargouille as they update anything from Flathub.
+
+```sh
+# Install (the runtime comes from Flathub, added if missing):
+flatpak install --user https://axel7083.github.io/gargouille/gargouille.flatpakref
+# Or add the repository, then install from it:
+flatpak remote-add --user --if-not-exists gargouille https://axel7083.github.io/gargouille/gargouille.flatpakrepo
+flatpak install --user gargouille dev.gargouille.Gargouille
+```
+
+| URL (`https://axel7083.github.io/gargouille/…`) | What it is |
+|---|---|
+| `gargouille.flatpakref` | installs the app and adds the repository as the remote `gargouille`; `RuntimeRepo` is Flathub's |
+| `gargouille.flatpakrepo` | the repository alone, for `flatpak remote-add` |
+| `gargouille.asc` | the repository's public key (as `flatpak/repository.asc`) |
+| `repo/` | the OSTree repository: branch `stable`, `app/dev.gargouille.Gargouille/x86_64/stable` |
+
+**How updates arrive.** `flatpak update` (and the software centres, which check every remote the
+same way, Flathub or not) reads the repository's signed summary, sees a newer commit of `stable`
+and downloads a static delta from the previous version (or from nothing), else the changed files.
+Every commit and the summary are signed: Flatpak refuses a repository that is not signed by the
+key the remote was added with. The **bundle** attached to each release
+(`Gargouille_<version>_x86_64.flatpak`) is built from the repository's signed commit with
+`--repo-url` and the public key: installed by hand (`flatpak install --user <file>`), it adds the
+repository as the remote `gargouille-origin`, checked against that key, and updates from it like
+the others.
+
+**What it keeps.** Each release keeps the last five versions (`--prune-depth 4`), with static
+deltas to the newest from its previous version and from nothing; older objects are pruned. To go
+back: `flatpak remote-info --log gargouille dev.gargouille.Gargouille`, then `flatpak update
+--commit=<commit> dev.gargouille.Gargouille`.
+
+**Hosting: GitHub Pages.** `gargouille.dev` serves no site, so the repository lives on this
+repository's Pages site, deployed from the release workflow (not from a branch: git history would
+keep every pruned object forever). Pages allows a site of 1 GB and about 100 GB of transfer a
+month (soft limits). The bundle is about 20 MB, so five versions plus their deltas stay well under
+200 MB; a new install downloads about 20 MB and an update less. Each release rebuilds the whole
+site: `cargo xtask flatpak-repo pull` mirrors the published repository's last five versions
+(verified against the committed key) before the new build is added, so nothing else stores it.
+
+**Moving it** (to `flatpak.gargouille.dev`, say): publish the same repository at the new address,
+then publish the old one once more with `flatpak build-update-repo --redirect-url=<new>/repo/`:
+installed remotes follow the redirect and rewrite their URL. Then change `FLATPAK_SITE` in
+`release.yml`.
+
+**The commands** (the release workflow's steps, [releasing](releasing.md#the-release-workflow)):
+
+```sh
+cargo xtask flatpak-repo pull <repo> --site <url> [--key <public key> --fingerprint <fingerprint>]
+cargo xtask flatpak-repo add <repo> --bundle <file> --fingerprint <fingerprint>   # FLATPAK_GPG_PRIVATE_KEY, FLATPAK_GPG_PASSPHRASE
+cargo xtask flatpak-repo verify <repo> --key <public key> (--fingerprint <fingerprint> | --refused)
+cargo xtask flatpak-repo bundle <repo> <file> --site <url> --key <public key>
+cargo xtask flatpak-repo site <dir> --site <url> --key <public key>
+cargo xtask flatpak-repo test-key <dir>
+```
+
+`add` imports the bundle of `cargo xtask flatpak` (branch `master`) and commits it as the next
+version of `stable` (`flatpak build-commit-from`, signed), then `flatpak build-update-repo` signs
+the summary, generates the static deltas and the AppStream branch, and prunes. The key is
+imported into a GnuPG home of its own, its passphrase preset in that home's agent; the agent is
+stopped and the home deleted when the command ends. They need `flatpak`, `ostree`, `gpg` and
+`curl`.
 
 ## The cargo-packager CLI
 

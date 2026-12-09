@@ -5,11 +5,13 @@
 //! environment only, for that one process:
 //!
 //! ```text
-//! GIT_CONFIG_COUNT=2
+//! GIT_CONFIG_COUNT=3
 //! GIT_CONFIG_KEY_0=http.<the forge's base URL>.extraHeader
 //! GIT_CONFIG_VALUE_0=Authorization: Basic <base64 of user:token>
 //! GIT_CONFIG_KEY_1=credential.helper
 //! GIT_CONFIG_VALUE_1=
+//! GIT_CONFIG_KEY_2=http.followRedirects
+//! GIT_CONFIG_VALUE_2=false
 //! GIT_TERMINAL_PROMPT=0
 //! ```
 //!
@@ -17,8 +19,11 @@
 //! system configured is asked (nor given what is in the environment), and none answers for
 //! another account when the forge refuses the token.
 //!
-//! The header is scoped to the forge's URL (git's `http.<url>.*`): a remote or a redirect to
-//! another host never gets it. The token is never in an argument, a remote URL, `.git/config` or
+//! The header is scoped to the forge's URL (git's `http.<url>.*`): a remote elsewhere never gets
+//! it. A redirect is never followed: git chooses its `http.<url>.*` settings once, for the URL it
+//! is given, then sends them with every request, and after a redirect (followed by default on
+//! the first request, `http.followRedirects=initial`) it makes the next requests from the new
+//! base URL, whatever its host: the header with them. A forge redirecting fails instead. The token is never in an argument, a remote URL, `.git/config` or
 //! a credential store (git keeps a header to itself), and never in an error: what git says is
 //! redacted before it is told. Gargouille's git runs no repository hooks (`core.hooksPath` to an
 //! empty directory, `--no-verify` on a push): a hook inheriting the environment could show the
@@ -198,11 +203,13 @@ impl Git {
         command.env("GIT_TERMINAL_PROMPT", "0");
         if let Some(credentials) = run.credentials {
             command
-                .env("GIT_CONFIG_COUNT", "2")
+                .env("GIT_CONFIG_COUNT", "3")
                 .env("GIT_CONFIG_KEY_0", &credentials.key)
                 .env("GIT_CONFIG_VALUE_0", &credentials.header)
                 .env("GIT_CONFIG_KEY_1", "credential.helper")
-                .env("GIT_CONFIG_VALUE_1", "");
+                .env("GIT_CONFIG_VALUE_1", "")
+                .env("GIT_CONFIG_KEY_2", "http.followRedirects")
+                .env("GIT_CONFIG_VALUE_2", "false");
         }
         command.envs(run.env.iter().map(|(name, value)| (name, value)));
         Ok(command)

@@ -168,7 +168,7 @@ fn a_token_reaches_git_only_in_its_environment_scoped_to_the_forge() {
         &base64::engine::general_purpose::STANDARD,
         format!("x-access-token:{TOKEN}"),
     );
-    assert_eq!(envs["GIT_CONFIG_COUNT"].as_deref(), Some("2"));
+    assert_eq!(envs["GIT_CONFIG_COUNT"].as_deref(), Some("3"));
     assert_eq!(
         envs["GIT_CONFIG_KEY_0"].as_deref(),
         Some("http.https://github.com/.extraHeader")
@@ -181,6 +181,9 @@ fn a_token_reaches_git_only_in_its_environment_scoped_to_the_forge() {
     // the repository's answers for another account.
     assert_eq!(envs["GIT_CONFIG_KEY_1"].as_deref(), Some("credential.helper"));
     assert_eq!(envs["GIT_CONFIG_VALUE_1"].as_deref(), Some(""));
+    // No redirect is followed: after one, git would send the header to the new host.
+    assert_eq!(envs["GIT_CONFIG_KEY_2"].as_deref(), Some("http.followRedirects"));
+    assert_eq!(envs["GIT_CONFIG_VALUE_2"].as_deref(), Some("false"));
     assert_eq!(envs["GIT_TERMINAL_PROMPT"].as_deref(), Some("0"));
     // Gargouille's own pointers to a repository are not given on.
     assert_eq!(envs["GIT_DIR"], None);
@@ -598,7 +601,9 @@ fn the_process_receives_the_token_as_a_header_only_when_it_talks_to_the_forge() 
         format!("x-access-token:{TOKEN}"),
     );
     assert!(fetch.starts_with("-c core.hooksPath="), "{fetch}");
-    assert!(fetch.contains("\nGIT_CONFIG_COUNT=2\n"), "{fetch}");
+    assert!(fetch.contains("\nGIT_CONFIG_COUNT=3\n"), "{fetch}");
+    assert!(fetch.contains("\nGIT_CONFIG_KEY_2=http.followRedirects\n"), "{fetch}");
+    assert!(fetch.contains("\nGIT_CONFIG_VALUE_2=false\n"), "{fetch}");
     assert!(fetch.contains("\nGIT_CONFIG_KEY_1=credential.helper\n"), "{fetch}");
     assert!(fetch.contains("\nGIT_CONFIG_VALUE_1=\n"), "{fetch}");
     assert!(
@@ -733,4 +738,178 @@ fn a_git_answering_too_much_is_ended_at_once() {
     let pid = std::fs::read_to_string(&pid).unwrap();
     let pid = pid.trim();
     assert!(!Path::new(&format!("/proc/{pid}")).exists(), "git {pid} still runs");
+}
+
+/// A request a [`Forge`] received: its path, and its `Authorization` header if any.
+type Received = (String, Option<String>);
+
+/// A forge over HTTP on the loopback, for tests: git's "dumb" protocol, the files of `root` as they
+/// are, or a redirect of every request to `redirect` (the same path on another base URL). Every
+/// request is written down. Never the network: it listens on `127.0.0.1` only.
+struct Forge {
+    port: u16,
+    received: std::sync::Arc<std::sync::Mutex<Vec<Received>>>,
+}
+
+impl Forge {
+    fn serving(root: PathBuf) -> Self {
+        Self::start(root, None)
+    }
+
+    fn redirecting(to: String) -> Self {
+        Self::start(PathBuf::new(), Some(to))
+    }
+
+    fn start(root: PathBuf, redirect: Option<String>) -> Self {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let received = std::sync::Arc::default();
+        let log = std::sync::Arc::clone(&received);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                Self::answer(&stream, &root, redirect.as_deref(), &log);
+            }
+        });
+        Self { port, received }
+    }
+
+    /// Answers one request on `stream`, then closes it.
+    fn answer(
+        stream: &std::net::TcpStream,
+        root: &Path,
+        redirect: Option<&str>,
+        log: &std::sync::Mutex<Vec<Received>>,
+    ) {
+        use std::io::{BufRead as _, Write as _};
+
+        let mut reader = std::io::BufReader::new(stream);
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_err() {
+            return;
+        }
+        let path = line.split(' ').nth(1).unwrap_or("/").to_owned();
+        let mut authorization = None;
+        loop {
+            let mut header = String::new();
+            if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':')
+                && name.eq_ignore_ascii_case("authorization")
+            {
+                authorization = Some(value.trim().to_owned());
+            }
+        }
+        log.lock().unwrap().push((path.clone(), authorization));
+        let file = root.join(path.split('?').next().unwrap_or("").trim_start_matches('/'));
+        let (status, extra, body) = match redirect {
+            Some(to) => (
+                "302 Found",
+                format!("Location: {to}{}\r\n", path.trim_start_matches('/')),
+                Vec::new(),
+            ),
+            None => match std::fs::read(&file) {
+                Ok(body) if file.is_file() => ("200 OK", String::new(), body),
+                _ => ("404 Not Found", String::new(), Vec::new()),
+            },
+        };
+        let mut stream = stream;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status}\r\n{extra}Content-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(&body);
+    }
+
+    /// Its base URL, on `host`.
+    fn base(&self, host: &str) -> String {
+        format!("http://{host}:{}/", self.port)
+    }
+
+    fn received(&self) -> Vec<Received> {
+        self.received.lock().unwrap().clone()
+    }
+}
+
+/// The scratch forge's `acme/widget`, ready to be served over git's dumb HTTP protocol.
+fn served_forge(scratch: &Scratch) -> PathBuf {
+    scratch.forge();
+    scratch.run(&scratch.path("remote/acme/widget.git"), &["update-server-info"]);
+    scratch.path("remote")
+}
+
+/// Without a redirect, git sends the token's header to the forge, and the clone works.
+#[test]
+fn the_forge_receives_the_token_as_a_header() {
+    let scratch = Scratch::new();
+    let forge = Forge::serving(served_forge(&scratch));
+    let git = scratch.git();
+    let base = forge.base("127.0.0.1");
+    let credentials = Credentials::new(&access(&base), TOKEN);
+
+    block_on(repo::clone(
+        &git,
+        &format!("{base}acme/widget.git"),
+        &scratch.path("clones/acme/widget"),
+        Some(&credentials),
+    ))
+    .unwrap();
+
+    let basic = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        format!("x-access-token:{TOKEN}"),
+    );
+    let received = forge.received();
+    assert_ne!(received.len(), 0);
+    assert!(
+        received
+            .iter()
+            .all(|(_, authorization)| authorization.as_deref() == Some(format!("Basic {basic}").as_str())),
+        "{received:?}"
+    );
+}
+
+/// A forge redirecting git to another host (another name, another port): the token's header never
+/// reaches it, neither on the redirected request nor on the ones git would make after it, from
+/// the new base URL. Git does not follow it: the clone and the fetch fail, saying nothing of the
+/// token.
+#[test]
+fn a_token_never_follows_a_redirect_to_another_host() {
+    let scratch = Scratch::new();
+    let elsewhere = Forge::serving(served_forge(&scratch));
+    let forge = Forge::redirecting(elsewhere.base("localhost"));
+    let git = scratch.git();
+    let base = forge.base("127.0.0.1");
+    let url = format!("{base}acme/widget.git");
+    let credentials = Credentials::new(&access(&base), TOKEN);
+    let clone = scratch.clone_of(&file_url(&scratch.path("remote")));
+
+    let cloned = block_on(repo::clone(
+        &git,
+        &url,
+        &scratch.path("clones/acme/widget"),
+        Some(&credentials),
+    ));
+    let fetched = block_on(repo::fetch(
+        &git,
+        &clone,
+        &url,
+        "refs/pull/7/head",
+        "refs/gargouille/fetch/w",
+        Some(&credentials),
+    ));
+
+    let elsewhere = elsewhere.received();
+    assert!(
+        elsewhere.iter().all(|(_, authorization)| authorization.is_none()),
+        "the other host received the token: {:?}",
+        elsewhere.iter().map(|(path, _)| path).collect::<Vec<_>>()
+    );
+    assert_ne!(forge.received().len(), 0);
+    for result in [cloned, fetched] {
+        let error = result.unwrap_err().to_string();
+        assert!(!error.contains(TOKEN), "{error}");
+    }
 }

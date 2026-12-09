@@ -7466,6 +7466,22 @@ fn a_linked_item_never_synced_gets_its_title(cx: &mut TestAppContext) {
         groups(cx, window).iter().all(|(_, _, _, rows)| !rows.contains(&2)),
         "not in the inbox"
     );
+
+    // Chosen, it shows under the list; its reference opens it in its tab, which shows it.
+    cx.update_window(window, |_, window, cx| window.click(link_of(2), cx))
+        .unwrap();
+    let shown = |window: &mut Window, _: &mut App| {
+        window
+            .try_find("item-header")
+            .is_some_and(|header| header.label() == Some("Read by its key"))
+    };
+    wait_until(cx, window, shown);
+    cx.update_window(window, |_, window, cx| {
+        window.click(child("item-header", "reference"), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, shown);
+    assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#2".to_owned(), true)));
 }
 
 #[gpui_kit::test]

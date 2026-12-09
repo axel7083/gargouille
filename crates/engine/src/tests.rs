@@ -1341,6 +1341,17 @@ fn an_item_never_synced_is_fetched_by_its_key_once() {
         },
     );
     assert_eq!(inbox.len(), 1, "not in the inbox: no feed lists it");
+    // Opened, it shows as any item: in no feed, with its details once read.
+    let view = futures::executor::block_on(engine.item(key(9)))
+        .unwrap()
+        .expect("a fetched item opens");
+    assert_eq!(
+        (view.row.item.title.as_str(), view.row.feeds.len(), view.row.done),
+        ("Change 9", 0, false)
+    );
+    futures::executor::block_on(engine.refresh_details(key(9))).unwrap();
+    let view = futures::executor::block_on(engine.item(key(9))).unwrap().unwrap();
+    assert!(view.sections.is_some(), "its details are read and shown");
 
     // Stored: read from the store, not the source.
     let again = futures::executor::block_on(engine.fetch_item(key(9))).unwrap();

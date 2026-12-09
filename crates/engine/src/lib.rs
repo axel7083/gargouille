@@ -607,7 +607,8 @@ impl Engine {
         self.spawn(move |shared| Box::pin(async move { fetch::stored(&shared, keys).await }))
     }
 
-    /// One item as the item panel shows it: its row, its cached details, its actions.
+    /// One item as the item panel shows it: its row, its cached details, its actions. An item no
+    /// feed lists ([`Engine::fetch_item`]) has a row of its own, in no feed.
     pub fn item(&self, key: ItemKey) -> Handle<Option<ItemView>> {
         self.spawn(move |shared| Box::pin(async move { inbox::item(&shared, key).await }))
     }

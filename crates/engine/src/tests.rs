@@ -81,10 +81,18 @@ impl SourceKind for FakeKind {
     }
 
     fn feed_kinds(&self) -> &'static [FeedKind] {
-        &[FeedKind {
-            id: "notifications",
-            label: "Notifications",
-        }]
+        &[
+            FeedKind {
+                id: "notifications",
+                label: "Notifications",
+                board: false,
+            },
+            FeedKind {
+                id: "board",
+                label: "A board",
+                board: true,
+            },
+        ]
     }
 
     fn connect(
@@ -2030,3 +2038,4 @@ mod providers;
 mod routed;
 mod sessions;
 mod subagents;
+mod views;

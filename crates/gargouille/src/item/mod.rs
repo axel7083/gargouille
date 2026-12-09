@@ -25,6 +25,7 @@ use crate::state::{Bridge, ItemModel};
 use crate::text;
 use actions::{ActionShown, Place};
 use sections::{Extras, Part, TimeShown};
+pub(crate) use sections::{full_time, short_time};
 
 /// The items `view` links, each with how it relates ("fixes"), in the source's order.
 #[must_use]
@@ -95,6 +96,22 @@ const NO_COLOR: Hsla = Hsla {
     a: 1.,
 };
 
+/// What a panel shows of its item.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Shows {
+    /// All of it: its head, what can be done with it, its sections.
+    #[default]
+    Whole,
+    /// A view's preview of it, on top of the margin: its head, "Start a session" and "Open",
+    /// × closing the preview.
+    PreviewHead,
+    /// A view's preview of it, under its head: its description and its details.
+    PreviewBody,
+}
+
+/// What closes a preview.
+type CloseHandler = std::rc::Rc<dyn Fn(&mut Window, &mut gpui_kit::App)>;
+
 /// The panel showing one item. Several panels may show the same [`ItemModel`].
 pub struct ItemPanel {
     bridge: Entity<Bridge>,
@@ -109,6 +126,12 @@ pub struct ItemPanel {
     on_reference: Option<WorkHandler>,
     /// Its links are listed above it, in the margin: not again as a section.
     links_on_top: bool,
+    /// What it shows of the item.
+    shows: Shows,
+    /// What closes it, as a view's preview.
+    on_close: Option<CloseHandler>,
+    /// Facts its view knows of the item, after its own: why it is there, its board's column.
+    view_facts: Vec<(SharedString, SharedString)>,
     /// The write in flight (done, reopen): dropping the panel cancels waiting for it.
     pending: Option<Task<()>>,
     /// What the last write said went wrong.
@@ -214,6 +237,11 @@ fn said(id: &'static str, role: Role, variant: AlertVariant, words: SharedString
         .child(Alert::new((gpui_kit::ElementId::from(id), "alert"), variant, words))
 }
 
+/// The colour of a label as its source writes it (`d73a4a`), grey when it gives none.
+pub(crate) fn label_color(written: Option<&str>) -> Hsla {
+    written.and_then(color).unwrap_or(NO_COLOR)
+}
+
 /// A label's colour as a source writes it (`d73a4a`, `#d73a4a`).
 #[allow(
     clippy::disallowed_methods,
@@ -263,6 +291,9 @@ impl ItemPanel {
             on_work: None,
             on_reference: None,
             links_on_top: false,
+            shows: Shows::Whole,
+            on_close: None,
+            view_facts: Vec::new(),
             pending: None,
             error: None,
             editor,
@@ -301,6 +332,33 @@ impl ItemPanel {
     pub fn links_on_top(mut self, on_top: bool) -> Self {
         self.links_on_top = on_top;
         self
+    }
+
+    /// Shows the item as a view's preview does, on top of the margin: its head, "Start a
+    /// session" ([`on_work_with_agent`](Self::on_work_with_agent)) and "Open"
+    /// ([`on_reference`](Self::on_reference)), × doing `on_close`.
+    #[must_use]
+    pub fn preview_head(mut self, on_close: impl Fn(&mut Window, &mut gpui_kit::App) + 'static) -> Self {
+        self.shows = Shows::PreviewHead;
+        self.on_close = Some(std::rc::Rc::new(on_close));
+        self
+    }
+
+    /// Shows the item as a view's preview does, under its head: its description, then its
+    /// details with `facts` (what the view knows of it) after its own.
+    #[must_use]
+    pub fn preview_body(mut self, facts: Vec<(SharedString, SharedString)>) -> Self {
+        self.shows = Shows::PreviewBody;
+        self.view_facts = facts;
+        self
+    }
+
+    /// Sets what its view knows of the item now, after its own facts.
+    pub fn set_view_facts(&mut self, facts: Vec<(SharedString, SharedString)>, cx: &mut Context<Self>) {
+        if self.view_facts != facts {
+            self.view_facts = facts;
+            cx.notify();
+        }
     }
 
     /// The item shown.
@@ -485,9 +543,18 @@ impl ItemPanel {
     }
 
     fn render_header(&self, shown: &Shown, actions: Vec<Button>, cx: &mut Context<Self>) -> ItemHeader {
+        let preview = self.shows == Shows::PreviewHead;
         let mark = ItemMark::new(shown.item_type, shown.state, self.source);
-        let mut header = ItemHeader::new("item-header", mark, shown.reference.clone(), shown.title.clone())
-            .state(StateTag::new("item-state", shown.state, shown.state_word.clone()));
+        let mut header = ItemHeader::new(
+            if preview { "preview-header" } else { "item-header" },
+            mark,
+            shown.reference.clone(),
+            shown.title.clone(),
+        );
+        // A preview says its state in its byline, as a list row does.
+        if !preview {
+            header = header.state(StateTag::new("item-state", shown.state, shown.state_word.clone()));
+        }
         if let Some(handler) = self.on_reference.clone() {
             let key = self.model.read(cx).key().clone();
             header = header.on_reference(move |_, window, cx| handler(&key, window, cx));
@@ -523,6 +590,9 @@ impl ItemPanel {
         for (index, (name, color)) in shown.labels.iter().enumerate() {
             header = header.label_tag(LabelTag::new(("item-label", index), name.clone(), *color));
         }
+        if preview {
+            return self.preview_actions(header, cx);
+        }
         let done = shown.done;
         header = header.action(
             Button::new("item-done", if done { text("item.reopen") } else { text("item.done") })
@@ -551,10 +621,77 @@ impl ItemPanel {
     }
 }
 
+impl ItemPanel {
+    /// A preview's head ends with × (closing it), and offers starting a session about the item
+    /// and opening it in its tab.
+    fn preview_actions(&self, mut header: ItemHeader, cx: &mut Context<Self>) -> ItemHeader {
+        if let Some(close) = self.on_close.clone() {
+            header = header.tool(
+                Button::icon("preview-close", IconName::Close, text("views.preview.close"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm)
+                    .on_click(move |_, window, cx| close(window, cx)),
+            );
+        }
+        let key = self.model.read(cx).key().clone();
+        if let Some(handler) = self.on_work.clone() {
+            let key = key.clone();
+            header = header.action(
+                Button::new("preview-session", text("views.preview.session"))
+                    .leading_icon(IconName::Bot)
+                    .variant(ButtonVariant::Primary)
+                    .size(ControlSize::Sm)
+                    .on_click(move |_, window, cx| handler(&key, window, cx)),
+            );
+        }
+        if let Some(handler) = self.on_reference.clone() {
+            header = header.action(
+                Button::new("preview-open", text("views.preview.open"))
+                    .size(ControlSize::Sm)
+                    .on_click(move |_, window, cx| handler(&key, window, cx)),
+            );
+        }
+        header
+    }
+
+    /// A preview's body: the item's description, then its details with the view's facts after
+    /// its own.
+    fn render_preview_body(&self, shown: &Shown) -> AnyElement {
+        let mut parts: Vec<Part> = shown
+            .parts
+            .iter()
+            .filter(|part| matches!(part, Part::Description(_) | Part::Facts(_)))
+            .cloned()
+            .collect();
+        if !self.view_facts.is_empty() {
+            match parts.iter_mut().find_map(|part| match part {
+                Part::Facts(facts) => Some(facts),
+                _ => None,
+            }) {
+                Some(facts) => facts.extend(self.view_facts.iter().cloned()),
+                None => parts.push(Part::Facts(self.view_facts.clone())),
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(Space::Lg)
+            .children(
+                parts
+                    .iter()
+                    .enumerate()
+                    .map(|(index, part)| sections::render(index, part, &mut Extras::default())),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for ItemPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let load_error = self.model.read(cx).error().cloned();
         let body: AnyElement = match self.shown.clone() {
+            // Its body shows once it is read: its head says it is loading.
+            None if self.shows == Shows::PreviewBody => div().into_any_element(),
             // Not read (yet): its reference still opens it in its tab.
             None => {
                 let key = self.model.read(cx).key().clone();
@@ -571,6 +708,10 @@ impl Render for ItemPanel {
                     None => header,
                 }
                 .into_any_element()
+            }
+            Some(shown) if self.shows == Shows::PreviewBody => self.render_preview_body(&shown),
+            Some(shown) if self.shows == Shows::PreviewHead => {
+                self.render_header(&shown, Vec::new(), cx).into_any_element()
             }
             Some(shown) => {
                 let (actions, mut extras) = self.extras(&shown, cx);
@@ -607,8 +748,13 @@ impl Render for ItemPanel {
                     .into_any_element()
             }
         };
+        let id = match self.shows {
+            Shows::Whole => "item-panel",
+            Shows::PreviewHead => "preview-head",
+            Shows::PreviewBody => "preview-body",
+        };
         div()
-            .id("item-panel")
+            .id(id)
             .test_support()
             .role(Role::Region)
             .aria_label(text("item.panel"))

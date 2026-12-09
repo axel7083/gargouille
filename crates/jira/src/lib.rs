@@ -81,14 +81,17 @@ impl SourceKind for Jira {
             FeedKind {
                 id: feeds::JQL,
                 label: "A JQL query",
+                board: false,
             },
             FeedKind {
                 id: feeds::FILTER,
                 label: "A saved filter",
+                board: false,
             },
             FeedKind {
                 id: feeds::BOARD,
                 label: "A board",
+                board: true,
             },
         ]
     }

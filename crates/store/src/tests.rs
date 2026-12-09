@@ -478,6 +478,28 @@ fn a_feed_cursor_round_trips_and_entries_span_feeds() {
 }
 
 #[test]
+fn a_board_entry_keeps_its_column_and_position() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let card = FeedEntry {
+        position: Some(3),
+        board_status: Some("In progress".into()),
+        board_color: Some("yellow".into()),
+        ..entry(item(1, 100), Reason::Watching)
+    };
+    store.write(|w| w.put_feed("board", "github", &[card], true)).unwrap();
+    let read = |rows: Vec<crate::FeedRow>| {
+        rows.into_iter()
+            .map(|row| (row.position, row.board_status, row.board_color))
+            .collect::<Vec<_>>()
+    };
+    let expected = [(Some(3), Some("In progress".to_owned()), Some("yellow".to_owned()))];
+    assert_eq!(read(store.read(|r| r.feed("board")).unwrap()), expected);
+    let entries = store.read(|r| r.entries()).unwrap();
+    assert_eq!(read(entries.into_iter().map(|entry| entry.row).collect()), expected);
+}
+
+#[test]
 fn an_entry_that_keeps_the_stored_item_does_not_replace_it() {
     let dir = TempDir::new();
     let store = open(&dir.db());

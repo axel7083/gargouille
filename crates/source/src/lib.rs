@@ -204,6 +204,9 @@ pub struct FeedKind {
     pub id: &'static str,
     /// What it is, for settings.
     pub label: &'static str,
+    /// Whether it is a board: its entries carry their column (`board_status`), and its view
+    /// shows them in columns.
+    pub board: bool,
 }
 
 /// What a feed's previous poll left for the next one.

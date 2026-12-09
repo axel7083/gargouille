@@ -75,10 +75,12 @@ impl SourceKind for GitLab {
             FeedKind {
                 id: feeds::TODOS,
                 label: "To-do items",
+                board: false,
             },
             FeedKind {
                 id: feeds::REVIEW_REQUESTS,
                 label: "Merge requests to review",
+                board: false,
             },
         ]
     }

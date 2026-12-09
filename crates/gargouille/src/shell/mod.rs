@@ -21,17 +21,18 @@ use gargouille_model::agent::SessionKey;
 use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
 use std::rc::Rc;
 
+use gargouille_engine::ViewId;
 use gargouille_model::agent::PromptContent;
 use gargouille_ui::{
     AppFrame, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ContextChip, ConversationStart, Document,
-    DocumentHead, Empty, IconName, ItemIcon, ItemMark, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Tab,
-    TabBar, TabVariant,
+    DocumentHead, DropdownMenu, Empty, IconName, ItemIcon, ItemMark, Menu, MenuItem, PanelHeader, Prompt, Rail,
+    RailItem, SidePanel, SourceMark, Tab, TabBar, TabVariant,
     tokens::{ControlSize, Space},
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, ElementId, Entity, Role, SharedString, Subscription, Task, TestSupportExt as _,
-    WeakEntity, Window, div,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, Role, SharedString, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, div,
 };
 
 pub use self::stopped::Stopped;
@@ -45,6 +46,7 @@ use crate::sessions::{
 use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, add_connection, sections_panel};
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
 use crate::status::StatusBarView;
+use crate::views::{ItemHandler, OpenView, ViewPage, ViewsPanel};
 use crate::{OpenSettings, Setup, text};
 
 #[cfg(doc)]
@@ -157,10 +159,18 @@ struct SessionTab {
     page: Page,
 }
 
-/// Something open in a tab: an item, a session or a settings page. Views join them later.
+/// An open view: its page (the list or the board, the preview).
+struct ViewTab {
+    id: ViewId,
+    page: Entity<ViewPage>,
+    _page: Subscription,
+}
+
+/// Something open in a tab: an item, a session, a view or a settings page.
 enum OpenTab {
     Item(Box<ItemTab>),
     Session(Box<SessionTab>),
+    View(ViewTab),
     Settings(SettingsTab),
 }
 
@@ -169,6 +179,7 @@ enum OpenTab {
 enum Opened {
     Item(ItemKey),
     Session(SessionKey),
+    View(ViewId),
     Settings(SettingsPage),
 }
 
@@ -178,7 +189,16 @@ impl OpenTab {
         match self {
             Self::Item(tab) => Opened::Item(tab.key.clone()),
             Self::Session(tab) => Opened::Session(tab.conversation.key),
+            Self::View(tab) => Opened::View(tab.id.clone()),
             Self::Settings(tab) => Opened::Settings(tab.page().clone()),
+        }
+    }
+
+    /// The view it shows, if it shows one.
+    fn view(&self) -> Option<&ViewId> {
+        match self {
+            Self::View(tab) => Some(&tab.id),
+            _ => None,
         }
     }
 
@@ -186,7 +206,7 @@ impl OpenTab {
     fn item(&self) -> Option<&ItemKey> {
         match self {
             Self::Item(tab) => Some(&tab.key),
-            Self::Session(_) | Self::Settings(_) => None,
+            Self::Session(_) | Self::View(_) | Self::Settings(_) => None,
         }
     }
 
@@ -195,7 +215,7 @@ impl OpenTab {
         match self {
             Self::Item(tab) => tab.conversation.as_ref(),
             Self::Session(tab) => Some(&tab.conversation),
-            Self::Settings(_) => None,
+            Self::View(_) | Self::Settings(_) => None,
         }
     }
 
@@ -209,7 +229,7 @@ impl OpenTab {
         match self {
             Self::Item(tab) => Some(&mut tab.page),
             Self::Session(tab) => Some(&mut tab.page),
-            Self::Settings(_) => None,
+            Self::View(_) | Self::Settings(_) => None,
         }
     }
 
@@ -217,7 +237,7 @@ impl OpenTab {
     fn settings(&self) -> Option<&SettingsPage> {
         match self {
             Self::Settings(tab) => Some(tab.page()),
-            Self::Item(_) | Self::Session(_) => None,
+            Self::Item(_) | Self::Session(_) | Self::View(_) => None,
         }
     }
 }
@@ -242,6 +262,7 @@ pub struct Shell {
     place: Place,
     inbox: Entity<InboxView>,
     sessions: Entity<SessionsView>,
+    views: Entity<ViewsPanel>,
     status: Entity<StatusBarView>,
     tabs: Tabs<OpenTab>,
     _subscriptions: Vec<Subscription>,
@@ -271,6 +292,7 @@ impl Shell {
         let no_connections = settings.read(cx).connections().is_empty();
         let inbox = cx.new(|cx| InboxView::new(&bridge, sources.clone(), no_connections, cx));
         let sessions = cx.new(|cx| SessionsView::new(&bridge, sources, cx));
+        let views = cx.new(|cx| ViewsPanel::new(&bridge, cx));
         let status = cx.new(|cx| StatusBarView::new(bridge.clone(), cx));
         let subscriptions = vec![
             cx.subscribe_in(&inbox, window, |shell, _, OpenItem(key), window, cx| {
@@ -298,6 +320,10 @@ impl Shell {
             // The frame draws the status bar it says.
             cx.observe(&status, |_, _, cx| cx.notify()),
             cx.observe(&sessions, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&views, window, |shell, _, OpenView(id), window, cx| {
+                shell.open_view(id.clone(), window, cx);
+            }),
+            cx.observe(&views, |_, _, cx| cx.notify()),
         ];
         let mut tabs = Tabs::default();
         let active = carry.active;
@@ -321,6 +347,7 @@ impl Shell {
             place: if carry.showing { Place::Settings } else { Place::Inbox },
             inbox,
             sessions,
+            views,
             status,
             tabs,
             _subscriptions: subscriptions,
@@ -394,6 +421,64 @@ impl Shell {
     #[must_use]
     pub fn sessions(&self) -> &Entity<SessionsView> {
         &self.sessions
+    }
+
+    /// The Views place's list.
+    #[must_use]
+    pub fn views(&self) -> &Entity<ViewsPanel> {
+        &self.views
+    }
+
+    /// The page of the active tab, when it shows a view.
+    #[must_use]
+    pub fn active_view(&self) -> Option<&Entity<ViewPage>> {
+        match self.tabs.active() {
+            Some(OpenTab::View(tab)) => Some(&tab.page),
+            _ => None,
+        }
+    }
+
+    /// Opens view `id` in a tab, or brings its tab forward when it is open.
+    pub fn open_view(&mut self, id: ViewId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.tabs.find(|tab| tab.view() == Some(&id)) {
+            self.activate(index, cx);
+            return;
+        }
+        let Some(info) = self.bridge.read(cx).views().read(cx).get(&id).cloned() else {
+            return;
+        };
+        let sources: Vec<SourceIdentity> = self.setup.kinds.iter().map(|kind| kind.identity()).collect();
+        let (open, start) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let on_open: ItemHandler = Rc::new(move |key, window, cx| {
+            let _ = open.update(cx, |shell, cx| shell.open_item(key.clone(), window, cx));
+        });
+        let on_start: ItemHandler = Rc::new(move |key, window, cx| {
+            let _ = start.update(cx, |shell, cx| shell.start_from_view(key, window, cx));
+        });
+        let bridge = self.bridge.clone();
+        let page = cx.new(|cx| ViewPage::new(bridge, &info, sources, on_open, on_start, window, cx));
+        // Its tab shows the page as it is now: what it keeps, its preview.
+        let observe = cx.observe(&page, |_, _, cx| cx.notify());
+        self.tabs.push(OpenTab::View(ViewTab {
+            id,
+            page,
+            _page: observe,
+        }));
+        self.follow_active(cx);
+    }
+
+    /// "Start a session" on item `key` in a view: its tab opens, its composer ready for the
+    /// first message (the conversation about it, when there is one already).
+    fn start_from_view(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_item(key.clone(), window, cx);
+        let input = self
+            .item_tab(key)
+            .filter(|tab| tab.conversation.is_none())
+            .map(|tab| tab.start.composer.read(cx).input().clone());
+        if let Some(input) = input {
+            let focus = input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
     }
 
     /// The conversation of session `key`, when a tab shows it.
@@ -864,7 +949,7 @@ impl Shell {
         let own = match self.tabs.active() {
             Some(OpenTab::Item(tab)) => Some(tab.key.clone()),
             Some(OpenTab::Session(tab)) => tab.home.as_ref().map(|(home, _)| home.clone()),
-            Some(OpenTab::Settings(_)) | None => return,
+            Some(OpenTab::View(_) | OpenTab::Settings(_)) | None => return,
         };
         let shown = self
             .tabs
@@ -930,7 +1015,9 @@ impl Shell {
     fn follow_active(&mut self, cx: &mut Context<Self>) {
         let item = self.tabs.active().and_then(OpenTab::item).cloned();
         let session = self.tabs.active().and_then(OpenTab::session);
+        let view = self.tabs.active().and_then(OpenTab::view).cloned();
         self.inbox.update(cx, |inbox, cx| inbox.set_selected(item, cx));
+        self.views.update(cx, |views, cx| views.set_selected(view, cx));
         self.sessions
             .update(cx, |sessions, cx| sessions.set_selected(session, cx));
         self.mark_read(cx);
@@ -993,10 +1080,9 @@ impl Shell {
                         ),
                 )
                 .child(self.sessions.clone()),
-            Place::Views => panel.header(header).child(
-                Empty::new("views-empty", IconName::LayoutDashboard, text("views.empty.title"))
-                    .description(text("views.empty.description")),
-            ),
+            Place::Views => panel
+                .header(header.count(self.views.read(cx).count(cx)))
+                .child(self.views.clone()),
             Place::Settings => {
                 let active = self.active_settings_page().map(SettingsPage::section);
                 sections_panel(active, &self.opener(cx))
@@ -1029,6 +1115,13 @@ impl Shell {
                     let name = session_tab_name(self.bridge.read(cx).engine(), &tab.conversation.model, cx);
                     let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
                     Tab::new(name).icon(IconName::Bot).on_close(close, on_close)
+                }
+                OpenTab::View(tab) => {
+                    let name = self.view_name(&tab.id, cx);
+                    let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
+                    Tab::new(name)
+                        .icon(crate::views::icon(&tab.id))
+                        .on_close(close, on_close)
                 }
                 OpenTab::Settings(tab) => {
                     let settings = self.settings.read(cx);
@@ -1099,6 +1192,10 @@ impl Shell {
                 let document = Document::new("document", name).child(tab.conversation.panel.clone());
                 self.with_margin(document, &shown, cx)
             }
+            Some(OpenTab::View(tab)) => {
+                head = self.view_head(head, tab, cx);
+                self.view_document(tab, cx)
+            }
             // A settings page lays itself out: it takes the width, no margin.
             Some(OpenTab::Settings(tab)) => Document::new("document", tab.name(self.settings.read(cx)))
                 .wide(true)
@@ -1119,6 +1216,108 @@ impl Shell {
             .aria_label(text("center.label"))
             .size_full()
             .child(document.head(head))
+    }
+
+    /// What view `id` is called, as listed.
+    fn view_name(&self, id: &ViewId, cx: &App) -> SharedString {
+        self.bridge
+            .read(cx)
+            .views()
+            .read(cx)
+            .get(id)
+            .map_or_else(SharedString::default, crate::views::name)
+    }
+
+    /// A view's head: what it reads and how it shows it, where an item's tab says where the item
+    /// lives; a board's menu at its end, showing it as a list or as its board.
+    fn view_head(&self, head: DocumentHead, tab: &ViewTab, cx: &mut Context<Self>) -> DocumentHead {
+        let parts: Vec<(AnyElement, SharedString)> = match &tab.id {
+            ViewId::Board(_) => {
+                let feed = self
+                    .bridge
+                    .read(cx)
+                    .views()
+                    .read(cx)
+                    .get(&tab.id)
+                    .and_then(|info| info.feed.clone());
+                let Some(feed) = feed else { return head };
+                let settings = self.settings.read(cx);
+                let kind = settings
+                    .connection(&feed.connection)
+                    .and_then(|connection| self.setup.kind(&connection.kind));
+                let label = kind
+                    .and_then(|kind| kind.feed_kinds().iter().find(|known| known.id == feed.kind))
+                    .map_or(feed.kind.as_str(), |known| known.label);
+                let about = crate::settings::feed_about(&feed, label);
+                let mut parts = Vec::new();
+                if let Some(kind) = kind {
+                    parts.push((
+                        SourceMark::new("head-source", kind.identity()).into_any_element(),
+                        SharedString::from(feed.connection.clone()),
+                    ));
+                }
+                parts.push((IconName::LayoutDashboard.into_any_element(), about));
+                parts
+            }
+            id => vec![
+                (
+                    crate::views::icon(id).into_any_element(),
+                    text(&format!("views.query.{}", view_slug(id))),
+                ),
+                (IconName::ListChecks.into_any_element(), text("views.query.by_state")),
+            ],
+        };
+        let head = parts.into_iter().fold(head, |head, (mark, said)| head.part(mark, said));
+        let page = tab.page.read(cx);
+        if !page.is_board() {
+            return head;
+        }
+        let as_list = !page.shows_board();
+        let page = tab.page.clone();
+        head.trailing(DropdownMenu::new(
+            Button::icon("view-menu", IconName::Ellipsis, text("views.menu"))
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+            move |_, _| {
+                let page = page.clone();
+                Menu::new().item(
+                    MenuItem::new(text(if as_list {
+                        "views.show_as_board"
+                    } else {
+                        "views.show_as_list"
+                    }))
+                    .icon(if as_list {
+                        IconName::LayoutDashboard
+                    } else {
+                        IconName::List
+                    })
+                    .on_click(move |_, _, cx| {
+                        page.update(cx, |page, cx| page.show_as_list(!as_list, cx));
+                    }),
+                )
+            },
+        ))
+    }
+
+    /// A view's page: a list at reading width beside the preview, as an item's tab is; a board
+    /// wide, the preview in the margin it leaves.
+    fn view_document(&self, tab: &ViewTab, cx: &App) -> Document {
+        let page = tab.page.read(cx);
+        let name = self.view_name(&tab.id, cx);
+        let document = Document::new("document", name)
+            .wide(page.shows_board())
+            .child(tab.page.clone());
+        match page.preview() {
+            Some((key, head, body)) => {
+                let reference = self.bridge.read(cx).engine().reference(key);
+                document.margin(
+                    rust_i18n::t!("views.preview.label", item = reference).into_owned(),
+                    div().px(Space::Md).child(head.clone()),
+                    div().px(Space::Md).child(body.clone()),
+                )
+            }
+            None => document,
+        }
     }
 
     /// Where an item's conversation starts: the composer in the middle of the column, what the
@@ -1297,6 +1496,16 @@ fn session_tab_name(engine: &gargouille_engine::Engine, model: &Entity<SessionMo
         None => rust_i18n::t!("session.title.untitled", number = model.key().0)
             .into_owned()
             .into(),
+    }
+}
+
+/// A name for built-in view `id` in translation keys.
+fn view_slug(id: &ViewId) -> &'static str {
+    match id {
+        ViewId::ReviewRequests => "review_requests",
+        ViewId::Authored => "authored",
+        ViewId::Assigned => "assigned",
+        ViewId::Board(_) => "board",
     }
 }
 

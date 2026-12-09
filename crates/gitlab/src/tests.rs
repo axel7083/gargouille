@@ -6,7 +6,7 @@ use futures::executor::block_on;
 use gargouille_model::{
     Action, CheckStatus, ItemKey, ItemState, ItemType, MergeMethod, MergeStatus, Reason, ReviewState, Section,
 };
-use gargouille_source::http::{Method, Transport};
+use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
     Account, Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Scopes, Secrets,
@@ -300,6 +300,27 @@ fn a_token_that_cannot_say_its_scopes_is_not_guessed() {
     assert_eq!(account.scopes, Scopes::NotListed);
     assert_eq!(account.can_write(), None);
     assert!(account.can_read(), "it answered");
+}
+
+#[test]
+fn a_token_refused_its_own_scopes_lacks_the_api_ones() {
+    // `/personal_access_tokens/self` needs read_api or api itself: a `read_user` token is
+    // refused there for its scope.
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/user", ok(r#"{"username": "me"}"#, &[])).on(
+        Method::Get,
+        "/personal_access_tokens/self",
+        Response {
+            status: 403,
+            headers: Vec::new(),
+            body: br#"{"error":"insufficient_scope","error_description":"The request requires higher privileges than provided by the access token.","scope":"api read_api"}"#.to_vec(),
+        },
+    );
+    let account = block_on(connector.account()).unwrap();
+    assert!(!account.can_read(), "it cannot read the API");
+    assert_eq!(account.missing_to_read, ["read_api"]);
+    assert_eq!(account.missing_to_write, ["api"]);
+    assert_eq!(account.can_write(), Some(false));
 }
 
 #[test]

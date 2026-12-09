@@ -22,9 +22,9 @@ use futures::future::BoxFuture;
 use gargouille_model::{Action, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, Label, Section, Timestamp};
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
-    Account, Auth, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched,
-    GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets, SourceKind, Target,
-    TokenUse, Validator,
+    Account, Auth, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedLimit, FeedState,
+    Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets, SourceKind,
+    Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -383,19 +383,31 @@ fn account(login: String, response: &gargouille_source::http::Response) -> Accou
         return Account {
             login,
             scopes: Scopes::FineGrained,
+            // GitHub's notifications API refuses fine-grained tokens, whatever they are given.
+            cannot_read: vec![FeedLimit {
+                feed: notifications::FEED.to_owned(),
+                why: "GitHub notifications need a classic token or your gh login".to_owned(),
+            }],
             missing_to_read: Vec::new(),
             missing_to_write: Vec::new(),
         };
     }
     let listed = scopes(response);
     let has = |wanted: &[&str]| listed.iter().any(|scope| wanted.contains(&scope.as_str()));
-    // Notifications need `notifications` (or `repo`); acting needs `repo` (`public_repo` for
-    // public repositories only).
+    // Notifications need `notifications` (or `repo`). Acting needs `repo` (`public_repo` for
+    // public repositories only), and marking done deletes a notification's thread: `notifications`
+    // too, which `repo` covers.
     let missing = |wanted: &[&str], name: &str| if has(wanted) { Vec::new() } else { vec![name.to_owned()] };
+    let missing_to_write = if has(&["public_repo"]) {
+        missing(&["notifications", "repo"], "notifications")
+    } else {
+        missing(&["repo"], "repo")
+    };
     Account {
         login,
+        cannot_read: Vec::new(),
         missing_to_read: missing(&["notifications", "repo"], "notifications"),
-        missing_to_write: missing(&["repo", "public_repo"], "repo"),
+        missing_to_write,
         scopes: Scopes::Listed(listed),
     }
 }

@@ -9,7 +9,7 @@ use gargouille_model::{
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
-    Account, Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Scopes, Secrets,
+    Account, Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedLimit, FeedState, Fetched, Scopes, Secrets,
     SourceKind as _, Target, TokenUse, Unreported,
 };
 
@@ -626,6 +626,18 @@ fn a_classic_token_without_repo_reads_only_and_says_what_it_lacks() {
 }
 
 #[test]
+fn a_write_token_needs_what_marking_done_needs_too() {
+    // Done deletes the notification's thread: `notifications` (or `repo`), whatever reads.
+    let account = account_with(Some("public_repo"));
+    assert_eq!(account.missing_to_write, ["notifications"]);
+    assert_eq!(account.can_write(), Some(false));
+    assert!(
+        account_with(Some("repo")).missing_to_write.is_empty(),
+        "repo covers both"
+    );
+}
+
+#[test]
 fn a_classic_token_without_any_scope_neither_reads_nor_writes() {
     let account = account_with(Some(""));
     assert_eq!(account.scopes, Scopes::Listed(Vec::new()));
@@ -639,6 +651,14 @@ fn a_classic_token_without_any_scope_neither_reads_nor_writes() {
 fn a_fine_grained_token_lists_no_scopes_and_is_not_guessed() {
     let account = account_with(None);
     assert_eq!(account.scopes, Scopes::FineGrained);
+    assert_eq!(
+        account.cannot_read,
+        [FeedLimit {
+            feed: "notifications".into(),
+            why: "GitHub notifications need a classic token or your gh login".into(),
+        }],
+        "GitHub's notifications refuse fine-grained tokens"
+    );
     assert_eq!(account.can_write(), None, "it does not say");
     assert!(account.missing_to_read.is_empty() && account.missing_to_write.is_empty());
 }

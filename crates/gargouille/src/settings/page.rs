@@ -396,6 +396,9 @@ impl SettingsPageView {
                 row.description_element(problem_line("account-problem".into(), error.clone(), cx))
             }
             (None, Some(Check::Checking)) => row.description(text("settings.check.checking")),
+            (None, Some(Check::Signed { check, .. })) if !check.unreadable.is_empty() => row.description_element(
+                problem_line("account-problem".into(), check.unreadable.join(" · ").into(), cx),
+            ),
             _ => row.description(about.join(" · ")),
         };
         let row = match check {
@@ -449,13 +452,8 @@ impl SettingsPageView {
             (false, _, _) => row.description(text("settings.write_token.none")),
             (true, Some(Ok(account)), _) => {
                 let mut about = vec![account.login.clone(), text("settings.token.stored").to_string()];
-                let lacks: Vec<String> = account
-                    .missing_to_read
-                    .iter()
-                    .chain(&account.missing_to_write)
-                    .cloned()
-                    .collect();
-                about.extend(missing(&lacks));
+                // Only what acting needs: reading is the read token's.
+                about.extend(missing(&account.missing_to_write));
                 let row = row.description(about.join(" · "));
                 match access(account) {
                     Some(access) => row.action(note("write-token-access".into(), access)),

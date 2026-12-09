@@ -587,7 +587,23 @@ impl Engine {
                 let write = check_write_token(&shared, &connection)
                     .await
                     .map(|checked| checked.map_err(|error| error.to_string()));
-                Ok(ConnectionCheck { read, write })
+                let unreadable = read
+                    .cannot_read
+                    .iter()
+                    .filter(|limit| {
+                        shared
+                            .sources
+                            .feeds
+                            .iter()
+                            .any(|feed| feed.connection == connection && feed.kind == limit.feed)
+                    })
+                    .map(|limit| limit.why.clone())
+                    .collect();
+                Ok(ConnectionCheck {
+                    read,
+                    write,
+                    unreadable,
+                })
             })
         })
     }
@@ -1109,6 +1125,8 @@ pub struct ConnectionCheck {
     /// Its write token's, when one is stored: who it belongs to and what it may do, or why it
     /// failed.
     pub write: Option<std::result::Result<Account, String>>,
+    /// Why the read token cannot read some of the connection's feeds, whatever it is given.
+    pub unreadable: Vec<String>,
 }
 
 impl ConnectionCheck {

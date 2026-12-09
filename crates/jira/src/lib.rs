@@ -249,6 +249,7 @@ impl Connector for JiraConnector {
             let user: api::User = self.read.send(Request::get("/myself")).await?.json()?;
             Ok(Account {
                 login: user.display_name,
+                cannot_read: Vec::new(),
                 // Jira tokens carry the account's permissions, not scopes.
                 scopes: gargouille_source::Scopes::NotListed,
                 missing_to_read: Vec::new(),

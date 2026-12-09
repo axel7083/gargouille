@@ -10,8 +10,8 @@ use futures::future::BoxFuture;
 use gargouille_model::agent::StartOptions;
 use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Timestamp};
 use gargouille_source::{
-    Account, ConnectionConfig, Connector, Error as SourceError, FeedConfig, FeedKind, FeedState, Poll, PollReport,
-    Receipt, Scopes, Secrets, SourceKind, Target, TokenUse,
+    Account, ConnectionConfig, Connector, Error as SourceError, FeedConfig, FeedKind, FeedLimit, FeedState, Poll,
+    PollReport, Receipt, Scopes, Secrets, SourceKind, Target, TokenUse,
 };
 
 use crate::{AgentsConfig, Engine, EngineOptions, Error, InboxQuery, Origin, SourcesConfig, TokenStore};
@@ -25,6 +25,8 @@ struct Script {
     tokens_seen: Mutex<Option<String>>,
     /// The token each write was performed with.
     written_with: Mutex<Vec<Option<String>>>,
+    /// The feeds its account says it cannot read.
+    cannot_read: Mutex<Vec<FeedLimit>>,
     follow_up: Mutex<Option<Action>>,
     threads: Mutex<Vec<Option<String>>>,
     /// The state each poll was given.
@@ -95,9 +97,11 @@ impl Connector for FakeConnector {
     fn account(&self) -> BoxFuture<'_, gargouille_source::Result<Account>> {
         // Its read token says which: `write-token` can act, any other only reads.
         let token = self.1.clone().unwrap_or_default();
+        let cannot_read = self.0.cannot_read.lock().unwrap().clone();
         Box::pin(async move {
             Ok(Account {
                 login: "me".into(),
+                cannot_read,
                 missing_to_read: Vec::new(),
                 missing_to_write: if token == "write-token" {
                     Vec::new()
@@ -1036,6 +1040,24 @@ fn a_stored_write_token_is_checked_too() {
         check.can_write(),
         Some(true),
         "the connection acts with the write token"
+    );
+}
+
+#[test]
+fn a_check_says_which_of_the_connections_feeds_its_token_cannot_read() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let limit = |feed: &str| FeedLimit {
+        feed: feed.into(),
+        why: format!("no {feed} with this token"),
+    };
+    *script.cannot_read.lock().unwrap() = vec![limit("notifications"), limit("board")];
+    let engine = start_idle(&dir, &script);
+    let check = futures::executor::block_on(engine.account("fake".into())).unwrap();
+    assert_eq!(
+        check.unreadable,
+        ["no notifications with this token"],
+        "only the feeds it has: no board is read"
     );
 }
 

@@ -318,8 +318,20 @@ pub struct Account {
     /// The scopes it lacks to read what Gargouille reads, as the source names them; only from
     /// listed scopes.
     pub missing_to_read: Vec<String>,
-    /// The scopes it lacks to act (mark done, open a pull request); only from listed scopes.
+    /// The scopes it lacks to act (mark done, open a pull request).
     pub missing_to_write: Vec<String>,
+    /// The feeds it cannot read whatever it is given (a GitHub fine-grained token and the
+    /// notifications), and why.
+    pub cannot_read: Vec<FeedLimit>,
+}
+
+/// A kind of feed a token cannot read, and why, in the user's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedLimit {
+    /// The kind of feed (`FeedKind::id`).
+    pub feed: String,
+    /// Why, and what to use instead.
+    pub why: String,
 }
 
 impl Account {
@@ -329,11 +341,15 @@ impl Account {
         self.missing_to_read.is_empty()
     }
 
-    /// Whether it can act; `None` when the token does not say (its scopes are not listed).
+    /// Whether it can act: not when a scope it needs is known to be missing; `None` when the
+    /// token does not say (its scopes are not listed).
     #[must_use]
     pub fn can_write(&self) -> Option<bool> {
+        if !self.missing_to_write.is_empty() {
+            return Some(false);
+        }
         match self.scopes {
-            Scopes::Listed(_) => Some(self.missing_to_write.is_empty()),
+            Scopes::Listed(_) => Some(true),
             Scopes::FineGrained | Scopes::NotListed => None,
         }
     }
@@ -444,6 +460,7 @@ mod tests {
             Box::pin(async {
                 Ok(Account {
                     login: "me".into(),
+                    cannot_read: Vec::new(),
                     scopes: Scopes::NotListed,
                     missing_to_read: Vec::new(),
                     missing_to_write: Vec::new(),

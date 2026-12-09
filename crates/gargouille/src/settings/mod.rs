@@ -136,7 +136,7 @@ enum Check {
     Checking,
     /// What its tokens are and may do (the write token's when one is stored), and when that
     /// was said.
-    Signed { check: ConnectionCheck, at: Timestamp },
+    Signed { check: Box<ConnectionCheck>, at: Timestamp },
     /// The source could not tell: why.
     Failed(SharedString),
 }
@@ -160,8 +160,9 @@ pub struct Settings {
     checking: HashMap<String, Task<()>>,
     /// Looking up which tokens are stored.
     lookup: Option<Task<()>>,
-    /// Removing tokens after a connection went.
-    removing: Option<Task<()>>,
+    /// Removing tokens, by what goes (a connection's tokens, a write token): each runs to its
+    /// end, another removal does not cancel it.
+    removing: HashMap<String, Task<()>>,
     /// Following the running engine's status.
     status_changes: Option<Subscription>,
     /// What `agents.toml` says, with Gargouille's own agents, or why it cannot be read.
@@ -206,7 +207,7 @@ impl Settings {
             checks: HashMap::new(),
             checking: HashMap::new(),
             lookup: None,
-            removing: None,
+            removing: HashMap::new(),
             status_changes: None,
             agents: Err(SharedString::default()),
             installed: HashSet::new(),
@@ -363,7 +364,7 @@ impl Settings {
                             settings.write_tokens.remove(&key);
                         }
                         Check::Signed {
-                            check,
+                            check: Box::new(check),
                             at: Timestamp::now(),
                         }
                     }
@@ -457,7 +458,13 @@ impl Settings {
         self.checks.remove(&id);
         self.checking.remove(&id);
         self.changed(cx);
-        self.removing = Some(cx.spawn(async move |settings, cx| {
+        let key = format!("connection/{id}");
+        if self.removing.contains_key(&key) {
+            // Already going.
+            return;
+        }
+        let task_key = key.clone();
+        let task = cx.spawn(async move |settings, cx| {
             // Both tokens go: nothing is left in the keychain for a connection that is gone.
             for usage in [TokenUse::Read, TokenUse::Write] {
                 let name = account(&id, usage);
@@ -466,20 +473,27 @@ impl Settings {
                 }
             }
             let _ = settings.update(cx, |settings, cx| {
-                settings.removing = None;
+                settings.removing.remove(&task_key);
                 cx.notify();
             });
-        }));
+        });
+        self.removing.insert(key, task);
     }
 
     /// Removes connection `id`'s write token: it acts with its read token again.
     fn remove_write_token(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let vault = Arc::clone(&self.setup.vault);
         let id = id.to_owned();
-        self.removing = Some(cx.spawn_in(window, async move |settings, cx| {
+        let key = format!("write/{id}");
+        if self.removing.contains_key(&key) {
+            // Already going.
+            return;
+        }
+        let task_key = key.clone();
+        let task = cx.spawn_in(window, async move |settings, cx| {
             let removed = vault.delete(account(&id, TokenUse::Write)).await;
             let _ = settings.update_in(cx, |settings, window, cx| {
-                settings.removing = None;
+                settings.removing.remove(&task_key);
                 match removed {
                     Ok(()) => settings.changed(cx),
                     Err(error) => push_notification(
@@ -492,7 +506,8 @@ impl Settings {
                     ),
                 }
             });
-        }));
+        });
+        self.removing.insert(key, task);
     }
 
     /// Removes feed `id`; its connection stays.

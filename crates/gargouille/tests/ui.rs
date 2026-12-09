@@ -16,8 +16,8 @@ use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemTy
 use gargouille_platform::ProgramPath;
 use gargouille_source::http::{Authorization, Request, Response, Transport, check};
 use gargouille_source::{
-    Account, ChangeRequest, ConnectionConfig, Connector, FeedConfig, FeedKind, FeedState, Fetched, GitAccess, LoginCli,
-    Poll, PollReport, Receipt, Scopes, Secrets, SourceKind, Target, TokenUse, Validator,
+    Account, ChangeRequest, ConnectionConfig, Connector, FeedConfig, FeedKind, FeedLimit, FeedState, Fetched,
+    GitAccess, LoginCli, Poll, PollReport, Receipt, Scopes, Secrets, SourceKind, Target, TokenUse, Validator,
 };
 use gargouille_ui::SidePanelWidth;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -136,13 +136,26 @@ impl Connector for FakeConnector {
         let (scopes, missing_to_write) = match self.1.as_deref() {
             Some("read-only") => (Scopes::Listed(vec!["notifications".into()]), vec!["repo".into()]),
             Some("fine-grained") => (Scopes::FineGrained, Vec::new()),
+            Some("public-repo") => (Scopes::Listed(vec!["public_repo".into()]), Vec::new()),
             _ => (Scopes::Listed(vec!["repo".into()]), Vec::new()),
+        };
+        let missing_to_read = match self.1.as_deref() {
+            Some("public-repo") => vec!["notifications".into()],
+            _ => Vec::new(),
+        };
+        let cannot_read = match self.1.as_deref() {
+            Some("fine-grained") => vec![FeedLimit {
+                feed: "notifications".into(),
+                why: "Notifications need a classic token".into(),
+            }],
+            _ => Vec::new(),
         };
         Box::pin(async move {
             Ok(Account {
                 login: "octo-dev".into(),
+                cannot_read,
                 scopes,
-                missing_to_read: Vec::new(),
+                missing_to_read,
                 missing_to_write,
             })
         })
@@ -242,7 +255,9 @@ impl Connector for FakeConnector {
 /// The keychain, in memory. A provider's key is removed only once `held` (when set) lets it.
 #[derive(Default)]
 struct FakeVault(
-    Mutex<HashMap<String, String>>,
+    Arc<Mutex<HashMap<String, String>>>,
+    Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+    /// When set, the next token deleted through `Vault` is deleted only once it lets it.
     Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 );
 
@@ -280,8 +295,16 @@ impl Vault for FakeVault {
     }
 
     fn delete(&self, account: String) -> BoxFuture<'static, Result<(), String>> {
-        self.0.lock().unwrap().remove(&account);
-        Box::pin(async { Ok(()) })
+        let Some(held) = self.2.lock().unwrap().take() else {
+            self.0.lock().unwrap().remove(&account);
+            return Box::pin(async { Ok(()) });
+        };
+        let tokens = Arc::clone(&self.0);
+        Box::pin(async move {
+            let _ = held.await;
+            tokens.lock().unwrap().remove(&account);
+            Ok(())
+        })
     }
 
     fn has(&self, account: String) -> BoxFuture<'static, Result<bool, String>> {
@@ -2712,6 +2735,91 @@ fn the_test_of_a_connection_says_what_each_token_can_do(cx: &mut TestAppContext)
     wait_until(cx, window, |window, _| {
         said(window, "write-token-access").as_deref() == Some("Fine-grained, scopes not listed")
     });
+}
+
+#[gpui_kit::test]
+fn a_write_token_says_only_what_acting_needs(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, TOKEN_SOURCES);
+    let vault = Arc::clone(&setup.vault);
+    for (account, token) in [("fake", "read-only"), ("fake:write", "public-repo")] {
+        cx.update(|_| futures::executor::block_on(vault.set(account.into(), token.into())))
+            .unwrap();
+    }
+    let (window, _) = open_settings(cx, setup);
+    open_connection(cx, window, "fake");
+    wait_until(cx, window, |window, _| {
+        said(window, "write-token-access").as_deref() == Some("Can write")
+    });
+    assert_eq!(
+        cx.update_window(window, |_, window, _| write_row(window))
+            .unwrap()
+            .as_deref(),
+        Some("octo-dev · token in the keychain"),
+        "what it lacks to read is the read token's business"
+    );
+}
+
+#[gpui_kit::test]
+fn a_feed_the_read_token_cannot_read_is_said_in_the_account_row(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let sources =
+        format!("{TOKEN_SOURCES}\n[[feed]]\nid = \"inbox\"\nconnection = \"fake\"\nkind = \"notifications\"\n");
+    let setup = setup(&dir, &fake, &sources);
+    let vault = Arc::clone(&setup.vault);
+    cx.update(|_| futures::executor::block_on(vault.set("fake".into(), "fine-grained".into())))
+        .unwrap();
+    let (window, _) = open_settings(cx, setup);
+    open_connection(cx, window, "fake");
+    wait_until(cx, window, |window, _| {
+        said(window, "account-problem").as_deref() == Some("Notifications need a classic token")
+    });
+}
+
+#[gpui_kit::test]
+fn removing_a_write_token_and_a_connection_at_once_removes_both(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let sources =
+        format!("{TOKEN_SOURCES}\n[[connection]]\nid = \"other\"\nkind = \"fake\"\nurl = \"https://example.net\"\n");
+    let vault = Arc::new(FakeVault::default());
+    let (held, release) = {
+        let (release, held) = futures::channel::oneshot::channel();
+        (held, release)
+    };
+    *vault.2.lock().unwrap() = Some(held);
+    for (account, token) in [("fake", "r"), ("fake:write", "w"), ("other", "r"), ("other:write", "w")] {
+        vault.0.lock().unwrap().insert(account.into(), token.into());
+    }
+    let setup = {
+        let mut setup = Arc::try_unwrap(setup(&dir, &fake, &sources)).ok().unwrap();
+        setup.vault = Arc::clone(&vault) as Arc<dyn Vault>;
+        Arc::new(setup)
+    };
+    let (window, _) = open_settings(cx, setup);
+    open_connection(cx, window, "fake");
+    wait_until(cx, window, |window, _| window.try_find("write-token-more").is_some());
+    // The write token's removal waits on the keychain…
+    let items = menu_items(cx, window, "write-token-more");
+    click(cx, window, items[0].1.clone());
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    click(cx, window, "ok");
+    // …while another connection goes.
+    click(cx, window, "settings-section-connections");
+    open_connection(cx, window, "other");
+    let items = menu_items(cx, window, "account-more");
+    let remove = items
+        .iter()
+        .find(|(label, _)| label == "Remove connection…")
+        .unwrap()
+        .1
+        .clone();
+    click(cx, window, remove);
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    click(cx, window, "ok");
+    wait_until(cx, window, |_, _| !vault.0.lock().unwrap().contains_key("other:write"));
+    release.send(()).unwrap();
+    wait_until(cx, window, |_, _| !vault.0.lock().unwrap().contains_key("fake:write"));
+    assert!(vault.0.lock().unwrap().contains_key("fake"), "its read token stays");
 }
 
 #[gpui_kit::test]

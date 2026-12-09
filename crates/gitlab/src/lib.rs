@@ -227,12 +227,24 @@ impl Connector for GitLabConnector {
             // GitLab that says them; otherwise what `/user` answered is all there is.
             let token = match self.read.send(Request::get("/personal_access_tokens/self")).await {
                 Ok(response) => Some(response.json::<api::Token>()?),
+                // The endpoint itself needs `read_api` or `api`: refused for its scope, the token
+                // has neither.
+                Err(Error::Unauthorized(message)) if message.contains("insufficient_scope") => {
+                    return Ok(Account {
+                        login: user.username,
+                        cannot_read: Vec::new(),
+                        scopes: Scopes::NotListed,
+                        missing_to_read: vec!["read_api".to_owned()],
+                        missing_to_write: vec!["api".to_owned()],
+                    });
+                }
                 Err(Error::NotFound | Error::Unauthorized(_)) => None,
                 Err(error) => return Err(error),
             };
             let Some(token) = token else {
                 return Ok(Account {
                     login: user.username,
+                    cannot_read: Vec::new(),
                     scopes: Scopes::NotListed,
                     missing_to_read: Vec::new(),
                     missing_to_write: Vec::new(),
@@ -242,6 +254,7 @@ impl Connector for GitLabConnector {
             let missing = |wanted: &[&str], name: &str| if has(wanted) { Vec::new() } else { vec![name.to_owned()] };
             Ok(Account {
                 login: user.username,
+                cannot_read: Vec::new(),
                 missing_to_read: missing(&["read_api", "api"], "read_api"),
                 missing_to_write: missing(&["api"], "api"),
                 scopes: Scopes::Listed(token.scopes),

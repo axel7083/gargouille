@@ -21,6 +21,10 @@ ashpd.workspace = true
 oo7.workspace = true
 
 # The Keychain (macOS), the Credential Manager (Windows).
+# The user's Run key: starting at login.
+[target.'cfg(windows)'.dependencies]
+windows-registry.workspace = true
+
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 keyring.workspace = true
 

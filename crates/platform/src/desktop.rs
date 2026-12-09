@@ -1,9 +1,11 @@
-//! What Gargouille asks of the desktop to run in the background: its tray icon, and whether the
-//! desktop shows one. The app asks through [`Desktop`], so its tests use a fake.
+//! What Gargouille asks of the desktop to run in the background: its tray icon, whether the
+//! desktop shows one, running with no window and starting at login. The app asks through [`Desktop`], so its tests use a fake.
 
 use std::future::Future;
 use std::pin::Pin;
 
+use crate::AppIdentity;
+use crate::login::{self, Grant};
 use crate::tray::{SystemTray, Tray, TrayError};
 
 /// A future the app awaits off its UI thread.
@@ -25,6 +27,11 @@ pub trait Desktop: Send + Sync {
     /// Whether the desktop shows tray icons now: always on macOS and Windows; on Linux when a
     /// `StatusNotifierWatcher` runs (KDE; GNOME with the `AppIndicator` extension).
     fn tray_shown(&self) -> Asked<bool>;
+
+    /// Asks to run with no window (the Background portal on Linux, which lists Gargouille under
+    /// the system's background apps), and to start at login or not; `reason` is what the portal
+    /// shows. Resolves to what the desktop allows.
+    fn run_in_background(&self, at_login: bool, reason: String) -> Asked<Result<Grant, String>>;
 }
 
 /// The desktop the app runs on.
@@ -38,6 +45,10 @@ impl Desktop for SystemDesktop {
 
     fn tray_shown(&self) -> Asked<bool> {
         Box::pin(tray_shown())
+    }
+
+    fn run_in_background(&self, at_login: bool, reason: String) -> Asked<Result<Grant, String>> {
+        Box::pin(async move { login::run_in_background(&AppIdentity::GARGOUILLE, at_login, &reason).await })
     }
 }
 

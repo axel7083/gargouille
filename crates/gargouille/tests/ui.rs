@@ -349,6 +349,14 @@ struct FakeDesktop {
     menu: Arc<Mutex<Option<TrayMenu>>>,
     /// Where what is chosen goes.
     chosen: Mutex<Option<gargouille_platform::desktop::Chosen>>,
+    /// Running in the background is refused.
+    refuse_background: bool,
+    /// Each time it was asked to run in the background: whether to start at login.
+    asked: Arc<Mutex<Vec<bool>>>,
+    /// When set, each answer waits until the test sends it (in the order asked).
+    hold_answers: bool,
+    /// The answers held, in the order asked.
+    held: Mutex<Vec<futures::channel::oneshot::Sender<()>>>,
 }
 
 struct FakeTray(Arc<Mutex<Option<TrayMenu>>>);
@@ -379,6 +387,29 @@ impl Desktop for FakeDesktop {
     fn tray_shown(&self) -> gargouille_platform::desktop::Asked<bool> {
         let shown = self.shown;
         Box::pin(async move { shown })
+    }
+
+    fn run_in_background(
+        &self,
+        at_login: bool,
+        _: String,
+    ) -> gargouille_platform::desktop::Asked<Result<gargouille_platform::login::Grant, String>> {
+        self.asked.lock().unwrap().push(at_login);
+        let refused = self.refuse_background;
+        let held = self.hold_answers.then(|| {
+            let (answer, held) = futures::channel::oneshot::channel();
+            self.held.lock().unwrap().push(answer);
+            held
+        });
+        Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.await;
+            }
+            Ok(gargouille_platform::login::Grant {
+                background: !refused,
+                at_login: at_login && !refused,
+            })
+        })
     }
 }
 
@@ -3361,6 +3392,172 @@ fn where_the_desktop_shows_the_tray_the_first_close_says_its_icon_stays(cx: &mut
     wait_until(cx, window, |_, cx| background.read(cx).tray_shown());
     assert!(!close_window(cx, window));
     assert!(dialog_text(cx, window).contains("Its icon stays in the system tray."));
+}
+
+// ----- the Background portal and starting at login (#101, #102) -----
+
+/// Starts Gargouille as the system does, at login or not; whether a window opened.
+fn start(cx: &mut TestAppContext, setup: Arc<Setup>, at_login: bool) -> bool {
+    cx.executor().allow_parking();
+    let starting = cx.update(|cx| {
+        gargouille::init(cx).expect("the app sets up");
+        cx.set_reduce_motion(true);
+        gargouille::start(setup, None, at_login, cx)
+    });
+    cx.run_until_parked();
+    futures::FutureExt::now_or_never(starting)
+        .expect("started")
+        .expect("starts")
+}
+
+/// What the desktop allows, once it answered.
+#[track_caller]
+fn wait_grant(cx: &mut TestAppContext) -> gargouille_platform::login::Grant {
+    let background = background(cx);
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if let Some(grant) = cx.update(|cx| background.read(cx).grant().cloned()) {
+            return grant.expect("the desktop was asked");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the desktop was never asked");
+}
+
+#[gpui_kit::test]
+fn turning_background_mode_off_asks_nothing_and_forgets_the_grant(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let desktop = Arc::new(FakeDesktop::default());
+    assert!(start(cx, setup_on(&dir, &fake, Arc::clone(&desktop)), false));
+    wait_grant(cx);
+    assert_eq!(
+        *desktop.asked.lock().unwrap(),
+        [false],
+        "asked at start: closing may keep it running"
+    );
+
+    let background = background(cx);
+    cx.update(|cx| {
+        background.update(cx, |background, cx| {
+            let settings = gargouille::notifications::NotificationSettings {
+                on_close: gargouille::notifications::OnClose::Quit,
+                ..background.notifications()
+            };
+            background.set_notifications(settings, cx);
+        });
+    });
+    settle(cx);
+    assert_eq!(
+        *desktop.asked.lock().unwrap(),
+        [false],
+        "nothing asked when it stops running in the background"
+    );
+    assert!(cx.update(|cx| background.read(cx).grant().is_none()), "nothing to show");
+}
+
+#[gpui_kit::test]
+fn an_older_answer_of_the_desktop_never_wins_over_a_newer_one(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let desktop = Arc::new(FakeDesktop {
+        hold_answers: true,
+        ..FakeDesktop::default()
+    });
+    assert!(start(cx, setup_on(&dir, &fake, Arc::clone(&desktop)), false));
+    settle(cx);
+    let background = background(cx);
+    cx.update(|cx| {
+        background.update(cx, |background, cx| {
+            let settings = gargouille::notifications::NotificationSettings {
+                open_at_login: true,
+                ..background.notifications()
+            };
+            background.set_notifications(settings, cx);
+        });
+    });
+    settle(cx);
+    assert_eq!(*desktop.asked.lock().unwrap(), [false, true]);
+    // The newer answer first, then the older one.
+    let mut held = std::mem::take(&mut *desktop.held.lock().unwrap());
+    let older = held.remove(0);
+    let _ = held.remove(0).send(());
+    let grant = wait_grant(cx);
+    assert!(grant.at_login);
+    let _ = older.send(());
+    settle(cx);
+    let grant = cx.update(|cx| background.read(cx).grant().cloned());
+    assert!(
+        grant.is_some_and(|grant| grant.is_ok_and(|grant| grant.at_login)),
+        "the older answer does not overwrite the newer"
+    );
+}
+
+#[gpui_kit::test]
+fn started_at_login_it_opens_no_window_and_keeps_telling(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("notifications.toml"), "version = 1\nopen_at_login = true\n").unwrap();
+    let desktop = Arc::new(FakeDesktop::default());
+    assert!(
+        !start(cx, setup_on(&dir, &fake, Arc::clone(&desktop)), true),
+        "no window"
+    );
+    assert_eq!(main_window(cx), None);
+    let grant = wait_grant(cx);
+    assert!(grant.background && grant.at_login, "{grant:?}");
+    assert_eq!(*desktop.asked.lock().unwrap(), [true], "asked once, to start at login");
+    wait_tray(cx, &desktop, |_| true);
+
+    fresh_entry(&fake, 4);
+    let background = background(cx);
+    cx.update(|cx| background.read(cx).engine().unwrap().sync_now());
+    wait_posted(cx, 1);
+    wait_tray(cx, &desktop, |menu| menu.needs_you);
+}
+
+#[gpui_kit::test]
+fn started_at_login_without_start_in_the_background_it_opens_its_window(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(
+        dir.0.join("notifications.toml"),
+        "version = 1\nopen_at_login = true\nstart_in_background = false\n",
+    )
+    .unwrap();
+    assert!(start(cx, setup(&dir, &fake, SOURCES), true), "a window");
+    assert!(main_window(cx).is_some());
+}
+
+#[gpui_kit::test]
+fn the_desktop_is_asked_again_when_starting_at_login_changes_and_a_refusal_is_kept(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("notifications.toml"), "version = 1\non_close = \"quit\"\n").unwrap();
+    let desktop = Arc::new(FakeDesktop {
+        refuse_background: true,
+        ..FakeDesktop::default()
+    });
+    assert!(start(cx, setup_on(&dir, &fake, Arc::clone(&desktop)), false));
+    settle(cx);
+    assert!(
+        desktop.asked.lock().unwrap().is_empty(),
+        "nothing runs in the background: not asked"
+    );
+
+    let background = background(cx);
+    cx.update(|cx| {
+        background.update(cx, |background, cx| {
+            let settings = gargouille::notifications::NotificationSettings {
+                open_at_login: true,
+                ..background.notifications()
+            };
+            background.set_notifications(settings, cx);
+        });
+    });
+    let grant = wait_grant(cx);
+    assert_eq!(*desktop.asked.lock().unwrap(), [true]);
+    assert!(!grant.background, "refused, and kept to show");
+    assert!(
+        std::fs::read_to_string(dir.0.join("notifications.toml"))
+            .unwrap()
+            .contains("open_at_login = true")
+    );
 }
 
 /// The system notifications posted so far: their titles and bodies.

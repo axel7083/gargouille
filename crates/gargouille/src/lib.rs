@@ -167,18 +167,27 @@ pub fn claim_instance() -> anyhow::Result<Option<Instance>> {
 }
 
 /// Starts Gargouille on `setup`: the engine, the main window, and, with `instance`, the requests
-/// of a Gargouille started again to open the window.
+/// of a Gargouille started again to open the window. Started at login (`at_login`), it opens no
+/// window when `notifications.toml` says to start in the background. Resolves to whether a
+/// window opened, or to why the platform could not open one.
 pub fn start(
     setup: Arc<Setup>,
     instance: Option<Instance>,
+    at_login: bool,
     cx: &mut App,
-) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>> {
+) -> Task<anyhow::Result<bool>> {
     let background = Background::install(setup, cx);
     if let Some(instance) = instance {
         background.update(cx, |background, cx| background.listen(instance, cx));
     }
+    if at_login && background.read(cx).notifications().start_in_background {
+        // No Dock icon while no window is open.
+        #[cfg(target_os = "macos")]
+        cx.set_activation_policy(gpui_kit::ActivationPolicy::Accessory);
+        return Task::ready(Ok(false));
+    }
     let opening = Background::show_window(&background, cx);
-    cx.spawn(async move |_| opening.await.map_err(|error| anyhow::anyhow!("{error}")))
+    cx.spawn(async move |_| opening.await.map(|_| true).map_err(|error| anyhow::anyhow!("{error}")))
 }
 
 /// Opens the main window again, or brings it forward: Gargouille opened again (macOS).

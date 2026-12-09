@@ -153,7 +153,9 @@ their `provider`). An optional table of version 1: a file without it reads as be
 Gargouille leaves it out with a warning. It is in `providers.toml` rather than a file of its own
 because a model is always a provider's: the two are read and checked together (a model naming a
 provider the file does not have is logged and its calls are off, so removing a provider never stops
-the file from loading).
+the file from loading). A role whose own model is left out (an unknown provider or form) is off:
+its calls never go to `default` instead, which may be another provider (a paid one, for a role
+kept on this machine).
 
 An entry names its `provider` (an id above) and its `model` (as the provider lists it in that
 form). `form` (`"openai"` or `"anthropic"`) says which of the provider's forms to ask in; without
@@ -168,7 +170,8 @@ OpenAI's form (`POST {url}/v1/chat/completions`, a bearer key) it asks with a st
 (`response_format`), then in JSON mode, then with the schema in the prompt, each time the provider
 refuses the former (400, 422); in Anthropic's (`POST {url}/v1/messages`, `x-api-key`,
 `anthropic-version: 2023-06-01`), with the schema as the output format (`output_config.format`),
-then in the prompt. An answer that does not match is asked again once, with what was wrong. A rate
+then in the prompt. A 400 in that last mode is the request's own error (an unknown model, too
+long a prompt): the call fails. An answer that does not match is asked again once, with what was wrong. A rate
 limit (429), a provider failing (5xx) or out of reach is tried again (three tries, waiting 1 s then
 2 s, or what `Retry-After` asks up to 30 s); an attempt taking more than 120 s, a key refused, a
 model declining are not. Every attempt is recorded in the database with its tokens, how it ended

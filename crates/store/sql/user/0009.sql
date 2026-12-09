@@ -28,7 +28,7 @@ CREATE TABLE llm_calls (
   mode          TEXT NOT NULL CHECK (mode IN ('schema','json','prompt')),
   input_tokens  INTEGER CHECK (input_tokens >= 0),
   output_tokens INTEGER CHECK (output_tokens >= 0),
-  price         INTEGER REFERENCES prices (id),  -- the price it was costed with; NULL: none known
+  price         INTEGER REFERENCES prices (id),  -- the price its cost was computed with; NULL: no cost
   cost          INTEGER CHECK (cost >= 0),       -- nano-dollars; NULL: no price or no tokens
   duration      INTEGER NOT NULL CHECK (duration >= 0), -- ms
   outcome       TEXT NOT NULL CHECK (outcome IN ('ok','invalid','refused','rate_limited','server_error','unauthorized','timeout','unreachable','unsupported','failed')),

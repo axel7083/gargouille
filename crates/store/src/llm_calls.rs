@@ -161,7 +161,8 @@ impl Writer<'_> {
                     attempt.mode,
                     attempt.input_tokens.map(signed),
                     attempt.output_tokens.map(signed),
-                    price.map(|(id, _, _)| id),
+                    // The price it was costed with: none when no cost was computed.
+                    cost.and(price.map(|(id, _, _)| id)),
                     cost,
                     signed(attempt.duration_ms),
                     attempt.outcome,

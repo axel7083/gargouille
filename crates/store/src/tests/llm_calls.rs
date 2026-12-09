@@ -107,6 +107,7 @@ fn a_cost_is_computed_once_with_the_price_known_then() {
     record(&store, &[attempt(DAY + 3 * HOUR, "brief", "timeout", None)]);
     let rows = store.read(|r| r.llm_calls(1)).unwrap();
     assert_eq!(rows[0].cost_nanos, None);
+    assert_eq!(rows[0].price, None, "no cost was computed with it");
 }
 
 #[test]

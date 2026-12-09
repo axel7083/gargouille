@@ -146,7 +146,7 @@ pub enum Outcome {
     /// The provider could not be reached.
     Unreachable,
     /// The provider refused how the answer's shape was asked for (400, 422): the next mode is
-    /// tried.
+    /// tried. In the last mode (the schema in the prompt), a 400 is [`Outcome::Failed`].
     Unsupported,
     /// Anything else: another status, an answer of another shape.
     Failed,
@@ -400,7 +400,7 @@ impl Asking<'_, '_> {
         let mut request = Request::new(Method::Post, path)
             .json(body)
             // Ours ends it first; the client's own is only a backstop.
-            .timeout(self.call.timeout + Duration::from_secs(5));
+            .timeout(self.call.timeout.saturating_add(Duration::from_secs(5)));
         if self.call.form == ApiForm::Anthropic {
             request = request.header("anthropic-version", ANTHROPIC_VERSION);
         }
@@ -424,7 +424,7 @@ impl Asking<'_, '_> {
                 }
             };
             let last = tries == MAX_TRIES;
-            let (outcome, message, stop) = self.failure(error, wait, last);
+            let (outcome, message, stop) = self.failure(error, mode, wait, last);
             self.record(mode, None, duration, outcome, Some(message));
             match stop {
                 Ok(pause) => {
@@ -442,6 +442,7 @@ impl Asking<'_, '_> {
     fn failure(
         &self,
         error: gargouille_source::Error,
+        mode: Mode,
         wait: Duration,
         last: bool,
     ) -> (Outcome, String, Result<Duration, Stop>) {
@@ -492,7 +493,11 @@ impl Asking<'_, '_> {
                 let message = self.redact(&message);
                 match status_of(&message) {
                     Some(500..=599) => again(Outcome::ServerError, message.clone(), CallError::Unreachable(message)),
-                    Some(400 | 422) => (Outcome::Unsupported, message.clone(), Err(Stop::Unsupported(message))),
+                    // The last mode asks nothing a provider may not take: a 400 is about the
+                    // request itself (an unknown model, too long a prompt).
+                    Some(400 | 422) if mode != Mode::Prompt => {
+                        (Outcome::Unsupported, message.clone(), Err(Stop::Unsupported(message)))
+                    }
                     _ => (
                         Outcome::Failed,
                         message.clone(),
@@ -662,7 +667,8 @@ fn read(form: ApiForm, body: &[u8]) -> Result<Answer, String> {
                 .into_iter()
                 .next()
                 .ok_or_else(|| "OpenAI's chat completion has no choice".to_owned())?;
-            let text = match choice.message.refusal {
+            // Some compatible servers send `"refusal": ""` beside an answer: no refusal.
+            let text = match choice.message.refusal.filter(|refusal| !refusal.trim().is_empty()) {
                 Some(refusal) => Err(refusal),
                 None => Ok(choice.message.content.unwrap_or_default()),
             };
@@ -1007,6 +1013,18 @@ mod tests {
                 called.result
             );
             assert_eq!(called.attempts.len(), Mode::of(form).len(), "{form}");
+            let last = called.attempts.last().unwrap();
+            assert_eq!(
+                (last.mode, last.outcome),
+                (Mode::Prompt, Outcome::Failed),
+                "{form}: refused in the last mode, the request itself is wrong"
+            );
+            assert!(
+                called.attempts[..called.attempts.len() - 1]
+                    .iter()
+                    .all(|attempt| attempt.outcome == Outcome::Unsupported),
+                "{form}"
+            );
         }
     }
 
@@ -1241,6 +1259,43 @@ mod tests {
             called.result
         );
         assert_eq!(outcomes(&called), [(Mode::Schema, Outcome::Refused)]);
+    }
+
+    #[test]
+    fn an_empty_refusal_beside_an_answer_is_no_refusal() {
+        let replay = Replay::default();
+        replay.on(
+            Method::Post,
+            PATH_OPENAI,
+            ok(
+                r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"{\"headline\":\"x\"}","refusal":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#,
+                &[],
+            ),
+        );
+        let called = run(ApiForm::OpenAi, &replay, &Waits::default());
+        assert_eq!(called.result.unwrap().value, json!({"headline": "x"}));
+    }
+
+    #[test]
+    fn the_longest_timeout_does_not_overflow() {
+        let replay = Replay::default();
+        replay.on(
+            Method::Post,
+            PATH_OPENAI,
+            answer(ApiForm::OpenAi, r#"{"headline":"x"}"#),
+        );
+        let (prompt, schema) = (prompt(), schema());
+        let call = Call {
+            form: ApiForm::OpenAi,
+            model: "model-1",
+            prompt: &prompt,
+            schema: &schema,
+            max_tokens: 1000,
+            timeout: Duration::MAX,
+        };
+        let called = block_on(complete(&replay, Some(&key()), &Waits::default(), &call));
+        assert!(called.result.is_ok(), "{:?}", called.result);
+        assert_eq!(replay.sent()[0].timeout, Some(Duration::MAX));
     }
 
     #[test]

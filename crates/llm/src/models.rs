@@ -6,9 +6,10 @@
 //! brief = { provider = "ollama", model = "qwen3:8b", max_tokens = 2000 }
 //! ```
 //!
-//! A role without a model of its own takes `default`; without either, the role's calls are off.
+//! A role without a model of its own takes `default`; without either, the role's calls are off,
+//! and so are they when its own model is left out (an unknown provider or form).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::ProviderConfig;
 use crate::{ApiForm, Error, Result};
@@ -81,12 +82,18 @@ pub struct Models {
     pub default: Option<ModelChoice>,
     /// Each role's own.
     pub roles: BTreeMap<Role, ModelChoice>,
+    /// The roles whose own model was left out (an unknown provider or form): off, never sent to
+    /// the default instead (a role kept on this machine must not reach a paid provider).
+    pub off: BTreeSet<Role>,
 }
 
 impl Models {
     /// The model `role`'s calls go to: its own, or the default; none when its calls are off.
     #[must_use]
     pub fn for_role(&self, role: Role) -> Option<&ModelChoice> {
+        if self.off.contains(&role) {
+            return None;
+        }
         self.roles.get(&role).or(self.default.as_ref())
     }
 
@@ -106,6 +113,9 @@ impl Models {
                 continue;
             };
             let Some(choice) = choice(name, entry, providers, warnings)? else {
+                if let Some(role) = role {
+                    models.off.insert(role);
+                }
                 continue;
             };
             match role {
@@ -260,6 +270,17 @@ mod tests {
             config.models.roles.keys().copied().collect::<Vec<_>>(),
             [Role::NextPrompt]
         );
+    }
+
+    #[test]
+    fn a_role_whose_own_model_is_left_out_is_off_not_the_default() {
+        let config = ProvidersConfig::parse(&format!(
+            "{PROVIDERS}\n[models]\ndefault = {{ provider = \"company\", model = \"paid\" }}\nbrief = {{ provider = \"gone\", model = \"local\" }}\nsuggestion = {{ provider = \"ollama\", model = \"local\", form = \"gemini\" }}\n"
+        ))
+        .unwrap();
+        assert_eq!(config.models.for_role(Role::Brief), None, "a missing provider");
+        assert_eq!(config.models.for_role(Role::Suggestion), None, "an unknown form");
+        assert_eq!(config.models.for_role(Role::NextPrompt).unwrap().model, "paid");
     }
 
     #[test]

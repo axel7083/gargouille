@@ -66,7 +66,7 @@ use tokio::sync::{broadcast, watch};
 pub use agents::{
     AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, DETAILS_WAIT, MAX_CONTEXT_BYTES, NewAgent, agent_route,
 };
-pub use attention::{Facts, care};
+pub use attention::{Attention, Facts, ReviewFacts, Why, attention, care};
 pub use config::{SOURCES_VERSION, SourcesConfig};
 pub use gargouille_llm::{
     ApiForm, ApiKey, Connect, FormTest, HttpConnect, NewProvider, PROVIDERS_VERSION, ProviderConfig, ProviderTest,
@@ -360,6 +360,9 @@ pub(crate) struct Shared {
     background: std::sync::atomic::AtomicBool,
     /// The background reads of details: what was read when.
     details: details::Schedule,
+    /// Who each connection's read token belongs to, once asked (the user's own items, for the
+    /// rules); kept in memory only: an account name is never written down.
+    logins: details::Logins,
     /// Wakes the background reads of details: a feed was read.
     details_wake: tokio::sync::Notify,
     /// Items updated before this were known before the engine started: no notification for them.
@@ -422,6 +425,25 @@ impl Shared {
     }
 
     /// Tells the frontends what a commit changed (nobody listening is fine).
+    /// `connection`'s read token belongs to `login`: the user's own items are known by it. A new
+    /// one is told as a change of the connection, so that lists apply the rules again.
+    async fn learned_login(&self, connection: &str, login: &str) {
+        if !self.logins.learn(connection, login) {
+            return;
+        }
+        let Ok(revision) = self.store(|store| store.read(|r| r.revision())).await else {
+            return;
+        };
+        self.publish(Commit {
+            revision,
+            changes: vec![Change {
+                entity: Changed::Connection,
+                key: connection.to_owned(),
+                from_seq: None,
+            }],
+        });
+    }
+
     fn publish(&self, commit: Commit) {
         if !commit.changes.is_empty() {
             let _ = self.changes.send(commit);
@@ -466,6 +488,7 @@ impl Engine {
             providers_lock: tokio::sync::Mutex::new(()),
             provider_revisions: std::sync::Mutex::new(HashMap::new()),
             connectors: RwLock::new(HashMap::new()),
+            logins: details::Logins::default(),
             changes,
             notifications: broadcast::channel(64).0,
             agent_events: agents::channel(),
@@ -580,6 +603,7 @@ impl Engine {
             Box::pin(async move {
                 ready(&shared).await?;
                 let read = shared.connector(&connection)?.account().await?;
+                shared.learned_login(&connection, &read.login).await;
                 let write = check_write_token(&shared, &connection)
                     .await
                     .map(|checked| checked.map_err(|error| error.to_string()));

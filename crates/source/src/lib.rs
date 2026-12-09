@@ -120,6 +120,13 @@ pub trait Connector: Send + Sync {
     /// onboarding). A write token is checked through a connector given it alone.
     fn account(&self) -> BoxFuture<'_, Result<Account>>;
 
+    /// Who the read token belongs to: [`Account::login`]. The engine asks once per connection, to
+    /// know the user's own items; a kind that knows already (it asked for its own needs) says so
+    /// without asking again.
+    fn login(&self) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async move { Ok(self.account().await?.login) })
+    }
+
     /// The choices for a feed's settings: my projects, my filters…
     fn options(&self, _kind: &str) -> BoxFuture<'_, Result<Vec<FeedOption>>> {
         unsupported()

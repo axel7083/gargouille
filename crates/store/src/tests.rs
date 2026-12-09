@@ -571,7 +571,7 @@ fn details_are_stored_and_touch_only_when_they_change() {
         value: "main".into(),
     }])];
     let ((), first) = store
-        .write(|w| w.put_details(&key(1), &sections, Some("e1"), Timestamp(5)))
+        .write(|w| w.put_details(&key(1), &sections, Some("e1"), Timestamp(100), Timestamp(5)))
         .unwrap();
     assert!(first.changes.contains(&Change {
         entity: Entity::Details,
@@ -579,7 +579,7 @@ fn details_are_stored_and_touch_only_when_they_change() {
         from_seq: None,
     }));
     let ((), again) = store
-        .write(|w| w.put_details(&key(1), &sections, Some("e2"), Timestamp(6)))
+        .write(|w| w.put_details(&key(1), &sections, Some("e2"), Timestamp(100), Timestamp(6)))
         .unwrap();
     assert!(again.changes.is_empty(), "the same sections change nothing visible");
     let details = store.read(|r| r.details(&key(1))).unwrap().unwrap();
@@ -587,6 +587,68 @@ fn details_are_stored_and_touch_only_when_they_change() {
         (details.sections, details.validator.as_deref(), details.fetched_at),
         (sections, Some("e2"), Timestamp(6))
     );
+}
+
+#[test]
+fn reviews_are_read_with_the_version_they_were_read_at() {
+    use gargouille_model::{Review, ReviewState, Section};
+
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| {
+            w.put_feed(
+                "notifications",
+                "github",
+                &[
+                    entry(item(1, 100), Reason::ReviewRequested),
+                    entry(item(2, 100), Reason::Mention),
+                ],
+                true,
+            )
+        })
+        .unwrap();
+    let review = Review {
+        reviewer: "@core".into(),
+        state: ReviewState::Requested,
+        body: None,
+        at: None,
+        mine: true,
+        outdated: false,
+    };
+    let sections = vec![
+        Section::Description("Why".into()),
+        Section::Reviews(vec![review.clone()]),
+    ];
+    store
+        .write(|w| w.put_details(&key(1), &sections, None, Timestamp(100), Timestamp(5)))
+        .unwrap();
+    store
+        .write(|w| {
+            w.put_details(
+                &key(2),
+                &[Section::Description("No reviews".into())],
+                None,
+                Timestamp(100),
+                Timestamp(5),
+            )
+        })
+        .unwrap();
+
+    let reviews = store.read(|r| r.reviews()).unwrap();
+    assert_eq!(reviews.len(), 1, "only what has reviews");
+    assert_eq!(reviews[&key(1)], (Timestamp(100), vec![review.clone()]));
+
+    // The item changed; its details, read again, did not: they are current still.
+    let ((), confirmed) = store
+        .write(|w| w.details_confirmed(&key(1), Timestamp(200), Timestamp(6)))
+        .unwrap();
+    assert!(!confirmed.changes.is_empty(), "the rules may decide otherwise now");
+    assert_eq!(store.read(|r| r.reviews()).unwrap()[&key(1)].0, Timestamp(200));
+    let ((), again) = store
+        .write(|w| w.details_confirmed(&key(1), Timestamp(200), Timestamp(7)))
+        .unwrap();
+    assert_eq!(again.changes, []);
 }
 
 #[test]

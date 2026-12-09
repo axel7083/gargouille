@@ -126,6 +126,10 @@ views.reason.watching:
   en: A feed you follow lists it
 views.reason.other:
   en: Another reason
+views.reason.review_no_longer_pending:
+  en: Your review is no longer pending
+views.reason.waiting_on_reviewers:
+  en: Waiting on its reviewers
 tabs.label:
   en: Open tabs
 tabs.close:
@@ -336,6 +340,10 @@ reason.watching:
   en: watching
 reason.other:
   en: other
+reason.review_no_longer_pending:
+  en: review no longer pending
+reason.waiting_on_reviewers:
+  en: waiting on reviewers
 section.description:
   en: Description
 section.facts:

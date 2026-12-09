@@ -12,7 +12,7 @@ use gargouille_model::{ItemKey, ItemState, Reason};
 use gargouille_source::FeedConfig;
 use gargouille_store::EntryRow;
 
-use crate::inbox::{InboxRow, merge};
+use crate::inbox::{self, InboxRow, merge};
 use crate::{Result, Shared};
 
 /// Which view.
@@ -145,8 +145,8 @@ fn cards(feed: &str, entries: &[EntryRow], rows: &HashMap<ItemKey, InboxRow>) ->
 
 /// The views with their counts: the built-in ones, then each board feed's.
 pub(crate) async fn list(shared: &Shared) -> Result<Vec<ViewInfo>> {
-    let entries = shared.store(|store| store.read(|r| r.entries())).await?;
-    let rows = merge(entries.clone());
+    let (entries, known) = inbox::entries(shared).await?;
+    let rows = merge(entries.clone(), &known);
     let why = reasons(&entries);
     let mut views: Vec<ViewInfo> = ViewId::BUILT_IN
         .into_iter()
@@ -172,8 +172,8 @@ pub(crate) async fn list(shared: &Shared) -> Result<Vec<ViewInfo>> {
 /// What view `id` keeps, in its order: the newest first for a built-in view, the board's order
 /// for a board. A board that is not configured keeps nothing.
 pub(crate) async fn rows(shared: &Shared, id: ViewId) -> Result<Vec<ViewRow>> {
-    let entries = shared.store(|store| store.read(|r| r.entries())).await?;
-    let merged = merge(entries.clone());
+    let (entries, known) = inbox::entries(shared).await?;
+    let merged = merge(entries.clone(), &known);
     if let ViewId::Board(feed) = &id {
         if !boards(shared).iter().any(|board| &board.id == feed) {
             return Ok(Vec::new());

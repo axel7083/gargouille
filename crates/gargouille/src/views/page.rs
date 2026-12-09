@@ -281,11 +281,8 @@ impl ViewPage {
             return Vec::new();
         };
         let mut facts = Vec::new();
-        if let Some(reason) = item.reason {
-            facts.push((
-                text("views.fact.why"),
-                text(&format!("views.reason.{}", reason.as_str())),
-            ));
+        if let Some(why) = item.why {
+            facts.push((text("views.fact.why"), text(&format!("views.reason.{why}"))));
         }
         if let Some(card) = &item.card {
             let column = card

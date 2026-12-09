@@ -230,8 +230,9 @@ impl<'a> Writer<'a> {
             .is_some())
     }
 
-    /// Stores an item's details as read from its source, with what identifies that version.
-    /// Unchanged sections touch nothing.
+    /// Stores an item's details as read from its source, with what identifies that version and
+    /// the item's update time (`version`) they were read at. Unchanged sections, read at the same
+    /// version, touch nothing.
     ///
     /// # Errors
     ///
@@ -241,6 +242,7 @@ impl<'a> Writer<'a> {
         key: &ItemKey,
         sections: &[Section],
         validator: Option<&str>,
+        version: Timestamp,
         now: Timestamp,
     ) -> Result<()> {
         let key = key.to_string();
@@ -249,10 +251,10 @@ impl<'a> Writer<'a> {
             reason: error.to_string(),
         })?;
         let changed = self.transaction.execute(
-            "INSERT INTO details (key, sections, validator, fetched_at, rev) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (key) DO UPDATE SET sections = ?2, validator = ?3, fetched_at = ?4, rev = ?5
-             WHERE details.sections IS NOT ?2",
-            params![key, sections, validator, now.0, self.revision.0],
+            "INSERT INTO details (key, sections, validator, version, fetched_at, rev) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (key) DO UPDATE SET sections = ?2, validator = ?3, version = ?4, fetched_at = ?5, rev = ?6
+             WHERE details.sections IS NOT ?2 OR details.version IS NOT ?4",
+            params![key, sections, validator, version.0, now.0, self.revision.0],
         )?;
         if changed > 0 {
             self.touch(Entity::Details, key);
@@ -262,6 +264,27 @@ impl<'a> Writer<'a> {
                 "UPDATE details SET validator = ?2, fetched_at = ?3 WHERE key = ?1",
                 params![key, validator, now.0],
             )?;
+        }
+        Ok(())
+    }
+
+    /// `key`'s stored details were confirmed current at `now`, the item being at `version` (its
+    /// source answered "unchanged"): the rules may read them for that version.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn details_confirmed(&mut self, key: &ItemKey, version: Timestamp, now: Timestamp) -> Result<()> {
+        let key = key.to_string();
+        let changed = self.transaction.execute(
+            "UPDATE details SET version = ?2, fetched_at = ?3, rev = ?4 WHERE key = ?1 AND version IS NOT ?2",
+            params![key, version.0, now.0, self.revision.0],
+        )?;
+        if changed > 0 {
+            self.touch(Entity::Details, key);
+        } else {
+            self.transaction
+                .execute("UPDATE details SET fetched_at = ?2 WHERE key = ?1", params![key, now.0])?;
         }
         Ok(())
     }

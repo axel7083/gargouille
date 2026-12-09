@@ -4,24 +4,32 @@ use gargouille_model::{
     Check, CheckConclusion, CheckStatus, Comment, Fact, MergeMethod, MergeStatus, Mergeability, Review, ReviewState,
     Section, Timestamp,
 };
-use gargouille_source::Result;
 use gargouille_source::http::{Request, Transport};
+use gargouille_source::{Error, Result};
 
 use crate::{api, project_id};
 
 /// The latest comments shown.
 const COMMENTS: usize = 50;
 
-/// Description, facts, merge box (while open), reviewers, the head pipeline and the latest
-/// comments of merge request `iid` in `project`.
-pub(crate) async fn merge_request(transport: &dyn Transport, project: &str, iid: u64) -> Result<Vec<Section>> {
+/// Description, facts, merge box (while open), reviewers and the approval rules still to meet,
+/// the head pipeline and the latest comments of merge request `iid` in `project`. With `me` (the
+/// user's username), the user's reviews are marked: theirs, or asked of them as a reviewer or an
+/// approver.
+pub(crate) async fn merge_request(
+    transport: &dyn Transport,
+    project: &str,
+    iid: u64,
+    me: Option<&str>,
+) -> Result<Vec<Section>> {
     let project = format!("/projects/{}", project_id(project));
     let base = format!("{project}/merge_requests/{iid}");
-    let (request, reviewers, settings, comments) = futures::try_join!(
+    let (request, reviewers, rules, settings, notes) = futures::try_join!(
         get::<api::MergeRequest>(transport, Request::get(base.clone())),
         get::<Vec<api::Reviewer>>(transport, Request::get(format!("{base}/reviewers"))),
+        approval_rules(transport, &base),
         get::<api::ProjectSettings>(transport, Request::get(project.clone())),
-        comments(transport, &base),
+        notes(transport, &base),
     )?;
 
     let mut facts = vec![
@@ -35,24 +43,88 @@ pub(crate) async fn merge_request(transport: &dyn Transport, project: &str, iid:
     if request.state == "opened" {
         sections.push(Section::Merge(mergeability(&request, &settings)));
     }
-    sections.push(Section::Reviews(reviewers.into_iter().filter_map(review).collect()));
+    sections.push(Section::Reviews(reviews(reviewers, rules, &notes, me)));
     sections.push(Section::Checks(
         request.head_pipeline.into_iter().map(pipeline).collect(),
     ));
-    sections.push(Section::Discussion(comments));
+    sections.push(Section::Discussion(comments(notes)));
     Ok(sections)
+}
+
+/// The approval rules of a merge request; none where GitLab has none to say (an edition
+/// without them, a token that may not see them).
+async fn approval_rules(transport: &dyn Transport, base: &str) -> Result<Vec<api::ApprovalRule>> {
+    match get::<api::ApprovalState>(transport, Request::get(format!("{base}/approval_state"))).await {
+        Ok(state) => Ok(state.rules),
+        Err(Error::NotFound | Error::Unauthorized(_)) => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// The reviewers, then each approval rule still to meet as `@rule`. With `me`, the user's are
+/// marked: their own review, or asked of them as a reviewer or an approver of a rule they did not
+/// approve yet. A request for changes followed by a push (GitLab's "added a commit" event) is out
+/// of date.
+fn reviews(
+    reviewers: Vec<api::Reviewer>,
+    rules: Vec<api::ApprovalRule>,
+    notes: &[api::Note],
+    me: Option<&str>,
+) -> Vec<Review> {
+    let is_me = |username: &str| me.is_some_and(|me| me.eq_ignore_ascii_case(username));
+    let mut reviews: Vec<Review> = reviewers
+        .into_iter()
+        .filter_map(review)
+        .map(|mut review| {
+            review.mine = is_me(&review.reviewer);
+            review.outdated =
+                review.state == ReviewState::ChangesRequested && pushed_since_changes(notes, &review.reviewer);
+            review
+        })
+        .collect();
+    for rule in rules.into_iter().filter(|rule| !rule.approved) {
+        let eligible = rule.eligible_approvers.iter().any(|user| is_me(&user.username));
+        let approved = rule.approved_by.iter().any(|user| is_me(&user.username));
+        reviews.push(Review {
+            reviewer: format!("@{}", rule.name),
+            state: ReviewState::Requested,
+            body: None,
+            at: None,
+            mine: eligible && !approved,
+            outdated: false,
+        });
+    }
+    reviews
+}
+
+/// Whether a commit was added after `reviewer` last asked for changes, by GitLab's own events
+/// among the latest `notes` (newest first).
+fn pushed_since_changes(notes: &[api::Note], reviewer: &str) -> bool {
+    let event = |note: &&api::Note, starts: &str| note.system && note.body.starts_with(starts);
+    let Some(asked) = notes
+        .iter()
+        .find(|note| event(note, "requested changes") && note.author.username == reviewer)
+        .and_then(|note| Timestamp::parse(&note.created_at))
+    else {
+        return false;
+    };
+    notes.iter().any(|note| {
+        event(&note, "added ")
+            && note.body.contains(" commit")
+            && Timestamp::parse(&note.created_at).is_some_and(|at| at > asked)
+    })
 }
 
 /// The description and the latest comments of issue `iid` in `project`.
 pub(crate) async fn issue(transport: &dyn Transport, project: &str, iid: u64) -> Result<Vec<Section>> {
     let base = format!("/projects/{}/issues/{iid}", project_id(project));
-    let (issue, comments) = futures::try_join!(
+    let (issue, notes) = futures::try_join!(
         get::<api::Target>(transport, Request::get(base.clone())),
-        comments(transport, &base),
+        notes(transport, &base),
     )?;
     Ok(vec![
         Section::Description(issue.description),
-        Section::Discussion(comments),
+        Section::Discussion(comments(notes)),
     ])
 }
 
@@ -60,17 +132,21 @@ async fn get<T: serde::de::DeserializeOwned>(transport: &dyn Transport, request:
     transport.send(request).await?.json()
 }
 
-/// The latest [`COMMENTS`] comments, oldest first; GitLab's own events (pushes, label changes)
-/// are left out.
-async fn comments(transport: &dyn Transport, base: &str) -> Result<Vec<Comment>> {
-    let notes: Vec<api::Note> = get(
+/// The latest notes, newest first: comments and GitLab's own events.
+async fn notes(transport: &dyn Transport, base: &str) -> Result<Vec<api::Note>> {
+    get(
         transport,
         Request::get(format!("{base}/notes"))
             .query("sort", "desc")
             .query("order_by", "created_at")
             .query("per_page", "100"),
     )
-    .await?;
+    .await
+}
+
+/// The latest [`COMMENTS`] comments of `notes`, oldest first; GitLab's own events (pushes,
+/// label changes) are left out.
+fn comments(notes: Vec<api::Note>) -> Vec<Comment> {
     let mut comments: Vec<Comment> = notes
         .into_iter()
         .filter(|note| !note.system)
@@ -83,7 +159,7 @@ async fn comments(transport: &dyn Transport, base: &str) -> Result<Vec<Comment>>
         })
         .collect();
     comments.reverse();
-    Ok(comments)
+    comments
 }
 
 fn fact(label: &str, value: &str) -> Fact {
@@ -144,6 +220,8 @@ fn review(reviewer: api::Reviewer) -> Option<Review> {
         state,
         body: None,
         at: None,
+        mine: false,
+        outdated: false,
     })
 }
 

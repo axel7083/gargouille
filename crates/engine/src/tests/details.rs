@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
-use gargouille_model::{Care, Fact, ItemState, Reason, Section, Timestamp};
+use gargouille_model::{Care, Fact, ItemState, Reason, Review, ReviewState, Section, Timestamp};
 use gargouille_source::{Error as SourceError, Fetched, Quota};
 
 use super::{Script, TempDir, entry, key, poll, start_idle};
-use crate::{Engine, Origin};
+use crate::{Engine, InboxQuery, Origin, Why};
 
 const CHECKS_EVERY: Duration = Duration::from_mins(10);
 
@@ -407,4 +407,143 @@ fn a_refused_token_stops_the_round() {
     sync(&engine);
 
     assert_eq!(read(&script), [2], "one refused request, not one per item");
+}
+
+/// Details whose reviews are `reviews`: (reviewer, verdict, the user's, out of date).
+fn reviews(reviews: &[(&str, ReviewState, bool, bool)]) -> Fetched<Vec<Section>> {
+    Fetched::Fresh {
+        value: vec![Section::Reviews(
+            reviews
+                .iter()
+                .map(|&(reviewer, state, mine, outdated)| Review {
+                    reviewer: reviewer.into(),
+                    state,
+                    body: None,
+                    at: None,
+                    mine,
+                    outdated,
+                })
+                .collect(),
+        )],
+        validator: None,
+    }
+}
+
+/// Item `number` as the inbox has it: its care, and why when its reviews decided.
+fn attention(engine: &Engine, number: u64) -> (Care, Option<Why>) {
+    let row = block_on(engine.inbox(InboxQuery::default()))
+        .unwrap()
+        .into_iter()
+        .find(|row| row.item.key == key(number))
+        .expect("in the inbox");
+    (row.care, row.why)
+}
+
+/// The feed says `entry` changed, its details then say `details`: a sync and its round.
+fn changed(engine: &Engine, script: &Script, entry: gargouille_model::FeedEntry, details: Fetched<Vec<Section>>) {
+    let etag = format!("e{}", entry.item.updated_at.0);
+    script.polls.lock().unwrap().push_back(Ok(poll(vec![entry], &etag)));
+    script.details.lock().unwrap().push_back(Ok(details));
+    sync(engine);
+}
+
+#[test]
+fn a_review_asked_of_my_team_needs_me_until_i_give_it_and_again_when_asked_again() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+
+    changed(
+        &engine,
+        &script,
+        entry(1, Reason::ReviewRequested, Timestamp(100)),
+        reviews(&[("@core", ReviewState::Requested, true, false)]),
+    );
+    assert_eq!(attention(&engine, 1), (Care::NeedsMe, Some(Why::ReviewRequested)));
+
+    // I reviewed: the change moved on at its source, and its reviews say so.
+    changed(
+        &engine,
+        &script,
+        entry(1, Reason::ReviewRequested, Timestamp(200)),
+        reviews(&[("me", ReviewState::Approved, true, false)]),
+    );
+    assert_eq!(attention(&engine, 1), (Care::Later, Some(Why::ReviewNoLongerPending)));
+    assert_eq!(read(&script).len(), 2);
+
+    // Asked again: until its reviews are read again, the feed's reason decides; the round reads
+    // them at once.
+    changed(
+        &engine,
+        &script,
+        entry(1, Reason::ReviewRequested, Timestamp(300)),
+        reviews(&[("me", ReviewState::Requested, true, true)]),
+    );
+    assert_eq!(read(&script), [1], "read again: it changed");
+    assert_eq!(attention(&engine, 1), (Care::NeedsMe, Some(Why::ReviewRequested)));
+}
+
+#[test]
+fn my_change_pushed_past_a_request_for_changes_waits_until_a_reviewer_answers() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    // My change (the fake's account is `me`), where someone mentioned me.
+    let mine = |at| {
+        let mut entry = entry(2, Reason::Mention, Timestamp(at));
+        entry.item.author = Some("me".into());
+        entry
+    };
+
+    changed(
+        &engine,
+        &script,
+        mine(100),
+        reviews(&[("bob", ReviewState::ChangesRequested, false, false)]),
+    );
+    assert_eq!(
+        attention(&engine, 2),
+        (Care::NeedsMe, None),
+        "bob asks for changes: my move"
+    );
+
+    // Pushed: bob's request is on an earlier commit.
+    changed(
+        &engine,
+        &script,
+        mine(200),
+        reviews(&[("bob", ReviewState::ChangesRequested, false, true)]),
+    );
+    assert_eq!(attention(&engine, 2), (Care::Later, Some(Why::WaitingOnReviewers)));
+
+    // Bob answers on the new head.
+    changed(
+        &engine,
+        &script,
+        mine(300),
+        reviews(&[("bob", ReviewState::ChangesRequested, false, false)]),
+    );
+    assert_eq!(attention(&engine, 2), (Care::NeedsMe, None));
+}
+
+#[test]
+fn reviews_read_before_the_item_changed_do_not_decide() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    changed(
+        &engine,
+        &script,
+        entry(1, Reason::ReviewRequested, Timestamp(100)),
+        reviews(&[("me", ReviewState::Approved, true, false)]),
+    );
+    assert_eq!(attention(&engine, 1).0, Care::Later);
+
+    // It changed; its details are not read (they are read for what needs me only, and the
+    // source could not be asked): the feed's reason decides until they are.
+    *script.refresh_every.lock().unwrap() = None;
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(200))], "e2")));
+    sync(&engine);
+    assert_eq!(attention(&engine, 1), (Care::NeedsMe, None));
 }

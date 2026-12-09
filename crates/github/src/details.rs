@@ -7,9 +7,10 @@ use gargouille_model::{
     Section, Timestamp,
 };
 use gargouille_source::http::{Request, Transport};
-use gargouille_source::{Fetched, Result, Validator};
+use gargouille_source::{Error, Fetched, Result, Validator};
 
-use crate::api;
+use crate::me::Me;
+use crate::{GitHubConnector, api};
 
 /// The latest comments shown.
 const COMMENTS: usize = 50;
@@ -54,11 +55,12 @@ impl PullVersion {
 /// request `number` in `repository`. With `cached`, the pull request and its head's checks are
 /// asked for conditionally first: three 304s (which cost no quota) are [`Fetched::Unchanged`].
 pub(crate) async fn pull_request(
-    transport: &dyn Transport,
+    connector: &GitHubConnector,
     repository: &str,
     number: u64,
     cached: Option<&Validator>,
 ) -> Result<Fetched<Vec<Section>>> {
+    let transport = connector.read.as_ref();
     let base = format!("/repos/{repository}");
     let path = format!("{base}/pulls/{number}");
     let cached = cached.and_then(PullVersion::parse);
@@ -81,6 +83,12 @@ pub(crate) async fn pull_request(
     }
     let pull: api::Pull = response.json()?;
     let pull_etag = response.etag().map(str::to_owned);
+    // Which reviews are the user's; without an account (public data), none.
+    let me = match connector.me().await {
+        Ok(me) => Some(me),
+        Err(Error::Unauthorized(_)) => None,
+        Err(error) => return Err(error),
+    };
     let (reviews, settings, comments) = futures::try_join!(
         pages::<api::Review, Vec<api::Review>>(
             transport,
@@ -110,7 +118,8 @@ pub(crate) async fn pull_request(
     if pull.state == "open" && !pull.merged {
         sections.push(Section::Merge(mergeability(&pull, &settings)));
     }
-    sections.push(Section::Reviews(reviews_of(&pull, reviews)));
+    let owner = repository.split('/').next().unwrap_or_default();
+    sections.push(Section::Reviews(reviews_of(&pull, reviews, me.as_deref(), owner)));
     let checks = runs
         .into_iter()
         .map(check)
@@ -278,8 +287,12 @@ fn mergeability(pull: &api::Pull, settings: &api::RepositorySettings) -> Mergeab
     }
 }
 
-/// Each reviewer's latest review, then who is still asked (users, then teams as `@team`).
-fn reviews_of(pull: &api::Pull, reviews: Vec<api::Review>) -> Vec<Review> {
+/// Each reviewer's latest review, then who is still asked (users, then teams of `owner` as
+/// `@team`). With `me`, the user's are marked: their reviews, a request to them, a request to a
+/// team they may be in that they did not review for yet. A review given on an earlier head
+/// commit, or asked again since, is out of date.
+fn reviews_of(pull: &api::Pull, reviews: Vec<api::Review>, me: Option<&Me>, owner: &str) -> Vec<Review> {
+    let is_me = |login: &str| me.is_some_and(|me| me.is(login));
     let mut latest: Vec<Review> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for review in reviews {
@@ -292,6 +305,8 @@ fn reviews_of(pull: &api::Pull, reviews: Vec<api::Review>) -> Vec<Review> {
             _ => continue,
         };
         let review = Review {
+            mine: is_me(&user.login),
+            outdated: review.commit_id.is_some_and(|commit| commit != pull.head.sha),
             reviewer: user.login.clone(),
             state,
             body: review.body.filter(|body| !body.is_empty()),
@@ -307,25 +322,34 @@ fn reviews_of(pull: &api::Pull, reviews: Vec<api::Review>) -> Vec<Review> {
             }
         }
     }
-    let requested = pull
-        .requested_reviewers
+    for user in &pull.requested_reviewers {
+        ask(&mut latest, &index, user.login.clone(), is_me(&user.login));
+    }
+    // Reviewed already (not asked again): the user did their part for any team of theirs.
+    let reviewed = latest
         .iter()
-        .map(|user| user.login.clone())
-        .chain(pull.requested_teams.iter().map(|team| format!("@{}", team.slug)));
-    for reviewer in requested {
-        // Asked again: the new request replaces the old review.
-        let review = Review {
-            reviewer: reviewer.clone(),
-            state: ReviewState::Requested,
-            body: None,
-            at: None,
-        };
-        match index.get(&reviewer) {
-            Some(&at) => latest[at] = review,
-            None => latest.push(review),
-        }
+        .any(|review| review.mine && review.state != ReviewState::Requested);
+    for team in &pull.requested_teams {
+        let mine = !reviewed && me.is_some_and(|me| me.may_be_in(owner, &team.slug));
+        ask(&mut latest, &index, format!("@{}", team.slug), mine);
     }
     latest
+}
+
+/// `reviewer` is asked: the request replaces their earlier review, which it makes out of date.
+fn ask(latest: &mut Vec<Review>, index: &HashMap<String, usize>, reviewer: String, mine: bool) {
+    let review = Review {
+        outdated: index.contains_key(&reviewer),
+        reviewer,
+        state: ReviewState::Requested,
+        body: None,
+        at: None,
+        mine,
+    };
+    match index.get(&review.reviewer) {
+        Some(&at) => latest[at] = review,
+        None => latest.push(review),
+    }
 }
 
 /// A commit status, as a check.

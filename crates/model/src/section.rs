@@ -130,6 +130,13 @@ pub struct Review {
     pub body: Option<String>,
     /// When.
     pub at: Option<Timestamp>,
+    /// The user's: their own review, or a review asked of them, directly or through a team of
+    /// theirs.
+    #[serde(default)]
+    pub mine: bool,
+    /// Out of date: given on an earlier head commit (pushed since), or asked again since.
+    #[serde(default)]
+    pub outdated: bool,
 }
 
 /// A reviewer's verdict.

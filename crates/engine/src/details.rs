@@ -94,6 +94,75 @@ impl Schedule {
     }
 }
 
+/// Who the user is on each connection, asked once (in memory only: an account name is never
+/// written down), and the connections that cannot say (no account).
+#[derive(Debug, Default)]
+pub(crate) struct Logins {
+    known: Mutex<HashMap<String, String>>,
+    none: Mutex<HashSet<String>>,
+}
+
+impl Logins {
+    /// Remembers `connection`'s login; whether it is new.
+    pub(crate) fn learn(&self, connection: &str, login: &str) -> bool {
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        if known.get(connection).is_some_and(|known| known == login) {
+            return false;
+        }
+        known.insert(connection.to_owned(), login.to_owned());
+        true
+    }
+
+    /// Every login known, by connection.
+    pub(crate) fn all(&self) -> HashMap<String, String> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The connections whose login is still to ask.
+    fn unknown(&self, connections: impl IntoIterator<Item = String>) -> Vec<String> {
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        let none = self.none.lock().unwrap_or_else(PoisonError::into_inner);
+        connections
+            .into_iter()
+            .filter(|connection| !known.contains_key(connection) && !none.contains(connection))
+            .collect()
+    }
+
+    fn has_none(&self, connection: &str) {
+        self.none
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(connection.to_owned());
+    }
+}
+
+/// Asks the connections whose login is not known yet who the user is on them (once each, the
+/// connections at the same time); a connection without an account is not asked again.
+async fn learn_logins(shared: &Shared) {
+    let connected: Vec<String> = shared
+        .connectors
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .keys()
+        .cloned()
+        .collect();
+    let unknown = shared.logins.unknown(connected);
+    futures::future::join_all(unknown.into_iter().map(|connection| async move {
+        let Ok(connector) = shared.connector(&connection) else {
+            return;
+        };
+        match connector.login().await {
+            Ok(login) => shared.learned_login(&connection, &login).await,
+            Err(SourceError::Unauthorized(_) | SourceError::Unsupported | SourceError::NotFound) => {
+                shared.logins.has_none(&connection);
+            }
+            // Asked again on the next round.
+            Err(error) => tracing::info!(connection, "cannot ask who the user is: {error}"),
+        }
+    }))
+    .await;
+}
+
 /// Whether the quota left is the user's: under a tenth of it, background reads stop.
 fn low(quota: Option<Quota>) -> bool {
     quota.is_some_and(|quota| quota.limit > 0 && quota.remaining.saturating_mul(10) < quota.limit)
@@ -102,6 +171,7 @@ fn low(quota: Option<Quota>) -> bool {
 /// One round of background reads, at `now`.
 pub(crate) async fn round(shared: &Shared, now: Instant) {
     let _round = shared.details.round.lock().await;
+    learn_logins(shared).await;
     let due = match due(shared, now).await {
         Ok(due) => due,
         Err(error) => {
@@ -118,8 +188,8 @@ pub(crate) async fn round(shared: &Shared, now: Instant) {
 
 /// The items to read, by connection, the newest first, [`MAX_PER_ROUND`] at most each.
 async fn due(shared: &Shared, now: Instant) -> Result<Vec<(Arc<dyn Connector>, Vec<Item>)>> {
-    let entries = shared.store(|store| store.read(|r| r.entries())).await?;
-    let mut open: Vec<Item> = inbox::merge(entries)
+    let (entries, known) = inbox::entries(shared).await?;
+    let mut open: Vec<Item> = inbox::merge(entries, &known)
         .into_iter()
         .filter(|row| {
             row.care == Care::NeedsMe && !row.done && matches!(row.item.state, ItemState::Open | ItemState::Draft)
@@ -198,18 +268,24 @@ async fn read_connection(shared: &Shared, connector: Arc<dyn Connector>, items: 
     }
 }
 
-/// Reads `item`'s details with the stored validator and stores them when they changed; the
+/// Reads `item`'s details with the stored validator and stores them when they changed, with the
+/// item's version they were read at (the rules read its reviews for that version only); the
 /// change is published.
 pub(crate) async fn read(shared: &Shared, connector: &dyn Connector, item: &Item) -> Result<()> {
     let lookup = item.key.clone();
     let cached = shared.store(move |store| store.read(|r| r.details(&lookup))).await?;
     let validator = cached.and_then(|cached| cached.validator).map(Validator);
-    let Fetched::Fresh { value, validator } = connector.details(&item.key, validator.as_ref()).await? else {
-        return Ok(());
-    };
-    let (key, now) = (item.key.clone(), Timestamp::now());
+    let fetched = connector.details(&item.key, validator.as_ref()).await?;
+    let (key, version, now) = (item.key.clone(), item.updated_at, Timestamp::now());
     let ((), commit) = shared
-        .store(move |store| store.write(|w| w.put_details(&key, &value, validator.as_ref().map(|v| v.0.as_str()), now)))
+        .store(move |store| {
+            store.write(|w| match fetched {
+                Fetched::Fresh { value, validator } => {
+                    w.put_details(&key, &value, validator.as_ref().map(|v| v.0.as_str()), version, now)
+                }
+                Fetched::Unchanged => w.details_confirmed(&key, version, now),
+            })
+        })
         .await?;
     shared.publish(commit);
     Ok(())

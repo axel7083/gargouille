@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use gargouille_model::{Action, Care, Item, ItemKey, Reason, Section, Timestamp};
-use gargouille_store::EntryRow;
+use gargouille_model::{Action, Care, Item, ItemKey, Reason, Review, Section, Timestamp};
+use gargouille_store::{EntryRow, Store};
 
-use crate::attention::{self, Facts};
+use crate::attention::{self, Facts, ReviewFacts, Why};
 use crate::{Result, Shared};
 
 /// Which part of the inbox.
@@ -24,6 +24,8 @@ pub struct InboxRow {
     pub care: Care,
     /// The strongest reason among its feeds.
     pub reason: Option<Reason>,
+    /// Why, when its reviews decided rather than its feed's reason: shown in its place.
+    pub why: Option<Why>,
     /// Unread in at least one feed.
     pub unread: bool,
     /// Marked done, and not changed by its source since.
@@ -32,9 +34,52 @@ pub struct InboxRow {
     pub feeds: Vec<String>,
 }
 
+impl InboxRow {
+    /// The name of why it is here, as the app's texts know it: its reviews' say ([`Why::as_str`])
+    /// or its reason's ([`Reason::as_str`]).
+    #[must_use]
+    pub fn why_name(&self) -> Option<&'static str> {
+        self.why.map(Why::as_str).or(self.reason.map(Reason::as_str))
+    }
+}
+
+/// What the rules read besides the feeds' entries.
+#[derive(Debug, Default)]
+pub(crate) struct Known {
+    /// Each item's reviews, with the item's update time they were read at.
+    reviews: HashMap<ItemKey, (Timestamp, Vec<Review>)>,
+    /// Who the user is, by connection.
+    logins: HashMap<String, String>,
+}
+
+impl Known {
+    /// Every entry of every feed and what the rules read with them, in one read of `store`; the
+    /// user is `logins` (by connection).
+    pub(crate) fn read(
+        store: &Store,
+        logins: HashMap<String, String>,
+    ) -> gargouille_store::Result<(Vec<EntryRow>, Self)> {
+        store.read(|r| {
+            Ok((
+                r.entries()?,
+                Self {
+                    reviews: r.reviews()?,
+                    logins,
+                },
+            ))
+        })
+    }
+}
+
+/// Every entry of every feed, and what the rules read with them.
+pub(crate) async fn entries(shared: &Shared) -> Result<(Vec<EntryRow>, Known)> {
+    let logins = shared.logins.all();
+    shared.store(move |store| Known::read(store, logins)).await
+}
+
 pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<Vec<InboxRow>> {
-    let entries = shared.store(|store| store.read(|r| r.entries())).await?;
-    Ok(merge(entries)
+    let (entries, known) = entries(shared).await?;
+    Ok(merge(entries, &known)
         .into_iter()
         .filter(|row| query.include_done || !row.done)
         .filter(|row| query.care.is_none_or(|care| care == row.care))
@@ -56,15 +101,16 @@ pub struct ItemView {
 
 pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<ItemView>> {
     let lookup = key.clone();
-    let (entries, details) = shared
+    let logins = shared.logins.all();
+    let ((entries, known), details) = shared
         .store(move |store| {
-            let entries = store.read(|r| r.entries())?;
+            let entries = Known::read(store, logins)?;
             let details = store.read(|r| r.details(&lookup))?;
             Ok((entries, details))
         })
         .await?;
     let entries = entries.into_iter().filter(|entry| entry.row.item.key == key).collect();
-    let Some(row) = merge(entries).into_iter().next() else {
+    let Some(row) = merge(entries, &known).into_iter().next() else {
         return Ok(None);
     };
     let sections = details.as_ref().map(|details| details.sections.clone());
@@ -80,24 +126,46 @@ pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<ItemVie
     }))
 }
 
-/// Merges entries per item, keeping the order of the first (newest) entry of each.
-pub(crate) fn merge(entries: Vec<EntryRow>) -> Vec<InboxRow> {
+/// Merges entries per item, keeping the order of the first (newest) entry of each; the rules
+/// read each with what is `known`: its reviews when they were read at its version, whether the
+/// user opened it (a feed says so, or its author is the user).
+pub(crate) fn merge(entries: Vec<EntryRow>, known: &Known) -> Vec<InboxRow> {
+    let authored: HashSet<ItemKey> = entries
+        .iter()
+        .filter(|entry| entry.row.reason == Some(Reason::Author))
+        .map(|entry| entry.row.item.key.clone())
+        .collect();
     let mut rows: Vec<InboxRow> = Vec::new();
     let mut index: HashMap<gargouille_model::ItemKey, usize> = HashMap::new();
     for EntryRow { feed, row } in entries {
-        let care = attention::care(Facts {
+        let item = &row.item;
+        let by_me = authored.contains(&item.key)
+            || known.logins.get(&item.connection).is_some_and(|login| {
+                item.author
+                    .as_deref()
+                    .is_some_and(|author| author.eq_ignore_ascii_case(login))
+            });
+        let reviews = known
+            .reviews
+            .get(&item.key)
+            .filter(|(version, _)| *version >= item.updated_at)
+            .map(|(_, reviews)| ReviewFacts::of(reviews));
+        let attention = attention::attention(Facts {
             reason: row.reason,
-            state: row.item.state,
-            author_is_bot: row.item.author_is_bot,
-            user_care: row.state.user_care(row.item.updated_at),
+            state: item.state,
+            author_is_bot: item.author_is_bot,
+            user_care: row.state.user_care(item.updated_at),
+            by_me,
+            reviews,
         });
         if let Some(&at) = index.get(&row.item.key) {
             let merged = &mut rows[at];
             merged.feeds.push(feed);
             merged.unread |= row.unread;
-            if attention::rank(care) > attention::rank(merged.care) {
-                merged.care = care;
+            if attention::rank(attention.care) > attention::rank(merged.care) {
+                merged.care = attention.care;
                 merged.reason = row.reason;
+                merged.why = attention.why;
             }
             continue;
         }
@@ -105,8 +173,9 @@ pub(crate) fn merge(entries: Vec<EntryRow>) -> Vec<InboxRow> {
         rows.push(InboxRow {
             done: row.state.is_done(row.item.updated_at),
             item: row.item,
-            care,
+            care: attention.care,
             reason: row.reason,
+            why: attention.why,
             unread: row.unread,
             feeds: vec![feed],
         });

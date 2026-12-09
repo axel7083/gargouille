@@ -142,26 +142,103 @@ fn review_requests_are_my_open_merge_requests_to_review() {
     assert_eq!(read.sent().len(), 3);
 }
 
+/// Merge request 12 as GitLab serves it, the user being `me`; its approval rules answer
+/// `approvals` (a status: refused).
+fn merge_request_routes(read: &Replay, approvals: Result<&str, u16>) {
+    let base = "/projects/acme%2Ftools%2Fcli";
+    read.on(Method::Get, "/user", ok(r#"{"username": "Me"}"#, &[]))
+        .on(
+            Method::Get,
+            &format!("{base}/merge_requests/12"),
+            ok(fixture!("merge-request-12.json"), &[]),
+        )
+        .on(
+            Method::Get,
+            &format!("{base}/merge_requests/12/reviewers"),
+            ok(fixture!("reviewers-12.json"), &[]),
+        )
+        .on(
+            Method::Get,
+            &format!("{base}/merge_requests/12/approval_state"),
+            match approvals {
+                Ok(body) => ok(body, &[]),
+                Err(code) => status(code),
+            },
+        )
+        .on(Method::Get, base, ok(r#"{"squash_option": "default_off"}"#, &[]))
+        .on(
+            Method::Get,
+            &format!("{base}/merge_requests/12/notes"),
+            ok(fixture!("notes-12.json"), &[]),
+        );
+}
+
+/// Each review of `sections`: who, their verdict, whether it is the user's, whether out of date.
+fn reviews_in(sections: &[Section]) -> Vec<(String, ReviewState, bool, bool)> {
+    sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Reviews(reviews) => Some(
+                reviews
+                    .iter()
+                    .map(|review| (review.reviewer.clone(), review.state, review.mine, review.outdated))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .expect("a reviews section")
+}
+
+#[test]
+fn reviews_asked_of_me_directly_or_through_an_approval_rule_are_mine() {
+    let (connector, read, _) = connector();
+    merge_request_routes(&read, Ok(fixture!("approval-state-12.json")));
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    assert_eq!(
+        reviews_in(&sections),
+        [
+            ("bob".to_owned(), ReviewState::Approved, false, false),
+            ("me".to_owned(), ReviewState::Requested, true, false),
+            // A commit was added after carol asked for changes.
+            ("carol".to_owned(), ReviewState::ChangesRequested, false, true),
+            // GitLab lists a rule's approvers with its groups' members: me among them.
+            ("@Backend".to_owned(), ReviewState::Requested, true, false),
+            ("@Docs".to_owned(), ReviewState::Requested, false, false),
+        ],
+        "approved rules are left out"
+    );
+
+    // Asked once per connection.
+    merge_request_routes(&read, Ok(fixture!("approval-state-12.json")));
+    let before = read.sent().len();
+    block_on(connector.details(&request(12), None)).unwrap();
+    assert!(
+        !read.sent().iter().skip(before).any(|request| request.path == "/user"),
+        "who the user is is kept"
+    );
+    assert_eq!(block_on(connector.login()).unwrap(), "Me");
+}
+
+#[test]
+fn approval_rules_a_gitlab_does_not_have_leave_the_reviewers() {
+    let (connector, read, _) = connector();
+    merge_request_routes(&read, Err(404));
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are still read");
+    };
+
+    assert_eq!(reviews_in(&sections).len(), 3, "the reviewers only");
+}
+
 #[test]
 fn a_merge_request_has_its_merge_box_reviewers_pipeline_and_comments() {
     let (connector, read, _) = connector();
-    let base = "/projects/acme%2Ftools%2Fcli";
-    read.on(
-        Method::Get,
-        &format!("{base}/merge_requests/12"),
-        ok(fixture!("merge-request-12.json"), &[]),
-    )
-    .on(
-        Method::Get,
-        &format!("{base}/merge_requests/12/reviewers"),
-        ok(fixture!("reviewers-12.json"), &[]),
-    )
-    .on(Method::Get, base, ok(r#"{"squash_option": "default_off"}"#, &[]))
-    .on(
-        Method::Get,
-        &format!("{base}/merge_requests/12/notes"),
-        ok(fixture!("notes-12.json"), &[]),
-    );
+    merge_request_routes(&read, Ok(r#"{"rules": []}"#));
 
     let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
         panic!("details are always read");

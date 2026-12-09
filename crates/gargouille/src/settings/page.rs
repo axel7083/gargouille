@@ -260,7 +260,8 @@ impl SettingsPageView {
         let token = connection.auth == Auth::Token;
         move |_, _| {
             let mut menu = Menu::new();
-            if row {
+            // Without an account there is nobody to sign in as: nothing to test.
+            if row && token {
                 let (settings, id) = (settings.clone(), id.clone());
                 menu = menu.item(MenuItem::new(text("settings.check")).on_click(move |_, _, cx| {
                     settings.update(cx, |settings, cx| settings.check(&id, cx));
@@ -371,14 +372,19 @@ impl SettingsPageView {
             _ if public => row.action(note("account-access".into(), access(false))),
             _ => row,
         };
-        let (entity, key) = (self.settings.clone(), id.to_owned());
-        row.action(
-            Button::new("account-test", text("settings.check"))
-                .size(ControlSize::Sm)
-                .loading(matches!(check, Some(Check::Checking)))
-                .on_click(move |_, _, cx| entity.update(cx, |settings, cx| settings.check(&key, cx))),
-        )
-        .action(DropdownMenu::new(
+        // Without an account there is nobody to sign in as: nothing to test.
+        let row = if public {
+            row
+        } else {
+            let (entity, key) = (self.settings.clone(), id.to_owned());
+            row.action(
+                Button::new("account-test", text("settings.check"))
+                    .size(ControlSize::Sm)
+                    .loading(matches!(check, Some(Check::Checking)))
+                    .on_click(move |_, _, cx| entity.update(cx, |settings, cx| settings.check(&key, cx))),
+            )
+        };
+        row.action(DropdownMenu::new(
             Button::icon("account-more", IconName::Ellipsis, text("settings.more"))
                 .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Sm),

@@ -92,12 +92,11 @@ impl SourceKind for GitHub {
         };
         let read = Http::new(&base, token(TokenUse::Read)?)?;
         let write = Http::new(&base, token(TokenUse::Write)?)?;
-        Ok(Arc::new(GitHubConnector::new(
-            &connection.id,
-            &host,
-            Arc::new(read),
-            Arc::new(write),
-        )))
+        let connector = GitHubConnector::new(&connection.id, &host, Arc::new(read), Arc::new(write));
+        Ok(Arc::new(match connection.auth {
+            Auth::Token => connector,
+            Auth::None => connector.without_account(),
+        }))
     }
 
     fn login_cli(&self, url: &str) -> Option<LoginCli> {
@@ -163,6 +162,8 @@ pub struct GitHubConnector {
     host: String,
     read: Arc<dyn Transport>,
     write: Arc<dyn Transport>,
+    /// It reads with a token (not public data only, `auth = "none"`).
+    signed_in: bool,
 }
 
 impl std::fmt::Debug for GitHubConnector {
@@ -184,6 +185,16 @@ impl GitHubConnector {
             host: host.to_owned(),
             read,
             write,
+            signed_in: true,
+        }
+    }
+
+    /// The same, reading public data only (`auth = "none"`): there is no account to ask about.
+    #[must_use]
+    pub fn without_account(self) -> Self {
+        Self {
+            signed_in: false,
+            ..self
         }
     }
 
@@ -201,6 +212,12 @@ impl GitHubConnector {
 impl Connector for GitHubConnector {
     fn account(&self) -> BoxFuture<'_, Result<Account>> {
         Box::pin(async move {
+            if !self.signed_in {
+                // Asking who it is would be refused (401): there is nobody to ask about.
+                return Err(Error::Unauthorized(
+                    "no account: public data only (auth = \"none\")".to_owned(),
+                ));
+            }
             let response = self.read.send(Request::get("/user")).await?;
             let user: api::User = response.json()?;
             let listed = scopes(&response);

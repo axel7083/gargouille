@@ -105,12 +105,11 @@ impl SourceKind for GitLab {
         let read = Http::new(&base, token(TokenUse::Read)?)?;
         let write = Http::new(&base, token(TokenUse::Write)?)?;
         let host = site.split('/').next().unwrap_or(&site).to_owned();
-        Ok(Arc::new(GitLabConnector::new(
-            &connection.id,
-            &host,
-            Arc::new(read),
-            Arc::new(write),
-        )))
+        let connector = GitLabConnector::new(&connection.id, &host, Arc::new(read), Arc::new(write));
+        Ok(Arc::new(match connection.auth {
+            Auth::Token => connector,
+            Auth::None => connector.without_account(),
+        }))
     }
 
     fn login_cli(&self, url: &str) -> Option<LoginCli> {
@@ -160,6 +159,8 @@ pub struct GitLabConnector {
     host: String,
     read: Arc<dyn Transport>,
     write: Arc<dyn Transport>,
+    /// It reads with a token (not public data only, `auth = "none"`).
+    signed_in: bool,
     /// The token's user, asked once (the review requests feed needs it).
     username: Mutex<Option<String>>,
 }
@@ -183,7 +184,17 @@ impl GitLabConnector {
             host: host.to_owned(),
             read,
             write,
+            signed_in: true,
             username: Mutex::default(),
+        }
+    }
+
+    /// The same, reading public data only (`auth = "none"`): there is no account to ask about.
+    #[must_use]
+    pub fn without_account(self) -> Self {
+        Self {
+            signed_in: false,
+            ..self
         }
     }
 
@@ -200,6 +211,12 @@ impl GitLabConnector {
 impl Connector for GitLabConnector {
     fn account(&self) -> BoxFuture<'_, Result<Account>> {
         Box::pin(async move {
+            if !self.signed_in {
+                // Asking who it is would be refused (401): there is nobody to ask about.
+                return Err(Error::Unauthorized(
+                    "no account: public data only (auth = \"none\")".to_owned(),
+                ));
+            }
             let user: api::User = self.read.send(Request::get("/user")).await?.json()?;
             let scopes = |token: api::Token| token.scopes;
             let read = scopes(

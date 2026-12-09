@@ -19,6 +19,7 @@ use gpui_kit::{
 
 use super::layout::column;
 use super::{Settings, host};
+use crate::setup::off_the_ui;
 use crate::{Setup, text};
 
 /// How the connection signs in.
@@ -341,10 +342,12 @@ fn submit(form: &Entity<ConnectionForm>, window: &mut Window, cx: &mut App) {
         let saved = match token {
             Ok(token) => {
                 let stored = match token {
-                    Some(token) => vault
-                        .set(account(&id, TokenUse::Read), token)
-                        .await
-                        .map_err(|error| format!("{}: {error}", text("settings.error.keychain"))),
+                    Some(token) => {
+                        let name = account(&id, TokenUse::Read);
+                        off_the_ui(&vault, move |vault| vault.set(name, token))
+                            .await
+                            .map_err(|error| format!("{}: {error}", text("settings.error.keychain")))
+                    }
                     None => Ok(()),
                 };
                 stored
@@ -689,7 +692,8 @@ fn render_form(form: &Entity<ConnectionForm>, cx: &App) -> AnyElement {
                 .control(Input::new("add-url-input", &state.url, text("settings.url"))),
         )
         .children(sign_in_fields(form, state))
-        .child(test_row(form, state, cx))
+        // Without an account there is nobody to sign in as: nothing to test.
+        .children((state.sign_in != SignIn::NoAccount).then(|| test_row(form, state, cx)))
         .child(
             Collapsible::new("add-advanced", text("settings.advanced"))
                 .open(state.advanced)
@@ -766,10 +770,12 @@ fn submit_token(form: &Entity<TokenForm>, window: &mut Window, cx: &mut App) {
             None => Ok(token),
         };
         let saved = match token {
-            Ok(token) => vault
-                .set(account(&id, TokenUse::Read), token)
-                .await
-                .map_err(|error| SharedString::from(format!("{}: {error}", text("settings.error.keychain")))),
+            Ok(token) => {
+                let name = account(&id, TokenUse::Read);
+                off_the_ui(&vault, move |vault| vault.set(name, token))
+                    .await
+                    .map_err(|error| SharedString::from(format!("{}: {error}", text("settings.error.keychain"))))
+            }
             Err(error) => Err(error),
         };
         let _ = cx.update(|window, cx| {

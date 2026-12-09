@@ -234,6 +234,60 @@ impl Vault for FakeVault {
     }
 }
 
+/// A keychain that blocks whoever asks it until it is let answer (or 3 s pass), as macOS's and
+/// Windows' do while a prompt waits on the user. The engine's reads answer at once.
+#[derive(Default)]
+struct SlowVault {
+    open: Mutex<bool>,
+    opened: std::sync::Condvar,
+    /// The calls blocked right now.
+    waiting: AtomicU32,
+}
+
+impl SlowVault {
+    fn block(&self) {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let open = self.open.lock().unwrap();
+        let _ = self
+            .opened
+            .wait_timeout_while(open, Duration::from_secs(3), |open| !*open)
+            .unwrap();
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.opened.notify_all();
+    }
+
+    fn waiting(&self) -> u32 {
+        self.waiting.load(Ordering::SeqCst)
+    }
+}
+
+impl TokenStore for SlowVault {
+    fn get<'a>(&'a self, _account: &'a str) -> BoxFuture<'a, gargouille_engine::Result<Option<String>>> {
+        Box::pin(async { Ok(Some("t".to_owned())) })
+    }
+}
+
+impl Vault for SlowVault {
+    fn set(&self, _account: String, _secret: String) -> BoxFuture<'static, Result<(), String>> {
+        self.block();
+        Box::pin(async { Ok(()) })
+    }
+
+    fn delete(&self, _account: String) -> BoxFuture<'static, Result<(), String>> {
+        self.block();
+        Box::pin(async { Ok(()) })
+    }
+
+    fn has(&self, _account: String) -> BoxFuture<'static, Result<bool, String>> {
+        self.block();
+        Box::pin(async { Ok(true) })
+    }
+}
+
 /// An obviously fake key: the one the fake AI provider takes.
 const FAKE_KEY: &str = "sk-fake-not-a-real-key";
 
@@ -2000,6 +2054,53 @@ fn a_connections_row_opens_its_tab(cx: &mut TestAppContext) {
     );
 }
 
+/// A connection without an account has nobody to sign in as: nothing offers to test it (#60),
+/// neither its row's menu, nor its tab, nor the add dialog with "no account" chosen.
+#[gpui_kit::test]
+fn a_public_connection_offers_no_test(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, _) = open_settings(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| {
+        window.try_find(connection_row("fake")).is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(connection_row("fake"), cx);
+    })
+    .unwrap();
+    let mut items = Vec::new();
+    wait_until(cx, window, |window, _| {
+        items = window
+            .find_all_by_role(Role::MenuItem)
+            .iter()
+            .filter_map(|item| item.label().map(str::to_owned))
+            .collect();
+        !items.is_empty()
+    });
+    assert!(!items.iter().any(|item| item == "Test connection"), "{items:?}");
+    close_menu(cx, window);
+    open_connection(cx, window, "fake");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("account-test").is_none(), "no test in its tab");
+    })
+    .unwrap();
+
+    click(cx, window, "settings-section-connections");
+    open_add_dialog(cx, window);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("add-test").is_some(), "a token is tested");
+    })
+    .unwrap();
+    click(cx, window, "add-auth-choice-1");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("add-test").is_none(), "no account, nothing to test");
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn an_empty_inbox_offers_to_add_a_connection(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -2083,6 +2184,24 @@ fn the_replace_token_dialog_closes_on_escape_with_the_login_tool_chosen(cx: &mut
     cx.update_window(window, |_, window, cx| window.press("escape", cx))
         .unwrap();
     wait_until(cx, window, |window, _| window.try_find("token-choice").is_none());
+}
+
+/// The keychain may block whoever asks it (#63): the window draws, and goes on drawing, while
+/// it is still asked.
+#[gpui_kit::test]
+fn the_window_never_waits_on_the_keychain(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let vault = Arc::new(SlowVault::default());
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, TOKEN_SOURCES)).ok().unwrap();
+    setup.vault = Arc::clone(&vault) as Arc<dyn Vault>;
+    let (window, _) = open_settings(cx, Arc::new(setup));
+
+    // Whether its token is kept is being asked; the window does not wait for the answer.
+    wait_until(cx, window, |window, _| {
+        vault.waiting() > 0 && window.try_find(connection_row("fake")).is_some()
+    });
+    vault.open();
+    wait_until(cx, window, |_, _| vault.waiting() == 0);
 }
 
 /// A connection with a token, as the add dialog writes it.

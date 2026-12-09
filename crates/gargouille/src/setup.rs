@@ -46,6 +46,24 @@ impl Vault for Keychain {
     }
 }
 
+/// Calls `vault` on a thread of its own and resolves with its answer: a keychain call can block
+/// (macOS's and Windows' are synchronous; a prompt waits on the user), and the UI thread never
+/// waits on one. The app asks the vault through this only.
+pub(crate) async fn off_the_ui<T: Send + 'static>(
+    vault: &Arc<dyn Vault>,
+    call: impl FnOnce(&dyn Vault) -> BoxFuture<'static, Result<T, String>> + Send + 'static,
+) -> Result<T, String> {
+    let vault = Arc::clone(vault);
+    let (answer, answered) = futures::channel::oneshot::channel();
+    std::thread::Builder::new()
+        .name("keychain".to_owned())
+        .spawn(move || {
+            let _ = answer.send(futures::executor::block_on(call(vault.as_ref())));
+        })
+        .map_err(|error| error.to_string())?;
+    answered.await.map_err(|_| "the keychain call stopped".to_owned())?
+}
+
 /// Every source kind of this build.
 fn kinds() -> Vec<Arc<dyn SourceKind>> {
     vec![
@@ -69,7 +87,8 @@ pub struct Setup {
     pub ui_state: PathBuf,
     /// The source kinds this build knows.
     pub kinds: Vec<Arc<dyn SourceKind>>,
-    /// Where tokens, and the AI providers' keys, are kept.
+    /// Where tokens, and the AI providers' keys, are kept. The app asks it off the UI thread
+    /// (on a thread of its own: a keychain call can block).
     pub vault: Arc<dyn Vault>,
     /// How AI providers are reached when tested: HTTP for the user, a fake in tests.
     pub llm: Arc<dyn Connect>,

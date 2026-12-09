@@ -32,6 +32,8 @@ struct Script {
     /// A poll reporting these parts (entries, complete), then ending with the outcome; taken by
     /// the next poll before `polls`.
     reported: Mutex<Option<Reported>>,
+    /// What each feed's polls return, by feed, taken before `polls`.
+    by_feed: Mutex<std::collections::HashMap<String, VecDeque<Result<Poll, SourceError>>>>,
 }
 
 /// What a poll reports (each part's entries, and whether they are the whole feed), then its
@@ -95,10 +97,20 @@ impl Connector for FakeConnector {
 
     fn poll<'a>(
         &'a self,
-        _feed: &'a FeedConfig,
+        feed: &'a FeedConfig,
         state: &'a FeedState,
         report: &'a dyn PollReport,
     ) -> BoxFuture<'a, gargouille_source::Result<Poll>> {
+        let own = self
+            .0
+            .by_feed
+            .lock()
+            .unwrap()
+            .get_mut(&feed.id)
+            .and_then(VecDeque::pop_front);
+        if let Some(own) = own {
+            return Box::pin(async move { own });
+        }
         if let Some(staged) = self.0.staged.lock().unwrap().take() {
             return Box::pin(async move {
                 let total = u32::try_from(staged.listed.len()).unwrap();
@@ -283,9 +295,14 @@ fn start_idle(dir: &TempDir, script: &Arc<Script>) -> Engine {
 
 /// An engine with `agents`, reading its feeds only when asked.
 fn start_with_agents(dir: &TempDir, script: &Arc<Script>, agents: AgentsConfig) -> Engine {
+    start_with(dir, script, SOURCES, agents)
+}
+
+/// An engine on `sources` with `agents`, reading its feeds only when asked.
+fn start_with(dir: &TempDir, script: &Arc<Script>, sources: &str, agents: AgentsConfig) -> Engine {
     Engine::start(EngineOptions {
         database: dir.0.join("gargouille.db"),
-        sources: SourcesConfig::parse(SOURCES).unwrap(),
+        sources: SourcesConfig::parse(sources).unwrap(),
         agents,
         providers: dir.0.join("providers.toml"),
         llm: Arc::new(gargouille_llm::HttpConnect),
@@ -295,6 +312,27 @@ fn start_with_agents(dir: &TempDir, script: &Arc<Script>, agents: AgentsConfig) 
         git: crate::GitOptions::new(dir.0.join("data")),
     })
     .unwrap()
+}
+
+/// Reads feed `id` once, now; returns once it is stored.
+fn read_feed(engine: &Engine, id: &str) {
+    let feed = engine
+        .shared
+        .sources
+        .feeds
+        .iter()
+        .find(|feed| feed.id == id)
+        .unwrap()
+        .clone();
+    futures::executor::block_on(engine.spawn(move |shared| {
+        Box::pin(async move {
+            crate::ready(&shared).await?;
+            let connector = shared.connector(&feed.connection)?;
+            crate::sync::poll_once(&shared, connector.as_ref(), &feed, &mut 0).await;
+            Ok(())
+        })
+    }))
+    .unwrap();
 }
 
 /// Waits (up to 5 s) until `check` holds.
@@ -542,6 +580,78 @@ fn a_failing_source_is_reported_in_the_status() {
             .error
             .as_deref()
             .is_some_and(|e| e.contains("VPN down"))
+    );
+}
+
+/// Two feeds through one connection (#57): one read fine does not hide that the other fails;
+/// the connection is fine once both are.
+#[test]
+fn a_feeds_success_keeps_the_error_of_another_feed_of_its_connection() {
+    const TWO_FEEDS: &str = r#"
+version = 1
+
+[[connection]]
+id = "fake"
+kind = "fake"
+url = "https://example.com"
+
+[[feed]]
+id = "inbox"
+connection = "fake"
+kind = "notifications"
+
+[[feed]]
+id = "mentions"
+connection = "fake"
+kind = "notifications"
+"#;
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let fail = |feed: &str, error: SourceError| {
+        script
+            .by_feed
+            .lock()
+            .unwrap()
+            .entry(feed.to_owned())
+            .or_default()
+            .push_back(Err(error));
+    };
+    fail("inbox", SourceError::Other("boom".into()));
+    fail("mentions", SourceError::Unreachable("VPN down".into()));
+    let engine = start_with(&dir, &script, TWO_FEEDS, AgentsConfig::default());
+    let connection = |engine: &Engine| {
+        let status = engine.status().borrow().connections["fake"].clone();
+        let stored = engine
+            .shared
+            .store
+            .read(|r| r.connection_status("fake"))
+            .unwrap()
+            .unwrap();
+        (
+            (status.error, status.offline_since.is_some()),
+            (stored.last_error, stored.offline_since.is_some()),
+        )
+    };
+
+    read_feed(&engine, "inbox");
+    read_feed(&engine, "mentions");
+    let vpn = (Some("unreachable: VPN down".to_owned()), true);
+    assert_eq!(connection(&engine), (vpn.clone(), vpn), "the last failure");
+
+    // The offline feed reads fine: the connection is reached, the other feed still fails.
+    read_feed(&engine, "mentions");
+    let boom = (Some("boom".to_owned()), false);
+    assert_eq!(
+        connection(&engine),
+        (boom.clone(), boom),
+        "the other feed's error stays"
+    );
+
+    read_feed(&engine, "inbox");
+    assert_eq!(
+        connection(&engine),
+        ((None, false), (None, false)),
+        "nothing wrong any more"
     );
 }
 

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use gargouille_model::{Care, FeedEntry, Timestamp};
 use gargouille_source::{Auth, Error as SourceError, FeedConfig, FeedState, Poll, PollReport, Quota, SourceKind};
-use gargouille_store::{FeedCursor, Tier};
+use gargouille_store::{FeedCursor, StillFailing, Tier};
 
 use crate::tokens::{TokenStore, Tokens};
 use crate::{Notification, Shared, inbox};
@@ -108,7 +108,7 @@ async fn run_feed(shared: Arc<Shared>, feed: FeedConfig) {
 }
 
 /// Reads `feed` once and stores the outcome; returns how long to wait before the next read.
-async fn poll_once(
+pub(crate) async fn poll_once(
     shared: &Shared,
     connector: &dyn gargouille_source::Connector,
     feed: &FeedConfig,
@@ -258,6 +258,8 @@ async fn store_poll(
     };
     let (feed_id, connection) = (feed.id.clone(), feed.connection.clone());
     let quota = poll.quota;
+    // Another feed of the connection may still fail: what it says stays (#57).
+    let still = still_failing(&shared.status.borrow(), &shared.sources.feeds, feed);
     let ((), commit) = shared
         .store(move |store| {
             store.write(|w| {
@@ -265,7 +267,11 @@ async fn store_poll(
                     w.put_feed(&feed_id, &connection, &poll.entries, poll.complete)?;
                 }
                 w.put_feed_cursor(&feed_id, &connection, &cursor)?;
-                w.connection_reached(&connection, quota)
+                let still = still.as_ref().map(|(error, offline_since)| StillFailing {
+                    error,
+                    offline_since: *offline_since,
+                });
+                w.connection_reached(&connection, quota, still)
             })
         })
         .await?;
@@ -274,14 +280,33 @@ async fn store_poll(
         let feed_status = status.feeds.entry(feed.id.clone()).or_default();
         feed_status.last_poll_at = Some(now);
         feed_status.error = None;
+        feed_status.offline_since = None;
+        let (error, offline_since) = still_failing(status, &shared.sources.feeds, feed).unzip();
         let connection_status = status.connections.entry(feed.connection.clone()).or_default();
-        connection_status.offline_since = None;
-        connection_status.error = None;
+        connection_status.error = error;
+        connection_status.offline_since = offline_since.flatten();
         if quota.is_some() {
             connection_status.quota = quota;
         }
     });
     Ok(())
+}
+
+/// What the other feeds of `feed`'s connection still fail on, if one does: one's error, and since
+/// when one cannot reach the connection (the earliest), if one cannot.
+fn still_failing(
+    status: &crate::Status,
+    feeds: &[FeedConfig],
+    feed: &FeedConfig,
+) -> Option<(String, Option<Timestamp>)> {
+    let failing: Vec<&crate::FeedStatus> = feeds
+        .iter()
+        .filter(|other| other.connection == feed.connection && other.id != feed.id)
+        .filter_map(|other| status.feeds.get(&other.id))
+        .filter(|other| other.error.is_some())
+        .collect();
+    let error = failing.first()?.error.clone()?;
+    Some((error, failing.iter().filter_map(|other| other.offline_since).min()))
 }
 
 async fn record_failure(
@@ -313,7 +338,13 @@ async fn record_failure(
         shared.publish(commit);
     }
     shared.status.send_modify(|status| {
-        status.feeds.entry(feed.id.clone()).or_default().error = Some(message.clone());
+        let feed_status = status.feeds.entry(feed.id.clone()).or_default();
+        feed_status.error = Some(message.clone());
+        if offline {
+            feed_status.offline_since.get_or_insert(now);
+        } else {
+            feed_status.offline_since = None;
+        }
         let connection_status = status.connections.entry(feed.connection.clone()).or_default();
         connection_status.error = Some(message);
         if offline {

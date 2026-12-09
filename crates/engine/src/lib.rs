@@ -300,6 +300,8 @@ pub struct FeedStatus {
     pub next_poll_at: Option<Timestamp>,
     /// What went wrong last.
     pub error: Option<String>,
+    /// Since when its reads cannot reach its connection, while they cannot.
+    pub offline_since: Option<Timestamp>,
 }
 
 /// The engine. Dropping it stops its runtime and every sync.

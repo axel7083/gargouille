@@ -231,3 +231,86 @@ fn details_folded_in_details_stop_folding_a_few_levels_down(cx: &mut TestAppCont
         assert!((1..=4).contains(&folds), "a few disclosures, the rest text: {folds}");
     });
 }
+
+struct Said;
+
+impl Render for Said {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .child(
+                gargouille_ui::Alert::new(
+                    "problem",
+                    gargouille_ui::AlertVariant::Destructive,
+                    "Jira refused the token.",
+                )
+                .title("Sync failed"),
+            )
+            .child(gargouille_ui::Alert::new(
+                "done",
+                gargouille_ui::AlertVariant::Success,
+                "All feeds are up to date.",
+            ))
+            .child(
+                gargouille_ui::DescriptionList::new("facts", "Details")
+                    .item("Repository", "acme/widget")
+                    .entry("Author", gargouille_ui::Label::new("octocat").id("author")),
+            )
+    }
+}
+
+/// The texts drawn in the window.
+fn painted(window: &Window) -> Vec<String> {
+    gpui_kit::base::test_support::texts(window)
+        .iter()
+        .map(|text| text.text().to_owned())
+        .collect()
+}
+
+#[gpui_kit::test]
+fn an_alert_is_found_by_its_id_and_says_its_message(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Said);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let problem = window.find("problem");
+        assert_eq!(problem.role(), Some(Role::Alert), "what went wrong is said at once");
+        assert_eq!(problem.label(), Some("Sync failed: Jira refused the token."));
+        let done = window.find("done");
+        assert_eq!(done.role(), Some(Role::Status), "what went well waits for the user");
+        assert_eq!(done.label(), Some("All feeds are up to date."));
+        assert_eq!(window.find_all_by_role(Role::Alert).len(), 1, "one node an alert");
+        let painted = painted(window);
+        for text in ["Sync failed", "Jira refused the token.", "All feeds are up to date."] {
+            assert!(painted.iter().any(|said| said == text), "{text} in {painted:?}");
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn a_fact_is_found_by_its_id_and_says_its_name_and_value(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Said);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let name = window.find("facts-name-0");
+        assert_eq!((name.role(), name.label()), (Some(Role::Term), Some("Repository")));
+        let value = window.find("facts-value-0");
+        assert_eq!(
+            (value.role(), value.label()),
+            (Some(Role::Definition), Some("acme/widget"))
+        );
+        let author = window.find("facts-value-1");
+        assert_eq!(author.role(), Some(Role::Definition));
+        assert_eq!(author.label(), None, "a value of elements says itself");
+        let painted = painted(window);
+        for text in ["Repository", "acme/widget", "Author", "octocat"] {
+            assert!(painted.iter().any(|said| said == text), "{text} in {painted:?}");
+        }
+    });
+}

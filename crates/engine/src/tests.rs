@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use gargouille_model::agent::StartOptions;
-use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Timestamp};
+use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Section, Timestamp};
 use gargouille_source::{
-    Account, ConnectionConfig, Connector, Error as SourceError, FeedConfig, FeedKind, FeedLimit, FeedState, Poll,
-    PollReport, Receipt, Scopes, Secrets, SourceKind, Target, TokenUse,
+    Account, ConnectionConfig, Connector, Error as SourceError, FeedConfig, FeedKind, FeedLimit, FeedState, Fetched,
+    Poll, PollReport, Receipt, Scopes, Secrets, SourceKind, Target, TokenUse,
 };
 
 use crate::{AgentsConfig, Engine, EngineOptions, Error, InboxQuery, Origin, SourcesConfig, TokenStore};
@@ -38,6 +38,14 @@ struct Script {
     reported: Mutex<Option<Reported>>,
     /// What each feed's polls return, by feed, taken before `polls`.
     by_feed: Mutex<std::collections::HashMap<String, VecDeque<Result<Poll, SourceError>>>>,
+    /// What `refresh_every` answers for any item: `None` keeps details out of the background.
+    refresh_every: Mutex<Option<Duration>>,
+    /// The next answers to a details read, in order; then the same sections, always fresh.
+    details: Mutex<VecDeque<Result<Fetched<Vec<Section>>, SourceError>>>,
+    /// Each details read: the item, the validator it was given.
+    details_read: Mutex<Vec<(ItemKey, Option<String>)>>,
+    /// Held by the next details read until it is sent to (or dropped).
+    details_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 }
 
 /// What a poll reports (each part's entries, and whether they are the whole feed), then its
@@ -160,18 +168,35 @@ impl Connector for FakeConnector {
 
     fn details<'a>(
         &'a self,
-        _key: &'a ItemKey,
-        _cached: Option<&'a gargouille_source::Validator>,
-    ) -> BoxFuture<'a, gargouille_source::Result<gargouille_source::Fetched<Vec<gargouille_model::Section>>>> {
+        key: &'a ItemKey,
+        cached: Option<&'a gargouille_source::Validator>,
+    ) -> BoxFuture<'a, gargouille_source::Result<Fetched<Vec<Section>>>> {
+        self.0
+            .details_read
+            .lock()
+            .unwrap()
+            .push((key.clone(), cached.map(|validator| validator.0.clone())));
+        let next = self.0.details.lock().unwrap().pop_front();
+        let gate = self.0.details_gate.lock().unwrap().take();
         Box::pin(async {
-            Ok(gargouille_source::Fetched::Fresh {
-                value: vec![gargouille_model::Section::Facts(vec![gargouille_model::Fact {
-                    label: "base".into(),
-                    value: "main".into(),
-                }])],
-                validator: None,
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            next.unwrap_or_else(|| {
+                Ok(Fetched::Fresh {
+                    value: vec![Section::Facts(vec![gargouille_model::Fact {
+                        label: "base".into(),
+                        value: "main".into(),
+                    }])],
+                    validator: None,
+                })
             })
         })
+    }
+
+    fn refresh_every(&self, _item: &Item, care: Option<Care>) -> Option<Duration> {
+        assert_eq!(care, Some(Care::NeedsMe), "only what needs the user is asked about");
+        *self.0.refresh_every.lock().unwrap()
     }
 
     fn perform<'a>(
@@ -1998,6 +2023,7 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
 }
 
 mod background;
+mod details;
 mod git;
 mod prompt;
 mod providers;

@@ -1,0 +1,216 @@
+//! Details read in the background (#298): the open items that need the user have their details
+//! (state, changes, mergeability, reviews, checks) read on each sync round they changed, and
+//! again as often as their kind asks ([`Connector::refresh_every`]: a pull request's checks every
+//! ten minutes), so that the inbox, the attention rules and briefs see them as they are.
+//!
+//! Each read gives the source the stored validator: an unchanged answer costs no quota where the
+//! source has conditional requests, and writes nothing. A round reads at most
+//! [`MAX_PER_ROUND`] items of a connection, the newest first, one after another (the
+//! connections at the same time); it leaves a connection whose quota runs low alone, stops at
+//! one whose quota is spent (until it resets) or which cannot be reached, and keeps what is
+//! stored.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use gargouille_model::{Care, Item, ItemKey, ItemState, Timestamp};
+use gargouille_source::{Connector, Error as SourceError, Fetched, Quota, Validator};
+
+use crate::{Error, Result, Shared, inbox};
+
+/// Items of one connection read in a round, at most.
+pub(crate) const MAX_PER_ROUND: usize = 20;
+
+/// How long a connection whose quota is spent waits when the source does not say when it resets.
+const SPENT_WAIT: Duration = Duration::from_mins(15);
+
+/// What the engine remembers of its background reads, in memory: after a start, each item is
+/// read once again (with its stored validator, so at no cost where nothing changed).
+#[derive(Debug, Default)]
+pub(crate) struct Schedule {
+    /// Each item's last read: the version it was read at, and when.
+    reads: Mutex<HashMap<ItemKey, Read>>,
+    /// Connections whose quota is spent, until it resets.
+    paused: Mutex<HashMap<String, Instant>>,
+    /// Held by a round: rounds started together (a feed read waking the background one while
+    /// `sync_once` runs its own) run one after the other, so no item is read twice.
+    round: tokio::sync::Mutex<()>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Read {
+    version: Timestamp,
+    at: Instant,
+}
+
+impl Schedule {
+    /// `item` was read at `at` (opened, or in a round).
+    pub(crate) fn read(&self, item: &Item, at: Instant) {
+        self.reads.lock().unwrap_or_else(PoisonError::into_inner).insert(
+            item.key.clone(),
+            Read {
+                version: item.updated_at,
+                at,
+            },
+        );
+    }
+
+    /// Whether `item` is to be read at `now`, its kind asking for it every `every`.
+    fn due(&self, item: &Item, every: Duration, now: Instant) -> bool {
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&item.key)
+            .is_none_or(|read| read.version != item.updated_at || now.saturating_duration_since(read.at) >= every)
+    }
+
+    /// Forgets the items not in `kept`: they left "needs me", closed or were marked done.
+    fn keep(&self, kept: &HashSet<ItemKey>) {
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|key, _| kept.contains(key));
+    }
+
+    /// Whether `connection`'s quota is spent at `now`.
+    fn paused(&self, connection: &str, now: Instant) -> bool {
+        let mut paused = self.paused.lock().unwrap_or_else(PoisonError::into_inner);
+        match paused.get(connection) {
+            Some(until) if *until > now => true,
+            Some(_) => {
+                paused.remove(connection);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn pause(&self, connection: &str, until: Instant) {
+        self.paused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(connection.to_owned(), until);
+    }
+}
+
+/// Whether the quota left is the user's: under a tenth of it, background reads stop.
+fn low(quota: Option<Quota>) -> bool {
+    quota.is_some_and(|quota| quota.limit > 0 && quota.remaining.saturating_mul(10) < quota.limit)
+}
+
+/// One round of background reads, at `now`.
+pub(crate) async fn round(shared: &Shared, now: Instant) {
+    let _round = shared.details.round.lock().await;
+    let due = match due(shared, now).await {
+        Ok(due) => due,
+        Err(error) => {
+            tracing::error!("cannot list the details to read: {error}");
+            return;
+        }
+    };
+    futures::future::join_all(
+        due.into_iter()
+            .map(|(connector, items)| read_connection(shared, connector, items, now)),
+    )
+    .await;
+}
+
+/// The items to read, by connection, the newest first, [`MAX_PER_ROUND`] at most each.
+async fn due(shared: &Shared, now: Instant) -> Result<Vec<(Arc<dyn Connector>, Vec<Item>)>> {
+    let entries = shared.store(|store| store.read(|r| r.entries())).await?;
+    let mut open: Vec<Item> = inbox::merge(entries)
+        .into_iter()
+        .filter(|row| {
+            row.care == Care::NeedsMe && !row.done && matches!(row.item.state, ItemState::Open | ItemState::Draft)
+        })
+        .map(|row| row.item)
+        .collect();
+    shared.details.keep(&open.iter().map(|item| item.key.clone()).collect());
+    open.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
+    let quotas: HashMap<String, Option<Quota>> = shared
+        .status
+        .borrow()
+        .connections
+        .iter()
+        .map(|(id, status)| (id.clone(), status.quota))
+        .collect();
+    let mut by_connection: Vec<(String, Arc<dyn Connector>, Vec<Item>)> = Vec::new();
+    for item in open {
+        let at = if let Some(at) = by_connection.iter().position(|(id, ..)| *id == item.connection) {
+            at
+        } else {
+            if shared.details.paused(&item.connection, now) || low(quotas.get(&item.connection).copied().flatten()) {
+                continue;
+            }
+            let Ok(connector) = shared.connector(&item.connection) else {
+                continue;
+            };
+            by_connection.push((item.connection.clone(), connector, Vec::new()));
+            by_connection.len() - 1
+        };
+        let (_, connector, items) = &mut by_connection[at];
+        if items.len() < MAX_PER_ROUND
+            && let Some(every) = connector.refresh_every(&item, Some(Care::NeedsMe))
+            && shared.details.due(&item, every, now)
+        {
+            items.push(item);
+        }
+    }
+    Ok(by_connection
+        .into_iter()
+        .filter(|(_, _, items)| !items.is_empty())
+        .map(|(_, connector, items)| (connector, items))
+        .collect())
+}
+
+/// Reads `items` of one connection one after another; stops when the source cannot answer.
+async fn read_connection(shared: &Shared, connector: Arc<dyn Connector>, items: Vec<Item>, now: Instant) {
+    for item in items {
+        match read(shared, connector.as_ref(), &item).await {
+            Ok(()) => shared.details.read(&item, now),
+            Err(Error::Source(SourceError::RateLimited { reset_at })) => {
+                // A reset said to be past (clocks differ) still waits a poll interval, as feeds do.
+                let wait = reset_at
+                    .map_or(SPENT_WAIT, |reset_at| {
+                        Duration::from_millis(u64::try_from(reset_at.0.saturating_sub(Timestamp::now().0)).unwrap_or(0))
+                    })
+                    .max(shared.poll_interval);
+                tracing::info!(connection = item.connection, "quota spent: background details wait");
+                shared.details.pause(&item.connection, now + wait);
+                return;
+            }
+            Err(Error::Source(SourceError::Unreachable(_))) => {
+                tracing::info!(connection = item.connection, "unreachable: background details stop");
+                return;
+            }
+            Err(Error::Source(SourceError::Unauthorized(_))) => {
+                // Every other read would be refused too; the next round tries again.
+                tracing::warn!(connection = item.connection, "token refused: background details stop");
+                return;
+            }
+            Err(error) => {
+                // Read again when it changes or its time comes, not on every round.
+                tracing::warn!(connection = item.connection, "cannot read an item's details: {error}");
+                shared.details.read(&item, now);
+            }
+        }
+    }
+}
+
+/// Reads `item`'s details with the stored validator and stores them when they changed; the
+/// change is published.
+pub(crate) async fn read(shared: &Shared, connector: &dyn Connector, item: &Item) -> Result<()> {
+    let lookup = item.key.clone();
+    let cached = shared.store(move |store| store.read(|r| r.details(&lookup))).await?;
+    let validator = cached.and_then(|cached| cached.validator).map(Validator);
+    let Fetched::Fresh { value, validator } = connector.details(&item.key, validator.as_ref()).await? else {
+        return Ok(());
+    };
+    let (key, now) = (item.key.clone(), Timestamp::now());
+    let ((), commit) = shared
+        .store(move |store| store.write(|w| w.put_details(&key, &value, validator.as_ref().map(|v| v.0.as_str()), now)))
+        .await?;
+    shared.publish(commit);
+    Ok(())
+}

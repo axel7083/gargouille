@@ -19,12 +19,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use gargouille_model::{Action, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, Label, Section, Timestamp};
+use gargouille_model::{
+    Action, Care, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, Label, Section, Timestamp,
+};
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
-    Account, Auth, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedLimit, FeedState,
-    Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets, SourceKind,
-    Target, TokenUse, Validator,
+    Account, Auth, CHECKS_EVERY, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedLimit,
+    FeedState, Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets,
+    SourceKind, Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -248,19 +250,20 @@ impl Connector for GitHubConnector {
     fn details<'a>(
         &'a self,
         key: &'a ItemKey,
-        _cached: Option<&'a Validator>,
+        cached: Option<&'a Validator>,
     ) -> BoxFuture<'a, Result<Fetched<Vec<Section>>>> {
         Box::pin(async move {
-            let sections = match key.item() {
-                ItemRef::Change(number) => details::pull_request(self.read.as_ref(), key.path(), *number).await?,
-                ItemRef::Issue(number) => details::issue(self.read.as_ref(), key.path(), *number).await?,
-                ItemRef::Ticket(_) => return Err(Error::Unsupported),
-            };
-            Ok(Fetched::Fresh {
-                value: sections,
-                validator: None,
-            })
+            match key.item() {
+                ItemRef::Change(number) => details::pull_request(self.read.as_ref(), key.path(), *number, cached).await,
+                ItemRef::Issue(number) => details::issue(self.read.as_ref(), key.path(), *number, cached).await,
+                ItemRef::Ticket(_) => Err(Error::Unsupported),
+            }
         })
+    }
+
+    fn refresh_every(&self, item: &Item, care: Option<Care>) -> Option<Duration> {
+        let open = matches!(item.state, ItemState::Open | ItemState::Draft);
+        (item.item_type == ItemType::PullRequest && open && care == Some(Care::NeedsMe)).then_some(CHECKS_EVERY)
     }
 
     fn live(&self, _key: &ItemKey, sections: &[Section]) -> Option<LiveSpec> {

@@ -1,0 +1,410 @@
+//! Open items that need the user have their details read in the background (#298): on each sync
+//! round when they changed, their checks every ten minutes, never at the cost of the quota.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::executor::block_on;
+use gargouille_model::{Care, Fact, ItemState, Reason, Section, Timestamp};
+use gargouille_source::{Error as SourceError, Fetched, Quota};
+
+use super::{Script, TempDir, entry, key, poll, start_idle};
+use crate::{Engine, Origin};
+
+const CHECKS_EVERY: Duration = Duration::from_mins(10);
+
+/// An engine whose source keeps what needs the user fresh every ten minutes.
+fn engine(dir: &TempDir) -> (Arc<Script>, Engine) {
+    let script = Arc::new(Script::default());
+    *script.refresh_every.lock().unwrap() = Some(CHECKS_EVERY);
+    let engine = start_idle(dir, &script);
+    (script, engine)
+}
+
+/// The numbers of the items whose details were read since the last call.
+fn read(script: &Script) -> Vec<u64> {
+    script
+        .details_read
+        .lock()
+        .unwrap()
+        .drain(..)
+        .map(|(key, _)| match key.item() {
+            gargouille_model::ItemRef::Change(number) => *number,
+            other => panic!("not a change: {other:?}"),
+        })
+        .collect()
+}
+
+/// A background round of details reads, at `at` on a clock that does not move by itself.
+fn round(engine: &Engine, at: Instant) {
+    block_on(engine.spawn(move |shared| {
+        Box::pin(async move {
+            crate::details::round(&shared, at).await;
+            Ok(())
+        })
+    }))
+    .unwrap();
+}
+
+fn sync(engine: &Engine) {
+    block_on(engine.sync_once()).unwrap();
+}
+
+fn facts(value: &str) -> Vec<Section> {
+    vec![Section::Facts(vec![Fact {
+        label: "checks".into(),
+        value: value.into(),
+    }])]
+}
+
+fn stored(engine: &Engine, number: u64) -> Option<Vec<Section>> {
+    block_on(engine.item(key(number))).unwrap().unwrap().sections
+}
+
+#[test]
+fn open_items_that_need_me_are_read_on_each_round_they_changed_and_no_others() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    let mut draft = entry(3, Reason::Mention, Timestamp(100));
+    draft.item.state = ItemState::Draft;
+    let mut closed = entry(5, Reason::ReviewRequested, Timestamp(100));
+    closed.item.state = ItemState::Closed;
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, Timestamp(100)),
+            entry(2, Reason::Subscribed, Timestamp(100)),
+            draft,
+            entry(4, Reason::Author, Timestamp(100)),
+            closed,
+        ],
+        "e1",
+    )));
+    let mut changes = engine.changes();
+
+    sync(&engine);
+
+    let mut first = read(&script);
+    first.sort_unstable();
+    assert_eq!(first, [1, 3], "the open items that need me, a draft too");
+    assert!(stored(&engine, 1).is_some(), "stored");
+    let published = std::iter::from_fn(|| changes.try_recv().ok())
+        .flat_map(|commit| commit.changes)
+        .any(|change| change.entity == crate::Changed::Details);
+    assert!(published, "and published, so an open tab updates");
+
+    // The user says a closed item needs them: still closed, nothing to read.
+    block_on(engine.set_care(key(5), Some(Care::NeedsMe))).unwrap();
+    sync(&engine);
+    assert_eq!(read(&script), Vec::<u64>::new(), "nothing changed since the last round");
+
+    // Item 1 changed at its source: the next round reads it again, and only it.
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(200))], "e2")));
+    sync(&engine);
+    assert_eq!(read(&script), [1]);
+}
+
+#[test]
+fn checks_are_read_again_every_ten_minutes_of_a_paused_clock() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
+    script.details.lock().unwrap().push_back(Ok(Fetched::Fresh {
+        value: facts("running"),
+        validator: Some(gargouille_source::Validator("v1".into())),
+    }));
+    sync(&engine);
+    // The round of `sync` ran on the real clock: the paused one starts just after it.
+    let read_at = Instant::now();
+    assert_eq!(read(&script), [1]);
+
+    round(&engine, read_at + Duration::from_mins(9));
+    assert_eq!(read(&script), Vec::<u64>::new(), "not yet");
+
+    script.details.lock().unwrap().push_back(Ok(Fetched::Fresh {
+        value: facts("failed"),
+        validator: Some(gargouille_source::Validator("v2".into())),
+    }));
+    round(&engine, read_at + CHECKS_EVERY + Duration::from_secs(1));
+    let again: Vec<_> = script.details_read.lock().unwrap().drain(..).collect();
+    assert_eq!(
+        again,
+        [(key(1), Some("v1".to_owned()))],
+        "ten minutes on, with what identifies the version stored"
+    );
+    assert_eq!(stored(&engine, 1), Some(facts("failed")));
+
+    round(&engine, read_at + CHECKS_EVERY + Duration::from_mins(5));
+    assert_eq!(read(&script), Vec::<u64>::new(), "ten minutes from the last read");
+}
+
+#[test]
+fn an_unchanged_answer_writes_nothing_and_keeps_what_is_stored() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
+    script.details.lock().unwrap().extend([
+        Ok(Fetched::Fresh {
+            value: facts("green"),
+            validator: Some(gargouille_source::Validator("v1".into())),
+        }),
+        Ok(Fetched::Unchanged),
+    ]);
+    sync(&engine);
+    let mut changes = engine.changes();
+
+    round(&engine, Instant::now() + CHECKS_EVERY + Duration::from_secs(1));
+
+    let asked: Vec<_> = script.details_read.lock().unwrap().drain(..).collect();
+    assert_eq!(asked[1], (key(1), Some("v1".to_owned())), "a conditional read");
+    assert!(changes.try_recv().is_err(), "nothing written, nothing published");
+    assert_eq!(stored(&engine, 1), Some(facts("green")));
+}
+
+#[test]
+fn a_spent_quota_stops_the_round_keeps_what_is_stored_and_waits_for_the_reset() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, Timestamp(100)),
+            entry(2, Reason::ReviewRequested, Timestamp(200)),
+        ],
+        "e1",
+    )));
+    sync(&engine);
+    let mut first = read(&script);
+    first.sort_unstable();
+    assert_eq!(first, [1, 2]);
+    let reset_at = Timestamp(Timestamp::now().0 + 3_600_000);
+    script.details.lock().unwrap().push_back(Err(SourceError::RateLimited {
+        reset_at: Some(reset_at),
+    }));
+    let now = Instant::now();
+
+    round(&engine, now + CHECKS_EVERY + Duration::from_secs(1));
+    assert_eq!(read(&script), [2], "the newest first; the quota spent, the round stops");
+    assert!(stored(&engine, 1).is_some() && stored(&engine, 2).is_some(), "kept");
+
+    round(&engine, now + CHECKS_EVERY + Duration::from_mins(5));
+    assert_eq!(read(&script), Vec::<u64>::new(), "waits for the quota's reset");
+
+    round(&engine, now + CHECKS_EVERY + Duration::from_mins(75));
+    let mut after = read(&script);
+    after.sort_unstable();
+    assert_eq!(after, [1, 2], "after the reset");
+}
+
+#[test]
+fn an_unreachable_source_stops_the_round_and_the_next_tries_again() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, Timestamp(100)),
+            entry(2, Reason::ReviewRequested, Timestamp(200)),
+        ],
+        "e1",
+    )));
+    script
+        .details
+        .lock()
+        .unwrap()
+        .push_back(Err(SourceError::Unreachable("VPN down".into())));
+    sync(&engine);
+    assert_eq!(read(&script), [2], "offline: the round stops");
+    assert!(stored(&engine, 2).is_none());
+
+    sync(&engine);
+    let mut again = read(&script);
+    again.sort_unstable();
+    assert_eq!(again, [1, 2], "the next round tries again");
+}
+
+#[test]
+fn items_leaving_needs_me_or_closing_are_not_read_again() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, Timestamp(100)),
+            entry(2, Reason::ReviewRequested, Timestamp(100)),
+            entry(3, Reason::ReviewRequested, Timestamp(100)),
+        ],
+        "e1",
+    )));
+    sync(&engine);
+    assert_eq!(read(&script).len(), 3);
+
+    block_on(engine.set_care(key(1), Some(Care::Later))).unwrap();
+    block_on(engine.mark_done(key(3), Origin::Click)).unwrap();
+    let mut merged = entry(2, Reason::ReviewRequested, Timestamp(200));
+    merged.item.state = ItemState::Merged;
+    script.polls.lock().unwrap().push_back(Ok(poll(vec![merged], "e2")));
+    sync(&engine);
+    round(&engine, Instant::now() + CHECKS_EVERY * 2);
+
+    assert_eq!(read(&script), Vec::<u64>::new());
+}
+
+#[test]
+fn a_low_quota_is_left_to_what_the_user_does() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    let mut low = poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1");
+    low.quota = Some(Quota {
+        remaining: 100,
+        limit: 5000,
+        reset_at: None,
+    });
+    script.polls.lock().unwrap().push_back(Ok(low));
+
+    sync(&engine);
+
+    assert_eq!(read(&script), Vec::<u64>::new());
+}
+
+#[test]
+fn a_round_reads_a_bounded_number_of_items_the_newest_first() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    let many = crate::details::MAX_PER_ROUND as u64 + 5;
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        (1..=many)
+            .map(|number| {
+                entry(
+                    number,
+                    Reason::ReviewRequested,
+                    Timestamp(i64::try_from(number).unwrap()),
+                )
+            })
+            .collect(),
+        "e1",
+    )));
+
+    sync(&engine);
+    let first = read(&script);
+    assert_eq!(first.len(), crate::details::MAX_PER_ROUND);
+    assert_eq!(first[0], many, "the newest first");
+
+    sync(&engine);
+    let mut rest = read(&script);
+    rest.sort_unstable();
+    assert_eq!(rest, [1, 2, 3, 4, 5], "the others on the next round");
+}
+
+#[test]
+fn opening_an_item_counts_as_a_read() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    *script.refresh_every.lock().unwrap() = None;
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
+    sync(&engine);
+    assert_eq!(read(&script), Vec::<u64>::new(), "a kind that does not ask is not read");
+    *script.refresh_every.lock().unwrap() = Some(CHECKS_EVERY);
+
+    block_on(engine.refresh_details(key(1))).unwrap();
+    assert_eq!(read(&script), [1]);
+    round(&engine, Instant::now() + Duration::from_mins(1));
+
+    assert_eq!(read(&script), Vec::<u64>::new(), "just read");
+}
+
+#[test]
+fn rounds_started_together_read_each_item_once() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, Timestamp(100)),
+            entry(2, Reason::ReviewRequested, Timestamp(200)),
+        ],
+        "e1",
+    )));
+    *script.refresh_every.lock().unwrap() = None;
+    sync(&engine);
+    *script.refresh_every.lock().unwrap() = Some(CHECKS_EVERY);
+    let (open, gate) = futures::channel::oneshot::channel();
+    *script.details_gate.lock().unwrap() = Some(gate);
+    let at = Instant::now();
+    let spawn_round = || {
+        engine.spawn(move |shared| {
+            Box::pin(async move {
+                crate::details::round(&shared, at).await;
+                Ok(())
+            })
+        })
+    };
+
+    // A feed read wakes the background round while `sync_once` runs its own.
+    let first = spawn_round();
+    super::eventually(|| script.details_read.lock().unwrap().len() == 1);
+    let second = spawn_round();
+    std::thread::sleep(Duration::from_millis(200));
+    open.send(()).unwrap();
+    block_on(first).unwrap();
+    block_on(second).unwrap();
+
+    let mut reads = read(&script);
+    reads.sort_unstable();
+    assert_eq!(reads, [1, 2], "each item once");
+}
+
+#[test]
+fn a_quota_said_to_reset_already_still_waits_a_poll_interval() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, Timestamp(100)),
+            entry(2, Reason::ReviewRequested, Timestamp(200)),
+        ],
+        "e1",
+    )));
+    script.details.lock().unwrap().push_back(Err(SourceError::RateLimited {
+        reset_at: Some(Timestamp(Timestamp::now().0 - 1_000)),
+    }));
+    sync(&engine);
+    assert_eq!(read(&script), [2]);
+
+    round(&engine, Instant::now() + Duration::from_secs(1));
+
+    assert_eq!(read(&script), Vec::<u64>::new(), "not at once again");
+}
+
+#[test]
+fn a_refused_token_stops_the_round() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, Timestamp(100)),
+            entry(2, Reason::ReviewRequested, Timestamp(200)),
+        ],
+        "e1",
+    )));
+    script
+        .details
+        .lock()
+        .unwrap()
+        .push_back(Err(SourceError::Unauthorized("bad credentials".into())));
+
+    sync(&engine);
+
+    assert_eq!(read(&script), [2], "one refused request, not one per item");
+}

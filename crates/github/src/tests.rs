@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, CheckStatus, ItemKey, ItemState, MergeMethod, MergeStatus, Reason, ReviewState, Section,
+    Action, Care, CheckStatus, ItemKey, ItemState, MergeMethod, MergeStatus, Reason, ReviewState, Section,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
-    Account, Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedLimit, FeedState, Fetched, Scopes, Secrets,
-    SourceKind as _, Target, TokenUse, Unreported,
+    Account, Auth, CHECKS_EVERY, ConnectionConfig, Connector as _, Error, FeedConfig, FeedLimit, FeedState, Fetched,
+    Scopes, Secrets, SourceKind as _, Target, TokenUse, Unreported, Validator,
 };
 
 use crate::{GitHub, GitHubConnector, api_base};
@@ -455,7 +455,7 @@ fn pull_request_routes(read: &Replay) {
     read.on(
         Method::Get,
         "/repos/acme/widget/pulls/12",
-        ok(fixture!("pull-12.json"), &[]),
+        ok(fixture!("pull-12.json"), &[("etag", "\"p1\"")]),
     )
     .on(
         Method::Get,
@@ -481,7 +481,7 @@ fn pull_request_routes(read: &Replay) {
     .on(
         Method::Get,
         "/repos/acme/widget/commits/abc123/check-runs",
-        ok(fixture!("check-runs.json"), &[]),
+        ok(fixture!("check-runs.json"), &[("etag", "W/\"r1\"")]),
     )
     .on(
         Method::Get,
@@ -489,9 +489,149 @@ fn pull_request_routes(read: &Replay) {
         ok(
             r#"{"statuses": [{"context": "ci/legacy", "state": "pending", "target_url": null,
                 "created_at": "2026-11-30T10:00:00Z", "updated_at": "2026-11-30T10:00:00Z"}]}"#,
-            &[],
+            &[("etag", "\"s1\"")],
         ),
     );
+}
+
+/// Pull request 12's details read once: what identifies them.
+fn read_pull_request(connector: &GitHubConnector, read: &Replay) -> Validator {
+    pull_request_routes(read);
+    let Fetched::Fresh { validator, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read without a validator");
+    };
+    validator.expect("the ETags of the pull request and of its head's checks")
+}
+
+/// The requests sent after the first `skip`: each path, with the `ETag` it was conditional on.
+fn sent_after(read: &Replay, skip: usize) -> Vec<(String, Option<String>)> {
+    read.sent()
+        .into_iter()
+        .skip(skip)
+        .map(|request| (request.path, request.etag))
+        .collect()
+}
+
+#[test]
+fn unchanged_pull_request_details_cost_three_conditional_requests() {
+    let (connector, read, _) = connector();
+    let validator = read_pull_request(&connector, &read);
+    let before = read.sent().len();
+    read.on(Method::Get, "/repos/acme/widget/pulls/12", status(304))
+        .on(Method::Get, "/repos/acme/widget/commits/abc123/check-runs", status(304))
+        .on(Method::Get, "/repos/acme/widget/commits/abc123/status", status(304));
+
+    let fetched = block_on(connector.details(&pull(12), Some(&validator))).unwrap();
+
+    assert_eq!(fetched, Fetched::Unchanged);
+    let mut sent = sent_after(&read, before);
+    sent.sort();
+    let etag = |etag: &str| Some(etag.to_owned());
+    assert_eq!(
+        sent,
+        [
+            (
+                "/repos/acme/widget/commits/abc123/check-runs".to_owned(),
+                etag("W/\"r1\"")
+            ),
+            ("/repos/acme/widget/commits/abc123/status".to_owned(), etag("\"s1\"")),
+            ("/repos/acme/widget/pulls/12".to_owned(), etag("\"p1\"")),
+        ],
+        "each conditional on what was read: a 304 costs no quota"
+    );
+}
+
+#[test]
+fn checks_that_changed_read_the_details_again() {
+    let (connector, read, _) = connector();
+    let validator = read_pull_request(&connector, &read);
+    let before = read.sent().len();
+    read.on(Method::Get, "/repos/acme/widget/pulls/12", status(304))
+        .on(
+            Method::Get,
+            "/repos/acme/widget/commits/abc123/check-runs",
+            ok(fixture!("check-runs.json"), &[("etag", "W/\"r2\"")]),
+        )
+        .on(Method::Get, "/repos/acme/widget/commits/abc123/status", status(304));
+    pull_request_routes(&read);
+
+    let Fetched::Fresh { value, validator: next } = block_on(connector.details(&pull(12), Some(&validator))).unwrap()
+    else {
+        panic!("the checks changed");
+    };
+
+    assert!(
+        value
+            .iter()
+            .any(|section| matches!(section, Section::Checks(checks) if checks.len() == 3))
+    );
+    assert!(next.is_some());
+    let full: Vec<_> = sent_after(&read, before + 3);
+    assert!(
+        full.iter().all(|(_, etag)| etag.is_none()),
+        "then read in full: {full:?}"
+    );
+}
+
+#[test]
+fn an_unchanged_issue_costs_one_conditional_request() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/issues/7",
+        ok(fixture!("issue-7.json"), &[("etag", "\"i1\"")]),
+    )
+    .on(Method::Get, "/repos/acme/widget/issues/7/comments", ok("[]", &[]))
+    .on(Method::Get, "/repos/acme/widget/issues/7", status(304));
+    let key = ItemKey::issue("github", "github.com", "acme/widget", 7);
+    let Fetched::Fresh { validator, .. } = block_on(connector.details(&key, None)).unwrap() else {
+        panic!("read without a validator");
+    };
+    let before = read.sent().len();
+
+    let fetched = block_on(connector.details(&key, validator.as_ref())).unwrap();
+
+    assert_eq!(fetched, Fetched::Unchanged);
+    assert_eq!(
+        sent_after(&read, before),
+        [("/repos/acme/widget/issues/7".to_owned(), Some("\"i1\"".to_owned()))]
+    );
+}
+
+#[test]
+fn open_pull_requests_that_need_me_have_their_checks_read_every_ten_minutes() {
+    let (connector, read, _) = connector();
+    first_round(&read);
+    let poll = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported)).unwrap();
+    let pull_request = poll
+        .entries
+        .iter()
+        .find(|entry| entry.item.item_type == gargouille_model::ItemType::PullRequest)
+        .unwrap()
+        .item
+        .clone();
+    let issue = poll
+        .entries
+        .iter()
+        .find(|entry| entry.item.item_type == gargouille_model::ItemType::Issue)
+        .unwrap()
+        .item
+        .clone();
+    let with = |state| gargouille_model::Item {
+        state,
+        ..pull_request.clone()
+    };
+
+    let every = |item: &gargouille_model::Item, care| connector.refresh_every(item, Some(care));
+    assert_eq!(every(&with(ItemState::Open), Care::NeedsMe), Some(CHECKS_EVERY));
+    assert_eq!(every(&with(ItemState::Draft), Care::NeedsMe), Some(CHECKS_EVERY));
+    assert_eq!(every(&with(ItemState::Open), Care::Later), None);
+    assert_eq!(every(&with(ItemState::Merged), Care::NeedsMe), None);
+    let issue = gargouille_model::Item {
+        state: ItemState::Open,
+        ..issue
+    };
+    assert_eq!(every(&issue, Care::NeedsMe), None, "no checks");
 }
 
 #[test]
@@ -1241,5 +1381,46 @@ fn a_pull_requests_writes_are_refused_on_an_issue() {
         write.sent(),
         Vec::new(),
         "nothing sent: an issue's number may be a pull request's"
+    );
+}
+
+#[test]
+fn more_than_a_page_of_checks_is_always_read_in_full() {
+    let (connector, read, _) = connector();
+    let runs = |from: usize, count: usize| {
+        let runs: Vec<_> = (from..from + count)
+            .map(|n| {
+                serde_json::json!({"name": format!("job {n}"), "status": "completed", "conclusion": "success",
+                    "html_url": null, "started_at": null, "completed_at": null})
+            })
+            .collect();
+        serde_json::json!({"total_count": 101, "check_runs": runs}).to_string()
+    };
+    let next = r#"<https://api.github.com/repositories/1/commits/abc123/check-runs?page=2>; rel="next""#;
+    // Recorded before the usual routes: these answer first.
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/commits/abc123/check-runs",
+        ok(&runs(0, 100), &[("etag", "W/\"r1\""), ("link", next)]),
+    )
+    .on(
+        Method::Get,
+        "/repositories/1/commits/abc123/check-runs?page=2",
+        ok(&runs(100, 1), &[]),
+    );
+    pull_request_routes(&read);
+
+    let Fetched::Fresh { value, validator } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("read without a validator");
+    };
+
+    assert!(
+        value
+            .iter()
+            .any(|section| matches!(section, Section::Checks(checks) if checks.len() == 102))
+    );
+    assert_eq!(
+        validator, None,
+        "the first page's ETag does not see a change on the second: no conditional read"
     );
 }

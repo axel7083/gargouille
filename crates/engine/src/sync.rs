@@ -9,7 +9,7 @@ use gargouille_source::{Auth, Error as SourceError, FeedConfig, FeedState, Poll,
 use gargouille_store::{FeedCursor, StillFailing, Tier};
 
 use crate::tokens::{TokenStore, Tokens};
-use crate::{Notification, Shared, inbox};
+use crate::{Notification, Shared, details, inbox};
 
 /// The longest wait after repeated failures.
 const MAX_BACKOFF: Duration = Duration::from_mins(30);
@@ -65,6 +65,19 @@ pub(crate) fn in_background(shared: &Arc<Shared>) {
     for feed in shared.sources.feeds.clone() {
         tokio::spawn(run_feed(Arc::clone(shared), feed));
     }
+    tokio::spawn(run_details(Arc::clone(shared)));
+}
+
+/// Reads the details of what needs the user after each feed read, and at least every poll
+/// interval (their checks come due on their own).
+async fn run_details(shared: Arc<Shared>) {
+    loop {
+        tokio::select! {
+            () = shared.details_wake.notified() => {}
+            () = tokio::time::sleep(shared.poll_interval) => {}
+        }
+        details::round(&shared, Instant::now()).await;
+    }
 }
 
 /// Reads every feed once, all at the same time.
@@ -76,6 +89,7 @@ pub(crate) async fn once(shared: &Arc<Shared>) {
         }
     }))
     .await;
+    details::round(shared, Instant::now()).await;
 }
 
 fn connector(shared: &Shared, feed: &FeedConfig) -> Option<Arc<dyn gargouille_source::Connector>> {
@@ -171,6 +185,7 @@ pub(crate) async fn poll_once(
                 tracing::error!(feed = feed.id, "cannot store a poll: {error}");
             }
             notify_new(shared).await;
+            shared.details_wake.notify_one();
             wait
         }
         Err(error) => {

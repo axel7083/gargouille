@@ -6,8 +6,8 @@ use gargouille_model::{
     Check, CheckConclusion, CheckStatus, Comment, Fact, MergeMethod, MergeStatus, Mergeability, Review, ReviewState,
     Section, Timestamp,
 };
-use gargouille_source::Result;
 use gargouille_source::http::{Request, Transport};
+use gargouille_source::{Fetched, Result, Validator};
 
 use crate::api;
 
@@ -16,12 +16,72 @@ const COMMENTS: usize = 50;
 /// Pages read at most for one list (reviews, check runs): 1 000 entries.
 const MAX_PAGES: usize = 10;
 
+/// What identifies a version of a pull request's details: the `ETag`s of the pull request and
+/// of its head's check runs and status, and that head. A new review or comment changes the pull
+/// request (its update time); CI changes the checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PullVersion {
+    pull: String,
+    head: String,
+    runs: String,
+    status: String,
+}
+
+impl PullVersion {
+    fn validator(&self) -> Validator {
+        Validator(format!(
+            "pull {}\nhead {}\nruns {}\nstatus {}",
+            self.pull, self.head, self.runs, self.status
+        ))
+    }
+
+    fn parse(validator: &Validator) -> Option<Self> {
+        let mut fields = HashMap::new();
+        for line in validator.0.lines() {
+            let (name, value) = line.split_once(' ')?;
+            fields.insert(name, value.to_owned());
+        }
+        Some(Self {
+            pull: fields.remove("pull")?,
+            head: fields.remove("head")?,
+            runs: fields.remove("runs")?,
+            status: fields.remove("status")?,
+        })
+    }
+}
+
 /// Description, facts, merge box (while open), reviews, checks and the latest comments of pull
-/// request `number` in `repository`.
-pub(crate) async fn pull_request(transport: &dyn Transport, repository: &str, number: u64) -> Result<Vec<Section>> {
+/// request `number` in `repository`. With `cached`, the pull request and its head's checks are
+/// asked for conditionally first: three 304s (which cost no quota) are [`Fetched::Unchanged`].
+pub(crate) async fn pull_request(
+    transport: &dyn Transport,
+    repository: &str,
+    number: u64,
+    cached: Option<&Validator>,
+) -> Result<Fetched<Vec<Section>>> {
     let base = format!("/repos/{repository}");
-    let (pull, reviews, settings, comments) = futures::try_join!(
-        get::<api::Pull>(transport, Request::get(format!("{base}/pulls/{number}"))),
+    let path = format!("{base}/pulls/{number}");
+    let cached = cached.and_then(PullVersion::parse);
+    let mut response = transport
+        .send(Request::get(path.clone()).etag(cached.as_ref().map(|cached| cached.pull.clone())))
+        .await?;
+    if let Some(cached) = &cached
+        && response.not_modified()
+    {
+        let commit = format!("{base}/commits/{}", cached.head);
+        let (runs, status) = futures::try_join!(
+            transport.send(runs_request(&commit).etag(Some(cached.runs.clone()))),
+            transport.send(status_request(&commit).etag(Some(cached.status.clone()))),
+        )?;
+        if runs.not_modified() && status.not_modified() {
+            return Ok(Fetched::Unchanged);
+        }
+        // The checks changed: read the whole again.
+        response = transport.send(Request::get(path)).await?;
+    }
+    let pull: api::Pull = response.json()?;
+    let pull_etag = response.etag().map(str::to_owned);
+    let (reviews, settings, comments) = futures::try_join!(
         pages::<api::Review, Vec<api::Review>>(
             transport,
             Request::get(format!("{base}/pulls/{number}/reviews")).query("per_page", "100"),
@@ -32,16 +92,11 @@ pub(crate) async fn pull_request(transport: &dyn Transport, repository: &str, nu
     )?;
     let commit = format!("{base}/commits/{}", pull.head.sha);
     let (runs, statuses) = futures::try_join!(
-        pages::<api::CheckRun, api::CheckRuns>(
-            transport,
-            Request::get(format!("{commit}/check-runs")).query("per_page", "100"),
-            |page| page.check_runs,
-        ),
-        get::<api::CombinedStatus>(
-            transport,
-            Request::get(format!("{commit}/status")).query("per_page", "100")
-        ),
+        pages_with_etag::<api::CheckRun, api::CheckRuns>(transport, runs_request(&commit), |page| page.check_runs),
+        transport.send(status_request(&commit)),
     )?;
+    let ((runs, runs_etag), status_etag) = (runs, statuses.etag().map(str::to_owned));
+    let statuses: api::CombinedStatus = statuses.json()?;
 
     let mut sections = vec![
         Section::Description(pull.body.clone()),
@@ -63,17 +118,55 @@ pub(crate) async fn pull_request(transport: &dyn Transport, repository: &str, nu
         .collect();
     sections.push(Section::Checks(checks));
     sections.push(Section::Discussion(comments));
-    Ok(sections)
+    let validator = match (pull_etag, runs_etag, status_etag) {
+        (Some(pull_etag), Some(runs), Some(status)) => Some(
+            PullVersion {
+                pull: pull_etag,
+                head: pull.head.sha.clone(),
+                runs,
+                status,
+            }
+            .validator(),
+        ),
+        _ => None,
+    };
+    Ok(Fetched::Fresh {
+        value: sections,
+        validator,
+    })
 }
 
-/// The description and the latest comments of issue `number` in `repository`.
-pub(crate) async fn issue(transport: &dyn Transport, repository: &str, number: u64) -> Result<Vec<Section>> {
+/// The first page of a commit's check runs.
+fn runs_request(commit: &str) -> Request {
+    Request::get(format!("{commit}/check-runs")).query("per_page", "100")
+}
+
+/// A commit's combined status.
+fn status_request(commit: &str) -> Request {
+    Request::get(format!("{commit}/status")).query("per_page", "100")
+}
+
+/// The description and the latest comments of issue `number` in `repository`. With `cached`
+/// (the issue's `ETag`: a comment changes it too), a 304 is [`Fetched::Unchanged`].
+pub(crate) async fn issue(
+    transport: &dyn Transport,
+    repository: &str,
+    number: u64,
+    cached: Option<&Validator>,
+) -> Result<Fetched<Vec<Section>>> {
     let base = format!("/repos/{repository}");
-    let (issue, comments) = futures::try_join!(
-        get::<api::Issue>(transport, Request::get(format!("{base}/issues/{number}"))),
-        comments(transport, &base, number),
-    )?;
-    Ok(vec![Section::Description(issue.body), Section::Discussion(comments)])
+    let response = transport
+        .send(Request::get(format!("{base}/issues/{number}")).etag(cached.map(|cached| cached.0.clone())))
+        .await?;
+    if cached.is_some() && response.not_modified() {
+        return Ok(Fetched::Unchanged);
+    }
+    let issue: api::Issue = response.json()?;
+    let comments = comments(transport, &base, number).await?;
+    Ok(Fetched::Fresh {
+        value: vec![Section::Description(issue.body), Section::Discussion(comments)],
+        validator: response.etag().map(|etag| Validator(etag.to_owned())),
+    })
 }
 
 async fn get<T: serde::de::DeserializeOwned>(transport: &dyn Transport, request: Request) -> Result<T> {
@@ -86,14 +179,29 @@ async fn pages<T, P: serde::de::DeserializeOwned>(
     first: Request,
     entries: impl Fn(P) -> Vec<T>,
 ) -> Result<Vec<T>> {
+    Ok(pages_with_etag(transport, first, entries).await?.0)
+}
+
+/// Every page of a list, as [`pages`], and the first page's `ETag` when it is the only page: a
+/// change on a later page leaves the first page's `ETag` as it was.
+async fn pages_with_etag<T, P: serde::de::DeserializeOwned>(
+    transport: &dyn Transport,
+    first: Request,
+    entries: impl Fn(P) -> Vec<T>,
+) -> Result<(Vec<T>, Option<String>)> {
     let mut response = transport.send(first).await?;
+    let etag = response
+        .next_page()
+        .is_none()
+        .then(|| response.etag().map(str::to_owned))
+        .flatten();
     let mut all = entries(response.json()?);
     for _ in 1..MAX_PAGES {
         let Some(next) = response.next_page() else { break };
         response = transport.send(Request::get(next)).await?;
         all.extend(entries(response.json()?));
     }
-    Ok(all)
+    Ok((all, etag))
 }
 
 /// The latest [`COMMENTS`] comments. GitHub lists them oldest first: read the last page, and the

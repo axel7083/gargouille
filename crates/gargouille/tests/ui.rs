@@ -340,6 +340,18 @@ impl Connector for FakeConnector {
     }
 }
 
+/// What the fake desktop answers when asked to let Gargouille run in the background.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum DesktopAnswer {
+    /// Yes.
+    #[default]
+    Allows,
+    /// No.
+    Refuses,
+    /// It cannot be asked.
+    Unreachable,
+}
+
 /// The desktop: a tray that keeps the menu it shows, and what is chosen in it.
 #[derive(Default)]
 struct FakeDesktop {
@@ -349,8 +361,8 @@ struct FakeDesktop {
     menu: Arc<Mutex<Option<TrayMenu>>>,
     /// Where what is chosen goes.
     chosen: Mutex<Option<gargouille_platform::desktop::Chosen>>,
-    /// Running in the background is refused.
-    refuse_background: bool,
+    /// What it answers when asked to let Gargouille run in the background.
+    answer: DesktopAnswer,
     /// Each time it was asked to run in the background: whether to start at login.
     asked: Arc<Mutex<Vec<bool>>>,
     /// When set, each answer waits until the test sends it (in the order asked).
@@ -395,15 +407,19 @@ impl Desktop for FakeDesktop {
         _: String,
     ) -> gargouille_platform::desktop::Asked<Result<gargouille_platform::login::Grant, String>> {
         self.asked.lock().unwrap().push(at_login);
-        let refused = self.refuse_background;
+        let refused = self.answer == DesktopAnswer::Refuses;
         let held = self.hold_answers.then(|| {
             let (answer, held) = futures::channel::oneshot::channel();
             self.held.lock().unwrap().push(answer);
             held
         });
+        let unreachable = self.answer == DesktopAnswer::Unreachable;
         Box::pin(async move {
             if let Some(held) = held {
                 let _ = held.await;
+            }
+            if unreachable {
+                return Err("no portal".to_owned());
             }
             Ok(gargouille_platform::login::Grant {
                 background: !refused,
@@ -3530,7 +3546,7 @@ fn the_desktop_is_asked_again_when_starting_at_login_changes_and_a_refusal_is_ke
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     std::fs::write(dir.0.join("notifications.toml"), "version = 1\non_close = \"quit\"\n").unwrap();
     let desktop = Arc::new(FakeDesktop {
-        refuse_background: true,
+        answer: DesktopAnswer::Refuses,
         ..FakeDesktop::default()
     });
     assert!(start(cx, setup_on(&dir, &fake, Arc::clone(&desktop)), false));
@@ -3639,7 +3655,7 @@ fn the_notifications_page_switches_background_mode_login_and_the_tray(cx: &mut T
 fn the_notifications_page_says_what_the_desktop_refused(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let desktop = Arc::new(FakeDesktop {
-        refuse_background: true,
+        answer: DesktopAnswer::Refuses,
         ..FakeDesktop::default()
     });
     let window = open(cx, setup_on(&dir, &fake, Arc::clone(&desktop)));
@@ -3650,6 +3666,96 @@ fn the_notifications_page_says_what_the_desktop_refused(cx: &mut TestAppContext)
         said_by(window, "background-refused")
             .is_some_and(|said| said.starts_with("Your desktop does not let Gargouille run with its window closed"))
     });
+}
+
+/// What the warning `id` of the Notifications page says, once it shows.
+#[track_caller]
+fn warned(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Option<String> {
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        said_by(window, id)
+    })
+    .unwrap()
+}
+
+/// Changes what `notifications.toml` says, as the page's switches do.
+fn change_notifications(
+    cx: &mut TestAppContext,
+    change: impl FnOnce(gargouille::notifications::NotificationSettings) -> gargouille::notifications::NotificationSettings,
+) {
+    let background = background(cx);
+    cx.update(|cx| {
+        background.update(cx, |background, cx| {
+            let settings = change(background.notifications());
+            background.set_notifications(settings, cx);
+        });
+    });
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn a_desktop_that_could_not_be_asked_is_said_while_it_matters(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let desktop = Arc::new(FakeDesktop {
+        answer: DesktopAnswer::Unreachable,
+        ..FakeDesktop::default()
+    });
+    let window = open(cx, setup_on(&dir, &fake, Arc::clone(&desktop)));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    settle(cx);
+    open_notifications(cx, window);
+    assert!(
+        warned(cx, window, "background-refused").is_some_and(|said| said.contains("no portal")),
+        "asked at start, for background mode"
+    );
+
+    // Nothing runs in the background any more: nothing to say.
+    change_notifications(cx, |settings| gargouille::notifications::NotificationSettings {
+        on_close: gargouille::notifications::OnClose::Quit,
+        ..settings
+    });
+    assert_eq!(warned(cx, window, "background-refused"), None);
+
+    // Starting at login, then not: removing the login item failed, which is said.
+    change_notifications(cx, |settings| gargouille::notifications::NotificationSettings {
+        open_at_login: true,
+        ..settings
+    });
+    change_notifications(cx, |settings| gargouille::notifications::NotificationSettings {
+        open_at_login: false,
+        ..settings
+    });
+    assert!(warned(cx, window, "background-refused").is_some_and(|said| said.contains("no portal")));
+}
+
+#[gpui_kit::test]
+fn a_notifications_file_this_version_may_not_change_is_said(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("notifications.toml"), "version = 2\n").unwrap();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_notifications(cx, window);
+    let said = warned(cx, window, "notifications-file-refused").expect("a warning");
+    assert!(said.contains("notifications.toml"), "{said}");
+    assert!(said.contains("until Gargouille quits"), "{said}");
+}
+
+#[gpui_kit::test]
+fn a_pause_ends_when_its_time_is_up(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let background = background(cx);
+    cx.update(|cx| {
+        background.update(cx, |background, cx| {
+            background.pause(Some(Duration::from_secs(3600)), cx);
+        });
+    });
+    assert!(cx.update(|cx| background.read(cx).is_paused()));
+    cx.executor().advance_clock(Duration::from_secs(3601));
+    cx.run_until_parked();
+    assert!(!cx.update(|cx| background.read(cx).is_paused()), "over");
 }
 
 #[gpui_kit::test]

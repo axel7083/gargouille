@@ -704,6 +704,10 @@ settings.notifications.keep_running:
   en: Keep running when the window is closed
 settings.notifications.keep_running.description:
   en: "Gargouille keeps syncing and your agents keep working. Quit from its tray icon or with Ctrl+Q."
+settings.notifications.keep_running.description_mac:
+  en: "Gargouille keeps syncing and your agents keep working. Quit from its menu bar icon or with Cmd+Q."
+settings.notifications.file_refused:
+  en: "Your notifications.toml cannot be changed by this version of Gargouille (a newer one wrote it, or it could not be read): changes here hold until Gargouille quits."
 settings.notifications.open_at_login:
   en: Open at login
 settings.notifications.start_in_background:

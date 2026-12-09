@@ -64,7 +64,7 @@ Windows. Each starts `gargouille --login`, which opens no window when `start_in_
 
 Without the file, closing asks. A file without a `version`, with one there is none of, of another
 shape, or written by a newer Gargouille (its `version` is read first) is not read: Gargouille goes
-on with the defaults and never writes over it. Gargouille changes the file in place: your comments
+on with the defaults and never writes over it (Settings › Notifications says so: changes there hold until it quits). Gargouille changes the file in place: your comments
 and the keys this version does not know (logged) stay. A change that cannot be written holds for
 the run, and is written with the next one.
 

@@ -32,7 +32,13 @@ fn switch_row(
         .size(ItemSize::Sm)
         .title(title.clone());
     let row = if described {
-        row.description(text(&format!("settings.notifications.{id}.description")))
+        // macOS says Cmd+Q, and the menu bar.
+        let key = if cfg!(target_os = "macos") && id == "keep_running" {
+            format!("settings.notifications.{id}.description_mac")
+        } else {
+            format!("settings.notifications.{id}.description")
+        };
+        row.description(text(&key))
     } else {
         row
     };
@@ -116,33 +122,43 @@ pub(super) fn notifications(cx: &App) -> AnyElement {
             cx,
         ));
     if let Some(refused) = refusal(running, settings) {
-        // The kit's alert says nothing to assistive technology: its wrapper does.
-        in_background = in_background.child(
-            div()
-                .id("background-refused")
-                .test_support()
-                .role(Role::Alert)
-                .aria_label(refused.clone())
-                .child(Alert::new("background-refused-alert", AlertVariant::Warning, refused)),
-        );
+        in_background = in_background.child(warning("background-refused", refused));
     }
 
     let delivery = ItemGroup::new("delivery-rows", text("settings.notifications.delivery"))
         .item(pause_row(&background, running.is_paused()));
 
+    let file = (!running.notifications_saved()).then(|| {
+        warning(
+            "notifications-file-refused",
+            text("settings.notifications.file_refused"),
+        )
+    });
     page(
         "notifications-page",
         text("settings.section.notifications"),
-        [
+        file.into_iter().chain([
             form_section("background", text("settings.notifications.background"), in_background),
             form_section(
                 "delivery",
                 text("settings.notifications.delivery"),
                 surface("delivery", text("settings.notifications.delivery"), delivery, cx),
             ),
-        ],
+        ]),
     )
     .into_any_element()
+}
+
+/// A warning on the page, `said`. The kit's alert says nothing to assistive technology: its
+/// wrapper does.
+fn warning(id: &'static str, said: SharedString) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Alert)
+        .aria_label(said.clone())
+        .child(Alert::new(eid(id, "alert"), AlertVariant::Warning, said))
+        .into_any_element()
 }
 
 /// Pausing notifications: what is paused, and a menu to pause or resume.

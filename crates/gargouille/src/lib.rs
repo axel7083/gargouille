@@ -30,6 +30,7 @@ pub mod state;
 pub mod status;
 pub mod ui_state;
 pub mod update;
+pub mod views;
 
 pub use setup::{Setup, Vault};
 

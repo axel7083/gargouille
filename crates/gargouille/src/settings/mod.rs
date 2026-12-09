@@ -38,6 +38,7 @@ pub use self::agents::{add_agent, confirm_remove_agent};
 pub use self::connection::{add_connection, replace_token, write_token};
 pub use self::feeds::add_feed;
 pub use self::page::SettingsPageView;
+pub(crate) use self::page::feed_about;
 use self::providers::ProviderCheck;
 pub use self::providers::{add_provider, confirm_remove_provider};
 use crate::setup::off_the_ui;

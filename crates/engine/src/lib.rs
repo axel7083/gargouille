@@ -43,6 +43,7 @@ mod providers;
 mod sources_file;
 mod sync;
 mod tokens;
+mod views;
 mod writes;
 
 use std::collections::{BTreeMap, HashMap};
@@ -81,6 +82,7 @@ pub use sources_file::{NewConnection, NewFeed, SourcesFile};
 pub use tokens::{TokenStore, account};
 /// Why receiving a notification or a change failed: missed some (`Lagged`), or the engine stopped.
 pub use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+pub use views::{BoardCard, ViewId, ViewInfo, ViewRow};
 
 /// What the engine needs to start.
 pub struct EngineOptions {
@@ -531,6 +533,17 @@ impl Engine {
     /// The inbox: every feed's entries merged per item, with the care the rules give them.
     pub fn inbox(&self, query: InboxQuery) -> Handle<Vec<InboxRow>> {
         self.spawn(move |shared| Box::pin(async move { inbox::query(&shared, query).await }))
+    }
+
+    /// The views, with how many items each keeps: the built-in ones, then each board feed's
+    /// ([`ViewId`]).
+    pub fn views(&self) -> Handle<Vec<ViewInfo>> {
+        self.spawn(move |shared| Box::pin(async move { views::list(&shared).await }))
+    }
+
+    /// What view `id` keeps, in its order; a board's cards with their columns.
+    pub fn view(&self, id: ViewId) -> Handle<Vec<ViewRow>> {
+        self.spawn(move |shared| Box::pin(async move { views::rows(&shared, id).await }))
     }
 
     /// One item as the item panel shows it: its row, its cached details, its actions.

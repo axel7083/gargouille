@@ -107,7 +107,7 @@ fn tested(at: Timestamp, now: Timestamp) -> SharedString {
 
 /// What a feed reads, in a few words: "Notifications of the last 14 days", "Project board
 /// acme/3, by Status"; its kind's label (`label`) when its options say nothing more.
-fn feed_about(feed: &FeedConfig, label: &str) -> SharedString {
+pub(crate) fn feed_about(feed: &FeedConfig, label: &str) -> SharedString {
     let option = |name: &str| {
         feed.options
             .get(name)

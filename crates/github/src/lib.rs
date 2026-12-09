@@ -69,10 +69,12 @@ impl SourceKind for GitHub {
             FeedKind {
                 id: notifications::FEED,
                 label: "Notifications",
+                board: false,
             },
             FeedKind {
                 id: projects::FEED,
                 label: "A project's board",
+                board: true,
             },
         ]
     }

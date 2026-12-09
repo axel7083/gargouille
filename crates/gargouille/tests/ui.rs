@@ -52,6 +52,8 @@ struct Fake {
     held_details: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
     /// What reading details answers when it fails; it succeeds when there is nothing.
     refuse_details: Mutex<Option<String>>,
+    /// What each board feed holds, by feed id; the other feeds hold `entries`.
+    boards: Mutex<HashMap<String, Vec<FeedEntry>>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -75,10 +77,18 @@ impl SourceKind for FakeKind {
     }
 
     fn feed_kinds(&self) -> &'static [FeedKind] {
-        &[FeedKind {
-            id: "notifications",
-            label: "Notifications",
-        }]
+        &[
+            FeedKind {
+                id: "notifications",
+                label: "Notifications",
+                board: false,
+            },
+            FeedKind {
+                id: "board",
+                label: "A board",
+                board: true,
+            },
+        ]
     }
 
     fn feed_options(&self, _: &str) -> &'static [&'static str] {
@@ -163,11 +173,12 @@ impl Connector for FakeConnector {
 
     fn poll<'a>(
         &'a self,
-        _: &'a FeedConfig,
+        feed: &'a FeedConfig,
         state: &'a FeedState,
         report: &'a dyn PollReport,
     ) -> BoxFuture<'a, gargouille_source::Result<Poll>> {
-        let entries = self.0.entries.lock().unwrap().clone();
+        let board = self.0.boards.lock().unwrap().get(&feed.id).cloned();
+        let entries = board.unwrap_or_else(|| self.0.entries.lock().unwrap().clone());
         let held = self.0.held.lock().unwrap().take();
         let state = state.clone();
         Box::pin(async move {
@@ -1631,14 +1642,14 @@ fn switching_places_moves_nothing(cx: &mut TestAppContext) {
 
     for (place_id, panel, empty) in [
         ("place-agents", "agents-panel", "agents-empty"),
-        ("place-views", "views-panel", "views-empty"),
+        ("place-views", "views-panel", "views-list"),
     ] {
         cx.update_window(window, |_, window, cx| window.click(place_id, cx))
             .unwrap();
         assert_eq!(place(cx, window), [place_id]);
         assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)], "the same tabs");
         cx.update_window(window, |_, window, _| {
-            assert!(window.try_find(empty).is_some(), "{place_id} says it is empty");
+            assert!(window.try_find(empty).is_some(), "{place_id} shows its list");
             assert!(window.try_find("inbox-panel").is_none(), "the inbox's list is gone");
             assert_eq!(
                 window.find(panel).bounds(),
@@ -7647,6 +7658,379 @@ fn a_deleted_sessions_item_starts_again_with_an_empty_composer(cx: &mut TestAppC
             "",
             "the message sent is not there again"
         );
+    })
+    .unwrap();
+}
+
+// ----- views: the Views place, each view in its own tab, a list or a board (#313) -----
+
+/// The notifications feed and a board, read through one connection.
+const SOURCES_WITH_BOARD: &str = r#"
+version = 1
+
+[[connection]]
+id = "fake"
+kind = "fake"
+url = "https://example.com"
+auth = "none"
+
+[[feed]]
+id = "inbox"
+connection = "fake"
+kind = "notifications"
+
+[[feed]]
+id = "roadmap"
+connection = "fake"
+kind = "board"
+name = "Roadmap"
+"#;
+
+/// `number` as a card of the board, in column `status` (none: not placed), at `position`.
+fn card(number: u64, status: Option<&str>, position: u32) -> FeedEntry {
+    FeedEntry {
+        position: Some(position),
+        board_status: status.map(str::to_owned),
+        board_color: status.map(|_| "green".to_owned()),
+        reason: Some(Reason::Watching),
+        thread: None,
+        unread: false,
+        ..entry(number, Reason::Watching)
+    }
+}
+
+/// A fake source with reviews asked (1, and 3 a draft), a change of the user's (2), a mention
+/// (4), and a board of four cards (10 to 13), one of them not placed.
+fn views_fake() -> Arc<Fake> {
+    let fake = Arc::new(Fake::default());
+    let mut draft = entry(3, Reason::ReviewRequested);
+    draft.item.state = ItemState::Draft;
+    *fake.entries.lock().unwrap() = vec![
+        entry(1, Reason::ReviewRequested),
+        entry(2, Reason::Author),
+        draft,
+        entry(4, Reason::Mention),
+    ];
+    fake.boards.lock().unwrap().insert(
+        "roadmap".into(),
+        vec![
+            card(10, Some("Up next"), 0),
+            card(11, Some("Shipped"), 1),
+            card(12, None, 2),
+            card(13, Some("Up next"), 3),
+        ],
+    );
+    fake
+}
+
+fn view_entry(slug: &str) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::Name(format!("view-{slug}").into())
+}
+
+fn view_row(number: u64) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::Name(format!("view-row-{}", key(number)).into())
+}
+
+fn view_card(number: u64) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::Name(format!("view-card-{}", key(number)).into())
+}
+
+/// The Views place, once its board is listed.
+fn open_views(cx: &mut TestAppContext) -> (TempDir, AnyWindowHandle, gpui_kit::Entity<Workspace>) {
+    let (dir, fake) = (TempDir::new(), views_fake());
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES_WITH_BOARD));
+    click(cx, window, "place-views");
+    wait_until(cx, window, |window, _| {
+        said_label(window, (view_entry("board-roadmap"), "count")) == Some("4".into())
+            && said_label(window, (view_entry("review_requests"), "count")) == Some("2".into())
+    });
+    (dir, window, workspace)
+}
+
+/// The text painted in element `id`, once drawn.
+fn said_label(window: &Window, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
+    let id = id.into();
+    let texts: Vec<String> = gpui_kit::base::test_support::texts(window)
+        .into_iter()
+        .filter(|text| text.path().contains(&id))
+        .map(|text| text.text().to_owned())
+        .collect();
+    (!texts.is_empty()).then(|| texts.join(" "))
+}
+
+/// The rows of the open view's list, by group: its title and the items in it.
+fn view_groups(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<(String, Vec<u64>)> {
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        ["ready", "drafts", "0", "1", "2", "none"]
+            .into_iter()
+            .filter_map(|name| {
+                let id = format!("view-group-{name}");
+                let header = window.try_find(child_of(&id, "header"))?;
+                let group = gpui_kit::ElementId::Name(id.into());
+                let rows = window
+                    .find_all_by_role(Role::ListBoxOption)
+                    .into_iter()
+                    .filter(|row| row.path().contains(&group))
+                    .filter_map(|row| {
+                        let id = row.path().last()?.to_string();
+                        (0..100).find(|&number| id.ends_with(&format!("view-row-{}", key(number))))
+                    })
+                    .collect();
+                Some((header.label().unwrap_or_default().to_owned(), rows))
+            })
+            .collect()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_views_place_lists_the_built_in_views_then_each_connections_boards(cx: &mut TestAppContext) {
+    let (_dir, window, _) = open_views(cx);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("views-panel").label(), Some("Views"));
+        let titles: Vec<String> = ["views-group-0", "views-group-1"]
+            .into_iter()
+            .map(|id| {
+                window
+                    .find(child_of(id, "header"))
+                    .label()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            titles,
+            ["Built in", "fake"],
+            "the built-in views, then the connection's boards"
+        );
+        for (slug, name, count) in [
+            ("review_requests", "Review requests", Some("2")),
+            ("authored", "Authored by me", Some("1")),
+            ("assigned", "Assigned to me", None),
+            ("board-roadmap", "Roadmap", Some("4")),
+        ] {
+            let entry = window.find(view_entry(slug));
+            assert_eq!(entry.role(), Some(Role::Link), "{slug}");
+            assert_eq!(entry.label(), Some(name), "{slug}");
+            assert_eq!(
+                said_label(window, (view_entry(slug), "count")).as_deref(),
+                count,
+                "{slug}: its count, none at zero"
+            );
+        }
+        assert!(
+            window.try_find(view_entry("board-inbox")).is_none(),
+            "a notifications feed is not a board"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_view_opens_in_its_tab_in_groups_and_the_filter_narrows_it(cx: &mut TestAppContext) {
+    let (_dir, window, workspace) = open_views(cx);
+    click(cx, window, view_entry("review_requests"));
+    assert_eq!(tabs(cx, window), [("Review requests".to_owned(), true)]);
+    wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
+    assert_eq!(
+        view_groups(cx, window),
+        [("Ready for review".to_owned(), vec![1]), ("Drafts".to_owned(), vec![3])],
+        "ready first, drafts apart"
+    );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find(view_entry("review_requests")).selected(), Some(true));
+        assert!(window.try_find(margin()).is_none(), "nothing previewed yet");
+        assert_eq!(said_label(window, "view-filter-count").as_deref(), Some("2"));
+        assert!(
+            window.try_find(view_row(4)).is_none(),
+            "a mention is not a review request"
+        );
+    })
+    .unwrap();
+    // Chosen again: the same tab.
+    click(cx, window, view_entry("review_requests"));
+    assert_eq!(tabs(cx, window).len(), 1);
+
+    type_in(cx, window, "view-filter-input", "change 3");
+    assert_eq!(view_groups(cx, window), [("Drafts".to_owned(), vec![3])]);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(said_label(window, "view-filter-count").as_deref(), Some("1"));
+    })
+    .unwrap();
+    type_in(cx, window, "view-filter-input", " nothing");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("view-none-match").is_some(), "it says nothing matches");
+    })
+    .unwrap();
+
+    // The view follows the engine, as the inbox does: done, it leaves.
+    cx.update_window(window, |_, window, cx| {
+        window.click("view-filter-input", cx);
+        window.press(&format!("{SECONDARY}-a"), cx);
+        window.press("backspace", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
+    let engine = engine(cx, &workspace);
+    futures::executor::block_on(engine.mark_done(key(1), gargouille_engine::Origin::Click)).unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find(view_row(1)).is_none()
+            && said_label(window, (view_entry("review_requests"), "count")) == Some("1".into())
+    });
+    assert_eq!(view_groups(cx, window), [("Drafts".to_owned(), vec![3])]);
+}
+
+#[gpui_kit::test]
+fn a_selected_item_is_previewed_and_start_a_session_opens_its_tab_ready(cx: &mut TestAppContext) {
+    let (_dir, window, _) = open_views(cx);
+    click(cx, window, view_entry("review_requests"));
+    wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
+    click(cx, window, view_row(1));
+    wait_until(cx, window, |window, _| window.try_find("preview-session").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find(view_row(1)).selected(), Some(true));
+        let margin = window.find(margin());
+        assert_eq!(margin.role(), Some(Role::Complementary));
+        assert_eq!(margin.label(), Some("Preview of acme/widget#1"));
+        for id in ["preview-header", "preview-session", "preview-open", "preview-close"] {
+            assert!(in_margin(window, &id.into()), "{id} in the margin");
+        }
+        assert!(
+            window.try_find("item-done").is_none(),
+            "a preview is not the item's panel"
+        );
+        assert!(window.try_find("margin-toggle").is_none(), "× closes it: no toggle");
+    })
+    .unwrap();
+    // Its details: its own facts, then why the view has it.
+    wait_until(cx, window, |window, _| {
+        said_label(window, margin()).is_some_and(|said| said.contains("main") && said.contains("Review requested"))
+    });
+
+    click(cx, window, "preview-close");
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find(margin()).is_none(), "the preview closed");
+    })
+    .unwrap();
+
+    click(cx, window, view_row(1));
+    wait_until(cx, window, |window, _| window.try_find("preview-session").is_some());
+    click(cx, window, "preview-session");
+    wait_until(cx, window, |window, _| window.try_find("start-composer").is_some());
+    assert_eq!(
+        tabs(cx, window),
+        [
+            ("Review requests".to_owned(), false),
+            ("acme/widget#1".to_owned(), true)
+        ],
+        "the item's tab, opened"
+    );
+    assert!(
+        focused(cx, window, &"start-composer".into()),
+        "its composer is ready for the first message"
+    );
+
+    // "Open" opens its tab too, without a session.
+    click(cx, window, view_entry("authored"));
+    wait_until(cx, window, |window, _| window.try_find(view_row(2)).is_some());
+    click(cx, window, view_row(2));
+    wait_until(cx, window, |window, _| window.try_find("preview-open").is_some());
+    click(cx, window, "preview-open");
+    let shown = tabs(cx, window);
+    assert_eq!(shown.last(), Some(&("acme/widget#2".to_owned(), true)));
+}
+
+#[gpui_kit::test]
+fn a_board_view_shows_the_boards_columns_and_shows_as_a_list(cx: &mut TestAppContext) {
+    let (_dir, window, _) = open_views(cx);
+    click(cx, window, view_entry("board-roadmap"));
+    assert_eq!(tabs(cx, window), [("Roadmap".to_owned(), true)]);
+    wait_until(cx, window, |window, _| window.try_find(view_card(10)).is_some());
+    cx.update_window(window, |_, window, _| {
+        let titles: Vec<Option<String>> = ["view-column-0-title", "view-column-1-title"]
+            .into_iter()
+            .map(|id| said_label(window, id))
+            .collect();
+        assert_eq!(
+            titles,
+            [Some("Up next".to_owned()), Some("Shipped".to_owned())],
+            "in the board's order"
+        );
+        let column = |number: u64| {
+            let card = window.find(view_card(number));
+            ["view-column-0", "view-column-1", "view-column-none"]
+                .into_iter()
+                .find(|id| card.path().contains(&gpui_kit::ElementId::from(*id)))
+        };
+        assert_eq!(
+            (column(10), column(13), column(11)),
+            (Some("view-column-0"), Some("view-column-0"), Some("view-column-1"))
+        );
+        assert!(
+            window.try_find(view_card(12)).is_none(),
+            "a card with no column is not drawn"
+        );
+        assert_eq!(window.find("view-column-none").label(), Some("No status"));
+        assert!(said_label(window, "view-column-none").is_some_and(|said| said.contains("No status")));
+        assert_eq!(said_label(window, "view-column-none-count").as_deref(), Some("1"));
+        assert_eq!(said_label(window, "view-filter-count").as_deref(), Some("4"));
+        assert_eq!(window.find("view-column-0-cards").role(), Some(Role::ListBox));
+    })
+    .unwrap();
+
+    // A card chosen is previewed, with its column.
+    click(cx, window, view_card(11));
+    wait_until(cx, window, |window, _| {
+        window.try_find("preview-session").is_some()
+            && said_label(window, margin()).is_some_and(|said| said.contains("Shipped"))
+    });
+
+    // Shown as a list: its columns are the groups.
+    click(cx, window, "view-menu");
+    let item = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .elements()
+                .into_iter()
+                .find(|element| element.label() == Some("Show as a list"))
+                .and_then(|element| element.path().last().cloned())
+        })
+        .unwrap()
+        .expect("the menu offers the list");
+    click(cx, window, item);
+    wait_until(cx, window, |window, _| window.try_find(view_row(12)).is_some());
+    assert_eq!(
+        view_groups(cx, window),
+        [
+            ("Up next".to_owned(), vec![10, 13]),
+            ("Shipped".to_owned(), vec![11]),
+            ("No status".to_owned(), vec![12])
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn the_keyboard_moves_through_the_views_and_a_boards_cards(cx: &mut TestAppContext) {
+    let (_dir, window, _) = open_views(cx);
+    tab_to(cx, window, &"views-list".into());
+    press(cx, window, "down");
+    assert_eq!(
+        tabs(cx, window),
+        [("Review requests".to_owned(), true)],
+        "the first view opens"
+    );
+    press(cx, window, "end");
+    assert_eq!(tabs(cx, window).last(), Some(&("Roadmap".to_owned(), true)));
+    wait_until(cx, window, |window, _| window.try_find(view_card(10)).is_some());
+    tab_to(cx, window, &"view-column-0-cards".into());
+    press(cx, window, "down");
+    wait_until(cx, window, |window, _| window.try_find("preview-session").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(said_label(window, "preview-header").is_some_and(|said| said.contains("Change 10")));
     })
     .unwrap();
 }

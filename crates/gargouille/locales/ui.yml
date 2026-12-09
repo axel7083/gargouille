@@ -30,10 +30,102 @@ agents.group.open:
   en: In progress
 agents.group.done:
   en: Done
-views.empty.title:
-  en: No views yet
-views.empty.description:
-  en: Saved views of your items show up here.
+views.list:
+  en: Views
+views.group.built_in:
+  en: Built in
+views.built_in.review_requests:
+  en: Review requests
+views.built_in.authored:
+  en: Authored by me
+views.built_in.assigned:
+  en: Assigned to me
+views.query.review_requests:
+  en: Open items whose review is asked of you
+views.query.authored:
+  en: Open items you wrote
+views.query.assigned:
+  en: Open items assigned to you
+views.query.by_state:
+  en: By state
+views.menu:
+  en: View
+views.show_as_list:
+  en: Show as a list
+views.show_as_board:
+  en: Show as a board
+views.filter:
+  en: Filter
+views.list_label:
+  en: Items
+views.loading:
+  en: Loading…
+views.error:
+  en: This view could not be read
+views.page.empty.title:
+  en: Nothing here
+views.page.empty.description:
+  en: Items show up here as your sources are read.
+views.page.no_match.title:
+  en: Nothing matches
+views.page.no_match.description:
+  en: No title or reference has every word of the filter.
+views.group.ready:
+  en: Ready for review
+views.group.open:
+  en: Open
+views.group.drafts:
+  en: Drafts
+views.board.no_status:
+  en: No status
+views.board.unplaced:
+  en: Cards the board has not placed in a column yet.
+views.board.more:
+  en: "%{count} more"
+views.preview.label:
+  en: "Preview of %{item}"
+views.preview.close:
+  en: Close the preview
+views.preview.session:
+  en: Start a session
+views.preview.open:
+  en: Open
+views.fact.why:
+  en: Why it is here
+views.draft:
+  en: draft
+views.fact.board:
+  en: Board
+views.fact.column:
+  en: Column
+views.reason.review_requested:
+  en: Review requested
+views.reason.mention:
+  en: You were mentioned
+views.reason.team_mention:
+  en: Your team was mentioned
+views.reason.assigned:
+  en: Assigned to you
+views.reason.author:
+  en: You opened it
+views.reason.comment:
+  en: You commented
+views.reason.state_change:
+  en: You changed its state
+views.reason.ci_failed:
+  en: Its checks failed
+views.reason.security_alert:
+  en: A security alert
+views.reason.approval_required:
+  en: Your approval is required
+views.reason.unmergeable:
+  en: It cannot merge
+views.reason.subscribed:
+  en: You subscribed
+views.reason.watching:
+  en: A feed you follow lists it
+views.reason.other:
+  en: Another reason
 tabs.label:
   en: Open tabs
 tabs.close:

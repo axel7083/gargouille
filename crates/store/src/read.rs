@@ -72,6 +72,12 @@ pub struct FeedRow {
     pub unread: bool,
     /// The source's id for the entry (to mark it done there).
     pub thread: Option<String>,
+    /// Its position, when the feed has an order (boards).
+    pub position: Option<u32>,
+    /// Its board column, when the feed is a board.
+    pub board_status: Option<String>,
+    /// That column's colour.
+    pub board_color: Option<String>,
     /// What the user decided.
     pub state: UserState,
 }
@@ -143,6 +149,16 @@ pub(crate) fn revision(connection: &Connection) -> Result<Revision> {
 
 const ITEM_COLUMNS: &str = "items.key, items.connection, items.item_type, items.title, items.state, items.url,
      items.author, items.author_is_bot, items.created_at, items.updated_at, items.ext";
+
+const BOARD_COLUMNS: &str = "feed_items.position, feed_items.board_status, feed_items.board_color";
+
+/// An entry's place on its board, from [`BOARD_COLUMNS`] at `at`: its position, column and
+/// column's colour.
+type Board = (Option<u32>, Option<String>, Option<String>);
+
+fn board_from(row: &Row<'_>, at: usize) -> rusqlite::Result<Board> {
+    Ok((row.get(at)?, row.get(at + 1)?, row.get(at + 2)?))
+}
 
 const STATE_COLUMNS: &str = "item_state.done_at, item_state.done_version, item_state.care, item_state.read_at";
 
@@ -247,7 +263,8 @@ impl<'a> Reader<'a> {
     /// When the query fails or a stored value is corrupt.
     pub fn feed(&self, feed: &str) -> Result<Vec<FeedRow>> {
         let mut statement = self.connection.prepare(&format!(
-            "SELECT {ITEM_COLUMNS}, feed_items.reason, feed_items.unread, feed_items.thread, {STATE_COLUMNS}
+            "SELECT {ITEM_COLUMNS}, feed_items.reason, feed_items.unread, feed_items.thread, {STATE_COLUMNS},
+               {BOARD_COLUMNS}
              FROM feed_items JOIN items ON items.key = feed_items.key
              LEFT JOIN item_state ON item_state.key = items.key
              WHERE feed_items.feed = ?1
@@ -261,17 +278,21 @@ impl<'a> Reader<'a> {
                 row.get::<_, bool>(12)?,
                 row.get::<_, Option<String>>(13)?,
                 state_from(row, 14),
+                board_from(row, 18)?,
             ))
         })?;
         let mut labels = self.labels()?;
         let mut feed_rows = Vec::new();
         for row in rows {
-            let (item, reason, unread, thread, state) = row?;
+            let (item, reason, unread, thread, state, (position, board_status, board_color)) = row?;
             feed_rows.push(FeedRow {
                 item: with_labels(item?, &mut labels),
                 reason: reason.map(|reason| parse(&reason, "feed_items.reason")).transpose()?,
                 unread,
                 thread,
+                position,
+                board_status,
+                board_color,
                 state: state?,
             });
         }
@@ -313,7 +334,8 @@ impl<'a> Reader<'a> {
     /// When the query fails or a stored value is corrupt.
     pub fn entries(&self) -> Result<Vec<EntryRow>> {
         let mut statement = self.connection.prepare(&format!(
-            "SELECT {ITEM_COLUMNS}, feed_items.reason, feed_items.unread, feed_items.thread, {STATE_COLUMNS}, feed_items.feed
+            "SELECT {ITEM_COLUMNS}, feed_items.reason, feed_items.unread, feed_items.thread, {STATE_COLUMNS}, feed_items.feed,
+               {BOARD_COLUMNS}
              FROM feed_items JOIN items ON items.key = feed_items.key
              LEFT JOIN item_state ON item_state.key = items.key
              ORDER BY items.updated_at DESC"
@@ -327,12 +349,13 @@ impl<'a> Reader<'a> {
                 row.get::<_, Option<String>>(13)?,
                 state_from(row, 14),
                 row.get::<_, String>(18)?,
+                board_from(row, 19)?,
             ))
         })?;
         let mut labels = self.labels()?;
         let mut entries = Vec::new();
         for row in rows {
-            let (item, reason, unread, thread, state, feed) = row?;
+            let (item, reason, unread, thread, state, feed, (position, board_status, board_color)) = row?;
             entries.push(EntryRow {
                 feed,
                 row: FeedRow {
@@ -340,6 +363,9 @@ impl<'a> Reader<'a> {
                     reason: reason.map(|reason| parse(&reason, "feed_items.reason")).transpose()?,
                     unread,
                     thread,
+                    position,
+                    board_status,
+                    board_color,
                     state: state?,
                 },
             });

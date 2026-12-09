@@ -15,6 +15,7 @@
 mod git;
 mod live;
 mod sessions;
+mod views;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -23,9 +24,11 @@ use std::sync::Arc;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use futures::future::Either;
-use gargouille_engine::{Change, Changed, Engine, InboxQuery, InboxRow, ItemView, RecvError, Status, TryRecvError};
+use gargouille_engine::{
+    Change, Changed, Engine, InboxQuery, InboxRow, ItemView, RecvError, Status, TryRecvError, ViewId, ViewInfo, ViewRow,
+};
 use gargouille_model::agent::{SessionKey, SessionState, Update, Window};
-use gargouille_model::{Care, ItemKey, ItemState, ItemType};
+use gargouille_model::{Care, ItemKey, ItemState, ItemType, Timestamp};
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
 pub use self::git::{DiffPair, DiffRead, FileChange};
@@ -33,6 +36,7 @@ pub use self::live::{LiveItems, SUGGESTED};
 pub use self::sessions::{
     SessionList, SessionModel, SessionRow, TRANSCRIPT_PAGE, subagent_state, title as session_title,
 };
+pub use self::views::{ViewItem, ViewList, ViewModel};
 
 /// What went wrong with Gargouille's git, as the user is told: a connection not connected, a
 /// repository it does not reach, git's own words.
@@ -185,6 +189,10 @@ pub struct Bridge {
     status: Entity<SyncStatus>,
     /// Open items; an entry leaves when its last panel releases the model.
     items: HashMap<ItemKey, WeakEntity<ItemModel>>,
+    /// The views, with their counts.
+    views: Entity<ViewList>,
+    /// Open views; an entry leaves when its last tab releases the model.
+    open_views: HashMap<ViewId, WeakEntity<ViewModel>>,
     /// The sessions with agents.
     sessions: Entity<SessionList>,
     /// Open sessions; an entry leaves when its last view releases the model.
@@ -237,6 +245,7 @@ impl Bridge {
                 loaded: false,
             });
             let status = cx.new(|_| SyncStatus::default());
+            let views = cx.new(|_| ViewList::default());
             let sessions = cx.new(|_| SessionList::new(Arc::clone(&engine)));
             let live = Rc::new(LiveItems::new(Arc::clone(&engine)));
             let (wake, woken) = mpsc::unbounded();
@@ -251,6 +260,8 @@ impl Bridge {
                 inbox,
                 status,
                 items: HashMap::new(),
+                views,
+                open_views: HashMap::new(),
                 sessions,
                 open_sessions: HashMap::new(),
                 unread_windows: HashSet::new(),
@@ -275,6 +286,37 @@ impl Bridge {
     #[must_use]
     pub fn inbox(&self) -> &Entity<LiveQuery> {
         &self.inbox
+    }
+
+    /// The views, with how many items each keeps.
+    #[must_use]
+    pub fn views(&self) -> &Entity<ViewList> {
+        &self.views
+    }
+
+    /// The model of view `id`, shared with every other tab showing it; read now, then kept
+    /// current with the inbox.
+    pub fn open_view(&mut self, id: ViewId, cx: &mut Context<Self>) -> Entity<ViewModel> {
+        if let Some(model) = self.open_views.get(&id).and_then(WeakEntity::upgrade) {
+            return model;
+        }
+        let model = cx.new(|_| ViewModel::new(id.clone()));
+        let released = id.clone();
+        cx.observe_release(&model, move |bridge, _, _| {
+            bridge.open_views.remove(&released);
+        })
+        .detach();
+        self.open_views.insert(id.clone(), model.downgrade());
+        let engine = Arc::clone(&self.engine);
+        let weak = model.downgrade();
+        // One-shot: it ends with its answer, and does nothing once the model is gone.
+        #[allow(clippy::disallowed_methods, reason = "one-shot read; the model holds no task")]
+        cx.spawn(async move |_, cx| {
+            let rows = engine.view(id).await;
+            let _ = weak.update(cx, |model, cx| apply_view(&engine, model, rows, cx));
+        })
+        .detach();
+        model
     }
 
     /// The items shown live (one entity each, kept current here) and the resolver of
@@ -546,10 +588,11 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
                 }
             }
             while woken.try_recv().is_ok() {}
-            let Ok((query, open, (open_sessions, parents))) = bridge.read_with(cx, |bridge, cx| {
+            let Ok((query, open, open_views, (open_sessions, parents))) = bridge.read_with(cx, |bridge, cx| {
                 (
                     bridge.inbox.read(cx).query,
                     bridge.items.keys().cloned().collect::<Vec<_>>(),
+                    bridge.open_views.keys().cloned().collect::<Vec<_>>(),
                     bridge.open_for_round(cx),
                 )
             }) else {
@@ -561,6 +604,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             } else {
                 None
             };
+            let (views, view_rows) = read_views(&engine, open_views, inbox_touched).await;
             let context = read_context(&engine, &touched, everything).await;
             let mut items = Vec::new();
             for key in open {
@@ -590,6 +634,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             first_round = false;
             let applied = bridge.update(cx, |bridge, cx| {
                 bridge.apply_inbox(rows, context, cx);
+                bridge.apply_views(views, view_rows, cx);
                 for (key, view) in items {
                     let Some(model) = bridge.items.get(&key).and_then(WeakEntity::upgrade) else {
                         continue;
@@ -608,6 +653,27 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             }
         }
     })
+}
+
+/// What a round read of the views: their list, and each open one's items.
+type ViewsRead = (
+    Option<gargouille_engine::Result<Vec<ViewInfo>>>,
+    Vec<(ViewId, gargouille_engine::Result<Vec<ViewRow>>)>,
+);
+
+/// The views' list and the items of the `open` ones, read again with the inbox (they are
+/// queries over the same entries) when it was `touched`.
+async fn read_views(engine: &Engine, open: Vec<ViewId>, touched: bool) -> ViewsRead {
+    if !touched {
+        return (None, Vec::new());
+    }
+    let views = engine.views().await;
+    let mut rows = Vec::new();
+    for id in open {
+        let read = engine.view(id.clone()).await;
+        rows.push((id, read));
+    }
+    (Some(views), rows)
 }
 
 /// What texts are read against, read again only when what it holds may have changed (`touched`,
@@ -651,6 +717,47 @@ impl Bridge {
             // Texts are marked again, and items learned show, wherever they are drawn.
             cx.refresh_windows();
         }
+    }
+}
+
+impl Bridge {
+    /// Applies the views' list and the open views' items a round read, in the update the inbox's
+    /// rows change in.
+    fn apply_views(
+        &mut self,
+        views: Option<gargouille_engine::Result<Vec<ViewInfo>>>,
+        rows: Vec<(ViewId, gargouille_engine::Result<Vec<ViewRow>>)>,
+        cx: &mut Context<Self>,
+    ) {
+        match views {
+            Some(Ok(views)) => self.views.update(cx, |list, cx| list.set(views, cx)),
+            Some(Err(error)) => tracing::warn!("cannot read the views: {error}"),
+            None => {}
+        }
+        for (id, read) in rows {
+            let Some(model) = self.open_views.get(&id).and_then(WeakEntity::upgrade) else {
+                continue;
+            };
+            let engine = Arc::clone(&self.engine);
+            model.update(cx, |model, cx| apply_view(&engine, model, read, cx));
+        }
+    }
+}
+
+/// Sets what `model`'s view keeps, as `read` says, or why it could not be read.
+fn apply_view(
+    engine: &Engine,
+    model: &mut ViewModel,
+    read: gargouille_engine::Result<Vec<ViewRow>>,
+    cx: &mut Context<ViewModel>,
+) {
+    match read {
+        Ok(rows) => {
+            let now = Timestamp::now();
+            let items = rows.iter().map(|row| ViewItem::new(engine, row, now)).collect();
+            model.set(items, cx);
+        }
+        Err(error) => model.set_error(error.to_string().into(), cx),
     }
 }
 

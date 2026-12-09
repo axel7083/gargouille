@@ -1926,6 +1926,126 @@ mod review {
         assert_eq!(read.sent(), []);
     }
 
+    const ROOT: &str = "9999999999999999999999999999999999999999";
+
+    #[test]
+    fn nulls_gitlab_sends_read_as_nothing_and_a_binary_diff_is_not_shown() {
+        let (connector, read, _) = connector();
+        read.on(Method::Get, MR, ok(fixture!("review-merge-request-nulls.json"), &[]))
+            .on(
+                Method::Get,
+                &format!("{MR}/commits"),
+                ok(fixture!("review-commits-12.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{MR}/discussions"),
+                ok(fixture!("review-discussions-nulls.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{MR}/diffs"),
+                ok(fixture!("review-diffs-nulls.json"), &[]),
+            );
+
+        let changes = block_on(connector.changes(&request(12), &ChangeRange::All)).unwrap();
+
+        assert_eq!(changes.base, "");
+        let shown: Vec<_> = changes.files.iter().map(|file| file.patch.is_some()).collect();
+        assert_eq!(shown, [false, false], "no diff, a binary file's placeholder");
+        let thread = &changes.threads[0];
+        assert!(!thread.resolved);
+        assert_eq!(thread.comments[0].body, "");
+        assert!(!thread.comments[0].author_is_bot);
+        // On a removed line of a renamed file: on the file as the changes name it.
+        assert_eq!((thread.side, thread.path.as_str()), (Side::Old, "src/new_name.rs"));
+    }
+
+    #[test]
+    fn a_range_says_no_total_of_the_whole_change_and_a_compare_cut_short_says_more() {
+        let (connector, read, _) = connector();
+        read.on(Method::Get, MR, ok(fixture!("review-merge-request-large.json"), &[]))
+            .on(
+                Method::Get,
+                &format!("{MR}/commits"),
+                ok(fixture!("review-commits-12.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{MR}/discussions"),
+                ok(fixture!("review-discussions-12.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{PROJECT}/repository/commits/{FIRST}"),
+                ok(fixture!("review-commit-1.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{PROJECT}/repository/compare"),
+                ok(fixture!("review-compare-timeout.json"), &[]),
+            );
+        let range = ChangeRange::Commits {
+            first: FIRST.into(),
+            last: SECOND.into(),
+        };
+
+        let changes = block_on(connector.changes(&request(12), &range)).unwrap();
+
+        assert_eq!(
+            changes.files_left_out,
+            Some(gargouille_model::FilesLeftOut { total: None })
+        );
+    }
+
+    #[test]
+    fn a_reversed_range_is_refused_before_it_is_compared() {
+        let (connector, read, _) = connector();
+        change(&read);
+        let reversed = ChangeRange::Commits {
+            first: SECOND.into(),
+            last: FIRST.into(),
+        };
+        assert!(matches!(
+            block_on(connector.changes(&request(12), &reversed)),
+            Err(Error::Other(_))
+        ));
+        assert!(read.sent().iter().all(|request| !request.path.contains("/repository/")));
+    }
+
+    #[test]
+    fn a_root_commit_is_its_own_diff() {
+        let (connector, read, _) = connector();
+        read.on(Method::Get, MR, ok(fixture!("review-merge-request-12.json"), &[]))
+            .on(
+                Method::Get,
+                &format!("{MR}/commits"),
+                ok(fixture!("review-commits-root.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{MR}/discussions"),
+                ok(fixture!("review-discussions-12.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{PROJECT}/repository/commits/{ROOT}"),
+                ok(fixture!("review-commit-root.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{PROJECT}/repository/commits/{ROOT}/diff"),
+                ok(fixture!("review-commit-1-diff.json"), &[]),
+            );
+        let root = ChangeRange::Commits {
+            first: ROOT.into(),
+            last: ROOT.into(),
+        };
+        let changes = block_on(connector.changes(&request(12), &root)).unwrap();
+        assert_eq!(changes.base, "");
+        assert_eq!(changes.files.len(), 1);
+    }
+
     #[test]
     fn diffs_past_the_pages_read_are_said_left_out() {
         let (connector, read, _) = connector();

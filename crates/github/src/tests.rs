@@ -2955,6 +2955,181 @@ mod review {
         assert!(read.sent().iter().all(|request| request.path != "/graphql"));
     }
 
+    const ROOT: &str = "9999999999999999999999999999999999999999";
+
+    #[test]
+    fn a_range_of_commits_says_no_total_of_the_whole_change() {
+        let (connector, read, _) = connector();
+        read.on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12",
+            ok(fixture!("review-pull-12-large.json"), &[]),
+        )
+        .on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12/commits",
+            ok(fixture!("review-commits-12.json"), &[]),
+        )
+        .on(Method::Post, "/graphql", ok(fixture!("review-threads-12.json"), &[]))
+        .on(
+            Method::Get,
+            &format!("/repos/acme/widget/compare/{PARENT}...{SECOND}"),
+            ok(fixture!("review-compare-300.json"), &[]),
+        );
+        let range = ChangeRange::Commits {
+            first: FIRST.into(),
+            last: SECOND.into(),
+        };
+
+        let changes = block_on(connector.changes(&pull(12), &range)).unwrap();
+
+        // 300 files: maybe more, but the pull request's 1 000 are not this range's.
+        assert_eq!(
+            changes.files_left_out,
+            Some(gargouille_model::FilesLeftOut { total: None })
+        );
+    }
+
+    #[test]
+    fn a_reversed_range_is_refused_before_it_is_compared() {
+        let (connector, read, _) = connector();
+        change(&read);
+        let reversed = ChangeRange::Commits {
+            first: SECOND.into(),
+            last: FIRST.into(),
+        };
+        assert!(matches!(
+            block_on(connector.changes(&pull(12), &reversed)),
+            Err(Error::Other(_))
+        ));
+        assert!(read.sent().iter().all(|request| !request.path.contains("/compare/")));
+    }
+
+    #[test]
+    fn a_root_commit_is_its_own_change_and_a_parent_not_an_id_is_refused() {
+        let (connector, read, _) = connector();
+        read.on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12",
+            ok(fixture!("review-pull-12.json"), &[]),
+        )
+        .on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12/commits",
+            ok(fixture!("review-commits-root.json"), &[]),
+        )
+        .on(Method::Post, "/graphql", ok(fixture!("review-threads-12.json"), &[]))
+        .on(
+            Method::Get,
+            &format!("/repos/acme/widget/commits/{ROOT}"),
+            ok(fixture!("review-commit-root.json"), &[]),
+        );
+        let root = ChangeRange::Commits {
+            first: ROOT.into(),
+            last: ROOT.into(),
+        };
+        let changes = block_on(connector.changes(&pull(12), &root)).unwrap();
+        assert_eq!(changes.base, "", "no parent to compare from");
+        assert_eq!(changes.files[0].path, "README.md");
+
+        // The second commit's parent, as the source sent it, is no commit id.
+        let (connector, read, _) = super::connector();
+        read.on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12",
+            ok(fixture!("review-pull-12.json"), &[]),
+        )
+        .on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12/commits",
+            ok(fixture!("review-commits-root.json"), &[]),
+        )
+        .on(Method::Post, "/graphql", ok(fixture!("review-threads-12.json"), &[]));
+        let second = ChangeRange::Commits {
+            first: SECOND.into(),
+            last: SECOND.into(),
+        };
+        assert!(matches!(
+            block_on(connector.changes(&pull(12), &second)),
+            Err(Error::NotFound)
+        ));
+        assert!(read.sent().iter().all(|request| !request.path.contains("/commits/")));
+    }
+
+    #[test]
+    fn threads_said_to_go_on_without_a_cursor_are_read_once() {
+        let (connector, read, _) = connector();
+        read.on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12",
+            ok(fixture!("review-pull-12.json"), &[]),
+        )
+        .on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12/commits",
+            ok(fixture!("review-commits-12.json"), &[]),
+        )
+        .on(
+            Method::Post,
+            "/graphql",
+            ok(fixture!("review-threads-no-cursor.json"), &[]),
+        )
+        .on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12/files",
+            ok(fixture!("review-files-12-2.json"), &[]),
+        );
+
+        let changes = block_on(connector.changes(&pull(12), &ChangeRange::All)).unwrap();
+
+        assert_eq!(changes.threads.len(), 1);
+        let graphql = read.sent().iter().filter(|request| request.path == "/graphql").count();
+        assert_eq!(graphql, 1, "page 1 is not read again");
+    }
+
+    #[test]
+    fn threads_the_token_may_not_read_are_unauthorized() {
+        let (connector, read, _) = connector();
+        read.on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12",
+            ok(fixture!("review-pull-12.json"), &[]),
+        )
+        .on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12/commits",
+            ok(fixture!("review-commits-12.json"), &[]),
+        )
+        .on(
+            Method::Post,
+            "/graphql",
+            ok(fixture!("review-threads-forbidden.json"), &[]),
+        )
+        .on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12/files",
+            ok(fixture!("review-files-12-2.json"), &[]),
+        );
+        assert!(matches!(
+            block_on(connector.changes(&pull(12), &ChangeRange::All)),
+            Err(Error::Unauthorized(_))
+        ));
+    }
+
+    #[test]
+    fn a_copied_file_is_copied_not_added() {
+        let (connector, read, _) = connector();
+        change(&read);
+        read.on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12/files",
+            ok(fixture!("review-files-copied.json"), &[]),
+        );
+        let changes = block_on(connector.changes(&pull(12), &ChangeRange::All)).unwrap();
+        assert_eq!(changes.files[0].status, FileStatus::Copied);
+        assert_eq!(changes.files[0].old_path.as_deref(), Some("src/orig.rs"));
+    }
+
     #[test]
     fn an_issue_has_no_changes() {
         let (connector, _, _) = connector();

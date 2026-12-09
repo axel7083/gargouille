@@ -17,12 +17,12 @@ ALTER TABLE changes_0011 RENAME TO changes;
 
 -- A line comment not sent yet: part of the review the user is writing.
 CREATE TABLE review_drafts (
-  id         INTEGER PRIMARY KEY,
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,            -- never reused: a deleted draft's id stays its own
   item       TEXT NOT NULL,                                -- the item's key (the cache may be rebuilt: no reference)
   path       TEXT NOT NULL,                                -- the file
   side       TEXT NOT NULL CHECK (side IN ('old','new')),  -- which side of the diff
-  start_line INTEGER CHECK (start_line IS NULL OR start_line >= 0),  -- the first line, when it spans several
-  line       INTEGER NOT NULL CHECK (line >= 0),           -- the last (or only) line
+  start_line INTEGER CHECK (start_line IS NULL OR (start_line >= 1 AND start_line <= line)),  -- the first line, when it spans several
+  line       INTEGER NOT NULL CHECK (line >= 1),           -- the last (or only) line, from 1
   body       TEXT NOT NULL,
   created_at INTEGER NOT NULL,                             -- Unix ms
   updated_at INTEGER NOT NULL

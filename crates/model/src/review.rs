@@ -80,6 +80,8 @@ pub enum FileStatus {
     Modified,
     /// Moved, and maybe changed: [`ChangedFile::old_path`] says from where.
     Renamed,
+    /// Copied from another file, and maybe changed: [`ChangedFile::old_path`] says which.
+    Copied,
 }
 
 /// One file a change changes.
@@ -115,12 +117,13 @@ impl ChangedFile {
     pub fn git_patch(&self) -> Option<String> {
         let hunks = self.patch.as_deref()?;
         let old = self.old_path.as_deref().unwrap_or(&self.path);
+        let (a, b) = (quoted("a/", old), quoted("b/", &self.path));
         let (from, to) = match self.status {
-            FileStatus::Added => ("/dev/null".to_owned(), format!("b/{}", self.path)),
-            FileStatus::Removed => (format!("a/{old}"), "/dev/null".to_owned()),
-            FileStatus::Modified | FileStatus::Renamed => (format!("a/{old}"), format!("b/{}", self.path)),
+            FileStatus::Added => ("/dev/null".to_owned(), b.clone()),
+            FileStatus::Removed => (a.clone(), "/dev/null".to_owned()),
+            FileStatus::Modified | FileStatus::Renamed | FileStatus::Copied => (a.clone(), b.clone()),
         };
-        let mut patch = format!("diff --git a/{old} b/{}\n--- {from}\n+++ {to}\n", self.path);
+        let mut patch = format!("diff --git {a} {b}\n--- {from}\n+++ {to}\n");
         patch.push_str(hunks);
         if !patch.ends_with('\n') {
             patch.push('\n');
@@ -129,22 +132,62 @@ impl ChangedFile {
     }
 }
 
+/// `prefix` and `path` as git writes a path in a patch's header: as is, or in double quotes with
+/// C escapes when it holds a quote, a backslash or a control character (a path is untrusted: a
+/// newline in it would start a line of its own).
+fn quoted(prefix: &str, path: &str) -> String {
+    use std::fmt::Write as _;
+    if !path.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
+        return format!("{prefix}{path}");
+    }
+    let mut quoted = String::from("\"");
+    for c in prefix.chars().chain(path.chars()) {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            '\r' => quoted.push_str("\\r"),
+            c if c.is_control() => {
+                let mut bytes = [0u8; 4];
+                for byte in c.encode_utf8(&mut bytes).bytes() {
+                    let _ = write!(quoted, "\\{byte:03o}");
+                }
+            }
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
 /// Lines added and removed in `hunks` (a file's patch, as [`ChangedFile::patch`]).
 #[must_use]
 pub fn count_lines(hunks: &str) -> (u32, u32) {
-    hunks
-        .lines()
-        .filter(|line| !line.starts_with("+++") && !line.starts_with("---"))
-        .fold((0, 0), |(added, removed), line| match line.as_bytes().first() {
-            Some(b'+') => (added + 1, removed),
-            Some(b'-') => (added, removed + 1),
-            _ => (added, removed),
-        })
+    // Header lines (`--- a/x`, `+++ b/x`) come before the first hunk only; inside one, a line
+    // starting `---` is a removed `--…`.
+    let mut in_hunk = false;
+    let (mut added, mut removed) = (0, 0);
+    for line in hunks.lines() {
+        if line.starts_with("@@") {
+            in_hunk = true;
+            continue;
+        }
+        if !in_hunk {
+            continue;
+        }
+        match line.as_bytes().first() {
+            Some(b'+') => added += 1,
+            Some(b'-') => removed += 1,
+            _ => {}
+        }
+    }
+    (added, removed)
 }
 
 /// Keeps the patches of `files` within [`MAX_PATCH`] each and [`MAX_PATCHES`] in all: a patch
-/// larger than the first is dropped, and from the first that would pass the second, every one
-/// after it (their files stay, their counts too).
+/// larger than the first is dropped (spending nothing of the second), and from the first that
+/// would pass the second, every one after it (their files stay, their counts too).
 pub fn bound_patches(files: &mut [ChangedFile]) {
     let mut kept = 0usize;
     let mut full = false;
@@ -152,8 +195,13 @@ pub fn bound_patches(files: &mut [ChangedFile]) {
         let Some(len) = file.patch.as_ref().map(String::len) else {
             continue;
         };
-        full = full || kept + len > MAX_PATCHES;
-        if len > MAX_PATCH || full {
+        // Too large alone: it goes, and spends nothing of the others' budget.
+        if len > MAX_PATCH {
+            file.patch = None;
+            continue;
+        }
+        full = full || kept.saturating_add(len) > MAX_PATCHES;
+        if full {
             file.patch = None;
         } else {
             kept += len;
@@ -276,6 +324,54 @@ mod tests {
         );
         let hidden = ChangedFile { patch: None, ..added };
         assert_eq!(hidden.git_patch(), None);
+    }
+
+    #[test]
+    fn a_patch_too_large_alone_does_not_spend_the_budget_of_the_others() {
+        let sized = |len: usize| file(FileStatus::Modified, None, &"x".repeat(len));
+        // An early lockfile larger than the whole budget: its patch alone goes.
+        let mut files = vec![sized(MAX_PATCHES + 1), sized(10), sized(MAX_PATCH + 1), sized(10)];
+        bound_patches(&mut files);
+        let kept: Vec<bool> = files.iter().map(|file| file.patch.is_some()).collect();
+        assert_eq!(kept, [false, true, false, true]);
+    }
+
+    #[test]
+    fn a_removed_or_added_line_looking_like_a_header_is_counted() {
+        // A removed SQL comment, an added `++count;`, a removed YAML rule.
+        let hunks = "@@ -1,3 +1,2 @@\n--- note\n+++count;\n----\n keep\n";
+        assert_eq!(count_lines(hunks), (1, 2));
+        // Headers before the first hunk are not lines.
+        assert_eq!(count_lines("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"), (1, 1));
+    }
+
+    #[test]
+    fn a_path_with_control_characters_is_quoted_as_git_does() {
+        let file = ChangedFile {
+            path: "evil\nrm -rf \"x\".rs".into(),
+            ..file(FileStatus::Modified, None, "@@ -1 +1 @@\n-a\n+b\n")
+        };
+        let patch = file.git_patch().unwrap();
+        let header: Vec<&str> = patch.lines().take(3).collect();
+        assert_eq!(
+            header,
+            [
+                r#"diff --git "a/evil\nrm -rf \"x\".rs" "b/evil\nrm -rf \"x\".rs""#,
+                r#"--- "a/evil\nrm -rf \"x\".rs""#,
+                r#"+++ "b/evil\nrm -rf \"x\".rs""#,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_copied_file_is_diffed_against_where_it_was_copied_from() {
+        let copied = file(FileStatus::Copied, Some("src/old.rs"), "@@ -1 +1 @@\n-a\n+b\n");
+        assert!(
+            copied
+                .git_patch()
+                .unwrap()
+                .starts_with("diff --git a/src/old.rs b/src/new.rs\n--- a/src/old.rs\n+++ b/src/new.rs\n")
+        );
     }
 
     #[test]

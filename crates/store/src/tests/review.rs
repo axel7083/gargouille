@@ -190,3 +190,52 @@ fn a_database_at_the_tenth_migration_keeps_its_changes_and_records_reviews() {
     let changes = store.read(|r| r.changes_since(Revision(7))).unwrap();
     assert_eq!(changes, [(Revision(8), review_change(12))]);
 }
+
+#[test]
+fn marking_a_file_as_it_already_is_tells_nothing() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let item = change(12);
+    let ((), commit) = store
+        .write(|w| w.set_file_viewed(&item, "src/lib.rs", None, Timestamp(10)))
+        .unwrap();
+    assert_eq!(commit.changes, [], "not viewed already");
+    store
+        .write(|w| w.set_file_viewed(&item, "src/lib.rs", Some("v1"), Timestamp(11)))
+        .unwrap();
+    let ((), commit) = store
+        .write(|w| w.set_file_viewed(&item, "src/lib.rs", Some("v1"), Timestamp(12)))
+        .unwrap();
+    assert_eq!(commit.changes, [], "viewed in that version already");
+}
+
+#[test]
+fn a_draft_is_on_lines_that_exist_in_order() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    assert!(
+        store
+            .write(|w| w.add_review_draft(&draft(12, 0, "Line zero?"), Timestamp(10)))
+            .is_err()
+    );
+    let inverted = NewReviewDraft {
+        start_line: Some(7),
+        ..draft(12, 6, "Backwards")
+    };
+    assert!(store.write(|w| w.add_review_draft(&inverted, Timestamp(10))).is_err());
+    assert_eq!(bodies(&store, 12), Vec::<String>::new());
+}
+
+#[test]
+fn a_deleted_drafts_id_is_never_given_again() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let (first, _) = store
+        .write(|w| w.add_review_draft(&draft(12, 3, "Why?"), Timestamp(10)))
+        .unwrap();
+    store.write(|w| w.delete_review_draft(first)).unwrap();
+    let (second, _) = store
+        .write(|w| w.add_review_draft(&draft(12, 3, "Why?"), Timestamp(11)))
+        .unwrap();
+    assert_ne!(second, first);
+}

@@ -87,17 +87,18 @@ impl Writer<'_> {
     }
 
     /// Marks `path` of `item` viewed in `version` (what identifies the change seen), or not
-    /// viewed with `None`.
+    /// viewed with `None`; told only when that changes something.
     ///
     /// # Errors
     ///
     /// When the statement fails.
     pub fn set_file_viewed(&mut self, item: &ItemKey, path: &str, version: Option<&str>, at: Timestamp) -> Result<()> {
         let key = item.to_string();
-        match version {
+        let changed = match version {
+            // Viewed in that version already: no row changes.
             Some(version) => self.transaction.execute(
                 "INSERT INTO review_viewed (item, path, version, at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (item, path) DO UPDATE SET version = ?3, at = ?4",
+                 ON CONFLICT (item, path) DO UPDATE SET version = ?3, at = ?4 WHERE version != ?3",
                 params![key, path, version, at.0],
             )?,
             None => self.transaction.execute(
@@ -105,7 +106,9 @@ impl Writer<'_> {
                 params![key, path],
             )?,
         };
-        self.touch(Entity::Review, key);
+        if changed > 0 {
+            self.touch(Entity::Review, key);
+        }
         Ok(())
     }
 }

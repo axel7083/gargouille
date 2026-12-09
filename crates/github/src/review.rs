@@ -67,29 +67,38 @@ pub(crate) async fn changes(
             .await?,
         ),
         ChangeRange::Commits { first, last } => {
-            let parent = commits
-                .iter()
-                .find(|commit| commit.sha == *first)
-                .and_then(|commit| commit.parents.first())
-                .map(|parent| parent.sha.clone())
-                .ok_or(Error::NotFound)?;
-            if !commits.iter().any(|commit| commit.sha == *last) {
+            let at = |sha: &str| commits.iter().position(|commit| commit.sha == sha);
+            let (Some(from), Some(to)) = (at(first), at(last)) else {
                 return Err(Error::NotFound);
+            };
+            if from > to {
+                return Err(Error::Other("the first commit comes after the last".to_owned()));
             }
+            // The first commit's parent, as the source said it: a commit id, or none (a root
+            // commit, reviewed alone).
+            let parent = match commits[from].parents.first() {
+                Some(parent) if is_commit_id(&parent.sha) => Some(parent.sha.clone()),
+                Some(_) => return Err(Error::NotFound),
+                None => None,
+            };
             let compared = if first == last {
                 get::<Compared>(transport, Request::get(format!("{base}/commits/{first}"))).await?
             } else {
+                let parent = parent.as_deref().ok_or(Error::NotFound)?;
                 get::<Compared>(transport, Request::get(format!("{base}/compare/{parent}...{last}"))).await?
             };
             // One answer lists 300 files at most: as many may be all of them, or not.
             let more = compared.files.len() >= 300;
-            (parent, (compared.files, more))
+            (parent.unwrap_or_default(), (compared.files, more))
         }
     };
     let read = files.len();
     let mut files: Vec<ChangedFile> = files.into_iter().map(File::changed).collect();
     bound_patches(&mut files);
-    let total = u32::try_from(pull.changed_files).ok();
+    // The pull request's count is all of its files: a range's own count is not known.
+    let total = u32::try_from(pull.changed_files)
+        .ok()
+        .filter(|_| *range == ChangeRange::All);
     let files_left_out = more.then(|| FilesLeftOut {
         total: total.filter(|&total| usize::try_from(total).is_ok_and(|total| total > read)),
     });
@@ -142,6 +151,7 @@ async fn threads(connector: &GitHubConnector, repository: &str, number: u64) -> 
         if let Some(error) = answer.errors.first() {
             return Err(match error.kind.as_deref() {
                 Some("NOT_FOUND") => Error::NotFound,
+                Some("FORBIDDEN") => Error::Unauthorized(error.message.clone()),
                 _ => Error::Other(format!("GitHub: {}", error.message)),
             });
         }
@@ -152,10 +162,11 @@ async fn threads(connector: &GitHubConnector, repository: &str, number: u64) -> 
             .ok_or(Error::NotFound)?
             .review_threads;
         threads.extend(page.nodes.into_iter().map(Thread::thread));
-        if !page.page_info.has_next_page {
-            break;
+        // Said to go on without saying from where: page 1 would be read again.
+        match page.page_info.end_cursor {
+            Some(cursor) if page.page_info.has_next_page => after = Some(cursor),
+            _ => break,
         }
-        after = page.page_info.end_cursor;
     }
     Ok(threads)
 }
@@ -235,7 +246,8 @@ struct File {
 impl File {
     fn changed(self) -> ChangedFile {
         let status = match self.status.as_str() {
-            "added" | "copied" => FileStatus::Added,
+            "added" => FileStatus::Added,
+            "copied" => FileStatus::Copied,
             "removed" => FileStatus::Removed,
             "renamed" => FileStatus::Renamed,
             _ => FileStatus::Modified,

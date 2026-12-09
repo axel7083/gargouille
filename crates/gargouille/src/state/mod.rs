@@ -560,6 +560,12 @@ fn touches_references(entity: Changed) -> bool {
     matches!(entity, Changed::Item | Changed::Feed | Changed::Connection)
 }
 
+/// Whether `change` may change what open item `name` shows: anything keyed by it but its review
+/// (a draft, a file viewed), which the review reads itself.
+fn touches_item(change: &Change, name: &str) -> bool {
+    change.key == name && change.entity != Changed::Review
+}
+
 /// The entities a change of `entity` touches in the inbox's list.
 fn touches_inbox(entity: Changed) -> bool {
     // Details touch it too: the rules read an item's reviews. Sessions have their own list.
@@ -905,7 +911,7 @@ async fn read_open_items(
     let mut items = Vec::new();
     for key in open {
         let name = key.to_string();
-        if everything || touched.iter().any(|change| change.key == name) {
+        if everything || touched.iter().any(|change| touches_item(change, &name)) {
             items.push((key.clone(), engine.item(key).await));
         }
     }
@@ -1589,6 +1595,23 @@ mod tests {
             let key = format!("brief.rule.{}", rule.as_str());
             assert_ne!(crate::text(&key).as_ref(), key, "no text for {key}");
         }
+    }
+
+    #[test]
+    fn an_open_item_is_read_again_for_its_own_changes_not_its_reviews_drafts() {
+        let key = "github:github.com/acme/widget!12";
+        let change = |entity| Change {
+            entity,
+            key: key.to_owned(),
+            from_seq: None,
+        };
+        assert!(touches_item(&change(Changed::Details), key));
+        assert!(touches_item(&change(Changed::ItemState), key));
+        assert!(!touches_item(&change(Changed::Review), key), "a draft or a file viewed");
+        assert!(!touches_item(
+            &change(Changed::Details),
+            "github:github.com/acme/widget!13"
+        ));
     }
 
     #[test]

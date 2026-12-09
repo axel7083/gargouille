@@ -4,10 +4,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gargouille_ui::{ChangedFile, Commit, CommitPicker, CommitSelection, FileTree, FileTreeEvent, FileTreeState};
+use gargouille_ui::{
+    ChangedFile, Commit, CommitPicker, CommitSelection, FileTree, FileTreeEvent, FileTreeState, FinishReview,
+    PendingComment, TextareaState, Verdict,
+};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     Context, ElementId, Entity, SharedString, Subscription, TestAppContext, VisualTestContext, Window, div,
 };
@@ -224,4 +227,93 @@ fn the_picker_opens_at_its_button_and_its_choices_are_taken(cx: &mut TestAppCont
             "a whole choice closes the popover"
         );
     });
+}
+
+/// A review being finished: its owner decides whether the popover is open and whether the
+/// review is being sent.
+struct Finish {
+    summary: Entity<TextareaState>,
+    open: bool,
+    submitting: bool,
+    discarded: Rc<RefCell<bool>>,
+}
+
+impl Render for Finish {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let discarded = self.discarded.clone();
+        div().size_full().child(
+            FinishReview::new("finish", &self.summary)
+                .pending([PendingComment::new(
+                    "harness.rs:87",
+                    "Could DropRef live beside RawTask?",
+                )])
+                .verdict(Verdict::Approve)
+                .submitting(self.submitting)
+                .open(self.open)
+                .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                    this.open = *open;
+                    cx.notify();
+                }))
+                .on_submit(cx.listener(|this, _: &Verdict, _, cx| {
+                    this.submitting = true;
+                    cx.notify();
+                }))
+                .on_discard(move |_, _| *discarded.borrow_mut() = true),
+        )
+    }
+}
+
+fn finish(cx: &mut TestAppContext) -> (Entity<Finish>, &mut VisualTestContext) {
+    init(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| Finish {
+        summary: cx.new(|cx| TextareaState::new(window, cx)),
+        open: false,
+        submitting: false,
+        discarded: Rc::default(),
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn form_shown(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find(part("finish", "form")).is_some()
+    })
+}
+
+#[gpui_kit::test]
+fn a_sent_review_freezes_its_form_and_its_owner_closes_it(cx: &mut TestAppContext) {
+    let (view, cx) = finish(cx);
+    click(cx, part("finish", "trigger"));
+    assert!(form_shown(cx), "its button opens it, the owner told");
+    click(cx, part("finish", "submit"));
+    let summary = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find_by_label("Summary").bounds().center()
+    });
+    cx.simulate_click(summary, gpui_kit::Modifiers::none());
+    cx.simulate_input("Thanks!");
+    assert_eq!(
+        cx.read(|cx| view.read(cx).summary.read(cx).value().to_string()),
+        "",
+        "the summary can't change while it is sent"
+    );
+    view.update(cx, |finish, cx| {
+        finish.submitting = false;
+        finish.open = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(!form_shown(cx), "sent, its owner closes it");
+}
+
+#[gpui_kit::test]
+fn discard_closes_the_popover(cx: &mut TestAppContext) {
+    let (view, cx) = finish(cx);
+    click(cx, part("finish", "trigger"));
+    click(cx, part("finish", "discard"));
+    assert!(cx.read(|cx| *view.read(cx).discarded.borrow()));
+    assert!(!form_shown(cx), "discarded, nothing is left to finish");
+    assert!(!cx.read(|cx| view.read(cx).open), "its owner is told it closed");
 }

@@ -7,14 +7,19 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Entity, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
 
 use super::child;
-use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
+use crate::tokens::{ActiveDensity as _, ControlSize, Row, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    Button, ButtonVariant, Icon, IconName, IconSize, IconTone, Label, Popover, PopoverSide, RadioGroup, Tag,
-    TagVariant, Textarea,
+    Button, ButtonVariant, Icon, IconName, IconSize, IconTone, Label, Popover, PopoverDismiss, PopoverSide, RadioGroup,
+    Tag, TagVariant, Textarea,
 };
 
 type VerdictHandler = Rc<dyn Fn(&Verdict, &mut Window, &mut App)>;
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
+type OpenHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
+/// Past this many pending comments, the list scrolls: the summary and Submit review stay in
+/// view.
+const PENDING_ROWS: u16 = 5;
 
 /// What a review says of a change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -70,8 +75,11 @@ impl PendingComment {
 /// review or Discard.
 ///
 /// Its summary's state is kept by its owner, as is the verdict. On your own change, only
-/// Comment is offered ([`FinishReview::own_change`]), as forges allow. A comment-only review
-/// needs something to send: a pending comment or a summary.
+/// Comment is offered ([`FinishReview::own_change`]), as forges allow. A review that is not an
+/// approval needs something to send: a pending comment or a summary.
+///
+/// Its button opens it and Discard closes it. To close it once the review is sent, its owner
+/// decides when it is open ([`FinishReview::open`], [`FinishReview::on_open_change`]).
 #[derive(IntoElement)]
 pub struct FinishReview {
     id: ElementId,
@@ -81,6 +89,8 @@ pub struct FinishReview {
     own: bool,
     submitting: bool,
     default_open: bool,
+    open: Option<bool>,
+    on_open_change: Option<OpenHandler>,
     on_verdict: Option<VerdictHandler>,
     on_submit: Option<VerdictHandler>,
     on_discard: Option<Handler>,
@@ -97,6 +107,8 @@ impl FinishReview {
             own: false,
             submitting: false,
             default_open: false,
+            open: None,
+            on_open_change: None,
             on_verdict: None,
             on_submit: None,
             on_discard: None,
@@ -138,6 +150,21 @@ impl FinishReview {
         self
     }
 
+    /// Whether it is open, decided by its owner: closed once the review is sent.
+    #[must_use]
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = Some(open);
+        self
+    }
+
+    /// What its button, Discard, a click outside it or Escape asks: open it (`true`) or close it
+    /// (`false`).
+    #[must_use]
+    pub fn on_open_change(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_open_change = Some(Rc::new(handler));
+        self
+    }
+
     /// What choosing a verdict does.
     #[must_use]
     pub fn on_verdict(mut self, handler: impl Fn(&Verdict, &mut Window, &mut App) + 'static) -> Self {
@@ -152,7 +179,7 @@ impl FinishReview {
         self
     }
 
-    /// What Discard does: drop the pending comments and the summary.
+    /// What Discard does: drop the pending comments and the summary. It closes the popover.
     #[must_use]
     pub fn on_discard(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_discard = Some(Rc::new(handler));
@@ -169,13 +196,14 @@ impl std::fmt::Debug for FinishReview {
     }
 }
 
-/// Whether a review can be sent: a verdict, or something to say.
+/// Whether a review can be sent: an approval, or something to say. Forges refuse a comment or a
+/// request for changes with neither a comment nor a summary.
 fn can_submit(verdict: Verdict, pending: usize, summary: &str) -> bool {
-    verdict != Verdict::Comment || pending > 0 || !summary.trim().is_empty()
+    verdict == Verdict::Approve || pending > 0 || !summary.trim().is_empty()
 }
 
 /// The comments to send, one line each: where, and how they start.
-fn pending_list(id: &ElementId, pending: &[PendingComment]) -> gpui_kit::AnyElement {
+fn pending_list(id: &ElementId, pending: &[PendingComment], cx: &App) -> gpui_kit::AnyElement {
     let rows = pending.iter().enumerate().map(|(at, comment)| {
         div()
             .id(child(id, format!("pending-{at}")))
@@ -213,18 +241,20 @@ fn pending_list(id: &ElementId, pending: &[PendingComment]) -> gpui_kit::AnyElem
         .flex()
         .flex_col()
         .gap(Space::Xxs)
+        .max_h(cx.density().rows_height(Row::OneLine, PENDING_ROWS))
+        .overflow_y_scroll()
         .children(rows)
         .into_any_element()
 }
 
 /// The popover's form.
-fn form(review: &FinishReview, cx: &App) -> gpui_kit::AnyElement {
+fn form(review: &FinishReview, dismiss: &PopoverDismiss, cx: &App) -> gpui_kit::AnyElement {
     let id = &review.id;
     let count = review.pending.len();
     let verdict = if review.own { Verdict::Comment } else { review.verdict };
     let summary_text = review.summary.read(cx).value();
     let ready = can_submit(verdict, count, &summary_text) && !review.submitting;
-    let pending = pending_list(id, &review.pending);
+    let pending = pending_list(id, &review.pending, cx);
     let radios = {
         let handler = review.on_verdict.clone();
         RadioGroup::new(child(id, "verdict"), "Verdict")
@@ -253,11 +283,15 @@ fn form(review: &FinishReview, cx: &App) -> gpui_kit::AnyElement {
             })
     };
     let discard = review.on_discard.clone().map(|handler| {
+        let dismiss = dismiss.clone();
         Button::new(child(id, "discard"), "Discard")
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm)
             .disabled(review.submitting)
-            .on_click(move |_, window, cx| handler(window, cx))
+            .on_click(move |_, window, cx| {
+                handler(window, cx);
+                dismiss.dismiss(window, cx);
+            })
     });
     div()
         .id(child(id, "form"))
@@ -288,7 +322,7 @@ fn form(review: &FinishReview, cx: &App) -> gpui_kit::AnyElement {
                 }),
         )
         .when(count > 0, |form| form.child(pending))
-        .child(Textarea::new(child(id, "summary"), &review.summary, "Summary"))
+        .child(Textarea::new(child(id, "summary"), &review.summary, "Summary").disabled(review.submitting))
         // On your own change there is no verdict to give: it is a comment.
         .when(!review.own, |form| form.child(radios))
         .when(review.own, |form| {
@@ -321,10 +355,15 @@ impl RenderOnce for FinishReview {
             .variant(ButtonVariant::Primary)
             .size(ControlSize::Sm);
         let (popover, default_open) = (child(&self.id, "popover"), self.default_open);
+        let (open, on_open_change) = (self.open, self.on_open_change.clone());
         let review = Rc::new(self);
-        Popover::new(popover, trigger, move |_, cx| form(&review, cx))
+        Popover::dismissable(popover, trigger, move |dismiss, _, cx| form(&review, dismiss, cx))
             .side(PopoverSide::BelowEnd)
             .default_open(default_open)
+            .when_some(open, Popover::open)
+            .when_some(on_open_change, |popover, handler| {
+                popover.on_open_change(move |open, window, cx| handler(open, window, cx))
+            })
     }
 }
 
@@ -338,5 +377,12 @@ mod tests {
         assert!(can_submit(Verdict::Comment, 1, ""));
         assert!(can_submit(Verdict::Comment, 0, "Looks right."));
         assert!(can_submit(Verdict::Approve, 0, ""), "an approval says enough");
+    }
+
+    #[test]
+    fn requesting_changes_needs_something_to_say() {
+        assert!(!can_submit(Verdict::RequestChanges, 0, " "), "forges refuse it empty");
+        assert!(can_submit(Verdict::RequestChanges, 1, ""));
+        assert!(can_submit(Verdict::RequestChanges, 0, "Please add a test."));
     }
 }

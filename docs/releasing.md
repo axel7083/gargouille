@@ -17,7 +17,8 @@ commits since the last tag call for a release, it opens or updates the pull requ
 
 It gets CI like any pull request. **Merging it releases:** the next run tags the commit that set
 the version, `v<version>`, and creates a **draft** GitHub release with that section as its notes.
-No workflow builds or attaches the packages yet; the draft is published by hand.
+The tag starts [the release workflow](#the-release-workflow), which attaches the packages to the
+draft and publishes it.
 
 ## What a commit does
 
@@ -44,3 +45,96 @@ release pull request, and only the app may bypass the `release tags` ruleset tha
 tags. Its client id (variable `APP_CLIENT_ID`) and private key (secret `APP_PRIVATE_KEY`) are in
 the GitHub Environment `release-bot`, which only `main` can deploy to. Each run mints a token
 that expires within the hour.
+
+## The release workflow
+
+[`release.yml`](../.github/workflows/release.yml) runs on the `v*` tags (the release app creates
+them, so they trigger workflows):
+
+1. **`package`** (macOS 26, Apple silicon; Windows) and **`flatpak`** (Linux) build the release
+   packages with read-only tokens and no secret, caches off:
+
+   | File | What it is | In `latest.json` |
+   |---|---|---|
+   | `Gargouille_<version>_aarch64.app.tar.gz` | the macOS app, as the updater downloads it | `macos-aarch64` |
+   | `Gargouille_<version>_aarch64.dmg` | the macOS app, to install by hand | |
+   | `gargouille_<version>_x64-setup.exe` | the Windows installer (NSIS, per user) | `windows-x86_64` |
+   | `Gargouille_<version>_x86_64.flatpak` | the Flatpak bundle (no updater) | |
+
+   cargo-packager writes the macOS update tarball only while signing, so these jobs sign with the
+   committed end-to-end test key, and delete those signatures. `cargo xtask release
+   check-package` then installs the tarball's app and the installer (the job fails if there is
+   none), and checks that the installed app prints the tag's version, reports an installation
+   that updates itself (`MacApp`, `WindowsInstaller`), trusts the release key (its key id, pinned in the workflow as
+   `RELEASE_KEY_ID`, which must also be the id of `crates/update/keys/release.pub`) and reads its
+   updates from `<repository>/releases/latest/download/latest.json`, with the updater on.
+   `cargo xtask flatpak` checks the Flatpak ([packaging](packaging.md#the-flatpak)). No Intel
+   macOS build.
+2. **`publish`** runs in the GitHub Environment `release` (deployable from `v*` tags only, after
+   the maintainer's approval), with `contents: write`, `id-token: write` and `attestations: write`
+   only:
+   - it waits for the tag's draft release, and refuses a release that is already published;
+   - it installs cargo-packager's CLI from the updater's revision, before the key is in the
+     environment;
+   - `xtask release sign`, the xtask binary built in the step before (never cargo: nothing is
+     built while the key is in the environment), signs every file with the release key through
+     the `cargo-packager` binary; it is the only step that sees the secrets
+     `CARGO_PACKAGER_SIGN_PRIVATE_KEY` and `…_PASSWORD`. Each signature names the version and
+     its signing time ([updates](updates.md#how-an-update-is-trusted)). An inline key is passed
+     on without surrounding whitespace (a pasted secret often ends with a newline, which
+     cargo-packager cannot decode); it is never printed;
+   - `cargo xtask release verify` checks every file against `crates/update/keys/release.pub` and
+     `RELEASE_KEY_ID`, and that its signature has a signing time and names the tag's version;
+   - `cargo xtask release manifest` writes `latest.json` (the macOS and Windows update packages,
+     their URLs in this release, their signatures, the release notes), refusing a repository
+     that is not the one the app reads its updates from;
+   - `actions/attest-build-provenance` attests every file, `latest.json` and the signatures
+     included;
+   - everything is attached to the draft, which is published as the latest release: that is what
+     the app's endpoint serves.
+
+Every command checks that the tag is `v` and the workspace's version.
+
+### A dry run
+
+Run the workflow by hand (Actions, *Release*, *Run workflow*, on any branch, or
+`gh workflow run release.yml --ref <branch>`): the same builds and checks, then the files are
+signed with the end-to-end test key, verified against it, given a `latest.json`, and kept as the
+workflow artifact `release-dry-run`. It uses no environment and no secret, attests nothing and
+touches no release. On a fork, a `v*` tag builds and checks the packages and publishes nothing.
+
+### Code signing and notarization
+
+macOS notarization and Windows code signing need certificates the project does not have yet; the
+workflow has neither. They belong to the `package` job's *Package* step, as cargo-packager
+configuration (`[package.metadata.packager.macos] signing-identity`,
+`[package.metadata.packager.windows]`'s certificate or sign command) and variables of that step:
+
+- macOS: `APPLE_CERTIFICATE` (the Developer ID Application certificate, base64 `.p12`) and
+  `APPLE_CERTIFICATE_PASSWORD`, imported by cargo-packager; for notarization, `APPLE_API_KEY`,
+  `APPLE_API_ISSUER` and `APPLE_API_KEY_PATH` (an App Store Connect key), or `APPLE_ID`,
+  `APPLE_PASSWORD` and `APPLE_TEAM_ID`;
+- Windows: the certificate, or the credentials of the signing service the sign command calls.
+
+The job then needs an environment holding those secrets. Code signing happens before the
+packages are signed for the updater, so the minisign signatures cover the signed packages.
+
+## Verifying a download
+
+Every file of a release has a minisign signature (`<file>.sig`, base64-encoded as cargo-packager
+writes it) by the release key, and a build provenance attestation.
+
+```sh
+# The release key (from the repository, or crates/update/keys/release.pub of a checkout).
+curl -fsSLO https://raw.githubusercontent.com/axel7083/gargouille/main/crates/update/keys/release.pub
+base64 -d < release.pub > release.minisign.pub      # key id 55495E00C5E4DEA7
+file=gargouille_0.2.0_x64-setup.exe
+base64 -d < "$file.sig" > "$file.minisig"
+minisign -V -p release.minisign.pub -m "$file" -x "$file.minisig"
+# Signature and comment signature verified
+# Trusted comment: timestamp:…	file:gargouille_0.2.0_x64-setup.exe	version:0.2.0
+
+# Built by this repository's release workflow, from the tag:
+gh attestation verify "$file" --repo axel7083/gargouille \
+  --signer-workflow axel7083/gargouille/.github/workflows/release.yml --source-ref refs/tags/v0.2.0
+```

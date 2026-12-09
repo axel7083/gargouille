@@ -16,6 +16,9 @@ pub struct Build {
     pub profile: Option<String>,
     /// `--features` of the `gargouille` crate.
     pub features: Option<String>,
+    /// `--formats` of cargo-packager: `app` on macOS (`app,dmg` for a release), `nsis` on
+    /// Windows when absent.
+    pub formats: Option<String>,
     /// The workspace to build; the current one when absent.
     pub workspace: Option<PathBuf>,
     /// The target directory; the workspace's when absent.
@@ -26,7 +29,7 @@ pub struct Build {
 }
 
 impl Build {
-    /// Reads `--profile <name>` and `--features <list>`.
+    /// Reads `--profile <name>`, `--features <list>` and `--formats <list>`.
     pub fn parse(args: &[&str]) -> Result<Self> {
         let mut build = Self::default();
         let mut args = args.iter();
@@ -35,7 +38,8 @@ impl Build {
             match *arg {
                 "--profile" => build.profile = Some((*value?).to_owned()),
                 "--features" => build.features = Some((*value?).to_owned()),
-                other => bail!("unknown argument {other}: expected --profile or --features"),
+                "--formats" => build.formats = Some((*value?).to_owned()),
+                other => bail!("unknown argument {other}: expected --profile, --features or --formats"),
             }
         }
         Ok(build)
@@ -86,6 +90,7 @@ pub fn package(build: &Build) -> Result<Package> {
     } else {
         bail!("Linux ships as a Flatpak only (docs/packaging.md)");
     };
+    let format = build.formats.as_deref().unwrap_or(format);
     let mut metadata = MetadataCommand::new();
     if let Some(workspace) = &build.workspace {
         metadata.current_dir(workspace);
@@ -143,8 +148,9 @@ pub fn package(build: &Build) -> Result<Package> {
 }
 
 /// Installs the cargo-packager CLI from the revision the updater library is pinned to, unless
-/// it is already installed: packages must be signed by the same code that verifies them.
-fn install_packager(metadata: &Metadata) -> Result<()> {
+/// it is already installed: packages must be signed by the same code that verifies them. The
+/// signing key's variables are kept from the build: its build scripts are not ours.
+pub(crate) fn install_packager(metadata: &Metadata) -> Result<()> {
     let source = metadata
         .packages
         .iter()
@@ -171,6 +177,8 @@ fn install_packager(metadata: &Metadata) -> Result<()> {
         // Its warnings are not ours to fix: CI denies warnings for our code
         // (`CARGO_BUILD_WARNINGS=deny` from the toolchain action).
         .env("CARGO_BUILD_WARNINGS", "allow")
+        .env_remove("CARGO_PACKAGER_SIGN_PRIVATE_KEY")
+        .env_remove("CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD")
         .status()
         .context("running cargo install")?;
     ensure!(status.success(), "could not install cargo-packager {rev}");
@@ -219,9 +227,10 @@ mod tests {
 
     #[test]
     fn arguments_are_parsed_and_unknown_ones_refused() {
-        let build = Build::parse(&["--profile", "ci", "--features", "e2e-key"]).unwrap();
+        let build = Build::parse(&["--profile", "ci", "--features", "e2e-key", "--formats", "app,dmg"]).unwrap();
         assert_eq!(build.profile.as_deref(), Some("ci"));
         assert_eq!(build.features.as_deref(), Some("e2e-key"));
+        assert_eq!(build.formats.as_deref(), Some("app,dmg"));
         assert!(Build::parse(&["--release"]).is_err());
         assert!(Build::parse(&["--profile"]).is_err());
     }

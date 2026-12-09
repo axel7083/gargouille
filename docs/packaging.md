@@ -2,7 +2,7 @@
 
 | OS | Package | Built by | Updated by |
 |---|---|---|---|
-| macOS (15+) | `Gargouille.app` | cargo-packager, format `app` | the app ([updates](updates.md)) |
+| macOS (15+) | `Gargouille.app` (and a `.dmg` in releases) | cargo-packager, formats `app` and `dmg` | the app ([updates](updates.md)) |
 | Windows | NSIS installer, per user (no administrator rights) | cargo-packager, format `nsis` | the app |
 | Linux | Flatpak `dev.gargouille.Gargouille`, without the updater | `cargo xtask flatpak` | Flatpak |
 
@@ -10,10 +10,11 @@
 cargo xtask package                       # dev profile
 cargo xtask package --profile release     # what a release ships
 cargo xtask package --profile ci          # what CI builds
+cargo xtask package --profile release --formats app,dmg   # macOS, with the disk image
 ```
 
 `cargo xtask package` builds the `gargouille` binary with the given profile and features, then
-runs `cargo packager` on it; the package lands in `target/packages/<profile directory>/`. The
+runs `cargo packager` on it (formats `app` on macOS and `nsis` on Windows, unless `--formats`); the package lands in `target/packages/<profile directory>/`. The
 configuration is `[package.metadata.packager]` in `crates/gargouille/Cargo.toml`.
 
 ## The Flatpak
@@ -54,7 +55,8 @@ that revision's CLI writes. `cargo xtask package` reads the revision from `Cargo
 
 With `CARGO_PACKAGER_SIGN_PRIVATE_KEY` (and `…_PASSWORD`) set, cargo-packager signs each
 package; the release key's secrets are in the GitHub Environment `release`
-([updates](updates.md#the-release-key)).
+([updates](updates.md#the-release-key)). A release signs its files afterwards, with
+`cargo packager signer sign` ([releasing](releasing.md#the-release-workflow)).
 
 ## No AppImage
 

@@ -52,7 +52,8 @@ The packages are described in [packaging](packaging.md).
   protected), backed up offline. Its public half is `crates/update/keys/release.pub`.
 - The private key and its password are the secrets `CARGO_PACKAGER_SIGN_PRIVATE_KEY` and
   `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD` of the GitHub Environment `release`, which only the
-  release workflow uses. Pull requests never see them.
+  release workflow uses, in the one step that signs ([releasing](releasing.md#the-release-workflow)).
+  Pull requests never see them.
 - **Losing it** means installed copies can no longer be updated.
 
 ### Rotating the release key

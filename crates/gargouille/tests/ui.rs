@@ -644,6 +644,7 @@ fn setup_with_git(
         providers: dir.0.join("providers.toml"),
         database: dir.0.join("gargouille.db"),
         ui_state: dir.0.join("state").join("ui.toml"),
+        notifications: dir.0.join("notifications.toml"),
         kinds: vec![Arc::new(FakeKind(Arc::clone(fake)))],
         vault: Arc::new(FakeVault::default()),
         llm: Arc::new(FakeLlm::default()),
@@ -2667,6 +2668,197 @@ fn quit_is_bound_to_the_platform_shortcut(cx: &mut TestAppContext) {
     assert!(bound, "Quit has no key binding");
 }
 
+// ----- background mode (#99) -----
+
+/// The user closes the main window, as its close button does: `true` when it closed (the
+/// platform removes it then, as the test platform does not).
+fn close_window(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+    let closes = gpui_kit::VisualTestContext::from_window(window, cx).simulate_close();
+    if closes {
+        cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    }
+    cx.run_until_parked();
+    closes
+}
+
+/// What runs, window or not.
+fn background(cx: &mut TestAppContext) -> gpui_kit::Entity<gargouille::background::Background> {
+    cx.update(|cx| gargouille::background::Background::global(cx).expect("Gargouille runs"))
+}
+
+/// The main window, while it is open.
+fn main_window(cx: &mut TestAppContext) -> Option<AnyWindowHandle> {
+    let background = background(cx);
+    cx.update(|cx| background.read(cx).window())
+}
+
+/// Whether the engine still runs.
+fn engine_runs(cx: &mut TestAppContext) -> bool {
+    let background = background(cx);
+    cx.update(|cx| background.read(cx).engine().is_some())
+}
+
+/// The dialog on top: its painted text.
+fn dialog_text(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        painted(window)
+    })
+    .unwrap()
+}
+
+/// `notifications.toml` as written.
+fn notifications_file(dir: &TempDir) -> String {
+    std::fs::read_to_string(dir.0.join("notifications.toml")).unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn the_first_close_asks_and_keep_running_keeps_syncing_and_telling(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let engine = engine(cx, &workspace);
+
+    assert!(!close_window(cx, window), "the first close asks first");
+    let asked = dialog_text(cx, window);
+    assert!(asked.contains("Keep Gargouille running?"), "{asked}");
+    assert!(asked.contains("Settings › Notifications can change it."), "{asked}");
+    cx.update_window(window, |_, window, cx| {
+        let remember = window.find("close-remember");
+        assert_eq!(remember.label(), Some("Don't ask again"));
+        assert_eq!(remember.checked(), Some(true), "remembered by default");
+        window.click(dialog_action(1), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(main_window(cx), None, "the window closed");
+    assert!(engine_runs(cx), "Gargouille keeps running");
+    assert!(
+        notifications_file(&dir).contains("on_close = \"keep-running\""),
+        "remembered: {}",
+        notifications_file(&dir)
+    );
+
+    // Still syncing, and telling: no window to be in.
+    fresh_entry(&fake, 4);
+    engine.sync_now();
+    wait_posted(cx, 1);
+    assert_eq!(posted(cx), [("Needs you".to_owned(), "Change 4".to_owned())]);
+
+    // A click opens a window, on the item.
+    click_posted(cx);
+    let mut reopened = None;
+    for _ in 0..500 {
+        cx.run_until_parked();
+        reopened = main_window(cx);
+        if reopened.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let reopened = reopened.expect("a window opened");
+    wait_until(cx, reopened, |window, _| window.try_find("item-done").is_some());
+    assert_eq!(tabs(cx, reopened), [("acme/widget#4".to_owned(), true)], "on its tab");
+
+    // Remembered: closing again does not ask.
+    assert!(close_window(cx, reopened), "closes at once");
+    assert_eq!(main_window(cx), None);
+    assert!(engine_runs(cx));
+}
+
+#[gpui_kit::test]
+fn the_first_close_unticked_asks_again(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+
+    assert!(!close_window(cx, window));
+    cx.update_window(window, |_, window, cx| {
+        window.click("close-remember", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("close-remember").checked(), Some(false));
+        window.click(dialog_action(1), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(main_window(cx), None, "the window closed");
+    assert_eq!(notifications_file(&dir), "", "nothing remembered");
+
+    let background = background(cx);
+    let opening = cx.update(|cx| gargouille::background::Background::show_window(&background, cx));
+    cx.run_until_parked();
+    let (window, _) = futures::FutureExt::now_or_never(opening).unwrap().unwrap();
+    assert!(!close_window(cx, window), "asks again");
+}
+
+#[gpui_kit::test]
+fn with_background_mode_off_closing_quits(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("notifications.toml"), "version = 1\non_close = \"quit\"\n").unwrap();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+
+    close_window(cx, window);
+    assert!(!engine_runs(cx), "quitting stops the engine");
+}
+
+#[gpui_kit::test]
+fn quitting_with_nothing_working_quits_at_once(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+
+    cx.dispatch_action(window, Quit);
+    cx.run_until_parked();
+    assert!(!engine_runs(cx), "quit");
+}
+
+#[gpui_kit::test]
+fn quitting_while_an_agent_works_asks_first(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let model = session_model(cx, &workspace, key);
+    send(cx, window, &workspace, key, "permission-wait");
+    permission_request(cx, window, &model);
+    let background = background(cx);
+    wait_until(cx, window, |_, cx| background.read(cx).working(cx).len() == 1);
+
+    cx.dispatch_action(window, Quit);
+    cx.run_until_parked();
+    let asked = dialog_text(cx, window);
+    assert!(asked.contains("1 agent is working"), "{asked}");
+    assert!(asked.contains("Quitting stops it:"), "{asked}");
+    assert!(engine_runs(cx), "not before the user says so");
+
+    // Keep running in the background: the window closes, the agent goes on.
+    cx.update_window(window, |_, window, cx| window.click(dialog_action(1), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(main_window(cx), None, "the window closed");
+    assert!(engine_runs(cx), "still running");
+
+    // From the tray, with no window: it opens to ask.
+    cx.update(gargouille::background::Background::quit);
+    let mut asking = None;
+    for _ in 0..500 {
+        cx.run_until_parked();
+        asking = main_window(cx);
+        if asking.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let asking = asking.expect("the window opens to ask");
+    wait_until(cx, asking, |window, _| painted(window).contains("1 agent is working"));
+    cx.update_window(asking, |_, window, cx| window.click(dialog_action(0), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!engine_runs(cx), "quit anyway");
+}
+
 /// The system notifications posted so far: their titles and bodies.
 fn posted(cx: &mut TestAppContext) -> Vec<(String, String)> {
     cx.run_until_parked();
@@ -3336,8 +3528,10 @@ fn the_list_width_is_stored_and_read_at_start(cx: &mut TestAppContext) {
     let width: f32 = width.trim().trim_start_matches("side_panel_width = ").parse().unwrap();
     assert!((width - dragged.0).abs() < 0.01, "{written}");
 
-    // The next start reads it: another window, on a file a previous run left.
+    // The next window reads it: closed, then opened again on a file a previous run left.
     std::fs::write(ui_state_file(&dir), "version = 1\nside_panel_width = 25.0\n").unwrap();
+    cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
     let next = open(cx, setup);
     wait_until(cx, next, |window, _| window.try_find("inbox-empty").is_some());
     assert_eq!(cx.update(|cx| SidePanelWidth::get(cx)), Rems(25.0));

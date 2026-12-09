@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use etcetera::app_strategy::{AppStrategy as _, AppStrategyArgs, choose_native_strategy};
 
 mod install;
+pub mod instance;
 mod programs;
 mod secrets;
 

@@ -157,6 +157,13 @@ the file from loading). A role whose own model is left out (an unknown provider 
 its calls never go to `default` instead, which may be another provider (a paid one, for a role
 kept on this machine).
 
+With a `brief` model, the open items that need you get a brief: what it is about now, why it is
+yours, the actions worth a click (only what the item's source offers: never a comment or a review
+in your name), and where it belongs. The item's text goes to that model, with what its users wrote
+marked as data rather than instructions. An item is briefed again only when it changes, at most 4
+a round and 200 a day; without a `brief` model (nor `default`), the rules alone say why an item is
+there, and nothing is sent.
+
 An entry names its `provider` (an id above) and its `model` (as the provider lists it in that
 form). `form` (`"openai"` or `"anthropic"`) says which of the provider's forms to ask in; without
 it, the first one recorded (OpenAI's when it speaks both: say `form` for a model only one form

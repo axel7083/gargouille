@@ -1,0 +1,136 @@
+//! Briefs and their outcomes: each item's latest brief, the earlier ones kept, a model's brief
+//! replaced with nothing done recorded as ignored, what the user did recorded and told.
+
+use gargouille_model::{ItemKey, Timestamp};
+
+use super::{TempDir, open};
+use crate::{Change, Entity, NewBrief, NewLlmCall, Store, WrittenRow};
+
+fn key(number: u64) -> ItemKey {
+    ItemKey::change("fake", "example.com", "acme/widget", number)
+}
+
+fn brief(number: u64, fingerprint: &str, written: bool, at: i64) -> NewBrief {
+    NewBrief {
+        item: key(number),
+        version: Timestamp(100),
+        fingerprint: fingerprint.into(),
+        rule: Some("checks_failed".into()),
+        group: Some("needs_you".into()),
+        actions: "[]".into(),
+        written: written.then(|| WrittenRow {
+            title: "Checks failed".into(),
+            body: "The lint fails.".into(),
+            why: "Why it is here: your change.".into(),
+            prompt_version: "brief-1".into(),
+            provider: "company".into(),
+            model: "claude-haiku-5-5".into(),
+        }),
+        call: None,
+        failure: None,
+        rejected: None,
+        at: Timestamp(at),
+    }
+}
+
+fn put(store: &Store, brief: &NewBrief) -> i64 {
+    store.write(|w| w.put_brief(brief)).unwrap().0
+}
+
+#[test]
+fn the_latest_brief_of_each_item_is_its_brief_and_its_item_is_told() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    put(&store, &brief(1, "a", false, 1));
+    let (second, commit) = store.write(|w| w.put_brief(&brief(1, "b", true, 2))).unwrap();
+    put(&store, &brief(2, "c", false, 3));
+    assert_eq!(
+        commit.changes,
+        [Change {
+            entity: Entity::ItemState,
+            key: key(1).to_string(),
+            from_seq: None
+        }]
+    );
+
+    let latest = store.read(|r| r.latest_briefs()).unwrap();
+    assert_eq!(latest.len(), 2);
+    let one = &latest[&key(1)];
+    assert_eq!((one.id, one.fingerprint.as_str()), (second, "b"));
+    assert_eq!(one.written.as_ref().unwrap().model, "claude-haiku-5-5");
+    assert_eq!(latest[&key(2)].written, None);
+    assert_eq!(store.read(|r| r.brief(&key(1))).unwrap().unwrap().id, second);
+    assert_eq!(store.read(|r| r.brief(&key(3))).unwrap(), None);
+}
+
+#[test]
+fn a_written_brief_replaced_with_nothing_done_was_ignored() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let rules = put(&store, &brief(1, "a", false, 1));
+    let rated = put(&store, &brief(1, "b", true, 2));
+    store
+        .write(|w| w.record_outcome(rated, "up", None, Timestamp(3)))
+        .unwrap();
+    let left = put(&store, &brief(1, "c", true, 4));
+    put(&store, &brief(1, "d", true, 5));
+
+    let kinds = |brief| -> Vec<String> {
+        store
+            .read(|r| r.outcomes(brief))
+            .unwrap()
+            .into_iter()
+            .map(|outcome| outcome.kind)
+            .collect()
+    };
+    assert!(kinds(rules).is_empty(), "the rules wrote nothing to ignore");
+    assert_eq!(kinds(rated), ["up"], "rated: not ignored");
+    assert_eq!(kinds(left), ["ignored"]);
+}
+
+#[test]
+fn an_outcome_is_recorded_with_its_detail_and_needs_a_brief() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let id = put(&store, &brief(1, "a", true, 1));
+    let ((), commit) = store
+        .write(|w| w.record_outcome(id, "accepted", Some("rerun_failed"), Timestamp(2)))
+        .unwrap();
+    assert_eq!(commit.changes[0].key, key(1).to_string());
+    let outcomes = store.read(|r| r.outcomes(id)).unwrap();
+    assert_eq!(outcomes[0].detail.as_deref(), Some("rerun_failed"));
+    assert_eq!(outcomes[0].at, Timestamp(2));
+    assert!(
+        store
+            .write(|w| w.record_outcome(id + 1, "up", None, Timestamp(3)))
+            .is_err()
+    );
+}
+
+#[test]
+fn the_calls_of_a_role_are_counted_since_a_time() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let attempt = |at, role: &str| NewLlmCall {
+        at: Timestamp(at),
+        role: role.into(),
+        provider: "company".into(),
+        form: "anthropic".into(),
+        model: "m".into(),
+        mode: "schema".into(),
+        input_tokens: None,
+        output_tokens: None,
+        duration_ms: 1,
+        outcome: "ok".into(),
+        error: None,
+    };
+    for attempts in [
+        vec![attempt(10, "brief"), attempt(11, "brief")],
+        vec![attempt(20, "brief")],
+        vec![attempt(30, "suggestion")],
+        vec![attempt(5, "brief")],
+    ] {
+        store.write(|w| w.record_llm_call(&attempts)).unwrap();
+    }
+    assert_eq!(store.read(|r| r.llm_calls_since("brief", Timestamp(10))).unwrap(), 2);
+}

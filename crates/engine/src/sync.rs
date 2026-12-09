@@ -9,7 +9,7 @@ use gargouille_source::{Auth, Error as SourceError, FeedConfig, FeedState, Poll,
 use gargouille_store::{FeedCursor, StillFailing, Tier};
 
 use crate::tokens::{TokenStore, Tokens};
-use crate::{Notification, Shared, details, inbox};
+use crate::{Notification, Shared, briefs, details, inbox};
 
 /// The longest wait after repeated failures.
 const MAX_BACKOFF: Duration = Duration::from_mins(30);
@@ -77,6 +77,7 @@ async fn run_details(shared: Arc<Shared>) {
             () = tokio::time::sleep(shared.poll_interval) => {}
         }
         details::round(&shared, Instant::now()).await;
+        briefs::round(&shared).await;
     }
 }
 
@@ -90,6 +91,7 @@ pub(crate) async fn once(shared: &Arc<Shared>) {
     }))
     .await;
     details::round(shared, Instant::now()).await;
+    briefs::round(shared).await;
 }
 
 fn connector(shared: &Shared, feed: &FeedConfig) -> Option<Arc<dyn gargouille_source::Connector>> {

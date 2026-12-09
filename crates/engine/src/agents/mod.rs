@@ -37,7 +37,7 @@
 //! Nothing here depends on which agent it is: what one needs is in its configuration.
 
 mod config;
-mod context;
+pub(crate) mod context;
 mod file;
 mod route;
 mod transcript;

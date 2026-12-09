@@ -36,6 +36,7 @@
 
 mod agents;
 mod attention;
+mod briefs;
 mod config;
 mod details;
 mod fetch;
@@ -74,7 +75,9 @@ pub use agents::{
     AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, DETAILS_WAIT, MAX_CONTEXT_BYTES, NewAgent, agent_route,
 };
 pub use attention::{Attention, Facts, ReviewFacts, Why, attention, care};
+pub use briefs::{BriefText, ItemBrief};
 pub use config::{SOURCES_VERSION, SourcesConfig};
+pub use gargouille_brief::{Group as BriefGroup, Outcome as BriefOutcome, Rule as BriefRule, Suggested};
 pub use gargouille_llm::{
     ApiForm, ApiKey, CallError, Connect, FormTest, HttpConnect, ModelChoice, Models, NewProvider, PROVIDERS_VERSION,
     Prompt, ProviderConfig, ProviderTest, ProvidersConfig, Role, Schema, normalize_url,
@@ -82,7 +85,7 @@ pub use gargouille_llm::{
 pub use gargouille_model::agent::AgentFailure;
 /// Finding the items a text names.
 pub use gargouille_source::{Container, Found, ReferenceContext, SourceHost};
-pub use gargouille_store::{Change, Commit, Entity as Changed, LlmCallRow, NewPrice, Origin, SpendRow};
+pub use gargouille_store::{Change, Commit, Entity as Changed, LlmCallRow, NewPrice, Origin, OutcomeRow, SpendRow};
 pub use git::{GitOptions, REPOSITORIES_FRESH};
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
@@ -383,6 +386,8 @@ pub(crate) struct Shared {
     logins: details::Logins,
     /// Wakes the background reads of details: a feed was read.
     details_wake: tokio::sync::Notify,
+    /// Held by a round of briefs: rounds started together run one after the other.
+    briefs_round: tokio::sync::Mutex<()>,
     /// Items updated before this were known before the engine started: no notification for them.
     /// A few minutes before the start: forges stamp to the second, and their clock and ours differ.
     started_at: Timestamp,
@@ -522,6 +527,7 @@ impl Engine {
             background: std::sync::atomic::AtomicBool::new(false),
             details: details::Schedule::default(),
             details_wake: tokio::sync::Notify::new(),
+            briefs_round: tokio::sync::Mutex::new(()),
             started_at: Timestamp(Timestamp::now().0 - NOTIFY_GRACE_MS),
             connection_locks: std::sync::Mutex::default(),
             fetches: fetch::Fetches::default(),
@@ -640,9 +646,17 @@ impl Engine {
 
     /// Reads `key`'s details from its source and stores them; a change is published when they
     /// differ from the cached ones. The open items that need the user are also read in the
-    /// background, on each sync round (see [`Connector::refresh_every`]).
+    /// background, on each sync round (see [`Connector::refresh_every`]); the briefs due are
+    /// written after.
     pub fn refresh_details(&self, key: ItemKey) -> Handle<()> {
-        self.spawn(move |shared| Box::pin(async move { refresh_details(&shared, key).await }))
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                refresh_details(&shared, key).await?;
+                // What the details say may change the brief: briefed in the background.
+                tokio::spawn(async move { briefs::round(&shared).await });
+                Ok(())
+            })
+        })
     }
 
     /// Resolves once every connection was tried: connected, or its error is in [`Engine::status`].
@@ -797,6 +811,19 @@ impl Engine {
     /// Performs `action` on `key` at its source, with the write token, logged.
     pub fn perform(&self, key: ItemKey, action: Action, origin: Origin) -> Handle<Receipt> {
         self.spawn(move |shared| writes::perform(shared, key, action, origin, None))
+    }
+
+    /// Records what the user did with brief `brief` ([`ItemBrief::id`]): clicked one of its
+    /// actions, rated it, moved its item elsewhere. The change is published as its item's.
+    pub fn record_outcome(&self, brief: i64, outcome: BriefOutcome) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(async move { briefs::record_outcome(&shared, brief, outcome).await }))
+    }
+
+    /// What the user did with brief `brief`, in order.
+    pub fn outcomes(&self, brief: i64) -> Handle<Vec<OutcomeRow>> {
+        self.spawn(move |shared| {
+            Box::pin(async move { shared.store(move |store| store.read(|r| r.outcomes(brief))).await })
+        })
     }
 
     /// Reads every feed now instead of waiting.

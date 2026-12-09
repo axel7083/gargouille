@@ -80,8 +80,10 @@ pub struct Row {
     pub state: ItemState,
     /// Whether it needs the user.
     pub care: Care,
-    /// The line under the title: where it is, and why it is here.
+    /// The line under the title: where it is, and why it is here when it has no brief.
     pub meta: SharedString,
+    /// What its brief says, after `meta`: the model's title, or what the rules found.
+    pub brief: Option<SharedString>,
     /// Marked done.
     pub done: bool,
 }
@@ -89,12 +91,9 @@ pub struct Row {
 impl Row {
     fn from_inbox(engine: &Engine, row: &InboxRow) -> Self {
         let item = &row.item;
-        let place = engine.reference(&item.key);
-        let meta = match row.why_name() {
-            Some(why) => format!("{place} · {}", text(&format!("reason.{why}"))),
-            None => place.clone(),
-        };
+        let (meta, brief) = subtitle(&engine.reference(&item.key), row);
         Self {
+            brief,
             key: item.key.clone(),
             title: item.title.clone().into(),
             item_type: item.item_type,
@@ -104,6 +103,25 @@ impl Row {
             done: row.done,
         }
     }
+}
+
+/// The line under a row's title: where it is (`place`), then why it is here. With a brief, why is
+/// the brief's (its title, or what the rules found), apart: it takes what room is left; without
+/// one, why the rules gave the item its care follows the place.
+fn subtitle(place: &str, row: &InboxRow) -> (String, Option<SharedString>) {
+    let brief = row.brief.as_ref().and_then(|brief| match (&brief.written, brief.rule) {
+        (Some(written), _) => Some(SharedString::from(written.title.clone())),
+        (None, Some(rule)) => Some(text(&format!("brief.rule.{}", rule.as_str()))),
+        (None, None) => None,
+    });
+    if brief.is_some() {
+        return (place.to_owned(), brief);
+    }
+    let meta = match row.why_name() {
+        Some(why) => format!("{place} · {}", text(&format!("reason.{why}"))),
+        None => place.to_owned(),
+    };
+    (meta, None)
 }
 
 /// A list kept current: the inbox, and the inbox searched. Views observe it.
@@ -1459,6 +1477,73 @@ mod tests {
             entity: Changed::Transcript,
             key: key.to_string(),
             from_seq,
+        }
+    }
+
+    fn inbox_row(brief: Option<gargouille_engine::ItemBrief>) -> InboxRow {
+        use gargouille_model::{Item, Reason};
+        InboxRow {
+            item: Item {
+                key: ItemKey::change("fake", "example.com", "acme/widget", 1),
+                connection: "fake".into(),
+                item_type: ItemType::PullRequest,
+                title: "Change".into(),
+                state: ItemState::Open,
+                url: "https://example.com/acme/widget/pull/1".into(),
+                author: None,
+                author_is_bot: false,
+                created_at: None,
+                updated_at: Timestamp(1),
+                labels: Vec::new(),
+                ext: None,
+            },
+            care: Care::NeedsMe,
+            reason: Some(Reason::ReviewRequested),
+            why: None,
+            unread: false,
+            done: false,
+            feeds: Vec::new(),
+            by_me: false,
+            brief,
+        }
+    }
+
+    #[test]
+    fn a_rows_line_says_its_brief_then_its_rule_then_its_reason() {
+        use gargouille_engine::{BriefRule, BriefText, ItemBrief};
+
+        let brief = |rule, written: Option<&str>| ItemBrief {
+            id: 1,
+            rule,
+            group: None,
+            actions: Vec::new(),
+            written: written.map(|title| BriefText {
+                title: title.into(),
+                body: String::new(),
+                why: String::new(),
+                model: "m".into(),
+            }),
+            at: Timestamp(1),
+        };
+        let said = |row: &InboxRow| {
+            let (meta, brief) = subtitle("a#1", row);
+            (meta, brief.map(|brief| brief.to_string()))
+        };
+        assert_eq!(said(&inbox_row(None)), ("a#1 · review requested".into(), None));
+        assert_eq!(
+            said(&inbox_row(Some(brief(Some(BriefRule::ApprovalReset), None)))),
+            ("a#1".into(), Some("your approval was reset by a push".into()))
+        );
+        assert_eq!(
+            said(&inbox_row(Some(brief(
+                Some(BriefRule::ApprovalReset),
+                Some("Approve again: one tag moved")
+            )))),
+            ("a#1".into(), Some("Approve again: one tag moved".into()))
+        );
+        for rule in BriefRule::ALL {
+            let key = format!("brief.rule.{}", rule.as_str());
+            assert_ne!(crate::text(&key).as_ref(), key, "no text for {key}");
         }
     }
 

@@ -9,12 +9,12 @@
 mod actions;
 mod sections;
 
-use gargouille_engine::{Engine, ItemView, Origin};
+use gargouille_engine::{BriefOutcome, Engine, ItemView, Origin};
 use gargouille_model::{Action, ItemState, ItemType, Section, SourceIdentity, Timestamp};
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
-    Alert, AlertDialog, AlertVariant, Button, ButtonVariant, CommentEditor, CommentEditorEvent, CommentEditorState,
-    IconName, ItemHeader, ItemMark, Label, LabelTag, StateTag, open_alert_dialog,
+    Alert, AlertDialog, AlertVariant, Brief, Button, ButtonVariant, CommentEditor, CommentEditorEvent,
+    CommentEditorState, IconName, ItemHeader, ItemMark, Label, LabelTag, StateTag, open_alert_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -179,6 +179,88 @@ struct Shown {
     parts: Vec<Part>,
     /// What its source lets a click do.
     actions: Vec<ActionShown>,
+    /// What the model wrote of it, when it did.
+    brief: Option<BriefShown>,
+}
+
+/// An item's brief, in the words its card takes.
+#[derive(Debug, Clone)]
+struct BriefShown {
+    /// Its id, for what the user does with it.
+    id: i64,
+    title: SharedString,
+    body: SharedString,
+    why: SharedString,
+    /// When it was written: "brief · 20 min ago".
+    meta: SharedString,
+    /// Who sees it and who wrote it.
+    provenance: SharedString,
+    /// What it suggests, each as the panel offers it.
+    actions: Vec<(SuggestedShown, bool)>,
+}
+
+/// A suggested action, as a click does it.
+#[derive(Debug, Clone)]
+enum SuggestedShown {
+    /// The item's own Done.
+    Done,
+    /// An action of its source, as the panel offers it.
+    Action(ActionShown),
+}
+
+impl SuggestedShown {
+    fn label(&self) -> SharedString {
+        match self {
+            Self::Done => text("item.done"),
+            Self::Action(action) => action.label.clone(),
+        }
+    }
+
+    /// Its name, recorded when it is clicked.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Done => Action::MarkDone.name(),
+            Self::Action(action) => action.actions.first().map_or("", Action::name),
+        }
+    }
+}
+
+impl BriefShown {
+    /// The brief of `view`'s item, when the model wrote one: its suggestions those of `offered`
+    /// (what the panel offers now) they name, a suggestion it no longer offers left out.
+    fn new(view: &ItemView, offered: &[ActionShown], now: Timestamp) -> Option<Self> {
+        let brief = view.row.brief.as_ref()?;
+        let written = brief.written.as_ref()?;
+        let actions = brief
+            .actions
+            .iter()
+            .filter_map(|suggested| {
+                let shown = if suggested.actions == [Action::MarkDone] {
+                    (!view.row.done).then_some(SuggestedShown::Done)
+                } else {
+                    offered
+                        .iter()
+                        .find(|shown| shown.actions == suggested.actions && !shown.disabled)
+                        .cloned()
+                        .map(SuggestedShown::Action)
+                }?;
+                Some((shown, suggested.primary))
+            })
+            .collect();
+        Some(Self {
+            id: brief.id,
+            title: written.title.clone().into(),
+            body: written.body.clone().into(),
+            why: written.why.clone().into(),
+            meta: rust_i18n::t!("brief.meta", time = short_time(brief.at, now))
+                .into_owned()
+                .into(),
+            provenance: rust_i18n::t!("brief.provenance", model = written.model.as_str())
+                .into_owned()
+                .into(),
+            actions,
+        })
+    }
 }
 
 impl Shown {
@@ -186,10 +268,12 @@ impl Shown {
         let item = &view.row.item;
         let sections = view.sections.as_deref().unwrap_or_default();
         let reference = engine.reference(&item.key);
+        let actions = actions::shown(&view.actions, sections, &reference);
         Self {
+            brief: BriefShown::new(view, &actions, now),
             item_type: item.item_type,
             state: item.state,
-            actions: actions::shown(&view.actions, sections, &reference),
+            actions,
             reference: reference.into(),
             title: item.title.clone().into(),
             state_word: text(&format!("state.{}", item.state.as_str())),
@@ -440,6 +524,80 @@ impl ItemPanel {
             });
         }));
         cx.notify();
+    }
+
+    /// The brief of its item, for the top of the conversation column, when the model wrote one:
+    /// its suggested actions performed as the panel performs them (the outward ones asked
+    /// first), 👍 and 👎 at its foot; what the user does with it is recorded.
+    #[must_use]
+    pub fn brief(panel: &Entity<Self>, cx: &gpui_kit::App) -> Option<Brief> {
+        let shown = panel.read(cx).shown.as_ref()?.brief.clone()?;
+        let rate = |up: bool| {
+            let panel = panel.downgrade();
+            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
+                let _ = panel.update(cx, |panel, cx| panel.rate_brief(up, cx));
+            }
+        };
+        let mut card = Brief::new("brief", text("brief.author"), shown.title.clone())
+            .meta(shown.meta.clone())
+            .summary(shown.body.clone())
+            .why(shown.why.clone())
+            .provenance(shown.provenance.clone())
+            .rating(text("brief.up"), text("brief.down"), rate(true), rate(false));
+        for (index, (suggested, primary)) in shown.actions.iter().enumerate() {
+            let panel = panel.downgrade();
+            let label = suggested.label();
+            card = card.action(label, *primary, move |_, window, cx| {
+                let _ = panel.update(cx, |panel, cx| panel.accept_brief(index, window, cx));
+            });
+        }
+        Some(card)
+    }
+
+    /// The user clicked the brief's suggestion `index`: recorded, then done as its button in the
+    /// panel does it.
+    fn accept_brief(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(brief) = self.shown.as_ref().and_then(|shown| shown.brief.clone()) else {
+            return;
+        };
+        let Some((suggested, _)) = brief.actions.get(index).cloned() else {
+            return;
+        };
+        self.record(brief.id, BriefOutcome::Accepted(suggested.name().to_owned()), cx);
+        match suggested {
+            SuggestedShown::Done => self.toggle_done(cx),
+            SuggestedShown::Action(action) => self.act(&action, window, cx),
+        }
+    }
+
+    /// The user rated the brief: 👍 (`up`) or 👎.
+    fn rate_brief(&mut self, up: bool, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.brief.as_ref())
+            .map(|brief| brief.id)
+        else {
+            return;
+        };
+        self.record(id, if up { BriefOutcome::Up } else { BriefOutcome::Down }, cx);
+        self.notice = Some(text("brief.rated"));
+        cx.notify();
+    }
+
+    /// Records `outcome` of brief `id`; a failure is only logged: it never stands in the way.
+    fn record(&self, id: i64, outcome: BriefOutcome, cx: &mut Context<Self>) {
+        let call = self.bridge.read(cx).engine().record_outcome(id, outcome);
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "one-shot engine call; a failure is logged, the user's click went on"
+        )]
+        cx.spawn(async move |_, _| {
+            if let Err(error) = call.await {
+                tracing::warn!("cannot record what was done with a brief: {error}");
+            }
+        })
+        .detach();
     }
 
     /// Performs `action`'s writes, after asking when it is an outward one.

@@ -418,22 +418,19 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Records that a request through `connection` failed with `error`. When it could not be
-    /// reached (`offline`), `offline_since` keeps the first failure; the quota and login stay.
+    /// Records that a request through `connection` failed with `error`; `offline_since` is since
+    /// when one of its feeds cannot reach it, if one cannot (the engine knows its feeds). The
+    /// quota and login stay.
     ///
     /// # Errors
     ///
     /// When a statement fails.
-    pub fn connection_failed(&mut self, connection: &str, error: &str, offline: bool, now: Timestamp) -> Result<()> {
-        let offline_since = offline.then_some(now.0);
+    pub fn connection_failed(&mut self, connection: &str, error: &str, offline_since: Option<Timestamp>) -> Result<()> {
         let changed = self.transaction.execute(
             "INSERT INTO connection_state (connection, offline_since, last_error, rev) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (connection) DO UPDATE SET
-               offline_since = CASE WHEN ?2 IS NULL THEN NULL ELSE COALESCE(offline_since, ?2) END,
-               last_error = ?3, rev = ?4
-             WHERE (connection_state.offline_since IS NULL) IS NOT (?2 IS NULL)
-                OR connection_state.last_error IS NOT ?3",
-            params![connection, offline_since, error, self.revision.0],
+             ON CONFLICT (connection) DO UPDATE SET offline_since = ?2, last_error = ?3, rev = ?4
+             WHERE connection_state.offline_since IS NOT ?2 OR connection_state.last_error IS NOT ?3",
+            params![connection, offline_since.map(|at| at.0), error, self.revision.0],
         )?;
         if changed > 0 {
             self.touch(Entity::Connection, connection);

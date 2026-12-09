@@ -258,8 +258,12 @@ async fn store_poll(
     };
     let (feed_id, connection) = (feed.id.clone(), feed.connection.clone());
     let quota = poll.quota;
-    // Another feed of the connection may still fail: what it says stays (#57).
+    // Another feed of the connection may still fail: what it says stays (#57). Nothing else
+    // changes the connection's state until this is stored and told.
+    let _connection = shared.connection_lock(&feed.connection).lock_owned().await;
     let still = still_failing(&shared.status.borrow(), &shared.sources.feeds, feed);
+    #[cfg(test)]
+    hold(shared).await;
     let ((), commit) = shared
         .store(move |store| {
             store.write(|w| {
@@ -290,6 +294,27 @@ async fn store_poll(
         }
     });
     Ok(())
+}
+
+/// Tests only: what stops a feed read fine before it stores ([`Shared`]'s `hold_store_poll`):
+/// told once it is there, then waiting to be let go on.
+#[cfg(test)]
+pub(crate) type Hold = (
+    futures::channel::oneshot::Sender<()>,
+    futures::channel::oneshot::Receiver<()>,
+);
+
+#[cfg(test)]
+async fn hold(shared: &Shared) {
+    let held = shared
+        .hold_store_poll
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some((there, go_on)) = held {
+        let _ = there.send(());
+        let _ = go_on.await;
+    }
 }
 
 /// What the other feeds of `feed`'s connection still fail on, if one does: one's error, and since
@@ -325,12 +350,28 @@ async fn record_failure(
         next_poll_at: Some(later(now, wait)),
         ..previous
     };
+    // Nothing else changes the connection's state until this is stored and told (#57).
+    let _connection = shared.connection_lock(&feed.connection).lock_owned().await;
+    // Offline since its first failure to reach it, while it cannot; the connection, while one of
+    // its feeds cannot.
+    let (feed_offline, offline_since) = {
+        let status = shared.status.borrow();
+        let feed_offline = offline.then(|| {
+            status
+                .feeds
+                .get(&feed.id)
+                .and_then(|feed| feed.offline_since)
+                .unwrap_or(now)
+        });
+        let others = still_failing(&status, &shared.sources.feeds, feed).and_then(|(_, since)| since);
+        (feed_offline, feed_offline.into_iter().chain(others).min())
+    };
     let (feed_id, connection, stored_error) = (feed.id.clone(), feed.connection.clone(), message.clone());
     let stored = shared
         .store(move |store| {
             store.write(|w| {
                 w.put_feed_cursor(&feed_id, &connection, &cursor)?;
-                w.connection_failed(&connection, &stored_error, offline, now)
+                w.connection_failed(&connection, &stored_error, offline_since)
             })
         })
         .await;
@@ -340,16 +381,10 @@ async fn record_failure(
     shared.status.send_modify(|status| {
         let feed_status = status.feeds.entry(feed.id.clone()).or_default();
         feed_status.error = Some(message.clone());
-        if offline {
-            feed_status.offline_since.get_or_insert(now);
-        } else {
-            feed_status.offline_since = None;
-        }
+        feed_status.offline_since = feed_offline;
         let connection_status = status.connections.entry(feed.connection.clone()).or_default();
         connection_status.error = Some(message);
-        if offline {
-            connection_status.offline_since.get_or_insert(now);
-        }
+        connection_status.offline_since = offline_since;
     });
 }
 

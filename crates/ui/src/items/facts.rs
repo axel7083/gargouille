@@ -353,6 +353,7 @@ pub struct Comment {
     role: Option<SharedString>,
     time: Option<AnyElement>,
     body: Option<AnyElement>,
+    footer: Option<AnyElement>,
     actions: Vec<AnyElement>,
     size: crate::tokens::ControlSize,
 }
@@ -368,9 +369,16 @@ impl Comment {
             role: None,
             time: None,
             body: None,
+            footer: None,
             actions: Vec::new(),
             size: crate::tokens::ControlSize::Md,
         }
+    }
+
+    /// Who wrote it.
+    #[must_use]
+    pub fn author(&self) -> &SharedString {
+        &self.author
     }
 
     /// Adds an action at the end of its first line (reply, react, its menu), shown while the
@@ -414,6 +422,13 @@ impl Comment {
     #[must_use]
     pub fn body(mut self, body: impl IntoElement) -> Self {
         self.body = Some(body.into_any_element());
+        self
+    }
+
+    /// What goes under the text: its reactions.
+    #[must_use]
+    pub fn footer(mut self, footer: impl IntoElement) -> Self {
+        self.footer = Some(footer.into_any_element());
         self
     }
 }
@@ -490,7 +505,8 @@ impl RenderOnce for Comment {
                             .child(div().flex_1())
                             .children(actions),
                     )
-                    .children(self.body),
+                    .children(self.body)
+                    .children(self.footer),
             ))
         .refine_style(&style)
     }

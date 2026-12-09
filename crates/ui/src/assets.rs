@@ -57,6 +57,9 @@ icon_assets!(
         // Reviewing a change: its folders folded all at once, the comments on its files.
         ChevronsDownUp,
         MessageSquare,
+        // A comment on a whole file; adding a reaction to a comment.
+        MessageSquarePlus,
+        FaceSlightlySmilingPlus,
     ]
 );
 

@@ -94,6 +94,7 @@ const NO_SOURCE: SourceIdentity = SourceIdentity {
     mark: b"<svg xmlns='http://www.w3.org/2000/svg'/>",
     color_light: 0,
     color_dark: 0,
+    reactions: &[],
 };
 
 /// The colour of a label its source gives none: a neutral grey (a value of the data).

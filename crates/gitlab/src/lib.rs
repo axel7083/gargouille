@@ -38,6 +38,24 @@ const PROJECT_PAGES: usize = 10;
 /// How often a running pipeline is re-read while a panel shows it.
 const LIVE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// GitLab's award emoji offered first, by the names its API gives them. GitLab takes any emoji
+/// of its picker; these are the common ones a review gives.
+pub const REACTIONS: &[gargouille_model::Reaction] = &[
+    gargouille_model::Reaction::new("thumbsup", "👍", "Thumbs up"),
+    gargouille_model::Reaction::new("thumbsdown", "👎", "Thumbs down"),
+    gargouille_model::Reaction::new("smile", "😄", "Smile"),
+    gargouille_model::Reaction::new("tada", "🎉", "Tada"),
+    gargouille_model::Reaction::new("confused", "😕", "Confused"),
+    gargouille_model::Reaction::new("heart", "❤", "Heart"),
+    gargouille_model::Reaction::new("rocket", "🚀", "Rocket"),
+    gargouille_model::Reaction::new("eyes", "👀", "Eyes"),
+    gargouille_model::Reaction::new("joy", "😂", "Joy"),
+    gargouille_model::Reaction::new("clap", "👏", "Clap"),
+    gargouille_model::Reaction::new("fire", "🔥", "Fire"),
+    gargouille_model::Reaction::new("100", "💯", "Hundred points"),
+    gargouille_model::Reaction::new("white_check_mark", "✅", "Check mark"),
+];
+
 /// How GitLab's items are shown: its mark ([Simple Icons](https://simpleicons.org) 15.22.0, CC0,
 /// `assets/mark.svg`) and its colours.
 pub const IDENTITY: gargouille_model::SourceIdentity = gargouille_model::SourceIdentity {
@@ -46,6 +64,7 @@ pub const IDENTITY: gargouille_model::SourceIdentity = gargouille_model::SourceI
     mark: include_bytes!("../assets/mark.svg"),
     color_light: 0xE2_43_29,
     color_dark: 0xFC_6D_26,
+    reactions: REACTIONS,
 };
 
 /// The GitLab source kind.

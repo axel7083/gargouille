@@ -27,6 +27,6 @@ pub use section::{
     Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, Link, MergeMessage, MergeRequirement, MergeRule,
     MergeStatus, Mergeability, Relation, Review, ReviewState, RuleState, Section, Transition,
 };
-pub use source::SourceIdentity;
+pub use source::{Reaction, SourceIdentity};
 pub use time::{Quota, Revision, Timestamp};
 pub use untrusted::{defang, fence, is_web_url};

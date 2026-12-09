@@ -1,0 +1,352 @@
+//! A change under review, alone: its diff with threads under their lines or their file's
+//! header, threads open and folded, their reactions, and the review's "⋯" menu. Real public
+//! data: tokio-rs/tokio#8870 (its diff, its one thread), tokio-rs/tokio#8755 (a comment on a
+//! whole file, a resolved thread) and tokio-rs/tokio#8757 (reactions, as one of those who gave
+//! them sees them). The reactions offered are the sample sources' (GitHub's eight, GitLab's).
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a story's canvas is a fixed size, not part of the interface"
+)]
+
+use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window, div, rems, size};
+
+use super::Story;
+use super::tokio_8870::{HARNESS, LOCAL, MOD};
+use crate::samples;
+use crate::tokens::Space;
+use crate::{
+    Comment, FinishReview, Markdown, PendingComment, Reaction, ReactionCount, Reactions, RelativeTime, ReviewDiff,
+    ReviewOptions, ReviewThread, TextareaState, ThreadVisibility,
+};
+
+pub(super) const PATCH: &str = include_str!("data/tokio-8870.patch");
+const PATCH_8755: &str = include_str!("data/tokio-8755.patch");
+const SLEEP: &str = "tokio/src/time/sleep.rs";
+const TIME_ALT: &str = "tokio/tests/time_alt.rs";
+
+pub(super) fn stories() -> Vec<Story> {
+    let story = |component, name, width: f32, height: f32, render| Story {
+        component,
+        name,
+        size: size(rems(width), rems(height)),
+        render,
+    };
+    vec![
+        story("ReviewDiff", "review-diff", 90., 44., |window, cx| {
+            review_diff("rd-split", DiffMode::Split, window, cx)
+        }),
+        story("ReviewDiff", "review-diff-unified", 60., 44., |window, cx| {
+            review_diff("rd-unified", DiffMode::Unified, window, cx)
+        }),
+        story("ReviewDiff", "review-file-comment", 60., 56., review_file_comment),
+        story("ReviewThread", "review-thread", 44., 44., review_threads),
+        story(
+            "ReviewThread",
+            "review-thread-collapsed",
+            44.,
+            14.,
+            review_threads_collapsed,
+        ),
+        story("Reactions", "review-reactions", 44., 30., review_reactions),
+        story(
+            "Reactions",
+            "review-reactions-gitlab",
+            36.,
+            14.,
+            review_reactions_gitlab,
+        ),
+        story("ReviewOptions", "review-threads-menu", 40., 16., review_threads_menu),
+    ]
+}
+
+/// GitHub's reaction `key`.
+fn github(key: &str) -> Reaction {
+    samples::GITHUB_REACTIONS
+        .iter()
+        .copied()
+        .find(|reaction| reaction.key == key)
+        .expect("one of GitHub's reactions")
+}
+
+/// A part of `id`.
+fn part(id: &'static str, part: &'static str) -> ElementId {
+    (ElementId::from(id), part).into()
+}
+
+/// The one thread of tokio-rs/tokio#8870, on `local.rs` line 1113: two of its five comments
+/// shown. It has no reaction: only the button to add one.
+pub(super) fn tokio_thread(id: &'static str) -> ReviewThread {
+    ReviewThread::new(id, "Thread on local.rs line 1113")
+        .comment(
+            Comment::new(part(id, "add-sp"), "ADD-SP")
+                .role("Member")
+                .time(RelativeTime::new(part(id, "t1"), "6d", "3 December 2026, 13:05"))
+                .body(Markdown::new(
+                    part(id, "b1"),
+                    "Since this change discards the panic, this future will hang forever silently until a \
+                     manually poll.\n\nShall we re-throw this panic after the `drop_reference()`?",
+                )),
+        )
+        .comment(
+            Comment::new(part(id, "darksonn"), "Darksonn")
+                .role("Author")
+                .time(RelativeTime::new(part(id, "t2"), "6d", "3 December 2026, 15:49"))
+                .body(Markdown::new(
+                    part(id, "b2"),
+                    "I'm not sure how that would help.\n\nWe called wake on the waker as we needed to. That \
+                     it's broken is the person who wants the wakeup's problem.",
+                )),
+        )
+        .excerpt("Since this change discards the panic, this future will hang forever silently until a manually poll.")
+        .hidden_replies(3, |_, _| {})
+        .reactions(samples::GITHUB.reactions)
+        .on_react(|_, _, _, _| {})
+        .on_toggle(|_, _, _| {})
+        .on_reply(|_, _| {})
+        .on_resolve(|_, _| {})
+}
+
+/// Your comment on `harness.rs` line 87, not sent yet.
+pub(super) fn tokio_pending(id: &'static str) -> ReviewThread {
+    ReviewThread::pending(
+        id,
+        "Your pending comment on harness.rs line 87",
+        Comment::new(part(id, "you"), "You").body(Markdown::new(
+            part(id, "body"),
+            "Could `DropRef` live beside `RawTask`, so that `wake_by_ref` can use the same guard?",
+        )),
+    )
+    .excerpt("Could DropRef live beside RawTask, so that wake_by_ref can use the same guard?")
+    .on_toggle(|_, _, _| {})
+    .on_edit(|_, _| {})
+    .on_delete(|_, _| {})
+}
+
+/// The diff's state: the pull request's four files, parsed once, the viewed one folded.
+pub(super) fn tokio_diff(key: &'static str, mode: DiffMode, window: &mut Window, cx: &mut App) -> Entity<DiffState> {
+    window.use_keyed_state(key, cx, move |_, cx| {
+        let mut state = DiffState::new(DiffFile::parse(PATCH).unwrap_or_default(), cx).with_mode(mode);
+        ReviewDiff::fold_viewed(&mut state, [MOD], cx);
+        state
+    })
+}
+
+/// The pull request's change: a thread and your pending comment under their lines, `mod.rs`
+/// viewed (folded), a button to comment on each file, and in one column the "+" at the end of
+/// lines selected.
+pub(super) fn tokio_review_diff(id: &'static str, state: &Entity<DiffState>, split: bool) -> ReviewDiff {
+    ReviewDiff::new(id, state)
+        .split(split)
+        .thread(DiffLinePosition::new(HARNESS, DiffSide::Modified, 87), |_, _| {
+            tokio_pending("pending-87")
+        })
+        .thread(DiffLinePosition::new(LOCAL, DiffSide::Modified, 1113), |_, _| {
+            tokio_thread("thread-1113")
+        })
+        .viewed([SharedString::from(MOD)])
+        .on_viewed(|_, _, _, _| {})
+        .on_comment(|_, _, _| {})
+        .on_comment_file(|_, _, _| {})
+}
+
+fn review_diff(key: &'static str, mode: DiffMode, window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = tokio_diff(key, mode, window, cx);
+    if mode == DiffMode::Unified {
+        // Lines selected: the "+" at their end comments on them.
+        let selected = window.use_keyed_state((ElementId::from(key), "selected"), cx, |_, _| false);
+        if !*selected.read(cx) {
+            selected.update(cx, |selected, _| *selected = true);
+            state.update(cx, |state, cx| {
+                state.set_selected_lines(Some(DiffLineRange::new(HARNESS, DiffSide::Modified, 81, 83)), cx);
+            });
+        }
+    }
+    div()
+        .size_full()
+        .child(tokio_review_diff(key, &state, mode == DiffMode::Split))
+        .into_any_element()
+}
+
+/// tokio-rs/tokio#8755's thread on the whole of `time_alt.rs`.
+fn file_thread(id: &'static str) -> ReviewThread {
+    ReviewThread::new(id, "Thread on time_alt.rs")
+        .comment(
+            Comment::new(part(id, "darksonn"), "Darksonn")
+                .role("Member")
+                .time(RelativeTime::new(part(id, "t1"), "1mo", "7 November 2026, 17:55"))
+                .body(Markdown::new(
+                    part(id, "b1"),
+                    "These tests are pretty complex. I think we can simplify to\n\n```rs\n\
+                     #[tokio::test(start_paused = true)]\nasync fn poll_after_completion() {\n    \
+                     let timer = time::sleep(ms(1));\n    tokio::pin!(timer);\n\n    for _ in 0..1024 {\n        \
+                     timer.as_mut().await;\n    }\n}\n```",
+                )),
+        )
+        .comment(
+            Comment::new(part(id, "vladimir"), "Vladimir-Pirotskiy")
+                .role("Author")
+                .time(RelativeTime::new(part(id, "t2"), "3w", "17 November 2026, 20:19"))
+                .body(Markdown::new(
+                    part(id, "b2"),
+                    "Done, `time_sleep.rs` now has this test in place of the two. I kept the same loop in \
+                     `time_alt.rs` so the alternative timer is still covered. I can drop that one if you prefer \
+                     a single test.",
+                )),
+        )
+        .excerpt("These tests are pretty complex. I think we can simplify to")
+        .reactions(samples::GITHUB.reactions)
+        .on_react(|_, _, _, _| {})
+        .on_toggle(|_, _, _| {})
+        .on_reply(|_, _| {})
+        .on_resolve(|_, _| {})
+}
+
+/// tokio-rs/tokio#8755's resolved thread on `sleep.rs`: folded, as Hide resolved folds it.
+fn resolved_thread(id: &'static str) -> ReviewThread {
+    ReviewThread::new(id, "Thread on sleep.rs line 138")
+        .comment(
+            Comment::new(part(id, "vilgotf"), "vilgotf")
+                .role("Member")
+                .time(RelativeTime::new(part(id, "t1"), "1mo", "4 November 2026, 12:19"))
+                .body(Markdown::new(
+                    part(id, "b1"),
+                    "I would prefer not to itemize the reasons why `Pending` may be spuriously returned.",
+                )),
+        )
+        .comment(
+            Comment::new(part(id, "vladimir"), "Vladimir-Pirotskiy")
+                .role("Author")
+                .time(RelativeTime::new(part(id, "t2"), "3w", "17 November 2026, 20:19"))
+                .body(Markdown::new(part(id, "b2"), "Done, I took your wording as is.")),
+        )
+        .excerpt("I would prefer not to itemize the reasons why Pending may be spuriously returned.")
+        .reactions(samples::GITHUB.reactions)
+        .on_react(|_, _, _, _| {})
+        .resolved(true)
+        .collapsed(ThreadVisibility::Unresolved.folds(true))
+        .on_toggle(|_, _, _| {})
+        .on_reply(|_, _| {})
+        .on_resolve(|_, _| {})
+}
+
+/// tokio-rs/tokio#8755: a comment on the whole of `time_alt.rs` under its header, before its
+/// first change; the resolved thread on `sleep.rs` folded.
+fn review_file_comment(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = window.use_keyed_state("rd-file", cx, |_, cx| {
+        DiffState::new(DiffFile::parse(PATCH_8755).unwrap_or_default(), cx).with_mode(DiffMode::Unified)
+    });
+    div()
+        .size_full()
+        .child(
+            ReviewDiff::new("rd-file", &state)
+                .thread(DiffLinePosition::new(SLEEP, DiffSide::Modified, 138), |_, _| {
+                    resolved_thread("thread-sleep")
+                })
+                .file_thread(TIME_ALT, |_, _| file_thread("thread-time-alt"))
+                .on_viewed(|_, _, _, _| {})
+                .on_comment(|_, _, _| {})
+                .on_comment_file(|_, _, _| {}),
+        )
+        .into_any_element()
+}
+
+fn review_threads(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Md)
+        .child(tokio_thread("thread"))
+        .child(tokio_pending("pending"))
+        .into_any_element()
+}
+
+/// Folded threads: one line each, who started it, how it starts, its replies.
+fn review_threads_collapsed(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .child(tokio_thread("thread-folded").collapsed(true))
+        .child(resolved_thread("thread-resolved"))
+        .child(tokio_pending("pending-folded").collapsed(true))
+        .into_any_element()
+}
+
+/// tokio-rs/tokio#8757, as mattiapitossi sees it: Daksh14's comment has two thumbs up, one of
+/// them theirs; ADD-SP's has a thumbs up and a heart, someone else's. The choice is open on it.
+fn review_reactions(_: &mut Window, _: &mut App) -> AnyElement {
+    let daksh = ReviewThread::new("thread-driver", "Thread on driver.rs")
+        .comment_reactions(
+            Comment::new("daksh14", "Daksh14")
+                .role("Contributor")
+                .time(RelativeTime::new("daksh14-time", "1mo", "6 November 2026, 20:10"))
+                .body(Markdown::new(
+                    "daksh14-body",
+                    "@mattiapitossi if io-uring setup fails on runtime construction then we should fallback to \
+                     `epoll` or normal syscall everywhere",
+                )),
+            [ReactionCount::new(github("+1"), 2, true)],
+        )
+        .reactions(samples::GITHUB.reactions)
+        .on_react(|_, _, _, _| {});
+    let add_sp = ReviewThread::new("thread-op", "Thread on op.rs line 96")
+        .comment_reactions(
+            Comment::new("add-sp", "ADD-SP")
+                .role("Member")
+                .time(RelativeTime::new("add-sp-time", "10d", "29 November 2026, 15:35"))
+                .body(Markdown::new(
+                    "add-sp-body",
+                    "We should add assertion here if this is must have, this can give us the most \
+                     straightforward error message during the trouble shooting.\n\nOtherwise, this may panic \
+                     during the poll, which is hard to trace back.",
+                )),
+            [
+                ReactionCount::new(github("+1"), 1, false),
+                ReactionCount::new(github("heart"), 1, false),
+            ],
+        )
+        .reactions(samples::GITHUB.reactions)
+        .picker_open(0)
+        .on_react(|_, _, _, _| {});
+    div().flex().flex_col().child(daksh).child(add_sp).into_any_element()
+}
+
+/// A GitLab comment's reactions: none given yet, the choice open on GitLab's own set, wider than
+/// GitHub's.
+fn review_reactions_gitlab(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .child(
+            Reactions::new("reactions-gitlab", samples::GITLAB.reactions)
+                .on_react(|_, _, _| {})
+                .default_open(true),
+        )
+        .into_any_element()
+}
+
+/// The review's "⋯" menu, open at its button after Finish review: Hide resolved chosen.
+fn review_threads_menu(window: &mut Window, cx: &mut App) -> AnyElement {
+    let summary = window.use_keyed_state("menu-summary", cx, TextareaState::new);
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(Space::Sm)
+        .child(
+            FinishReview::new("menu-finish", &summary)
+                .pending([PendingComment::new(
+                    "harness.rs:87",
+                    "Could DropRef live beside RawTask, so that wake_by_ref can use the same guard?",
+                )])
+                .on_submit(|_, _, _| {}),
+        )
+        .child(
+            ReviewOptions::new("options")
+                .threads(ThreadVisibility::Unresolved)
+                .on_threads(|_, _, _| {})
+                .default_open(true),
+        )
+        .into_any_element()
+}

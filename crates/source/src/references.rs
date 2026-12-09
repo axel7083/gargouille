@@ -224,6 +224,7 @@ mod tests {
                 mark: b"",
                 color_light: 0,
                 color_dark: 0,
+                reactions: &[],
             }
         }
         fn find_references(&self, text: &str, _: &ReferenceContext) -> Vec<Found> {

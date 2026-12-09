@@ -326,6 +326,7 @@ impl ItemPanel {
         let (key, done) = (model.key().clone(), view.row.done);
         let engine = std::sync::Arc::clone(self.bridge.read(cx).engine());
         self.error = None;
+        self.notice = None;
         self.pending = Some(cx.spawn(async move |panel, cx| {
             let outcome = if done {
                 engine.reopen(key).await
@@ -402,8 +403,9 @@ impl ItemPanel {
                     break;
                 }
             }
+            // Said at once; the actions wait for the item as its source has it now (the change
+            // comes back through the bridge), or they would offer what it was.
             let _ = panel.update_in(cx, |panel, window, cx| {
-                panel.writing = None;
                 match outcome {
                     Ok(()) => panel.notice = Some(done),
                     Err(error) => {
@@ -415,10 +417,16 @@ impl ItemPanel {
                 }
                 cx.notify();
             });
-            // The item as its source has it now: the change comes back through the bridge.
-            if let Err(error) = engine.refresh_details(key).await {
-                tracing::warn!("the item could not be read again after a write: {error}");
-            }
+            let refreshed = engine.refresh_details(key).await;
+            let _ = panel.update(cx, |panel, cx| {
+                panel.writing = None;
+                if let Err(error) = refreshed
+                    && panel.error.is_none()
+                {
+                    panel.error = Some(text("item.reread_failed").replace("{}", &error.to_string()).into());
+                }
+                cx.notify();
+            });
         }));
         cx.notify();
     }

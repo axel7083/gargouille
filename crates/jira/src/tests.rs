@@ -443,3 +443,18 @@ fn a_ticket_is_commented_on_with_an_account_only() {
         Err(Error::Unsupported)
     ));
 }
+
+#[test]
+fn without_an_account_nothing_is_written() {
+    let (public, read, write) = connector_writing(Api::Server, false);
+    let comment = gargouille_model::Action::Comment { body: "Hello".into() };
+    let target = gargouille_source::Target {
+        key: ticket("KEY-1"),
+        thread: None,
+    };
+    assert!(matches!(
+        block_on(public.perform(&target, &comment)),
+        Err(Error::Unauthorized(_))
+    ));
+    assert_eq!((read.sent(), write.sent()), (Vec::new(), Vec::new()));
+}

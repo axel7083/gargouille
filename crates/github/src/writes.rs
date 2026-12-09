@@ -74,6 +74,7 @@ pub(crate) fn actions(state: ItemState, sections: &[Section]) -> Vec<Action> {
 pub(crate) async fn perform(connector: &GitHubConnector, target: &Target, action: &Action) -> Result<Receipt> {
     let (repository, number) = repository_and_number(&target.key)?;
     let repo = format!("/repos/{repository}");
+    only_on_a_pull_request(target, action)?;
     let response = match action {
         Action::MarkDone => {
             // Done on GitHub is a notification's: without a thread there is none.
@@ -167,6 +168,19 @@ pub(crate) async fn perform(connector: &GitHubConnector, target: &Target, action
         quota: response.quota(),
         ..Receipt::default()
     })
+}
+
+/// Refuses a pull request's write on an issue: they share their numbers, so it would reach the
+/// pull request numbered as the issue.
+fn only_on_a_pull_request(target: &Target, action: &Action) -> Result<()> {
+    let pull_only = matches!(
+        action,
+        Action::Merge { .. } | Action::UpdateBranch { .. } | Action::ReadyForReview | Action::AutoMerge { .. }
+    );
+    if pull_only && !matches!(target.key.item(), ItemRef::Change(_)) {
+        return Err(Error::Unsupported);
+    }
+    Ok(())
 }
 
 fn repository_and_number(key: &ItemKey) -> Result<(&str, u64)> {

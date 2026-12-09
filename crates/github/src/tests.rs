@@ -1132,3 +1132,41 @@ fn ready_for_review_and_auto_merge_go_through_graphql() {
     let refused = block_on(connector.perform(&on_pull(pull(12)), &auto)).unwrap_err();
     assert!(refused.to_string().contains("Auto-merge is not allowed"), "{refused}");
 }
+
+#[test]
+fn a_pull_requests_writes_are_refused_on_an_issue() {
+    let (connector, read, write) = connector();
+    let issue = ItemKey::issue("github", "github.com", "acme/widget", 7);
+    let pull_only = [
+        Action::Merge {
+            method: MergeMethod::Squash,
+            head_sha: "abc123".into(),
+            message: None,
+        },
+        Action::UpdateBranch { rebase: false },
+        Action::ReadyForReview,
+        Action::AutoMerge {
+            enable: true,
+            method: Some(MergeMethod::Squash),
+        },
+        Action::AutoMerge {
+            enable: false,
+            method: None,
+        },
+    ];
+    for action in pull_only {
+        assert!(
+            matches!(
+                block_on(connector.perform(&on_pull(issue.clone()), &action)),
+                Err(Error::Unsupported)
+            ),
+            "{action:?}"
+        );
+    }
+    assert_eq!(read.sent(), Vec::new());
+    assert_eq!(
+        write.sent(),
+        Vec::new(),
+        "nothing sent: an issue's number may be a pull request's"
+    );
+}

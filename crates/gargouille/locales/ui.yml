@@ -112,6 +112,8 @@ item.work:
   en: Work on this with an agent
 item.write_failed:
   en: "Done here, but the source said: {}"
+item.reread_failed:
+  en: "Done, but the item could not be read again: {}"
 item.action_failed:
   en: "The source refused: {}"
 action.cancel:

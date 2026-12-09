@@ -47,8 +47,6 @@ pub(crate) struct ActionShown {
     pub(crate) done: SharedString,
 }
 
-/// `actions` as the panel offers them, for item `reference` with `sections`: done has its own
-/// button, and a review is the code review's; the failed runs are rerun with one button.
 /// How an action is offered: its place, its id's suffix, the translation keys of its label and
 /// of what the margin says once it is done, and of the question asked first (title, why,
 /// destructive).

@@ -292,6 +292,11 @@ impl Connector for JiraConnector {
 
     fn perform<'a>(&'a self, target: &'a Target, action: &'a Action) -> BoxFuture<'a, Result<Receipt>> {
         Box::pin(async move {
+            if !self.signed_in {
+                return Err(Error::Unauthorized(
+                    "no account: nothing is written (auth = \"none\")".to_owned(),
+                ));
+            }
             let (ItemRef::Ticket(ticket), Action::Comment { body }) = (target.key.item(), action) else {
                 return Err(Error::Unsupported);
             };

@@ -48,6 +48,10 @@ struct Fake {
     performed: Mutex<Vec<Action>>,
     /// What a write other than done answers when it fails; it succeeds when there is nothing.
     refuse_writes: Mutex<Option<String>>,
+    /// When set, the next details read waits for it.
+    held_details: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+    /// What reading details answers when it fails; it succeeds when there is nothing.
+    refuse_details: Mutex<Option<String>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -159,13 +163,23 @@ impl Connector for FakeConnector {
         _: Option<&'a Validator>,
     ) -> BoxFuture<'a, gargouille_source::Result<Fetched<Vec<Section>>>> {
         self.0.details_read.fetch_add(1, Ordering::SeqCst);
+        let held = self.0.held_details.lock().unwrap().take();
+        let refused = self.0.refuse_details.lock().unwrap().clone();
         let value = self.0.details.lock().unwrap().clone().unwrap_or_else(|| {
             vec![Section::Facts(vec![gargouille_model::Fact {
                 label: "base".into(),
                 value: "main".into(),
             }])]
         });
-        Box::pin(async move { Ok(Fetched::Fresh { value, validator: None }) })
+        Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.await;
+            }
+            if let Some(refused) = refused {
+                return Err(gargouille_source::Error::Other(refused));
+            }
+            Ok(Fetched::Fresh { value, validator: None })
+        })
     }
 
     fn actions(&self, _: &Item, _: &[Section]) -> Vec<Action> {
@@ -1062,6 +1076,55 @@ fn what_the_source_refused_shows_in_the_margin_and_a_comment_stays_written(cx: &
     wait_until(cx, window, |window, _| {
         comment_written(window).as_deref() == Some("Not lost")
     });
+}
+
+#[gpui_kit::test]
+fn the_actions_wait_for_the_item_read_again_after_a_write(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    let (release, held) = futures::channel::oneshot::channel();
+    *fake.held_details.lock().unwrap() = Some(held);
+    click(cx, window, "item-action-rerun_failed");
+    wait_until(cx, window, |window, _| {
+        said_by(window, "item-action-result").as_deref() == Some("The failed checks run again")
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("item-action-merge-squash").disabled(),
+            Some(true),
+            "what the item was before the write is not offered while it is read again"
+        );
+    })
+    .unwrap();
+    release.send(()).unwrap();
+    wait_until(cx, window, |window, _| {
+        window.find("item-action-merge-squash").disabled() != Some(true)
+    });
+}
+
+#[gpui_kit::test]
+fn an_item_not_read_again_after_a_write_says_so(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    *fake.refuse_details.lock().unwrap() = Some("the forge is down".into());
+    click(cx, window, "item-action-rerun_failed");
+    wait_until(cx, window, |window, _| {
+        said_by(window, "item-error").is_some_and(|error| error.contains("the forge is down"))
+    });
+}
+
+#[gpui_kit::test]
+fn done_takes_the_last_actions_result_away(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    click(cx, window, "item-action-rerun_failed");
+    wait_until(cx, window, |window, _| said_by(window, "item-action-result").is_some());
+    wait_until(cx, window, |window, _| {
+        window.find("item-action-merge-squash").disabled() != Some(true)
+    });
+    click(cx, window, "item-done");
+    wait_until(cx, window, |window, _| said_by(window, "item-action-result").is_none());
 }
 
 #[gpui_kit::test]

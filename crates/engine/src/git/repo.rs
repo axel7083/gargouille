@@ -120,9 +120,15 @@ pub(crate) async fn remove_worktree(
             "remove".into(),
             "--force".into(),
             "--".into(),
-            path.into(),
+            path.clone().into(),
         ];
-        git.output(Run::new(&clone, args)).await?;
+        if let Err(error) = git.output(Run::new(&clone, args)).await {
+            // Git could not delete every file (on Windows: one read-only, or still open a
+            // moment): deleted here, then forgotten by git.
+            tracing::debug!(path = %path.display(), "git did not remove the worktree, removed here: {error}");
+            remove_dir(&path).await?;
+            git.output(Run::new(&clone, ["worktree", "prune"])).await?;
+        }
     } else {
         git.output(Run::new(&clone, ["worktree", "prune"])).await?;
     }
@@ -137,6 +143,57 @@ pub(crate) async fn remove_worktree(
         }
     }
     Ok(())
+}
+
+/// How many times a folder is deleted before giving up: Windows refuses to delete a file
+/// another process still holds, for a moment.
+const REMOVE_ATTEMPTS: u32 = 10;
+
+/// Deletes folder `path` and all it holds, read-only files too (git's objects are), trying again
+/// for a moment while a file is still held.
+pub(crate) async fn remove_dir(path: &Path) -> Result<()> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let owned = path.to_owned();
+        let removed = tokio::task::spawn_blocking(move || {
+            writable(&owned);
+            std::fs::remove_dir_all(&owned)
+        })
+        .await
+        .map_err(|error| Error::Git(format!("cannot remove {}: {error}", path.display())))?;
+        match removed {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if attempt >= REMOVE_ATTEMPTS => {
+                return Err(Error::Git(format!("cannot remove {}: {error}", path.display())));
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+        }
+    }
+}
+
+/// Makes `path` and all under it writable (links not followed), so that it can be deleted.
+fn writable(path: &Path) {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if metadata.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            writable(&entry.path());
+        }
+    }
+    let mut permissions = metadata.permissions();
+    if !metadata.file_type().is_symlink() && permissions.readonly() {
+        #[allow(
+            clippy::permissions_set_readonly_false,
+            reason = "only to delete it: the folder goes right after"
+        )]
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
 }
 
 /// Where `path` really is: absolute, its links followed as far as it exists (the rest, not there

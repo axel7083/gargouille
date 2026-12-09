@@ -1025,3 +1025,25 @@ fn unsaved_work_before_the_first_commit() {
     let work = block_on(repo::unsaved(&scratch.git(), &dir, &[])).unwrap();
     assert_eq!((work.changed, work.untracked, work.unpushed), (0, 1, 0));
 }
+
+/// A worktree git cannot delete whole (read-only files and folders, as git's objects are, which
+/// Windows refuses to delete) is deleted all the same.
+#[test]
+fn a_folder_with_read_only_files_and_folders_is_removed() {
+    let scratch = Scratch::new();
+    let dir = scratch.path("worktree");
+    std::fs::create_dir_all(dir.join("objects/ab")).unwrap();
+    let file = dir.join("objects/ab/cdef");
+    std::fs::write(&file, "object").unwrap();
+    for path in [file.as_path(), &dir.join("objects/ab"), &dir.join("objects")] {
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(path, permissions).unwrap();
+    }
+
+    block_on(repo::remove_dir(&dir)).unwrap();
+
+    assert!(!dir.exists());
+    // Already gone: nothing to do.
+    block_on(repo::remove_dir(&dir)).unwrap();
+}

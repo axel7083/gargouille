@@ -229,9 +229,27 @@ impl Model {
     /// Builds the rows again, keeping the selection on the same path.
     fn rebuild(&mut self) {
         let selected = self.selected.and_then(|node| self.path_of(node));
+        self.rebuild_selecting(selected);
+    }
+
+    /// Builds the rows of the files now held, selecting `selected` if it is still there.
+    fn rebuild_selecting(&mut self, selected: Option<SharedString>) {
         self.nodes = nodes(&self.files, self.mode);
         self.selected = selected.and_then(|path| self.node_of(&path));
         self.refold();
+    }
+
+    /// Replaces the files, keeping the selection on the same path if it is still there: the
+    /// path is read before the files change, since the rows point into them.
+    fn set_files(&mut self, files: Vec<ChangedFile>) {
+        let selected = self.selected.and_then(|node| self.path_of(node));
+        self.files = files;
+        self.rebuild_selecting(selected);
+    }
+
+    /// Whether a folder shown is open: Collapse all, else Expand all.
+    fn any_shown_open(&self) -> bool {
+        self.visible.iter().any(|node| self.is_open(*node))
     }
 
     /// The rows shown, past the folded folders.
@@ -427,8 +445,7 @@ impl FileTreeState {
 
     /// Replaces its files (the change was pushed to), keeping what is folded and selected.
     pub fn set_files(&mut self, files: impl IntoIterator<Item = ChangedFile>, cx: &mut Context<Self>) {
-        self.model.files = files.into_iter().collect();
-        self.model.rebuild();
+        self.model.set_files(files.into_iter().collect());
         cx.notify();
     }
 
@@ -803,8 +820,8 @@ impl FileTree {
         let state = self.state.read(cx);
         let (count, viewed, mode) = (state.model.files.len(), state.viewed_count(), state.model.mode);
         let has_folders = state.model.nodes.iter().any(|node| matches!(node, Node::Folder { .. }));
-        // A folder open: Collapse all; all folded: Expand all.
-        let any_open = (0..state.model.nodes.len()).any(|node| state.model.is_open(node));
+        // A folder shown open: Collapse all; all folded: Expand all.
+        let any_open = state.model.any_shown_open();
         let id = &self.id;
         let switch = {
             let state = self.state.clone();
@@ -1085,6 +1102,29 @@ mod tests {
         model.mode = FileTreeMode::List;
         model.rebuild();
         assert_eq!(selected(&model).as_deref(), Some("tokio/src/task/local.rs"));
+    }
+
+    #[test]
+    fn new_files_keep_the_selection_by_path_or_drop_it() {
+        let mut model = tokio();
+        model.selected = model.node_of("tokio/tests/task_local_set.rs");
+        // Fewer files, in another order: the rows pointed into the old ones.
+        model.set_files(vec![
+            ChangedFile::new("tokio/tests/task_local_set.rs", 47, 0),
+            ChangedFile::new("tokio/src/task/local.rs", 8, 3),
+        ]);
+        assert_eq!(selected(&model).as_deref(), Some("tokio/tests/task_local_set.rs"));
+        model.set_files(Vec::new());
+        assert_eq!(selected(&model), None);
+    }
+
+    #[test]
+    fn folding_the_top_folder_offers_expand_all() {
+        let mut model = tokio();
+        assert!(model.any_shown_open());
+        let top = model.node_of("tokio").expect("a folder");
+        model.set_open(top, false);
+        assert!(!model.any_shown_open(), "its subfolders are open but not shown");
     }
 
     #[test]

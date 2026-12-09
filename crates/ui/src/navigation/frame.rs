@@ -45,16 +45,14 @@ impl SidePanelWidth {
 
 /// What is dragged when the left panel's edge is.
 struct LeftEdge;
-/// What is dragged when the right panel's edge is.
-struct RightEdge;
 
 /// The whole window: a rail of places, a side panel on the left (the list of the place), the
-/// centre (what is open, in tabs), a side panel on the right (the details of what is chosen),
-/// the status bar under them, the title bar over them where the app draws it. The side panels
-/// share one width ([`SidePanelWidth`]); either can be collapsed, by leaving it out.
+/// centre (what is open, in tabs), the status bar under them, the title bar over them where the
+/// app draws it. The side panel's width is [`SidePanelWidth`]; it can be collapsed, by leaving it
+/// out. What is chosen shows its facts in the margin of what is open ([`Document::margin`]).
 ///
-/// To assistive technology the centre is the window's main landmark and the right panel its
-/// complementary one, named by [`AppFrame::center_label`] and [`AppFrame::right_label`].
+/// To assistive technology the centre is the window's main landmark, named by
+/// [`AppFrame::center_label`].
 #[derive(IntoElement)]
 pub struct AppFrame {
     style: StyleRefinement,
@@ -65,8 +63,6 @@ pub struct AppFrame {
     left: Option<AnyElement>,
     center: Option<AnyElement>,
     center_label: Option<SharedString>,
-    right: Option<AnyElement>,
-    right_label: Option<SharedString>,
     status: Option<StatusBar>,
 }
 
@@ -82,8 +78,6 @@ impl AppFrame {
             left: None,
             center: None,
             center_label: None,
-            right: None,
-            right_label: None,
             status: None,
         }
     }
@@ -130,21 +124,6 @@ impl AppFrame {
         self
     }
 
-    /// What the right panel holds, naming its complementary landmark: "Details".
-    #[must_use]
-    pub fn right_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.right_label = Some(label.into());
-        self
-    }
-
-    /// The right panel, the details of what is chosen: a [`SidePanel`]. Left out, it is
-    /// collapsed.
-    #[must_use]
-    pub fn right(mut self, panel: impl IntoElement) -> Self {
-        self.right = Some(panel.into_any_element());
-        self
-    }
-
     /// The status bar.
     #[must_use]
     pub fn status(mut self, status: StatusBar) -> Self {
@@ -180,29 +159,7 @@ impl RenderOnce for AppFrame {
                 .child(div().w(width).h_full().child(panel))
                 .child(edge((self.id.clone(), "left-edge"), LeftEdge))
         });
-        let right_label = self.right_label;
         let center_id = (self.id.clone(), "center");
-        let right = self.right.map(|panel| {
-            div()
-                .flex()
-                .h_full()
-                .flex_shrink_0()
-                .on_drag_move::<RightEdge>(|event, window, cx| {
-                    SidePanelWidth::set_pixels(event.bounds.right() - event.event.position.x, window, cx);
-                })
-                .child(edge((self.id.clone(), "right-edge"), RightEdge))
-                // The landmark is the panel; its resize edge stays outside it.
-                .child(
-                    div()
-                        .id((self.id.clone(), "right"))
-                        .test_support()
-                        .role(Role::Complementary)
-                        .when_some(right_label, StatefulInteractiveElement::aria_label)
-                        .w(width)
-                        .h_full()
-                        .child(panel),
-                )
-        });
         (div()
             .id(self.id)
             .test_support()
@@ -233,8 +190,7 @@ impl RenderOnce for AppFrame {
                             .h_full()
                             .flex()
                             .children(self.center),
-                    )
-                    .children(right),
+                    ),
             )
             .children(self.status))
         .refine_style(&style)

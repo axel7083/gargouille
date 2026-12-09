@@ -25,6 +25,68 @@ pub(crate) fn tab_stop(id: &ElementId, window: &mut Window, cx: &mut App) -> (Fo
     (handle, ring)
 }
 
+/// One entry of a group the keyboard goes through with the arrows, the group one tab stop (the
+/// roving tab index of the WAI-ARIA Authoring Practices): its focus handle, kept with it, and
+/// all of the group's, to move to.
+#[derive(Clone)]
+pub(crate) struct Roving {
+    handles: std::rc::Rc<Vec<FocusHandle>>,
+    index: usize,
+    stop: usize,
+}
+
+impl Roving {
+    /// The entries `ids` of a group, the tab stop on the one focused, else `current` (where the
+    /// user is), else the first.
+    pub(crate) fn group(ids: &[ElementId], current: Option<usize>, window: &mut Window, cx: &mut App) -> Vec<Self> {
+        let handles: Vec<FocusHandle> = ids
+            .iter()
+            .map(|id| {
+                let handle = window.use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle());
+                handle.read(cx).clone()
+            })
+            .collect();
+        let stop = handles
+            .iter()
+            .position(|handle| handle.is_focused(window))
+            .or(current.filter(|at| *at < handles.len()))
+            .unwrap_or(0);
+        let handles = std::rc::Rc::new(handles);
+        (0..handles.len())
+            .map(|index| Self {
+                handles: handles.clone(),
+                index,
+                stop,
+            })
+            .collect()
+    }
+
+    /// Makes `element` this entry: focusable, the group's tab stop if it is the one, Up, Down,
+    /// Home and End moving the focus in the group; its ring when the keyboard focused it.
+    pub(crate) fn apply<E>(self, element: E, window: &mut Window, cx: &mut App) -> E
+    where
+        E: InteractiveElement + ParentElement + Styled,
+    {
+        let handle = self.handles[self.index].clone();
+        let ring = handle.is_focused(window) && window.last_input_was_keyboard();
+        let (handles, index) = (self.handles, self.index);
+        let element =
+            element
+                .track_focus(&handle.tab_stop(index == self.stop))
+                .on_key_down(move |event, window, cx| {
+                    if let Some(to) = moves(event) {
+                        cx.stop_propagation();
+                        window.focus(&handles[to.from(index, handles.len())], cx);
+                    }
+                });
+        if ring {
+            element.focus_ring_style(window, cx)
+        } else {
+            element
+        }
+    }
+}
+
 /// Whether `event` activates a focused button, disclosure or choice: Enter or Space, once (a
 /// held key's repeats do nothing), without a modifier.
 pub(crate) fn activates(event: &KeyDownEvent) -> bool {

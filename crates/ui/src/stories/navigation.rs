@@ -95,6 +95,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: rail_items,
         },
         Story {
+            component: "SidebarGroup",
+            name: "sidebar-group",
+            size: size(rems(18.), rems(9.)),
+            render: sidebar_group,
+        },
+        Story {
             component: "SidebarItem",
             name: "sidebar-items",
             size: size(rems(18.), rems(8.)),
@@ -354,6 +360,29 @@ fn resizable(_: &mut Window, _: &mut App) -> AnyElement {
                 .size_full()
                 .p(Space::Sm)
                 .child(Label::new("What it opens").muted(true)),
+        )
+        .into_any_element()
+}
+
+/// A group on its own, as a side panel lists its sections: one tab stop, the arrows within.
+fn sidebar_group(_: &mut Window, _: &mut App) -> AnyElement {
+    SidebarGroup::untitled()
+        .id("sections")
+        .item(
+            SidebarItem::new("section-connections", "Connections")
+                .icon(IconName::Inbox)
+                .active(true)
+                .on_click(|_, _, _| {}),
+        )
+        .item(
+            SidebarItem::new("section-agents", "Agents")
+                .icon(IconName::Bot)
+                .on_click(|_, _, _| {}),
+        )
+        .item(
+            SidebarItem::new("section-appearance", "Appearance")
+                .icon(IconName::Palette)
+                .on_click(|_, _, _| {}),
         )
         .into_any_element()
 }

@@ -43,7 +43,7 @@ env:
   # until the maintainer generates the key (docs/releasing.md#the-flatpak-repository-key): a
   # release fails without it, a dry run starts an empty repository.
   FLATPAK_SITE: https://axel7083.github.io/gargouille
-  FLATPAK_KEY_FINGERPRINT: ""
+  FLATPAK_KEY_FINGERPRINT: E73BC0DDC4C7115C9473F00915886A92613DCF52
 
 jobs:
   package:

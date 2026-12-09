@@ -281,6 +281,20 @@ impl Connector for GitHubConnector {
         })
     }
 
+    fn live_checks<'a>(
+        &'a self,
+        key: &'a ItemKey,
+        checks: &'a [gargouille_model::Check],
+        cached: Option<&'a Validator>,
+    ) -> BoxFuture<'a, Result<Fetched<Vec<gargouille_model::Check>>>> {
+        Box::pin(async move {
+            match key.item() {
+                ItemRef::Change(_) => details::live_checks(self.read.as_ref(), key.path(), checks, cached).await,
+                _ => Err(Error::Unsupported),
+            }
+        })
+    }
+
     fn details<'a>(
         &'a self,
         key: &'a ItemKey,

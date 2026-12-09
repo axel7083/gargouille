@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use gargouille_model::{
-    Check, CheckConclusion, CheckStatus, Comment, Fact, MergeMethod, MergeStatus, Mergeability, Review, ReviewState,
-    Section, Timestamp,
+    Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, MergeMethod, MergeStatus, Mergeability, Review,
+    ReviewState, Section, Timestamp,
 };
 use gargouille_source::http::{Request, Transport};
 use gargouille_source::{Error, Fetched, Result, Validator};
@@ -373,23 +373,103 @@ fn status_check(status: api::Status) -> Check {
         completed_at: (state == CheckStatus::Completed)
             .then(|| status.updated_at.as_deref().and_then(Timestamp::parse))
             .flatten(),
+        steps: Vec::new(),
     }
 }
 
-fn check(run: api::CheckRun) -> Check {
-    let status = match run.status.as_str() {
+/// The running Actions jobs among `checks` of `repository` read again, each conditionally on
+/// its `ETag` in `cached` (`<job> <etag>` lines): where each stands and its steps; the other
+/// checks as they were. All unchanged (304s, which cost no quota) is [`Fetched::Unchanged`].
+pub(crate) async fn live_checks(
+    transport: &dyn Transport,
+    repository: &str,
+    checks: &[Check],
+    cached: Option<&Validator>,
+) -> Result<Fetched<Vec<Check>>> {
+    let etags: HashMap<&str, &str> = cached.map_or_else(HashMap::new, |cached| {
+        cached.0.lines().filter_map(|line| line.split_once(' ')).collect()
+    });
+    let running: Vec<(usize, &str)> = checks
+        .iter()
+        .enumerate()
+        .filter(|(_, check)| check.status != CheckStatus::Completed)
+        .filter_map(|(at, check)| check.job_id.as_deref().map(|job| (at, job)))
+        .filter(|(_, job)| !job.is_empty() && job.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    let answers = futures::future::try_join_all(running.iter().map(|(_, job)| {
+        let request = Request::get(format!("/repos/{repository}/actions/jobs/{job}"))
+            .etag(etags.get(job).map(|etag| (*etag).to_owned()));
+        transport.send(request)
+    }))
+    .await?;
+    let mut checks = checks.to_vec();
+    let mut validator = Vec::new();
+    let mut changed = false;
+    for ((at, job), response) in running.into_iter().zip(answers) {
+        let etag = response
+            .etag()
+            .map(str::to_owned)
+            .or_else(|| etags.get(job).map(|etag| (*etag).to_owned()));
+        if let Some(etag) = etag {
+            validator.push(format!("{job} {etag}"));
+        }
+        if response.not_modified() {
+            continue;
+        }
+        let read: api::Job = response.json()?;
+        let check = &mut checks[at];
+        check.status = check_status(&read.status);
+        check.conclusion = read.conclusion.as_deref().map(conclusion_of);
+        check.started_at = read
+            .started_at
+            .as_deref()
+            .and_then(Timestamp::parse)
+            .or(check.started_at);
+        check.completed_at = read.completed_at.as_deref().and_then(Timestamp::parse);
+        check.steps = read
+            .steps
+            .into_iter()
+            .map(|step| CheckStep {
+                name: step.name,
+                status: check_status(&step.status),
+                conclusion: step.conclusion.as_deref().map(conclusion_of),
+            })
+            .collect();
+        changed = true;
+    }
+    if !changed {
+        return Ok(Fetched::Unchanged);
+    }
+    Ok(Fetched::Fresh {
+        value: checks,
+        validator: (!validator.is_empty()).then(|| Validator(validator.join("\n"))),
+    })
+}
+
+/// A check run's or a job's status.
+fn check_status(status: &str) -> CheckStatus {
+    match status {
         "completed" => CheckStatus::Completed,
         "in_progress" => CheckStatus::InProgress,
         _ => CheckStatus::Queued,
-    };
-    let conclusion = run.conclusion.as_deref().map(|conclusion| match conclusion {
+    }
+}
+
+/// A check run's or a job's conclusion.
+fn conclusion_of(conclusion: &str) -> CheckConclusion {
+    match conclusion {
         "success" => CheckConclusion::Success,
         "skipped" => CheckConclusion::Skipped,
         "cancelled" => CheckConclusion::Cancelled,
         "neutral" => CheckConclusion::Neutral,
         "timed_out" => CheckConclusion::TimedOut,
         _ => CheckConclusion::Failure,
-    });
+    }
+}
+
+fn check(run: api::CheckRun) -> Check {
+    let status = check_status(&run.status);
+    let conclusion = run.conclusion.as_deref().map(conclusion_of);
     // An Actions job links to …/actions/runs/<run>/job/<job>.
     let ids = run.html_url.as_deref().and_then(|url| {
         let (_, rest) = url.split_once("/actions/runs/")?;
@@ -410,5 +490,6 @@ fn check(run: api::CheckRun) -> Check {
         job_id: ids.and_then(|(_, job)| job),
         started_at: run.started_at.as_deref().and_then(Timestamp::parse),
         completed_at: run.completed_at.as_deref().and_then(Timestamp::parse),
+        steps: Vec::new(),
     }
 }

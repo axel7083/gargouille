@@ -60,6 +60,10 @@ struct Fake {
     looked_up: Mutex<Vec<ItemKey>>,
     /// The repositories it lists, for the clone picker.
     repositories: Mutex<Vec<String>>,
+    /// The checks a live read answers while one runs; none read live when unset.
+    live_checks: Mutex<Option<Vec<gargouille_model::Check>>>,
+    /// How many times running checks were read live.
+    live_read: AtomicU32,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -229,6 +233,29 @@ impl Connector for FakeConnector {
             }
             Ok(Fetched::Fresh { value, validator: None })
         })
+    }
+
+    fn live(&self, _: &ItemKey, sections: &[Section]) -> Option<gargouille_source::LiveSpec> {
+        let running = sections.iter().any(|section| {
+            matches!(section, Section::Checks(checks)
+                if checks.iter().any(|check| check.status != gargouille_model::CheckStatus::Completed))
+        });
+        (running && self.0.live_checks.lock().unwrap().is_some()).then_some(gargouille_source::LiveSpec {
+            every: Duration::from_millis(50),
+        })
+    }
+
+    fn live_checks<'a>(
+        &'a self,
+        _: &'a ItemKey,
+        _: &'a [gargouille_model::Check],
+        _: Option<&'a Validator>,
+    ) -> BoxFuture<'a, gargouille_source::Result<Fetched<Vec<gargouille_model::Check>>>> {
+        self.0.live_read.fetch_add(1, Ordering::SeqCst);
+        let checks = self.0.live_checks.lock().unwrap().clone();
+        Box::pin(
+            async move { Ok(checks.map_or(Fetched::Unchanged, |value| Fetched::Fresh { value, validator: None })) },
+        )
     }
 
     fn actions(&self, _: &Item, _: &[Section]) -> Vec<Action> {
@@ -877,6 +904,7 @@ fn pull_request_details() -> Vec<Section> {
         job_id: None,
         started_at: Some(Timestamp(0)),
         completed_at: conclusion.map(|_| Timestamp(125_000)),
+        steps: Vec::new(),
     };
     vec![
         Section::Facts(vec![Fact {
@@ -2082,6 +2110,58 @@ fn switching_places_moves_nothing(cx: &mut TestAppContext) {
         })
         .unwrap();
     }
+}
+
+#[gpui_kit::test]
+fn a_running_check_updates_while_its_item_is_shown_and_is_left_alone_once_its_tab_closes(cx: &mut TestAppContext) {
+    use gargouille_model::{CheckConclusion, CheckStatus, CheckStep};
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(3, Reason::Mention)];
+    let details = pull_request_details();
+    let mut checks = details
+        .iter()
+        .find_map(|section| match section {
+            Section::Checks(checks) => Some(checks.clone()),
+            _ => None,
+        })
+        .unwrap();
+    checks[1].steps = vec![
+        CheckStep {
+            name: "Set up".into(),
+            status: CheckStatus::Completed,
+            conclusion: Some(CheckConclusion::Success),
+        },
+        CheckStep {
+            name: "Compare the images".into(),
+            status: CheckStatus::InProgress,
+            conclusion: None,
+        },
+    ];
+    *fake.details.lock().unwrap() = Some(details);
+    *fake.live_checks.lock().unwrap() = Some(checks);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    let engine = cx.update(|cx| Arc::clone(workspace.read(cx).engine().unwrap()));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+
+    // Shown: its running check is read again, and its row says the step it is at.
+    wait_until(cx, window, |window, _| {
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .any(|text| text.text().starts_with("Compare the images · "))
+    });
+    assert!(fake.live_read.load(Ordering::SeqCst) > 0);
+    assert!(engine.watching(&key(1)));
+
+    // Another tab in front: no longer shown.
+    click(cx, window, row_id(3));
+    wait_until(cx, window, |_, _| !engine.watching(&key(1)));
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |_, _| engine.watching(&key(1)));
+
+    // Its tab closed: left alone.
+    click(cx, window, "tabs-close-0");
+    wait_until(cx, window, |_, _| !engine.watching(&key(1)));
 }
 
 #[gpui_kit::test]

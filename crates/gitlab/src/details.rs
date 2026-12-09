@@ -1,11 +1,11 @@
 //! A merge request's or an issue's details, as sections.
 
 use gargouille_model::{
-    Check, CheckConclusion, CheckStatus, Comment, Fact, MergeMethod, MergeStatus, Mergeability, Review, ReviewState,
-    Section, Timestamp,
+    Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, MergeMethod, MergeStatus, Mergeability, Review,
+    ReviewState, Section, Timestamp,
 };
 use gargouille_source::http::{Request, Transport};
-use gargouille_source::{Error, Result};
+use gargouille_source::{Error, Fetched, Result};
 
 use crate::{api, project_id};
 
@@ -232,6 +232,78 @@ fn review(reviewer: api::Reviewer) -> Option<Review> {
 }
 
 /// The head pipeline as a check.
+/// The running pipelines among `checks` of `project`, their jobs read again as their steps (in
+/// the order they run); a pipeline whose jobs all ended ends with them (failed when one did).
+/// The other checks as they were; nothing running is [`Fetched::Unchanged`], nothing read.
+pub(crate) async fn live_checks(
+    transport: &dyn Transport,
+    project: &str,
+    checks: &[Check],
+) -> Result<Fetched<Vec<Check>>> {
+    let project = format!("/projects/{}", project_id(project));
+    let mut checks = checks.to_vec();
+    let mut read = false;
+    for check in &mut checks {
+        let Some(id) = check
+            .run_id
+            .as_deref()
+            .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+        else {
+            continue;
+        };
+        if check.status == CheckStatus::Completed {
+            continue;
+        }
+        let mut jobs: Vec<api::Job> = get(
+            transport,
+            Request::get(format!("{project}/pipelines/{id}/jobs")).query("per_page", "100"),
+        )
+        .await?;
+        jobs.sort_by_key(|job| job.id);
+        check.steps = jobs.iter().map(job_step).collect();
+        if !jobs.is_empty() && check.steps.iter().all(|step| step.status == CheckStatus::Completed) {
+            check.status = CheckStatus::Completed;
+            let failed = check
+                .steps
+                .iter()
+                .any(|step| step.conclusion == Some(CheckConclusion::Failure));
+            check.conclusion = Some(if failed {
+                CheckConclusion::Failure
+            } else {
+                CheckConclusion::Success
+            });
+        } else if check.steps.iter().any(|step| step.status == CheckStatus::InProgress) {
+            check.status = CheckStatus::InProgress;
+        }
+        read = true;
+    }
+    Ok(if read {
+        Fetched::Fresh {
+            value: checks,
+            validator: None,
+        }
+    } else {
+        Fetched::Unchanged
+    })
+}
+
+/// A pipeline's job, as a step of its check.
+fn job_step(job: &api::Job) -> CheckStep {
+    let (status, conclusion) = match job.status.as_str() {
+        "success" => (CheckStatus::Completed, Some(CheckConclusion::Success)),
+        "failed" => (CheckStatus::Completed, Some(CheckConclusion::Failure)),
+        "canceled" => (CheckStatus::Completed, Some(CheckConclusion::Cancelled)),
+        "skipped" | "manual" => (CheckStatus::Completed, Some(CheckConclusion::Skipped)),
+        "running" => (CheckStatus::InProgress, None),
+        _ => (CheckStatus::Queued, None),
+    };
+    CheckStep {
+        name: job.name.clone(),
+        status,
+        conclusion,
+    }
+}
+
 fn pipeline(pipeline: api::Pipeline) -> Check {
     let (status, conclusion) = match pipeline.status.as_str() {
         "success" => (CheckStatus::Completed, Some(CheckConclusion::Success)),
@@ -250,5 +322,6 @@ fn pipeline(pipeline: api::Pipeline) -> Check {
         job_id: None,
         started_at: pipeline.created_at.as_deref().and_then(Timestamp::parse),
         completed_at: pipeline.finished_at.as_deref().and_then(Timestamp::parse),
+        steps: Vec::new(),
     }
 }

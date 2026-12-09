@@ -1001,6 +1001,7 @@ impl Shell {
         if let Some(page) = self.tabs.active_mut().and_then(OpenTab::page_mut) {
             page.chosen = chosen;
         }
+        self.show_panels(cx);
         cx.notify();
     }
 
@@ -1008,6 +1009,7 @@ impl Shell {
     fn toggle_margin(&mut self, cx: &mut Context<Self>) {
         if let Some(page) = self.tabs.active_mut().and_then(OpenTab::page_mut) {
             page.hidden = !page.hidden;
+            self.show_panels(cx);
             cx.notify();
         }
     }
@@ -1049,7 +1051,33 @@ impl Shell {
         self.sessions
             .update(cx, |sessions, cx| sessions.set_selected(session, cx));
         self.mark_read(cx);
+        self.show_panels(cx);
         cx.notify();
+    }
+
+    /// Tells each item panel whether it is shown: the active tab's margin, unless hidden (its
+    /// linked item chosen, else its own). A panel shown has its running checks read again.
+    fn show_panels(&self, cx: &mut Context<Self>) {
+        let active = self.tabs.active_index();
+        let mut panels: Vec<(Entity<ItemPanel>, bool)> = Vec::new();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let (own, page) = match tab {
+                OpenTab::Item(tab) => (Some(&tab.panel), &tab.page),
+                OpenTab::Session(tab) => (tab.home.as_ref().map(|(_, panel)| panel), &tab.page),
+                OpenTab::View(_) | OpenTab::Settings(_) => continue,
+            };
+            let margin = active == Some(index) && !page.hidden;
+            let chosen = page.chosen.as_ref().map(|chosen| &chosen.panel);
+            if let Some(chosen) = chosen {
+                panels.push((chosen.clone(), margin));
+            }
+            if let Some(own) = own {
+                panels.push((own.clone(), margin && chosen.is_none()));
+            }
+        }
+        for (panel, shown) in panels {
+            panel.update(cx, |panel, cx| panel.set_shown(shown, cx));
+        }
     }
 
     fn source(&self, key: &ItemKey) -> Option<SourceIdentity> {

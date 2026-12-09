@@ -12,7 +12,7 @@ use gargouille_model::{
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
     CheckRow, CheckState, Collapsible, DescriptionList, Item, ItemGroup, ItemIcon, ItemSize, Label, MergeBox,
-    RelativeTime, ReviewState, Reviewer,
+    RelativeTime, ReviewState, Reviewer, Segment,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, ElementId, SharedString, div};
@@ -83,6 +83,8 @@ pub(crate) struct CheckShown {
     /// How long it ran, or its state while it has not ended.
     pub(crate) detail: SharedString,
     pub(crate) url: Option<SharedString>,
+    /// Its steps, when its source said them.
+    pub(crate) steps: Vec<Segment>,
 }
 
 /// A merge box: its state, title and why, and what it waits on.
@@ -153,7 +155,7 @@ pub(crate) fn parts(sections: &[Section], engine: &Engine, now: Timestamp) -> Ve
     let mut parts: Vec<Part> = sections
         .iter()
         .map(|section| match section {
-            Section::Checks(checks) => Part::Checks(checks.iter().map(check_shown).collect()),
+            Section::Checks(checks) => Part::Checks(checks.iter().map(|check| check_shown(check, now)).collect()),
             Section::Merge(merge) => Part::Merge(merge_shown(merge, checks, reviews)),
             Section::Reviews(reviews) => Part::Reviews(reviews.iter().map(review_shown).collect()),
             Section::Discussion(comments) => {
@@ -198,18 +200,44 @@ fn check_word(status: CheckStatus, conclusion: Option<CheckConclusion>) -> Share
     })
 }
 
-fn check_shown(check: &Check) -> CheckShown {
+/// A check as its row shows it at `now`: how long it ran; while it runs, the step it is at (or
+/// that it runs) and for how long, and its steps as a bar when the source said them.
+fn check_shown(check: &Check, now: Timestamp) -> CheckShown {
     let word = check_word(check.status, check.conclusion);
     let ran = check
         .started_at
         .zip(check.completed_at)
         .map(|(started, completed)| duration(completed.0 - started.0));
+    let running = (check.status == CheckStatus::InProgress)
+        .then_some(check.started_at)
+        .flatten()
+        .map(|started| {
+            let at = check
+                .steps
+                .iter()
+                .find(|step| step.status == CheckStatus::InProgress)
+                .map_or_else(|| word.to_string(), |step| step.name.clone());
+            SharedString::from(format!("{at} · {}", duration(now.0 - started.0)))
+        });
     CheckShown {
         name: check.name.clone().into(),
         state: check_state(check.status, check.conclusion),
-        detail: ran.unwrap_or_else(|| word.clone()),
+        detail: running.or(ran).unwrap_or_else(|| word.clone()),
         word,
         url: check.url.as_deref().and_then(web_url),
+        steps: check.steps.iter().map(segment).collect(),
+    }
+}
+
+/// A step as a segment of its check's bar. How long a step usually takes is not known: one
+/// running fills its segment.
+fn segment(step: &gargouille_model::CheckStep) -> Segment {
+    match (step.status, step.conclusion) {
+        (CheckStatus::Queued, _) => Segment::Waiting,
+        (CheckStatus::InProgress, _) => Segment::Running(1.0),
+        (CheckStatus::Completed, Some(CheckConclusion::Success | CheckConclusion::Neutral)) => Segment::Passed,
+        (CheckStatus::Completed, Some(CheckConclusion::Skipped | CheckConclusion::Cancelled)) => Segment::Skipped,
+        (CheckStatus::Completed, _) => Segment::Failed,
     }
 }
 
@@ -472,6 +500,11 @@ fn check_row(index: usize, check: &CheckShown) -> CheckRow {
     )
     .state_label(check.word.clone())
     .detail(check.detail.clone());
+    let row = if check.steps.is_empty() {
+        row
+    } else {
+        row.steps(check.steps.clone())
+    };
     match check.url.clone() {
         Some(url) => row.on_click(move |_, _, cx| cx.open_url(&url)),
         None => row,
@@ -629,6 +662,7 @@ mod tests {
             job_id: None,
             started_at: Some(Timestamp(0)),
             completed_at: conclusion.map(|_| Timestamp(363_000)),
+            steps: Vec::new(),
         }
     }
 
@@ -678,13 +712,60 @@ mod tests {
 
     #[test]
     fn a_check_says_how_long_it_ran_or_where_it_stands() {
-        let ended = check_shown(&check(CheckStatus::Completed, Some(CheckConclusion::Failure)));
+        let now = Timestamp(100_000);
+        let ended = check_shown(&check(CheckStatus::Completed, Some(CheckConclusion::Failure)), now);
         assert_eq!(ended.detail, "6m 03s");
         assert_eq!(ended.word, "failed");
-        let running = check_shown(&check(CheckStatus::InProgress, None));
-        assert_eq!(running.detail, "running");
+        let running = check_shown(&check(CheckStatus::InProgress, None), now);
+        assert_eq!(running.detail, "running · 1m 40s", "how long it has run");
+        let mut queued = check(CheckStatus::Queued, None);
+        queued.started_at = None;
+        assert_eq!(check_shown(&queued, now).detail, "queued");
         assert_eq!(duration(45_000), "45s");
         assert_eq!(duration(3_900_000), "1h 05m");
+    }
+
+    #[test]
+    fn a_running_checks_steps_are_its_progress_and_the_one_running_is_named() {
+        use gargouille_model::CheckStep;
+        let step = |name: &str, status, conclusion| CheckStep {
+            name: name.into(),
+            status,
+            conclusion,
+        };
+        let mut running = check(CheckStatus::InProgress, None);
+        running.steps = vec![
+            step("Set up", CheckStatus::Completed, Some(CheckConclusion::Success)),
+            step("Lint", CheckStatus::Completed, Some(CheckConclusion::Skipped)),
+            step("Run tests", CheckStatus::InProgress, None),
+            step("Post", CheckStatus::Queued, None),
+        ];
+        let shown = check_shown(&running, Timestamp(100_000));
+        assert_eq!(
+            shown.steps,
+            [
+                Segment::Passed,
+                Segment::Skipped,
+                Segment::Running(1.0),
+                Segment::Waiting
+            ]
+        );
+        assert_eq!(shown.detail, "Run tests · 1m 40s");
+        let mut failed = check(CheckStatus::Completed, Some(CheckConclusion::Failure));
+        failed.steps = vec![
+            step("Set up", CheckStatus::Completed, Some(CheckConclusion::Success)),
+            step("Run tests", CheckStatus::Completed, Some(CheckConclusion::Failure)),
+        ];
+        assert_eq!(
+            check_shown(&failed, Timestamp(100_000)).steps,
+            [Segment::Passed, Segment::Failed]
+        );
+        assert!(
+            check_shown(&check(CheckStatus::InProgress, None), Timestamp(0))
+                .steps
+                .is_empty(),
+            "no steps known, no bar"
+        );
     }
 
     #[test]
@@ -845,12 +926,15 @@ mod tests {
         let mut local = check(CheckStatus::Completed, Some(CheckConclusion::Failure));
         local.url = Some("file:///tmp/log".into());
         assert_eq!(
-            check_shown(&local).url,
+            check_shown(&local, Timestamp(0)).url,
             None,
             "a check elsewhere than the web is not a link"
         );
         local.url = Some("https://ci.example.com/1".into());
-        assert_eq!(check_shown(&local).url.as_deref(), Some("https://ci.example.com/1"));
+        assert_eq!(
+            check_shown(&local, Timestamp(0)).url.as_deref(),
+            Some("https://ci.example.com/1")
+        );
     }
 
     #[test]

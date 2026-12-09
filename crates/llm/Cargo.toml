@@ -1,6 +1,6 @@
 [package]
 name = "gargouille-llm"
-description = "Gargouille's LLM providers: providers.toml, their keys' names in the keychain, and which API forms each speaks."
+description = "Gargouille's LLM providers: providers.toml, their keys' names in the keychain, the API forms each speaks, and model calls in them."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,6 +23,8 @@ toml_edit.workspace = true
 
 [dev-dependencies]
 gargouille-source = { workspace = true, features = ["test-support"] }
+# The opt-in live run only (`examples/live.rs`): the HTTP client's runtime and the retries' timer.
+tokio = { workspace = true, features = ["rt", "time"] }
 
 [lints]
 workspace = true

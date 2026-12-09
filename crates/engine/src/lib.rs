@@ -26,7 +26,9 @@
 //!
 //! The LLM providers are in `providers.toml` ([`ProvidersConfig`]), their keys in the keychain:
 //! listed ([`Engine::providers`]), added, edited, removed, and tested per API form
-//! ([`Engine::test_provider`], [`Engine::test_new_provider`] for one not saved yet).
+//! ([`Engine::test_provider`], [`Engine::test_new_provider`] for one not saved yet). Gargouille's
+//! own model calls go to the model `providers.toml` gives each role ([`Engine::complete`]), every
+//! attempt recorded with its cost ([`Engine::llm_spend`]).
 //!
 //! Every call returns a [`Handle`]: the work runs on the engine's runtime, and the handle can be
 //! awaited on any executor (gpui's, a test's), so a UI thread never waits on the network or the
@@ -40,6 +42,7 @@ mod git;
 mod handle;
 mod inbox;
 mod login_cli;
+mod models;
 mod providers;
 mod sources_file;
 mod sync;
@@ -61,6 +64,7 @@ use gargouille_model::agent::{
 use gargouille_model::{Action, Care, ItemKey, Timestamp};
 use gargouille_source::{Account, Auth, ConnectionConfig, Connector, Quota, Receipt, SourceKind};
 use gargouille_store::Store;
+use serde_json::Value;
 use tokio::sync::{broadcast, watch};
 
 pub use agents::{
@@ -69,13 +73,13 @@ pub use agents::{
 pub use attention::{Attention, Facts, ReviewFacts, Why, attention, care};
 pub use config::{SOURCES_VERSION, SourcesConfig};
 pub use gargouille_llm::{
-    ApiForm, ApiKey, Connect, FormTest, HttpConnect, NewProvider, PROVIDERS_VERSION, ProviderConfig, ProviderTest,
-    ProvidersConfig, normalize_url,
+    ApiForm, ApiKey, CallError, Connect, FormTest, HttpConnect, ModelChoice, Models, NewProvider, PROVIDERS_VERSION,
+    Prompt, ProviderConfig, ProviderTest, ProvidersConfig, Role, Schema, normalize_url,
 };
 pub use gargouille_model::agent::AgentFailure;
 /// Finding the items a text names.
 pub use gargouille_source::{Container, Found, ReferenceContext, SourceHost};
-pub use gargouille_store::{Change, Commit, Entity as Changed, Origin};
+pub use gargouille_store::{Change, Commit, Entity as Changed, LlmCallRow, NewPrice, Origin, SpendRow};
 pub use git::GitOptions;
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
@@ -179,6 +183,13 @@ pub enum Error {
     /// No provider with this id in `providers.toml`.
     #[error("unknown provider {0:?}")]
     UnknownProvider(String),
+    /// No model for this role in `providers.toml`'s `[models]`, nor a default: Gargouille's own
+    /// calls for it are off (agent sessions are not).
+    #[error("no model for {0}: choose one in providers.toml's [models]")]
+    NoModel(Role),
+    /// A model call gave no answer. Never a key in it.
+    #[error(transparent)]
+    Model(CallError),
     /// No such stored session (never started, or deleted).
     #[error("unknown agent {0}")]
     UnknownSession(SessionKey),
@@ -806,6 +817,34 @@ impl Engine {
     /// with `key`. Nothing is stored or logged.
     pub fn test_new_provider(&self, url: String, key: Option<ApiKey>) -> Handle<ProviderTest> {
         self.spawn(move |shared| Box::pin(providers::test_new(shared, url, key)))
+    }
+
+    /// The model `role`'s calls go to (its own, or the default of `providers.toml`'s `[models]`);
+    /// none when they are off. Read anew at each call.
+    pub fn model(&self, role: Role) -> Handle<Option<ModelChoice>> {
+        self.spawn(move |shared| Box::pin(async move { models::model(&shared, role).await }))
+    }
+
+    /// Asks `role`'s model `prompt`, for one JSON value matching `schema`, checked against it
+    /// ([`gargouille_llm::complete`]: strict schema, then JSON mode, then the schema in the
+    /// prompt; an invalid answer asked again once; 429 and 5xx tried again). Every attempt is
+    /// recorded, with its cost when the model's price is known ([`Engine::add_price`]).
+    /// [`Error::NoModel`] when the role has no model, [`Error::Model`] when the call gave no
+    /// answer.
+    pub fn complete(&self, role: Role, prompt: Prompt, schema: Schema) -> Handle<Value> {
+        self.spawn(move |shared| Box::pin(models::complete(shared, role, prompt, schema)))
+    }
+
+    /// What the model calls sent since `since` spent, per day (at `offset_seconds` from UTC: the
+    /// user's time zone), role and provider.
+    pub fn llm_spend(&self, since: Timestamp, offset_seconds: i32) -> Handle<Vec<SpendRow>> {
+        self.spawn(move |shared| Box::pin(async move { models::spend(&shared, since, offset_seconds).await }))
+    }
+
+    /// Adds a model's price on a provider, from `price.at` on: calls recorded since are costed with
+    /// it; those before keep the price they were costed with.
+    pub fn add_price(&self, price: NewPrice) -> Handle<i64> {
+        self.spawn(move |shared| Box::pin(async move { models::add_price(&shared, price).await }))
     }
 
     /// Every configured agent: Gargouille's own and the user's, whether each is installed (its

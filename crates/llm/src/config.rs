@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::models::Models;
 use crate::{ApiForm, Error, Result, normalize_url, valid_id};
 
 /// The version of `providers.toml` this build reads and writes. Additive changes keep it; a
@@ -26,6 +27,8 @@ pub const PROVIDERS_VERSION: u32 = 1;
 pub struct ProvidersConfig {
     /// The providers.
     pub providers: Vec<ProviderConfig>,
+    /// The model of each of Gargouille's own calls (`[models]`, [`Models`]).
+    pub models: Models,
     /// What looks wrong but does not stop it from loading: keys and forms this build does not
     /// know.
     pub warnings: Vec<String>,
@@ -50,6 +53,7 @@ struct File {
     version: Option<u32>,
     #[serde(default, rename = "provider")]
     providers: Vec<Entry>,
+    models: Option<toml::Value>,
     /// Anything else: a newer version's additions, or a typo.
     #[serde(flatten)]
     other: toml::Table,
@@ -148,7 +152,20 @@ impl ProvidersConfig {
                 forms,
             });
         }
-        Ok(Self { providers, warnings })
+        let models = match &file.models {
+            None => Models::default(),
+            Some(toml::Value::Table(table)) => Models::parse(table, &providers, &mut warnings)?,
+            Some(_) => {
+                return Err(Error::Config(
+                    "providers.toml: `models` is a table: [models]".to_owned(),
+                ));
+            }
+        };
+        Ok(Self {
+            providers,
+            models,
+            warnings,
+        })
     }
 
     /// Reads `providers.toml` at `path`; a missing file is no provider.

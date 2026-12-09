@@ -18,11 +18,11 @@ use crate::{
     SourcesConfig, TokenStore,
 };
 
-const KEY: &str = "sk-test-s3cret";
+pub(super) const KEY: &str = "sk-test-s3cret";
 
 /// The keychain, in memory; refuses to store while `refuse` is set.
 #[derive(Default)]
-pub(super) struct Keys(Mutex<HashMap<String, String>>, AtomicBool);
+pub(super) struct Keys(pub(super) Mutex<HashMap<String, String>>, AtomicBool);
 
 impl Keys {
     fn get(&self, account: &str) -> Option<String> {
@@ -101,7 +101,7 @@ impl Provider {
     }
 }
 
-fn start(dir: &TempDir, provider: &Arc<Provider>, keys: &Arc<Keys>) -> Engine {
+pub(super) fn start(dir: &TempDir, provider: &Arc<Provider>, keys: &Arc<Keys>) -> Engine {
     start_with(dir, &dir.0.join("providers.toml"), provider, keys)
 }
 

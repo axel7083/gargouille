@@ -2155,6 +2155,7 @@ mod background;
 mod context;
 mod details;
 mod git;
+mod models;
 mod prompt;
 mod providers;
 mod routed;

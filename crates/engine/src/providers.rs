@@ -40,7 +40,7 @@ impl From<gargouille_llm::Error> for Error {
 }
 
 /// An empty key is no key.
-fn given(key: Option<ApiKey>) -> Option<ApiKey> {
+pub(crate) fn given(key: Option<ApiKey>) -> Option<ApiKey> {
     key.filter(|key| !key.expose().is_empty())
 }
 

@@ -137,6 +137,47 @@ was recorded. The models are not in the file: they are what the test answers.
 Keys and forms this version does not know are logged and left out. A file without a `version`
 stops the app from starting, as the other files do.
 
+### `[models]`: the model of Gargouille's own calls
+
+```toml
+[models]
+default = { provider = "company", model = "claude-haiku-5-5", form = "anthropic" }
+brief = { provider = "ollama", model = "qwen3:8b", max_tokens = 2000 }   # optional, per role
+```
+
+Gargouille calls a model for its own work: an item's `brief`, a `suggestion` of what to do, the
+`next_prompt` offered after an agent's turn. Each role takes its own model, or `default`; a role
+with neither has its calls off, and so are all of them without `[models]`: Gargouille works
+without, and agent sessions never depend on it (they reach their model by their own sign-in or
+their `provider`). An optional table of version 1: a file without it reads as before, and an older
+Gargouille leaves it out with a warning. It is in `providers.toml` rather than a file of its own
+because a model is always a provider's: the two are read and checked together (a model naming a
+provider the file does not have is logged and its calls are off, so removing a provider never stops
+the file from loading). A role whose own model is left out (an unknown provider or form) is off:
+its calls never go to `default` instead, which may be another provider (a paid one, for a role
+kept on this machine).
+
+An entry names its `provider` (an id above) and its `model` (as the provider lists it in that
+form). `form` (`"openai"` or `"anthropic"`) says which of the provider's forms to ask in; without
+it, the first one recorded (OpenAI's when it speaks both: say `form` for a model only one form
+lists). `max_tokens` bounds an answer in Anthropic's form (4096 when not said; OpenAI's form is
+sent without one, as its compatible servers do not agree on the field). A role, a key or a form
+this version does not know is logged and left out; an entry without a provider or a model, or with
+a `max_tokens` that is not a positive number, stops the file from loading.
+
+A call asks for one JSON value matching a schema, and checks what comes back against it. In
+OpenAI's form (`POST {url}/v1/chat/completions`, a bearer key) it asks with a strict JSON schema
+(`response_format`), then in JSON mode, then with the schema in the prompt, each time the provider
+refuses the former (400, 422); in Anthropic's (`POST {url}/v1/messages`, `x-api-key`,
+`anthropic-version: 2023-06-01`), with the schema as the output format (`output_config.format`),
+then in the prompt. A 400 in that last mode is the request's own error (an unknown model, too
+long a prompt): the call fails. An answer that does not match is asked again once, with what was wrong. A rate
+limit (429), a provider failing (5xx) or out of reach is tried again (three tries, waiting 1 s then
+2 s, or what `Retry-After` asks up to 30 s); an attempt taking more than 120 s, a key refused, a
+model declining are not. Every attempt is recorded in the database with its tokens, how it ended
+and its cost, computed once from the model's price known then (none known: no cost); the key is
+never in an error nor in the database.
+
 ## Clones and worktrees
 
 A session can work in git ([architecture](architecture.md)): in a worktree of a clone of its

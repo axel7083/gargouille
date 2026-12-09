@@ -27,6 +27,8 @@ pub struct Request {
     /// Headers of its own (`anthropic-version`). Never a secret: a request prints whole; the
     /// credentials are the client's ([`Authorization`]).
     pub headers: Vec<(String, String)>,
+    /// How long it may take, in place of the client's (60 s): a model's answer may take longer.
+    pub timeout: Option<Duration>,
 }
 
 /// An HTTP method.
@@ -61,6 +63,7 @@ impl Request {
             etag: None,
             body: None,
             headers: Vec::new(),
+            timeout: None,
         }
     }
 
@@ -82,6 +85,13 @@ impl Request {
     #[must_use]
     pub fn etag(mut self, etag: Option<String>) -> Self {
         self.etag = etag;
+        self
+    }
+
+    /// Lets it take `timeout`, in place of the client's.
+    #[must_use]
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
         self
     }
 
@@ -405,6 +415,9 @@ impl Http {
             Method::Delete => reqwest::Method::DELETE,
         };
         let mut builder = self.client.request(method, url).query(&request.query);
+        if let Some(timeout) = request.timeout {
+            builder = builder.timeout(timeout);
+        }
         builder = match &self.authorization {
             Some(Authorization::Bearer(token)) => builder.bearer_auth(token),
             Some(Authorization::Header { name, value }) => {
@@ -801,6 +814,21 @@ mod tests {
                 "authorization: basic bwu6cznjcmv0",
             ),
         ]
+    }
+
+    #[test]
+    fn a_request_may_set_its_own_timeout() {
+        let slow = Server::start("127.0.0.1", |_| {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            reply("200 OK", &[], "{}")
+        });
+        let http = client(&slow, Authorization::Bearer("s3cret".into()));
+        let answer = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(http.send(Request::get("/slow").timeout(Duration::from_millis(100))));
+        assert!(matches!(answer, Err(Error::Unreachable(_))), "{answer:?}");
     }
 
     #[test]

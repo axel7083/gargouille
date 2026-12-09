@@ -2296,5 +2296,6 @@ mod sessions {
 }
 
 mod background;
+mod llm_calls;
 mod subagents;
 mod worktrees;

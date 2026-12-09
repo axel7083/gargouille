@@ -462,6 +462,14 @@ time.years:
   en: "%{count}y"
 notification.needs_you:
   en: Needs you
+notification.permission:
+  en: Asks for your permission
+notification.question:
+  en: Asks you a question
+notification.asks:
+  en: "%{session}: %{what}"
+app.title_count:
+  en: "%{name} (%{count})"
 status.connecting:
   en: Connecting…
 status.no_sources:

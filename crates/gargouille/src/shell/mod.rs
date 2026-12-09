@@ -408,6 +408,12 @@ impl Shell {
         self.tabs.active().and_then(OpenTab::settings)
     }
 
+    /// The bridge to the engine: what the views read.
+    #[must_use]
+    pub fn bridge(&self) -> &Entity<Bridge> {
+        &self.bridge
+    }
+
     /// The inbox's list.
     #[must_use]
     pub fn inbox(&self) -> &Entity<InboxView> {
@@ -717,6 +723,47 @@ impl Shell {
     /// Opens session `key` in a tab, or brings forward the tab showing it.
     pub fn open_session(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         self.open_tab_of(key, None, None, window, cx);
+    }
+
+    /// Opens session `key`, which asks the user something: the tab showing it, or its item's
+    /// tab when it is about one and that tab shows it (or nothing yet, or would: the latest
+    /// session about the item); otherwise its own tab, the item in the margin.
+    pub fn open_asking(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.find(|tab| tab.session() == Some(key)).is_some() {
+            self.open_session(key, window, cx);
+            return;
+        }
+        let item = {
+            let sessions = self.bridge.read(cx).sessions().read(cx);
+            let about = sessions
+                .rows()
+                .iter()
+                .find(|row| row.key == key)
+                .and_then(|row| row.about.clone());
+            about.filter(|item| {
+                let latest = sessions.rows().iter().find(|row| row.about.as_ref() == Some(item));
+                let showing = self.tabs.iter().find_map(|tab| match tab {
+                    OpenTab::Item(tab) if &tab.key == item => Some(tab.conversation.as_ref().map(|shown| shown.key)),
+                    _ => None,
+                });
+                match showing {
+                    Some(showing) => showing.is_none(),
+                    None => latest.is_some_and(|latest| latest.key == key),
+                }
+            })
+        };
+        let Some(item) = item else {
+            self.open_session(key, window, cx);
+            return;
+        };
+        self.open_item(item.clone(), window, cx);
+        if self.item_tab(&item).is_some_and(|tab| tab.conversation.is_none()) {
+            let conversation = self.conversation(key, None, window, cx);
+            if let Some(tab) = self.item_tab(&item) {
+                tab.conversation = Some(conversation);
+            }
+            self.follow_active(cx);
+        }
     }
 
     /// Session `key`'s conversation, for a tab (`started` just now, when it was).

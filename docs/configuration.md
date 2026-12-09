@@ -9,7 +9,7 @@ on Windows). Each has a required `version` ([guidelines](guidelines.md)).
 | `sources.toml` | The connections to forges and trackers, and the feeds read through them; changed by the settings window |
 | `agents.toml` | The coding agents a session can start with, over the ones Gargouille knows |
 | `providers.toml` | The LLM providers: where a model is reached, and in which API forms |
-| `notifications.toml` | What closing the window does; written by the app when the user chooses |
+| `notifications.toml` | Background mode, starting at login, the tray icon; changed by Settings › Notifications |
 
 Gargouille keeps how the window was left in the state directory (`~/.local/state/gargouille`
 on Linux, `state` in the data directory on macOS and Windows): `ui.toml`. It is the app's, written
@@ -64,7 +64,7 @@ Windows. Each starts `gargouille --login`, which opens no window when `start_in_
 
 Without the file, closing asks. A file without a `version`, with one there is none of, of another
 shape, or written by a newer Gargouille (its `version` is read first) is not read: Gargouille goes
-on with the defaults and never writes over it. Gargouille changes the file in place: your comments
+on with the defaults and never writes over it (Settings › Notifications says so: changes there hold until it quits). Gargouille changes the file in place: your comments
 and the keys this version does not know (logged) stay. A change that cannot be written holds for
 the run, and is written with the next one.
 

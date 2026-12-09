@@ -272,6 +272,13 @@ impl Background {
         self.notifications.settings()
     }
 
+    /// Whether changes to `notifications.toml` are written: not when a newer Gargouille wrote it,
+    /// or it could not be read or is not valid (they hold until Gargouille quits).
+    #[must_use]
+    pub fn notifications_saved(&self) -> bool {
+        self.notifications.writable()
+    }
+
     /// Changes what `notifications.toml` says; they hold for this run even when the file cannot
     /// be written, which is logged.
     pub fn set_notifications(&mut self, settings: NotificationSettings, cx: &mut Context<Self>) {
@@ -326,8 +333,10 @@ impl Background {
                 Err(error) => tracing::warn!("cannot ask the desktop to run in the background: {error}"),
             }
             let _ = this.update(cx, |this, cx| {
-                // Kept to show while Gargouille runs in the background.
-                this.grant = this.notifications().runs_in_background().then_some(grant);
+                // Kept to show while Gargouille runs in the background; an error always (removing
+                // the login item failed).
+                let shown = grant.is_err() || this.notifications().runs_in_background();
+                this.grant = shown.then_some(grant);
                 this.asking_desktop = None;
                 cx.notify();
             });
@@ -411,6 +420,8 @@ impl Background {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(how_long).await;
                 let _ = this.update(cx, |this, cx| {
+                    this.paused_until = None;
+                    this.pause_over = None;
                     this.refresh_tray(cx);
                     cx.notify();
                 });
@@ -418,6 +429,12 @@ impl Background {
         });
         self.refresh_tray(cx);
         cx.notify();
+    }
+
+    /// Whether what can wait is not told now.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.paused(Instant::now())
     }
 
     /// Whether what can wait is not told at `now`.

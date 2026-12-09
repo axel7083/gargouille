@@ -261,6 +261,12 @@ impl NotificationsFile {
         Ok(())
     }
 
+    /// Whether this build may write it.
+    #[must_use]
+    pub fn writable(&self) -> bool {
+        self.writable
+    }
+
     /// Where the file is.
     #[must_use]
     pub fn path(&self) -> &Path {

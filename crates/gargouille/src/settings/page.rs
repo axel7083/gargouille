@@ -1,5 +1,6 @@
 //! A settings tab's page: the connections, one connection (its account and feeds), the agents
-//! and one agent (in `agents_page`), or a section still to come.
+//! and one agent (in `agents_page`), the notifications (in `notifications_page`), or a section
+//! still to come.
 
 use std::rc::Rc;
 
@@ -27,6 +28,8 @@ pub struct SettingsPageView {
     page: SettingsPage,
     pub(super) open: OpenPage,
     _settings: Subscription,
+    /// The Notifications page follows what runs: its settings, what the desktop allows.
+    _background: Option<Subscription>,
 }
 
 impl std::fmt::Debug for SettingsPageView {
@@ -41,11 +44,16 @@ impl SettingsPageView {
     /// The page `page` of `settings`; its rows open other pages through `open`.
     pub fn new(settings: Entity<Settings>, page: SettingsPage, open: OpenPage, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&settings, |_, _, cx| cx.notify());
+        let background = (page == SettingsPage::Section(Section::Notifications))
+            .then(|| crate::background::Background::global(cx))
+            .flatten()
+            .map(|background| cx.observe(&background, |_, _, cx| cx.notify()));
         Self {
             settings,
             page,
             open,
             _settings: observe,
+            _background: background,
         }
     }
 }
@@ -577,6 +585,7 @@ impl Render for SettingsPageView {
             SettingsPage::Section(Section::Agents) => self.agents(settings, cx),
             SettingsPage::Section(Section::Providers) => self.providers(settings, cx),
             SettingsPage::Agent(id) => self.agent(settings, id, cx),
+            SettingsPage::Section(Section::Notifications) => super::notifications_page::notifications(cx),
             SettingsPage::Section(section) => {
                 let id = section.id();
                 div()

@@ -698,6 +698,42 @@ settings.section.appearance:
   en: Appearance
 settings.section.notifications:
   en: Notifications
+settings.notifications.background:
+  en: In the background
+settings.notifications.keep_running:
+  en: Keep running when the window is closed
+settings.notifications.keep_running.description:
+  en: "Gargouille keeps syncing and your agents keep working. Quit from its tray icon or with Ctrl+Q."
+settings.notifications.keep_running.description_mac:
+  en: "Gargouille keeps syncing and your agents keep working. Quit from its menu bar icon or with Cmd+Q."
+settings.notifications.file_refused:
+  en: "Your notifications.toml cannot be changed by this version of Gargouille (a newer one wrote it, or it could not be read): changes here hold until Gargouille quits."
+settings.notifications.open_at_login:
+  en: Open at login
+settings.notifications.start_in_background:
+  en: Start in the background
+settings.notifications.start_in_background.description:
+  en: At login, without opening the window.
+settings.notifications.tray:
+  en: Icon in the system tray
+settings.notifications.tray.description:
+  en: A dot when something needs you. GNOME shows it with the AppIndicator extension only.
+settings.notifications.refused:
+  en: "Your desktop does not let Gargouille run with its window closed: it may stop it once closed. Allow it in your system's settings, under Apps."
+settings.notifications.no_login:
+  en: "Your desktop did not let Gargouille start at login. Allow it in your system's settings, under Apps."
+settings.notifications.unasked:
+  en: "Your desktop could not be asked to let Gargouille run in the background: %{error}"
+settings.notifications.delivery:
+  en: Delivery
+settings.notifications.pause:
+  en: Pause notifications
+settings.notifications.pause.description:
+  en: What your agents ask still shows. The system's Do Not Disturb is always followed.
+settings.notifications.paused:
+  en: Paused
+settings.notifications.not_paused:
+  en: "Off"
 settings.later:
   en: These settings come in a later version of Gargouille.
 settings.unreadable:

@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 
 use etcetera::app_strategy::{AppStrategy as _, AppStrategyArgs, choose_native_strategy};
 
+pub mod desktop;
 mod install;
 pub mod instance;
 mod programs;
 mod secrets;
+pub mod tray;
 
 pub use install::Install;
 pub use programs::{ProgramPath, find_program};

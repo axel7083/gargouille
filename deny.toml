@@ -23,6 +23,8 @@ allow = [
     "MIT",
     "NCSA",
     "Unicode-3.0",
+    # A dedication to the public domain: no obligation at all.
+    "Unlicense",
     "Zlib",
 ]
 confidence-threshold = 0.93

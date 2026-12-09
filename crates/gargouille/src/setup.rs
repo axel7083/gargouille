@@ -10,6 +10,7 @@ use futures::future::BoxFuture;
 use gargouille_engine::{
     AgentsConfig, Connect, Engine, EngineOptions, GitOptions, HttpConnect, SourcesConfig, TokenStore,
 };
+use gargouille_platform::desktop::{Desktop, SystemDesktop};
 use gargouille_platform::{AppIdentity, Keychain, Paths, ProgramPath};
 use gargouille_source::SourceKind;
 
@@ -103,6 +104,8 @@ pub struct Setup {
     /// Where programs are looked up (a forge's login tool): this process's `PATH` for the user,
     /// the tests' own directory in tests.
     pub programs: ProgramPath,
+    /// The desktop: its tray. The system's for the user, a fake in tests.
+    pub desktop: Arc<dyn Desktop>,
 }
 
 impl std::fmt::Debug for Setup {
@@ -142,6 +145,7 @@ impl Setup {
             poll_interval: Duration::from_secs(60),
             git_environment: Vec::new(),
             programs: ProgramPath::from_env(),
+            desktop: Arc::new(SystemDesktop),
         })
     }
 

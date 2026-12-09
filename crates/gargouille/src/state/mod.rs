@@ -90,6 +90,8 @@ pub struct Row {
     pub moved: bool,
     /// Marked done.
     pub done: bool,
+    /// Its page on the web, when it has one.
+    pub url: Option<SharedString>,
 }
 
 impl Row {
@@ -107,6 +109,7 @@ impl Row {
             care: row.care,
             meta: meta.into(),
             done: row.done,
+            url: crate::item::web_url(&item.url),
         }
     }
 }

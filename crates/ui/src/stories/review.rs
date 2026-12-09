@@ -6,7 +6,6 @@
 //! data: tokio-rs/tokio#8870, its diff, its commits, its one thread.
 
 use gargouille_model::{ItemState, ItemType};
-use gpui_kit::component::diff::DiffMode;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Window, div};
@@ -92,7 +91,7 @@ fn finish(open: bool, window: &mut Window, cx: &mut App) -> FinishReview {
 /// B: a tab of its own, side by side, the files at its left (as a tree); Finish review opens
 /// its popover, or the commit picker shows the commits the review covers.
 fn review_tab(commits_open: bool, window: &mut Window, cx: &mut App) -> AnyElement {
-    let state = tokio_diff("b-diff", DiffMode::Split, window, cx);
+    let state = tokio_diff("b-diff", window, cx);
     let diff = tokio_review_diff("b-changes", &state, true);
     let files = window.use_keyed_state("b-files", cx, |_, cx| {
         let mut files = FileTreeState::new(tokio_files(), cx);

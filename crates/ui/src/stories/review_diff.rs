@@ -9,7 +9,7 @@
     reason = "a story's canvas is a fixed size, not part of the interface"
 )]
 
-use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState};
+use gargouille_model::{FileStatus, Side};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window, div, rems, size};
 
@@ -19,7 +19,7 @@ use crate::samples;
 use crate::tokens::Space;
 use crate::{
     Comment, FinishReview, Markdown, PendingComment, Reaction, ReactionCount, Reactions, RelativeTime, ReviewDiff,
-    ReviewOptions, ReviewThread, TextareaState, ThreadVisibility,
+    ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions, ReviewThread, TextareaState, ThreadVisibility,
 };
 
 pub(super) const PATCH: &str = include_str!("data/tokio-8870.patch");
@@ -36,10 +36,10 @@ pub(super) fn stories() -> Vec<Story> {
     };
     vec![
         story("ReviewDiff", "review-diff", 90., 44., |window, cx| {
-            review_diff("rd-split", DiffMode::Split, window, cx)
+            review_diff("rd-split", true, window, cx)
         }),
         story("ReviewDiff", "review-diff-unified", 60., 44., |window, cx| {
-            review_diff("rd-unified", DiffMode::Unified, window, cx)
+            review_diff("rd-unified", false, window, cx)
         }),
         story("ReviewDiff", "review-file-comment", 60., 56., review_file_comment),
         story("ReviewThread", "review-thread", 44., 44., review_threads),
@@ -125,11 +125,34 @@ pub(super) fn tokio_pending(id: &'static str) -> ReviewThread {
     .on_delete(|_, _| {})
 }
 
+/// The files of a pull request's patch, each with its own, as a forge gives them.
+pub(super) fn files(patch: &str) -> Vec<ReviewFile> {
+    patch
+        .split_inclusive('\n')
+        .fold(Vec::<String>::new(), |mut files, line| {
+            match files.last_mut() {
+                Some(file) if !line.starts_with("diff --git") => file.push_str(line),
+                _ => files.push(line.to_owned()),
+            }
+            files
+        })
+        .into_iter()
+        .map(|file| {
+            let name = file
+                .lines()
+                .next()
+                .and_then(|head| head.rsplit_once(" b/"))
+                .map_or_else(String::new, |(_, name)| name.to_owned());
+            ReviewFile::new(name, FileStatus::Modified, file)
+        })
+        .collect()
+}
+
 /// The diff's state: the pull request's four files, parsed once, the viewed one folded.
-pub(super) fn tokio_diff(key: &'static str, mode: DiffMode, window: &mut Window, cx: &mut App) -> Entity<DiffState> {
+pub(super) fn tokio_diff(key: &'static str, window: &mut Window, cx: &mut App) -> Entity<ReviewDiffState> {
     window.use_keyed_state(key, cx, move |_, cx| {
-        let mut state = DiffState::new(DiffFile::parse(PATCH).unwrap_or_default(), cx).with_mode(mode);
-        ReviewDiff::fold_viewed(&mut state, [MOD], cx);
+        let mut state = ReviewDiffState::new(files(PATCH), cx);
+        state.fold_viewed([MOD], cx);
         state
     })
 }
@@ -137,13 +160,13 @@ pub(super) fn tokio_diff(key: &'static str, mode: DiffMode, window: &mut Window,
 /// The pull request's change: a thread and your pending comment under their lines, `mod.rs`
 /// viewed (folded), a button to comment on each file, and in one column the "+" at the end of
 /// lines selected.
-pub(super) fn tokio_review_diff(id: &'static str, state: &Entity<DiffState>, split: bool) -> ReviewDiff {
+pub(super) fn tokio_review_diff(id: &'static str, state: &Entity<ReviewDiffState>, split: bool) -> ReviewDiff {
     ReviewDiff::new(id, state)
         .split(split)
-        .thread(DiffLinePosition::new(HARNESS, DiffSide::Modified, 87), |_, _| {
+        .thread(ReviewLine::new(HARNESS, Side::New, 87), |_, _| {
             tokio_pending("pending-87")
         })
-        .thread(DiffLinePosition::new(LOCAL, DiffSide::Modified, 1113), |_, _| {
+        .thread(ReviewLine::new(LOCAL, Side::New, 1113), |_, _| {
             tokio_thread("thread-1113")
         })
         .viewed([SharedString::from(MOD)])
@@ -152,21 +175,21 @@ pub(super) fn tokio_review_diff(id: &'static str, state: &Entity<DiffState>, spl
         .on_comment_file(|_, _, _| {})
 }
 
-fn review_diff(key: &'static str, mode: DiffMode, window: &mut Window, cx: &mut App) -> AnyElement {
-    let state = tokio_diff(key, mode, window, cx);
-    if mode == DiffMode::Unified {
+fn review_diff(key: &'static str, split: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = tokio_diff(key, window, cx);
+    if !split {
         // Lines selected: the "+" at their end comments on them.
         let selected = window.use_keyed_state((ElementId::from(key), "selected"), cx, |_, _| false);
         if !*selected.read(cx) {
             selected.update(cx, |selected, _| *selected = true);
             state.update(cx, |state, cx| {
-                state.set_selected_lines(Some(DiffLineRange::new(HARNESS, DiffSide::Modified, 81, 83)), cx);
+                state.select_lines(Some(ReviewLines::new(HARNESS, Side::New, 81, 83)), cx);
             });
         }
     }
     div()
         .size_full()
-        .child(tokio_review_diff(key, &state, mode == DiffMode::Split))
+        .child(tokio_review_diff(key, &state, split))
         .into_any_element()
 }
 
@@ -235,14 +258,12 @@ fn resolved_thread(id: &'static str) -> ReviewThread {
 /// tokio-rs/tokio#8755: a comment on the whole of `time_alt.rs` under its header, before its
 /// first change; the resolved thread on `sleep.rs` folded.
 fn review_file_comment(window: &mut Window, cx: &mut App) -> AnyElement {
-    let state = window.use_keyed_state("rd-file", cx, |_, cx| {
-        DiffState::new(DiffFile::parse(PATCH_8755).unwrap_or_default(), cx).with_mode(DiffMode::Unified)
-    });
+    let state = window.use_keyed_state("rd-file", cx, |_, cx| ReviewDiffState::new(files(PATCH_8755), cx));
     div()
         .size_full()
         .child(
             ReviewDiff::new("rd-file", &state)
-                .thread(DiffLinePosition::new(SLEEP, DiffSide::Modified, 138), |_, _| {
+                .thread(ReviewLine::new(SLEEP, Side::New, 138), |_, _| {
                     resolved_thread("thread-sleep")
                 })
                 .file_thread(TIME_ALT, |_, _| file_thread("thread-time-alt"))

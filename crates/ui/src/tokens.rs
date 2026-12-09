@@ -243,7 +243,8 @@ pub enum Width {
     Margin,
     /// A card shown on hover: what an item or a person is, at a glance: 360 px.
     HoverCard,
-    /// The narrowest a field sharing a row of a form gets: 160 px. Narrower, the fields wrap.
+    /// The narrowest the widest-share field of a form's row gets (the others in proportion):
+    /// 160 px. Narrower, the fields wrap.
     Field,
 }
 

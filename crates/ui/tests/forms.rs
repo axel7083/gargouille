@@ -102,3 +102,30 @@ fn fields_wrap_on_a_narrow_row(cx: &mut TestAppContext) {
     let (owner, number) = (bounds(cx, "owner"), bounds(cx, "number"));
     assert!(number.origin.y > owner.origin.y, "one under the other");
 }
+
+/// A field whose share is zero, and one whose share is infinite, beside a plain one.
+struct Odd;
+
+impl Render for Odd {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(Width::Page).child(
+            FieldRow::new("odd")
+                .field_share(Field::new("zero", "Zero"), 0.)
+                .field_share(Field::new("infinite", "Infinite"), f32::INFINITY)
+                .field(Field::new("plain", "Plain")),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_share_that_is_not_a_positive_number_counts_as_one(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Odd);
+    let widths = ["zero", "infinite", "plain"].map(|id| bounds(cx, id).size.width);
+    assert!(
+        widths.iter().all(|width| *width > gpui_kit::Pixels::ZERO),
+        "every field shows: {widths:?}"
+    );
+    assert_eq!(widths[0], widths[2], "zero counts as one");
+    assert_eq!(widths[1], widths[2], "infinity counts as one");
+}

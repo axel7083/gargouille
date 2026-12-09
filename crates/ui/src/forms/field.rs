@@ -228,7 +228,10 @@ impl FieldRow {
     /// field of 1).
     #[must_use]
     pub fn field_share(mut self, field: Field, share: f32) -> Self {
-        self.fields.push((field, share.max(0.)));
+        // A share that is not a positive number (zero, negative, infinite, NaN) counts as one:
+        // it would collapse the field, or make every part NaN.
+        let share = if share.is_finite() && share > 0. { share } else { 1. };
+        self.fields.push((field, share));
         self
     }
 }

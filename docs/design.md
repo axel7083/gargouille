@@ -103,6 +103,7 @@ Each component follows a shadcn-svelte page and builds on gpui-kit. A control ta
 | `Avatar`, `AvatarGroup` | A person, or several overlapping | [Avatar](https://www.shadcn-svelte.com/docs/components/avatar) | initials or a picture; `Sm`, `Md`, `Lg`; a limit before an ellipsis |
 | `Separator` | A line between groups | [Separator](https://www.shadcn-svelte.com/docs/components/separator) | horizontal, vertical, with a word |
 | `Skeleton` | The shape of something loading | [Skeleton](https://www.shadcn-svelte.com/docs/components/skeleton) | a line of text, a block |
+| `Icon` | An icon on its own, in a semantic colour: before a row's problem, on a feed's row | [Lucide](https://lucide.dev) icons, as shadcn-svelte draws them | `Sm`, `Md`, `Lg`; a tone (muted, success, warning, danger…); decorative unless it has a label |
 | `Spinner` | Something running for an unknown time | [Spinner](https://www.shadcn-svelte.com/docs/components/spinner) | `Sm`, `Md`, `Lg` |
 | `Progress` | How far something has got | [Progress](https://www.shadcn-svelte.com/docs/components/progress) | a value, or indeterminate; warning |
 | `Empty` | A place with nothing in it, and what to do about it | [Empty](https://www.shadcn-svelte.com/docs/components/empty) | with a description, with an action |

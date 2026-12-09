@@ -11,10 +11,11 @@ use gpui_kit::{AnyElement, App, Div, FontWeight, Window, div, rems, size};
 use super::Story;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Button, DescriptionList, Empty, IconName, Label, Markdown,
-    Progress, Separator, Skeleton, Spinner, Tag, TagVariant,
+    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Button, DescriptionList, Empty, Icon, IconName, IconSize,
+    IconTone, Label, Markdown, Progress, Separator, Skeleton, Spinner, Tag, TagVariant,
 };
 
+#[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
@@ -34,6 +35,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "markdown",
             size: size(rems(44.), rems(30.)),
             render: markdown,
+        },
+        Story {
+            component: "Icon",
+            name: "icons",
+            size: size(rems(30.), rems(12.)),
+            render: icons,
         },
         Story {
             component: "Label",
@@ -361,6 +368,53 @@ fn diff(window: &mut Window, cx: &mut App) -> AnyElement {
     column()
         .child(crate::Diff::new("unified", &unified).lines(unified_rows))
         .child(crate::Diff::new("split", &split).split(true).lines(split_rows))
+        .into_any_element()
+}
+
+/// Icons on their own: each tone at each size, then as rows and messages use them.
+fn icons(_: &mut Window, _: &mut App) -> AnyElement {
+    let tones = [
+        IconTone::Default,
+        IconTone::Muted,
+        IconTone::Primary,
+        IconTone::Success,
+        IconTone::Warning,
+        IconTone::Danger,
+        IconTone::Info,
+    ];
+    let row = |size: IconSize| {
+        tones
+            .iter()
+            .fold(div().flex().items_center().gap(Space::Md), |row, tone| {
+                row.child(Icon::new(IconName::CircleAlert).size(size).tone(*tone))
+            })
+    };
+    column()
+        .gap(Space::Md)
+        .child(row(IconSize::Sm))
+        .child(row(IconSize::Md))
+        .child(row(IconSize::Lg))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Sm)
+                .child(
+                    Icon::new(IconName::Info)
+                        .tone(IconTone::Danger)
+                        .label("icons-problem", "Problem"),
+                )
+                .child(Label::new("The token expired on 2 December").id("icons-problem-text")),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Sm)
+                .child(Icon::new(IconName::Inbox).tone(IconTone::Muted))
+                .child(Label::new("GitHub notifications").id("icons-feed"))
+                .child(Label::secondary("every 2 min").id("icons-feed-meta")),
+        )
         .into_any_element()
 }
 

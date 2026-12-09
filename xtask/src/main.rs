@@ -6,8 +6,9 @@
 //!   the backend crates (they stay testable without a GPU).
 //! - `check-ui`: sizes come from the design tokens, and the app reaches gpui-kit's components
 //!   through `gargouille-ui` only (docs/design.md).
-//! - `visual [--shard k/n] [cargo test arguments]`: the golden-image test of the component
-//!   stories, with the pinned Mesa (Linux); `--shard` draws every n-th story from the k-th.
+//! - `visual [--container] [--shard k/n] [cargo test arguments]`: the golden-image test of the
+//!   component stories, with the pinned Mesa (Linux); `--container` runs it in
+//!   `ci/visual.Containerfile` (podman), `--shard` draws every n-th story from the k-th.
 //! - `flatpak`: the Flatpak, built, linted, installed for the user and run (Linux).
 //! - `flatpak-repo <command>`: the release workflow's steps for the signed Flatpak repository:
 //!   pull the published one, add and sign a build, bundle it, verify it, write the site's files.
@@ -17,8 +18,8 @@
 //!   version and installation, starts and opens its window.
 //! - `update-e2e`: an installed 0.0.1 updates itself to 0.0.2, and refuses bad packages (macOS,
 //!   Windows).
-//! - `bless [--from-run <id>]`: rendered images become the goldens, from a CI run or the last
-//!   local `visual`.
+//! - `bless [--container | --from-run <id>]`: rendered images become the goldens: drawn now in
+//!   the container, from a CI run, or from the last local `visual`.
 //! - `release <command>`: the release workflow's steps: install the signing CLI, check an
 //!   installed package's version, key and endpoint, sign and verify a release's files, write the
 //!   updater's `latest.json` (docs/releasing.md).
@@ -56,13 +57,13 @@ commands:
   check-docs
   check-deps
   check-ui
-  visual [--shard k/n] [cargo test arguments]
+  visual [--container] [--shard k/n] [cargo test arguments]
   flatpak
   flatpak-repo pull | add | bundle | verify | site …
   package [--profile P] [--features F] [--formats F]
   smoke [cargo build arguments | --packaged [--profile P] [--features F]]
   update-e2e
-  bless [--from-run <CI run id>]
+  bless [--container | --from-run <CI run id>]
   release install-packager | check-package | sign | verify | manifest …
   set-version <version> <date>
   record-agent --out <file> --scenario <name> [--folder <dir>] [--resume <session id>] -- <agent command> [args]";
@@ -74,6 +75,10 @@ fn main() -> ExitCode {
         ["check-docs"] => check_docs(),
         ["check-deps"] => check_deps(),
         ["check-ui"] => workspace_root().and_then(|root| ui_check::check_ui(&root)),
+        ["visual", args @ ..] if args.contains(&"--container") => {
+            let args: Vec<&str> = args.iter().copied().filter(|arg| *arg != "--container").collect();
+            visual::visual_in_container(&args)
+        }
         ["visual", cargo_args @ ..] => visual::visual(cargo_args),
         ["flatpak"] => flatpak::flatpak(),
         ["flatpak-repo", args @ ..] => flatpak_repo::flatpak_repo(args),
@@ -84,6 +89,7 @@ fn main() -> ExitCode {
         ["smoke", args @ ..] => smoke::smoke(args),
         ["update-e2e"] => update_e2e::update_e2e(),
         ["bless"] => visual::bless(None),
+        ["bless", "--container"] => visual::bless_in_container(),
         ["bless", "--from-run", run] => visual::bless(Some(run)),
         ["set-version", version, date] => version::set_version(version, date),
         ["record-agent", args @ ..] => record_agent::record_agent(args),

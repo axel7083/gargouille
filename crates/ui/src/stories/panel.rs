@@ -63,6 +63,12 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             component: "LinkedItems",
+            name: "linked-items-suggested",
+            size: size(rems(32.), rems(15.)),
+            render: linked_items_suggested,
+        },
+        Story {
+            component: "LinkedItems",
             name: "linked-items-empty",
             size: size(rems(32.), rems(5.)),
             render: linked_items_empty,
@@ -356,6 +362,46 @@ fn linked_items_section(_: &mut Window, cx: &mut App) -> AnyElement {
                 .item(linked(1))
                 .item(linked(2).action(Icon::new(IconName::CircleX).text_color(danger)))
                 .done("Merged or closed", [linked(3)]),
+        )
+        .into_any_element()
+}
+
+/// What the session found and the item does not link yet, under what it links: Link or Dismiss.
+fn linked_items_suggested(_: &mut Window, _: &mut App) -> AnyElement {
+    let offered = |id: &'static str, mark, reference: &'static str, found: &'static str| {
+        LinkedItem::new(id, mark, reference, found)
+            .on_click(|_, _, _| {})
+            .suggestion(
+                format!("Link {reference}"),
+                |_, _, _| {},
+                format!("Dismiss {reference}"),
+                |_, _, _| {},
+            )
+    };
+    div()
+        .w(Width::Margin)
+        .child(
+            LinkedItems::new("linked-offered", "Linked")
+                .action(tool("linked-offered-add", IconName::Plus, "Link an item"))
+                .item(linked(0).selected(true))
+                .item(linked(1))
+                .suggested(
+                    "Suggested by the session",
+                    [
+                        offered(
+                            "offered-7",
+                            ItemMark::new(ItemType::Issue, ItemState::Unknown, samples::GITHUB),
+                            "acme/widget#7",
+                            "opened by the agent",
+                        ),
+                        offered(
+                            "offered-1290",
+                            ItemMark::new(ItemType::Ticket, ItemState::Unknown, samples::JIRA),
+                            "KEY-1290",
+                            "named in a prompt",
+                        ),
+                    ],
+                ),
         )
         .into_any_element()
 }

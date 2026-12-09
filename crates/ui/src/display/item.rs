@@ -366,6 +366,9 @@ impl RenderOnce for Item {
         let group: SharedString = format!("item-{id}").into();
         let actions = (!self.actions.is_empty()).then(|| {
             div()
+                .id((id.clone(), "actions"))
+                // A click on an action is the action's: it doesn't open the row too.
+                .on_click(|_, _, cx| cx.stop_propagation())
                 .flex_shrink_0()
                 .flex()
                 .items_center()

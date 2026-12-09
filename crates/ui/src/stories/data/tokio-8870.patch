@@ -1,0 +1,131 @@
+diff --git a/tokio/src/runtime/task/harness.rs b/tokio/src/runtime/task/harness.rs
+index 64c5b2ec3c0..af2f9e5b536 100644
+--- a/tokio/src/runtime/task/harness.rs
++++ b/tokio/src/runtime/task/harness.rs
+@@ -76,12 +76,16 @@ impl RawTask {
+                 //
+                 // The old ref-count is retained for now to ensure that the task
+                 // is not dropped during the call to `schedule` if the call
+-                // drops the task it was given.
++                // drops the task it was given. Use a drop guard so our
++                // ref-count is still released if `schedule` panics.
++                struct DropRef(RawTask);
++                impl Drop for DropRef {
++                    fn drop(&mut self) {
++                        self.0.drop_reference();
++                    }
++                }
++                let _drop_ref = DropRef(*self);
+                 self.schedule();
+-
+-                // Now that we have completed the call to schedule, we can
+-                // release our ref-count.
+-                self.drop_reference();
+             }
+             TransitionToNotifiedByVal::Dealloc => {
+                 self.dealloc();
+@@ -560,7 +564,7 @@ fn poll_future<T: Future, S: Schedule>(core: &Core<T, S>, cx: Context<'_>) -> Po
+ ///
+ /// If dropping the panic payload itself panics, the process is aborted via a
+ /// double panic so it cannot unwind through the task harness.
+-fn catch_unwind<F: FnOnce()>(f: F) -> Result<(), ()> {
++pub(crate) fn catch_unwind<F: FnOnce()>(f: F) -> Result<(), ()> {
+     if let Err(payload) = panic::catch_unwind(panic::AssertUnwindSafe(f)) {
+         drop_panic_payload(payload);
+         Err(())
+diff --git a/tokio/src/runtime/task/mod.rs b/tokio/src/runtime/task/mod.rs
+index 53c477d52de..eb73ad3aa94 100644
+--- a/tokio/src/runtime/task/mod.rs
++++ b/tokio/src/runtime/task/mod.rs
+@@ -186,6 +186,7 @@ mod error;
+ pub use self::error::JoinError;
+ 
+ mod harness;
++pub(crate) use self::harness::catch_unwind;
+ use self::harness::Harness;
+ 
+ mod id;
+diff --git a/tokio/src/task/local.rs b/tokio/src/task/local.rs
+index cf75097a87b..785bb62198f 100644
+--- a/tokio/src/task/local.rs
++++ b/tokio/src/task/local.rs
+@@ -1107,8 +1107,11 @@ impl Shared {
+                         self.local_state.task_push_back(task);
+                     }
+                     // We still have to wake the `LocalSet`, because it isn't
+-                    // currently being polled.
+-                    self.waker.wake();
++                    // currently being polled. Catch panics so a panicking outer
++                    // waker cannot unwind out of `Waker::wake`.
++                    let _ = crate::runtime::task::catch_unwind(|| {
++                        self.waker.wake();
++                    });
+                 }
+ 
+                 // We are *not* on the thread that owns the `LocalSet`, so we
+@@ -1122,7 +1125,9 @@ impl Shared {
+                     if let Some(queue) = lock.as_mut() {
+                         queue.push_back(task);
+                         drop(lock);
+-                        self.waker.wake();
++                        let _ = crate::runtime::task::catch_unwind(|| {
++                            self.waker.wake();
++                        });
+                     }
+                 }
+             }
+diff --git a/tokio/tests/task_local_set.rs b/tokio/tests/task_local_set.rs
+index 6291bbad0d8..e3e8424d841 100644
+--- a/tokio/tests/task_local_set.rs
++++ b/tokio/tests/task_local_set.rs
+@@ -806,3 +806,50 @@ fn rt() -> runtime::Runtime {
+         .build()
+         .unwrap()
+ }
++
++#[test]
++#[cfg(all(panic = "unwind", not(target_os = "wasi")))]
++fn local_set_wake_by_val_panics_no_leak() {
++    use std::cell::RefCell;
++    use std::future::Future;
++    use std::pin::Pin;
++    use std::rc::Rc;
++    use std::sync::Arc;
++    use std::task::{Context, Poll, Wake, Waker};
++
++    struct PanicsOnWake;
++    impl Wake for PanicsOnWake {
++        fn wake(self: Arc<Self>) {
++            panic!("LocalSet waker panics on wake");
++        }
++    }
++
++    struct Noop;
++    impl Wake for Noop {
++        fn wake(self: Arc<Self>) {}
++    }
++
++    let mut local = task::LocalSet::new();
++    let slot = Rc::new(RefCell::new(None::<Waker>));
++    let task_slot = slot.clone();
++    local.spawn_local(futures::future::poll_fn(move |cx| {
++        *task_slot.borrow_mut() = Some(cx.waker().clone());
++        Poll::<()>::Pending
++    }));
++
++    let waker = Waker::from(Arc::new(PanicsOnWake));
++    let _ = Pin::new(&mut local).poll(&mut Context::from_waker(&waker));
++
++    let task_waker = slot.borrow_mut().take().unwrap();
++    task_waker.wake();
++
++    let tracker = Arc::new(Noop);
++    let weak = Arc::downgrade(&tracker);
++    let waker = Waker::from(tracker);
++    let _ = Pin::new(&mut local).poll(&mut Context::from_waker(&waker));
++    drop(waker);
++    drop(slot.borrow_mut().take());
++    drop(local);
++
++    assert!(weak.upgrade().is_none());
++}

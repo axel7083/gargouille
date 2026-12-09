@@ -24,8 +24,8 @@ use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, 
 use crate::{
     Button, ButtonVariant, ChoiceCard, Collapsible, DescriptionList, Dialog, DocumentHead, DropdownMenu, Field,
     IconName, IndexPath, Input, InputState, Item, ItemGroup, ItemMark, ItemSize, Label, Menu, MenuItem, RadioGroup,
-    SearchableVec, Select, SelectState, Separator, SidePanel, SidebarItem, SourceMark, Tab, TabBar, TabVariant, Toggle,
-    ToggleGroup,
+    SearchableVec, Select, SelectState, Separator, SidePanel, SidebarItem, SourceMark, Switch, Tab, TabBar, TabVariant,
+    Toggle, ToggleGroup,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -49,6 +49,8 @@ pub(super) fn stories() -> Vec<Story> {
         story("settings-agent-claude", agent_claude),
         story("settings-agent-opencode", agent_opencode),
         story("settings-agent-sign-in", agent_sign_in),
+        story("settings-notifications", notifications),
+        story("settings-appearance", appearance),
     ]
 }
 
@@ -1016,4 +1018,247 @@ fn agent_sign_in(window: &mut Window, cx: &mut App) -> AnyElement {
         .action("Open a terminal", true, |_, _, _| {})
         .preview(window, cx);
     with_dialog(frame, dialog, cx)
+}
+
+// Round 9 (#289 section D): Notifications (with background mode, #270) and Appearance.
+
+/// A row of a settings surface: its title, what it means, a switch.
+fn switch_row(id: &'static str, title: &'static str, description: &'static str, on: bool) -> Item {
+    let item = Item::new(id).size(ItemSize::Sm).title(title);
+    let item = if description.is_empty() {
+        item
+    } else {
+        item.description(description)
+    };
+    item.action(Switch::new(eid(id, "switch"), title).label_hidden(true).checked(on))
+}
+
+/// A row whose action is a menu showing its value.
+fn menu_row(id: &'static str, title: &'static str, description: &'static str, value: &'static str) -> Item {
+    let item = Item::new(id).size(ItemSize::Sm).title(title);
+    let item = if description.is_empty() {
+        item
+    } else {
+        item.description(description)
+    };
+    item.action(DropdownMenu::new(
+        Button::new(eid(id, "value"), value).size(ControlSize::Sm),
+        |_, _| Menu::new(),
+    ))
+}
+
+/// What keeps running once the window is closed: the same in both variants.
+fn background_section(cx: &App) -> Div {
+    section(
+        "background",
+        "In the background",
+        surface(
+            ItemGroup::new("background-rows", "In the background")
+                .item(switch_row(
+                    "keep-running",
+                    "Keep running when the window is closed",
+                    "Gargouille keeps syncing and your agents keep working. Quit from its tray icon or with Ctrl+Q.",
+                    true,
+                ))
+                .item(switch_row("login", "Open at login", "", true))
+                .item(switch_row(
+                    "start-hidden",
+                    "Start in the background",
+                    "At login, without opening the window.",
+                    true,
+                ))
+                .item(switch_row(
+                    "tray",
+                    "Icon in the system tray",
+                    "A dot when something needs you. GNOME shows it with the AppIndicator extension only.",
+                    true,
+                )),
+            cx,
+        ),
+    )
+}
+
+fn delivery_section(cx: &App) -> Div {
+    section(
+        "delivery",
+        "Delivery",
+        surface(
+            ItemGroup::new("delivery-rows", "Delivery")
+                .item(switch_row(
+                    "group",
+                    "Group bursts",
+                    "\u{201c}5 items need you\u{201d} instead of five notifications.",
+                    true,
+                ))
+                .item(switch_row(
+                    "withdraw",
+                    "Remove a notification once handled",
+                    "Done, snoozed or opened here: it leaves the system's list too.",
+                    true,
+                ))
+                .item(switch_row("sound", "Play a sound", "", false))
+                .item(menu_row(
+                    "pause",
+                    "Pause notifications",
+                    "The system's Do Not Disturb is always followed.",
+                    "Off",
+                )),
+            cx,
+        ),
+    )
+}
+
+/// Notifications: an event per row, each with its switch; then background mode (#270).
+fn notifications(_: &mut Window, cx: &mut App) -> AnyElement {
+    let events = section(
+        "events",
+        "Notify me when",
+        surface(
+            ItemGroup::new("event-rows", "Notify me when")
+                .item(switch_row("ev-review", "My review is requested", "", true))
+                .item(switch_row("ev-mention", "I am mentioned or assigned", "", true))
+                .item(switch_row("ev-checks", "Checks fail on what I authored", "", true))
+                .item(switch_row(
+                    "ev-merged",
+                    "What I authored is merged or closed",
+                    "",
+                    false,
+                ))
+                .item(switch_row(
+                    "ev-agent-needs",
+                    "An agent needs me",
+                    "A question or a permission to give: urgent, it shows even when paused.",
+                    true,
+                ))
+                .item(switch_row("ev-agent-done", "An agent finishes", "", true)),
+            cx,
+        ),
+    );
+    frame_b(
+        section_tab("notifications"),
+        true,
+        "notifications",
+        page([events, background_section(cx), delivery_section(cx)]),
+    )
+}
+
+/// A theme's card: a small window drawn in its colours.
+fn theme_card(
+    id: &'static str,
+    name: &'static str,
+    dark: Option<bool>,
+    selected: bool,
+    cx: &App,
+) -> gpui_kit::Stateful<Div> {
+    let (paper, paper_ink) = (gpui_kit::hsla(0., 0., 0.98, 1.), gpui_kit::hsla(0., 0., 0.85, 1.));
+    let (night, night_ink) = (gpui_kit::hsla(0., 0., 0.11, 1.), gpui_kit::hsla(0., 0., 0.25, 1.));
+    let half = |bg, fg| {
+        div()
+            .flex_1()
+            .h_full()
+            .bg(bg)
+            .p(Space::Xs)
+            .flex()
+            .flex_col()
+            .gap(Space::Xxs)
+            .child(div().h(Space::Xs).w(Space::Xl).rounded(Radius::Sm.get(cx)).bg(fg))
+            .child(div().h(Space::Xs).w(Space::Xxl).rounded(Radius::Sm.get(cx)).bg(fg))
+            .child(div().h(Space::Xs).w(Space::Lg).rounded(Radius::Sm.get(cx)).bg(fg))
+    };
+    let preview = div()
+        .h(gpui_kit::rems(4.5))
+        .w_full()
+        .flex()
+        .rounded(Radius::Md.get(cx))
+        .overflow_hidden()
+        .border_1()
+        .border_color(cx.theme().border)
+        .map(|preview| match dark {
+            Some(true) => preview.child(half(night, night_ink)),
+            Some(false) => preview.child(half(paper, paper_ink)),
+            None => preview.child(half(paper, paper_ink)).child(half(night, night_ink)),
+        });
+    column()
+        .id(id)
+        .flex_1()
+        .gap(Space::Sm)
+        .p(Space::Sm)
+        .rounded(Radius::Lg.get(cx))
+        .border_2()
+        .border_color(if selected {
+            cx.theme().primary
+        } else {
+            cx.theme().border
+        })
+        .child(preview)
+        .child(Label::new(name).id(eid(id, "name")))
+}
+
+fn appearance(_: &mut Window, cx: &mut App) -> AnyElement {
+    let theme = section(
+        "theme",
+        "Theme",
+        div()
+            .flex()
+            .gap(Space::Md)
+            .max_w(Width::Dialog)
+            .child(theme_card("theme-system", "System", None, true, cx))
+            .child(theme_card("theme-light", "Light", Some(false), false, cx))
+            .child(theme_card("theme-dark", "Dark", Some(true), false, cx)),
+    );
+    let layout = section(
+        "layout",
+        "Text and layout",
+        surface(
+            ItemGroup::new("layout-rows", "Text and layout")
+                .item(menu_row(
+                    "text-size",
+                    "Text size",
+                    "Everything scales with it.",
+                    "Default (14)",
+                ))
+                .item(
+                    Item::new("density")
+                        .size(ItemSize::Sm)
+                        .title("Density")
+                        .description("Compact fits more rows in the lists.")
+                        .action(
+                            ToggleGroup::new("density-choice", "Density")
+                                .single(true)
+                                .segmented(true)
+                                .outline(true)
+                                .child(Toggle::new("density-comfortable", "Comfortable").checked(true))
+                                .child(Toggle::new("density-compact", "Compact")),
+                        ),
+                )
+                .item(menu_row(
+                    "code-font",
+                    "Code font",
+                    "In diffs, terminals and code blocks.",
+                    "Bundled (JetBrains Mono)",
+                )),
+            cx,
+        ),
+    );
+    let more = section(
+        "more",
+        "Language and motion",
+        surface(
+            ItemGroup::new("more-rows", "Language and motion")
+                .item(menu_row("language", "Language", "", "Same as the system (English)"))
+                .item(switch_row(
+                    "motion",
+                    "Reduce motion",
+                    "Spinners and panels stop animating. Follows the system until changed.",
+                    false,
+                )),
+            cx,
+        ),
+    );
+    frame_b(
+        section_tab("appearance"),
+        true,
+        "appearance",
+        page([theme, layout, more]),
+    )
 }

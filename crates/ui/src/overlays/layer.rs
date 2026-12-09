@@ -15,6 +15,7 @@ use crate::tokens::{ActiveDensity as _, Space, Typography, TypographyExt as _, W
 use crate::{AlertVariant, Button, Label};
 
 type ContentBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+type DismissableContent = Rc<dyn Fn(&PopoverDismiss, &mut Window, &mut App) -> AnyElement>;
 /// What an action does; `true` closes the dialog after.
 type ActionHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool>;
 type ConfirmHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -46,6 +47,26 @@ pub enum PopoverSide {
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Closes the [`Popover`] whose content holds it: a choice taken in it closes it, as a click
+/// outside does.
+#[derive(Clone)]
+pub struct PopoverDismiss(gpui_kit::WeakEntity<gpui_kit::component::popover::PopoverState>);
+
+impl PopoverDismiss {
+    /// Closes the popover, the focus back where it was.
+    pub fn dismiss(&self, window: &mut Window, cx: &mut App) {
+        if let Some(state) = self.0.upgrade() {
+            state.update(cx, |state, cx| state.dismiss(window, cx));
+        }
+    }
+}
+
+impl std::fmt::Debug for PopoverDismiss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PopoverDismiss").finish_non_exhaustive()
+    }
+}
+
 /// Content floating by something: a small form, details, a list of choices.
 ///
 /// Opened by clicking its [`Button`] ([`Popover::new`]); or anchored to a place and opened by its
@@ -58,7 +79,7 @@ type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct Popover {
     id: ElementId,
     trigger: Option<Button>,
-    content: ContentBuilder,
+    content: DismissableContent,
     default_open: bool,
     open: Option<bool>,
     side: PopoverSide,
@@ -79,13 +100,26 @@ impl Popover {
         }
     }
 
+    /// `trigger` opens what `content` draws, given what closes it: a list whose choice, once
+    /// taken, closes it.
+    pub fn dismissable(
+        id: impl Into<ElementId>,
+        trigger: Button,
+        content: impl Fn(&PopoverDismiss, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        Self {
+            content: Rc::new(content),
+            ..Self::new(id, trigger, |_, _| div().into_any_element())
+        }
+    }
+
     /// What `content` draws, attached where this element is laid out: an anchor of no size, put by
     /// its owner along the edge it opens from, and open while [`Popover::open`] says so.
     pub fn anchored(id: impl Into<ElementId>, content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
         Self {
             id: id.into(),
             trigger: None,
-            content: Rc::new(content),
+            content: Rc::new(move |_: &PopoverDismiss, window: &mut Window, cx: &mut App| content(window, cx)),
             default_open: false,
             open: None,
             side: PopoverSide::Below,
@@ -169,7 +203,10 @@ impl RenderOnce for Popover {
                     }
                 })
             })
-            .content(move |_, window, cx| content(window, cx));
+            .content(move |_, window, cx| {
+                let dismiss = PopoverDismiss(cx.entity().downgrade());
+                content(&dismiss, window, cx)
+            });
         match self.trigger {
             Some(trigger) => {
                 let size = trigger.size_or(cx.density().size());

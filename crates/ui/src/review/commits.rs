@@ -14,7 +14,9 @@ use gpui_kit::{
 use super::child;
 use crate::keyboard::Roving;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
-use crate::{Button, Checkbox, Icon, IconName, IconSize, Label, Popover, PopoverSide, Separator, Tag, TagVariant};
+use crate::{
+    Button, Checkbox, Icon, IconName, IconSize, Label, Popover, PopoverDismiss, PopoverSide, Separator, Tag, TagVariant,
+};
 
 type SelectionHandler = Rc<dyn Fn(&CommitSelection, &mut Window, &mut App)>;
 type PointHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
@@ -70,6 +72,9 @@ impl CommitSelection {
     /// [`CommitSelection::SinceLastReview`]; the last commit left stays ticked.
     #[must_use]
     pub fn toggle(&self, index: usize, count: usize, reviewed: Option<usize>) -> Self {
+        if index >= count {
+            return self.clone();
+        }
         let mut some = self.commits(count, reviewed);
         if !some.remove(&index) {
             some.insert(index);
@@ -227,11 +232,19 @@ impl std::fmt::Debug for CommitPicker {
     }
 }
 
-/// What taking a choice does: tell the owner the commits chosen now.
-fn chooser(handler: Option<SelectionHandler>, next: CommitSelection) -> impl Fn(&mut Window, &mut App) + 'static {
+/// What taking a choice does: tell the owner the commits chosen now, and close the popover
+/// when it is the whole choice.
+fn chooser(
+    handler: Option<SelectionHandler>,
+    next: CommitSelection,
+    dismiss: Option<PopoverDismiss>,
+) -> impl Fn(&mut Window, &mut App) + 'static {
     move |window, cx| {
         if let Some(handler) = &handler {
             handler(&next, window, cx);
+        }
+        if let Some(dismiss) = &dismiss {
+            dismiss.dismiss(window, cx);
         }
     }
 }
@@ -245,7 +258,7 @@ fn mark(on: bool) -> gpui_kit::Div {
 }
 
 /// The popover's list.
-fn commit_menu(picker: &CommitPicker, window: &mut Window, cx: &mut App) -> AnyElement {
+fn commit_menu(picker: &CommitPicker, dismiss: &PopoverDismiss, window: &mut Window, cx: &mut App) -> AnyElement {
     let (id, commits, reviewed) = (&picker.id, &picker.commits, picker.reviewed);
     let count = commits.len();
     let selection = &picker.selection;
@@ -260,11 +273,13 @@ fn commit_menu(picker: &CommitPicker, window: &mut Window, cx: &mut App) -> AnyE
     ids.extend((0..count).map(|at| child(id, format!("commit-{at}"))));
     let current = match selection {
         CommitSelection::All => Some(0),
-        CommitSelection::SinceLastReview => Some(1),
+        CommitSelection::SinceLastReview => since.is_some().then_some(1),
         CommitSelection::Some(_) => None,
     };
     let mut roving = Roving::group(&ids, current, window, cx).into_iter();
-    let choose = |next: CommitSelection| chooser(picker.on_change.clone(), next);
+    let choose = |next: CommitSelection| chooser(picker.on_change.clone(), next, None);
+    // All, or Since your last review, is the whole choice: it closes the popover.
+    let take = |next: CommitSelection| chooser(picker.on_change.clone(), next, Some(dismiss.clone()));
     let all_on = *selection == CommitSelection::All;
     let mut menu = div()
         .id(child(id, "menu"))
@@ -284,7 +299,7 @@ fn commit_menu(picker: &CommitPicker, window: &mut Window, cx: &mut App) -> AnyE
                     label: format!("All commits, {count}").into(),
                 },
                 roving.next().expect("a row per id"),
-                choose(CommitSelection::All),
+                take(CommitSelection::All),
                 window,
                 cx,
             )
@@ -305,7 +320,7 @@ fn commit_menu(picker: &CommitPicker, window: &mut Window, cx: &mut App) -> AnyE
                     label: format!("Since your last review, {detail}").into(),
                 },
                 roving.next().expect("a row per id"),
-                choose(CommitSelection::SinceLastReview),
+                take(CommitSelection::SinceLastReview),
                 window,
                 cx,
             )
@@ -394,9 +409,11 @@ impl RenderOnce for CommitPicker {
         let popover_id = child(&self.id, "popover");
         let default_open = self.default_open;
         let picker = Rc::new(self);
-        Popover::new(popover_id, trigger, move |window, cx| commit_menu(&picker, window, cx))
-            .side(PopoverSide::BelowEnd)
-            .default_open(default_open)
+        Popover::dismissable(popover_id, trigger, move |dismiss, window, cx| {
+            commit_menu(&picker, dismiss, window, cx)
+        })
+        .side(PopoverSide::BelowEnd)
+        .default_open(default_open)
     }
 }
 
@@ -493,7 +510,7 @@ impl RenderOnce for PointPicker {
         let trigger = Button::new(child(&self.id, "trigger"), format!("{}: {value}", self.label)).size(self.size);
         let (id, choices, selected, handler) = (self.id.clone(), self.choices, self.selected, self.on_change);
         let label = self.label.clone();
-        let list = move |window: &mut Window, cx: &mut App| {
+        let list = move |dismiss: &PopoverDismiss, window: &mut Window, cx: &mut App| {
             let ids: Vec<ElementId> = (0..choices.len())
                 .map(|at| child(&id, format!("choice-{at}")))
                 .collect();
@@ -503,7 +520,7 @@ impl RenderOnce for PointPicker {
                 .zip(roving)
                 .enumerate()
                 .map(|(at, ((value, detail), roving))| {
-                    let handler = handler.clone();
+                    let (handler, dismiss) = (handler.clone(), dismiss.clone());
                     choice(
                         ChoiceRow {
                             id: ids[at].clone(),
@@ -516,6 +533,8 @@ impl RenderOnce for PointPicker {
                             if let Some(handler) = &handler {
                                 handler(&at, window, cx);
                             }
+                            // One point is the whole choice: it closes the list.
+                            dismiss.dismiss(window, cx);
                         },
                         window,
                         cx,
@@ -557,7 +576,7 @@ impl RenderOnce for PointPicker {
             .test_support()
             .role(Role::Group)
             .aria_label(format!("{}: {value}", self.label))
-            .child(Popover::new(child(&self.id, "popover"), trigger, list).default_open(self.default_open))
+            .child(Popover::dismissable(child(&self.id, "popover"), trigger, list).default_open(self.default_open))
             .refine_style(&self.style)
     }
 }
@@ -601,6 +620,13 @@ mod tests {
         // Ticking down to the new commits is choosing them.
         let narrowed = CommitSelection::Some([2, 3].into()).toggle(2, 4, Some(2));
         assert_eq!(narrowed, CommitSelection::SinceLastReview);
+    }
+
+    #[test]
+    fn a_commit_past_the_end_changes_nothing() {
+        let some = CommitSelection::Some([0, 1, 2].into());
+        assert_eq!(some.toggle(4, 4, None), some, "not a fourth of four, then All");
+        assert_eq!(CommitSelection::All.toggle(9, 4, None), CommitSelection::All);
     }
 
     #[test]

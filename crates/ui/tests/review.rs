@@ -160,8 +160,12 @@ struct Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chosen = self.selection.clone();
+        let changed = cx.listener(move |_, selection: &CommitSelection, _, cx| {
+            *chosen.borrow_mut() = selection.clone();
+            cx.notify();
+        });
         div().size_full().child(
             CommitPicker::new(
                 "commits",
@@ -182,7 +186,7 @@ impl Render for Picker {
             )
             .selection(self.selection.borrow().clone())
             .last_reviewed(2, "4 Dec")
-            .on_change(move |selection, _, _| *chosen.borrow_mut() = selection.clone()),
+            .on_change(changed),
         )
     }
 }
@@ -205,6 +209,19 @@ fn the_picker_opens_at_its_button_and_its_choices_are_taken(cx: &mut TestAppCont
     });
     click(cx, part("commits", "commit-1"));
     assert_eq!(*selection.borrow(), CommitSelection::Some([0, 2, 3].into()));
+    click(cx, part("commits", "commit-1"));
+    assert_eq!(
+        *selection.borrow(),
+        CommitSelection::All,
+        "drawn again: ticking it back is all of them"
+    );
     click(cx, part("commits", "since"));
     assert_eq!(*selection.borrow(), CommitSelection::SinceLastReview);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find(part("commits", "menu")).is_none(),
+            "a whole choice closes the popover"
+        );
+    });
 }

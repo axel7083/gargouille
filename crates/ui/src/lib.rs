@@ -64,9 +64,9 @@ pub use navigation::{
     TabVariant, TitleBar, Toolbar, WindowControlLabels,
 };
 pub use overlays::{
-    AlertDialog, ContextMenu, Dialog, DropdownMenu, HoverCard, Menu, MenuItem, Notification, Popover, PopoverSide,
-    Sheet, Suggestion, SuggestionList, close_dialog, close_sheet, open_alert_dialog, open_dialog, open_sheet,
-    push_notification,
+    AlertDialog, ContextMenu, Dialog, DropdownMenu, HoverCard, Menu, MenuItem, Notification, Popover, PopoverDismiss,
+    PopoverSide, Sheet, Suggestion, SuggestionList, close_dialog, close_sheet, open_alert_dialog, open_dialog,
+    open_sheet, push_notification,
 };
 pub use review::{
     ChangedFile, Commit, CommitPicker, CommitSelection, FileTree, FileTreeEvent, FileTreeMode, FileTreeState,

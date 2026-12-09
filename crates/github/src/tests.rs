@@ -1711,3 +1711,61 @@ fn a_path_with_dot_segments_is_neither_parsed_nor_looked_up() {
     }
     assert_eq!(read.sent().len(), 0, "nothing sent");
 }
+
+/// The repositories the user works on, for the clone picker: every page of `GET /user/repos`,
+/// the most recently pushed first, with their clone URL and default branch.
+#[test]
+fn the_repositories_the_user_works_on_are_listed_page_by_page() {
+    let (connector, read, _) = connector();
+    let next = r#"<https://api.github.com/user/repos?page=2>; rel="next""#;
+    read.on(
+        Method::Get,
+        "/user/repos",
+        ok(
+            r#"[{"full_name": "acme/widget", "clone_url": "https://github.com/acme/widget.git", "default_branch": "main"},
+                {"full_name": "acme/api", "clone_url": "https://github.com/acme/api.git", "default_branch": null}]"#,
+            &[("link", next)],
+        ),
+    )
+    .on(
+        Method::Get,
+        "/user/repos?page=2",
+        ok(
+            r#"[{"full_name": "me/dotfiles", "clone_url": "https://github.com/me/dotfiles.git", "default_branch": "trunk"}]"#,
+            &[],
+        ),
+    );
+
+    let listed = block_on(connector.repositories()).unwrap();
+
+    let paths: Vec<(&str, Option<&str>)> = listed
+        .iter()
+        .map(|repository| (repository.path.as_str(), repository.default_branch.as_deref()))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            ("acme/widget", Some("main")),
+            ("acme/api", None),
+            ("me/dotfiles", Some("trunk"))
+        ]
+    );
+    assert_eq!(listed[0].clone_url, "https://github.com/acme/widget.git");
+    let sent = read.sent();
+    assert_eq!(
+        sent[0].query,
+        [
+            ("per_page".to_owned(), "100".to_owned()),
+            ("sort".to_owned(), "pushed".to_owned()),
+        ]
+    );
+}
+
+/// Without an account (`auth = "none"`) there is nobody whose repositories to list.
+#[test]
+fn a_connection_without_an_account_lists_no_repositories() {
+    let (connector, read, _) = connector();
+    let connector = connector.without_account();
+    assert!(matches!(block_on(connector.repositories()), Err(Error::Unsupported)));
+    assert_eq!(read.sent().len(), 0);
+}

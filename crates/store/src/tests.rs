@@ -2299,3 +2299,48 @@ mod background;
 mod llm_calls;
 mod subagents;
 mod worktrees;
+
+/// A connection's repositories are cached in the order listed, with when they were read; a new
+/// list replaces the old one whole; another connection's stays; none listed yet: `None`.
+#[test]
+fn a_connections_repositories_are_cached_and_replaced_whole() {
+    use gargouille_model::agent::ListedRepository;
+    let dir = TempDir::new();
+    let store = Store::open(&dir.db()).unwrap();
+    let listed = |paths: &[&str]| -> Vec<ListedRepository> {
+        paths
+            .iter()
+            .map(|path| ListedRepository {
+                path: (*path).to_owned(),
+                default_branch: Some("main".into()),
+            })
+            .collect()
+    };
+    assert_eq!(store.read(|r| r.repositories("github")).unwrap(), None);
+
+    let ((), commit) = store
+        .write(|w| w.set_repositories("github", &listed(&["acme/widget", "acme/api"]), Timestamp(10)))
+        .unwrap();
+    assert!(commit.changes.contains(&Change {
+        entity: Entity::Connection,
+        key: "github".into(),
+        from_seq: None,
+    }));
+    store
+        .write(|w| w.set_repositories("gitlab", &listed(&["group/app"]), Timestamp(11)))
+        .unwrap();
+    let cached = store.read(|r| r.repositories("github")).unwrap().unwrap();
+    assert_eq!(cached.read_at, Timestamp(10));
+    assert_eq!(cached.repositories, listed(&["acme/widget", "acme/api"]));
+
+    store
+        .write(|w| w.set_repositories("github", &listed(&["acme/api"]), Timestamp(20)))
+        .unwrap();
+    let cached = store.read(|r| r.repositories("github")).unwrap().unwrap();
+    assert_eq!(cached.read_at, Timestamp(20));
+    assert_eq!(cached.repositories, listed(&["acme/api"]));
+    assert_eq!(
+        store.read(|r| r.repositories("gitlab")).unwrap().unwrap().repositories,
+        listed(&["group/app"])
+    );
+}

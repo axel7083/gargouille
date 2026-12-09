@@ -152,3 +152,12 @@ pub(crate) struct Token {
     #[serde(default, deserialize_with = "null_as_default")]
     pub scopes: Vec<String>,
 }
+
+/// A project in `GET /projects?simple=true`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct MemberProject {
+    pub path_with_namespace: String,
+    pub http_url_to_repo: String,
+    #[serde(default)]
+    pub default_branch: Option<String>,
+}

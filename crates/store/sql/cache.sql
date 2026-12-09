@@ -102,3 +102,18 @@ CREATE TABLE http_cache (
   fetched_at INTEGER NOT NULL,
   PRIMARY KEY (connection, url)
 ) STRICT;
+
+-- The repositories a connection lists for the clone picker: when it last listed them, and each
+-- in the order given.
+CREATE TABLE repository_lists (
+  connection TEXT PRIMARY KEY REFERENCES connection_state (connection) ON DELETE CASCADE,
+  read_at    INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE repositories (
+  connection     TEXT NOT NULL REFERENCES repository_lists (connection) ON DELETE CASCADE,
+  position       INTEGER NOT NULL,
+  path           TEXT NOT NULL,
+  default_branch TEXT,
+  PRIMARY KEY (connection, path)
+) STRICT;

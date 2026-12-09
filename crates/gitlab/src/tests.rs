@@ -929,3 +929,55 @@ fn a_path_with_dot_segments_is_not_looked_up() {
         None
     );
 }
+
+/// The projects the user is a member of, for the clone picker: every page, the most recently
+/// active first, with their clone URL and default branch.
+#[test]
+fn the_projects_the_user_is_a_member_of_are_listed_page_by_page() {
+    let (connector, read, _) = connector();
+    let next = r#"<https://gitlab.example.com/api/v4/projects?page=2>; rel="next""#;
+    read.on(
+        Method::Get,
+        "/projects",
+        ok(
+            r#"[{"path_with_namespace": "group/sub/app", "http_url_to_repo": "https://gitlab.example.com/group/sub/app.git", "default_branch": "main"}]"#,
+            &[("link", next)],
+        ),
+    )
+    .on(
+        Method::Get,
+        "/api/v4/projects?page=2",
+        ok(
+            r#"[{"path_with_namespace": "me/empty", "http_url_to_repo": "https://gitlab.example.com/me/empty.git"}]"#,
+            &[],
+        ),
+    );
+
+    let listed = block_on(connector.repositories()).unwrap();
+
+    let paths: Vec<(&str, Option<&str>)> = listed
+        .iter()
+        .map(|repository| (repository.path.as_str(), repository.default_branch.as_deref()))
+        .collect();
+    assert_eq!(paths, [("group/sub/app", Some("main")), ("me/empty", None)]);
+    assert_eq!(listed[0].clone_url, "https://gitlab.example.com/group/sub/app.git");
+    let sent = read.sent();
+    assert_eq!(
+        sent[0].query,
+        [
+            ("membership".to_owned(), "true".to_owned()),
+            ("simple".to_owned(), "true".to_owned()),
+            ("per_page".to_owned(), "100".to_owned()),
+            ("order_by".to_owned(), "last_activity_at".to_owned()),
+        ]
+    );
+}
+
+/// Without an account (`auth = "none"`) there is nobody whose projects to list.
+#[test]
+fn a_connection_without_an_account_lists_no_projects() {
+    let (connector, read, _) = connector();
+    let connector = connector.without_account();
+    assert!(matches!(block_on(connector.repositories()), Err(Error::Unsupported)));
+    assert_eq!(read.sent().len(), 0);
+}

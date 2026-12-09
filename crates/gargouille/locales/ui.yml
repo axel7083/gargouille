@@ -1218,6 +1218,22 @@ session.new.where.folder:
   en: In the folder, without git
 session.new.folder.worktree:
   en: "The full path of your clone of the repository. Gargouille makes the worktree from it and leaves the clone as it is."
+session.new.folder.worktree_or_clone:
+  en: "The full path of your clone of the repository, or empty for Gargouille's own clone. Gargouille makes the worktree from it and leaves the clone as it is."
+session.new.repository:
+  en: Repository
+session.new.repository.checking:
+  en: Looking for its clone…
+session.new.repository.cloned:
+  en: "Cloned in %{path}."
+session.new.repository.missing:
+  en: Not cloned yet. Gargouille clones it when the session starts, or now.
+session.new.repository.cloning:
+  en: "Cloning %{repository}…"
+session.new.repository.clone:
+  en: Clone
+session.new.repository.refresh:
+  en: Read the list of repositories again
 session.new.folder.clone:
   en: "The full path of your clone of the repository. The agent works in it, on its branch."
 session.view.conversation:

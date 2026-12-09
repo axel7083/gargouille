@@ -33,6 +33,9 @@ use gargouille_source::{
 /// The kind's id, in `sources.toml` and in item keys.
 pub const KIND: &str = "github";
 
+/// How many pages of repositories (100 each) the clone picker lists at most.
+const REPOSITORY_PAGES: usize = 10;
+
 /// How often running checks are re-read while a panel shows them.
 const LIVE_EVERY: Duration = Duration::from_secs(10);
 
@@ -315,6 +318,38 @@ impl Connector for GitHubConnector {
                 .await?
                 .json()?;
             Ok(pulls.into_iter().map(|pull| self.pull_item(repository, pull)).collect())
+        })
+    }
+
+    /// `GET /user/repos`: those the user owns, collaborates on or reaches through an
+    /// organization, the most recently pushed first; ten pages of 100 at most.
+    fn repositories(&self) -> BoxFuture<'_, Result<Vec<gargouille_source::Repository>>> {
+        Box::pin(async move {
+            if !self.signed_in {
+                return Err(Error::Unsupported);
+            }
+            let listed = |page: Vec<api::OwnRepository>| {
+                page.into_iter().map(|repository| gargouille_source::Repository {
+                    path: repository.full_name,
+                    clone_url: repository.clone_url,
+                    default_branch: repository.default_branch,
+                })
+            };
+            let mut response = self
+                .read
+                .send(
+                    Request::get("/user/repos")
+                        .query("per_page", "100")
+                        .query("sort", "pushed"),
+                )
+                .await?;
+            let mut all: Vec<_> = listed(response.json()?).collect();
+            for _ in 1..REPOSITORY_PAGES {
+                let Some(next) = response.next_page() else { break };
+                response = self.read.send(Request::get(next)).await?;
+                all.extend(listed(response.json()?));
+            }
+            Ok(all)
         })
     }
 

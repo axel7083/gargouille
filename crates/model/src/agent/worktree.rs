@@ -131,6 +131,24 @@ impl UnsavedWork {
     }
 }
 
+/// A repository a connection lists, for the clone picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedRepository {
+    /// Its path at the source: `acme/widget`, `group/sub/app`.
+    pub path: String,
+    /// Its default branch, when the source says it.
+    pub default_branch: Option<String>,
+}
+
+/// The repositories a connection listed, as cached, and when it listed them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryList {
+    /// In the order the source gave them (the most recently active first, where it can).
+    pub repositories: Vec<ListedRepository>,
+    /// When they were read.
+    pub read_at: Timestamp,
+}
+
 /// An item linked to a session, or offered for linking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionLink {

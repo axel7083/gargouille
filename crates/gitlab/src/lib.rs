@@ -30,6 +30,9 @@ pub const KIND: &str = "gitlab";
 /// The most segments a project's path has: GitLab nests groups 20 deep, the project under them.
 const MAX_DEPTH: usize = 21;
 
+/// How many pages of projects (100 each) the clone picker lists at most.
+const PROJECT_PAGES: usize = 10;
+
 /// How often a running pipeline is re-read while a panel shows it.
 const LIVE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -374,6 +377,40 @@ impl Connector for GitLabConnector {
                 .into_iter()
                 .map(|request| feeds::item(self, gargouille_model::ItemType::MergeRequest, repository, request))
                 .collect())
+        })
+    }
+
+    /// `GET /projects?membership=true`: the projects the user is a member of, the most recently
+    /// active first; ten pages of 100 at most.
+    fn repositories(&self) -> BoxFuture<'_, Result<Vec<gargouille_source::Repository>>> {
+        Box::pin(async move {
+            if !self.signed_in {
+                return Err(Error::Unsupported);
+            }
+            let listed = |page: Vec<api::MemberProject>| {
+                page.into_iter().map(|project| gargouille_source::Repository {
+                    path: project.path_with_namespace,
+                    clone_url: project.http_url_to_repo,
+                    default_branch: project.default_branch,
+                })
+            };
+            let mut response = self
+                .read
+                .send(
+                    Request::get("/projects")
+                        .query("membership", "true")
+                        .query("simple", "true")
+                        .query("per_page", "100")
+                        .query("order_by", "last_activity_at"),
+                )
+                .await?;
+            let mut all: Vec<_> = listed(response.json()?).collect();
+            for _ in 1..PROJECT_PAGES {
+                let Some(next) = response.next_page() else { break };
+                response = self.read.send(Request::get(next)).await?;
+                all.extend(listed(response.json()?));
+            }
+            Ok(all)
         })
     }
 

@@ -10,8 +10,10 @@ use super::ItemIcon;
 use crate::assets::source_mark;
 use crate::theme::ActiveSurfaces as _;
 use crate::theme::source_color;
+use crate::tokens::ControlSize;
 use crate::tokens::{Radius, Space, Typography, TypographyExt as _};
-use crate::{Item, ItemSize, Label, Menu};
+use crate::{Button, ButtonVariant, Item, ItemSize, Label, Menu};
+use gpui_kit::assets::IconName;
 
 /// What an item is and where it comes from at once: its icon, with its source's mark at the
 /// corner. On tabs, linked items, chips.
@@ -138,6 +140,33 @@ impl LinkedItem {
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
+    }
+
+    /// Makes it a suggestion: an item found (by the agent, in a session) and not linked yet, with
+    /// a button that links it and one that dismisses it at its end. `link` and `dismiss` name
+    /// them ("Link acme/widget#42"); they are icons, the names their tooltips. Its buttons take
+    /// Enter and Space as theirs: the row does not open.
+    #[must_use]
+    pub fn suggestion(
+        self,
+        link: impl Into<SharedString>,
+        on_link: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        dismiss: impl Into<SharedString>,
+        on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let id = self.id.clone();
+        self.action(
+            Button::icon((id.clone(), "link"), IconName::Link, link)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(on_link),
+        )
+        .action(
+            Button::icon((id, "dismiss"), IconName::Close, dismiss)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(on_dismiss),
+        )
     }
 
     /// The menu of a right click: the item's, the same everywhere.

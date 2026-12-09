@@ -227,6 +227,7 @@ pub struct LinkedItems {
     id: ElementId,
     title: SharedString,
     items: Vec<LinkedItem>,
+    suggested: Option<(SharedString, Vec<LinkedItem>)>,
     done: Option<(SharedString, Vec<LinkedItem>)>,
     empty: Option<SharedString>,
     actions: Vec<AnyElement>,
@@ -240,6 +241,7 @@ impl LinkedItems {
             id: id.into(),
             title: title.into(),
             items: Vec::new(),
+            suggested: None,
             done: None,
             empty: None,
             actions: Vec::new(),
@@ -250,6 +252,14 @@ impl LinkedItems {
     #[must_use]
     pub fn item(mut self, item: LinkedItem) -> Self {
         self.items.push(item);
+        self
+    }
+
+    /// Items found and not linked yet ([`LinkedItem::suggestion`]), under `title` ("Suggested"),
+    /// after the linked ones: what is linked stays where it is when a suggestion comes or goes.
+    #[must_use]
+    pub fn suggested(mut self, title: impl Into<SharedString>, items: impl IntoIterator<Item = LinkedItem>) -> Self {
+        self.suggested = Some((title.into(), items.into_iter().collect()));
         self
     }
 
@@ -285,6 +295,30 @@ impl RenderOnce for LinkedItems {
         let count = self.items.len() + done_count;
         let open = (!self.items.is_empty())
             .then(|| ItemGroup::new((id.clone(), "open"), self.title.clone()).items(self.items));
+        let suggested = self
+            .suggested
+            .filter(|(_, items)| !items.is_empty())
+            .map(|(title, items)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Space::Xxs)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(Space::Xs)
+                            .px(Space::Xs)
+                            .pt(Space::Xs)
+                            .child(
+                                crate::Icon::new(IconName::Sparkles)
+                                    .size(crate::IconSize::Sm)
+                                    .tone(crate::IconTone::Muted),
+                            )
+                            .child(Label::secondary(title.clone()).id((id.clone(), "suggested-title"))),
+                    )
+                    .child(ItemGroup::new((id.clone(), "suggested"), title).items(items))
+            });
         let done = self.done.filter(|(_, items)| !items.is_empty()).map(|(title, items)| {
             Collapsible::new((id.clone(), "done"), title.clone())
                 .count(items.len())
@@ -300,6 +334,7 @@ impl RenderOnce for LinkedItems {
                 .flex_col()
                 .gap(Space::Xxs)
                 .children(open)
+                .children(suggested)
                 .children(done)
                 .children(empty),
         );

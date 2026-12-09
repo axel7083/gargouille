@@ -587,11 +587,22 @@ struct State {
     wake: Notify,
     /// The writer is done with the batch it took ([`Pending::writing`]).
     idle: Condvar,
+    /// Tests run this each time the drain let go of the lock between its steps.
+    #[cfg(test)]
+    unlocked: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
 
 impl State {
     fn lock(&self) -> MutexGuard<'_, Pending> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The drain let go of the lock between its steps (tests act then).
+    #[cfg(test)]
+    fn unlocked(&self) {
+        if let Some(unlocked) = self.unlocked.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            unlocked();
+        }
     }
 }
 
@@ -674,7 +685,7 @@ impl Drop for Stopped {
             pending.phase = Phase::Gone;
             std::mem::take(&mut pending.waiters)
         };
-        // Dropped unanswered: a flush resolves, a drain stops waiting.
+        // Dropped unanswered: a flush resolves.
         drop(waiters);
     }
 }
@@ -786,20 +797,21 @@ impl Queue {
         while pending.writing {
             pending = self.state.idle.wait(pending).unwrap_or_else(PoisonError::into_inner);
         }
-        loop {
+        // Found empty and closed under one lock: a record queued meanwhile (by a send that found
+        // the queue open just before) is either taken by the next round or refused, never lost.
+        let waiters = loop {
             let (records, updates, _) = pending.take(usize::MAX);
-            drop(pending);
             if records.is_empty() {
-                break;
+                pending.phase = Phase::Gone;
+                break std::mem::take(&mut pending.waiters);
             }
+            drop(pending);
+            #[cfg(test)]
+            self.state.unlocked();
             self.sink.commit(&self.state, records, updates);
             pending = self.state.lock();
-        }
-        let waiters = {
-            let mut pending = self.state.lock();
-            pending.phase = Phase::Gone;
-            std::mem::take(&mut pending.waiters)
         };
+        drop(pending);
         for (_, waiter) in waiters {
             waiter.done();
         }
@@ -826,6 +838,12 @@ impl Queue {
             tracing::debug!("the engine is stopping: an update of an agent session is not written");
             return;
         }
+        self.push(record);
+    }
+
+    /// Queues `record`, past the check that the queue is open: refused once the writer stopped
+    /// (or the drain is done).
+    fn push(&self, record: Record) {
         let urgent = record.is_urgent();
         {
             let mut pending = self.state.lock();
@@ -872,7 +890,8 @@ async fn write(state: Arc<State>, sink: Arc<Sink>) {
         loop {
             {
                 let queued = state.lock();
-                if queued.phase == Phase::Draining {
+                // The drain writes what is left, or is done already.
+                if matches!(queued.phase, Phase::Draining | Phase::Gone) {
                     return;
                 }
                 if !queued.records.is_empty() || !queued.waiters.is_empty() {
@@ -904,8 +923,8 @@ async fn write(state: Arc<State>, sink: Arc<Sink>) {
         }
         let (records, updates, end) = {
             let mut queued = state.lock();
-            // The drain writes what is left.
-            if queued.phase == Phase::Draining {
+            // The drain writes what is left, or is done already.
+            if matches!(queued.phase, Phase::Draining | Phase::Gone) {
                 return;
             }
             let taken = queued.take(BATCH);
@@ -1790,5 +1809,56 @@ mod tests {
         assert_eq!(queue.pending(), 0);
         // In one transaction, published.
         assert_eq!(std::iter::from_fn(|| changes.try_recv().ok()).count(), 1);
+    }
+
+    /// A record queued while the drain is between its steps (by a send that found the queue
+    /// still open just before the drain closed it) is written too, or refused: never taken and
+    /// then lost. Deterministic: queued when the drain lets go of the lock the second time.
+    #[test]
+    fn a_record_queued_while_the_drain_is_between_its_steps_is_written() {
+        let dir = TempDir::new();
+        let Idle {
+            store,
+            key,
+            queue,
+            writer,
+            ..
+        } = idle(&dir);
+        queue.update(key, chunk("m-0", "0"));
+        let (late, calls) = (queue.clone(), Arc::new(AtomicUsize::new(0)));
+        *queue.state.unlocked.lock().unwrap() = Some(Box::new(move || {
+            if calls.fetch_add(1, Ordering::AcqRel) == 1 {
+                // Past the open check already, as a send racing the drain is.
+                late.push(Record::Update(key, chunk("m-1", "1"), Timestamp::now()));
+            }
+        }));
+
+        queue.drain();
+        drop(writer);
+
+        // Taken, so written; refused, nothing was taken.
+        assert_eq!(queue.pending(), 0);
+        let texts: Vec<String> = entries(&store, key)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Message { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(texts == ["0"] || texts == ["0", "1"], "{texts:?}");
+    }
+
+    /// The drain done before the writer ever ran (a starved runtime): the writer ends at once
+    /// when it does run, instead of waiting for a record forever. Deterministic: a paused clock
+    /// moves to the timeout only when every task waits.
+    #[test]
+    fn a_writer_first_polled_after_the_drain_ends() {
+        let dir = TempDir::new();
+        let Idle { queue, writer, .. } = idle(&dir);
+        queue.drain();
+
+        let ended = paused().block_on(async { tokio::time::timeout(Duration::from_secs(60), writer).await });
+        assert!(ended.is_ok(), "the writer waits forever");
+        drop(queue);
     }
 }

@@ -62,7 +62,7 @@ async fn main() -> ExitCode {
         flags => {
             let Some((options, pid_file)) = options(flags) else {
                 eprintln!(
-                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize] [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config] [--state <file>] [--resume] [--list] [--close] [--delete] [--system-prompt] [--additional-directories] [--image] [--audio] [--embedded-context] [--subagents-at-resume] [--auth-status <json>] [--auth-status-update <json>] [--providers <json>] [--fail-provider-set <message> | --hang-provider-set] [--unadvertised] [--asked <file>] [--protocol 2 | --initialize-answer <json>] [--pid-file <file>]]"
+                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize] [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config] [--state <file>] [--resume] [--list] [--close] [--delete] [--system-prompt] [--additional-directories] [--image] [--audio] [--embedded-context] [--subagents-at-resume] [--auth-status <json>] [--auth-status-update <json>] [--providers <json>] [--fail-provider-set <message> | --hang-provider-set] [--unadvertised] [--asked <file>] [--prompts-to <file>] [--protocol 2 | --initialize-answer <json>] [--pid-file <file>]]"
                 );
                 return ExitCode::from(2);
             };
@@ -95,6 +95,7 @@ async fn main() -> ExitCode {
 /// [--additional-directories] [--image] [--audio] [--embedded-context] [--subagents-at-resume]
 /// [--auth-status <json>] [--auth-status-update <json>] [--providers <json>]
 /// [--fail-provider-set <message> | --hang-provider-set] [--unadvertised] [--asked <file>]
+/// [--prompts-to <file>]
 /// [--protocol 2 | --initialize-answer <json>] [--pid-file <file>]`, with
 /// the pid file apart; `None` for anything
 /// else.
@@ -210,6 +211,10 @@ fn options(mut flags: &[&str]) -> Option<(agent::Options, Option<std::path::Path
             }
             ["--asked", file, rest @ ..] => {
                 options.auth.asked_file = Some(file.into());
+                rest
+            }
+            ["--prompts-to", file, rest @ ..] => {
+                options.prompts_to = Some(file.into());
                 rest
             }
             ["--hang-provider-set", rest @ ..] => {

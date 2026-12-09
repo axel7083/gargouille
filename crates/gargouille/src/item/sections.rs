@@ -330,14 +330,10 @@ fn reviews_requirement(reviews: &[Review]) -> Option<(CheckState, SharedString)>
     }
 }
 
-/// `url` when it is a web page (`http://` or `https://`, with a host): the only links a click
-/// may open. What a source or its CI sends may point anywhere else (`file:`, `javascript:`, an
-/// app's scheme).
+/// `url` when it is a web page ([`gargouille_model::is_web_url`]): the only links a click may
+/// open.
 pub(crate) fn web_url(url: &str) -> Option<SharedString> {
-    let (scheme, rest) = url.split_once("://")?;
-    let web = scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http");
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    (web && !host.is_empty() && !url.chars().any(char::is_whitespace)).then(|| SharedString::from(url.to_owned()))
+    gargouille_model::is_web_url(url).then(|| SharedString::from(url.to_owned()))
 }
 
 fn comment_shown(comment: &Comment, now: Timestamp) -> CommentShown {

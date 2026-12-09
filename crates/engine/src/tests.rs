@@ -46,6 +46,11 @@ struct Script {
     details_read: Mutex<Vec<(ItemKey, Option<String>)>>,
     /// Held by the next details read until it is sent to (or dropped).
     details_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+    /// The sections every details read answers once `details` is empty; a fact (`base: main`) when
+    /// `None`.
+    details_always: Mutex<Option<Vec<Section>>>,
+    /// Details are never answered.
+    details_hang: Mutex<bool>,
 }
 
 /// What a poll reports (each part's entries, and whether they are the whole feed), then its
@@ -186,16 +191,23 @@ impl Connector for FakeConnector {
             .push((key.clone(), cached.map(|validator| validator.0.clone())));
         let next = self.0.details.lock().unwrap().pop_front();
         let gate = self.0.details_gate.lock().unwrap().take();
-        Box::pin(async {
+        let always = self.0.details_always.lock().unwrap().clone();
+        let hangs = *self.0.details_hang.lock().unwrap();
+        Box::pin(async move {
+            if hangs {
+                futures::future::pending::<()>().await;
+            }
             if let Some(gate) = gate {
                 let _ = gate.await;
             }
             next.unwrap_or_else(|| {
                 Ok(Fetched::Fresh {
-                    value: vec![Section::Facts(vec![gargouille_model::Fact {
-                        label: "base".into(),
-                        value: "main".into(),
-                    }])],
+                    value: always.unwrap_or_else(|| {
+                        vec![Section::Facts(vec![gargouille_model::Fact {
+                            label: "base".into(),
+                            value: "main".into(),
+                        }])]
+                    }),
                     validator: None,
                 })
             })
@@ -1242,6 +1254,17 @@ fn fake_agent() -> PathBuf {
 /// An engine whose `agents.toml` (in `dir`) has the fake agent as `fake`, the default, with
 /// `args`; and `missing`, whose program is nowhere.
 fn start_with_fake_agent(dir: &TempDir, args: &[&str]) -> Engine {
+    start_with_fake_agent_for(dir, args, &Arc::new(Script::default()), None)
+}
+
+/// An engine with the fake agent started with `args` (and `system_prompt` in `agents.toml`), its
+/// source scripted by `script`.
+fn start_with_fake_agent_for(
+    dir: &TempDir,
+    args: &[&str],
+    script: &Arc<Script>,
+    system_prompt: Option<&str>,
+) -> Engine {
     let path = dir.0.join("agents.toml");
     let mut file = crate::AgentsFile::open(&path).unwrap();
     file.set_agent(&crate::NewAgent {
@@ -1262,7 +1285,15 @@ fn start_with_fake_agent(dir: &TempDir, args: &[&str]) -> Engine {
     .unwrap();
     file.set_default(Some("fake")).unwrap();
     file.save().unwrap();
-    let engine = start_with_agents(dir, &Arc::new(Script::default()), AgentsConfig::load(&path).unwrap());
+    if let Some(system_prompt) = system_prompt {
+        let text = std::fs::read_to_string(&path).unwrap().replacen(
+            "id = \"fake\"\n",
+            &format!("id = \"fake\"\nsystem_prompt = {}\n", toml::Value::from(system_prompt)),
+            1,
+        );
+        std::fs::write(&path, text).unwrap();
+    }
+    let engine = start_with_agents(dir, script, AgentsConfig::load(&path).unwrap());
     engine.sync_in_background();
     engine
 }
@@ -2031,6 +2062,7 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
 }
 
 mod background;
+mod context;
 mod details;
 mod git;
 mod prompt;

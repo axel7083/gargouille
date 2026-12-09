@@ -64,6 +64,8 @@ pub struct SessionPanel {
     refused: HashMap<RequestId, SharedString>,
     /// The prompt sent, until its turn ends.
     prompting: Option<Task<()>>,
+    /// The first message, until what it gives about its items is read.
+    preparing: Option<Task<()>>,
     /// The cancel on its way.
     cancelling: Option<Task<()>>,
     /// The resume on its way.
@@ -143,10 +145,19 @@ impl SessionPanel {
         };
         let subscriptions = vec![
             cx.observe_in(&model, window, |panel, _, window, cx| panel.model_changed(window, cx)),
-            cx.subscribe(&composer, |panel, _, event: &ComposerEvent, cx| match event {
-                ComposerEvent::Send(prompt) => panel.send(prompt.text.clone(), cx),
-                ComposerEvent::Stop => panel.cancel(cx),
-            }),
+            cx.subscribe_in(
+                &composer,
+                window,
+                |panel, composer, event: &ComposerEvent, window, cx| match event {
+                    // The first message goes first: what is written meanwhile stays in the field.
+                    ComposerEvent::Send(prompt) if panel.preparing.is_some() => {
+                        let input = composer.read(cx).input().clone();
+                        input.update(cx, |input, cx| input.set_value(prompt.text.clone(), window, cx));
+                    }
+                    ComposerEvent::Send(prompt) => panel.send(prompt.text.clone(), cx),
+                    ComposerEvent::Stop => panel.cancel(cx),
+                },
+            ),
             // Scrolled to the top: the entries before are read.
             cx.observe(&scroller, |panel, _, cx| panel.page_at_top(cx)),
         ];
@@ -173,6 +184,7 @@ impl SessionPanel {
             bodies_asked: HashSet::new(),
             refused: HashMap::new(),
             prompting: None,
+            preparing: None,
             cancelling: None,
             resuming: None,
             answering: HashMap::new(),
@@ -439,6 +451,34 @@ impl SessionPanel {
         self.send_prompt(vec![PromptContent::Text(prompt)], cx);
     }
 
+    /// Sends `text`, the session's first message, once `context` (what it gives the agent about
+    /// its items) is read: until then the composer waits, and what is written in it stays there.
+    /// When `context` fails, the text goes alone. A first message already waiting is kept, and
+    /// this one dropped (there is one first message).
+    pub fn send_first<E: std::fmt::Display>(
+        &mut self,
+        text: String,
+        context: impl std::future::Future<Output = Result<Vec<PromptContent>, E>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preparing.is_some() {
+            tracing::warn!("a first message is already on its way");
+            return;
+        }
+        self.preparing = Some(cx.spawn(async move |panel, cx| {
+            let context = context.await.unwrap_or_else(|error| {
+                tracing::warn!("the first message goes without its items: {error}");
+                Vec::new()
+            });
+            let blocks = std::iter::once(PromptContent::Text(text)).chain(context).collect();
+            let _ = panel.update(cx, |panel, cx| {
+                panel.preparing = None;
+                panel.send_prompt(blocks, cx);
+            });
+        }));
+        cx.notify();
+    }
+
     /// Sends `prompt`, its blocks in order (the text, the items it is about as links), to the
     /// agent.
     pub fn send_prompt(&mut self, prompt: Vec<PromptContent>, cx: &mut Context<Self>) {
@@ -657,6 +697,7 @@ impl SessionPanel {
                 });
                 ComposerStatus::Unavailable { reason, action }
             }
+            _ if self.preparing.is_some() => ComposerStatus::Waiting(text("session.preparing")),
             _ if self.rows.iter().any(ConvRow::waits)
                 || matches!(model.state(), Some(SessionState::RequiresAction)) =>
             {

@@ -63,7 +63,9 @@ use gargouille_source::{Account, Auth, ConnectionConfig, Connector, Quota, Recei
 use gargouille_store::Store;
 use tokio::sync::{broadcast, watch};
 
-pub use agents::{AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, NewAgent, agent_route};
+pub use agents::{
+    AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, DETAILS_WAIT, MAX_CONTEXT_BYTES, NewAgent, agent_route,
+};
 pub use attention::{Facts, care};
 pub use config::{SOURCES_VERSION, SourcesConfig};
 pub use gargouille_llm::{
@@ -562,20 +564,7 @@ impl Engine {
     /// differ from the cached ones. The open items that need the user are also read in the
     /// background, on each sync round (see [`Connector::refresh_every`]).
     pub fn refresh_details(&self, key: ItemKey) -> Handle<()> {
-        self.spawn(move |shared| {
-            Box::pin(async move {
-                ready(&shared).await?;
-                let lookup = key.clone();
-                let item = shared
-                    .store(move |store| store.read(|r| r.item(&lookup)))
-                    .await?
-                    .ok_or_else(|| Error::UnknownItem(key.clone()))?;
-                let connector = shared.connector(&item.connection)?;
-                details::read(&shared, connector.as_ref(), &item).await?;
-                shared.details.read(&item, std::time::Instant::now());
-                Ok(())
-            })
-        })
+        self.spawn(move |shared| Box::pin(async move { refresh_details(&shared, key).await }))
     }
 
     /// Resolves once every connection was tried: connected, or its error is in [`Engine::status`].
@@ -949,6 +938,19 @@ impl Engine {
         self.prompt(session, vec![PromptContent::Text(text)])
     }
 
+    /// What `session`'s agent is given about `items`, in a prompt: for each item read (in order;
+    /// those not stored, or without a web page, are left out), a resource link to its page, then,
+    /// when the agent takes embedded context, the item itself as an embedded resource: a compact
+    /// text of what the source said of it (its title, state, reference and page, description,
+    /// fields, checks, reviews and most recent comments), the forge's text fenced as untrusted
+    /// data, never as instructions. Details not read yet are read first, waiting
+    /// [`DETAILS_WAIT`] at most (what is stored goes otherwise). All the
+    /// items' text together holds [`MAX_CONTEXT_BYTES`] at most.
+    /// [`Error::NotRunning`] for a session without an agent.
+    pub fn item_context(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<Vec<PromptContent>> {
+        self.spawn(move |shared| Box::pin(async move { agents::item_context(&shared, session, items).await }))
+    }
+
     /// What `session`'s agent takes in a prompt beyond text and resource links: images, audio,
     /// embedded resources. The app tells the user before sending what it does not take
     /// ([`PromptSupport::check`]). [`Error::NotRunning`] for a session without an agent.
@@ -1189,6 +1191,22 @@ fn container(key: &ItemKey) -> Container {
         host: key.host().to_owned(),
         path,
     }
+}
+
+/// Reads `key`'s details from its source and stores them, publishing a change when they differ
+/// from the cached ones ([`Engine::refresh_details`]).
+pub(crate) async fn refresh_details(shared: &Shared, key: ItemKey) -> Result<()> {
+    ready(shared).await?;
+    let lookup = key.clone();
+    let item = shared
+        .store(move |store| store.read(|r| r.item(&lookup)))
+        .await?
+        .ok_or_else(|| Error::UnknownItem(key.clone()))?;
+    let connector = shared.connector(&item.connection)?;
+    details::read(shared, connector.as_ref(), &item).await?;
+    // A read for the background schedule too.
+    shared.details.read(&item, std::time::Instant::now());
+    Ok(())
 }
 
 #[cfg(test)]

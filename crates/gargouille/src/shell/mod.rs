@@ -22,7 +22,6 @@ use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
 use std::rc::Rc;
 
 use gargouille_engine::ViewId;
-use gargouille_model::agent::PromptContent;
 use gargouille_ui::{
     AppFrame, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ContextChip, ConversationStart, Document,
     DocumentHead, DropdownMenu, Empty, IconName, ItemIcon, ItemMark, Menu, MenuItem, PanelHeader, Prompt, Rail,
@@ -31,7 +30,7 @@ use gargouille_ui::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, Role, SharedString, Subscription, Task,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, Role, SharedString, Subscription,
     TestSupportExt as _, WeakEntity, Window, div,
 };
 
@@ -144,8 +143,6 @@ struct ItemTab {
     conversation: Option<Conversation>,
     start: Start,
     page: Page,
-    /// The first message on its way, with the items it gives the agent.
-    sending: Option<Task<()>>,
     _model: Subscription,
     /// The sessions: one about the item, started elsewhere, shows here.
     _sessions: Subscription,
@@ -616,7 +613,6 @@ impl Shell {
                 _send: send,
             },
             page: Page::default(),
-            sending: None,
             _model: observe,
             _sessions: sessions,
         })));
@@ -690,7 +686,9 @@ impl Shell {
     }
 
     /// Sends `prompt`, the first message, in item `key`'s conversation, with the items the agent
-    /// reads (and those it mentions) as links to their pages; the start's field is emptied.
+    /// reads (and those it mentions): links to their pages, and the items themselves when the
+    /// agent takes them ([`Engine::item_context`](gargouille_engine::Engine::item_context)); the
+    /// start's field is emptied.
     fn send_first(&mut self, key: &ItemKey, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
         let engine = Arc::clone(self.bridge.read(cx).engine());
         let Some(tab) = self.item_tab(key) else { return };
@@ -709,28 +707,11 @@ impl Shell {
                 items.push(item.clone());
             }
         }
-        let panel = conversation.panel.clone();
-        tab.sending = Some(cx.spawn(async move |_, cx| {
-            let mut blocks = vec![PromptContent::Text(prompt.text)];
-            for item in items {
-                // Read from the store: what the source said of it last.
-                let Ok(Some(view)) = engine.item(item.clone()).await else {
-                    continue;
-                };
-                let found = &view.row.item;
-                if let Some(url) = crate::item::web_url(&found.url) {
-                    blocks.push(PromptContent::ResourceLink {
-                        uri: url.to_string(),
-                        name: engine.reference(&item),
-                        mime_type: None,
-                        title: Some(found.title.clone()),
-                        description: None,
-                        size: None,
-                    });
-                }
-            }
-            panel.update(cx, |panel, cx| panel.send_prompt(blocks, cx));
-        }));
+        let (panel, session) = (conversation.panel.clone(), conversation.key);
+        // Each item's page, and the item itself when the agent takes embedded context; the panel
+        // holds the message (and what is written meanwhile) until they are read.
+        let context = engine.item_context(session, items);
+        panel.update(cx, |panel, cx| panel.send_first(prompt.text, context, cx));
     }
 
     /// Opens session `key` in a tab, or brings forward the tab showing it.

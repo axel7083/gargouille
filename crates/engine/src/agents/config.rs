@@ -28,6 +28,7 @@ const DEFAULTS: &str = include_str!("defaults.toml");
 /// args = []
 /// env = { CLAUDE_CODE_ENABLE_TODO_TOOLS = "1" }
 /// provider = "company"   # optional: reaches its model through this provider of providers.toml
+/// system_prompt = "Answer in French."  # optional: instructions for every session it starts
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentsConfig {
@@ -59,6 +60,10 @@ pub struct AgentConfig {
     /// starts; `None`: its own sign-in. An optional key added to version 1 (additive: a file
     /// without it is as before, and an older build reading one with it warns and leaves it out).
     pub provider: Option<String>,
+    /// Instructions Gargouille gives each of its sessions, unless a session is started with its
+    /// own: ACP's `systemPrompt` when the agent takes one, else before the text of the session's
+    /// first prompt. `None` (or blank): none. An optional key added to version 1, as `provider`.
+    pub system_prompt: Option<String>,
 }
 
 /// The file as written.
@@ -83,6 +88,7 @@ struct Entry {
     #[serde(default)]
     env: BTreeMap<String, String>,
     provider: Option<String>,
+    system_prompt: Option<String>,
     #[serde(flatten)]
     other: toml::Table,
 }
@@ -217,6 +223,7 @@ fn read(name: &str, text: &str) -> Result<AgentsConfig> {
             env: entry.env,
             built_in: false,
             provider: entry.provider,
+            system_prompt: entry.system_prompt.filter(|prompt| !prompt.trim().is_empty()),
         });
     }
     Ok(AgentsConfig {
@@ -313,6 +320,26 @@ mod tests {
                 "agents.toml: `favourite` is unknown to this version, left out",
                 "agents.toml: agent \"a\": `model` is unknown to this version, left out",
             ]
+        );
+    }
+
+    #[test]
+    fn an_agent_may_have_a_system_prompt_and_a_blank_one_is_none() {
+        let config = AgentsConfig::parse(
+            "version = 1\n[[agent]]\nid = \"a\"\nname = \"A\"\ncommand = \"a\"\nsystem_prompt = \"\"\"\nAnswer in French.\nBe brief.\"\"\"\n\n[[agent]]\nid = \"b\"\nname = \"B\"\ncommand = \"b\"\nsystem_prompt = \"  \"\n",
+        )
+        .unwrap();
+        assert_eq!(config.warnings, Vec::<String>::new());
+        assert_eq!(
+            config.agent("a").unwrap().system_prompt.as_deref(),
+            Some("Answer in French.\nBe brief.")
+        );
+        assert_eq!(config.agent("b").unwrap().system_prompt, None);
+        assert!(
+            AgentsConfig::default()
+                .agents
+                .iter()
+                .all(|agent| agent.system_prompt.is_none())
         );
     }
 

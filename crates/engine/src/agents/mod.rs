@@ -18,13 +18,18 @@
 //! when its parent is resumed (before `session/resume`: what the agent tells from then on is
 //! current), detached or closed.
 //!
-//! A session's system prompt goes as ACP's `systemPrompt` when its agent takes one, else before
-//! the text of its first prompt, once: [`SystemPromptSent`] remembers how.
+//! A session's system prompt (the one it is started with, else its agent's in `agents.toml`) goes
+//! as ACP's `systemPrompt` when its agent takes one, else before the text of its first prompt,
+//! once: [`SystemPromptSent`] remembers how.
+//!
+//! What a session's agent is given about items (`context`): a link to each one's page, and the
+//! item itself, as text, when the agent takes embedded context.
 //!
 //! The config options the user sets (model, effort…) are remembered per agent in the store, and
 //! set again on each new session of that agent while it offers them ([`remembered`]).
 //!
 //! - `config`: `agents.toml` read, over Gargouille's own agents (`defaults.toml`);
+//! - `context`: what an agent is given about items, bounded, the forge's text fenced;
 //! - `file`: `agents.toml` changed in place;
 //! - `route`: an agent's provider of `providers.toml`, set on every start before any session;
 //! - `transcript`: what agents tell, written to the store in order, in batches.
@@ -32,6 +37,7 @@
 //! Nothing here depends on which agent it is: what one needs is in its configuration.
 
 mod config;
+mod context;
 mod file;
 mod route;
 mod transcript;
@@ -52,6 +58,8 @@ use gargouille_store::NewSession;
 use tokio::sync::broadcast;
 
 pub use config::{AGENTS_VERSION, AgentConfig, AgentsConfig};
+pub(crate) use context::item_context;
+pub use context::{DETAILS_WAIT, MAX_CONTEXT_BYTES};
 pub use file::{AgentsFile, NewAgent};
 pub use route::agent_route;
 pub(crate) use route::users as provider_users;
@@ -684,7 +692,16 @@ async fn open(
         .iter()
         .map(|directory| absolute(directory))
         .collect::<Result<Vec<_>>>()?;
-    let system_prompt = options.system_prompt.filter(|prompt| !prompt.trim().is_empty());
+    // The session's own, else its agent's (`agents.toml`).
+    let system_prompt = options
+        .system_prompt
+        .filter(|prompt| !prompt.trim().is_empty())
+        .or_else(|| {
+            shared
+                .agents
+                .agent(&agent)
+                .and_then(|config| config.system_prompt.clone())
+        });
     let (connection, publish) = spawn(&shared, &command, &folder).await?;
     // Its provider, before any session: none set, no session.
     if let Err(error) = route::apply(&shared, &agent, &connection).await {

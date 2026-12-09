@@ -1,14 +1,20 @@
 //! The item panel: an item's header, what can be done with it, and its details as sections,
 //! drawn with the design system's item components. It sits in the margin of a tab's page, beside
 //! the conversation, under the items linked to it.
+//!
+//! What can be done is what the item's source offers ([`ItemView::actions`]): each action is
+//! performed through the engine (logged) after a click, the outward ones once confirmed; the item
+//! is read again after it, and the margin says how it went.
 
+mod actions;
 mod sections;
 
 use gargouille_engine::{Engine, ItemView, Origin};
-use gargouille_model::{ItemState, ItemType, Section, SourceIdentity, Timestamp};
+use gargouille_model::{Action, ItemState, ItemType, Section, SourceIdentity, Timestamp};
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
-    Alert, AlertVariant, Button, ButtonVariant, IconName, ItemHeader, ItemMark, Label, LabelTag, StateTag,
+    Alert, AlertDialog, AlertVariant, Button, ButtonVariant, CommentEditor, CommentEditorEvent, CommentEditorState,
+    IconName, ItemHeader, ItemMark, Label, LabelTag, StateTag, open_alert_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -17,7 +23,8 @@ use gpui_kit::{
 
 use crate::state::{Bridge, ItemModel};
 use crate::text;
-use sections::{Part, TimeShown};
+use actions::{ActionShown, Place};
+use sections::{Extras, Part, TimeShown};
 
 /// The items `view` links, each with how it relates ("fixes"), in the source's order.
 #[must_use]
@@ -106,7 +113,14 @@ pub struct ItemPanel {
     pending: Option<Task<()>>,
     /// What the last write said went wrong.
     error: Option<SharedString>,
+    /// Where a comment is written.
+    editor: Entity<CommentEditorState>,
+    /// The action in flight: one at a time; dropping the panel cancels waiting for it.
+    writing: Option<Task<()>>,
+    /// What the last action did.
+    notice: Option<SharedString>,
     _model: Subscription,
+    _editor: Subscription,
 }
 
 impl std::fmt::Debug for ItemPanel {
@@ -114,6 +128,8 @@ impl std::fmt::Debug for ItemPanel {
         f.debug_struct("ItemPanel")
             .field("pending", &self.pending.is_some())
             .field("error", &self.error)
+            .field("writing", &self.writing.is_some())
+            .field("notice", &self.notice)
             .finish_non_exhaustive()
     }
 }
@@ -134,16 +150,20 @@ struct Shown {
     labels: Vec<(SharedString, Hsla)>,
     done: bool,
     parts: Vec<Part>,
+    /// What its source lets a click do.
+    actions: Vec<ActionShown>,
 }
 
 impl Shown {
     fn new(view: &ItemView, engine: &Engine, now: Timestamp) -> Self {
         let item = &view.row.item;
         let sections = view.sections.as_deref().unwrap_or_default();
+        let reference = engine.reference(&item.key);
         Self {
             item_type: item.item_type,
             state: item.state,
-            reference: engine.reference(&item.key).into(),
+            actions: actions::shown(&view.actions, sections, &reference),
+            reference: reference.into(),
             title: item.title.clone().into(),
             state_word: text(&format!("state.{}", item.state.as_str())),
             url: sections::web_url(&item.url),
@@ -184,6 +204,16 @@ fn byline(author: Option<&str>, sections: &[Section]) -> Option<SharedString> {
     Some(line.into_owned().into())
 }
 
+/// How a write went, said in the margin: announced as `role`, read by its words.
+fn said(id: &'static str, role: Role, variant: AlertVariant, words: SharedString) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(role)
+        .aria_label(words.clone())
+        .child(Alert::new((gpui_kit::ElementId::from(id), "alert"), variant, words))
+}
+
 /// A label's colour as a source writes it (`d73a4a`, `#d73a4a`).
 #[allow(
     clippy::disallowed_methods,
@@ -205,11 +235,25 @@ impl ItemPanel {
         bridge: Entity<Bridge>,
         model: Entity<ItemModel>,
         source: Option<SourceIdentity>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let observe = cx.observe(&model, |panel, _, cx| {
             panel.reshow(cx);
             cx.notify();
+        });
+        let home = model.read(cx).key().clone();
+        let editor = cx.new(|cx| CommentEditorState::new(text("action.comment_placeholder"), window, cx).home(home));
+        let submitted = cx.subscribe_in(&editor, window, |panel, _, event: &CommentEditorEvent, window, cx| {
+            let CommentEditorEvent::Submit(body) = event;
+            let comment = Action::Comment { body: body.clone() };
+            panel.perform(
+                vec![comment],
+                text("action.done.comment"),
+                Some(body.clone()),
+                window,
+                cx,
+            );
         });
         let mut panel = Self {
             bridge,
@@ -221,7 +265,11 @@ impl ItemPanel {
             links_on_top: false,
             pending: None,
             error: None,
+            editor,
+            writing: None,
+            notice: None,
             _model: observe,
+            _editor: submitted,
         };
         panel.reshow(cx);
         panel
@@ -278,6 +326,7 @@ impl ItemPanel {
         let (key, done) = (model.key().clone(), view.row.done);
         let engine = std::sync::Arc::clone(self.bridge.read(cx).engine());
         self.error = None;
+        self.notice = None;
         self.pending = Some(cx.spawn(async move |panel, cx| {
             let outcome = if done {
                 engine.reopen(key).await
@@ -295,7 +344,147 @@ impl ItemPanel {
         cx.notify();
     }
 
-    fn render_header(&self, shown: &Shown, cx: &mut Context<Self>) -> ItemHeader {
+    /// Performs `action`'s writes, after asking when it is an outward one.
+    fn act(&mut self, action: &ActionShown, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(confirm) = action.confirm.clone() else {
+            self.perform(action.actions.clone(), action.done.clone(), None, window, cx);
+            return;
+        };
+        let panel = cx.entity().downgrade();
+        let (verb, actions, done) = (action.label.clone(), action.actions.clone(), action.done.clone());
+        open_alert_dialog(window, cx, move |_, _| {
+            let (panel, actions, done) = (panel.clone(), actions.clone(), done.clone());
+            let dialog = AlertDialog::new(
+                confirm.title.clone(),
+                confirm.description.clone(),
+                verb.clone(),
+                text("action.cancel"),
+            )
+            .on_confirm(move |window, cx| {
+                let _ = panel.update(cx, |panel, cx| {
+                    panel.perform(actions.clone(), done.clone(), None, window, cx);
+                });
+            });
+            if confirm.destructive {
+                dialog.destructive()
+            } else {
+                dialog
+            }
+        });
+    }
+
+    /// Performs `actions` at the item's source, in order, through the engine (each one logged);
+    /// says `done` when they all were, or what the source refused, putting `unsent` (a
+    /// comment's text) back in the editor; then reads the item again.
+    fn perform(
+        &mut self,
+        actions: Vec<Action>,
+        done: SharedString,
+        unsent: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.writing.is_some() {
+            // One at a time: what was written stays.
+            if let Some(unsent) = unsent {
+                self.restore(&unsent, window, cx);
+            }
+            return;
+        }
+        let key = self.model.read(cx).key().clone();
+        let engine = std::sync::Arc::clone(self.bridge.read(cx).engine());
+        self.error = None;
+        self.notice = None;
+        self.writing = Some(cx.spawn_in(window, async move |panel, cx| {
+            let mut outcome = Ok(());
+            for action in actions {
+                if let Err(error) = engine.perform(key.clone(), action, Origin::Click).await {
+                    outcome = Err(error);
+                    break;
+                }
+            }
+            // Said at once; the actions wait for the item as its source has it now (the change
+            // comes back through the bridge), or they would offer what it was.
+            let _ = panel.update_in(cx, |panel, window, cx| {
+                match outcome {
+                    Ok(()) => panel.notice = Some(done),
+                    Err(error) => {
+                        panel.error = Some(text("item.action_failed").replace("{}", &error.to_string()).into());
+                        if let Some(unsent) = unsent {
+                            panel.restore(&unsent, window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+            let refreshed = engine.refresh_details(key).await;
+            let _ = panel.update(cx, |panel, cx| {
+                panel.writing = None;
+                if let Err(error) = refreshed
+                    && panel.error.is_none()
+                {
+                    panel.error = Some(text("item.reread_failed").replace("{}", &error.to_string()).into());
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Puts `text` back in the comment editor, when it is empty.
+    fn restore(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editor.read(cx).is_empty(cx) {
+            return;
+        }
+        let input = self.editor.read(cx).input().clone();
+        input.update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+    }
+
+    /// The button of `action`: a tool with an icon in a section's title, a button elsewhere.
+    fn action_button(&self, action: &ActionShown, cx: &mut Context<Self>) -> Button {
+        let button = if action.place == Place::Checks {
+            Button::icon(action.id.clone(), IconName::Repeat, action.label.clone()).variant(ButtonVariant::Ghost)
+        } else if action.primary {
+            Button::new(action.id.clone(), action.label.clone()).variant(ButtonVariant::Primary)
+        } else {
+            Button::new(action.id.clone(), action.label.clone())
+        };
+        let clicked = action.clone();
+        button
+            .size(ControlSize::Sm)
+            .disabled(action.disabled || self.writing.is_some())
+            .on_click(cx.listener(move |panel, _, window, cx| panel.act(&clicked, window, cx)))
+    }
+
+    /// Where each of `shown`'s actions goes: the header's are returned; a merge box's or the
+    /// checks' join the header when the item has no such section.
+    fn extras(&self, shown: &Shown, cx: &mut Context<Self>) -> (Vec<Button>, Extras) {
+        let has = |wanted: fn(&Part) -> bool| shown.parts.iter().any(wanted);
+        let (merge_box, checks) = (
+            has(|part| matches!(part, Part::Merge(_))),
+            has(|part| matches!(part, Part::Checks(_))),
+        );
+        let mut header = Vec::new();
+        let mut extras = Extras::default();
+        for action in &shown.actions {
+            match action.place {
+                Place::Editor => {
+                    let label = text("action.comment");
+                    extras.editor = Some(
+                        CommentEditor::new("item-comment", &self.editor, label.clone(), label)
+                            .hint(text("action.comment_hint"))
+                            .into_any_element(),
+                    );
+                }
+                Place::Merge if merge_box => extras.merge.push(self.action_button(action, cx).into_any_element()),
+                Place::Checks if checks => extras.checks = Some(self.action_button(action, cx).into_any_element()),
+                Place::Header | Place::Merge | Place::Checks => header.push(self.action_button(action, cx)),
+            }
+        }
+        (header, extras)
+    }
+
+    fn render_header(&self, shown: &Shown, actions: Vec<Button>, cx: &mut Context<Self>) -> ItemHeader {
         let mark = ItemMark::new(shown.item_type, shown.state, self.source);
         let mut header = ItemHeader::new("item-header", mark, shown.reference.clone(), shown.title.clone())
             .state(StateTag::new("item-state", shown.state, shown.state_word.clone()));
@@ -346,6 +535,9 @@ impl ItemPanel {
                 .loading(self.pending.is_some())
                 .on_click(cx.listener(|panel, _, _, cx| panel.toggle_done(cx))),
         );
+        for action in actions {
+            header = header.action(action);
+        }
         if let Some(handler) = self.on_work.clone() {
             let key = self.model.read(cx).key().clone();
             header = header.action(
@@ -380,26 +572,40 @@ impl Render for ItemPanel {
                 }
                 .into_any_element()
             }
-            Some(shown) => div()
-                .flex()
-                .flex_col()
-                .gap(Space::Lg)
-                .child(self.render_header(&shown, cx))
-                .children(
-                    self.error
-                        .clone()
-                        .map(|error| Alert::new("item-error", AlertVariant::Destructive, error)),
-                )
-                .children(
-                    shown
-                        .parts
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, part)| !(self.links_on_top && matches!(part, Part::Links(_))))
-                        .map(|(index, part)| sections::render(index, part)),
-                )
-                .children(load_error.map(|error| Label::secondary(error).id("item-details-error")))
-                .into_any_element(),
+            Some(shown) => {
+                let (actions, mut extras) = self.extras(&shown, cx);
+                let parts: Vec<AnyElement> = shown
+                    .parts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, part)| !(self.links_on_top && matches!(part, Part::Links(_))))
+                    .map(|(index, part)| sections::render(index, part, &mut extras))
+                    .collect();
+                // Nobody said anything yet: the discussion is its editor.
+                let editor = extras
+                    .editor
+                    .take()
+                    .map(|editor| sections::render_discussion(&[], Some(editor)));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Space::Lg)
+                    .child(self.render_header(&shown, actions, cx))
+                    .children(
+                        self.error
+                            .clone()
+                            .map(|error| said("item-error", Role::Alert, AlertVariant::Destructive, error)),
+                    )
+                    .children(
+                        self.notice
+                            .clone()
+                            .map(|notice| said("item-action-result", Role::Status, AlertVariant::Success, notice)),
+                    )
+                    .children(parts)
+                    .children(editor)
+                    .children(load_error.map(|error| Label::secondary(error).id("item-details-error")))
+                    .into_any_element()
+            }
         };
         div()
             .id("item-panel")

@@ -438,12 +438,18 @@ impl Shell {
 
     /// An item's panel, for the margin: its links listed above it (`links_on_top`, for the
     /// tab's own item); a click on its reference opens it in its tab.
-    fn item_panel(&self, model: Entity<ItemModel>, links_on_top: bool, cx: &mut Context<Self>) -> Entity<ItemPanel> {
+    fn item_panel(
+        &self,
+        model: Entity<ItemModel>,
+        links_on_top: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ItemPanel> {
         let source = self.source(model.read(cx).key());
         let bridge = self.bridge.clone();
         let (work, open) = (cx.entity().downgrade(), cx.entity().downgrade());
         cx.new(|cx| {
-            ItemPanel::new(bridge, model, source, cx)
+            ItemPanel::new(bridge, model, source, window, cx)
                 .links_on_top(links_on_top)
                 .on_work_with_agent(move |key, window, cx| {
                     let _ = work.update(cx, |shell, cx| shell.new_session(Some(key), window, cx));
@@ -473,7 +479,7 @@ impl Shell {
             return;
         }
         let model = self.bridge.update(cx, |bridge, cx| bridge.open(key.clone(), cx));
-        let panel = self.item_panel(model.clone(), true, cx);
+        let panel = self.item_panel(model.clone(), true, window, cx);
         let known = {
             let inbox = self.inbox.read(cx).live_query().read(cx);
             inbox
@@ -772,7 +778,7 @@ impl Shell {
         });
         let home = about.map(|about| {
             let model = self.bridge.update(cx, |bridge, cx| bridge.open(about.clone(), cx));
-            (about, self.item_panel(model, false, cx))
+            (about, self.item_panel(model, false, window, cx))
         });
         self.tabs.push(OpenTab::Session(Box::new(SessionTab {
             conversation,
@@ -854,7 +860,7 @@ impl Shell {
 
     /// Shows linked item `key` under the active tab's margin list; its own item shows again
     /// when it is the one chosen.
-    fn choose(&mut self, key: &ItemKey, cx: &mut Context<Self>) {
+    fn choose(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
         let own = match self.tabs.active() {
             Some(OpenTab::Item(tab)) => Some(tab.key.clone()),
             Some(OpenTab::Session(tab)) => tab.home.as_ref().map(|(home, _)| home.clone()),
@@ -873,7 +879,7 @@ impl Shell {
             None
         } else {
             let model = self.bridge.update(cx, |bridge, cx| bridge.open(key.clone(), cx));
-            let panel = self.item_panel(model, false, cx);
+            let panel = self.item_panel(model, false, window, cx);
             Some(Chosen {
                 key: key.clone(),
                 panel,
@@ -1210,8 +1216,8 @@ impl Shell {
         let (choose, open): (OpenHandler, OpenHandler) = {
             let (choosing, opening) = (cx.entity().downgrade(), cx.entity().downgrade());
             (
-                Rc::new(move |key, _, cx| {
-                    let _ = choosing.update(cx, |shell, cx| shell.choose(key, cx));
+                Rc::new(move |key, window, cx| {
+                    let _ = choosing.update(cx, |shell, cx| shell.choose(key, window, cx));
                 }),
                 Rc::new(move |key, window, cx| {
                     let _ = opening.update(cx, |shell, cx| shell.open_item(key.clone(), window, cx));

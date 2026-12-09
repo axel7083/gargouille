@@ -40,6 +40,18 @@ struct Fake {
     /// When set, the next poll reports its entries, then waits for it before it ends: a long
     /// first read, held half-way.
     held: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+    /// How many times details were read.
+    details_read: AtomicU32,
+    /// The actions it offers on every item; done only when unset.
+    actions: Mutex<Option<Vec<Action>>>,
+    /// The writes it was asked to perform, done included.
+    performed: Mutex<Vec<Action>>,
+    /// What a write other than done answers when it fails; it succeeds when there is nothing.
+    refuse_writes: Mutex<Option<String>>,
+    /// When set, the next details read waits for it.
+    held_details: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+    /// What reading details answers when it fails; it succeeds when there is nothing.
+    refuse_details: Mutex<Option<String>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -150,21 +162,46 @@ impl Connector for FakeConnector {
         _: &'a ItemKey,
         _: Option<&'a Validator>,
     ) -> BoxFuture<'a, gargouille_source::Result<Fetched<Vec<Section>>>> {
+        self.0.details_read.fetch_add(1, Ordering::SeqCst);
+        let held = self.0.held_details.lock().unwrap().take();
+        let refused = self.0.refuse_details.lock().unwrap().clone();
         let value = self.0.details.lock().unwrap().clone().unwrap_or_else(|| {
             vec![Section::Facts(vec![gargouille_model::Fact {
                 label: "base".into(),
                 value: "main".into(),
             }])]
         });
-        Box::pin(async move { Ok(Fetched::Fresh { value, validator: None }) })
+        Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.await;
+            }
+            if let Some(refused) = refused {
+                return Err(gargouille_source::Error::Other(refused));
+            }
+            Ok(Fetched::Fresh { value, validator: None })
+        })
     }
 
     fn actions(&self, _: &Item, _: &[Section]) -> Vec<Action> {
-        vec![Action::MarkDone]
+        self.0
+            .actions
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| vec![Action::MarkDone])
     }
 
-    fn perform<'a>(&'a self, target: &'a Target, _: &'a Action) -> BoxFuture<'a, gargouille_source::Result<Receipt>> {
-        self.0.done.lock().unwrap().push(target.key.clone());
+    fn perform<'a>(
+        &'a self,
+        target: &'a Target,
+        action: &'a Action,
+    ) -> BoxFuture<'a, gargouille_source::Result<Receipt>> {
+        self.0.performed.lock().unwrap().push(action.clone());
+        if *action == Action::MarkDone {
+            self.0.done.lock().unwrap().push(target.key.clone());
+        } else if let Some(refused) = self.0.refuse_writes.lock().unwrap().clone() {
+            return Box::pin(async { Err(gargouille_source::Error::Other(refused)) });
+        }
         Box::pin(async { Ok(Receipt::default()) })
     }
 
@@ -811,8 +848,304 @@ fn an_opened_pull_request_shows_its_checks_merge_box_reviewers_and_discussion(cx
         );
     })
     .unwrap();
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find("item-comment").is_none(),
+            "no editor where the source takes no comment"
+        );
+    })
+    .unwrap();
     // The keyboard reaches a check, as the pointer does.
     tab_to(cx, window, &"check-0".into());
+}
+
+/// [`pull_request_details`], ready to merge, its failed check in run 900.
+fn actionable_details() -> Vec<Section> {
+    pull_request_details()
+        .into_iter()
+        .map(|section| match section {
+            Section::Merge(mut merge) => {
+                merge.status = gargouille_model::MergeStatus::Clean;
+                merge.can_merge = true;
+                merge.methods = vec![gargouille_model::MergeMethod::Squash];
+                Section::Merge(merge)
+            }
+            Section::Checks(mut checks) => {
+                checks[0].run_id = Some("900".into());
+                Section::Checks(checks)
+            }
+            other => other,
+        })
+        .collect()
+}
+
+fn squash() -> Action {
+    Action::Merge {
+        method: gargouille_model::MergeMethod::Squash,
+        head_sha: "abc".into(),
+        message: None,
+    }
+}
+
+/// The actions a forge offers on an open pull request.
+fn forge_actions() -> Vec<Action> {
+    vec![
+        Action::MarkDone,
+        Action::Comment { body: String::new() },
+        squash(),
+        Action::AutoMerge {
+            enable: true,
+            method: Some(gargouille_model::MergeMethod::Squash),
+        },
+        Action::RerunFailed { run_id: "900".into() },
+        Action::ReadyForReview,
+        Action::Review {
+            verdict: gargouille_model::Verdict::Approve,
+            body: String::new(),
+            comments: Vec::new(),
+        },
+    ]
+}
+
+/// Opens pull request 1, with the forge's details and actions, in its tab.
+fn open_with_actions(cx: &mut TestAppContext, dir: &TempDir, fake: &Arc<Fake>) -> AnyWindowHandle {
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(actionable_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let window = open(cx, setup(dir, fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    // The merge box and the checks come with the details.
+    wait_until(cx, window, |window, _| {
+        window.try_find("item-merge").is_some() && window.try_find("item-action-rerun_failed").is_some()
+    });
+    window
+}
+
+/// Writes `text` in the comment editor, reached with Tab.
+fn write_comment(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+    tab_to(cx, window, &"item-comment".into());
+    cx.update_window(window, |_, window, cx| window.input(text, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// What the element `id` says, when it is drawn.
+fn said_by(window: &Window, id: &str) -> Option<String> {
+    window
+        .try_find(id.to_owned())
+        .and_then(|element| element.label().map(str::to_owned))
+}
+
+/// What is written in the comment editor.
+fn comment_written(window: &Window) -> Option<String> {
+    gpui_kit::base::test_support::snapshots(window)
+        .into_iter()
+        .find(|element| {
+            element.role() == Some(Role::MultilineTextInput)
+                && element
+                    .path()
+                    .contains(&gpui_kit::ElementId::Name("item-comment".into()))
+        })
+        .and_then(|element| element.value().map(str::to_owned))
+}
+
+fn performed(fake: &Fake) -> Vec<Action> {
+    fake.performed.lock().unwrap().clone()
+}
+
+#[gpui_kit::test]
+fn an_items_actions_show_where_the_mockup_puts_them(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    cx.update_window(window, |_, window, _| {
+        let within = |outer: &str, id: &str| {
+            window
+                .find(id.to_owned())
+                .path()
+                .iter()
+                .any(|part| part == &gpui_kit::ElementId::from(outer.to_owned()))
+        };
+        // The merge box holds merging, and merging when ready.
+        let merge = window.find("item-action-merge-squash");
+        assert_eq!(merge.role(), Some(Role::Button));
+        assert_eq!(merge.label(), Some("Squash and merge"));
+        assert_ne!(merge.disabled(), Some(true), "it can merge");
+        assert!(within("item-merge", "item-action-merge-squash"));
+        assert_eq!(
+            window.find("item-action-auto_merge-on").label(),
+            Some("Merge when ready")
+        );
+        assert!(within("item-merge", "item-action-auto_merge-on"));
+        // The checks rerun their failed ones; the header marks it ready.
+        assert_eq!(
+            window.find("item-action-rerun_failed").label(),
+            Some("Run the failed ones again")
+        );
+        assert!(within("item-checks", "item-action-rerun_failed"));
+        assert_eq!(
+            window.find("item-action-ready_for_review").label(),
+            Some("Ready for review")
+        );
+        assert!(within("item-header", "item-action-ready_for_review"));
+        // The discussion ends with where a comment is written.
+        assert!(within("item-discussion", "item-comment"));
+        assert_eq!(window.find("item-comment").role(), Some(Role::Form));
+        // Done has its own button; a review is the code review's, not here.
+        assert!(window.try_find("item-action-mark_done").is_none());
+        assert!(window.try_find("item-action-review").is_none());
+    })
+    .unwrap();
+    assert_eq!(performed(&fake), [], "nothing is written before a click");
+}
+
+#[gpui_kit::test]
+fn merging_asks_first_then_merges_the_head_commit_seen_and_reads_the_item_again(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+
+    click(cx, window, "item-action-merge-squash");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    assert_eq!(performed(&fake), [], "asked, not merged");
+    click(cx, window, "cancel");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_none());
+    assert_eq!(performed(&fake), [], "cancelled");
+
+    let read = fake.details_read.load(Ordering::SeqCst);
+    click(cx, window, "item-action-merge-squash");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    click(cx, window, "ok");
+    wait_until(cx, window, |_, _| performed(&fake) == [squash()]);
+    wait_until(cx, window, |_, _| fake.details_read.load(Ordering::SeqCst) > read);
+    // The result, in the margin.
+    wait_until(cx, window, |window, _| {
+        said_by(window, "item-action-result").as_deref() == Some("Merged")
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("item-action-result").role(), Some(Role::Status));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_comment_from_the_editor_is_posted_and_the_editor_empties(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    write_comment(cx, window, "Looks good");
+    cx.update_window(window, |_, window, cx| window.press("secondary-enter", cx))
+        .unwrap();
+    wait_until(cx, window, |_, _| {
+        performed(&fake)
+            == [Action::Comment {
+                body: "Looks good".into(),
+            }]
+    });
+    wait_until(cx, window, |window, _| comment_written(window).as_deref() == Some(""));
+}
+
+#[gpui_kit::test]
+fn the_failed_checks_run_again_without_asking(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    click(cx, window, "item-action-rerun_failed");
+    wait_until(cx, window, |_, _| {
+        performed(&fake) == [Action::RerunFailed { run_id: "900".into() }]
+    });
+}
+
+#[gpui_kit::test]
+fn what_the_source_refused_shows_in_the_margin_and_a_comment_stays_written(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.refuse_writes.lock().unwrap() = Some("Head branch was modified".into());
+    let window = open_with_actions(cx, &dir, &fake);
+    click(cx, window, "item-action-merge-squash");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    click(cx, window, "ok");
+    wait_until(cx, window, |window, _| {
+        said_by(window, "item-error").is_some_and(|error| error.contains("Head branch was modified"))
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("item-error").role(), Some(Role::Alert));
+    })
+    .unwrap();
+
+    write_comment(cx, window, "Not lost");
+    cx.update_window(window, |_, window, cx| window.press("secondary-enter", cx))
+        .unwrap();
+    wait_until(cx, window, |_, _| performed(&fake).len() == 2);
+    wait_until(cx, window, |window, _| {
+        comment_written(window).as_deref() == Some("Not lost")
+    });
+}
+
+#[gpui_kit::test]
+fn the_actions_wait_for_the_item_read_again_after_a_write(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    let (release, held) = futures::channel::oneshot::channel();
+    *fake.held_details.lock().unwrap() = Some(held);
+    click(cx, window, "item-action-rerun_failed");
+    wait_until(cx, window, |window, _| {
+        said_by(window, "item-action-result").as_deref() == Some("The failed checks run again")
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("item-action-merge-squash").disabled(),
+            Some(true),
+            "what the item was before the write is not offered while it is read again"
+        );
+    })
+    .unwrap();
+    release.send(()).unwrap();
+    wait_until(cx, window, |window, _| {
+        window.find("item-action-merge-squash").disabled() != Some(true)
+    });
+}
+
+#[gpui_kit::test]
+fn an_item_not_read_again_after_a_write_says_so(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    *fake.refuse_details.lock().unwrap() = Some("the forge is down".into());
+    click(cx, window, "item-action-rerun_failed");
+    wait_until(cx, window, |window, _| {
+        said_by(window, "item-error").is_some_and(|error| error.contains("the forge is down"))
+    });
+}
+
+#[gpui_kit::test]
+fn done_takes_the_last_actions_result_away(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    click(cx, window, "item-action-rerun_failed");
+    wait_until(cx, window, |window, _| said_by(window, "item-action-result").is_some());
+    wait_until(cx, window, |window, _| {
+        window.find("item-action-merge-squash").disabled() != Some(true)
+    });
+    click(cx, window, "item-done");
+    wait_until(cx, window, |window, _| said_by(window, "item-action-result").is_none());
+}
+
+#[gpui_kit::test]
+fn an_items_actions_are_reached_with_the_keyboard(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    tab_to(cx, window, &"item-action-ready_for_review".into());
+    tab_to(cx, window, &"item-action-merge-squash".into());
+    press(cx, window, "enter");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    click(cx, window, "cancel");
+    tab_to(cx, window, &"item-action-rerun_failed".into());
+    write_comment(cx, window, "From the keyboard");
+    cx.update_window(window, |_, window, cx| window.press("secondary-enter", cx))
+        .unwrap();
+    wait_until(cx, window, |_, _| {
+        performed(&fake)
+            == [Action::Comment {
+                body: "From the keyboard".into(),
+            }]
+    });
 }
 
 #[gpui_kit::test]

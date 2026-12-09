@@ -33,6 +33,37 @@ fn walk(node: &Value, out: &mut String) {
     }
 }
 
+/// `text` as an Atlassian Document, what v3 takes: a paragraph per block of lines, its lines
+/// joined by hard breaks.
+pub(crate) fn document(text: &str) -> Value {
+    let mut paragraphs: Vec<Value> = Vec::new();
+    let mut lines: Vec<&str> = Vec::new();
+    let mut flush = |lines: &mut Vec<&str>| {
+        if lines.is_empty() {
+            return;
+        }
+        let mut content = Vec::new();
+        for (at, line) in lines.drain(..).enumerate() {
+            if at > 0 {
+                content.push(serde_json::json!({"type": "hardBreak"}));
+            }
+            if !line.is_empty() {
+                content.push(serde_json::json!({"type": "text", "text": line}));
+            }
+        }
+        paragraphs.push(serde_json::json!({"type": "paragraph", "content": content}));
+    };
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            flush(&mut lines);
+        } else {
+            lines.push(line);
+        }
+    }
+    flush(&mut lines);
+    serde_json::json!({"type": "doc", "version": 1, "content": paragraphs})
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

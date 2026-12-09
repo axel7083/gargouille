@@ -559,7 +559,11 @@ fn done_deletes_the_notification_thread_with_the_write_token() {
     first_round(&read);
     let poll = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported)).unwrap();
     assert_eq!(poll.entries[0].thread.as_deref(), Some("101"));
-    assert_eq!(connector.actions(&poll.entries[0].item, &[]), [Action::MarkDone]);
+    assert!(
+        connector
+            .actions(&poll.entries[0].item, &[])
+            .contains(&Action::MarkDone)
+    );
     write.on(Method::Delete, "/notifications/threads/101", status(205));
 
     let target = |thread: Option<&str>| Target {
@@ -899,4 +903,270 @@ fn a_connections_token_can_come_from_the_gh_login_of_its_host() {
         ["auth", "token", "--hostname", "ghe.acme.com"]
     );
     assert!(GitHub.login_cli("http://github.com").is_none());
+}
+
+fn checks_and_merge(status: MergeStatus, auto_merge: bool, can_update_branch: bool) -> Vec<Section> {
+    use gargouille_model::{Check, CheckConclusion, Mergeability};
+    let check = |name: &str, run: &str, conclusion| Check {
+        name: name.into(),
+        status: CheckStatus::Completed,
+        conclusion: Some(conclusion),
+        url: None,
+        run_id: Some(run.into()),
+        job_id: None,
+        started_at: None,
+        completed_at: None,
+    };
+    vec![
+        Section::Merge(Mergeability {
+            status,
+            can_merge: false,
+            can_bypass: false,
+            can_update_branch,
+            methods: vec![MergeMethod::Squash, MergeMethod::Rebase],
+            head_sha: "abc123".into(),
+            auto_merge,
+            queue: None,
+        }),
+        Section::Checks(vec![
+            check("test", "900", CheckConclusion::Failure),
+            check("lint", "900", CheckConclusion::TimedOut),
+            check("build", "901", CheckConclusion::Success),
+            check("docs", "902", CheckConclusion::Failure),
+        ]),
+    ]
+}
+
+#[test]
+fn a_pull_requests_actions_follow_its_merge_box_and_checks() {
+    let (connector, read, _) = connector();
+    first_round(&read);
+    let poll = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported)).unwrap();
+    let item = &poll.entries[0].item;
+    let comment = Action::Comment { body: String::new() };
+    let merge = |method| Action::Merge {
+        method,
+        head_sha: "abc123".into(),
+        message: None,
+    };
+
+    let blocked = checks_and_merge(MergeStatus::Blocked("review".into()), false, true);
+    assert_eq!(
+        connector.actions(item, &blocked),
+        [
+            Action::MarkDone,
+            comment.clone(),
+            merge(MergeMethod::Squash),
+            merge(MergeMethod::Rebase),
+            Action::AutoMerge {
+                enable: true,
+                method: Some(MergeMethod::Squash)
+            },
+            Action::UpdateBranch { rebase: false },
+            Action::RerunFailed { run_id: "900".into() },
+            Action::RerunFailed { run_id: "902".into() },
+        ],
+        "one rerun per failed run"
+    );
+
+    let draft = checks_and_merge(MergeStatus::Draft, true, false);
+    let actions = connector.actions(item, &draft);
+    assert!(actions.contains(&Action::ReadyForReview));
+    assert!(
+        !actions.iter().any(|action| matches!(action, Action::Merge { .. })),
+        "a draft does not merge"
+    );
+    assert!(actions.contains(&Action::AutoMerge {
+        enable: false,
+        method: None
+    }));
+
+    let mut merged = item.clone();
+    merged.state = ItemState::Merged;
+    assert_eq!(
+        connector.actions(&merged, &blocked),
+        [Action::MarkDone, comment],
+        "a merged pull request is only commented on"
+    );
+}
+
+fn on_pull(key: ItemKey) -> Target {
+    Target { key, thread: None }
+}
+
+#[test]
+fn a_comment_is_posted_with_the_write_token_and_links_to_itself() {
+    let (connector, read, write) = connector();
+    write.on(
+        Method::Post,
+        "/repos/acme/widget/issues/12/comments",
+        ok(
+            r#"{"id": 5, "html_url": "https://github.com/acme/widget/pull/12#issuecomment-5", "body": "Looks good"}"#,
+            &QUOTA,
+        ),
+    );
+    let receipt = block_on(connector.perform(
+        &on_pull(pull(12)),
+        &Action::Comment {
+            body: "Looks good".into(),
+        },
+    ))
+    .unwrap();
+    assert_eq!(read.sent(), Vec::new());
+    assert_eq!(write.sent()[0].body, Some(serde_json::json!({"body": "Looks good"})));
+    assert_eq!(
+        receipt.link.as_deref(),
+        Some("https://github.com/acme/widget/pull/12#issuecomment-5")
+    );
+    assert!(receipt.quota.is_some());
+    assert!(
+        block_on(connector.perform(&on_pull(pull(12)), &Action::Comment { body: " \n".into() })).is_err(),
+        "nothing to post"
+    );
+    assert_eq!(write.sent().len(), 1);
+}
+
+#[test]
+fn a_merge_is_for_the_head_commit_seen() {
+    let (connector, _, write) = connector();
+    write
+        .on(
+            Method::Put,
+            "/repos/acme/widget/pulls/12/merge",
+            ok(
+                r#"{"sha": "def456", "merged": true, "message": "Pull Request successfully merged"}"#,
+                &[],
+            ),
+        )
+        .on(
+            Method::Put,
+            "/repos/acme/widget/pulls/12/merge",
+            gargouille_source::http::Response {
+                status: 409,
+                body: br#"{"message": "Head branch was modified. Review and try the merge again."}"#.to_vec(),
+                ..Response::default()
+            },
+        );
+    let merge = Action::Merge {
+        method: MergeMethod::Squash,
+        head_sha: "abc123".into(),
+        message: None,
+    };
+    block_on(connector.perform(&on_pull(pull(12)), &merge)).unwrap();
+    assert_eq!(
+        write.sent()[0].body,
+        Some(serde_json::json!({"merge_method": "squash", "sha": "abc123"}))
+    );
+    let moved = block_on(connector.perform(&on_pull(pull(12)), &merge)).unwrap_err();
+    assert!(moved.to_string().contains("Head branch was modified"), "{moved}");
+}
+
+#[test]
+fn a_failed_run_reruns_its_failed_jobs_and_a_branch_updates() {
+    let (connector, _, write) = connector();
+    write
+        .on(
+            Method::Post,
+            "/repos/acme/widget/actions/runs/900/rerun-failed-jobs",
+            status(201),
+        )
+        .on(
+            Method::Put,
+            "/repos/acme/widget/pulls/12/update-branch",
+            ok(r#"{"message": "Updating pull request branch."}"#, &[]),
+        );
+    block_on(connector.perform(&on_pull(pull(12)), &Action::RerunFailed { run_id: "900".into() })).unwrap();
+    block_on(connector.perform(&on_pull(pull(12)), &Action::UpdateBranch { rebase: false })).unwrap();
+    assert_eq!(write.sent().len(), 2);
+    assert!(
+        block_on(connector.perform(&on_pull(pull(12)), &Action::RerunFailed { run_id: "../x".into() })).is_err(),
+        "a run id is a number"
+    );
+    assert!(matches!(
+        block_on(connector.perform(&on_pull(pull(12)), &Action::UpdateBranch { rebase: true })),
+        Err(Error::Unsupported)
+    ));
+}
+
+#[test]
+fn ready_for_review_and_auto_merge_go_through_graphql() {
+    let (connector, _, write) = connector();
+    for _ in 0..3 {
+        write.on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12",
+            ok(fixture!("pull-12.json"), &[]),
+        );
+    }
+    write
+        .on(
+            Method::Post,
+            "/graphql",
+            ok(r#"{"data": {"markPullRequestReadyForReview": {"clientMutationId": null}}}"#, &[]),
+        )
+        .on(
+            Method::Post,
+            "/graphql",
+            ok(r#"{"data": {"enablePullRequestAutoMerge": {"clientMutationId": null}}}"#, &[]),
+        )
+        .on(
+            Method::Post,
+            "/graphql",
+            ok(
+                r#"{"data": null, "errors": [{"type": "UNPROCESSABLE", "message": "Auto-merge is not allowed for this repository"}]}"#,
+                &[],
+            ),
+        );
+    block_on(connector.perform(&on_pull(pull(12)), &Action::ReadyForReview)).unwrap();
+    let auto = Action::AutoMerge {
+        enable: true,
+        method: Some(MergeMethod::Squash),
+    };
+    block_on(connector.perform(&on_pull(pull(12)), &auto)).unwrap();
+    let sent = write.sent();
+    assert_eq!(sent[1].body.as_ref().unwrap()["variables"]["id"], "PR_kwDOabc12");
+    assert_eq!(
+        sent[3].body.as_ref().unwrap()["variables"],
+        serde_json::json!({"id": "PR_kwDOabc12", "method": "SQUASH"})
+    );
+    let refused = block_on(connector.perform(&on_pull(pull(12)), &auto)).unwrap_err();
+    assert!(refused.to_string().contains("Auto-merge is not allowed"), "{refused}");
+}
+
+#[test]
+fn a_pull_requests_writes_are_refused_on_an_issue() {
+    let (connector, read, write) = connector();
+    let issue = ItemKey::issue("github", "github.com", "acme/widget", 7);
+    let pull_only = [
+        Action::Merge {
+            method: MergeMethod::Squash,
+            head_sha: "abc123".into(),
+            message: None,
+        },
+        Action::UpdateBranch { rebase: false },
+        Action::ReadyForReview,
+        Action::AutoMerge {
+            enable: true,
+            method: Some(MergeMethod::Squash),
+        },
+        Action::AutoMerge {
+            enable: false,
+            method: None,
+        },
+    ];
+    for action in pull_only {
+        assert!(
+            matches!(
+                block_on(connector.perform(&on_pull(issue.clone()), &action)),
+                Err(Error::Unsupported)
+            ),
+            "{action:?}"
+        );
+    }
+    assert_eq!(read.sent(), Vec::new());
+    assert_eq!(
+        write.sent(),
+        Vec::new(),
+        "nothing sent: an issue's number may be a pull request's"
+    );
 }

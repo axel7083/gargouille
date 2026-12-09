@@ -112,6 +112,94 @@ item.work:
   en: Work on this with an agent
 item.write_failed:
   en: "Done here, but the source said: {}"
+item.reread_failed:
+  en: "Done, but the item could not be read again: {}"
+item.action_failed:
+  en: "The source refused: {}"
+action.cancel:
+  en: "Cancel"
+action.comment:
+  en: "Comment"
+action.comment_placeholder:
+  en: "Leave a comment"
+action.comment_hint:
+  en: "Markdown · @ people · # items · Ctrl+Enter to post"
+action.merge.merge:
+  en: "Merge"
+action.merge.squash:
+  en: "Squash and merge"
+action.merge.rebase:
+  en: "Rebase and merge"
+action.auto_merge.on:
+  en: "Merge when ready"
+action.auto_merge.off:
+  en: "Cancel merging when ready"
+action.queue.add:
+  en: "Add to the merge queue"
+action.queue.remove:
+  en: "Remove from the merge queue"
+action.update.merge:
+  en: "Update branch"
+action.update.rebase:
+  en: "Rebase"
+action.rerun:
+  en: "Run the failed ones again"
+action.ready:
+  en: "Ready for review"
+action.delete_branch:
+  en: "Delete branch"
+action.mark_read:
+  en: "Mark read"
+action.unsubscribe:
+  en: "Unsubscribe"
+action.ask.merge:
+  en: "Merge %{reference}?"
+action.ask.merge_why:
+  en: "Its changes go into its base branch, for everyone. This cannot be undone here."
+action.ask.auto_merge:
+  en: "Merge %{reference} when it is ready?"
+action.ask.auto_merge_why:
+  en: "It merges on its own once its checks pass and its reviews allow it."
+action.ask.queue:
+  en: "Add %{reference} to the merge queue?"
+action.ask.queue_why:
+  en: "It merges once the queue reaches it and its checks pass."
+action.ask.update:
+  en: "Update the branch of %{reference}?"
+action.ask.update_why:
+  en: "Its base branch's new commits go into it; its checks run again."
+action.ask.ready:
+  en: "Mark %{reference} ready for review?"
+action.ask.ready_why:
+  en: "It stops being a draft; its reviewers are asked."
+action.ask.delete_branch:
+  en: "Delete the branch of %{reference}?"
+action.ask.delete_branch_why:
+  en: "The branch is deleted at its source."
+action.done.comment:
+  en: "Comment posted"
+action.done.merge:
+  en: "Merged"
+action.done.auto_merge_on:
+  en: "It merges when ready"
+action.done.auto_merge_off:
+  en: "It no longer merges when ready"
+action.done.queue_add:
+  en: "Added to the merge queue"
+action.done.queue_remove:
+  en: "Removed from the merge queue"
+action.done.update:
+  en: "Branch updated"
+action.done.rerun:
+  en: "The failed checks run again"
+action.done.ready:
+  en: "Ready for review"
+action.done.delete_branch:
+  en: "Branch deleted"
+action.done.mark_read:
+  en: "Marked read"
+action.done.unsubscribe:
+  en: "Unsubscribed"
 state.open:
   en: Open
 state.draft:

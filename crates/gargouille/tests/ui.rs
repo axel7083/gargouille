@@ -64,6 +64,8 @@ struct Fake {
     live_checks: Mutex<Option<Vec<gargouille_model::Check>>>,
     /// How many times running checks were read live.
     live_read: AtomicU32,
+    /// What a write links to (the comment it posted), when set.
+    receipt_link: Mutex<Option<String>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -278,7 +280,13 @@ impl Connector for FakeConnector {
         } else if let Some(refused) = self.0.refuse_writes.lock().unwrap().clone() {
             return Box::pin(async { Err(gargouille_source::Error::Other(refused)) });
         }
-        Box::pin(async { Ok(Receipt::default()) })
+        let link = self.0.receipt_link.lock().unwrap().clone();
+        Box::pin(async move {
+            Ok(Receipt {
+                link,
+                ..Receipt::default()
+            })
+        })
     }
 
     fn lookup<'a>(
@@ -1043,6 +1051,7 @@ fn pull_request_details() -> Vec<Section> {
             head_sha: "abc".into(),
             auto_merge: false,
             queue: None,
+            auto_merge_allowed: true,
         }),
         Section::Reviews(vec![
             Review {
@@ -1305,16 +1314,16 @@ fn merging_asks_first_then_merges_the_head_commit_seen_and_reads_the_item_again(
     let window = open_with_actions(cx, &dir, &fake);
 
     click(cx, window, "item-action-merge-squash");
-    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_some());
     assert_eq!(performed(&fake), [], "asked, not merged");
-    click(cx, window, "cancel");
-    wait_until(cx, window, |window, _| window.try_find("ok").is_none());
+    click(cx, window, dialog_action(0));
+    wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_none());
     assert_eq!(performed(&fake), [], "cancelled");
 
     let read = fake.details_read.load(Ordering::SeqCst);
     click(cx, window, "item-action-merge-squash");
-    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
-    click(cx, window, "ok");
+    wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_some());
+    click(cx, window, dialog_action(1));
     wait_until(cx, window, |_, _| performed(&fake) == [squash()]);
     wait_until(cx, window, |_, _| fake.details_read.load(Ordering::SeqCst) > read);
     // The result, in the margin.
@@ -1557,8 +1566,8 @@ fn what_the_source_refused_shows_in_the_margin_and_a_comment_stays_written(cx: &
     *fake.refuse_writes.lock().unwrap() = Some("Head branch was modified".into());
     let window = open_with_actions(cx, &dir, &fake);
     click(cx, window, "item-action-merge-squash");
-    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
-    click(cx, window, "ok");
+    wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_some());
+    click(cx, window, dialog_action(1));
     wait_until(cx, window, |window, _| {
         said_by(window, "item-error").is_some_and(|error| error.contains("Head branch was modified"))
     });
@@ -1626,14 +1635,365 @@ fn done_takes_the_last_actions_result_away(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_merge_commits_message_is_edited_before_merging(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    click(cx, window, "item-action-merge-squash");
+    let mut message = None;
+    wait_until(cx, window, |window, _| {
+        message = gpui_kit::base::test_support::snapshots(window)
+            .into_iter()
+            .find(|element| {
+                element.role() == Some(Role::MultilineTextInput) && element.label() == Some("Commit message")
+            })
+            .and_then(|element| {
+                element
+                    .path()
+                    .iter()
+                    .rev()
+                    .find(|id| matches!(id, gpui_kit::ElementId::NamedInteger(name, _) if name.as_ref() == "input"))
+                    .cloned()
+            });
+        message.is_some()
+    });
+    let message = message.unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(message, cx);
+        window.input("Cache the reader (#1)", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |_, _| {
+        performed(&fake)
+            == [Action::Merge {
+                method: gargouille_model::MergeMethod::Squash,
+                head_sha: "abc".into(),
+                message: Some("Cache the reader (#1)".into()),
+            }]
+    });
+}
+
+#[gpui_kit::test]
+fn merge_when_ready_is_not_offered_where_the_source_does_not_offer_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(actionable_details());
+    // The repository does not allow it: the kind leaves it out.
+    *fake.actions.lock().unwrap() = Some(vec![Action::MarkDone, squash()]);
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find("item-action-merge-squash").is_some()
+    });
+    assert!(!shown(cx, window, "item-action-auto_merge-on"));
+}
+
+/// Opens item 1 as an issue, with `details` and `actions`.
+fn open_issue(
+    cx: &mut TestAppContext,
+    dir: &TempDir,
+    fake: &Arc<Fake>,
+    details: Vec<Section>,
+    actions: Vec<Action>,
+) -> AnyWindowHandle {
+    let mut issue = entry(1, Reason::Assigned);
+    issue.item.item_type = ItemType::Issue;
+    *fake.entries.lock().unwrap() = vec![issue];
+    *fake.details.lock().unwrap() = Some(details);
+    *fake.actions.lock().unwrap() = Some(actions);
+    let window = open(cx, setup(dir, fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find("item-header").is_some());
+    window
+}
+
+fn closing_links() -> Vec<Section> {
+    vec![
+        Section::Links(vec![gargouille_model::Link {
+            relation: gargouille_model::Relation::ClosedBy,
+            key: key(2),
+        }]),
+        Section::Discussion(vec![gargouille_model::Comment {
+            author: "grace".into(),
+            author_is_bot: false,
+            body: "It crashes on start.\nEvery time.".into(),
+            at: Timestamp(1000),
+        }]),
+    ]
+}
+
+fn issue_actions() -> Vec<Action> {
+    vec![
+        Action::MarkDone,
+        Action::Comment { body: String::new() },
+        Action::AssignToMe,
+        Action::Close { with: Some(key(2)) },
+        Action::Close { with: None },
+    ]
+}
+
+/// Confirms the alert dialog open.
+fn confirm(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    click(cx, window, "ok");
+}
+
+#[gpui_kit::test]
+fn an_issue_is_assigned_to_me_and_closed_with_the_change_that_closes_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_issue(cx, &dir, &fake, closing_links(), issue_actions());
+    wait_until(cx, window, |window, _| {
+        window.try_find("item-action-close-with-0").is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        let in_header = |id: &str| {
+            window
+                .find(id.to_owned())
+                .path()
+                .contains(&gpui_kit::ElementId::from("item-header".to_owned()))
+        };
+        assert_eq!(window.find("item-action-assign_to_me").label(), Some("Assign to me"));
+        assert!(in_header("item-action-assign_to_me"));
+        assert_eq!(
+            window.find("item-action-close-with-0").label(),
+            Some("Close with acme/widget#2")
+        );
+        assert!(in_header("item-action-close-with-0"));
+        // Closing without a change is less frequent: in the More menu.
+        assert!(window.try_find("item-action-close").is_none());
+    })
+    .unwrap();
+
+    click(cx, window, "item-action-assign_to_me");
+    assert_eq!(performed(&fake), [], "it asks first");
+    confirm(cx, window);
+    wait_until(cx, window, |_, _| performed(&fake) == [Action::AssignToMe]);
+    wait_until(cx, window, |window, _| {
+        said_by(window, "item-action-result").as_deref() == Some("Assigned to you")
+    });
+    wait_until(cx, window, |window, _| {
+        window.find("item-action-close-with-0").disabled() != Some(true)
+    });
+
+    click(cx, window, "item-action-close-with-0");
+    confirm(cx, window);
+    wait_until(cx, window, |_, _| {
+        performed(&fake) == [Action::AssignToMe, Action::Close { with: Some(key(2)) }]
+    });
+}
+
+#[gpui_kit::test]
+fn the_more_menu_holds_the_less_frequent_actions(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_issue(cx, &dir, &fake, closing_links(), issue_actions());
+    wait_until(cx, window, |window, _| window.try_find("item-more").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("item-more").label(), Some("More"));
+    })
+    .unwrap();
+    let items = menu_items(cx, window, "item-more");
+    assert_eq!(labels(&items), ["Close", "Copy link"]);
+    let close = items[0].1.clone();
+    cx.update_window(window, |_, window, cx| window.click(close, cx))
+        .unwrap();
+    confirm(cx, window);
+    wait_until(cx, window, |_, _| performed(&fake) == [Action::Close { with: None }]);
+}
+
+#[gpui_kit::test]
+fn the_more_menu_is_reached_with_the_keyboard(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_issue(cx, &dir, &fake, closing_links(), issue_actions());
+    wait_until(cx, window, |window, _| window.try_find("item-more").is_some());
+    tab_to(cx, window, &"item-more".into());
+    press(cx, window, "enter");
+    wait_until(cx, window, |window, _| {
+        !window.find_all_by_role(Role::MenuItem).is_empty()
+    });
+}
+
+#[gpui_kit::test]
+fn a_ticket_moves_to_a_status_its_workflow_offers_and_has_no_done(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut ticket = entry(1, Reason::Assigned);
+    ticket.item.item_type = ItemType::Ticket;
+    *fake.entries.lock().unwrap() = vec![ticket];
+    *fake.details.lock().unwrap() = Some(vec![
+        Section::Facts(vec![gargouille_model::Fact {
+            label: "status".into(),
+            value: "In Progress".into(),
+        }]),
+        Section::Transitions(vec![
+            gargouille_model::Transition {
+                id: "21".into(),
+                to: "In Review".into(),
+            },
+            gargouille_model::Transition {
+                id: "31".into(),
+                to: "Done".into(),
+            },
+        ]),
+    ]);
+    // As Jira: no inbox to be done in.
+    *fake.actions.lock().unwrap() = Some(vec![
+        Action::Comment { body: String::new() },
+        Action::AssignToMe,
+        Action::Transition {
+            id: "21".into(),
+            to: "In Review".into(),
+        },
+        Action::Transition {
+            id: "31".into(),
+            to: "Done".into(),
+        },
+    ]);
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    // Where it stands comes with its details.
+    wait_until(cx, window, |window, _| {
+        window.try_find("item-action-transition").is_some() && window.try_find_by_label("Facts").is_some()
+    });
+    assert!(!shown(cx, window, "item-done"), "it cannot be done at its source");
+    assert_eq!(label_of(cx, window, "item-action-transition"), "Move to");
+    let items = menu_items(cx, window, "item-action-transition");
+    assert_eq!(labels(&items), ["In Progress", "In Review", "Done"]);
+    let review = items[1].1.clone();
+    cx.update_window(window, |_, window, cx| window.click(review, cx))
+        .unwrap();
+    confirm(cx, window);
+    wait_until(cx, window, |_, _| {
+        performed(&fake)
+            == [Action::Transition {
+                id: "21".into(),
+                to: "In Review".into(),
+            }]
+    });
+    wait_until(cx, window, |window, _| {
+        said_by(window, "item-action-result").as_deref() == Some("Moved to In Review")
+    });
+}
+
+#[gpui_kit::test]
+fn a_review_is_asked_of_whom_the_user_names(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut actions = forge_actions();
+    actions.push(Action::RequestReview {
+        reviewer: String::new(),
+    });
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(actionable_details());
+    *fake.actions.lock().unwrap() = Some(actions);
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| {
+        window.try_find("item-action-request_review").is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        let tool = window.find("item-action-request_review");
+        assert_eq!(tool.label(), Some("Request a review"));
+        assert!(
+            tool.path()
+                .contains(&gpui_kit::ElementId::from("item-reviews".to_owned())),
+            "at the end of the reviews' title"
+        );
+    })
+    .unwrap();
+    click(cx, window, "item-action-request_review");
+    wait_until(cx, window, |window, _| window.try_find("item-reviewer").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("item-reviewer", cx);
+        window.input("ada", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |_, _| {
+        performed(&fake) == [Action::RequestReview { reviewer: "ada".into() }]
+    });
+}
+
+#[gpui_kit::test]
+fn reply_quotes_the_comment_in_the_editor(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_issue(cx, &dir, &fake, closing_links(), issue_actions());
+    wait_until(cx, window, |window, _| window.try_find("comment-0-reply").is_some());
+    assert_eq!(label_of(cx, window, "comment-0-reply"), "Reply to grace");
+    // Shown on hover, as the mockup has it.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("comment-0", cx);
+        window.render_frame(cx);
+        window.click("comment-0-reply", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        comment_written(window).as_deref() == Some("> It crashes on start.\n> Every time.\n\n@grace ")
+    });
+    assert_eq!(performed(&fake), [], "nothing is posted before the user does");
+}
+
+#[gpui_kit::test]
+fn the_comment_just_posted_is_linked_from_the_margin(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.receipt_link.lock().unwrap() = Some("https://example.com/acme/widget/pull/1#comment-5".into());
+    let window = open_with_actions(cx, &dir, &fake);
+    write_comment(cx, window, "Looks good");
+    cx.update_window(window, |_, window, cx| window.press("secondary-enter", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("item-action-result-link").is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        let link = window.find("item-action-result-link");
+        assert_eq!(link.role(), Some(Role::Link));
+        assert_eq!(link.label(), Some("See it on the web"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_participants_are_offered_after_an_at(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    write_comment(cx, window, "@");
+    let mut offered = Vec::new();
+    wait_until(cx, window, |window, _| {
+        offered = window
+            .find_all_by_role(Role::ListBoxOption)
+            .iter()
+            .filter_map(|option| option.label().map(str::to_owned))
+            .filter(|label| label.contains('@'))
+            .collect();
+        !offered.is_empty()
+    });
+    for who in ["someone", "grace", "alan"] {
+        assert!(
+            offered.iter().any(|label| label.contains(&format!("@{who}"))),
+            "{who} in {offered:?}"
+        );
+    }
+    assert!(
+        !offered.iter().any(|label| label.contains("ci-bot")),
+        "a bot is no one to mention: {offered:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn an_items_actions_are_reached_with_the_keyboard(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open_with_actions(cx, &dir, &fake);
     tab_to(cx, window, &"item-action-ready_for_review".into());
     tab_to(cx, window, &"item-action-merge-squash".into());
     press(cx, window, "enter");
-    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
-    click(cx, window, "cancel");
+    wait_until(cx, window, |window, _| window.try_find(dialog_action(1)).is_some());
+    click(cx, window, dialog_action(0));
     tab_to(cx, window, &"item-action-rerun_failed".into());
     write_comment(cx, window, "From the keyboard");
     cx.update_window(window, |_, window, cx| window.press("secondary-enter", cx))

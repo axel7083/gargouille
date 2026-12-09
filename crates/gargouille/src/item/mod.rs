@@ -14,11 +14,14 @@ use gargouille_model::{Action, ItemState, ItemType, Section, SourceIdentity, Tim
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     Alert, AlertDialog, AlertVariant, Brief, Button, ButtonVariant, CommentEditor, CommentEditorEvent,
-    CommentEditorState, IconName, ItemHeader, ItemMark, Label, LabelTag, StateTag, open_alert_dialog,
+    CommentEditorState, Dialog, DropdownMenu, Field, Form, IconName, Input, InputState, ItemHeader, ItemMark, Label,
+    LabelTag, Link, Menu, MenuItem, Person, StateTag, Textarea, TextareaState, open_alert_dialog, open_dialog,
 };
+use gpui_kit::Focusable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Entity, Hsla, Role, SharedString, Subscription, Task, TestSupportExt as _, Window, div,
+    AnyElement, ClipboardItem, Context, Entity, Hsla, Role, SharedString, Subscription, Task, TestSupportExt as _,
+    Window, div,
 };
 
 use crate::state::{Bridge, ItemModel};
@@ -75,6 +78,11 @@ pub fn suggestions(view: &ItemView) -> Vec<&'static str> {
     .filter_map(|(shown, key)| shown.then_some(key))
     .collect()
 }
+
+/// What a dialog asking first draws below its question.
+type Drawn = std::rc::Rc<dyn Fn(&gpui_kit::App) -> AnyElement>;
+/// What the user wrote in a dialog asking first.
+type Written = std::rc::Rc<dyn Fn(&gpui_kit::App) -> String>;
 
 /// What starting a session about an item does.
 type WorkHandler = std::rc::Rc<dyn Fn(&gargouille_model::ItemKey, &mut Window, &mut gpui_kit::App)>;
@@ -146,6 +154,10 @@ pub struct ItemPanel {
     watch: Option<gargouille_engine::DetailsWatch>,
     /// While it is shown, redraws it every second a check runs: how long it has run.
     ticking: Option<Task<()>>,
+    /// What it created on the web (the comment it posted).
+    notice_link: Option<SharedString>,
+    /// Whom the editor's `@` offers: the item's participants, as last given to it.
+    people: Vec<String>,
     _model: Subscription,
     _editor: Subscription,
 }
@@ -176,6 +188,12 @@ struct Shown {
     created: Option<TimeShown>,
     labels: Vec<(SharedString, Hsla)>,
     done: bool,
+    /// Whether its source has an inbox it can be done in (a ticket has none).
+    can_be_done: bool,
+    /// Where it stands in its workflow, as its facts say: the "Move to" menu's first entry.
+    status: Option<SharedString>,
+    /// Who took part: its author, who commented, who reviews; no bot, no team.
+    participants: Vec<String>,
     parts: Vec<Part>,
     /// What its source lets a click do.
     actions: Vec<ActionShown>,
@@ -278,12 +296,27 @@ impl Shown {
         let item = &view.row.item;
         let sections = view.sections.as_deref().unwrap_or_default();
         let reference = engine.reference(&item.key);
-        let actions = actions::shown(&view.actions, sections, &reference);
+        let name = |key: &gargouille_model::ItemKey| engine.reference(key);
+        let context = actions::Context {
+            reference: &reference,
+            item_type: item.item_type,
+            name: &name,
+        };
+        let actions = actions::shown(&view.actions, sections, &context);
         Self {
             brief: BriefShown::new(view, &actions, now),
             item_type: item.item_type,
             state: item.state,
             actions,
+            can_be_done: view.actions.contains(&Action::MarkDone),
+            status: sections
+                .iter()
+                .find_map(|section| match section {
+                    Section::Facts(facts) => facts.iter().find(|fact| fact.label == "status"),
+                    _ => None,
+                })
+                .map(|fact| fact.value.clone().into()),
+            participants: participants(item.author.as_deref().filter(|_| !item.author_is_bot), sections),
             reference: reference.into(),
             title: item.title.clone().into(),
             state_word: text(&format!("state.{}", item.state.as_str())),
@@ -302,6 +335,31 @@ impl Shown {
             parts: sections::parts(sections, engine, now),
         }
     }
+}
+
+/// Who took part in an item `author` opened, as `sections` tell: its author, who commented, who
+/// reviews, each once, in that order; no bot, no team.
+fn participants(author: Option<&str>, sections: &[Section]) -> Vec<String> {
+    let mut people: Vec<String> = Vec::new();
+    let mut add = |who: &str| {
+        if !who.is_empty() && !who.starts_with('@') && !who.contains(' ') && !people.iter().any(|known| known == who) {
+            people.push(who.to_owned());
+        }
+    };
+    if let Some(author) = author {
+        add(author);
+    }
+    for section in sections {
+        match section {
+            Section::Discussion(comments) => comments
+                .iter()
+                .filter(|comment| !comment.author_is_bot)
+                .for_each(|comment| add(&comment.author)),
+            Section::Reviews(reviews) => reviews.iter().for_each(|review| add(&review.reviewer)),
+            _ => {}
+        }
+    }
+    people
 }
 
 /// "ada wants to merge cache into main" when the facts name the branches, "opened by ada"
@@ -364,24 +422,13 @@ impl ItemPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let observe = cx.observe(&model, |panel, _, cx| {
+        let observe = cx.observe_in(&model, window, |panel, _, window, cx| {
             panel.reshow(cx);
+            panel.offer_people(window, cx);
             cx.notify();
         });
         let home = model.read(cx).key().clone();
-        let editor = cx.new(|cx| CommentEditorState::new(text("action.comment_placeholder"), window, cx).home(home));
-        let submitted = cx.subscribe_in(&editor, window, |panel, _, event: &CommentEditorEvent, window, cx| {
-            let CommentEditorEvent::Submit(body) = event;
-            let comment = Action::Comment { body: body.clone() };
-            panel.perform(
-                vec![comment],
-                text("action.done.comment"),
-                Some(body.clone()),
-                None,
-                window,
-                cx,
-            );
-        });
+        let (editor, submitted) = Self::new_editor(home, Vec::new(), window, cx);
         let mut panel = Self {
             bridge,
             model,
@@ -400,11 +447,68 @@ impl ItemPanel {
             notice: None,
             watch: None,
             ticking: None,
+            notice_link: None,
+            people: Vec::new(),
             _model: observe,
             _editor: submitted,
         };
         panel.reshow(cx);
+        panel.offer_people(window, cx);
         panel
+    }
+
+    /// A comment editor on the item `home`, whose `@` offers `people`, its comments posted
+    /// through the panel.
+    fn new_editor(
+        home: gargouille_model::ItemKey,
+        people: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<CommentEditorState>, Subscription) {
+        let people = people
+            .into_iter()
+            .map(|login| Person::new(login.clone(), login))
+            .collect();
+        let editor = cx.new(|cx| {
+            CommentEditorState::new(text("action.comment_placeholder"), window, cx)
+                .home(home)
+                .people(people)
+        });
+        let submitted = cx.subscribe_in(&editor, window, |panel, _, event: &CommentEditorEvent, window, cx| {
+            let CommentEditorEvent::Submit(body) = event;
+            let comment = Action::Comment { body: body.clone() };
+            panel.perform(
+                vec![comment],
+                text("action.done.comment"),
+                Some(body.clone()),
+                None,
+                window,
+                cx,
+            );
+        });
+        (editor, submitted)
+    }
+
+    /// Gives the editor's `@` the item's participants, when they changed: the editor is made
+    /// again while nothing is written in it, so nothing written is lost.
+    fn offer_people(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(people) = self.shown.as_ref().map(|shown| shown.participants.clone()) else {
+            return;
+        };
+        if people == self.people || !self.editor.read(cx).is_empty(cx) {
+            return;
+        }
+        let home = self.model.read(cx).key().clone();
+        let (editor, submitted) = Self::new_editor(home, people.clone(), window, cx);
+        self.editor = editor;
+        #[expect(
+            clippy::used_underscore_binding,
+            reason = "the subscription is only kept, never read"
+        )]
+        {
+            self._editor = submitted;
+        }
+        self.people = people;
     }
 
     /// Offers "Work on this with an agent", which `handler` does (it starts a session about the
@@ -520,6 +624,7 @@ impl ItemPanel {
         let engine = std::sync::Arc::clone(self.bridge.read(cx).engine());
         self.error = None;
         self.notice = None;
+        self.notice_link = None;
         self.pending = Some(cx.spawn(async move |panel, cx| {
             let outcome = if done {
                 engine.reopen(key).await
@@ -615,9 +720,13 @@ impl ItemPanel {
         .detach();
     }
 
-    /// Performs `action`'s writes, after asking when it is an outward one; `accepted` is recorded
-    /// once they start.
+    /// Performs `action`'s writes, after asking when it is an outward one (with what the user
+    /// writes first, when it takes it); `accepted` is recorded once they start.
     fn act(&mut self, action: &ActionShown, accepted: Accepting, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(input), Some(confirm)) = (action.input, action.confirm.clone()) {
+            Self::ask_with(input, confirm, action, accepted, window, cx);
+            return;
+        }
         let Some(confirm) = action.confirm.clone() else {
             self.perform(action.actions.clone(), action.done.clone(), None, accepted, window, cx);
             return;
@@ -643,6 +752,111 @@ impl ItemPanel {
                 dialog
             }
         });
+    }
+
+    /// Asks `confirm` in a dialog where the user writes `input` first, then performs `action`
+    /// with it.
+    fn ask_with(
+        input: actions::Input,
+        confirm: actions::Confirm,
+        action: &ActionShown,
+        accepted: Accepting,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = cx.entity().downgrade();
+        let (verb, actions, done) = (action.label.clone(), action.actions.clone(), action.done.clone());
+        let field: Entity<InputState>;
+        let body: Entity<TextareaState>;
+        // What the dialog holds, built once: the dialog may be built again while open.
+        let (element, value): (Drawn, Written) = match input {
+            actions::Input::CommitMessage => {
+                body = cx.new(|cx| TextareaState::new(window, cx).rows(4));
+                let (shown, read) = (body.clone(), body.clone());
+                (
+                    std::rc::Rc::new(move |_| {
+                        Form::new("item-merge-form", text("action.merge_message"))
+                            .field(
+                                Field::new("item-merge-message-field", text("action.merge_message"))
+                                    .description(text("action.merge_message_hint"))
+                                    .control(Textarea::new(
+                                        "item-merge-message",
+                                        &shown,
+                                        text("action.merge_message"),
+                                    )),
+                            )
+                            .into_any_element()
+                    }),
+                    std::rc::Rc::new(move |cx| read.read(cx).value().to_string()),
+                )
+            }
+            actions::Input::Reviewer => {
+                field = cx.new(|cx| InputState::new(window, cx));
+                let (shown, read) = (field.clone(), field.clone());
+                (
+                    std::rc::Rc::new(move |_| {
+                        Form::new("item-reviewer-form", text("action.reviewer"))
+                            .field(
+                                Field::new("item-reviewer-field", text("action.reviewer")).control(Input::new(
+                                    "item-reviewer",
+                                    &shown,
+                                    text("action.reviewer"),
+                                )),
+                            )
+                            .into_any_element()
+                    }),
+                    std::rc::Rc::new(move |cx| read.read(cx).value().to_string()),
+                )
+            }
+        };
+        let verb = match input {
+            actions::Input::Reviewer => text("action.request_review.verb"),
+            actions::Input::CommitMessage => verb,
+        };
+        open_dialog(window, cx, move |_, _| {
+            let (panel, actions, done, element, value, accepted) = (
+                panel.clone(),
+                actions.clone(),
+                done.clone(),
+                element.clone(),
+                value.clone(),
+                accepted.clone(),
+            );
+            Dialog::new(confirm.title.clone())
+                .description(confirm.description.clone())
+                .body(move |_, cx| element(cx))
+                .action(text("action.cancel"), false, |_, _, _| {})
+                .checked_action(verb.clone(), true, move |_, window, cx| {
+                    let written = value(cx);
+                    let Some(filled) = actions
+                        .iter()
+                        .map(|action| input.fill(action, &written))
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        // Nothing to do it with yet: the dialog stays.
+                        return false;
+                    };
+                    let _ = panel.update(cx, |panel, cx| {
+                        panel.perform(filled, done.clone(), None, accepted.clone(), window, cx);
+                    });
+                    true
+                })
+        });
+    }
+
+    /// Writes a reply to `comment`'s `author` in the editor: their words quoted, then a mention
+    /// of them; nothing is posted until the user does.
+    fn reply(&self, author: &str, comment: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let quoted: Vec<String> = comment
+            .lines()
+            .map(|line| format!("> {line}").trim_end().to_owned())
+            .collect();
+        let reply = format!("{}\n\n@{author} ", quoted.join("\n"));
+        let input = self.editor.read(cx).input().clone();
+        input.update(cx, |input, cx| input.set_value(reply, window, cx));
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
     }
 
     /// Performs `actions` at the item's source, in order, through the engine (each one logged);
@@ -672,19 +886,28 @@ impl ItemPanel {
         let engine = std::sync::Arc::clone(self.bridge.read(cx).engine());
         self.error = None;
         self.notice = None;
+        self.notice_link = None;
         self.writing = Some(cx.spawn_in(window, async move |panel, cx| {
             let mut outcome = Ok(());
+            let mut link = None;
             for action in actions {
-                if let Err(error) = engine.perform(key.clone(), action, Origin::Click).await {
-                    outcome = Err(error);
-                    break;
+                match engine.perform(key.clone(), action, Origin::Click).await {
+                    Ok(receipt) => link = receipt.link.or(link),
+                    Err(error) => {
+                        outcome = Err(error);
+                        break;
+                    }
                 }
             }
             // Said at once; the actions wait for the item as its source has it now (the change
             // comes back through the bridge), or they would offer what it was.
             let _ = panel.update_in(cx, |panel, window, cx| {
                 match outcome {
-                    Ok(()) => panel.notice = Some(done),
+                    Ok(()) => {
+                        panel.notice = Some(done);
+                        // Only a page on the web is linked.
+                        panel.notice_link = link.as_deref().and_then(sections::web_url);
+                    }
                     Err(error) => {
                         panel.error = Some(text("item.action_failed").replace("{}", &error.to_string()).into());
                         if let Some(unsent) = unsent {
@@ -721,6 +944,8 @@ impl ItemPanel {
     fn action_button(&self, action: &ActionShown, cx: &mut Context<Self>) -> Button {
         let button = if action.place == Place::Checks {
             Button::icon(action.id.clone(), IconName::Repeat, action.label.clone()).variant(ButtonVariant::Ghost)
+        } else if action.place == Place::Reviews {
+            Button::icon(action.id.clone(), IconName::Plus, action.label.clone()).variant(ButtonVariant::Ghost)
         } else if action.primary {
             Button::new(action.id.clone(), action.label.clone()).variant(ButtonVariant::Primary)
         } else {
@@ -733,15 +958,19 @@ impl ItemPanel {
             .on_click(cx.listener(move |panel, _, window, cx| panel.act(&clicked, None, window, cx)))
     }
 
-    /// Where each of `shown`'s actions goes: the header's are returned; a merge box's or the
-    /// checks' join the header when the item has no such section.
-    fn extras(&self, shown: &Shown, cx: &mut Context<Self>) -> (Vec<Button>, Extras) {
+    /// Where each of `shown`'s actions goes: the header's are returned (its "Move to" menu
+    /// among them), then its More menu's; a merge box's, the checks' or the reviews' join the
+    /// header (the More menu for the reviews') when the item has no such section.
+    fn extras(&self, shown: &Shown, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<ActionShown>, Extras) {
         let has = |wanted: fn(&Part) -> bool| shown.parts.iter().any(wanted);
-        let (merge_box, checks) = (
+        let (merge_box, checks, reviews) = (
             has(|part| matches!(part, Part::Merge(_))),
             has(|part| matches!(part, Part::Checks(_))),
+            has(|part| matches!(part, Part::Reviews(_))),
         );
         let mut header = Vec::new();
+        let mut more = Vec::new();
+        let mut moves = Vec::new();
         let mut extras = Extras::default();
         for action in &shown.actions {
             match action.place {
@@ -752,16 +981,106 @@ impl ItemPanel {
                             .hint(text("action.comment_hint"))
                             .into_any_element(),
                     );
+                    extras.reply = Some(Self::reply_handler(cx));
                 }
                 Place::Merge if merge_box => extras.merge.push(self.action_button(action, cx).into_any_element()),
                 Place::Checks if checks => extras.checks = Some(self.action_button(action, cx).into_any_element()),
-                Place::Header | Place::Merge | Place::Checks => header.push(self.action_button(action, cx)),
+                Place::Reviews if reviews => {
+                    extras.reviews = Some(self.action_button(action, cx).into_any_element());
+                }
+                Place::Move => moves.push(action.clone()),
+                Place::More | Place::Reviews => more.push(action.clone()),
+                Place::Header | Place::Merge | Place::Checks => {
+                    header.push(self.action_button(action, cx).into_any_element());
+                }
             }
         }
-        (header, extras)
+        if !moves.is_empty() {
+            // Where it may go leads, as a ticket's page has it.
+            header.insert(0, self.move_menu(shown.status.clone(), moves, cx).into_any_element());
+        }
+        (header, more, extras)
     }
 
-    fn render_header(&self, shown: &Shown, actions: Vec<Button>, cx: &mut Context<Self>) -> ItemHeader {
+    /// The "Move to" menu: where the item stands, then where its workflow lets it go.
+    fn move_menu(&self, status: Option<SharedString>, moves: Vec<ActionShown>, cx: &mut Context<Self>) -> DropdownMenu {
+        let panel = cx.entity().downgrade();
+        let writing = self.writing.is_some();
+        DropdownMenu::new(
+            Button::new("item-action-transition", text("action.move"))
+                .size(ControlSize::Sm)
+                .disabled(writing),
+            move |_, _| {
+                let menu = match &status {
+                    // Where it is: checked, and choosing it moves nothing.
+                    Some(status) => Menu::new().item(MenuItem::new(status.clone()).checked(true)),
+                    None => Menu::new(),
+                };
+                moves.iter().fold(menu, |menu, action| {
+                    let (panel, clicked) = (panel.clone(), action.clone());
+                    menu.item(
+                        MenuItem::new(action.label.clone())
+                            .disabled(writing)
+                            .on_click(move |_, window, cx| {
+                                let _ = panel.update(cx, |panel, cx| panel.act(&clicked, None, window, cx));
+                            }),
+                    )
+                })
+            },
+        )
+    }
+
+    /// The header's More menu: `actions`, then copying the item's link.
+    fn more_menu(&self, url: Option<SharedString>, actions: Vec<ActionShown>, cx: &mut Context<Self>) -> DropdownMenu {
+        let panel = cx.entity().downgrade();
+        let writing = self.writing.is_some();
+        DropdownMenu::new(
+            Button::icon("item-more", IconName::Ellipsis, text("item.more"))
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+            move |_, _| {
+                let menu = actions.iter().fold(Menu::new(), |menu, action| {
+                    let (panel, clicked) = (panel.clone(), action.clone());
+                    let item = MenuItem::new(action.label.clone())
+                        .disabled(writing || action.disabled)
+                        .on_click(move |_, window, cx| {
+                            let _ = panel.update(cx, |panel, cx| panel.act(&clicked, None, window, cx));
+                        });
+                    menu.item(if action.confirm.as_ref().is_some_and(|confirm| confirm.destructive) {
+                        item.destructive()
+                    } else {
+                        item
+                    })
+                });
+                match url.clone() {
+                    Some(url) => {
+                        menu.item(MenuItem::new(text("item.copy_link")).icon(IconName::Copy).on_click(
+                            move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.to_string())),
+                        ))
+                    }
+                    None => menu,
+                }
+            },
+        )
+    }
+
+    /// What a comment's Reply does: its words quoted in the editor, its author mentioned.
+    fn reply_handler(cx: &mut Context<Self>) -> sections::ReplyHandler {
+        let panel = cx.entity().downgrade();
+        std::rc::Rc::new(
+            move |author: &str, body: &str, window: &mut Window, cx: &mut gpui_kit::App| {
+                let _ = panel.update(cx, |panel, cx| panel.reply(author, body, window, cx));
+            },
+        )
+    }
+
+    fn render_header(
+        &self,
+        shown: &Shown,
+        actions: Vec<AnyElement>,
+        more: Vec<ActionShown>,
+        cx: &mut Context<Self>,
+    ) -> ItemHeader {
         let preview = self.shows == Shows::PreviewHead;
         let mark = ItemMark::new(shown.item_type, shown.state, self.source);
         let mut header = ItemHeader::new(
@@ -786,6 +1105,10 @@ impl ItemPanel {
                     .size(ControlSize::Sm)
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             );
+        }
+        // A preview offers no write: its item's own tab does.
+        if !preview && (!more.is_empty() || shown.url.is_some()) {
+            header = header.tool(self.more_menu(shown.url.clone(), more, cx));
         }
         if shown.byline.is_some() || shown.created.is_some() {
             header = header.byline(
@@ -813,17 +1136,20 @@ impl ItemPanel {
             return self.preview_actions(header, cx);
         }
         let done = shown.done;
-        header = header.action(
-            Button::new("item-done", if done { text("item.reopen") } else { text("item.done") })
-                .variant(if done {
-                    ButtonVariant::Outline
-                } else {
-                    ButtonVariant::Primary
-                })
-                .size(ControlSize::Sm)
-                .loading(self.pending.is_some())
-                .on_click(cx.listener(|panel, _, _, cx| panel.toggle_done(cx))),
-        );
+        // Done where its source has an inbox to be done in; taken out of done wherever it is.
+        if shown.can_be_done || done {
+            header = header.action(
+                Button::new("item-done", if done { text("item.reopen") } else { text("item.done") })
+                    .variant(if done {
+                        ButtonVariant::Outline
+                    } else {
+                        ButtonVariant::Primary
+                    })
+                    .size(ControlSize::Sm)
+                    .loading(self.pending.is_some())
+                    .on_click(cx.listener(|panel, _, _, cx| panel.toggle_done(cx))),
+            );
+        }
         for action in actions {
             header = header.action(action);
         }
@@ -929,11 +1255,11 @@ impl Render for ItemPanel {
                 .into_any_element()
             }
             Some(shown) if self.shows == Shows::PreviewBody => self.render_preview_body(&shown),
-            Some(shown) if self.shows == Shows::PreviewHead => {
-                self.render_header(&shown, Vec::new(), cx).into_any_element()
-            }
+            Some(shown) if self.shows == Shows::PreviewHead => self
+                .render_header(&shown, Vec::new(), Vec::new(), cx)
+                .into_any_element(),
             Some(shown) => {
-                let (actions, mut extras) = self.extras(&shown, cx);
+                let (actions, more, mut extras) = self.extras(&shown, cx);
                 let parts: Vec<AnyElement> = shown
                     .parts
                     .iter()
@@ -945,22 +1271,29 @@ impl Render for ItemPanel {
                 let editor = extras
                     .editor
                     .take()
-                    .map(|editor| sections::render_discussion(&[], Some(editor)));
+                    .map(|editor| sections::render_discussion(&[], Some(editor), None));
                 div()
                     .flex()
                     .flex_col()
                     .gap(Space::Lg)
-                    .child(self.render_header(&shown, actions, cx))
+                    .child(self.render_header(&shown, actions, more, cx))
                     .children(
                         self.error
                             .clone()
                             .map(|error| said("item-error", Role::Alert, AlertVariant::Destructive, error)),
                     )
-                    .children(
-                        self.notice
-                            .clone()
-                            .map(|notice| said("item-action-result", Role::Status, AlertVariant::Success, notice)),
-                    )
+                    .children(self.notice.clone().map(|notice| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(Space::Xs)
+                            .child(said("item-action-result", Role::Status, AlertVariant::Success, notice))
+                            .children(
+                                self.notice_link
+                                    .clone()
+                                    .map(|url| Link::new("item-action-result-link", text("action.result_link"), url)),
+                            )
+                    }))
                     .children(parts)
                     .children(editor)
                     .children(load_error.map(|error| Label::secondary(error).id("item-details-error")))

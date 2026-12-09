@@ -37,7 +37,16 @@ pub fn offered(actions: &[Action], sections: &[gargouille_model::Section]) -> Ve
             continue;
         }
         let (id, said): (String, &'static str) = match action {
-            Action::Comment { .. } | Action::Review { .. } => continue,
+            // The user's own words, or someone the user names: never suggested.
+            Action::Comment { .. } | Action::Review { .. } | Action::RequestReview { .. } => continue,
+            // Where a ticket may move is the user's choice among its workflow's moves.
+            Action::Transition { .. } => continue,
+            Action::AssignToMe => ("assign_to_me".into(), "assign it to the user"),
+            Action::Close { with: None } => ("close".into(), "close the issue as completed"),
+            Action::Close { with: Some(_) } => (
+                "close_with".into(),
+                "close the issue, saying the change that closes it did it",
+            ),
             Action::MarkDone => ("mark_done".into(), "mark it done: nothing left for the user"),
             Action::MarkRead => ("mark_read".into(), "mark it read at its source"),
             Action::Unsubscribe => ("unsubscribe".into(), "stop the notifications about it"),
@@ -219,6 +228,28 @@ mod tests {
     }
 
     #[test]
+    fn assigning_and_closing_are_offered_a_move_and_a_review_request_are_not() {
+        let change = gargouille_model::ItemKey::change("github", "github.com", "acme/widget", 2);
+        let offered = offered(
+            &[
+                Action::AssignToMe,
+                Action::Close { with: Some(change) },
+                Action::Close { with: None },
+                Action::Transition {
+                    id: "21".into(),
+                    to: "Done".into(),
+                },
+                Action::RequestReview {
+                    reviewer: String::new(),
+                },
+            ],
+            &[],
+        );
+        let ids: Vec<_> = offered.iter().map(|offered| offered.id.as_str()).collect();
+        assert_eq!(ids, ["assign_to_me", "close_with", "close"]);
+    }
+
+    #[test]
     fn the_prompt_says_what_the_rules_found_and_what_is_offered() {
         let offered = offered(&[squash()], &[]);
         let found = Found {
@@ -269,6 +300,7 @@ mod tests {
             head_sha: "abc".into(),
             auto_merge: false,
             queue: None,
+            auto_merge_allowed: true,
         })
     }
 

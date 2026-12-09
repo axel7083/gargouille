@@ -301,13 +301,27 @@ impl Connector for JiraConnector {
         })
     }
 
-    /// A comment, with an account: a ticket has no inbox to be done in.
-    fn actions(&self, _item: &Item, _sections: &[Section]) -> Vec<Action> {
-        if self.signed_in {
-            vec![Action::Comment { body: String::new() }]
-        } else {
-            Vec::new()
+    /// With an account: a comment, assigning it to me, and each move its workflow offers. A
+    /// ticket has no inbox to be done in.
+    fn actions(&self, _item: &Item, sections: &[Section]) -> Vec<Action> {
+        if !self.signed_in {
+            return Vec::new();
         }
+        let mut actions = vec![Action::Comment { body: String::new() }, Action::AssignToMe];
+        actions.extend(
+            sections
+                .iter()
+                .filter_map(|section| match section {
+                    Section::Transitions(transitions) => Some(transitions),
+                    _ => None,
+                })
+                .flatten()
+                .map(|transition| Action::Transition {
+                    id: transition.id.clone(),
+                    to: transition.to.clone(),
+                }),
+        );
+        actions
     }
 
     fn perform<'a>(&'a self, target: &'a Target, action: &'a Action) -> BoxFuture<'a, Result<Receipt>> {
@@ -317,24 +331,62 @@ impl Connector for JiraConnector {
                     "no account: nothing is written (auth = \"none\")".to_owned(),
                 ));
             }
-            let (ItemRef::Ticket(ticket), Action::Comment { body }) = (target.key.item(), action) else {
+            let ItemRef::Ticket(ticket) = target.key.item() else {
                 return Err(Error::Unsupported);
             };
-            if body.trim().is_empty() {
-                return Err(Error::Other("an empty comment is not posted".to_owned()));
-            }
-            let body = match self.api {
-                Api::Cloud => text::document(body),
-                Api::Server => serde_json::Value::String(body.clone()),
+            let (request, link) = match action {
+                Action::Comment { body } => {
+                    if body.trim().is_empty() {
+                        return Err(Error::Other("an empty comment is not posted".to_owned()));
+                    }
+                    let body = match self.api {
+                        Api::Cloud => text::document(body),
+                        Api::Server => serde_json::Value::String(body.clone()),
+                    };
+                    let response = self
+                        .write
+                        .send(
+                            Request::new(Method::Post, format!("/issue/{ticket}/comment"))
+                                .json(serde_json::json!({ "body": body })),
+                        )
+                        .await?;
+                    let created: api::Created = response.json()?;
+                    let link = created
+                        .id
+                        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+                        .map(|id| format!("https://{}/browse/{ticket}?focusedCommentId={id}", self.site));
+                    return Ok(Receipt {
+                        link,
+                        quota: response.quota(),
+                        ..Receipt::default()
+                    });
+                }
+                Action::AssignToMe => {
+                    let me = self.me().await?.ok_or(Error::NotFound)?;
+                    let body = match self.api {
+                        Api::Cloud => serde_json::json!({ "accountId": me }),
+                        Api::Server => serde_json::json!({ "name": me }),
+                    };
+                    (
+                        Request::new(Method::Put, format!("/issue/{ticket}/assignee")).json(body),
+                        None,
+                    )
+                }
+                Action::Transition { id, .. } => {
+                    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+                        return Err(Error::Other(format!("not a transition: {id:?}")));
+                    }
+                    (
+                        Request::new(Method::Post, format!("/issue/{ticket}/transitions"))
+                            .json(serde_json::json!({ "transition": { "id": id } })),
+                        None,
+                    )
+                }
+                _ => return Err(Error::Unsupported),
             };
-            let response = self
-                .write
-                .send(
-                    Request::new(Method::Post, format!("/issue/{ticket}/comment"))
-                        .json(serde_json::json!({ "body": body })),
-                )
-                .await?;
+            let response = self.write.send(request).await?;
             Ok(Receipt {
+                link,
                 quota: response.quota(),
                 ..Receipt::default()
             })

@@ -1,21 +1,42 @@
 //! What a click may do on a merge request or an issue, and doing it with the write token.
 
 use gargouille_model::{
-    Action, CheckConclusion, CheckStatus, Item, ItemRef, ItemState, ItemType, MergeMethod, MergeStatus, Section,
+    Action, CheckConclusion, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, MergeMethod, MergeStatus,
+    Relation, Section,
 };
 use gargouille_source::http::{Method, Request};
 use gargouille_source::{Error, Receipt, Result, Target};
+use serde::Deserialize;
 
 use crate::{GitLabConnector, project_id};
 
-/// The actions of `item` with `sections`: done, a comment; on an open merge request, its merge
-/// box's (merge with each allowed method for the head commit shown, merge when the pipeline
-/// succeeds, rebase) and a retry of its failed pipeline.
+/// The actions of `item` with `sections`: done, a comment; while open, assigning it to me; on an
+/// issue, closing it (with each merge request closing it); on a merge request, its merge box's
+/// (merge with each allowed method for the head commit shown, merge when the pipeline succeeds,
+/// rebase), asking for a review (whom is the user's choice: offered with an empty reviewer) and a
+/// retry of its failed pipeline.
 pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
     let mut actions = vec![Action::MarkDone, Action::Comment { body: String::new() }];
-    let open = item.item_type == ItemType::MergeRequest
-        && matches!(item.state, ItemState::Open | ItemState::Draft | ItemState::Unknown);
-    if !open {
+    if !matches!(item.state, ItemState::Open | ItemState::Draft | ItemState::Unknown) {
+        return actions;
+    }
+    actions.push(Action::AssignToMe);
+    if item.item_type == ItemType::Issue {
+        let closing = sections
+            .iter()
+            .filter_map(|section| match section {
+                Section::Links(links) => Some(links),
+                _ => None,
+            })
+            .flatten()
+            .filter(|link| link.relation == Relation::ClosedBy && matches!(link.key.item(), ItemRef::Change(_)));
+        actions.extend(closing.map(|link| Action::Close {
+            with: Some(link.key.clone()),
+        }));
+        actions.push(Action::Close { with: None });
+        return actions;
+    }
+    if item.item_type != ItemType::MergeRequest {
         return actions;
     }
     if let Some(merge) = sections.iter().find_map(|section| match section {
@@ -34,7 +55,8 @@ pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
                 enable: false,
                 method: None,
             });
-        } else if matches!(merge.status, MergeStatus::Blocked(_) | MergeStatus::Checking)
+        } else if merge.auto_merge_allowed
+            && matches!(merge.status, MergeStatus::Blocked(_) | MergeStatus::Checking)
             && let Some(&method) = merge.methods.first()
         {
             actions.push(Action::AutoMerge {
@@ -46,6 +68,9 @@ pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
             actions.push(Action::UpdateBranch { rebase: true });
         }
     }
+    actions.push(Action::RequestReview {
+        reviewer: String::new(),
+    });
     let mut runs: Vec<&str> = Vec::new();
     for section in sections {
         let Section::Checks(checks) = section else { continue };
@@ -124,6 +149,29 @@ pub(crate) async fn perform(connector: &GitLabConnector, target: &Target, action
             }
             Request::new(Method::Post, format!("{project}/pipelines/{run_id}/retry"))
         }
+        Action::AssignToMe => assign_me(connector, &item).await?,
+        Action::Close { with } => {
+            if noun != "issues" {
+                return Err(Error::Unsupported);
+            }
+            if let Some(change) = with {
+                let reference = merge_request_reference(connector, &target.key, change)?;
+                connector
+                    .write
+                    .send(
+                        Request::new(Method::Post, format!("{item}/notes"))
+                            .json(serde_json::json!({ "body": format!("Closed with {reference}.") })),
+                    )
+                    .await?;
+            }
+            Request::new(Method::Put, item.clone()).json(serde_json::json!({ "state_event": "close" }))
+        }
+        Action::RequestReview { reviewer } => {
+            if noun != "merge_requests" {
+                return Err(Error::Unsupported);
+            }
+            ask_for_review(connector, &item, reviewer).await?
+        }
         _ => return Err(Error::Unsupported),
     };
     let response = connector.write.send(request).await?;
@@ -131,4 +179,70 @@ pub(crate) async fn perform(connector: &GitLabConnector, target: &Target, action
         quota: response.quota(),
         ..Receipt::default()
     })
+}
+
+/// How `change` is named in a note on `issue`: `!12` in its project, `acme/docs!3` in another
+/// one of the same site. A change elsewhere is not linked from here.
+fn merge_request_reference(connector: &GitLabConnector, issue: &ItemKey, change: &ItemKey) -> Result<String> {
+    let ItemRef::Change(iid) = change.item() else {
+        return Err(Error::Unsupported);
+    };
+    if change.kind() != crate::KIND || change.host() != connector.host {
+        return Err(Error::Unsupported);
+    }
+    Ok(if change.path() == issue.path() {
+        format!("!{iid}")
+    } else {
+        format!("{}!{iid}", change.path())
+    })
+}
+
+/// Someone, by id.
+#[derive(Debug, Deserialize)]
+struct Someone {
+    id: u64,
+}
+
+/// Who an item is assigned to, who reviews it.
+#[derive(Debug, Deserialize)]
+struct People {
+    #[serde(default)]
+    assignees: Vec<Someone>,
+    #[serde(default)]
+    reviewers: Vec<Someone>,
+}
+
+/// The request adding the token's user to `item`'s assignees.
+async fn assign_me(connector: &GitLabConnector, item: &str) -> Result<Request> {
+    let me: Someone = connector.write.send(Request::get("/user")).await?.json()?;
+    let now: People = connector.write.send(Request::get(item)).await?.json()?;
+    let mut ids: Vec<u64> = now.assignees.iter().map(|someone| someone.id).collect();
+    if !ids.contains(&me.id) {
+        ids.push(me.id);
+    }
+    Ok(Request::new(Method::Put, item.to_owned()).json(serde_json::json!({ "assignee_ids": ids })))
+}
+
+/// The request adding user `reviewer` (a username) to merge request `item`'s reviewers.
+async fn ask_for_review(connector: &GitLabConnector, item: &str, reviewer: &str) -> Result<Request> {
+    let reviewer = reviewer.trim();
+    if reviewer.starts_with('@') {
+        // GitLab asks people; a group is not a reviewer.
+        return Err(Error::Unsupported);
+    }
+    if reviewer.is_empty() {
+        return Err(Error::Other("nobody to ask for a review".to_owned()));
+    }
+    let found: Vec<Someone> = connector
+        .write
+        .send(Request::get("/users").query("username", reviewer))
+        .await?
+        .json()?;
+    let asked = found.first().ok_or(Error::NotFound)?.id;
+    let now: People = connector.write.send(Request::get(item)).await?.json()?;
+    let mut ids: Vec<u64> = now.reviewers.iter().map(|someone| someone.id).collect();
+    if !ids.contains(&asked) {
+        ids.push(asked);
+    }
+    Ok(Request::new(Method::Put, item.to_owned()).json(serde_json::json!({ "reviewer_ids": ids })))
 }

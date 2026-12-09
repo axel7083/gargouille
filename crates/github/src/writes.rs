@@ -2,7 +2,8 @@
 //! where it can, GraphQL for what REST cannot (ready for review, auto-merge).
 
 use gargouille_model::{
-    Action, CheckConclusion, CheckStatus, ItemKey, ItemRef, ItemState, MergeMethod, MergeStatus, Section,
+    Action, CheckConclusion, CheckStatus, Item, ItemKey, ItemRef, ItemState, MergeMethod, MergeStatus, Relation,
+    Section,
 };
 use gargouille_source::http::{Method, Request, Response};
 use gargouille_source::{Error, Receipt, Result, Target};
@@ -10,17 +11,31 @@ use serde::Deserialize;
 
 use crate::GitHubConnector;
 
-/// The actions of an item in `state` with `sections`: done, a comment; on an open pull
-/// request, its merge box's (merge with each allowed method for the head commit shown, merge when
-/// ready, update the branch, ready for review) and a rerun per failed Actions run.
-pub(crate) fn actions(state: ItemState, sections: &[Section]) -> Vec<Action> {
+/// The actions of `item` with `sections`: done, a comment; while open, assigning it to me; on
+/// an issue, closing it (with each change that closes it); on a pull request, its merge box's
+/// (merge with each allowed method for the head commit shown, merge when ready where the
+/// repository allows it, update the branch, ready for review), asking for a review (whom is the
+/// user's choice: offered with an empty reviewer) and a rerun per failed Actions run.
+pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
+    let state = item.state;
     let mut actions = vec![Action::MarkDone, Action::Comment { body: String::new() }];
     let open = matches!(state, ItemState::Open | ItemState::Draft | ItemState::Unknown);
+    if !open {
+        return actions;
+    }
+    actions.push(Action::AssignToMe);
+    if matches!(item.key.item(), ItemRef::Issue(_)) {
+        actions.extend(closed_by(sections).map(|key| Action::Close {
+            with: Some(key.clone()),
+        }));
+        actions.push(Action::Close { with: None });
+        return actions;
+    }
     let merge = sections.iter().find_map(|section| match section {
         Section::Merge(merge) => Some(merge),
         _ => None,
     });
-    if let Some(merge) = merge.filter(|_| open) {
+    if let Some(merge) = merge {
         if merge.status == MergeStatus::Draft {
             actions.push(Action::ReadyForReview);
         } else {
@@ -35,7 +50,8 @@ pub(crate) fn actions(state: ItemState, sections: &[Section]) -> Vec<Action> {
                 enable: false,
                 method: None,
             });
-        } else if matches!(merge.status, MergeStatus::Blocked(_) | MergeStatus::Checking)
+        } else if merge.auto_merge_allowed
+            && matches!(merge.status, MergeStatus::Blocked(_) | MergeStatus::Checking)
             && let Some(&method) = merge.methods.first()
         {
             actions.push(Action::AutoMerge {
@@ -47,6 +63,9 @@ pub(crate) fn actions(state: ItemState, sections: &[Section]) -> Vec<Action> {
             actions.push(Action::UpdateBranch { rebase: false });
         }
     }
+    actions.push(Action::RequestReview {
+        reviewer: String::new(),
+    });
     let mut runs: Vec<&str> = Vec::new();
     for section in sections {
         let Section::Checks(checks) = section else { continue };
@@ -61,13 +80,24 @@ pub(crate) fn actions(state: ItemState, sections: &[Section]) -> Vec<Action> {
             }
         }
     }
-    if open {
-        actions.extend(
-            runs.into_iter()
-                .map(|run| Action::RerunFailed { run_id: run.to_owned() }),
-        );
-    }
+    actions.extend(
+        runs.into_iter()
+            .map(|run| Action::RerunFailed { run_id: run.to_owned() }),
+    );
     actions
+}
+
+/// The changes `sections` link as closing the item.
+fn closed_by(sections: &[Section]) -> impl Iterator<Item = &ItemKey> {
+    sections
+        .iter()
+        .filter_map(|section| match section {
+            Section::Links(links) => Some(links),
+            _ => None,
+        })
+        .flatten()
+        .filter(|link| link.relation == Relation::ClosedBy && matches!(link.key.item(), ItemRef::Change(_)))
+        .map(|link| &link.key)
 }
 
 /// Performs `action` on `target`, the write token's.
@@ -75,6 +105,9 @@ pub(crate) async fn perform(connector: &GitHubConnector, target: &Target, action
     let (repository, number) = repository_and_number(&target.key)?;
     let repo = format!("/repos/{repository}");
     only_on_a_pull_request(target, action)?;
+    if let Some(receipt) = people_and_state(connector, target, action, &repo, number).await? {
+        return Ok(receipt);
+    }
     let response = match action {
         Action::MarkDone => {
             // Done on GitHub is a notification's: without a thread there is none.
@@ -170,17 +203,111 @@ pub(crate) async fn perform(connector: &GitHubConnector, target: &Target, action
     })
 }
 
+/// Performs `action` when it assigns, closes, or asks for a review: `None` for another one.
+async fn people_and_state(
+    connector: &GitHubConnector,
+    target: &Target,
+    action: &Action,
+    repo: &str,
+    number: u64,
+) -> Result<Option<Receipt>> {
+    let response = match action {
+        Action::AssignToMe => {
+            let me: Login = send(connector, Request::get("/user")).await?.json()?;
+            send(
+                connector,
+                Request::new(Method::Post, format!("{repo}/issues/{number}/assignees"))
+                    .json(serde_json::json!({ "assignees": [me.login] })),
+            )
+            .await?
+        }
+        Action::Close { with } => {
+            let said = match with {
+                Some(change) => {
+                    let reference = same_forge_reference(connector, &target.key, change)?;
+                    let response = send(
+                        connector,
+                        Request::new(Method::Post, format!("{repo}/issues/{number}/comments"))
+                            .json(serde_json::json!({ "body": format!("Closed with {reference}.") })),
+                    )
+                    .await?;
+                    let created: Created = response.json()?;
+                    created.html_url
+                }
+                None => None,
+            };
+            let response = send(
+                connector,
+                Request::new(Method::Patch, format!("{repo}/issues/{number}"))
+                    .json(serde_json::json!({ "state": "closed", "state_reason": "completed" })),
+            )
+            .await?;
+            return Ok(Some(Receipt {
+                link: said,
+                quota: response.quota(),
+                ..Receipt::default()
+            }));
+        }
+        Action::RequestReview { reviewer } => {
+            let reviewer = reviewer.trim();
+            let body = match reviewer.strip_prefix('@') {
+                // `@acme/core` or `@core`: GitHub takes the team's slug.
+                Some(team) => {
+                    let slug = team.rsplit('/').next().unwrap_or(team);
+                    serde_json::json!({ "team_reviewers": [slug] })
+                }
+                None => serde_json::json!({ "reviewers": [reviewer] }),
+            };
+            if reviewer.trim_start_matches('@').is_empty() {
+                return Err(Error::Other("nobody to ask for a review".to_owned()));
+            }
+            send(
+                connector,
+                Request::new(Method::Post, format!("{repo}/pulls/{number}/requested_reviewers")).json(body),
+            )
+            .await?
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(Receipt {
+        quota: response.quota(),
+        ..Receipt::default()
+    }))
+}
+
 /// Refuses a pull request's write on an issue: they share their numbers, so it would reach the
 /// pull request numbered as the issue.
 fn only_on_a_pull_request(target: &Target, action: &Action) -> Result<()> {
     let pull_only = matches!(
         action,
-        Action::Merge { .. } | Action::UpdateBranch { .. } | Action::ReadyForReview | Action::AutoMerge { .. }
+        Action::Merge { .. }
+            | Action::UpdateBranch { .. }
+            | Action::ReadyForReview
+            | Action::AutoMerge { .. }
+            | Action::RequestReview { .. }
     );
-    if pull_only && !matches!(target.key.item(), ItemRef::Change(_)) {
+    let change = matches!(target.key.item(), ItemRef::Change(_));
+    // Closing is an issue's: a pull request closed so would be abandoned.
+    if (pull_only && !change) || (matches!(action, Action::Close { .. }) && change) {
         return Err(Error::Unsupported);
     }
     Ok(())
+}
+
+/// How `change` is named in a comment on `issue`: `#12` in its repository, `acme/docs#3` in
+/// another one of the same host. A change elsewhere is not linked from here.
+fn same_forge_reference(connector: &GitHubConnector, issue: &ItemKey, change: &ItemKey) -> Result<String> {
+    let ItemRef::Change(number) = change.item() else {
+        return Err(Error::Unsupported);
+    };
+    if change.kind() != crate::KIND || change.host() != connector.host {
+        return Err(Error::Unsupported);
+    }
+    Ok(if change.path() == issue.path() {
+        format!("#{number}")
+    } else {
+        format!("{}#{number}", change.path())
+    })
 }
 
 fn repository_and_number(key: &ItemKey) -> Result<(&str, u64)> {
@@ -206,6 +333,11 @@ fn method_name(method: MergeMethod) -> &'static str {
 #[derive(Debug, Deserialize)]
 struct Created {
     html_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Login {
+    login: String,
 }
 
 #[derive(Debug, Deserialize)]

@@ -21,6 +21,17 @@ pub enum Section {
     Facts(Vec<Fact>),
     /// What the author wrote to describe it (untrusted text).
     Description(String),
+    /// Where a ticket may move next along its workflow, as the source offers it to the reader.
+    Transitions(Vec<Transition>),
+}
+
+/// A move a ticket's workflow offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transition {
+    /// The source's id for it.
+    pub id: String,
+    /// The status it leads to.
+    pub to: String,
 }
 
 /// One check of a change.
@@ -111,6 +122,14 @@ pub struct Mergeability {
     pub auto_merge: bool,
     /// Whether the repository has a merge queue, and whether the change is in it.
     pub queue: Option<bool>,
+    /// Whether the repository lets a change merge once its checks pass (details read before
+    /// the source said so had it allowed).
+    #[serde(default = "allowed")]
+    pub auto_merge_allowed: bool,
+}
+
+fn allowed() -> bool {
+    true
 }
 
 /// Where a change stands for merging.
@@ -199,6 +218,8 @@ pub enum Relation {
     Fixes,
     /// Merging this change closes it.
     Closes,
+    /// Merging it closes this item.
+    ClosedBy,
     /// This item blocks it.
     Blocks,
     /// This item is blocked by it.

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::ItemKey;
+
 /// A write to a source, after a click or an explicit command. It carries what the source needs
 /// from the details (head commit, run id…), so performing it reads nothing first.
 ///
@@ -62,6 +64,25 @@ pub enum Action {
     ReadyForReview,
     /// Delete the change's branch (after merging).
     DeleteBranch,
+    /// Assign the item to the account writing.
+    AssignToMe,
+    /// Close an issue, as done.
+    Close {
+        /// The change that did it, said in a comment posted first.
+        with: Option<ItemKey>,
+    },
+    /// Move a ticket along its workflow.
+    Transition {
+        /// The source's id of the transition.
+        id: String,
+        /// The status it leads to, as the source names it.
+        to: String,
+    },
+    /// Ask someone to review a change.
+    RequestReview {
+        /// Their login, or a team as `@team` (`@org/team` where the source names it so).
+        reviewer: String,
+    },
 }
 
 /// A review's verdict.
@@ -130,6 +151,10 @@ impl Action {
             Self::UpdateBranch { .. } => "update_branch",
             Self::ReadyForReview => "ready_for_review",
             Self::DeleteBranch => "delete_branch",
+            Self::AssignToMe => "assign_to_me",
+            Self::Close { .. } => "close",
+            Self::Transition { .. } => "transition",
+            Self::RequestReview { .. } => "request_review",
         }
     }
 }
@@ -149,6 +174,13 @@ mod tests {
                 message: None,
             },
             Action::RerunFailed { run_id: "1".into() },
+            Action::AssignToMe,
+            Action::Close { with: None },
+            Action::Transition {
+                id: "21".into(),
+                to: "In review".into(),
+            },
+            Action::RequestReview { reviewer: "ada".into() },
         ];
         for action in actions {
             assert_eq!(serde_json::to_value(&action).unwrap()["action"], action.name());

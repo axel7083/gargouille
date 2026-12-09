@@ -222,6 +222,9 @@ pub(crate) struct RepositorySettings {
     pub allow_squash_merge: bool,
     #[serde(default = "yes")]
     pub allow_rebase_merge: bool,
+    /// Said only to those who may push: unknown, it is offered and the forge decides.
+    #[serde(default = "yes")]
+    pub allow_auto_merge: bool,
 }
 
 fn yes() -> bool {
@@ -235,4 +238,45 @@ pub(crate) struct OwnRepository {
     pub clone_url: String,
     #[serde(default)]
     pub default_branch: Option<String>,
+}
+
+/// The answer to the query of the changes closing an issue.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Closing {
+    pub data: Option<ClosingData>,
+    #[serde(default)]
+    pub errors: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ClosingData {
+    pub repository: Option<ClosingRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ClosingRepository {
+    pub issue: Option<ClosingIssue>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ClosingIssue {
+    pub closed_by_pull_requests_references: ClosingNodes,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ClosingNodes {
+    pub nodes: Vec<ClosingChange>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ClosingChange {
+    pub number: u64,
+    pub repository: ClosingChangeRepository,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ClosingChangeRepository {
+    pub name_with_owner: String,
 }

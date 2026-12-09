@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, Care, CheckStatus, ItemKey, ItemState, MergeMethod, MergeStatus, Reason, ReviewState, Section,
+    Action, Care, CheckStatus, ItemKey, ItemState, Link, MergeMethod, MergeStatus, Reason, Relation, ReviewState,
+    Section,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
@@ -761,6 +762,14 @@ fn an_unchanged_issue_costs_one_conditional_request() {
         ok(fixture!("issue-7.json"), &[("etag", "\"i1\"")]),
     )
     .on(Method::Get, "/repos/acme/widget/issues/7/comments", ok("[]", &[]))
+    .on(
+        Method::Post,
+        "/graphql",
+        ok(
+            r#"{"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": []}}}}}"#,
+            &[],
+        ),
+    )
     .on(Method::Get, "/repos/acme/widget/issues/7", status(304));
     let key = ItemKey::issue("github", "github.com", "acme/widget", 7);
     let Fetched::Fresh { validator, .. } = block_on(connector.details(&key, None)).unwrap() else {
@@ -1066,7 +1075,17 @@ fn an_issue_has_its_description_and_comments() {
             &[],
         ),
     )
-    .on(Method::Get, "/repos/acme/widget/issues/7/comments", ok("[]", &[]));
+    .on(Method::Get, "/repos/acme/widget/issues/7/comments", ok("[]", &[]))
+    .on(
+        Method::Post,
+        "/graphql",
+        ok(
+            r#"{"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": [
+                {"number": 12, "repository": {"nameWithOwner": "acme/widget"}},
+                {"number": 3, "repository": {"nameWithOwner": "acme/docs"}}]}}}}}"#,
+            &[],
+        ),
+    );
     let key = ItemKey::issue("github", "github.com", "acme/widget", 7);
 
     let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&key, None)).unwrap() else {
@@ -1077,8 +1096,55 @@ fn an_issue_has_its_description_and_comments() {
         sections,
         [
             Section::Description("It crashes.".into()),
+            Section::Links(vec![
+                Link {
+                    relation: Relation::ClosedBy,
+                    key: pull(12),
+                },
+                Link {
+                    relation: Relation::ClosedBy,
+                    key: ItemKey::change("github", "github.com", "acme/docs", 3),
+                },
+            ]),
             Section::Discussion(Vec::new())
         ]
+    );
+    let query = &read.sent()[2];
+    assert_eq!(
+        query.body.as_ref().unwrap()["variables"],
+        serde_json::json!({"owner": "acme", "name": "widget", "number": 7})
+    );
+}
+
+#[test]
+fn an_issue_whose_closing_changes_cannot_be_read_still_has_its_details() {
+    let (connector, read, _) = connector();
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/issues/7",
+        ok(
+            r#"{"title": "Crash", "state": "open", "html_url": "https://github.com/acme/widget/issues/7",
+              "user": null, "updated_at": "2026-11-02T08:00:00Z", "labels": null, "body": "It crashes."}"#,
+            &[],
+        ),
+    )
+    .on(Method::Get, "/repos/acme/widget/issues/7/comments", ok("[]", &[]))
+    .on(
+        Method::Post,
+        "/graphql",
+        ok(
+            r#"{"data": null, "errors": [{"message": "Field 'closedByPullRequestsReferences' doesn't exist"}]}"#,
+            &[],
+        ),
+    );
+    let key = ItemKey::issue("github", "github.com", "acme/widget", 7);
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&key, None)).unwrap() else {
+        panic!("details are always read");
+    };
+    assert_eq!(
+        sections.len(),
+        2,
+        "an older Enterprise Server has no such field: no links"
     );
 }
 
@@ -1321,6 +1387,7 @@ fn checks_and_merge(status: MergeStatus, auto_merge: bool, can_update_branch: bo
             head_sha: "abc123".into(),
             auto_merge,
             queue: None,
+            auto_merge_allowed: true,
         }),
         Section::Checks(vec![
             check("test", "900", CheckConclusion::Failure),
@@ -1350,6 +1417,7 @@ fn a_pull_requests_actions_follow_its_merge_box_and_checks() {
         [
             Action::MarkDone,
             comment.clone(),
+            Action::AssignToMe,
             merge(MergeMethod::Squash),
             merge(MergeMethod::Rebase),
             Action::AutoMerge {
@@ -1357,6 +1425,9 @@ fn a_pull_requests_actions_follow_its_merge_box_and_checks() {
                 method: Some(MergeMethod::Squash)
             },
             Action::UpdateBranch { rebase: false },
+            Action::RequestReview {
+                reviewer: String::new()
+            },
             Action::RerunFailed { run_id: "900".into() },
             Action::RerunFailed { run_id: "902".into() },
         ],
@@ -2058,4 +2129,211 @@ fn a_check_that_is_not_an_actions_job_is_not_read_live() {
     let answer = block_on(connector.live_checks(&pull(12), &[status], None)).unwrap();
     assert_eq!(answer, Fetched::Unchanged, "nothing to read live");
     assert_eq!(read.sent().len(), 0, "nothing sent");
+}
+
+fn issue(number: u64) -> ItemKey {
+    ItemKey::issue("github", "github.com", "acme/widget", number)
+}
+
+#[test]
+fn an_open_issue_is_assigned_closed_or_closed_with_the_change_that_closes_it() {
+    let (connector, read, _) = connector();
+    first_round(&read);
+    let poll = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported)).unwrap();
+    let mut item = poll.entries[0].item.clone();
+    item.key = issue(7);
+    item.item_type = gargouille_model::ItemType::Issue;
+    item.state = ItemState::Open;
+    let links = [Section::Links(vec![
+        Link {
+            relation: Relation::ClosedBy,
+            key: pull(12),
+        },
+        Link {
+            relation: Relation::Related,
+            key: pull(13),
+        },
+    ])];
+    assert_eq!(
+        connector.actions(&item, &links),
+        [
+            Action::MarkDone,
+            Action::Comment { body: String::new() },
+            Action::AssignToMe,
+            Action::Close { with: Some(pull(12)) },
+            Action::Close { with: None },
+        ],
+        "closed with the change that closes it, not one only related"
+    );
+    item.state = ItemState::Closed;
+    assert_eq!(
+        connector.actions(&item, &links),
+        [Action::MarkDone, Action::Comment { body: String::new() }],
+        "a closed issue is only commented on"
+    );
+}
+
+#[test]
+fn an_open_pull_request_offers_assigning_and_asking_for_a_review_and_merging_when_ready_only_where_allowed() {
+    let (connector, read, _) = connector();
+    first_round(&read);
+    let poll = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported)).unwrap();
+    let item = &poll.entries[0].item;
+    let mut sections = checks_and_merge(MergeStatus::Blocked("review".into()), false, false);
+    let actions = connector.actions(item, &sections);
+    assert!(actions.contains(&Action::AssignToMe));
+    assert!(actions.contains(&Action::RequestReview {
+        reviewer: String::new()
+    }));
+    assert!(
+        !actions.iter().any(|action| matches!(action, Action::Close { .. })),
+        "a pull request is not closed as an issue"
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::AutoMerge { enable: true, .. }))
+    );
+    if let Section::Merge(merge) = &mut sections[0] {
+        merge.auto_merge_allowed = false;
+    }
+    assert!(
+        !connector
+            .actions(item, &sections)
+            .iter()
+            .any(|action| matches!(action, Action::AutoMerge { enable: true, .. })),
+        "the repository does not allow it"
+    );
+}
+
+#[test]
+fn the_repository_says_whether_it_allows_merging_when_ready() {
+    let settings: crate::api::RepositorySettings = serde_json::from_str(r#"{"allow_auto_merge": false}"#).unwrap();
+    assert!(!settings.allow_auto_merge);
+    let unknown: crate::api::RepositorySettings = serde_json::from_str("{}").unwrap();
+    assert!(
+        unknown.allow_auto_merge,
+        "not said to a reader without push: offered, the forge decides"
+    );
+}
+
+#[test]
+fn assign_to_me_adds_the_write_tokens_login() {
+    let (connector, read, write) = connector();
+    write
+        .on(Method::Get, "/user", ok(r#"{"login": "grace", "type": "User"}"#, &[]))
+        .on(
+            Method::Post,
+            "/repos/acme/widget/issues/7/assignees",
+            ok(r#"{"number": 7}"#, &QUOTA),
+        );
+    let receipt = block_on(connector.perform(&on_pull(issue(7)), &Action::AssignToMe)).unwrap();
+    assert_eq!(read.sent(), Vec::new());
+    assert_eq!(write.sent()[1].body, Some(serde_json::json!({"assignees": ["grace"]})));
+    assert!(receipt.quota.is_some());
+}
+
+#[test]
+fn closing_with_a_change_says_so_first_then_closes_as_completed() {
+    let (connector, _, write) = connector();
+    write
+        .on(
+            Method::Post,
+            "/repos/acme/widget/issues/7/comments",
+            ok(
+                r#"{"id": 9, "html_url": "https://github.com/acme/widget/issues/7#issuecomment-9"}"#,
+                &[],
+            ),
+        )
+        .on(
+            Method::Patch,
+            "/repos/acme/widget/issues/7",
+            ok(r#"{"number": 7}"#, &[]),
+        )
+        .on(
+            Method::Patch,
+            "/repos/acme/widget/issues/7",
+            ok(r#"{"number": 7}"#, &[]),
+        )
+        .on(
+            Method::Post,
+            "/repos/acme/widget/issues/7/comments",
+            ok(r#"{"id": 10}"#, &[]),
+        )
+        .on(
+            Method::Patch,
+            "/repos/acme/widget/issues/7",
+            ok(r#"{"number": 7}"#, &[]),
+        );
+    let receipt = block_on(connector.perform(&on_pull(issue(7)), &Action::Close { with: Some(pull(12)) })).unwrap();
+    let sent = write.sent();
+    assert_eq!(sent[0].body, Some(serde_json::json!({"body": "Closed with #12."})));
+    assert_eq!(
+        sent[1].body,
+        Some(serde_json::json!({"state": "closed", "state_reason": "completed"}))
+    );
+    assert_eq!(
+        receipt.link.as_deref(),
+        Some("https://github.com/acme/widget/issues/7#issuecomment-9")
+    );
+
+    block_on(connector.perform(&on_pull(issue(7)), &Action::Close { with: None })).unwrap();
+    assert_eq!(write.sent().len(), 3, "closed without a word");
+
+    let elsewhere = ItemKey::change("github", "github.com", "acme/docs", 3);
+    block_on(connector.perform(&on_pull(issue(7)), &Action::Close { with: Some(elsewhere) })).unwrap();
+    assert_eq!(
+        write.sent()[3].body,
+        Some(serde_json::json!({"body": "Closed with acme/docs#3."}))
+    );
+
+    let other_forge = ItemKey::change("gitlab", "gitlab.com", "acme/widget", 3);
+    assert!(matches!(
+        block_on(connector.perform(
+            &on_pull(issue(7)),
+            &Action::Close {
+                with: Some(other_forge)
+            }
+        )),
+        Err(Error::Unsupported)
+    ));
+    assert!(
+        matches!(
+            block_on(connector.perform(&on_pull(pull(12)), &Action::Close { with: None })),
+            Err(Error::Unsupported)
+        ),
+        "a pull request is not closed as an issue"
+    );
+    assert_eq!(write.sent().len(), 5);
+}
+
+#[test]
+fn a_review_is_asked_of_a_person_or_a_team() {
+    let (connector, _, write) = connector();
+    for _ in 0..2 {
+        write.on(
+            Method::Post,
+            "/repos/acme/widget/pulls/12/requested_reviewers",
+            ok(r#"{"number": 12}"#, &[]),
+        );
+    }
+    let ask = |reviewer: &str| {
+        block_on(connector.perform(
+            &on_pull(pull(12)),
+            &Action::RequestReview {
+                reviewer: reviewer.into(),
+            },
+        ))
+    };
+    ask("ada").unwrap();
+    ask("@acme/core").unwrap();
+    let sent = write.sent();
+    assert_eq!(sent[0].body, Some(serde_json::json!({"reviewers": ["ada"]})));
+    assert_eq!(sent[1].body, Some(serde_json::json!({"team_reviewers": ["core"]})));
+    assert!(ask(" ").is_err(), "nobody to ask");
+    assert!(matches!(
+        block_on(connector.perform(&on_pull(issue(7)), &Action::RequestReview { reviewer: "ada".into() })),
+        Err(Error::Unsupported)
+    ));
+    assert_eq!(write.sent().len(), 2);
 }

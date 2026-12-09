@@ -1,6 +1,6 @@
 //! A ticket's details, as sections.
 
-use gargouille_model::{Comment, Fact, ItemKey, Link, Relation, Section, Timestamp};
+use gargouille_model::{Comment, Fact, ItemKey, Link, Relation, Section, Timestamp, Transition};
 use gargouille_source::Result;
 use gargouille_source::http::Request;
 
@@ -12,14 +12,28 @@ const COMMENTS: usize = 50;
 const FIELDS: &str =
     "summary,status,issuetype,priority,assignee,reporter,fixVersions,parent,issuelinks,description,comment";
 
-/// Description, facts, links and the latest comments of ticket `key`.
+/// Description, facts, links, the latest comments of ticket `key`, and where it may move next.
 pub(crate) async fn ticket(connector: &JiraConnector, key: &str) -> Result<Vec<Section>> {
     let issue: api::Issue = connector
         .read
-        .send(Request::get(format!("/issue/{key}")).query("fields", FIELDS))
+        .send(
+            Request::get(format!("/issue/{key}"))
+                .query("fields", FIELDS)
+                .query("expand", "transitions"),
+        )
         .await?
         .json()?;
     let fields = issue.fields;
+    let status = fields.status.as_ref().map(|status| status.name.clone());
+    // Where it is already is no move.
+    let transitions: Vec<Transition> = issue
+        .transitions
+        .into_iter()
+        .filter_map(|transition| {
+            let to = transition.to?.name;
+            (Some(&to) != status.as_ref()).then_some(Transition { id: transition.id, to })
+        })
+        .collect();
 
     let mut facts = Vec::new();
     let mut fact = |label: &str, value: Option<String>| {
@@ -94,5 +108,6 @@ pub(crate) async fn ticket(connector: &JiraConnector, key: &str) -> Result<Vec<S
         Section::Facts(facts),
         Section::Links(links),
         Section::Discussion(comments),
+        Section::Transitions(transitions),
     ])
 }

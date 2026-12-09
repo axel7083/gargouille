@@ -1947,3 +1947,31 @@ fn a_connection_without_an_account_lists_no_repositories() {
     assert!(matches!(block_on(connector.repositories()), Err(Error::Unsupported)));
     assert_eq!(read.sent().len(), 0);
 }
+
+#[test]
+fn an_incomplete_search_keeps_what_is_stored_and_no_etag() {
+    let (connector, read, _) = connector();
+    let partial = fixture!("search-1.json").replace(r#""incomplete_results": false"#, r#""incomplete_results": true"#);
+    read.on(Method::Get, "/search/issues", ok(&partial, &[("etag", "\"s1\"")]));
+    me_routes(&read);
+
+    let poll = block_on(connector.poll(&search_feed("is:open"), &FeedState::default(), &Unreported)).unwrap();
+
+    assert!(!poll.complete, "GitHub timed out: what it did not list stays");
+    assert_eq!(poll.state.etag, None, "read in full next time");
+    assert_eq!(poll.entries.len(), 2);
+}
+
+#[test]
+fn a_search_sees_which_it_is_for_inside_parentheses() {
+    use crate::search::query;
+    assert_eq!(
+        query("(is:issue OR is:pr) assignee:@me"),
+        "(is:issue OR is:pr) assignee:@me"
+    );
+    assert_eq!(query("(is:pr)"), "(is:pr)");
+    assert_eq!(
+        query("(label:bug OR label:crash)"),
+        "is:issue (label:bug OR label:crash)"
+    );
+}

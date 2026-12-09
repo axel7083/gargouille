@@ -5,7 +5,8 @@
 //! feed is paced: it asks to be polled at most every [`EVERY`], reads at most [`MAX_PAGES`]
 //! pages, and stops paging when that quota is spent (what was read is kept, the rest is read
 //! next time). Its first page is asked conditionally: unchanged, it costs nothing more. Each page
-//! is reported as it is read.
+//! is reported as it is read. A search GitHub cut short (`incomplete_results`, a timeout on its
+//! side) is not the whole feed: what it did not list stays stored, and it is read in full next time.
 
 use std::time::Duration;
 
@@ -31,6 +32,9 @@ const MAX_PAGES: u32 = 5;
 #[derive(Debug, Deserialize)]
 struct Found {
     total_count: u64,
+    /// GitHub timed out searching: the hits are only part of what matches.
+    #[serde(default)]
+    incomplete_results: bool,
     #[serde(default)]
     items: Vec<Hit>,
 }
@@ -67,7 +71,11 @@ struct PullMarker {
 pub(crate) fn query(said: &str) -> String {
     let said = said.trim();
     let says_which = said.split_whitespace().any(|word| {
-        let word = word.trim_start_matches('-').to_ascii_lowercase();
+        // `-is:pr`, `(is:issue OR is:pr)`: what it is for, whatever is around it.
+        let word = word
+            .trim_start_matches(['-', '('])
+            .trim_end_matches(')')
+            .to_ascii_lowercase();
         matches!(
             word.as_str(),
             "is:issue" | "is:pr" | "is:pull-request" | "type:issue" | "type:pr"
@@ -126,6 +134,8 @@ pub(crate) async fn poll(
         .unwrap_or(u32::MAX)
         .clamp(1, MAX_PAGES);
     report.progress(1, pages);
+    // Only part of what matches: what is stored and not listed stays, read in full next time.
+    let mut incomplete = found.incomplete_results;
     let mut entries = entries(connector, me.as_deref(), found.items);
     let mut response = first;
     let mut read = 1;
@@ -150,10 +160,12 @@ pub(crate) async fn poll(
         reported = entries.len();
         response = connector.read.send(Request::get(next)).await?;
         let found: Found = response.json()?;
+        incomplete |= found.incomplete_results;
         entries.extend(self::entries(connector, me.as_deref(), found.items));
         read += 1;
         report.progress(read, pages.max(read));
     }
+    let complete = complete && !incomplete;
     Ok(Poll {
         entries,
         unchanged: false,

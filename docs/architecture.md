@@ -77,9 +77,15 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
   item. The resolver's revision changes when the context or the items known change (every
   window is drawn again, so texts are marked again), and comes from one counter, so an engine
   started again (a connection added) never repeats one.
-- **Telling the user:** the engine dedupes what needs the user (`notified`, across restarts); the
-  bridge emits each as an `Interrupt`, and the window shows it in the app and in the system's
-  notification center. A click, on either, opens the item.
+- **Telling the user:** the engine dedupes the new items that need the user (`notified`, across
+  restarts); the bridge emits each as an `Interrupt`, and so each request an agent opens in a
+  session (once per request id), and counts the requests until they close (or their turn ends).
+  Only while the user is away from the window (`Window::is_window_active`) does the window post
+  one to the system's notification center; a click brings the window forward on the item's tab,
+  or on the session's (its item's tab, when it shows it). In the window, the inbox and the
+  sessions show it already. The window's title counts what needs the user (`Bridge::needs_you`:
+  items in Needs me, not done, and the agents' open requests), as `Gargouille (3)`: gpui offers no
+  dock or taskbar badge.
 - **Agent sessions** are stored like the inbox's data: a list of sessions follows `Changed::Session`,
   an open transcript `Changed::Transcript` (key: the session's number), both published once per
   batch the engine writes; what the agents stream live is on `engine.agent_events()`. An open

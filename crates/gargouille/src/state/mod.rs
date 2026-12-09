@@ -27,7 +27,7 @@ use futures::future::Either;
 use gargouille_engine::{
     Change, Changed, Engine, InboxQuery, InboxRow, ItemView, RecvError, Status, TryRecvError, ViewId, ViewInfo, ViewRow,
 };
-use gargouille_model::agent::{SessionKey, SessionState, Update, Window};
+use gargouille_model::agent::{RequestId, SessionKey, SessionState, Update, Window};
 use gargouille_model::{Care, ItemKey, ItemState, ItemType, Timestamp};
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
@@ -201,6 +201,8 @@ pub struct Bridge {
     unread_windows: HashSet<SessionKey>,
     /// What each session's agent last said it is doing.
     states: HashMap<SessionKey, SessionState>,
+    /// What the agents ask the user and is still waiting, with the session asking.
+    asking: HashMap<RequestId, SessionKey>,
     /// The items shown live, and the references found in text.
     live: Rc<LiveItems>,
     /// Wakes the task applying changes: a session was opened.
@@ -211,14 +213,37 @@ pub struct Bridge {
     _agent_events: Task<()>,
 }
 
-/// Something that needs the user now: a new item that needs them, told once per version (the
-/// engine dedupes, across restarts).
+/// Something that needs the user now, told once: a new item that needs them (once per version:
+/// the engine dedupes, across restarts), or what an agent asks in a session (once per request).
 #[derive(Debug, Clone, PartialEq)]
-pub struct Interrupt {
-    /// The item.
-    pub key: ItemKey,
-    /// Its title (untrusted text).
-    pub title: SharedString,
+pub enum Interrupt {
+    /// A new item that needs the user.
+    Item {
+        /// The item.
+        key: ItemKey,
+        /// Its title (untrusted text).
+        title: SharedString,
+    },
+    /// An agent asks the user something in a session, and waits.
+    Asks {
+        /// The session.
+        session: SessionKey,
+        /// The request.
+        request: RequestId,
+        /// A permission or a question.
+        ask: Ask,
+        /// What it asks, the agent's words (untrusted text); empty when it said nothing.
+        what: SharedString,
+    },
+}
+
+/// What an agent asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    /// To allow something.
+    Permission,
+    /// A question (a form).
+    Question,
 }
 
 impl gpui_kit::EventEmitter<Interrupt> for Bridge {}
@@ -266,6 +291,7 @@ impl Bridge {
                 open_sessions: HashMap::new(),
                 unread_windows: HashSet::new(),
                 states: HashMap::new(),
+                asking: HashMap::new(),
                 live,
                 wake,
                 _changes: changes,
@@ -910,6 +936,55 @@ impl Bridge {
         }
     }
 
+    /// A request opened (told, once) or closed.
+    fn apply_request(&mut self, request: Request, cx: &mut Context<Self>) {
+        match request {
+            Request::Asked(interrupt) => {
+                if let Interrupt::Asks { session, request, .. } = &interrupt
+                    && self.asking.insert(*request, *session).is_none()
+                {
+                    cx.emit(interrupt);
+                    cx.notify();
+                }
+            }
+            Request::Closed(request) => {
+                if self.asking.remove(&request).is_some() {
+                    cx.notify();
+                }
+            }
+            Request::Over(over) => self.forget_asking(|session| session == over, cx),
+        }
+    }
+
+    /// Forgets the requests of the sessions `of` holds.
+    fn forget_asking(&mut self, of: impl Fn(SessionKey) -> bool, cx: &mut Context<Self>) {
+        let before = self.asking.len();
+        self.asking.retain(|_, session| !of(*session));
+        if self.asking.len() != before {
+            cx.notify();
+        }
+    }
+
+    /// How many requests of the agents wait for the user.
+    #[must_use]
+    pub fn asking(&self) -> usize {
+        self.asking.len()
+    }
+
+    /// How many things need the user: the items that need them, not done, and what the agents
+    /// ask them and still waits.
+    #[must_use]
+    pub fn needs_you(&self, cx: &App) -> usize {
+        let items = self
+            .inbox
+            .read(cx)
+            .rows()
+            .iter()
+            .filter(|row| row.care == Care::NeedsMe && !row.done)
+            .count();
+        items + self.asking()
+    }
+
     /// What `session`'s agent says it is doing now.
     fn set_state(&mut self, session: SessionKey, state: SessionState, cx: &mut Context<Self>) {
         self.states.insert(session, state.clone());
@@ -919,16 +994,59 @@ impl Bridge {
     }
 }
 
+/// A request of an agent's opened or closed, in the order the agents told.
+enum Request {
+    Asked(Interrupt),
+    Closed(RequestId),
+    /// The session's turn ended: nothing of it waits any more.
+    Over(SessionKey),
+}
+
+impl Request {
+    /// The request `update` of `session` opens or closes, if it is one.
+    fn of(session: SessionKey, update: &Update) -> Option<Self> {
+        let asked = |request, ask, what: Option<&str>| {
+            Self::Asked(Interrupt::Asks {
+                session,
+                request,
+                ask,
+                what: what.unwrap_or_default().to_owned().into(),
+            })
+        };
+        Some(match update {
+            Update::PermissionRequested(request) => {
+                let what = request
+                    .title
+                    .as_deref()
+                    .or_else(|| request.tool_call.as_ref().and_then(|call| call.title.as_deref()))
+                    .or_else(|| request.command.as_ref().map(|command| command.command.as_str()));
+                asked(request.id, Ask::Permission, what)
+            }
+            Update::QuestionAsked(question) => asked(question.id, Ask::Question, Some(&question.message)),
+            Update::RequestClosed { id, .. } => Self::Closed(*id),
+            _ => return None,
+        })
+    }
+}
+
 /// Follows what the agents say they are doing: the sessions' rows and open sessions show it.
 /// When some of what they said was missed, what the sessions said to run or wait is read again.
+/// What they ask the user in a session is told once per request, and counted until closed.
 fn follow_agent_events(engine: &Engine, cx: &mut Context<Bridge>) -> Task<()> {
     let mut events = engine.agent_events();
     cx.spawn(async move |bridge, cx| {
         loop {
             let mut states = Vec::new();
+            let mut requests = Vec::new();
             let mut take = |event: gargouille_model::agent::SessionEvent| {
-                if let (Some(session), Update::State(state)) = (event.session, &*event.update) {
+                let Some(session) = event.session else { return };
+                if let Update::State(state) = &*event.update {
+                    if matches!(state, SessionState::Idle { .. }) {
+                        requests.push(Request::Over(session));
+                    }
                     states.push((session, state.clone()));
+                } else if let Some(request) = Request::of(session, &event.update) {
+                    requests.push(request);
                 }
             };
             let mut missed = false;
@@ -945,10 +1063,13 @@ fn follow_agent_events(engine: &Engine, cx: &mut Context<Bridge>) -> Task<()> {
                     Err(_) => break,
                 }
             }
-            if states.is_empty() && !missed {
+            if states.is_empty() && requests.is_empty() && !missed {
                 continue;
             }
             let applied = bridge.update(cx, |bridge, cx| {
+                for request in requests {
+                    bridge.apply_request(request, cx);
+                }
                 let told: HashSet<SessionKey> = states.iter().map(|(session, _)| *session).collect();
                 for (session, state) in states {
                     bridge.set_state(session, state, cx);
@@ -1012,6 +1133,10 @@ fn resync_state(engine: &Engine, session: SessionKey, was: SessionState, cx: &mu
         };
         let _ = bridge.update(cx, |bridge, cx| {
             if bridge.states.get(&session) == Some(&was) {
+                if !waits {
+                    // What it asked was closed meanwhile, unseen.
+                    bridge.forget_asking(|asking| asking == session, cx);
+                }
                 bridge.set_state(session, state, cx);
                 let states = &bridge.states;
                 bridge.sessions.update(cx, |list, cx| list.states_changed(states, cx));
@@ -1031,7 +1156,7 @@ fn follow_interrupts(engine: &Engine, cx: &mut Context<Bridge>) -> Task<()> {
                 Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return,
             };
-            let interrupt = Interrupt {
+            let interrupt = Interrupt::Item {
                 key: notification.key,
                 title: notification.title.into(),
             };

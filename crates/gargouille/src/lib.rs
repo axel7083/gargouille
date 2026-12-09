@@ -36,7 +36,7 @@ pub use setup::{Setup, Vault};
 
 use crate::settings::Settings;
 use crate::shell::{Place, SettingsCarry, Shell, Stopped};
-use crate::state::{Bridge, Interrupt};
+use crate::state::{Ask, Bridge, Interrupt};
 use crate::ui_state::{UiState, UiStateFile};
 
 rust_i18n::i18n!("locales", fallback = "en");
@@ -174,6 +174,8 @@ pub fn open_main_window(setup: Arc<Setup>, cx: &mut App) -> Task<anyhow::Result<
                 window: window.window_handle(),
                 focus: cx.focus_handle(),
                 interrupts: None,
+                count: Vec::new(),
+                counted: None,
                 ui_state,
                 pending: None,
                 saving: None,
@@ -205,6 +207,10 @@ pub struct Workspace {
     focus: FocusHandle,
     /// Following the engine's interrupts; dropped with the engine.
     interrupts: Option<Subscription>,
+    /// Following what needs the user, for the window's title; dropped with the engine.
+    count: Vec<Subscription>,
+    /// How many things need the user, as the window's title says.
+    counted: Option<usize>,
     /// `ui.toml`: how the user left the window.
     ui_state: UiStateFile,
     /// What `ui.toml` is to say once the resizing stops; saved when the workspace goes, if it has
@@ -235,6 +241,9 @@ enum Content {
 /// Groups the notifications of one item, so a newer one replaces the older.
 struct ItemNotification;
 
+/// Identifies the notification of one request of an agent's.
+struct RequestNotification;
+
 impl Workspace {
     /// Starts the engine on the setup's files and shows the frame, or why it could not start; the
     /// settings' tabs of the last frame stay.
@@ -245,6 +254,7 @@ impl Workspace {
             Content::Failed(stopped) => stopped.update(cx, |stopped, _| stopped.take_settings()),
         };
         self.interrupts = None;
+        self.count.clear();
         self.engine = None;
         self.settings.update(cx, |settings, cx| settings.set_engine(None, cx));
         // The last engine's items and references go with it.
@@ -263,6 +273,18 @@ impl Workspace {
                 let items = Rc::clone(bridge.read(cx).live());
                 live::install(Some((items, Arc::clone(&engine), shell.downgrade())), cx);
                 self.interrupts = Some(cx.subscribe_in(&bridge, window, Workspace::tell));
+                // The title counts what needs the user: the inbox's items, the agents' requests.
+                let inbox = bridge.read(cx).inbox().clone();
+                let counted = bridge.clone();
+                self.count = vec![
+                    cx.observe_in(&bridge, window, |workspace, bridge, window, cx| {
+                        workspace.show_count(Some(&bridge), window, cx);
+                    }),
+                    cx.observe_in(&inbox, window, move |workspace, _, window, cx| {
+                        workspace.show_count(Some(&counted), window, cx);
+                    }),
+                ];
+                self.show_count(Some(&bridge), window, cx);
                 self.content = Content::Running(shell);
                 self.engine = Some(engine);
             }
@@ -271,6 +293,7 @@ impl Workspace {
                 let settings = self.settings.clone();
                 let error: SharedString = format!("{error:#}").into();
                 self.content = Content::Failed(cx.new(|cx| Stopped::new(error, settings, carry, cx)));
+                self.show_count(None, window, cx);
             }
         }
         cx.notify();
@@ -383,23 +406,77 @@ impl Workspace {
         }
     }
 
-    /// Tells the user about an item that needs them, in the window and the system's
-    /// notification center; a click opens it.
-    fn tell(&mut self, _: &Entity<Bridge>, interrupt: &Interrupt, window: &mut Window, cx: &mut Context<Self>) {
+    /// Says in the window's title how many things need the user (`bridge`'s count; none without
+    /// an engine): the platforms offer no badge on the dock or the taskbar through gpui.
+    fn show_count(&mut self, bridge: Option<&Entity<Bridge>>, window: &mut Window, cx: &mut Context<Self>) {
+        let count = bridge.map_or(0, |bridge| bridge.read(cx).needs_you(cx));
+        if self.counted == Some(count) {
+            return;
+        }
+        self.counted = Some(count);
+        window.set_window_title(&window_title(count));
+    }
+
+    /// Tells the user about something that needs them, while they are away from the window, in
+    /// the system's notification center: a new item that needs them, or what an agent asks. A
+    /// click brings the window forward, on the item's tab or the session's. In the window, the
+    /// inbox, the sessions and the title show it already.
+    fn tell(&mut self, bridge: &Entity<Bridge>, interrupt: &Interrupt, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_window_active() {
+            return;
+        }
         let Some(shell) = self.shell().cloned() else { return };
-        let key = interrupt.key.clone();
-        let id = ElementId::Name(key.to_string().into());
-        let note = Notification::new()
-            .id1::<ItemNotification>(id)
-            .title(text("notification.needs_you"))
-            // Plain text: some notification daemons read markup in the body.
-            .message(escape_markup(&interrupt.title))
-            .in_app_and_system()
-            .on_click(move |_, window, cx| {
-                window.activate_window();
-                shell.update(cx, |shell, cx| shell.open_item(key.clone(), window, cx));
-            });
-        window.push_notification(note, cx);
+        let note = match interrupt {
+            Interrupt::Item { key, title } => {
+                let key = key.clone();
+                Notification::new()
+                    .id1::<ItemNotification>(ElementId::Name(key.to_string().into()))
+                    .title(text("notification.needs_you"))
+                    // Plain text: some notification daemons read markup in the body.
+                    .message(escape_markup(title))
+                    .on_click(move |_, window, cx| {
+                        window.activate_window();
+                        shell.update(cx, |shell, cx| shell.open_item(key.clone(), window, cx));
+                    })
+            }
+            Interrupt::Asks {
+                session,
+                request,
+                ask,
+                what,
+            } => {
+                let name = bridge
+                    .read(cx)
+                    .sessions()
+                    .read(cx)
+                    .rows()
+                    .iter()
+                    .find(|row| row.key == *session)
+                    .map_or_else(
+                        || rust_i18n::t!("session.title.untitled", number = session.0).into_owned(),
+                        |row| row.title.to_string(),
+                    );
+                let title = match ask {
+                    Ask::Permission => text("notification.permission"),
+                    Ask::Question => text("notification.question"),
+                };
+                let message = if what.is_empty() {
+                    name
+                } else {
+                    rust_i18n::t!("notification.asks", session = name, what = what).into_owned()
+                };
+                let session = *session;
+                Notification::new()
+                    .id1::<RequestNotification>(ElementId::Integer(request.0))
+                    .title(title)
+                    .message(escape_markup(&message))
+                    .on_click(move |_, window, cx| {
+                        window.activate_window();
+                        shell.update(cx, |shell, cx| shell.open_asking(session, window, cx));
+                    })
+            }
+        };
+        window.push_notification(note.system(), cx);
     }
 }
 
@@ -407,6 +484,15 @@ impl Drop for Workspace {
     /// The window closes, or the app quits: what was not saved yet is.
     fn drop(&mut self) {
         self.save_ui_state();
+    }
+}
+
+/// The window's title, with how many things need the user when some do.
+fn window_title(count: usize) -> String {
+    if count == 0 {
+        text("app.name").to_string()
+    } else {
+        rust_i18n::t!("app.title_count", name = text("app.name"), count = count).into_owned()
     }
 }
 

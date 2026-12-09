@@ -573,6 +573,10 @@ fn open_workspace(cx: &mut TestAppContext, setup: Arc<Setup>) -> (AnyWindowHandl
         .expect("the main window opened")
         .expect("the main window opens");
     assert!(window.downcast::<Root>().is_some(), "a gpui-kit Root");
+    // In front, as the platform puts a window just opened: the user is in it.
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
     (window, workspace)
 }
 
@@ -1546,26 +1550,127 @@ fn quit_is_bound_to_the_platform_shortcut(cx: &mut TestAppContext) {
     assert!(bound, "Quit has no key binding");
 }
 
-#[gpui_kit::test]
-fn a_new_item_that_needs_me_is_told_and_a_click_opens_it(cx: &mut TestAppContext) {
-    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let mut fresh = entry(4, Reason::ReviewRequested);
-    // Updated after the engine started: new, so it is told.
-    fresh.item.updated_at = Timestamp(Timestamp::now().0 + 60_000);
-    *fake.entries.lock().unwrap() = vec![fresh];
-    let window = open(cx, setup(&dir, &fake, SOURCES));
+/// The system notifications posted so far: their titles and bodies.
+fn posted(cx: &mut TestAppContext) -> Vec<(String, String)> {
+    cx.run_until_parked();
+    cx.shown_system_notifications()
+        .into_iter()
+        .map(|note| (note.title.to_string(), note.body.to_string()))
+        .collect()
+}
 
-    // In the window (and the system's notification center), once it has slid in.
-    wait_until(cx, window, |window, _| {
-        window.try_find("notification").is_some_and(|note| note.visible())
-    });
-    // The row comes through the inbox's own update, which may land a frame after the notification.
-    wait_until(cx, window, |window, _| window.try_find(row_id(4)).is_some());
-    cx.update_window(window, |_, window, cx| window.click("notification", cx))
+/// Waits until `count` system notifications were posted.
+#[track_caller]
+fn wait_posted(cx: &mut TestAppContext, count: usize) {
+    for _ in 0..500 {
+        if posted(cx).len() >= count {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{} posted, not {count}", posted(cx).len());
+}
+
+/// Lets the engine and the window go on for a while: what is not done by then is not coming.
+fn settle(cx: &mut TestAppContext) {
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The user leaves the window for another app.
+fn leave(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    let focused = cx
+        .update_window(window, |_, window, _| window.is_window_active())
         .unwrap();
+    assert!(focused, "the window starts focused");
+    gpui_kit::VisualTestContext::from_window(window, cx).deactivate_window();
+    let focused = cx
+        .update_window(window, |_, window, _| window.is_window_active())
+        .unwrap();
+    assert!(!focused, "the user is away");
+}
 
+/// The window's title.
+fn title(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
+    cx.run_until_parked();
+    gpui_kit::VisualTestContext::from_window(window, cx)
+        .window_title()
+        .unwrap_or_default()
+}
+
+/// The user clicks the last system notification posted.
+fn click_posted(cx: &mut TestAppContext) {
+    let tag = cx
+        .shown_system_notifications()
+        .last()
+        .expect("one was posted")
+        .tag
+        .clone();
+    cx.simulate_system_notification_response(gpui_kit::SystemNotificationResponse { tag, action_id: None });
+    cx.run_until_parked();
+}
+
+/// A new item that needs the user, for `fake`'s next read: updated after the engine started.
+fn fresh_entry(fake: &Fake, number: u64) {
+    let mut fresh = entry(number, Reason::ReviewRequested);
+    fresh.item.updated_at = Timestamp(Timestamp::now().0 + 60_000);
+    fake.entries.lock().unwrap().push(fresh);
+}
+
+/// Reads the sources now.
+fn read_now(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>) {
+    cx.update(|cx| workspace.read(cx).engine().expect("the engine runs").sync_now());
+}
+
+#[gpui_kit::test]
+fn a_new_item_that_needs_me_is_not_told_while_i_am_in_the_window(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    assert_eq!(title(cx, window), "Gargouille", "nothing needs me yet");
+
+    fresh_entry(&fake, 4);
+    read_now(cx, &workspace);
+    // The inbox shows it, and the title counts it.
+    wait_until(cx, window, |window, _| window.try_find(row_id(4)).is_some());
+    settle(cx);
+    assert_eq!(posted(cx), Vec::<(String, String)>::new(), "nothing goes to the system");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("notification").is_none(), "nor in the window");
+    })
+    .unwrap();
+    assert_eq!(title(cx, window), "Gargouille (1)");
+}
+
+#[gpui_kit::test]
+fn a_new_item_that_needs_me_is_told_while_i_am_away_and_a_click_opens_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    leave(cx, window);
+
+    fresh_entry(&fake, 4);
+    read_now(cx, &workspace);
+    wait_posted(cx, 1);
+    wait_until(cx, window, |window, _| window.try_find(row_id(4)).is_some());
+    assert_eq!(
+        posted(cx),
+        [("Needs you".to_owned(), "Change 4".to_owned())],
+        "told once"
+    );
+    // Read again: still told once.
+    read_now(cx, &workspace);
+    settle(cx);
+    assert_eq!(posted(cx).len(), 1, "told once");
+    assert_eq!(title(cx, window), "Gargouille (1)");
+
+    click_posted(cx);
     wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
     cx.update_window(window, |_, window, _| {
+        assert!(window.is_window_active(), "the window comes forward");
         assert_eq!(
             window.find(row_id(4)).selected(),
             Some(true),
@@ -1574,6 +1679,111 @@ fn a_new_item_that_needs_me_is_told_and_a_click_opens_it(cx: &mut TestAppContext
     })
     .unwrap();
     assert_eq!(tabs(cx, window), [("acme/widget#4".to_owned(), true)], "in its tab");
+}
+
+#[gpui_kit::test]
+fn an_agents_permission_while_i_am_in_the_window_is_counted_not_told(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let model = session_model(cx, &workspace, key);
+
+    send(cx, window, &workspace, key, "permission");
+    let (seq, _) = permission_request(cx, window, &model);
+    settle(cx);
+    assert_eq!(title(cx, window), "Gargouille (1)", "it waits for me");
+    assert_eq!(posted(cx), Vec::<(String, String)>::new(), "I see it already");
+
+    cx.update_window(window, |_, window, cx| {
+        window.click(format!("session-permission-{seq}-option-0"), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| painted(window).contains("selected allow"));
+    assert_eq!(title(cx, window), "Gargouille", "answered");
+}
+
+#[gpui_kit::test]
+fn an_agents_requests_while_i_am_away_are_told_once_each_and_a_click_opens_its_session(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let model = session_model(cx, &workspace, key);
+    leave(cx, window);
+
+    // A permission and a question at once.
+    send(cx, window, &workspace, key, "permission-wait");
+    permission_request(cx, window, &model);
+    question_request(cx, window, &model);
+    wait_posted(cx, 2);
+    settle(cx);
+    let told = posted(cx);
+    assert_eq!(told.len(), 2, "once each: {told:?}");
+    assert_eq!(told[0].0, "Asks for your permission");
+    assert!(told[0].1.contains("Edit README.md"), "what it asks: {:?}", told[0].1);
+    assert_eq!(told[1].0, "Asks you a question");
+    assert_eq!(title(cx, window), "Gargouille (2)", "both wait for me");
+
+    // Elsewhere in the meantime: its tab closed.
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    click_posted(cx);
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let active = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
+    assert_eq!(active, Some(key), "its session's tab");
+    cx.update_window(window, |_, window, _| {
+        assert!(window.is_window_active(), "the window comes forward");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_click_on_what_a_session_about_an_item_asks_opens_the_items_tab(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("item-work").is_some());
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    cx.update_window(window, |_, window, cx| window.click("item-work", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("new-session-folder-input").is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.click("new-session-folder-input", cx);
+        window.press(&format!("{SECONDARY}-a"), cx);
+        window.input(&dir.0.display().to_string(), cx);
+        window.click(gpui_kit::ElementId::from(("dialog-action", 1usize)), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    let key = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .expect("the session shows in the item's tab");
+    let model = session_model(cx, &workspace, key);
+    leave(cx, window);
+
+    send(cx, window, &workspace, key, "question");
+    question_request(cx, window, &model);
+    wait_posted(cx, 1);
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+
+    click_posted(cx);
+    wait_until(cx, window, |window, _| window.try_find("session-panel").is_some());
+    assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)], "the item's tab");
+    let active = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
+    assert_eq!(active, Some(key), "showing the session");
 }
 
 #[gpui_kit::test]

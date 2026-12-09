@@ -12,7 +12,7 @@ use crate::theme::ActiveSurfaces as _;
 use crate::theme::source_color;
 use crate::tokens::ControlSize;
 use crate::tokens::{Radius, Space, Typography, TypographyExt as _};
-use crate::{Button, ButtonVariant, Item, ItemSize, Label, Menu};
+use crate::{Button, ButtonVariant, Item, ItemSize, Label, Menu, Spinner};
 use gpui_kit::assets::IconName;
 
 /// What an item is and where it comes from at once: its icon, with its source's mark at the
@@ -81,7 +81,7 @@ pub struct LinkedItem {
     id: ElementId,
     mark: ItemMark,
     reference: SharedString,
-    title: SharedString,
+    title: Title,
     relation: Option<SharedString>,
     actions: Vec<AnyElement>,
     selected: bool,
@@ -90,6 +90,19 @@ pub struct LinkedItem {
 }
 
 type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// What a [`LinkedItem`] shows after its reference.
+#[derive(Debug, Clone)]
+enum Title {
+    /// Its title.
+    Known(SharedString),
+    /// Nothing: only the key is known.
+    None,
+    /// Still loading: a spinner and its words.
+    Loading(SharedString),
+    /// Why there is none ("Not found, or no access"), muted.
+    Missing(SharedString),
+}
 type MenuBuilder = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 impl LinkedItem {
@@ -105,13 +118,35 @@ impl LinkedItem {
             id: id.into(),
             mark,
             reference: reference.into(),
-            title: title.into(),
+            title: Title::Known(title.into()),
             relation: None,
             actions: Vec::new(),
             selected: false,
             on_click: None,
             menu: None,
         }
+    }
+
+    /// The item `reference`, whose title is not known: a link whose item was never read. Only its
+    /// reference shows; say why with [`LinkedItem::loading`] or [`LinkedItem::missing`].
+    pub fn untitled(id: impl Into<ElementId>, mark: ItemMark, reference: impl Into<SharedString>) -> Self {
+        let mut item = Self::new(id, mark, reference, "");
+        item.title = Title::None;
+        item
+    }
+
+    /// Its title is being read: a spinner and `label` ("Loading…") where it goes.
+    #[must_use]
+    pub fn loading(mut self, label: impl Into<SharedString>) -> Self {
+        self.title = Title::Loading(label.into());
+        self
+    }
+
+    /// It has no title to show, and `reason` ("Not found, or no access") says why, in its place.
+    #[must_use]
+    pub fn missing(mut self, reason: impl Into<SharedString>) -> Self {
+        self.title = Title::Missing(reason.into());
+        self
     }
 
     /// What clicking it does: open the item, show it in the panel.
@@ -181,9 +216,57 @@ impl From<LinkedItem> for Item {
     fn from(mut linked: LinkedItem) -> Self {
         let style = std::mem::take(&mut linked.style);
         let id = linked.id.clone();
-        let name: SharedString = match &linked.relation {
-            Some(relation) => format!("{}, {relation}, {}", linked.reference, linked.title).into(),
-            None => format!("{}, {}", linked.reference, linked.title).into(),
+        let said = match &linked.title {
+            Title::Known(text) | Title::Loading(text) | Title::Missing(text) => {
+                (!text.is_empty()).then(|| text.clone())
+            }
+            Title::None => None,
+        };
+        let name: SharedString = [Some(linked.reference.clone()), linked.relation.clone(), said]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", ")
+            .into();
+        let title_part = match linked.title {
+            Title::Known(title) => Some(
+                Label::secondary(title)
+                    .id((id.clone(), "title"))
+                    .flex_1()
+                    .truncate()
+                    .into_any_element(),
+            ),
+            Title::None => None,
+            // Said in words beside a spinner: a blank bar read as an empty card.
+            Title::Loading(label) => Some(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xs)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .child(Spinner::new((id.clone(), "spinner"), label.clone()).size(ControlSize::Sm)),
+                    )
+                    .child(
+                        Label::secondary(label)
+                            .id((id.clone(), "title"))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .into_any_element(),
+            ),
+            Title::Missing(reason) => Some(
+                Label::secondary(reason)
+                    .id((id.clone(), "title"))
+                    .flex_1()
+                    .truncate()
+                    .italic()
+                    .into_any_element(),
+            ),
         };
         let title = div()
             .flex_1()
@@ -203,12 +286,7 @@ impl From<LinkedItem> for Item {
                     .relation
                     .map(|relation| Label::secondary(relation).id((id.clone(), "relation")).flex_shrink_0()),
             )
-            .child(
-                Label::secondary(linked.title)
-                    .id((id.clone(), "title"))
-                    .flex_1()
-                    .truncate(),
-            );
+            .children(title_part);
         let mut item = Item::new(id)
             .size(ItemSize::Xs)
             .label(name)

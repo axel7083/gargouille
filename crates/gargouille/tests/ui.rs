@@ -1174,7 +1174,7 @@ fn an_opened_pull_request_shows_its_checks_merge_box_reviewers_and_discussion(cx
                     ItemKey::issue("fake", "example.com", "acme/widget", 7)
                 ))
                 .label(),
-            Some("acme/widget#7, fixes, "),
+            Some("acme/widget#7, fixes"),
             "an item nobody read: no title yet"
         );
     })

@@ -513,7 +513,7 @@ fn trace(seq: i64, steps: &[TranscriptEntry], running: bool, context: &Context) 
                 .icon(tool_icon(ToolKind::Execute));
                 // How it ended: on its own, or stopped.
                 match &terminal.exit {
-                    Some(exit) => line.description(super::details::exit_said(exit)),
+                    Some(exit) => line.description(super::background::exit_said(exit)),
                     None => line,
                 }
             }

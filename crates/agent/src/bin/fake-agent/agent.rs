@@ -43,6 +43,8 @@
 //!   a plan it never sent removed;
 //! - `config-update`: changes the model to `smart` itself and tells every option
 //!   (`config_option_update`), with one of a type no version has;
+//! - `config-fewer`: tells every option but the effort, and a boolean `verbose` it did not have
+//!   (`config_option_update`): one option removed, one added;
 //! - `commands`: offers `/echo` (with an input hint) and `/review`, then only `/echo`;
 //! - `/echo <text>`: says `text`; `/review`: says `reviewed`;
 //! - `usage`: tells its usage with a cost, then without;
@@ -856,11 +858,35 @@ impl Opened {
 
     /// The agent changes `session`'s model itself: the `session/update` telling it.
     fn changed_by_the_agent(&self, session: &str) -> serde_json::Value {
+        self.options_update(session, FakeConfig::changed_by_the_agent)
+    }
+
+    /// `prompt` (`config-update`, `config-fewer`) changes `session`'s options: the agent tells
+    /// them ([`Self::tell_changed`], [`FakeConfig::fewer`]).
+    fn tell_options(
+        &self,
+        cx: &ConnectionTo<Client>,
+        session: &str,
+        prompt: &str,
+    ) -> agent_client_protocol::Result<()> {
+        if prompt == "config-update" {
+            return self.tell_changed(cx, session);
+        }
+        let update = self.options_update(session, |config| config.fewer());
+        cx.send_notification(UntypedMessage::new("session/update", update)?)
+    }
+
+    /// The `session/update` telling `session`'s options, as `options` gives them.
+    fn options_update(
+        &self,
+        session: &str,
+        options: impl FnOnce(&mut FakeConfig) -> serde_json::Value,
+    ) -> serde_json::Value {
         let mut ids = lock(&self.ids);
         let options = ids
             .get_mut(session)
             .map(|config| config.get_or_insert_with(FakeConfig::default))
-            .map_or_default(FakeConfig::changed_by_the_agent);
+            .map_or_default(options);
         json!({
             "sessionId": session,
             "update": { "sessionUpdate": "config_option_update", "configOptions": options },
@@ -1201,7 +1227,7 @@ async fn scripted_turn(
         }
         "/review" => say(message("reviewed", "msg-1"))?,
         echo if echo.starts_with("/echo ") => say(message(&echo["/echo ".len()..], "msg-1"))?,
-        "config-update" => asked.opened.tell_changed(cx, &session.0)?,
+        "config-update" | "config-fewer" => asked.opened.tell_options(cx, &session.0, &prompt)?,
         "tools-wait" => {
             for update in told(&prompt, client) {
                 say(update)?;
@@ -1554,6 +1580,17 @@ impl FakeConfig {
             options.push(json!({ "id": "dial", "name": "Dial", "type": "_dial", "currentValue": 3 }));
         }
         options
+    }
+
+    /// Every option but the effort, and a boolean `verbose` it never offered before, as JSON.
+    fn fewer(&self) -> serde_json::Value {
+        let mut options: Vec<SessionConfigOption> = self
+            .options()
+            .into_iter()
+            .filter(|option| option.id.0.as_ref() != "effort")
+            .collect();
+        options.push(SessionConfigOption::boolean("verbose", "Verbose", false));
+        serde_json::to_value(options).unwrap_or_default()
     }
 
     /// Sets option `id`; the effort goes back to `low` when the model no longer offers it.

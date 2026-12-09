@@ -1,0 +1,2 @@
+[{"sha":"1111111111111111111111111111111111111111","commit":{"message":"rt: release the reference\n\nLonger text.","author":{"name":"Octo Cat","date":"2026-12-02T10:00:00Z"}},"author":{"login":"octocat"},"parents":[{"sha":"0000000000000000000000000000000000000000"}]},
+ {"sha":"2222222222222222222222222222222222222222","commit":{"message":"rt: add a test","author":{"name":"Octo Cat","date":"2026-12-04T10:00:00Z"}},"author":null,"parents":[{"sha":"1111111111111111111111111111111111111111"}]}]

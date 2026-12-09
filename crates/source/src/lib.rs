@@ -21,7 +21,9 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 pub use gargouille_model::Quota;
-use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, Section, SourceIdentity, Timestamp};
+use gargouille_model::{
+    Action, Care, ChangeRange, Changes, FeedEntry, Item, ItemKey, Section, SourceIdentity, Timestamp,
+};
 
 pub use config::{Auth, ConnectionConfig, FeedConfig, Secrets, TokenUse};
 pub use error::{Error, Result};
@@ -178,6 +180,14 @@ pub trait Connector: Send + Sync {
     /// background, only when it is opened.
     fn refresh_every(&self, _item: &Item, _care: Option<Care>) -> Option<Duration> {
         None
+    }
+
+    /// The changes of pull or merge request `key` over `range`, for its review: its commits, the
+    /// files the range changes with their patches (within [`gargouille_model::MAX_PATCHES`]; the
+    /// files past what one review reads said in [`Changes::files_left_out`]), and its review
+    /// threads. Read with the read token, never stored.
+    fn changes<'a>(&'a self, _key: &'a ItemKey, _range: &'a ChangeRange) -> BoxFuture<'a, Result<Changes>> {
+        unsupported()
     }
 
     /// Items found another way than through a feed: a reference, the change of a branch, a search.
@@ -574,6 +584,10 @@ mod tests {
                 Err(Error::Unsupported)
             ));
             assert!(matches!(connector.repositories().await, Err(Error::Unsupported)));
+            assert!(matches!(
+                connector.changes(&key, &ChangeRange::All).await,
+                Err(Error::Unsupported)
+            ));
             let change = ChangeRequest {
                 head: "fix".into(),
                 base: "main".into(),

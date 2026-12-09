@@ -9,6 +9,7 @@ pub mod agent;
 mod feed;
 mod item;
 mod key;
+mod review;
 mod section;
 mod source;
 mod time;
@@ -18,6 +19,10 @@ pub use action::{Action, LineComment, MergeMethod, Side, Verdict, is_reviewer};
 pub use feed::{FeedEntry, Reason};
 pub use item::{Care, Item, ItemState, ItemType, Label};
 pub use key::{ItemKey, ItemRef, KeyError};
+pub use review::{
+    ChangeCommit, ChangeRange, ChangedFile, Changes, FileStatus, FilesLeftOut, MAX_PATCH, MAX_PATCHES, NewReviewDraft,
+    ReviewDraft, ReviewThread, bound_patches, count_lines, is_commit_id,
+};
 pub use section::{
     Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, Link, MergeMessage, MergeRequirement, MergeRule,
     MergeStatus, Mergeability, Relation, Review, ReviewState, RuleState, Section, Transition,

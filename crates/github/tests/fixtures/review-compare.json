@@ -1,0 +1,1 @@
+{"merge_base_commit":{"sha":"0000000000000000000000000000000000000000"},"files":[{"filename":"src/lib.rs","status":"modified","additions":2,"deletions":1,"patch":"@@ -1 +1,2 @@\n-fn b() {}\n+fn b() -> u8 { 1 }\n+fn c() {}"}]}

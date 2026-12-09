@@ -47,6 +47,7 @@ mod live;
 mod login_cli;
 mod models;
 mod providers;
+mod review;
 mod search;
 mod sources_file;
 mod sync;
@@ -65,7 +66,7 @@ use gargouille_model::agent::{
     PermissionAnswer, PromptContent, PromptError, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionKey,
     SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, TranscriptEntry, Window,
 };
-use gargouille_model::{Action, Care, Item, ItemKey, Timestamp};
+use gargouille_model::{Action, Care, ChangeRange, Changes, Item, ItemKey, NewReviewDraft, ReviewDraft, Timestamp};
 use gargouille_source::{Account, Auth, ConnectionConfig, Connector, Quota, Receipt, SourceKind};
 use gargouille_store::Store;
 use serde_json::Value;
@@ -249,6 +250,9 @@ pub enum Error {
         /// The most it reads, in bytes.
         limit: u64,
     },
+    /// A line comment without text is not kept.
+    #[error("a line comment needs a text")]
+    EmptyDraft,
 }
 
 impl From<gargouille_agent::Error> for Error {
@@ -833,6 +837,64 @@ impl Engine {
     /// Performs `action` on `key` at its source, with the write token, logged.
     pub fn perform(&self, key: ItemKey, action: Action, origin: Origin) -> Handle<Receipt> {
         self.spawn(move |shared| writes::perform(shared, key, action, origin, None))
+    }
+
+    /// The changes of pull or merge request `key` over `range`, read from its source through the
+    /// connection that read it, for its review: never stored, read again each time.
+    pub fn review_changes(&self, key: ItemKey, range: ChangeRange) -> Handle<Changes> {
+        self.spawn(move |shared| Box::pin(async move { review::changes(&shared, key, range).await }))
+    }
+
+    /// The line comments the user is writing on `key`, in the order written.
+    pub fn review_drafts(&self, key: ItemKey) -> Handle<Vec<ReviewDraft>> {
+        self.spawn(move |shared| {
+            Box::pin(async move { shared.store(move |store| store.read(|r| r.review_drafts(&key))).await })
+        })
+    }
+
+    /// Keeps `draft` until the review is submitted or discarded; its id. The change is published
+    /// as its item's review ([`Changed::Review`]).
+    pub fn add_review_draft(&self, draft: NewReviewDraft) -> Handle<i64> {
+        self.spawn(move |shared| Box::pin(async move { review::add_draft(&shared, draft).await }))
+    }
+
+    /// Changes draft `id`'s text; false when it is gone.
+    pub fn edit_review_draft(&self, id: i64, body: String) -> Handle<bool> {
+        self.spawn(move |shared| Box::pin(async move { review::edit_draft(&shared, id, body).await }))
+    }
+
+    /// Deletes draft `id`; false when it was gone.
+    pub fn delete_review_draft(&self, id: i64) -> Handle<bool> {
+        self.spawn(move |shared| {
+            Box::pin(async move { review::write(&shared, move |w| w.delete_review_draft(id)).await })
+        })
+    }
+
+    /// Deletes every draft of `key`; how many there were.
+    pub fn discard_review_drafts(&self, key: ItemKey) -> Handle<usize> {
+        self.spawn(move |shared| {
+            Box::pin(async move { review::write(&shared, move |w| w.discard_review_drafts(&key)).await })
+        })
+    }
+
+    /// The files of `key` the user marked viewed, by path, with the version they saw.
+    pub fn viewed_files(&self, key: ItemKey) -> Handle<Vec<(String, String)>> {
+        self.spawn(move |shared| {
+            Box::pin(async move { shared.store(move |store| store.read(|r| r.viewed_files(&key))).await })
+        })
+    }
+
+    /// Marks `path` of `key` viewed in `version` (what identifies the change seen), or not
+    /// viewed with `None`.
+    pub fn set_file_viewed(&self, key: ItemKey, path: String, version: Option<String>) -> Handle<()> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                review::write(&shared, move |w| {
+                    w.set_file_viewed(&key, &path, version.as_deref(), Timestamp::now())
+                })
+                .await
+            })
+        })
     }
 
     /// Records what the user did with brief `brief` ([`ItemBrief::id`]): clicked one of its

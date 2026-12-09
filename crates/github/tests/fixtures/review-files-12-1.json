@@ -1,0 +1,3 @@
+[{"filename":"src/lib.rs","status":"modified","additions":2,"deletions":1,"patch":"@@ -1,3 +1,4 @@\n fn a() {}\n-fn b() {}\n+fn b() -> u8 { 1 }\n+fn c() {}\n fn d() {}"},
+ {"filename":"src/new_name.rs","previous_filename":"src/old_name.rs","status":"renamed","additions":0,"deletions":0},
+ {"filename":"assets/logo.png","status":"added","additions":0,"deletions":0}]

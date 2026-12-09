@@ -69,6 +69,10 @@ struct Script {
     live_read: Mutex<Vec<(ItemKey, Option<String>)>>,
     /// What the connector offers to do on any item; `MarkDone` alone when `None`.
     actions: Mutex<Option<Vec<Action>>>,
+    /// What a read of changes answers: unsupported when `None`.
+    changes: Mutex<Option<gargouille_model::Changes>>,
+    /// Each read of changes: the item, the range.
+    changes_read: Mutex<Vec<(ItemKey, gargouille_model::ChangeRange)>>,
 }
 
 /// What a poll reports (each part's entries, and whether they are the whole feed), then its
@@ -292,6 +296,16 @@ impl Connector for FakeConnector {
             .push((key.clone(), cached.map(|validator| validator.0.clone())));
         let next = self.0.live_checks.lock().unwrap().pop_front();
         Box::pin(async move { next.unwrap_or(Ok(Fetched::Unchanged)) })
+    }
+
+    fn changes<'a>(
+        &'a self,
+        key: &'a ItemKey,
+        range: &'a gargouille_model::ChangeRange,
+    ) -> BoxFuture<'a, gargouille_source::Result<gargouille_model::Changes>> {
+        self.0.changes_read.lock().unwrap().push((key.clone(), range.clone()));
+        let changes = self.0.changes.lock().unwrap().clone();
+        Box::pin(async move { changes.ok_or(SourceError::Unsupported) })
     }
 
     fn refresh_every(&self, _item: &Item, care: Option<Care>) -> Option<Duration> {
@@ -2409,6 +2423,7 @@ mod live;
 mod models;
 mod prompt;
 mod providers;
+mod review;
 mod routed;
 mod sessions;
 mod subagents;

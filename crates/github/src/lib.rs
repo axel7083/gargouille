@@ -14,6 +14,7 @@ mod projects;
 mod tests;
 
 mod references;
+mod review;
 mod search;
 mod writes;
 
@@ -305,6 +306,21 @@ impl Connector for GitHubConnector {
                 ItemRef::Change(number) => details::pull_request(self, key.path(), *number, cached).await,
                 ItemRef::Issue(number) => details::issue(self, key.path(), *number, cached).await,
                 ItemRef::Ticket(_) => Err(Error::Unsupported),
+            }
+        })
+    }
+
+    fn changes<'a>(
+        &'a self,
+        key: &'a ItemKey,
+        range: &'a gargouille_model::ChangeRange,
+    ) -> BoxFuture<'a, Result<gargouille_model::Changes>> {
+        Box::pin(async move {
+            match key.item() {
+                ItemRef::Change(number) if gargouille_source::is_safe_path(key.path(), 2..=2) => {
+                    review::changes(self, key.path(), *number, range).await
+                }
+                _ => Err(Error::Unsupported),
             }
         })
     }

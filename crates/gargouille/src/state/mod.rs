@@ -563,7 +563,10 @@ fn touches_references(entity: Changed) -> bool {
 /// The entities a change of `entity` touches in the inbox's list.
 fn touches_inbox(entity: Changed) -> bool {
     // Details touch it too: the rules read an item's reviews. Sessions have their own list.
-    !matches!(entity, Changed::Session | Changed::Transcript | Changed::Snapshot)
+    !matches!(
+        entity,
+        Changed::Session | Changed::Transcript | Changed::Snapshot | Changed::Review
+    )
 }
 
 /// An open session, as a round reads it: its key, whether its first read is due, whether it

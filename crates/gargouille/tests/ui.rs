@@ -1071,6 +1071,9 @@ fn pull_request_details() -> Vec<Section> {
             auto_merge: false,
             queue: None,
             auto_merge_allowed: true,
+            requirements: Vec::new(),
+            messages: Vec::new(),
+            delete_branch: None,
         }),
         Section::Reviews(vec![
             Review {
@@ -1212,6 +1215,7 @@ fn squash() -> Action {
         method: gargouille_model::MergeMethod::Squash,
         head_sha: "abc".into(),
         message: None,
+        delete_branch: None,
     }
 }
 
@@ -1793,6 +1797,7 @@ fn the_merge_commits_message_is_edited_before_merging(cx: &mut TestAppContext) {
                 method: gargouille_model::MergeMethod::Squash,
                 head_sha: "abc".into(),
                 message: Some("Cache the reader (#1)".into()),
+                delete_branch: None,
             }]
     });
 }
@@ -1811,6 +1816,232 @@ fn merge_when_ready_is_not_offered_where_the_source_does_not_offer_it(cx: &mut T
         window.try_find("item-action-merge-squash").is_some()
     });
     assert!(!shown(cx, window, "item-action-auto_merge-on"));
+}
+
+/// Opens item 1, a pull request whose merge box [`actionable_details`] has changed by `edit`,
+/// offering `actions`.
+fn open_merge_box(
+    cx: &mut TestAppContext,
+    dir: &TempDir,
+    fake: &Arc<Fake>,
+    edit: impl Fn(&mut gargouille_model::Mergeability),
+    actions: Vec<Action>,
+) -> AnyWindowHandle {
+    let details = actionable_details()
+        .into_iter()
+        .map(|section| match section {
+            Section::Merge(mut merge) => {
+                edit(&mut merge);
+                Section::Merge(merge)
+            }
+            other => other,
+        })
+        .collect();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(details);
+    *fake.actions.lock().unwrap() = Some(actions);
+    let window = open(cx, setup(dir, fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find("item-merge").is_some());
+    window
+}
+
+#[gpui_kit::test]
+fn the_merge_box_says_each_rule_of_the_branch_and_where_the_change_stands(cx: &mut TestAppContext) {
+    use gargouille_model::{MergeRequirement, MergeRule, MergeStatus, RuleState};
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_merge_box(
+        cx,
+        &dir,
+        &fake,
+        |merge| {
+            merge.status = MergeStatus::Blocked("alan asked for changes; 1 more approval needed".into());
+            merge.can_merge = false;
+            merge.requirements = vec![
+                MergeRequirement::new(MergeRule::Approvals { have: 1, need: 2 }, RuleState::Unmet),
+                MergeRequirement::new(
+                    MergeRule::NoChangesRequested {
+                        by: vec!["alan".into()],
+                    },
+                    RuleState::Unmet,
+                ),
+                MergeRequirement::new(
+                    MergeRule::RequiredChecks {
+                        total: 3,
+                        failed: vec!["test".into()],
+                        pending: vec!["visual".into()],
+                    },
+                    RuleState::Unmet,
+                ),
+                MergeRequirement::new(MergeRule::ResolvedConversations { unresolved: 2 }, RuleState::Unmet),
+                MergeRequirement::new(MergeRule::SignedCommits, RuleState::Unmet),
+                MergeRequirement::new(MergeRule::Pipeline, RuleState::Pending),
+                MergeRequirement::new(MergeRule::UpToDate { base: "main".into() }, RuleState::Unmet),
+                MergeRequirement::new(
+                    MergeRule::Other {
+                        reason: "another merge request must merge first".into(),
+                    },
+                    RuleState::Unmet,
+                ),
+                MergeRequirement::new(MergeRule::NoConflicts { base: "main".into() }, RuleState::Met),
+            ];
+        },
+        vec![squash()],
+    );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said(window, child_of("item-merge", "description")).as_deref(),
+            Some("alan asked for changes; 1 more approval needed"),
+            "why, as the source says it"
+        );
+        for line in [
+            "1 of 2 approvals",
+            "Changes requested by alan",
+            "Required checks: test failed, 1 running",
+            "Conversations to resolve: 2",
+            "Commits must be signed",
+            "The pipeline is running",
+            "Behind main",
+            "another merge request must merge first",
+            "No conflicts with main",
+        ] {
+            assert!(window.try_find_by_label(line).is_some(), "the merge box says {line:?}");
+        }
+        assert!(
+            window.try_find_by_label("Checks: 1 failed").is_none(),
+            "the branch's rules, not every check"
+        );
+        assert_eq!(window.find("item-action-merge-squash").disabled(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_administrator_may_merge_past_the_rules_and_is_told_first(cx: &mut TestAppContext) {
+    use gargouille_model::MergeStatus;
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_merge_box(
+        cx,
+        &dir,
+        &fake,
+        |merge| {
+            merge.status = MergeStatus::Blocked("1 more approval needed".into());
+            merge.can_merge = false;
+            merge.can_bypass = true;
+        },
+        vec![squash()],
+    );
+    cx.update_window(window, |_, window, _| {
+        let merge = window.find("item-action-merge-squash");
+        assert_ne!(merge.disabled(), Some(true), "an administrator may merge anyway");
+        assert_eq!(merge.label(), Some("Squash and merge, bypassing the rules"));
+    })
+    .unwrap();
+    click(cx, window, "item-action-merge-squash");
+    wait_until(cx, window, |window, _| {
+        gpui_kit::base::test_support::texts(window).iter().any(|text| {
+            text.text()
+                == "It does not follow the branch's rules: 1 more approval needed. As an administrator, you may merge it anyway."
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn the_merge_dialog_starts_from_the_sources_message_and_branch_choice(cx: &mut TestAppContext) {
+    use gargouille_model::{MergeMessage, MergeMethod};
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_merge_box(
+        cx,
+        &dir,
+        &fake,
+        |merge| {
+            merge.messages = vec![MergeMessage {
+                method: MergeMethod::Squash,
+                message: "Cache the reader (#1)\n\n* Keep what was read last".into(),
+            }];
+            merge.delete_branch = Some(true);
+        },
+        vec![squash()],
+    );
+    click(cx, window, "item-action-merge-squash");
+    wait_until(cx, window, |window, _| {
+        window.try_find("item-merge-delete-branch").is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("item-merge-delete-branch").checked(),
+            Some(true),
+            "the source's default"
+        );
+        let message = gpui_kit::base::test_support::snapshots(window)
+            .into_iter()
+            .find(|element| {
+                element.role() == Some(Role::MultilineTextInput) && element.label() == Some("Commit message")
+            })
+            .and_then(|element| element.value().map(str::to_owned));
+        assert_eq!(
+            message.as_deref(),
+            Some("Cache the reader (#1)\n\n* Keep what was read last"),
+            "the source's proposed message"
+        );
+    })
+    .unwrap();
+    click(cx, window, "item-merge-delete-branch");
+    wait_until(cx, window, |window, _| {
+        window.find("item-merge-delete-branch").checked() == Some(false)
+    });
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |_, _| {
+        performed(&fake)
+            == [Action::Merge {
+                method: MergeMethod::Squash,
+                head_sha: "abc".into(),
+                message: Some("Cache the reader (#1)\n\n* Keep what was read last".into()),
+                delete_branch: Some(false),
+            }]
+    });
+}
+
+#[gpui_kit::test]
+fn with_a_merge_queue_merge_when_ready_joins_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_merge_box(
+        cx,
+        &dir,
+        &fake,
+        |merge| merge.queue = Some(false),
+        vec![Action::MergeQueue { add: true }],
+    );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("item-action-merge_queue-add").label(),
+            Some("Merge when ready")
+        );
+    })
+    .unwrap();
+    click(cx, window, "item-action-merge_queue-add");
+    confirm(cx, window);
+    wait_until(cx, window, |_, _| {
+        performed(&fake) == [Action::MergeQueue { add: true }]
+    });
+
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_merge_box(
+        cx,
+        &dir,
+        &fake,
+        |merge| merge.queue = Some(true),
+        vec![Action::MergeQueue { add: false }],
+    );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said(window, child_of("item-merge", "description")).as_deref(),
+            Some("In the merge queue"),
+            "the merge box says it is queued"
+        );
+    })
+    .unwrap();
 }
 
 /// Opens item 1 as an issue, with `details` and `actions`.

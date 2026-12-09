@@ -19,8 +19,8 @@ pub use feed::{FeedEntry, Reason};
 pub use item::{Care, Item, ItemState, ItemType, Label};
 pub use key::{ItemKey, ItemRef, KeyError};
 pub use section::{
-    Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, Link, MergeStatus, Mergeability, Relation, Review,
-    ReviewState, Section, Transition,
+    Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, Link, MergeMessage, MergeRequirement, MergeRule,
+    MergeStatus, Mergeability, Relation, Review, ReviewState, RuleState, Section, Transition,
 };
 pub use source::SourceIdentity;
 pub use time::{Quota, Revision, Timestamp};

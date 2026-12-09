@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 
 use gargouille_model::{
-    Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, ItemKey, Link, MergeMethod, MergeStatus,
-    Mergeability, Relation, Review, ReviewState, Section, Timestamp,
+    Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, ItemKey, Link, MergeMessage, MergeMethod,
+    MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, RuleState, Section,
+    Timestamp,
 };
 use gargouille_source::http::{Method, Request, Transport};
 use gargouille_source::{Error, Fetched, Result, Validator};
@@ -89,7 +90,8 @@ pub(crate) async fn pull_request(
         Err(Error::Unauthorized(_)) => None,
         Err(error) => return Err(error),
     };
-    let (reviews, settings, comments) = futures::try_join!(
+    let open = pull.state == "open" && !pull.merged;
+    let (reviews, settings, comments, rules) = futures::try_join!(
         pages::<api::Review, Vec<api::Review>>(
             transport,
             Request::get(format!("{base}/pulls/{number}/reviews")).query("per_page", "100"),
@@ -97,6 +99,7 @@ pub(crate) async fn pull_request(
         ),
         get::<api::RepositorySettings>(transport, Request::get(base.clone())),
         comments(transport, &base, number),
+        merge_rules(connector, repository, number, open),
     )?;
     let commit = format!("{base}/commits/{}", pull.head.sha);
     let (runs, statuses) = futures::try_join!(
@@ -115,16 +118,18 @@ pub(crate) async fn pull_request(
             fact("files", &pull.changed_files.to_string()),
         ]),
     ];
-    if pull.state == "open" && !pull.merged {
-        sections.push(Section::Merge(mergeability(&pull, &settings)));
-    }
     let owner = repository.split('/').next().unwrap_or_default();
-    sections.push(Section::Reviews(reviews_of(&pull, reviews, me.as_deref(), owner)));
-    let checks = runs
+    let reviews = reviews_of(&pull, reviews, me.as_deref(), owner);
+    let checks: Vec<Check> = runs
         .into_iter()
         .map(check)
         .chain(statuses.statuses.into_iter().map(status_check))
         .collect();
+    if open {
+        let merge = mergeability(&pull, &settings, rules.as_ref(), &reviews, &checks);
+        sections.push(Section::Merge(merge));
+    }
+    sections.push(Section::Reviews(reviews));
     sections.push(Section::Checks(checks));
     sections.push(Section::Discussion(comments));
     let validator = match (pull_etag, runs_etag, status_etag) {
@@ -307,17 +312,75 @@ fn fact(label: &str, value: &str) -> Fact {
     }
 }
 
-fn mergeability(pull: &api::Pull, settings: &api::RepositorySettings) -> Mergeability {
-    let status = match pull.mergeable_state.as_deref() {
+/// What GitHub says of pull request `number`'s merge box that REST does not: the base branch's
+/// rules (as anyone who can read the repository sees them), the review decision, whether the
+/// viewer may bypass the rules, the merge queue, the viewer's default method and the proposed
+/// messages. `None` when it is closed, or when GitHub cannot say (a token that may not ask, an
+/// older Enterprise Server): the merge box is then REST's alone.
+async fn merge_rules(
+    connector: &GitHubConnector,
+    repository: &str,
+    number: u64,
+    open: bool,
+) -> Result<Option<api::MergeRepository>> {
+    const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { viewerDefaultMergeMethod pullRequest(number: $number) { mergeStateStatus reviewDecision isInMergeQueue isMergeQueueEnabled viewerCanMergeAsAdmin squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH) squashBody: viewerMergeBodyText(mergeType: SQUASH) mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE) mergeBody: viewerMergeBodyText(mergeType: MERGE) reviewThreads(first: 100) { nodes { isResolved } } commits(last: 100) { totalCount nodes { commit { signature { isValid } } } } baseRef { refUpdateRule { requiredApprovingReviewCount requiredStatusCheckContexts requiresConversationResolution requiresSignatures } } } } }";
+    let Some((owner, name)) = repository.split_once('/').filter(|_| open) else {
+        return Ok(None);
+    };
+    let answer = connector
+        .read
+        .send(Request::new(Method::Post, connector.graphql()).json(serde_json::json!({
+            "query": QUERY,
+            "variables": { "owner": owner, "name": name, "number": number },
+        })))
+        .await;
+    let answer = match answer {
+        // Without quota or network nothing else reads either: say so.
+        Err(error @ (Error::RateLimited { .. } | Error::Unreachable(_))) => return Err(error),
+        answer => answer.and_then(|response| response.json::<api::MergeAnswer>()),
+    };
+    match answer {
+        Ok(answer) if answer.errors.is_empty() => Ok(answer.data.and_then(|data| data.repository)),
+        Ok(_) => {
+            tracing::debug!("the merge box's rules are not read: GitHub refused the query");
+            Ok(None)
+        }
+        Err(error) => {
+            tracing::debug!("the merge box's rules are not read: {error}");
+            Ok(None)
+        }
+    }
+}
+
+/// GitHub's merge box: REST's state, and with `rules` (GraphQL's answer) the rules it breaks
+/// and why, whether the viewer may bypass them, the merge queue, the viewer's default method
+/// first and the proposed messages.
+fn mergeability(
+    pull: &api::Pull,
+    settings: &api::RepositorySettings,
+    rules: Option<&api::MergeRepository>,
+    reviews: &[Review],
+    checks: &[Check],
+) -> Mergeability {
+    let graphql = rules.and_then(|rules| rules.pull_request.as_ref());
+    let state = pull
+        .mergeable_state
+        .clone()
+        .filter(|state| state != "unknown")
+        .or_else(|| graphql.and_then(|pull| pull.merge_state_status.as_deref().map(str::to_ascii_lowercase)));
+    let requirements = graphql.map_or_else(Vec::new, |graphql| {
+        requirements(pull, state.as_deref(), graphql, reviews, checks)
+    });
+    let status = match state.as_deref() {
         _ if pull.draft => MergeStatus::Draft,
         Some("clean" | "has_hooks") => MergeStatus::Clean,
         Some("unstable") => MergeStatus::Unstable,
         Some("behind") => MergeStatus::Behind,
         Some("dirty") => MergeStatus::Conflicts,
-        Some("blocked") => MergeStatus::Blocked("required reviews or checks are missing".to_owned()),
+        Some("blocked") => MergeStatus::Blocked(blocked_reason(&requirements)),
         _ => MergeStatus::Checking,
     };
-    let methods = [
+    let mut methods: Vec<MergeMethod> = [
         (settings.allow_merge_commit, MergeMethod::Merge),
         (settings.allow_squash_merge, MergeMethod::Squash),
         (settings.allow_rebase_merge, MergeMethod::Rebase),
@@ -325,17 +388,217 @@ fn mergeability(pull: &api::Pull, settings: &api::RepositorySettings) -> Mergeab
     .into_iter()
     .filter_map(|(allowed, method)| allowed.then_some(method))
     .collect();
+    let default = rules
+        .and_then(|rules| rules.viewer_default_merge_method.as_deref())
+        .and_then(method_of);
+    if let Some(at) = default.and_then(|default| methods.iter().position(|&method| method == default)) {
+        let default = methods.remove(at);
+        methods.insert(0, default);
+    }
+    let messages = graphql.map_or_else(Vec::new, |graphql| {
+        [
+            (MergeMethod::Squash, &graphql.squash_headline, &graphql.squash_body),
+            (MergeMethod::Merge, &graphql.merge_headline, &graphql.merge_body),
+        ]
+        .into_iter()
+        .filter(|(method, _, _)| methods.contains(method))
+        .filter_map(|(method, title, body)| {
+            let title = title.as_deref().filter(|title| !title.trim().is_empty())?;
+            let message = match body.as_deref().map(str::trim).filter(|body| !body.is_empty()) {
+                Some(body) => format!("{title}\n\n{body}"),
+                None => title.to_owned(),
+            };
+            Some(MergeMessage { method, message })
+        })
+        .collect()
+    });
     Mergeability {
         can_merge: matches!(status, MergeStatus::Clean | MergeStatus::Unstable),
-        can_bypass: false,
+        can_bypass: graphql.is_some_and(|graphql| graphql.viewer_can_merge_as_admin)
+            && matches!(status, MergeStatus::Blocked(_)),
         can_update_branch: status == MergeStatus::Behind,
         status,
         methods,
         head_sha: pull.head.sha.clone(),
         auto_merge: pull.auto_merge.is_some(),
-        queue: None,
+        queue: graphql
+            .filter(|graphql| graphql.is_merge_queue_enabled)
+            .map(|graphql| graphql.is_in_merge_queue),
         auto_merge_allowed: settings.allow_auto_merge,
+        requirements,
+        messages,
+        delete_branch: None,
     }
+}
+
+/// A method as GraphQL names it.
+fn method_of(name: &str) -> Option<MergeMethod> {
+    match name {
+        "MERGE" => Some(MergeMethod::Merge),
+        "SQUASH" => Some(MergeMethod::Squash),
+        "REBASE" => Some(MergeMethod::Rebase),
+        _ => None,
+    }
+}
+
+/// The base branch's rules and where the pull request stands on each: approvals, changes asked
+/// for, the required checks by name, conversations, signed commits, conflicts (`merge_state`:
+/// REST's, else GraphQL's; none said of a draft).
+fn requirements(
+    pull: &api::Pull,
+    merge_state: Option<&str>,
+    graphql: &api::MergePull,
+    reviews: &[Review],
+    checks: &[Check],
+) -> Vec<MergeRequirement> {
+    let rule = graphql.base_ref.as_ref().and_then(|base| base.ref_update_rule.as_ref());
+    let decision = graphql.review_decision.as_deref();
+    let state = |met: bool| if met { RuleState::Met } else { RuleState::Unmet };
+    let mut requirements = Vec::new();
+    let approved = reviews
+        .iter()
+        .filter(|review| review.state == ReviewState::Approved)
+        .count();
+    let have = u32::try_from(approved).unwrap_or(u32::MAX);
+    let need = rule.and_then(|rule| rule.required_approving_review_count).unwrap_or(0);
+    if need > 0 || decision.is_some() {
+        // GitHub's decision counts the approvals that count (code owners, the latest commit).
+        let met = match decision {
+            Some("REVIEW_REQUIRED") => false,
+            Some("APPROVED") => true,
+            _ => have >= need,
+        };
+        requirements.push(MergeRequirement::new(MergeRule::Approvals { have, need }, state(met)));
+    }
+    let asking: Vec<String> = reviews
+        .iter()
+        .filter(|review| review.state == ReviewState::ChangesRequested)
+        .map(|review| review.reviewer.clone())
+        .collect();
+    // GitHub may count a request for changes the reviews read do not show: unmet all the same.
+    if !asking.is_empty() || decision == Some("CHANGES_REQUESTED") {
+        requirements.push(MergeRequirement::new(
+            MergeRule::NoChangesRequested { by: asking },
+            RuleState::Unmet,
+        ));
+    }
+    if let Some(required) = rule
+        .map(|rule| &rule.required_status_check_contexts)
+        .filter(|names| !names.is_empty())
+    {
+        let (mut failed, mut pending) = (Vec::new(), Vec::new());
+        for name in required {
+            let check = checks.iter().find(|check| &check.name == name);
+            match check {
+                Some(check) if check.status != CheckStatus::Completed => pending.push(name.clone()),
+                None => pending.push(name.clone()),
+                Some(check) => {
+                    let passed = matches!(
+                        check.conclusion,
+                        Some(CheckConclusion::Success | CheckConclusion::Neutral | CheckConclusion::Skipped)
+                    );
+                    if !passed {
+                        failed.push(name.clone());
+                    }
+                }
+            }
+        }
+        let state = match (failed.is_empty(), pending.is_empty()) {
+            (false, _) => RuleState::Unmet,
+            (true, false) => RuleState::Pending,
+            (true, true) => RuleState::Met,
+        };
+        let total = u32::try_from(required.len()).unwrap_or(u32::MAX);
+        requirements.push(MergeRequirement::new(
+            MergeRule::RequiredChecks { total, failed, pending },
+            state,
+        ));
+    }
+    if rule.is_some_and(|rule| rule.requires_conversation_resolution)
+        && let Some(threads) = &graphql.review_threads
+    {
+        let unresolved = threads.nodes.iter().filter(|thread| !thread.is_resolved).count();
+        let unresolved = u32::try_from(unresolved).unwrap_or(u32::MAX);
+        requirements.push(MergeRequirement::new(
+            MergeRule::ResolvedConversations { unresolved },
+            state(unresolved == 0),
+        ));
+    }
+    // Every commit must be signed. The latest 100 are read: one unsigned among them is unmet;
+    // all signed is met only when they are all the pull request has, otherwise not said.
+    if rule.is_some_and(|rule| rule.requires_signatures)
+        && let Some(commits) = graphql.commits.as_ref().filter(|commits| !commits.nodes.is_empty())
+    {
+        let unsigned = commits.nodes.iter().any(|node| {
+            !node
+                .commit
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.is_valid)
+        });
+        let all_read = commits.total_count.is_none_or(|total| total <= commits.nodes.len());
+        if unsigned || all_read {
+            requirements.push(MergeRequirement::new(MergeRule::SignedCommits, state(!unsigned)));
+        }
+    }
+    let base = pull.base.name.clone();
+    match merge_state {
+        // GitHub does not say whether a draft has conflicts.
+        _ if pull.draft => {}
+        Some("draft" | "unknown") | None => {}
+        Some("dirty") => requirements.push(MergeRequirement::new(MergeRule::NoConflicts { base }, RuleState::Unmet)),
+        Some("behind") => requirements.push(MergeRequirement::new(MergeRule::UpToDate { base }, RuleState::Unmet)),
+        Some(_) => requirements.push(MergeRequirement::new(MergeRule::NoConflicts { base }, RuleState::Met)),
+    }
+    requirements
+}
+
+/// Why a merge is blocked, from the rules it breaks (changes asked for first: they need work);
+/// GitHub's own words when it says no more.
+fn blocked_reason(requirements: &[MergeRequirement]) -> String {
+    let mut reasons: Vec<String> = Vec::new();
+    let unmet = |wanted: fn(&MergeRule) -> bool| {
+        requirements
+            .iter()
+            .filter(move |requirement| requirement.state != RuleState::Met && wanted(&requirement.rule))
+    };
+    for requirement in unmet(|rule| matches!(rule, MergeRule::NoChangesRequested { .. })) {
+        if let MergeRule::NoChangesRequested { by } = &requirement.rule {
+            reasons.push(match by.as_slice() {
+                [] => "changes were requested".to_owned(),
+                [one] => format!("{one} asked for changes"),
+                many => format!("{} asked for changes", many.join(", ")),
+            });
+        }
+    }
+    for requirement in unmet(|rule| !matches!(rule, MergeRule::NoChangesRequested { .. })) {
+        reasons.push(match &requirement.rule {
+            MergeRule::Approvals { have, need } if need > have => match need - have {
+                1 => "1 more approval needed".to_owned(),
+                more => format!("{more} more approvals needed"),
+            },
+            MergeRule::Approvals { .. } => "a review is required".to_owned(),
+            MergeRule::RequiredChecks { failed, .. } if !failed.is_empty() => match failed.as_slice() {
+                [one] => format!("the required check {one} failed"),
+                many => format!("{} required checks failed", many.len()),
+            },
+            MergeRule::ResolvedConversations { unresolved: 1 } => "1 conversation not resolved".to_owned(),
+            MergeRule::ResolvedConversations { unresolved } => format!("{unresolved} conversations not resolved"),
+            MergeRule::SignedCommits => "commits must be signed".to_owned(),
+            _ => continue,
+        });
+    }
+    if reasons.is_empty() {
+        // Running required checks block too, but only until they pass.
+        if unmet(|rule| matches!(rule, MergeRule::RequiredChecks { .. }))
+            .next()
+            .is_some()
+        {
+            return "required checks are not done".to_owned();
+        }
+        return "required reviews or checks are missing".to_owned();
+    }
+    reasons.join("; ")
 }
 
 /// Each reviewer's latest review, then who is still asked (users, then teams of `owner` as

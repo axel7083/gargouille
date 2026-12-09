@@ -134,6 +134,7 @@ mod tests {
                     method: MergeMethod::Squash,
                     head_sha: "abc".into(),
                     message: None,
+                    delete_branch: None,
                 },
                 Action::RerunFailed { run_id: "1".into() },
             ],
@@ -176,7 +177,8 @@ mod tests {
                     actions: vec![Action::Merge {
                         method: MergeMethod::Squash,
                         head_sha: "abc".into(),
-                        message: None
+                        message: None,
+                        delete_branch: None,
                     }],
                     primary: true
                 },

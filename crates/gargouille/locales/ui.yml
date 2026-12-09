@@ -238,12 +238,14 @@ action.merge.squash:
   en: "Squash and merge"
 action.merge.rebase:
   en: "Rebase and merge"
+action.merge.bypass:
+  en: "%{label}, bypassing the rules"
 action.auto_merge.on:
   en: "Merge when ready"
 action.auto_merge.off:
   en: "Cancel merging when ready"
 action.queue.add:
-  en: "Add to the merge queue"
+  en: "Merge when ready"
 action.queue.remove:
   en: "Remove from the merge queue"
 action.update.merge:
@@ -264,6 +266,10 @@ action.ask.merge:
   en: "Merge %{reference}?"
 action.ask.merge_why:
   en: "Its changes go into its base branch, for everyone. This cannot be undone here."
+action.ask.merge_bypass_why:
+  en: "It does not follow the branch's rules: %{reason}. As an administrator, you may merge it anyway."
+action.merge_delete_branch:
+  en: "Delete the source branch"
 action.ask.auto_merge:
   en: "Merge %{reference} when it is ready?"
 action.ask.auto_merge_why:
@@ -490,6 +496,48 @@ merge.requirement.approved:
   en: "Approved by %{count}"
 merge.requirement.review_pending:
   en: Review requested
+merge.in_queue:
+  en: In the merge queue
+merge.rule.review_required:
+  en: A review is required
+merge.rule.approvals:
+  en: "%{have} of %{need} approvals"
+merge.rule.no_changes_requested:
+  en: No changes requested
+merge.rule.changes_requested_by:
+  en: "Changes requested by %{who}"
+merge.rule.required_checks_passed:
+  en: Required checks passed
+merge.rule.required_checks_running:
+  en: "Required checks running: %{count}"
+merge.rule.required_checks_failed:
+  en: "Required checks: %{names} failed"
+merge.rule.required_checks_failed_running:
+  en: "Required checks: %{names} failed, %{count} running"
+merge.rule.pipeline_passed:
+  en: The pipeline passed
+merge.rule.pipeline_running:
+  en: The pipeline is running
+merge.rule.pipeline_must_pass:
+  en: The pipeline must pass
+merge.rule.conversations_resolved:
+  en: Conversations resolved
+merge.rule.conversations_some:
+  en: Conversations to resolve
+merge.rule.conversations:
+  en: "Conversations to resolve: %{count}"
+merge.rule.signed:
+  en: Commits signed
+merge.rule.must_be_signed:
+  en: Commits must be signed
+merge.rule.no_conflicts:
+  en: "No conflicts with %{base}"
+merge.rule.conflicts:
+  en: "Conflicts with %{base}"
+merge.rule.up_to_date:
+  en: "Up to date with %{base}"
+merge.rule.behind:
+  en: "Behind %{base}"
 relation.fixes:
   en: fixes
 relation.closes:

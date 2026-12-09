@@ -126,10 +126,110 @@ pub struct Mergeability {
     /// the source said so had it allowed).
     #[serde(default = "allowed")]
     pub auto_merge_allowed: bool,
+    /// The rules the base branch sets for merging, and where the change stands on each (none
+    /// when the source cannot say).
+    #[serde(default)]
+    pub requirements: Vec<MergeRequirement>,
+    /// The commit message the source proposes for each method that writes one.
+    #[serde(default)]
+    pub messages: Vec<MergeMessage>,
+    /// Whether merging deletes the source branch by default, when the user may choose.
+    #[serde(default)]
+    pub delete_branch: Option<bool>,
 }
 
 fn allowed() -> bool {
     true
+}
+
+/// A rule the base branch sets for merging, and where the change stands on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeRequirement {
+    /// The rule.
+    pub rule: MergeRule,
+    /// Where the change stands on it.
+    pub state: RuleState,
+}
+
+impl MergeRequirement {
+    /// `rule`, in `state`.
+    #[must_use]
+    pub fn new(rule: MergeRule, state: RuleState) -> Self {
+        Self { rule, state }
+    }
+}
+
+/// A rule a change must follow to merge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "rule", rename_all = "snake_case")]
+pub enum MergeRule {
+    /// Approving reviews: how many it has, how many it needs (0: some, the source does not
+    /// say how many).
+    Approvals {
+        /// Approvals given.
+        have: u32,
+        /// Approvals needed.
+        need: u32,
+    },
+    /// No reviewer asks for changes; who does.
+    NoChangesRequested {
+        /// Who asks for changes.
+        by: Vec<String>,
+    },
+    /// The checks the branch requires, by name: those that failed, those not done yet.
+    RequiredChecks {
+        /// How many are required.
+        total: u32,
+        /// Those that failed.
+        failed: Vec<String>,
+        /// Those running, queued or not reported yet.
+        pending: Vec<String>,
+    },
+    /// The pipeline must succeed.
+    Pipeline,
+    /// Every conversation resolved; how many are not.
+    ResolvedConversations {
+        /// Conversations not resolved.
+        unresolved: u32,
+    },
+    /// Signed commits.
+    SignedCommits,
+    /// No conflicts with the base branch.
+    NoConflicts {
+        /// The base branch.
+        base: String,
+    },
+    /// Up to date with the base branch.
+    UpToDate {
+        /// The base branch.
+        base: String,
+    },
+    /// Another rule, as the source words it.
+    Other {
+        /// What the source says.
+        reason: String,
+    },
+}
+
+/// Where a change stands on a rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleState {
+    /// It follows it.
+    Met,
+    /// Not yet: something it waits on is running.
+    Pending,
+    /// It does not.
+    Unmet,
+}
+
+/// The commit message a source proposes for merging with a method.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeMessage {
+    /// The method.
+    pub method: crate::MergeMethod,
+    /// The message: its title, a blank line, its body.
+    pub message: String,
 }
 
 /// Where a change stands for merging.
@@ -260,6 +360,29 @@ mod tests {
         let json = serde_json::to_value(&section).unwrap();
         assert_eq!(json["section"], "facts");
         assert_eq!(serde_json::from_value::<Section>(json).unwrap(), section);
+    }
+
+    #[test]
+    fn details_cached_before_the_merge_rules_were_read_still_read() {
+        let json = serde_json::json!({
+            "status": {"status": "clean"}, "can_merge": true, "can_bypass": false,
+            "can_update_branch": false, "methods": ["squash"], "head_sha": "abc",
+            "auto_merge": false, "queue": null
+        });
+        let merge: Mergeability = serde_json::from_value(json).unwrap();
+        assert!(merge.requirements.is_empty() && merge.messages.is_empty());
+        assert_eq!(merge.delete_branch, None);
+    }
+
+    #[test]
+    fn a_requirement_serializes_with_its_rule() {
+        let requirement = MergeRequirement::new(MergeRule::Approvals { have: 1, need: 2 }, RuleState::Unmet);
+        let json = serde_json::to_value(&requirement).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"rule": {"rule": "approvals", "have": 1, "need": 2}, "state": "unmet"})
+        );
+        assert_eq!(serde_json::from_value::<MergeRequirement>(json).unwrap(), requirement);
     }
 
     #[test]

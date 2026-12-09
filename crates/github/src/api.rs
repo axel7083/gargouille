@@ -280,3 +280,92 @@ pub(crate) struct ClosingChange {
 pub(crate) struct ClosingChangeRepository {
     pub name_with_owner: String,
 }
+
+/// The answer to the query of what a pull request's merge box needs that REST does not say.
+#[derive(Debug, Deserialize)]
+pub(crate) struct MergeAnswer {
+    pub data: Option<MergeData>,
+    #[serde(default)]
+    pub errors: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct MergeData {
+    pub repository: Option<MergeRepository>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MergeRepository {
+    pub viewer_default_merge_method: Option<String>,
+    pub pull_request: Option<MergePull>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MergePull {
+    pub merge_state_status: Option<String>,
+    pub review_decision: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub is_in_merge_queue: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub is_merge_queue_enabled: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub viewer_can_merge_as_admin: bool,
+    pub squash_headline: Option<String>,
+    pub squash_body: Option<String>,
+    pub merge_headline: Option<String>,
+    pub merge_body: Option<String>,
+    pub review_threads: Option<Nodes<Thread>>,
+    pub commits: Option<Nodes<CommitNode>>,
+    pub base_ref: Option<BaseRef>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Nodes<T> {
+    pub nodes: Vec<T>,
+    /// How many there are, when asked: more than `nodes` when not all were read.
+    #[serde(default, rename = "totalCount")]
+    pub total_count: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Thread {
+    pub is_resolved: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct CommitNode {
+    pub commit: SignedCommit,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SignedCommit {
+    pub signature: Option<Signature>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Signature {
+    pub is_valid: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BaseRef {
+    pub ref_update_rule: Option<RefUpdateRule>,
+}
+
+/// The base branch's rules, as anyone who can read the repository sees them.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RefUpdateRule {
+    pub required_approving_review_count: Option<u32>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub required_status_check_contexts: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub requires_conversation_resolution: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub requires_signatures: bool,
+}

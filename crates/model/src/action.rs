@@ -37,6 +37,10 @@ pub enum Action {
         head_sha: String,
         /// The merge commit's message, when the user edited it.
         message: Option<String>,
+        /// Whether to delete the source branch once merged, when the user chose; `None` leaves
+        /// it to the source's setting. Left out when `None`: a merge reads as it did before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delete_branch: Option<bool>,
     },
     /// Turn merging when the checks pass on or off.
     AutoMerge {
@@ -189,6 +193,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_merge_without_a_branch_choice_serializes_as_before() {
+        let merge = Action::Merge {
+            method: MergeMethod::Squash,
+            head_sha: "abc".into(),
+            message: None,
+            delete_branch: None,
+        };
+        let json = serde_json::to_value(&merge).unwrap();
+        assert!(
+            json.get("delete_branch").is_none(),
+            "what fingerprints briefs is unchanged"
+        );
+        assert_eq!(serde_json::from_value::<Action>(json).unwrap(), merge);
+    }
+
+    #[test]
     fn the_name_is_the_serialized_tag() {
         let actions = [
             Action::MarkDone,
@@ -197,6 +217,7 @@ mod tests {
                 method: MergeMethod::Squash,
                 head_sha: "abc".into(),
                 message: None,
+                delete_branch: None,
             },
             Action::RerunFailed { run_id: "1".into() },
             Action::AssignToMe,

@@ -1,8 +1,8 @@
 //! A merge request's or an issue's details, as sections.
 
 use gargouille_model::{
-    Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, ItemKey, Link, MergeMethod, MergeStatus,
-    Mergeability, Relation, Review, ReviewState, Section, Timestamp,
+    Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, ItemKey, Link, MergeMethod, MergeRequirement,
+    MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, RuleState, Section, Timestamp,
 };
 use gargouille_source::http::{Request, Transport};
 use gargouille_source::{Error, Fetched, Result};
@@ -40,14 +40,20 @@ pub(crate) async fn merge_request(
         facts.push(fact("changes", &request.changes_count));
     }
     let mut sections = vec![Section::Description(request.description.clone()), Section::Facts(facts)];
-    if request.state == "opened" {
-        sections.push(Section::Merge(mergeability(&request, &settings)));
-    }
     let by_me = request
         .author
         .as_ref()
         .is_some_and(|author| me.is_some_and(|me| me.eq_ignore_ascii_case(&author.username)));
-    sections.push(Section::Reviews(reviews(reviewers, rules, &notes, me, by_me)));
+    let shown_reviews = reviews(reviewers, rules, &notes, me, by_me);
+    if request.state == "opened" {
+        let (approvals, in_train) = futures::try_join!(
+            approvals(transport, &base, &request),
+            in_train(transport, &project, iid, &settings),
+        )?;
+        let merge = mergeability(&request, &settings, approvals.as_ref(), in_train, &shown_reviews);
+        sections.push(Section::Merge(merge));
+    }
+    sections.push(Section::Reviews(shown_reviews));
     sections.push(Section::Checks(
         request.head_pipeline.into_iter().map(pipeline).collect(),
     ));
@@ -157,6 +163,51 @@ pub(crate) async fn issue(transport: &dyn Transport, host: &str, project: &str, 
     Ok(sections)
 }
 
+/// The approvals of a merge request waiting on them; `None` otherwise, or when GitLab does not
+/// say (the merge box then says only that it needs approval).
+async fn approvals(
+    transport: &dyn Transport,
+    base: &str,
+    request: &api::MergeRequest,
+) -> Result<Option<api::MergeApprovals>> {
+    if request.detailed_merge_status != "not_approved" {
+        return Ok(None);
+    }
+    match get::<api::MergeApprovals>(transport, Request::get(format!("{base}/approvals"))).await {
+        Ok(approvals) => Ok(Some(approvals)),
+        Err(error @ (Error::RateLimited { .. } | Error::Unreachable(_))) => Err(error),
+        Err(error) => {
+            tracing::debug!("a merge request's approvals are not read: {error}");
+            Ok(None)
+        }
+    }
+}
+
+/// Whether merge request `iid` is on its project's merge train; `None` where the project has
+/// none.
+async fn in_train(
+    transport: &dyn Transport,
+    project: &str,
+    iid: u64,
+    settings: &api::ProjectSettings,
+) -> Result<Option<bool>> {
+    if !settings.merge_trains_enabled {
+        return Ok(None);
+    }
+    match transport
+        .send(Request::get(format!("{project}/merge_trains/merge_requests/{iid}")))
+        .await
+    {
+        Ok(_) => Ok(Some(true)),
+        Err(Error::NotFound) => Ok(Some(false)),
+        Err(error @ (Error::RateLimited { .. } | Error::Unreachable(_))) => Err(error),
+        Err(error) => {
+            tracing::debug!("whether a merge request is on its merge train is not read: {error}");
+            Ok(Some(false))
+        }
+    }
+}
+
 async fn get<T: serde::de::DeserializeOwned>(transport: &dyn Transport, request: Request) -> Result<T> {
     transport.send(request).await?.json()
 }
@@ -198,31 +249,128 @@ fn fact(label: &str, value: &str) -> Fact {
     }
 }
 
-/// GitLab's merge widget as a merge box: what blocks it, the methods the project's squash option
-/// allows (a checkbox there, a method here), auto-merge.
-fn mergeability(request: &api::MergeRequest, settings: &api::ProjectSettings) -> Mergeability {
+/// Where merge request `request` stands, from its `detailed_merge_status`, and the rule it
+/// breaks: how many approvals it lacks, who asks for changes.
+fn status_and_rules(
+    request: &api::MergeRequest,
+    approvals: Option<&api::MergeApprovals>,
+    reviews: &[Review],
+    base: &str,
+) -> (MergeStatus, Vec<MergeRequirement>) {
+    let base = base.to_owned();
+    let mut requirements = Vec::new();
+    let mut unmet = |rule: MergeRule, state: RuleState| requirements.push(MergeRequirement::new(rule, state));
     let blocked = |reason: &str| MergeStatus::Blocked(reason.to_owned());
     let status = match request.detailed_merge_status.as_str() {
         _ if request.draft => MergeStatus::Draft,
         "mergeable" => MergeStatus::Clean,
-        "conflict" | "broken_status" => MergeStatus::Conflicts,
+        "conflict" | "broken_status" => {
+            unmet(MergeRule::NoConflicts { base: base.clone() }, RuleState::Unmet);
+            MergeStatus::Conflicts
+        }
         "draft_status" => MergeStatus::Draft,
-        "need_rebase" => MergeStatus::Behind,
+        "need_rebase" => {
+            unmet(MergeRule::UpToDate { base: base.clone() }, RuleState::Unmet);
+            MergeStatus::Behind
+        }
         "checking" | "unchecked" | "preparing" | "approvals_syncing" | "" => MergeStatus::Checking,
-        "not_approved" => blocked("it needs approval"),
-        "requested_changes" => blocked("changes were requested"),
-        "discussions_not_resolved" => blocked("threads are not resolved"),
-        "ci_must_pass" => blocked("the pipeline must succeed"),
-        "ci_still_running" => blocked("the pipeline is still running"),
-        _ => blocked("the project's rules are not met"),
+        "not_approved" => {
+            // What the rules still need: an approver who counts for no rule left counts for none.
+            let (have, need, left) = approvals.map_or((0, 0, 0), |approvals| {
+                let have = approvals.approvals_required.saturating_sub(approvals.approvals_left);
+                (have, approvals.approvals_required, approvals.approvals_left)
+            });
+            unmet(MergeRule::Approvals { have, need }, RuleState::Unmet);
+            match left {
+                0 => blocked("it needs approval"),
+                1 => blocked("1 more approval needed"),
+                more => MergeStatus::Blocked(format!("{more} more approvals needed")),
+            }
+        }
+        "requested_changes" => {
+            let by: Vec<String> = reviews
+                .iter()
+                .filter(|review| review.state == ReviewState::ChangesRequested)
+                .map(|review| review.reviewer.clone())
+                .collect();
+            let reason = match by.as_slice() {
+                [] => "changes were requested".to_owned(),
+                by => format!("{} asked for changes", by.join(", ")),
+            };
+            unmet(MergeRule::NoChangesRequested { by }, RuleState::Unmet);
+            MergeStatus::Blocked(reason)
+        }
+        "discussions_not_resolved" => {
+            // GitLab says that some are not, not how many.
+            unmet(MergeRule::ResolvedConversations { unresolved: 0 }, RuleState::Unmet);
+            blocked("threads are not resolved")
+        }
+        "ci_must_pass" => {
+            unmet(MergeRule::Pipeline, RuleState::Unmet);
+            blocked("the pipeline must succeed")
+        }
+        "ci_still_running" => {
+            unmet(MergeRule::Pipeline, RuleState::Pending);
+            blocked("the pipeline is still running")
+        }
+        other => {
+            let reason = match other {
+                "merge_request_blocked" => "another merge request must merge first",
+                "jira_association_missing" => "its title or description must name a Jira issue",
+                "external_status_checks" => "external status checks must pass",
+                "security_policy_violations" => "security policies are not met",
+                "locked_paths" | "locked_lfs_files" => "it changes locked files",
+                "title_regex" => "its title does not follow the project's pattern",
+                "merge_time" => "it cannot merge before its set time",
+                "commits_status" => "its source branch has no commits",
+                "not_open" => "it is not open",
+                _ => "the project's rules are not met",
+            };
+            unmet(
+                MergeRule::Other {
+                    reason: reason.to_owned(),
+                },
+                RuleState::Unmet,
+            );
+            blocked(reason)
+        }
     };
+    (status, requirements)
+}
+
+/// GitLab's merge widget as a merge box: what blocks it (the rule it breaks, how many approvals
+/// it lacks), the methods the project's squash option allows (a checkbox there, a method here,
+/// the merge request's own choice first), auto-merge, the merge train, and whether the source
+/// branch goes once merged.
+fn mergeability(
+    request: &api::MergeRequest,
+    settings: &api::ProjectSettings,
+    approvals: Option<&api::MergeApprovals>,
+    in_train: Option<bool>,
+    reviews: &[Review],
+) -> Mergeability {
+    let base = request.target_branch.clone();
+    let (status, mut requirements) = status_and_rules(request, approvals, reviews, &base);
+    if !request.has_conflicts
+        && !matches!(
+            status,
+            MergeStatus::Conflicts | MergeStatus::Draft | MergeStatus::Checking
+        )
+    {
+        requirements.push(MergeRequirement::new(MergeRule::NoConflicts { base }, RuleState::Met));
+    }
+    let squash = request.squash_on_merge.unwrap_or(request.squash);
     let methods = match settings.squash_option.as_str() {
         "never" => vec![MergeMethod::Merge],
         "always" => vec![MergeMethod::Squash],
-        _ if request.squash => vec![MergeMethod::Squash, MergeMethod::Merge],
+        _ if squash => vec![MergeMethod::Squash, MergeMethod::Merge],
         _ => vec![MergeMethod::Merge, MergeMethod::Squash],
     };
     let can_merge = request.user.as_ref().is_some_and(|user| user.can_merge);
+    let delete_branch = request
+        .force_remove_source_branch
+        .or(settings.remove_source_branch_after_merge)
+        .unwrap_or(false);
     Mergeability {
         can_merge: can_merge && status == MergeStatus::Clean,
         can_bypass: false,
@@ -231,8 +379,14 @@ fn mergeability(request: &api::MergeRequest, settings: &api::ProjectSettings) ->
         methods,
         head_sha: request.sha.clone(),
         auto_merge: request.merge_when_pipeline_succeeds || request.auto_merge_enabled,
-        queue: None,
+        // Merging when ready on a train project waits for the train: queued, and cancelled
+        // as the train is left.
+        queue: in_train.map(|on_train| on_train || request.merge_when_pipeline_succeeds || request.auto_merge_enabled),
         auto_merge_allowed: true,
+        requirements,
+        // GitLab writes its template's message when none is given; the API does not show it.
+        messages: Vec::new(),
+        delete_branch: Some(delete_branch),
     }
 }
 

@@ -13,7 +13,8 @@ use crate::GitHubConnector;
 
 /// The actions of `item` with `sections`: done, a comment; while open, assigning it to me; on
 /// an issue, closing it (with each change that closes it); on a pull request, its merge box's
-/// (merge with each allowed method for the head commit shown, merge when ready where the
+/// (merge with each allowed method for the head commit shown, or join the merge queue where
+/// the base branch has one; merge when ready where the
 /// repository allows it, update the branch, ready for review), asking for a review (whom is the
 /// user's choice: offered with an empty reviewer) and a rerun per failed Actions run.
 pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
@@ -38,14 +39,22 @@ pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
     if let Some(merge) = merge {
         if merge.status == MergeStatus::Draft {
             actions.push(Action::ReadyForReview);
+        } else if let Some(in_queue) = merge.queue {
+            // The queue merges: joining it is merging when ready.
+            actions.push(Action::MergeQueue { add: !in_queue });
         } else {
             actions.extend(merge.methods.iter().map(|&method| Action::Merge {
                 method,
                 head_sha: merge.head_sha.clone(),
                 message: None,
+                delete_branch: None,
             }));
         }
-        if merge.auto_merge {
+        // With a queue, merging when ready is joining it.
+        let queued = merge.queue.is_some() && merge.status != MergeStatus::Draft;
+        if queued {
+            // Offered above.
+        } else if merge.auto_merge {
             actions.push(Action::AutoMerge {
                 enable: false,
                 method: None,
@@ -139,10 +148,14 @@ pub(crate) async fn perform(connector: &GitHubConnector, target: &Target, action
             method,
             head_sha,
             message,
+            ..
         } => {
             let mut body = serde_json::json!({ "merge_method": method_name(*method), "sha": head_sha });
             if let Some(message) = message {
-                body["commit_message"] = message.clone().into();
+                // Its first line is the commit's title, the rest after a blank line its body.
+                let (title, rest) = message.split_once('\n').unwrap_or((message, ""));
+                body["commit_title"] = title.trim().into();
+                body["commit_message"] = rest.trim().into();
             }
             send(
                 connector,
@@ -167,33 +180,8 @@ pub(crate) async fn perform(connector: &GitHubConnector, target: &Target, action
             )
             .await?
         }
-        Action::ReadyForReview => {
-            let id = node_id(connector, &repo, number).await?;
-            mutation(
-                connector,
-                "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { clientMutationId } }",
-                serde_json::json!({ "id": id }),
-            )
-            .await?
-        }
-        Action::AutoMerge { enable: true, method } => {
-            let id = node_id(connector, &repo, number).await?;
-            let method = method.unwrap_or(MergeMethod::Merge);
-            mutation(
-                connector,
-                "mutation($id: ID!, $method: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method}) { clientMutationId } }",
-                serde_json::json!({ "id": id, "method": method_name(method).to_ascii_uppercase() }),
-            )
-            .await?
-        }
-        Action::AutoMerge { enable: false, .. } => {
-            let id = node_id(connector, &repo, number).await?;
-            mutation(
-                connector,
-                "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }",
-                serde_json::json!({ "id": id }),
-            )
-            .await?
+        Action::ReadyForReview | Action::AutoMerge { .. } | Action::MergeQueue { .. } => {
+            pull_mutation(connector, &repo, number, action).await?
         }
         _ => return Err(Error::Unsupported),
     };
@@ -343,6 +331,39 @@ struct Login {
 #[derive(Debug, Deserialize)]
 struct NodeId {
     node_id: String,
+}
+
+/// Performs `action` on pull request `number` through GraphQL: what REST cannot do (ready for
+/// review, merge when ready, the merge queue).
+async fn pull_mutation(connector: &GitHubConnector, repo: &str, number: u64, action: &Action) -> Result<Response> {
+    let id = node_id(connector, repo, number).await?;
+    let (query, variables) = match action {
+        Action::ReadyForReview => (
+            "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { clientMutationId } }",
+            serde_json::json!({ "id": id }),
+        ),
+        Action::AutoMerge { enable: true, method } => (
+            "mutation($id: ID!, $method: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method}) { clientMutationId } }",
+            serde_json::json!({
+                "id": id,
+                "method": method_name(method.unwrap_or(MergeMethod::Merge)).to_ascii_uppercase(),
+            }),
+        ),
+        Action::AutoMerge { enable: false, .. } => (
+            "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }",
+            serde_json::json!({ "id": id }),
+        ),
+        Action::MergeQueue { add: true } => (
+            "mutation($id: ID!) { enqueuePullRequest(input: {pullRequestId: $id}) { clientMutationId } }",
+            serde_json::json!({ "id": id }),
+        ),
+        Action::MergeQueue { add: false } => (
+            "mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }",
+            serde_json::json!({ "id": id }),
+        ),
+        _ => return Err(Error::Unsupported),
+    };
+    mutation(connector, query, variables).await
 }
 
 /// The GraphQL id of pull request `number`.

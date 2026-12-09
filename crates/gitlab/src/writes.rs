@@ -43,14 +43,21 @@ pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
         Section::Merge(merge) => Some(merge),
         _ => None,
     }) {
-        if merge.status != MergeStatus::Draft {
+        // With a merge train, the train merges: joining it is merging when ready.
+        let train = merge.queue.filter(|_| merge.status != MergeStatus::Draft);
+        if let Some(on_train) = train {
+            actions.push(Action::MergeQueue { add: !on_train });
+        } else if merge.status != MergeStatus::Draft {
             actions.extend(merge.methods.iter().map(|&method| Action::Merge {
                 method,
                 head_sha: merge.head_sha.clone(),
                 message: None,
+                delete_branch: None,
             }));
         }
-        if merge.auto_merge {
+        if train.is_some() {
+            // Offered above.
+        } else if merge.auto_merge {
             actions.push(Action::AutoMerge {
                 enable: false,
                 method: None,
@@ -124,16 +131,20 @@ pub(crate) async fn perform(connector: &GitLabConnector, target: &Target, action
             method,
             head_sha,
             message,
+            delete_branch,
         } => {
-            let mut body = serde_json::json!({ "sha": head_sha, "squash": *method == MergeMethod::Squash });
+            let squash = *method == MergeMethod::Squash;
+            let mut body = serde_json::json!({ "sha": head_sha, "squash": squash });
             if let Some(message) = message {
-                // A squash's commit is the squash's; the merge commit is another one.
-                let field = if *method == MergeMethod::Squash {
+                let field = if squash {
                     "squash_commit_message"
                 } else {
                     "merge_commit_message"
                 };
                 body[field] = message.clone().into();
+            }
+            if let Some(delete) = delete_branch {
+                body["should_remove_source_branch"] = (*delete).into();
             }
             Request::new(Method::Put, change("merge")?).json(body)
         }
@@ -145,8 +156,14 @@ pub(crate) async fn perform(connector: &GitLabConnector, target: &Target, action
                 "merge_when_pipeline_succeeds": true,
             }))
         }
-        Action::AutoMerge { enable: false, .. } => {
+        Action::AutoMerge { enable: false, .. } | Action::MergeQueue { add: false } => {
             Request::new(Method::Post, change("cancel_merge_when_pipeline_succeeds")?)
+        }
+        // `auto_merge` since GitLab 17.11; `when_pipeline_succeeds` before.
+        Action::MergeQueue { add: true } => {
+            change("merge")?;
+            Request::new(Method::Post, format!("{project}/merge_trains/merge_requests/{iid}"))
+                .json(serde_json::json!({ "auto_merge": true, "when_pipeline_succeeds": true }))
         }
         Action::UpdateBranch { rebase: true } => Request::new(Method::Put, change("rebase")?),
         Action::RerunFailed { run_id } => {

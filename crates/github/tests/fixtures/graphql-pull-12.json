@@ -1,0 +1,28 @@
+{
+  "data": {
+    "repository": {
+      "viewerDefaultMergeMethod": "REBASE",
+      "pullRequest": {
+        "mergeStateStatus": "BLOCKED",
+        "reviewDecision": "CHANGES_REQUESTED",
+        "isInMergeQueue": false,
+        "isMergeQueueEnabled": false,
+        "viewerCanMergeAsAdmin": true,
+        "squashHeadline": "Add a cache (#12)",
+        "squashBody": "* Add a cache\n* Evict the oldest first",
+        "mergeHeadline": "Merge pull request #12 from acme/cache",
+        "mergeBody": "Add a cache",
+        "reviewThreads": { "nodes": [ { "isResolved": true }, { "isResolved": false } ] },
+        "commits": { "nodes": [ { "commit": { "signature": null } } ] },
+        "baseRef": {
+          "refUpdateRule": {
+            "requiredApprovingReviewCount": 2,
+            "requiredStatusCheckContexts": [ "lint", "test", "docs" ],
+            "requiresConversationResolution": true,
+            "requiresSignatures": true
+          }
+        }
+      }
+    }
+  }
+}

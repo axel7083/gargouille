@@ -343,6 +343,9 @@ fn mergeable_at(head: &str) -> Vec<Section> {
         auto_merge: false,
         queue: None,
         auto_merge_allowed: true,
+        requirements: Vec::new(),
+        messages: Vec::new(),
+        delete_branch: None,
     }));
     sections
 }
@@ -352,6 +355,7 @@ fn merge_at(head: &str) -> Action {
         method: gargouille_model::MergeMethod::Squash,
         head_sha: head.into(),
         message: None,
+        delete_branch: None,
     }
 }
 

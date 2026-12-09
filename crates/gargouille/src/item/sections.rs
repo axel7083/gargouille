@@ -6,8 +6,8 @@
 
 use gargouille_engine::Engine;
 use gargouille_model::{
-    Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemRef, ItemState, ItemType, Link, MergeStatus,
-    Mergeability, Relation, Review, Section, Timestamp,
+    Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemRef, ItemState, ItemType, Link, MergeRequirement,
+    MergeRule, MergeStatus, Mergeability, Relation, Review, RuleState, Section, Timestamp,
 };
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
@@ -320,19 +320,111 @@ pub(crate) fn merge_state(status: &MergeStatus) -> (CheckState, SharedString) {
 pub(crate) fn merge_shown(merge: &Mergeability, checks: Option<&[Check]>, reviews: Option<&[Review]>) -> MergeShown {
     let (state, title) = merge_state(&merge.status);
     let description = match &merge.status {
+        _ if merge.queue == Some(true) => Some(text("merge.in_queue")),
         MergeStatus::Blocked(reason) if !reason.trim().is_empty() => Some(reason.clone().into()),
         _ => None,
     };
     let mut requirements = Vec::new();
-    if let Some(checks) = checks.filter(|checks| !checks.is_empty()) {
-        requirements.push(checks_requirement(checks));
+    if merge.requirements.is_empty() {
+        // The source says no rules: what the item has stands for them.
+        if let Some(checks) = checks.filter(|checks| !checks.is_empty()) {
+            requirements.push(checks_requirement(checks));
+        }
+        requirements.extend(reviews.and_then(reviews_requirement));
+    } else {
+        requirements.extend(merge.requirements.iter().map(requirement_shown));
     }
-    requirements.extend(reviews.and_then(reviews_requirement));
     MergeShown {
         state,
         title,
         description,
         requirements,
+    }
+}
+
+/// A rule of the base branch as a line of the merge box: what it asks, in the state the change
+/// is in on it.
+fn requirement_shown(requirement: &MergeRequirement) -> (CheckState, SharedString) {
+    let state = match requirement.state {
+        RuleState::Met => CheckState::Success,
+        RuleState::Pending => CheckState::Pending,
+        RuleState::Unmet => CheckState::Failure,
+    };
+    let met = requirement.state == RuleState::Met;
+    let line = match &requirement.rule {
+        MergeRule::Approvals { have, need: 0 } if met => {
+            rust_i18n::t!("merge.requirement.approved", count = have).into_owned()
+        }
+        MergeRule::Approvals { need: 0, .. } => rust_i18n::t!("merge.rule.review_required").into_owned(),
+        MergeRule::Approvals { have, need } => {
+            rust_i18n::t!("merge.rule.approvals", have = have, need = need).into_owned()
+        }
+        MergeRule::NoChangesRequested { by } if by.is_empty() || met => rust_i18n::t!(if met {
+            "merge.rule.no_changes_requested"
+        } else {
+            "merge.requirement.changes_requested"
+        })
+        .into_owned(),
+        MergeRule::NoChangesRequested { by } => {
+            rust_i18n::t!("merge.rule.changes_requested_by", who = by.join(", ")).into_owned()
+        }
+        MergeRule::RequiredChecks { failed, pending, .. } => required_checks_line(failed, pending),
+        MergeRule::Pipeline => rust_i18n::t!(match requirement.state {
+            RuleState::Met => "merge.rule.pipeline_passed",
+            RuleState::Pending => "merge.rule.pipeline_running",
+            RuleState::Unmet => "merge.rule.pipeline_must_pass",
+        })
+        .into_owned(),
+        MergeRule::ResolvedConversations { .. } if met => {
+            rust_i18n::t!("merge.rule.conversations_resolved").into_owned()
+        }
+        MergeRule::ResolvedConversations { unresolved: 0 } => {
+            rust_i18n::t!("merge.rule.conversations_some").into_owned()
+        }
+        MergeRule::ResolvedConversations { unresolved } => {
+            rust_i18n::t!("merge.rule.conversations", count = unresolved).into_owned()
+        }
+        MergeRule::SignedCommits => rust_i18n::t!(if met {
+            "merge.rule.signed"
+        } else {
+            "merge.rule.must_be_signed"
+        })
+        .into_owned(),
+        MergeRule::NoConflicts { base } => rust_i18n::t!(
+            if met {
+                "merge.rule.no_conflicts"
+            } else {
+                "merge.rule.conflicts"
+            },
+            base = base
+        )
+        .into_owned(),
+        MergeRule::UpToDate { base } => rust_i18n::t!(
+            if met {
+                "merge.rule.up_to_date"
+            } else {
+                "merge.rule.behind"
+            },
+            base = base
+        )
+        .into_owned(),
+        MergeRule::Other { reason } => reason.clone(),
+    };
+    (state, line.into())
+}
+
+/// The required checks: those that failed by name, and how many are not done yet.
+fn required_checks_line(failed: &[String], pending: &[String]) -> String {
+    match (failed.is_empty(), pending.is_empty()) {
+        (true, true) => rust_i18n::t!("merge.rule.required_checks_passed").into_owned(),
+        (true, false) => rust_i18n::t!("merge.rule.required_checks_running", count = pending.len()).into_owned(),
+        (false, true) => rust_i18n::t!("merge.rule.required_checks_failed", names = failed.join(", ")).into_owned(),
+        (false, false) => rust_i18n::t!(
+            "merge.rule.required_checks_failed_running",
+            names = failed.join(", "),
+            count = pending.len()
+        )
+        .into_owned(),
     }
 }
 
@@ -735,6 +827,9 @@ mod tests {
             auto_merge: false,
             queue: None,
             auto_merge_allowed: true,
+            requirements: Vec::new(),
+            messages: Vec::new(),
+            delete_branch: None,
         }
     }
 

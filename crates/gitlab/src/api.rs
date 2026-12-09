@@ -78,6 +78,12 @@ pub(crate) struct MergeRequest {
     pub sha: String,
     #[serde(default, deserialize_with = "null_as_default")]
     pub squash: bool,
+    /// Whether it squashes when merged, the project's setting applied (GitLab 16.4+).
+    pub squash_on_merge: Option<bool>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub has_conflicts: bool,
+    /// The merge request's own "delete the source branch" choice; `null` leaves the project's.
+    pub force_remove_source_branch: Option<bool>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub merge_when_pipeline_succeeds: bool,
     #[serde(default, deserialize_with = "null_as_default")]
@@ -115,6 +121,20 @@ pub(crate) struct Job {
 pub(crate) struct ProjectSettings {
     #[serde(default, deserialize_with = "null_as_default")]
     pub squash_option: String,
+    /// Whether new merge requests delete their source branch once merged.
+    pub remove_source_branch_after_merge: Option<bool>,
+    /// Said only where merge trains exist (Premium).
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub merge_trains_enabled: bool,
+}
+
+/// A merge request's approvals.
+#[derive(Debug, Deserialize)]
+pub(crate) struct MergeApprovals {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub approvals_required: u32,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub approvals_left: u32,
 }
 
 /// A reviewer and where their review stands.

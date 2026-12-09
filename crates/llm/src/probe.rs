@@ -154,13 +154,7 @@ pub async fn probe(connect: &dyn Connect, url: &str, key: Option<&ApiKey>) -> Pr
 
 fn form<'a>(connect: &'a dyn Connect, url: &'a str, key: Option<&'a ApiKey>, form: ApiForm) -> BoxFuture<'a, FormTest> {
     Box::pin(async move {
-        let authorization = key.map(|key| match form {
-            ApiForm::OpenAi => Authorization::Bearer(key.expose().to_owned()),
-            ApiForm::Anthropic => Authorization::Header {
-                name: "x-api-key".to_owned(),
-                value: key.expose().to_owned(),
-            },
-        });
+        let authorization = key.map(|key| crate::authorization(form, key));
         let transport = match connect.connect(url, authorization) {
             Ok(transport) => transport,
             Err(error) => {

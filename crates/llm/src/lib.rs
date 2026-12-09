@@ -7,16 +7,32 @@
 //! each API form ([`ApiForm`]): the same URL may answer both, with other models in each (a
 //! company LiteLLM), so the two are kept apart.
 //!
-//! Nothing here calls a model yet. The crate never depends on gpui, and owns no runtime: the
-//! engine runs it.
+//! Gargouille's own model calls ([`complete()`]) go to a model API in either form, for one JSON
+//! value matching a schema ([`Schema`]), checked here ([`validate()`]) whatever the provider
+//! promises; every attempt is told ([`Attempt`]) for the store to record. Which model each role
+//! ([`Role`]) calls is in `providers.toml`'s `[models]` ([`Models`]). Generic wire formats only:
+//! OpenAI's chat completions and Anthropic's Messages, nothing of one vendor's beyond them.
+//!
+//! The crate never depends on gpui, and owns no runtime: the engine runs it, and gives its timer
+//! ([`Clock`]).
 
+mod call;
 mod config;
 mod file;
+mod models;
 mod probe;
+mod schema;
+
+pub use call::{
+    Attempt, Call, CallError, Called, Clock, Completion, DEFAULT_MAX_TOKENS, DEFAULT_TIMEOUT, MAX_TRIES, Mode, Outcome,
+    Prompt, Schema, authorization, complete,
+};
 
 pub use config::{PROVIDERS_VERSION, ProviderConfig, ProvidersConfig};
 pub use file::{NewProvider, ProvidersFile};
+pub use models::{ModelChoice, Models, Role};
 pub use probe::{ANTHROPIC_VERSION, Connect, FormTest, HttpConnect, ProviderTest, probe};
+pub use schema::validate;
 
 /// What can go wrong.
 #[derive(Debug, thiserror::Error)]

@@ -10,6 +10,32 @@
 | Update | `cargo xtask update-e2e`: version 0.0.1 and 0.0.2 are built, packaged and signed with the test key; 0.0.1 is installed and must refuse a package signed for another file, and one signed as another version than the manifest advertises; then `gargouille update --yes` must leave 0.0.2 installed ([updates](updates.md)) | macOS (CI job `update`, skipped for now: [#285](https://github.com/axel7083/gargouille/issues/285)); Windows (workflow `update-e2e.yml`, nightly and on demand) |
 | Flatpak | `cargo xtask flatpak`: the Flatpak builds, passes `flatpak-builder-lint` (manifest and repository), installs, and the installed app reports its version, `install Flatpak` and `updater off` ([packaging](packaging.md#the-flatpak)) | Linux (CI job `flatpak`) |
 
+## Model calls
+
+Gargouille's own model calls (`gargouille-llm`'s `complete`) are tested in both API forms on
+recorded responses (`crates/llm/src/call.rs`, `gargouille-source`'s `Replay`, a timer answering at
+once): the request each form sends, an answer and its tokens, a strict schema refused and the next
+mode asked (JSON mode, then the prompt), an answer not valid asked again once with what was wrong
+then refused, 429 and 5xx tried again with longer waits (a short `Retry-After` waited for, a long
+one ending the call), a refused key (401) not tried again, a model declining, an answer of another
+shape, no answer in time, and a key, whole or cut, never in an error. The schema check
+(`crates/llm/src/schema.rs`), `[models]` (`crates/llm/src/models.rs`), the store's `llm_calls` and
+`prices` (`crates/store/src/tests/llm_calls.rs`: one row per attempt, a cost computed once, spend
+per day at an offset) and the engine's calls (`crates/engine/src/tests/models.rs`: the role's model,
+its key, every attempt stored) have their own tests.
+
+A live run against a real provider with a real key is **opt-in only**: an example,
+`crates/llm/examples/live.rs`, that no test and no CI job runs. It costs a few tokens. The key is
+read from standard input (empty for a provider taking none, a local Ollama), never from an argument
+or the environment:
+
+```sh
+cargo run -p gargouille-llm --example live -- https://api.anthropic.com anthropic claude-haiku-5-5
+```
+
+The arguments are the provider's URL, the form (`openai` or `anthropic`) and the model. It prints
+each attempt's mode, outcome and tokens, then the answer.
+
 ## Pressing keys
 
 Press Enter and Space as a hand does: down, then up (`gargouille_ui::test_support::press`, or the

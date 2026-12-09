@@ -13,6 +13,7 @@
 //! The API is synchronous: the engine calls it from its runtime's blocking pool, never from a UI
 //! thread.
 
+mod llm_calls;
 mod read;
 mod sessions;
 mod worktrees;
@@ -24,6 +25,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use gargouille_model::Revision;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior};
 
+pub use llm_calls::{LlmCallRow, NewLlmCall, NewPrice, SpendRow};
 pub use read::{ConnectionRow, Details, EntryRow, FeedRow, Reader, Tier, UserState, WriteRow};
 pub use sessions::{NewSession, TERMINAL_OUTPUT_KEPT};
 pub use write::{FeedCursor, Origin, StillFailing, Writer};
@@ -51,6 +53,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../sql/user/0006.sql"),
     include_str!("../sql/user/0007.sql"),
     include_str!("../sql/user/0008.sql"),
+    include_str!("../sql/user/0009.sql"),
 ];
 const READERS: usize = 3;
 

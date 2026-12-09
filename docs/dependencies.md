@@ -22,7 +22,7 @@ outside it, such as a new major version or a new gpui-kit.
 | `base64` | `gargouille-update`: reading the minisign key id; `gargouille-agent`: images, audio and binary resources in prompts, as ACP sends them | The standard; the version the updater and reqwest already use |
 | `cargo-packager-updater` (git revision) | `gargouille-update`: checking, verifying and installing updates | Signed packages and signed versions ([decision](decisions/0004-updater.md)); pinned to a revision of its main branch for the version check |
 | `cargo_metadata` | `xtask`: the workspace's packages | Typed `cargo metadata`, maintained by the Rust tooling community |
-| `futures` | `gargouille-source`: boxed futures in the source traits; `gargouille-github`: concurrent reads; `gargouille-llm`: a provider's two API forms tested at once | rust-lang organisation |
+| `futures` | `gargouille-source`: boxed futures in the source traits; `gargouille-github`: concurrent reads; `gargouille-llm`: a provider's two API forms tested at once, a model's answer raced with its timeout | rust-lang organisation |
 | `jiff` (`std` only) | `gargouille-model`: the forges' RFC 3339 times | Already in the graph through gpui-component, same version. One publisher (BurntSushi, who also maintains `regex`) |
 | `keyring` | `gargouille-platform` on macOS and Windows: the Keychain and the Credential Manager | Two publishers; the standard cross-platform keyring |
 | `gpui-kit` (`=0.13.0`) | `gargouille-ui`: GPUI, its components, icons | The kit the app is built on. Pinned exactly: it pins `gpui-pre`, and a bump is reviewed by hand |
@@ -36,11 +36,11 @@ outside it, such as a new major version or a new gpui-kit.
 | `rusqlite` (bundled SQLite) | `gargouille-store`: the local database | Two publishers; bundles SQLite so every platform has the same version |
 | `rustix` (`process`), Unix only | `gargouille-agent`: signalling an agent's process group (`SIGTERM`, then `SIGKILL`), so that stopping it ends every process it started | Bytecode Alliance; a safe API over the system calls (no `unsafe` on our side, unlike `libc`). Already in the graph (async-io, tempfile): no new crate |
 | `rust-i18n` | `gargouille`: UI strings ([decision](decisions/0003-i18n.md)) | gpui-kit's own choice, maintained by Longbridge (gpui-component) |
-| `serde`, `serde_json` | Plain types, configuration, JSON columns, LLM providers' listings of models; `serde` in `gargouille` too: `ui.toml` | The standard |
+| `serde`, `serde_json` | Plain types, configuration, JSON columns, LLM providers' listings of models and model calls (requests, answers, the JSON schema an answer is checked against); `serde` in `gargouille` too: `ui.toml` | The standard |
 | `similar` (3) | `gargouille-ui`: the patch of a change an agent makes, and its counts | The standard Rust text diff, maintained by mitsuhiko (insta, minijinja). gpui-kit still uses 2, so both versions are in the graph |
 | `sha2` | `xtask`: checking the pinned Mesa build; `gargouille-store`: prompts' payloads stored once per content | RustCrypto |
 | `thiserror` | Error types of library crates | The standard derive for `std::error::Error` |
-| `tokio` | `gargouille-engine`: its runtime (network, timers, the blocking pool for SQLite); `gargouille-agent`: agent processes and their pipes, the grace periods when stopping them; `gargouille-source`'s tests: the HTTP client against servers on the loopback interface | tokio-rs organisation |
+| `tokio` | `gargouille-engine`: its runtime (network, timers, the blocking pool for SQLite); `gargouille-agent`: agent processes and their pipes, the grace periods when stopping them; `gargouille-source`'s tests: the HTTP client against servers on the loopback interface; `gargouille-llm`'s opt-in live test (a real model call) | tokio-rs organisation |
 | `tokio-util` (`compat`) | `gargouille-agent`: tokio's pipes as the futures I/O traits the ACP SDK reads and writes | tokio-rs organisation; already in the graph |
 | `toml` | `gargouille-engine`: `sources.toml`, `agents.toml`; `gargouille-llm`: `providers.toml`; `gargouille`: `ui.toml` | toml-rs organisation |
 | `toml_edit` | `gargouille-engine`: changing `sources.toml` from the settings, and `agents.toml`; `gargouille-llm`: `providers.toml`; while keeping the user's comments, order and spacing | toml-rs organisation, like `toml`; shares its parser and writer crates |

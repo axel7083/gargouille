@@ -4,7 +4,7 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div};
 
-use crate::tokens::{Space, Typography, TypographyExt as _};
+use crate::tokens::{Space, Typography, TypographyExt as _, Width};
 use crate::{Label, Separator};
 
 /// A control with what goes around it: a label above, a description or an error under it.
@@ -131,7 +131,7 @@ pub struct Form {
     style: StyleRefinement,
     id: ElementId,
     label: SharedString,
-    fields: Vec<Field>,
+    fields: Vec<AnyElement>,
     actions: Vec<AnyElement>,
 }
 
@@ -150,7 +150,14 @@ impl Form {
     /// Adds a field; repeat for several.
     #[must_use]
     pub fn field(mut self, field: Field) -> Self {
-        self.fields.push(field);
+        self.fields.push(field.into_any_element());
+        self
+    }
+
+    /// Adds fields side by side; repeat for several.
+    #[must_use]
+    pub fn row(mut self, row: FieldRow) -> Self {
+        self.fields.push(row.into_any_element());
         self
     }
 
@@ -188,18 +195,78 @@ impl Styled for Form {
     }
 }
 
-impl std::fmt::Debug for Field {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Field")
-            .field("id", &self.id)
-            .field("label", &self.label)
-            .finish_non_exhaustive()
+/// Several [`Field`]s side by side on one row of a [`Form`]: a project board's owner and number.
+/// Each keeps its own label, description and error.
+///
+/// They share the row's width, equally or by the share given to each ([`FieldRow::field_share`]);
+/// the widest share goes no narrower than [`Width::Field`], the others in proportion: in a narrow
+/// dialog, they wrap onto the next line.
+#[derive(IntoElement)]
+pub struct FieldRow {
+    style: StyleRefinement,
+    id: ElementId,
+    fields: Vec<(Field, f32)>,
+}
+
+impl FieldRow {
+    /// An empty row.
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            fields: Vec::new(),
+        }
+    }
+
+    /// Adds a field, taking an equal share of the row; repeat for several.
+    #[must_use]
+    pub fn field(self, field: Field) -> Self {
+        self.field_share(field, 1.)
+    }
+
+    /// Adds a field taking `share` of the row against the others' (2 for twice as wide as a
+    /// field of 1).
+    #[must_use]
+    pub fn field_share(mut self, field: Field, share: f32) -> Self {
+        self.fields.push((field, share.max(0.)));
+        self
     }
 }
 
-impl std::fmt::Debug for Form {
+impl RenderOnce for FieldRow {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+        let widest = self.fields.iter().map(|(_, share)| *share).fold(0., f32::max);
+        let fields = self.fields.into_iter().map(move |(field, share)| {
+            // Its basis and its growth both by its share, so the widths keep the shares: the
+            // widest share's basis is a field's narrowest, the others' a part of it. The row
+            // wraps when their bases no longer fit.
+            let part = if widest > 0. { share / widest } else { 1. };
+            let mut cell = div().min_w_0().flex_basis(Width::Field.times(part));
+            // flex_grow() only sets 1.
+            cell.style().flex_grow = Some(share);
+            cell.child(field)
+        });
+        (div()
+            .id(self.id)
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap(Space::Md)
+            .children(fields))
+        .refine_style(&style)
+    }
+}
+
+impl Styled for FieldRow {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl std::fmt::Debug for FieldRow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Form")
+        f.debug_struct("FieldRow")
             .field("id", &self.id)
             .field("fields", &self.fields.len())
             .finish_non_exhaustive()
@@ -272,6 +339,24 @@ impl std::fmt::Debug for FormSection {
         f.debug_struct("FormSection")
             .field("id", &self.id)
             .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Field")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Form {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Form")
+            .field("id", &self.id)
+            .field("fields", &self.fields.len())
             .finish_non_exhaustive()
     }
 }

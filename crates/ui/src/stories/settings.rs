@@ -23,8 +23,8 @@ use crate::samples;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{
     Button, ButtonVariant, ChoiceCard, Collapsible, DescriptionList, Dialog, DocumentHead, DropdownMenu, Field,
-    FormSection, IconName, IndexPath, Input, InputState, Item, ItemGroup, ItemMark, ItemSize, Label, Menu, MenuItem,
-    RadioGroup, SearchableVec, Select, SelectState, SidePanel, SidebarItem, SourceMark, Switch, Tab, TabBar,
+    FieldRow, FormSection, IconName, IndexPath, Input, InputState, Item, ItemGroup, ItemMark, ItemSize, Label, Menu,
+    MenuItem, RadioGroup, SearchableVec, Select, SelectState, SidePanel, SidebarItem, SourceMark, Switch, Tab, TabBar,
     TabVariant, Toggle, ToggleGroup,
 };
 
@@ -540,17 +540,14 @@ fn feed_add(window: &mut Window, cx: &mut App) -> AnyElement {
                     "What to read",
                 )))
                 .child(Field::new("feed-name-field", "Name").control(Input::new("feed-name-input", &name, "Name")))
-                // Side by side, drawn by hand: the catalogue has no multi-field row yet.
                 .child(
-                    div()
-                        .flex()
-                        .gap(Space::Md)
-                        .child(
-                            Field::new("feed-owner-field", "Project owner")
-                                .flex_1()
-                                .control(Input::new("feed-owner-input", &owner, "Project owner")),
-                        )
-                        .child(Field::new("feed-number-field", "Number").flex_1().control(Input::new(
+                    FieldRow::new("feed-board")
+                        .field(Field::new("feed-owner-field", "Project owner").control(Input::new(
+                            "feed-owner-input",
+                            &owner,
+                            "Project owner",
+                        )))
+                        .field(Field::new("feed-number-field", "Number").control(Input::new(
                             "feed-number-input",
                             &number,
                             "Project number",

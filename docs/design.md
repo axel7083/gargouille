@@ -123,6 +123,7 @@ in the view that owns the form; `gargouille-ui` re-exports those types.
 |---|---|---|---|
 | `Field` | A control with a label above, a description or an error under it | [Field](https://www.shadcn-svelte.com/docs/components/field) | required, error |
 | `FormSection` | A titled part of a form or a settings page: a quiet label with a rule to its right, then its body | [Field set](https://www.shadcn-svelte.com/docs/components/field) and its legend | a group named by its label |
+| `FieldRow` | Fields side by side on one row of a form: a board's owner and number | [Field](https://www.shadcn-svelte.com/docs/components/field) | equal shares or one per field; wraps when narrow |
 | `Form` | Fields one under the other, and the actions that submit them (the primary one last) | [Field](https://www.shadcn-svelte.com/docs/components/field) | |
 | `Input` | One line of text; an icon before, an element after | [Input](https://www.shadcn-svelte.com/docs/components/input), [Input Group](https://www.shadcn-svelte.com/docs/components/input-group) | placeholder, filled, disabled, cleanable; `Sm`, `Md`, `Lg` |
 | `Textarea` | Several lines of text | [Textarea](https://www.shadcn-svelte.com/docs/components/textarea) | disabled |

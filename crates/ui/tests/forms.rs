@@ -1,10 +1,11 @@
 //! Forms as assistive technology reads them, and as they lay out.
 
-use gargouille_ui::{FormSection, Label};
+use gargouille_ui::tokens::Width;
+use gargouille_ui::{Field, FieldRow, FormSection, Label};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{Context, Role, TestAppContext, Window};
+use gpui_kit::{Context, Role, TestAppContext, VisualTestContext, Window, div};
 
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -39,4 +40,65 @@ fn a_section_is_a_group_named_by_its_label(cx: &mut TestAppContext) {
             "a switch whose label is hidden is still named, once"
         );
     });
+}
+
+/// Two fields on a row `width` wide.
+struct Row {
+    width: Width,
+}
+
+impl Render for Row {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(self.width).child(
+            FieldRow::new("board")
+                .field(Field::new("owner", "Project owner").error(Some("Required".into())))
+                .field_share(Field::new("number", "Number").description("From the address."), 2.),
+        )
+    }
+}
+
+fn bounds(cx: &mut VisualTestContext, id: &'static str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds()
+    })
+}
+
+#[gpui_kit::test]
+fn fields_share_a_wide_row_by_their_shares(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Row { width: Width::Dialog });
+    let (owner, number) = (bounds(cx, "owner"), bounds(cx, "number"));
+    assert_eq!(owner.origin.y, number.origin.y, "side by side");
+    assert!(owner.origin.x < number.origin.x);
+    let ratio = number.size.width / owner.size.width;
+    assert!((ratio - 2.).abs() < 0.05, "a share of 2 is twice as wide: {ratio}");
+    cx.update(|window, _| {
+        assert!(
+            window
+                .find((gpui_kit::ElementId::from("owner"), "error"))
+                .bounds()
+                .size
+                .width
+                > gpui_kit::Pixels::ZERO,
+            "each keeps its error"
+        );
+        assert!(
+            window
+                .find((gpui_kit::ElementId::from("number"), "description"))
+                .bounds()
+                .size
+                .width
+                > gpui_kit::Pixels::ZERO,
+            "and its description"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn fields_wrap_on_a_narrow_row(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Row { width: Width::Sidebar });
+    let (owner, number) = (bounds(cx, "owner"), bounds(cx, "number"));
+    assert!(number.origin.y > owner.origin.y, "one under the other");
 }

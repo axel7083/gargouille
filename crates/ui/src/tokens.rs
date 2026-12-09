@@ -243,6 +243,8 @@ pub enum Width {
     Margin,
     /// A card shown on hover: what an item or a person is, at a glance: 360 px.
     HoverCard,
+    /// The narrowest a field sharing a row of a form gets: 160 px. Narrower, the fields wrap.
+    Field,
 }
 
 impl Width {
@@ -261,11 +263,18 @@ impl Width {
             Self::Reading => 760.,
             Self::Page => 1100.,
             Self::HoverCard => 360.,
+            Self::Field => 160.,
         })
     }
 }
 
 impl Width {
+    /// `factor` of the width: a field's part of [`Width::Field`] by its share.
+    #[must_use]
+    pub fn times(self, factor: f32) -> Rems {
+        rems(self.rems().0 * factor)
+    }
+
     /// A side panel `pixels` wide, as the user dragged it, in rems: kept between the narrowest
     /// ([`Width::Sidebar`]) and widest ([`Width::Sheet`]) a side panel may be.
     #[must_use]

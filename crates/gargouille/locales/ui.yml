@@ -1392,3 +1392,11 @@ brief.down:
   en: Bad brief
 brief.rated:
   en: Rating kept.
+inbox.group.needs-you:
+  en: Needs you
+inbox.group.handled:
+  en: Handled by the agent
+inbox.group.fyi:
+  en: For your information
+inbox.by_rules:
+  en: "rules: %{count}"

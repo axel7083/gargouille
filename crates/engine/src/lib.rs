@@ -789,7 +789,8 @@ impl Engine {
     }
 
     /// Moves `key` by hand to `care`, out of done, in one change: the user's verdict until its
-    /// source changes the item again. Moved to Needs me, its version counts as told: the user put
+    /// source changes the item again. A brief the model wrote putting it elsewhere is recorded as
+    /// corrected. Moved to Needs me, its version counts as told: the user put
     /// it there, no notification says so again. Done is [`Engine::mark_done`].
     pub fn move_to(&self, key: ItemKey, care: Care) -> Handle<()> {
         self.spawn(move |shared| {
@@ -797,10 +798,25 @@ impl Engine {
                 let ((), commit) = shared
                     .store(move |store| {
                         let version = store.read(|r| r.item(&key))?.map(|item| item.updated_at);
+                        // A brief the model wrote of it as it is, putting it elsewhere, is
+                        // corrected by the move.
+                        let to = match care {
+                            Care::NeedsMe => BriefGroup::NeedsYou,
+                            Care::Later => BriefGroup::Fyi,
+                            Care::Dismissed => BriefGroup::Handled,
+                        };
+                        let corrected = store.read(|r| r.brief(&key))?.filter(|brief| {
+                            brief.written.is_some()
+                                && version.is_some_and(|version| brief.version >= version)
+                                && brief.group.as_deref().is_some_and(|group| group != to.as_str())
+                        });
                         store.write(|w| {
                             let now = Timestamp::now();
                             w.reopen(&key)?;
                             w.set_care(&key, Some(care), now)?;
+                            if let Some(brief) = &corrected {
+                                w.record_outcome(brief.id, "corrected", Some(to.as_str()), now)?;
+                            }
                             if let (Care::NeedsMe, Some(version)) = (care, version) {
                                 w.record_notified(&key, version, gargouille_store::Tier::Interrupt, now)?;
                             }
@@ -823,6 +839,12 @@ impl Engine {
     /// actions, rated it, moved its item elsewhere. The change is published as its item's.
     pub fn record_outcome(&self, brief: i64, outcome: BriefOutcome) -> Handle<()> {
         self.spawn(move |shared| Box::pin(async move { briefs::record_outcome(&shared, brief, outcome).await }))
+    }
+
+    /// Whether items are briefed by a model: `providers.toml` gives the `brief` role one (its own,
+    /// or the default). Read anew at each call.
+    pub fn briefs_on(&self) -> Handle<bool> {
+        self.spawn(move |shared| Box::pin(async move { Ok(models::model(&shared, Role::Brief).await?.is_some()) }))
     }
 
     /// What the user did with brief `brief`, in order.

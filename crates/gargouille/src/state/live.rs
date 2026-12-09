@@ -231,9 +231,10 @@ impl LiveItems {
     }
 
     /// Takes the inbox's rows, as the bridge read them: an entity made for each new item, the
-    /// snapshot of each changed one replaced (its views notified), the items gone forgotten.
+    /// snapshot of each changed one replaced (its views notified), the items gone forgotten; each
+    /// in its group, sorted by the agent when `agent` ([`Group::sorted`]).
     /// `true` when items were learned or forgotten.
-    pub(super) fn set_rows(&self, rows: &[Row], cx: &mut App) -> bool {
+    pub(super) fn set_rows(&self, rows: &[Row], agent: bool, cx: &mut App) -> bool {
         let mut changed = Vec::new();
         let (learned, forgotten) = {
             let mut items = self.items.borrow_mut();
@@ -250,7 +251,7 @@ impl LiveItems {
                 }
                 order.push(row.key.clone());
                 let search = format!("{} {}", snapshot.reference, snapshot.title).to_lowercase();
-                let group = Group::of(row);
+                let group = Group::sorted(row, agent);
                 if let Some(known) = items.get_mut(&row.key) {
                     known.in_inbox = true;
                     known.done = row.done;
@@ -359,12 +360,12 @@ fn likeliest(found: Vec<Found>, known: impl Fn(&ItemKey) -> bool) -> Vec<(Range<
 
 /// The items of `items` (each with its lower-case reference and title, and its group in the
 /// inbox, in the inbox's order) matching `query`: those whose reference holds it, then those
-/// whose title does; each as the inbox groups them (needs the user, later, done); [`SUGGESTED`]
+/// whose title does; each in its group's rank ([`Group::suggestion_rank`]); [`SUGGESTED`]
 /// at most. An empty query suggests what is not done.
 fn suggest<'a>(query: &str, items: impl Iterator<Item = (&'a ItemKey, &'a str, Group)>) -> Vec<ItemKey> {
     let query = query.trim().to_lowercase();
     // (by reference, by title) × the inbox's groups
-    let mut tiers: [Vec<ItemKey>; 6] = Default::default();
+    let mut tiers: [Vec<ItemKey>; 2 * crate::inbox::GROUPS] = Default::default();
     for (key, search, group) in items {
         let (reference, _) = search.split_once(' ').unwrap_or((search, ""));
         let tier = if reference.contains(&query) {
@@ -374,7 +375,7 @@ fn suggest<'a>(query: &str, items: impl Iterator<Item = (&'a ItemKey, &'a str, G
         } else {
             continue;
         };
-        let tier = tier * Group::ALL.len() + group as usize;
+        let tier = tier * crate::inbox::GROUPS + group.suggestion_rank();
         if query.is_empty() && group == Group::Done {
             continue;
         }
@@ -446,6 +447,31 @@ mod tests {
             "nothing typed: what is not done"
         );
         assert_eq!(suggest("nothing", items.iter().copied()), Vec::<ItemKey>::new());
+    }
+
+    #[test]
+    fn sorted_by_the_agent_an_at_suggests_what_needs_you_then_what_is_worth_knowing_then_what_is_handled() {
+        let (one, two, three, four) = (
+            key("acme/widget", 1),
+            key("acme/widget", 2),
+            key("acme/widget", 3),
+            key("acme/widget", 4),
+        );
+        let items = [
+            (&one, "acme/widget#1 handled", Group::Handled),
+            (&two, "acme/widget#2 for your information", Group::Later),
+            (&three, "acme/widget#3 done", Group::Done),
+            (&four, "acme/widget#4 needs you", Group::NeedsMe),
+        ];
+        assert_eq!(
+            suggest("acme", items.iter().copied()),
+            [four.clone(), two.clone(), one.clone(), three.clone()]
+        );
+        assert_eq!(
+            suggest("", items.iter().copied()),
+            [four, two, one],
+            "nothing typed: not done"
+        );
     }
 
     #[test]

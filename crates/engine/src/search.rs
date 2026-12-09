@@ -413,6 +413,7 @@ mod tests {
             done: false,
             feeds: vec!["notifications".into()],
             by_me: false,
+            moved: false,
             brief: None,
         }
     }

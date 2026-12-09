@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use gargouille_engine::{Engine, Origin, Search};
+use gargouille_engine::{BriefGroup, Engine, Origin, Search};
 use gargouille_model::{Care, ItemKey, SourceIdentity};
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
@@ -41,22 +41,36 @@ pub const KEY_CONTEXT: &str = "Inbox";
 use crate::state::{Bridge, LiveQuery, Row};
 use crate::text;
 
-/// A group of the inbox, by care.
+/// A group of the inbox: by care, or, when a model briefs the items, as the agent sorted them
+/// ([`Group::sorted`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     /// What needs the user, not done.
     NeedsMe,
-    /// What can wait, not done.
+    /// Sorted by the agent: what needs nothing of the user (its brief says so, or the rules
+    /// dismissed it), not done.
+    Handled,
+    /// What can wait, not done; sorted by the agent, what is for the user's information.
     Later,
-    /// What is done, and what is not for the user.
+    /// What is done; without a model, what is not for the user too.
     Done,
 }
 
-impl Group {
-    /// The groups, in the list's order.
-    pub const ALL: [Self; 3] = [Self::NeedsMe, Self::Later, Self::Done];
+/// How many groups there are, at most.
+pub(crate) const GROUPS: usize = 4;
 
-    /// The group `row` is in.
+impl Group {
+    /// The groups, in the list's order: sorted by the agent (`agent`), or by care.
+    #[must_use]
+    pub fn order(agent: bool) -> &'static [Self] {
+        if agent {
+            &[Self::NeedsMe, Self::Handled, Self::Later, Self::Done]
+        } else {
+            &[Self::NeedsMe, Self::Later, Self::Done]
+        }
+    }
+
+    /// The group `row` is in, by care.
     #[must_use]
     pub fn of(row: &Row) -> Self {
         match row.care {
@@ -68,11 +82,44 @@ impl Group {
         }
     }
 
+    /// The group `row` is in: sorted by the agent (`agent`: a model briefs the items) or by care.
+    /// Sorted by the agent, what needs the user goes where its brief says, unless the user moved
+    /// it by hand; what the rules dismissed is handled.
+    #[must_use]
+    pub fn sorted(row: &Row, agent: bool) -> Self {
+        if !agent || row.done {
+            return Self::of(row);
+        }
+        match row.care {
+            Care::NeedsMe if row.moved => Self::NeedsMe,
+            Care::NeedsMe => match row.group {
+                Some(BriefGroup::Handled) => Self::Handled,
+                Some(BriefGroup::Fyi) => Self::Later,
+                Some(BriefGroup::NeedsYou) | None => Self::NeedsMe,
+            },
+            Care::Later => Self::Later,
+            Care::Dismissed => Self::Handled,
+        }
+    }
+
+    /// Where its items come in what `@` suggests: what needs the user, what is worth knowing,
+    /// what the agent handled, what is done.
+    #[must_use]
+    pub fn suggestion_rank(self) -> usize {
+        match self {
+            Self::NeedsMe => 0,
+            Self::Later => 1,
+            Self::Handled => 2,
+            Self::Done => 3,
+        }
+    }
+
     /// The care that puts an item not done in it; none for Done (done is marked, not a care).
+    /// Handled is what needs nothing now: later.
     fn care(self) -> Option<Care> {
         match self {
             Self::NeedsMe => Some(Care::NeedsMe),
-            Self::Later => Some(Care::Later),
+            Self::Later | Self::Handled => Some(Care::Later),
             Self::Done => None,
         }
     }
@@ -80,21 +127,39 @@ impl Group {
     fn id(self) -> &'static str {
         match self {
             Self::NeedsMe => "needs-me",
+            Self::Handled => "handled",
             Self::Later => "later",
             Self::Done => "done",
         }
     }
 
-    /// Whether it starts open: what is not done does, Done is folded.
-    fn opens(self) -> bool {
-        self != Self::Done
+    /// The translation key of its name, sorted by the agent (`agent`) or by care.
+    fn label_key(self, agent: bool) -> &'static str {
+        match (self, agent) {
+            (Self::NeedsMe, false) => "inbox.group.needs-me",
+            (Self::NeedsMe, true) => "inbox.group.needs-you",
+            (Self::Handled, _) => "inbox.group.handled",
+            (Self::Later, false) => "inbox.group.later",
+            (Self::Later, true) => "inbox.group.fyi",
+            (Self::Done, _) => "inbox.group.done",
+        }
+    }
+
+    /// Whether it starts open: what needs the user does; by care, what can wait too.
+    fn opens(self, agent: bool) -> bool {
+        match self {
+            Self::NeedsMe => true,
+            Self::Later => !agent,
+            Self::Handled | Self::Done => false,
+        }
     }
 }
 
-/// Whether `row` is drawn quieter: what is marked done. What is not for the user
-/// ([`Care::Dismissed`]) is in Done too but keeps its colour, so the two stay apart.
-fn muted(row: &Row) -> bool {
-    row.done
+/// Whether `row`, in `group`, is drawn quieter: what is marked done, and what the agent handled.
+/// What is not for the user ([`Care::Dismissed`]) is in Done too, by care, but keeps its colour,
+/// so the two stay apart.
+fn muted(row: &Row, group: Group) -> bool {
+    row.done || group == Group::Handled
 }
 
 /// How many rows of a group are drawn at first, and how many more each "Show more" draws: the
@@ -133,16 +198,18 @@ pub struct InboxView {
     searching: Option<Searching>,
     /// How many items of the whole inbox are in each group, searched or not: the counts of the
     /// header and the rail.
-    totals: [usize; 3],
+    totals: [usize; GROUPS],
     /// The sources' marks, by kind, for the rows.
     sources: Vec<SourceIdentity>,
     /// The rows of each group, as indices into the inbox's rows; computed when the inbox
     /// changes, never in `render`.
-    groups: [Vec<usize>; 3],
+    groups: [Vec<usize>; GROUPS],
     /// Which groups are open; only their rows are drawn.
-    open: [bool; 3],
+    open: [bool; GROUPS],
     /// How many rows of each group are drawn, newest first.
-    shown: [usize; 3],
+    shown: [usize; GROUPS],
+    /// The items are sorted by the agent: a model briefs them.
+    agent: bool,
     selected: Option<ItemKey>,
     /// The list's: one tab stop whose arrows move the selection through the open groups.
     focus: FocusHandle,
@@ -186,11 +253,12 @@ impl InboxView {
             engine,
             inbox,
             searching: None,
-            totals: [0; 3],
+            totals: [0; GROUPS],
             sources,
-            groups: [Vec::new(), Vec::new(), Vec::new()],
-            open: Group::ALL.map(Group::opens),
-            shown: [PAGE; 3],
+            groups: Default::default(),
+            open: [Group::NeedsMe, Group::Handled, Group::Later, Group::Done].map(|group| group.opens(false)),
+            shown: [PAGE; GROUPS],
+            agent: false,
             selected: None,
             focus: cx.focus_handle(),
             no_connections,
@@ -318,17 +386,25 @@ impl InboxView {
     }
 
     fn regroup(&mut self, cx: &mut Context<Self>) {
-        let mut totals = [0; 3];
+        let agent = self.inbox.read(cx).agent_sorted();
+        let mut totals = [0; GROUPS];
         for row in self.inbox.read(cx).rows() {
-            totals[Group::of(row) as usize] += 1;
+            totals[Group::sorted(row, agent) as usize] += 1;
         }
         self.totals = totals;
         let rows = self.live_query().read(cx).rows();
-        let mut groups = [Vec::new(), Vec::new(), Vec::new()];
+        let mut groups: [Vec<usize>; GROUPS] = Default::default();
         for (at, row) in rows.iter().enumerate() {
-            groups[Group::of(row) as usize].push(at);
+            groups[Group::sorted(row, agent) as usize].push(at);
         }
         self.groups = groups;
+        if agent != self.agent {
+            // Sorted anew: each group opens as it starts.
+            self.agent = agent;
+            for group in Group::order(true) {
+                self.open[*group as usize] = group.opens(agent);
+            }
+        }
     }
 
     /// How many items the list shows: every group's, folded or not.
@@ -336,20 +412,21 @@ impl InboxView {
         self.groups.iter().map(Vec::len).sum()
     }
 
-    /// Where the selected item is: its group, and its place in it.
+    /// Where the selected item is: its group's place in the list, and its place in it.
     fn selected_place(&self, rows: &[Row]) -> Option<(usize, usize)> {
         let selected = self.selected.as_ref()?;
-        self.groups.iter().enumerate().find_map(|(group, members)| {
-            members
+        Group::order(self.agent).iter().enumerate().find_map(|(shown, group)| {
+            self.groups[*group as usize]
                 .iter()
                 .position(|&at| rows.get(at).is_some_and(|row| &row.key == selected))
-                .map(|place| (group, place))
+                .map(|place| (shown, place))
         })
     }
 
-    /// The item at `place` in `group`, as the list holds it now.
-    fn key_at(&self, group: usize, place: usize, cx: &App) -> Option<ItemKey> {
-        let at = *self.groups.get(group)?.get(place)?;
+    /// The item at `place` in the group at `shown` in the list, as the list holds it now.
+    fn key_at(&self, shown: usize, place: usize, cx: &App) -> Option<ItemKey> {
+        let group = Group::order(self.agent).get(shown)?;
+        let at = *self.groups[*group as usize].get(place)?;
         self.live_query().read(cx).rows().get(at).map(|row| row.key.clone())
     }
 
@@ -363,7 +440,7 @@ impl InboxView {
             .rows()
             .iter()
             .find(|row| row.key == key)
-            .map(|row| (Group::of(row), row.done))
+            .map(|row| (Group::sorted(row, self.agent), row.done))
         else {
             return;
         };
@@ -378,7 +455,7 @@ impl InboxView {
         let selected = self.selected.as_ref() == Some(&row.key);
         let source = self.sources.iter().find(|source| source.id == row.key.kind()).copied();
         let weak = cx.entity().downgrade();
-        let (engine, group, done) = (Arc::clone(&self.engine), Group::of(row), row.done);
+        let (engine, group, done) = (Arc::clone(&self.engine), Group::sorted(row, self.agent), row.done);
         let menu_key = key.clone();
         ItemRow::new(ElementId::Name(id), row.item_type, row.state, row.title.clone())
             .when_some(source, ItemRow::source)
@@ -389,7 +466,7 @@ impl InboxView {
             })
             .selected(selected)
             .highlighted(selected && keyboard)
-            .muted(muted(row))
+            .muted(muted(row, group))
             .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
             .context_menu(move |_, _| {
                 let (view, open) = (weak.clone(), menu_key.clone());
@@ -471,6 +548,49 @@ fn run(call: gargouille_engine::Handle<()>, window: &mut Window, cx: &mut App) {
             }
         })
         .detach();
+}
+
+impl InboxView {
+    /// `group`, its `rows` drawn (none when folded), "Show more" when some are not, or
+    /// `trailing` at the end of its title.
+    fn render_group(
+        &self,
+        group: Group,
+        rows: &[Row],
+        trailing: Option<Label>,
+        keyboard: bool,
+        cx: &mut Context<Self>,
+    ) -> ListGroup {
+        let at = group as usize;
+        let count = self.groups[at].len();
+        let open = self.open[at];
+        // A folded group's rows are neither drawn nor built.
+        let views: Vec<_> = rows.iter().map(|row| self.render_row(row, keyboard, cx)).collect();
+        let hidden = count.saturating_sub(self.shown[at]);
+        let more = (open && hidden > 0).then(|| {
+            let label = rust_i18n::t!("inbox.more", count = hidden.min(PAGE)).into_owned();
+            Button::new(
+                ElementId::Name(format!("inbox-group-{}-more", group.id()).into()),
+                label,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .on_click(cx.listener(move |view, _, _, cx| view.show_more(group, cx)))
+        });
+        let part = ListGroup::new(
+            ElementId::Name(format!("inbox-group-{}", group.id()).into()),
+            text(group.label_key(self.agent)),
+        )
+        .count(count)
+        .open(open)
+        .on_toggle(cx.listener(move |view, open: &bool, _, cx| view.set_open(group, *open, cx)))
+        .rows(views);
+        match (more, trailing) {
+            (Some(more), _) => part.trailing(more),
+            (None, Some(trailing)) => part.trailing(trailing),
+            (None, None) => part,
+        }
+    }
 }
 
 impl Render for InboxView {
@@ -563,48 +683,34 @@ impl InboxView {
         let keyboard = ListBox::shows_focus(&self.focus, window);
         let selected = self.selected_place(inbox.rows());
         // Only the rows drawn are copied out of the list: the open groups', up to their page.
-        let drawn: [Vec<Row>; 3] = Group::ALL.map(|group| {
-            let at = group as usize;
-            if self.open[at] {
-                self.groups[at]
-                    .iter()
-                    .take(self.shown[at])
-                    .filter_map(|&row| inbox.rows().get(row).cloned())
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        });
+        let order = Group::order(self.agent);
+        let drawn: Vec<Vec<Row>> = order
+            .iter()
+            .map(|&group| {
+                let at = group as usize;
+                if self.open[at] {
+                    self.groups[at]
+                        .iter()
+                        .take(self.shown[at])
+                        .filter_map(|&row| inbox.rows().get(row).cloned())
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        // What the rules put in Handled, apart from what briefs did.
+        let by_rules = self.groups[Group::Handled as usize]
+            .iter()
+            .filter(|&&at| inbox.rows().get(at).is_some_and(|row| row.care == Care::Dismissed))
+            .count();
         let mut grouped = GroupedList::new("inbox-rows", text("inbox.list"));
-        for (group, rows) in Group::ALL.into_iter().zip(drawn) {
-            let at = group as usize;
-            let count = self.groups[at].len();
-            let open = self.open[at];
-            // A folded group's rows are neither drawn nor built.
-            let views: Vec<_> = rows.iter().map(|row| self.render_row(row, keyboard, cx)).collect();
-            let hidden = count.saturating_sub(self.shown[at]);
-            let more = (open && hidden > 0).then(|| {
-                let label = rust_i18n::t!("inbox.more", count = hidden.min(PAGE)).into_owned();
-                Button::new(
-                    ElementId::Name(format!("inbox-group-{}-more", group.id()).into()),
-                    label,
-                )
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
-                .on_click(cx.listener(move |view, _, _, cx| view.show_more(group, cx)))
+        for (&group, rows) in order.iter().zip(drawn) {
+            let trailing = (group == Group::Handled && by_rules > 0).then(|| {
+                Label::secondary(rust_i18n::t!("inbox.by_rules", count = by_rules).into_owned())
+                    .id("inbox-group-handled-rules")
             });
-            let mut part = ListGroup::new(
-                ElementId::Name(format!("inbox-group-{}", group.id()).into()),
-                text(&format!("inbox.group.{}", group.id())),
-            )
-            .count(count)
-            .open(open)
-            .on_toggle(cx.listener(move |view, open: &bool, _, cx| view.set_open(group, *open, cx)))
-            .rows(views);
-            if let Some(more) = more {
-                part = part.trailing(more);
-            }
-            grouped = grouped.group(part);
+            grouped = grouped.group(self.render_group(group, &rows, trailing, keyboard, cx));
         }
         div()
             .id("inbox")
@@ -647,8 +753,83 @@ mod tests {
             care,
             meta: SharedString::default(),
             brief: None,
+            group: None,
+            moved: false,
             done,
         }
+    }
+
+    fn briefed(care: Care, group: Option<BriefGroup>, moved: bool) -> Row {
+        Row {
+            group,
+            moved,
+            ..row(care, false)
+        }
+    }
+
+    #[test]
+    fn sorted_by_the_agent_the_briefs_group_wins_unless_the_user_moved_it() {
+        let sorted = |row: &Row| Group::sorted(row, true);
+        assert_eq!(sorted(&briefed(Care::NeedsMe, None, false)), Group::NeedsMe);
+        assert_eq!(
+            sorted(&briefed(Care::NeedsMe, Some(BriefGroup::NeedsYou), false)),
+            Group::NeedsMe
+        );
+        assert_eq!(
+            sorted(&briefed(Care::NeedsMe, Some(BriefGroup::Handled), false)),
+            Group::Handled
+        );
+        assert_eq!(
+            sorted(&briefed(Care::NeedsMe, Some(BriefGroup::Fyi), false)),
+            Group::Later,
+            "for your information"
+        );
+        assert_eq!(
+            sorted(&briefed(Care::NeedsMe, Some(BriefGroup::Handled), true)),
+            Group::NeedsMe,
+            "moved by hand: the user's verdict holds"
+        );
+        assert_eq!(sorted(&briefed(Care::Later, None, false)), Group::Later);
+        assert_eq!(
+            sorted(&briefed(Care::Dismissed, None, false)),
+            Group::Handled,
+            "dismissed by the rules: handled"
+        );
+        assert_eq!(sorted(&row(Care::NeedsMe, true)), Group::Done);
+        assert!(muted(&briefed(Care::Dismissed, None, false), Group::Handled));
+    }
+
+    #[test]
+    fn without_a_model_the_groups_are_the_cares() {
+        let classic = |row: &Row| Group::sorted(row, false);
+        assert_eq!(
+            classic(&briefed(Care::NeedsMe, Some(BriefGroup::Handled), false)),
+            Group::NeedsMe
+        );
+        assert_eq!(classic(&briefed(Care::Dismissed, None, false)), Group::Done);
+        assert_eq!(
+            Group::order(false),
+            [Group::NeedsMe, Group::Later, Group::Done].as_slice()
+        );
+        assert_eq!(
+            Group::order(true),
+            [Group::NeedsMe, Group::Handled, Group::Later, Group::Done].as_slice()
+        );
+        for agent in [false, true] {
+            for group in Group::order(agent) {
+                let key = group.label_key(agent);
+                assert_ne!(crate::text(key).as_ref(), key, "no text for {key}");
+            }
+        }
+        assert_eq!(crate::text(Group::NeedsMe.label_key(true)).as_ref(), "Needs you");
+        assert_eq!(
+            crate::text(Group::Handled.label_key(true)).as_ref(),
+            "Handled by the agent"
+        );
+        assert_eq!(
+            crate::text(Group::Later.label_key(true)).as_ref(),
+            "For your information"
+        );
     }
 
     #[test]
@@ -656,13 +837,16 @@ mod tests {
         let dismissed = row(Care::Dismissed, false);
         let done = row(Care::NeedsMe, true);
         assert_eq!((Group::of(&dismissed), Group::of(&done)), (Group::Done, Group::Done));
-        assert!(!muted(&dismissed), "not for the user: in Done, its normal colour");
-        assert!(muted(&done), "marked done: quieter");
         assert!(
-            muted(&row(Care::Dismissed, true)),
+            !muted(&dismissed, Group::Done),
+            "not for the user: in Done, its normal colour"
+        );
+        assert!(muted(&done, Group::Done), "marked done: quieter");
+        assert!(
+            muted(&row(Care::Dismissed, true), Group::Done),
             "a dismissed row marked done is muted"
         );
-        assert!(!muted(&row(Care::NeedsMe, false)));
-        assert!(!muted(&row(Care::Later, false)));
+        assert!(!muted(&row(Care::NeedsMe, false), Group::NeedsMe));
+        assert!(!muted(&row(Care::Later, false), Group::Later));
     }
 }

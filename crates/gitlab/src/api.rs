@@ -3,7 +3,7 @@
 use serde::{Deserialize, Deserializer};
 
 /// A field GitLab may send as `null` as well as leave out: both mean its default.
-fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(crate) fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Default + Deserialize<'de>,

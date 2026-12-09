@@ -1739,3 +1739,339 @@ fn merging_when_ready_on_a_train_project_is_queued_and_can_be_cancelled() {
     assert!(actions.contains(&Action::MergeQueue { add: false }), "{actions:?}");
     assert!(!actions.contains(&Action::MergeQueue { add: true }));
 }
+
+mod review {
+    use gargouille_model::{ChangeRange, FileStatus, Side};
+
+    use super::*;
+
+    const MR: &str = "/projects/acme%2Ftools%2Fcli/merge_requests/12";
+    const PROJECT: &str = "/projects/acme%2Ftools%2Fcli";
+    const BASE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const FIRST: &str = "1111111111111111111111111111111111111111";
+    const SECOND: &str = "2222222222222222222222222222222222222222";
+    const PARENT: &str = "0000000000000000000000000000000000000000";
+
+    /// The merge request, its commits and its discussions: what every range reads.
+    fn change(read: &Replay) {
+        read.on(Method::Get, MR, ok(fixture!("review-merge-request-12.json"), &[]))
+            .on(
+                Method::Get,
+                &format!("{MR}/commits"),
+                ok(fixture!("review-commits-12.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{MR}/discussions"),
+                ok(fixture!("review-discussions-12.json"), &[]),
+            );
+    }
+
+    #[test]
+    fn all_changes_are_the_diffs_with_the_commits_oldest_first_and_the_diff_threads() {
+        let (connector, read, _) = connector();
+        change(&read);
+        read.on(
+            Method::Get,
+            &format!("{MR}/diffs"),
+            ok(fixture!("review-diffs-12.json"), &[]),
+        );
+
+        let changes = block_on(connector.changes(&request(12), &ChangeRange::All)).unwrap();
+
+        assert_eq!((changes.base.as_str(), changes.head.as_str()), (BASE, SECOND));
+        let commits: Vec<_> = changes
+            .commits
+            .iter()
+            .map(|commit| (commit.short_sha(), commit.title.as_str()))
+            .collect();
+        assert_eq!(
+            commits,
+            [("1111111", "Release the reference"), ("2222222", "Add a test")]
+        );
+        let files: Vec<_> = changes
+            .files
+            .iter()
+            .map(|file| {
+                (
+                    file.path.as_str(),
+                    file.status,
+                    file.added,
+                    file.removed,
+                    file.patch.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("src/lib.rs", FileStatus::Modified, 2, 1, true),
+                ("src/new_name.rs", FileStatus::Renamed, 0, 0, false),
+                ("big.json", FileStatus::Added, 0, 0, false),
+            ]
+        );
+        assert_eq!(changes.files[1].old_path.as_deref(), Some("src/old_name.rs"));
+        assert_eq!(changes.files_left_out, None);
+
+        // The discussion on no line is the item's conversation, not a thread here.
+        let [open, gone] = changes.threads.as_slice() else {
+            panic!("two threads: {:?}", changes.threads)
+        };
+        assert_eq!(open.id, "d2");
+        assert_eq!(
+            (open.path.as_str(), open.side, open.start_line, open.line),
+            ("src/lib.rs", Side::New, Some(2), Some(3))
+        );
+        assert!(!open.outdated && !open.resolved);
+        // A system note ("changed this line") is not a comment.
+        let authors: Vec<_> = open
+            .comments
+            .iter()
+            .map(|comment| (comment.author.as_str(), comment.author_is_bot))
+            .collect();
+        assert_eq!(authors, [("ada", false), ("renovate-bot", true)]);
+        // Given on an earlier head: outdated.
+        assert_eq!((gone.side, gone.line), (Side::Old, Some(2)));
+        assert!(gone.outdated && gone.resolved);
+
+        let sent = read.sent();
+        let diffs = sent
+            .iter()
+            .find(|request| request.path == format!("{MR}/diffs"))
+            .unwrap();
+        assert!(diffs.query.contains(&("per_page".to_owned(), "100".to_owned())));
+    }
+
+    #[test]
+    fn one_commit_is_its_own_diff_from_its_parent() {
+        let (connector, read, _) = connector();
+        change(&read);
+        read.on(
+            Method::Get,
+            &format!("{PROJECT}/repository/commits/{FIRST}"),
+            ok(fixture!("review-commit-1.json"), &[]),
+        )
+        .on(
+            Method::Get,
+            &format!("{PROJECT}/repository/commits/{FIRST}/diff"),
+            ok(fixture!("review-commit-1-diff.json"), &[]),
+        );
+
+        let range = ChangeRange::Commits {
+            first: FIRST.into(),
+            last: FIRST.into(),
+        };
+        let changes = block_on(connector.changes(&request(12), &range)).unwrap();
+
+        assert_eq!(changes.base, PARENT);
+        assert_eq!(changes.files.len(), 1);
+        assert_eq!((changes.files[0].added, changes.files[0].removed), (1, 1));
+        assert_eq!(changes.commits.len(), 2);
+    }
+
+    #[test]
+    fn commits_are_compared_from_the_first_ones_parent() {
+        let (connector, read, _) = connector();
+        change(&read);
+        read.on(
+            Method::Get,
+            &format!("{PROJECT}/repository/commits/{FIRST}"),
+            ok(fixture!("review-commit-1.json"), &[]),
+        )
+        .on(
+            Method::Get,
+            &format!("{PROJECT}/repository/compare"),
+            ok(fixture!("review-compare.json"), &[]),
+        );
+
+        let range = ChangeRange::Commits {
+            first: FIRST.into(),
+            last: SECOND.into(),
+        };
+        let changes = block_on(connector.changes(&request(12), &range)).unwrap();
+
+        assert_eq!(changes.base, PARENT);
+        assert_eq!((changes.files[0].added, changes.files[0].removed), (2, 1));
+        let compare = read
+            .sent()
+            .into_iter()
+            .find(|request| request.path.ends_with("/compare"))
+            .unwrap();
+        assert!(compare.query.contains(&("from".to_owned(), PARENT.to_owned())));
+        assert!(compare.query.contains(&("to".to_owned(), SECOND.to_owned())));
+    }
+
+    #[test]
+    fn a_commit_not_of_the_change_or_not_an_id_is_refused() {
+        let (connector, read, _) = connector();
+        change(&read);
+        let elsewhere = ChangeRange::Commits {
+            first: "3333333333333333333333333333333333333333".into(),
+            last: SECOND.into(),
+        };
+        assert!(matches!(
+            block_on(connector.changes(&request(12), &elsewhere)),
+            Err(Error::NotFound)
+        ));
+
+        let (connector, read, _) = super::connector();
+        let escape = ChangeRange::Commits {
+            first: FIRST.into(),
+            last: "../../../users".into(),
+        };
+        assert!(matches!(
+            block_on(connector.changes(&request(12), &escape)),
+            Err(Error::Other(_))
+        ));
+        assert_eq!(read.sent(), []);
+    }
+
+    const ROOT: &str = "9999999999999999999999999999999999999999";
+
+    #[test]
+    fn nulls_gitlab_sends_read_as_nothing_and_a_binary_diff_is_not_shown() {
+        let (connector, read, _) = connector();
+        read.on(Method::Get, MR, ok(fixture!("review-merge-request-nulls.json"), &[]))
+            .on(
+                Method::Get,
+                &format!("{MR}/commits"),
+                ok(fixture!("review-commits-12.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{MR}/discussions"),
+                ok(fixture!("review-discussions-nulls.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{MR}/diffs"),
+                ok(fixture!("review-diffs-nulls.json"), &[]),
+            );
+
+        let changes = block_on(connector.changes(&request(12), &ChangeRange::All)).unwrap();
+
+        assert_eq!(changes.base, "");
+        let shown: Vec<_> = changes.files.iter().map(|file| file.patch.is_some()).collect();
+        assert_eq!(shown, [false, false], "no diff, a binary file's placeholder");
+        let thread = &changes.threads[0];
+        assert!(!thread.resolved);
+        assert_eq!(thread.comments[0].body, "");
+        assert!(!thread.comments[0].author_is_bot);
+        // On a removed line of a renamed file: on the file as the changes name it.
+        assert_eq!((thread.side, thread.path.as_str()), (Side::Old, "src/new_name.rs"));
+    }
+
+    #[test]
+    fn a_range_says_no_total_of_the_whole_change_and_a_compare_cut_short_says_more() {
+        let (connector, read, _) = connector();
+        read.on(Method::Get, MR, ok(fixture!("review-merge-request-large.json"), &[]))
+            .on(
+                Method::Get,
+                &format!("{MR}/commits"),
+                ok(fixture!("review-commits-12.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{MR}/discussions"),
+                ok(fixture!("review-discussions-12.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{PROJECT}/repository/commits/{FIRST}"),
+                ok(fixture!("review-commit-1.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{PROJECT}/repository/compare"),
+                ok(fixture!("review-compare-timeout.json"), &[]),
+            );
+        let range = ChangeRange::Commits {
+            first: FIRST.into(),
+            last: SECOND.into(),
+        };
+
+        let changes = block_on(connector.changes(&request(12), &range)).unwrap();
+
+        assert_eq!(
+            changes.files_left_out,
+            Some(gargouille_model::FilesLeftOut { total: None })
+        );
+    }
+
+    #[test]
+    fn a_reversed_range_is_refused_before_it_is_compared() {
+        let (connector, read, _) = connector();
+        change(&read);
+        let reversed = ChangeRange::Commits {
+            first: SECOND.into(),
+            last: FIRST.into(),
+        };
+        assert!(matches!(
+            block_on(connector.changes(&request(12), &reversed)),
+            Err(Error::Other(_))
+        ));
+        assert!(read.sent().iter().all(|request| !request.path.contains("/repository/")));
+    }
+
+    #[test]
+    fn a_root_commit_is_its_own_diff() {
+        let (connector, read, _) = connector();
+        read.on(Method::Get, MR, ok(fixture!("review-merge-request-12.json"), &[]))
+            .on(
+                Method::Get,
+                &format!("{MR}/commits"),
+                ok(fixture!("review-commits-root.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{MR}/discussions"),
+                ok(fixture!("review-discussions-12.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{PROJECT}/repository/commits/{ROOT}"),
+                ok(fixture!("review-commit-root.json"), &[]),
+            )
+            .on(
+                Method::Get,
+                &format!("{PROJECT}/repository/commits/{ROOT}/diff"),
+                ok(fixture!("review-commit-1-diff.json"), &[]),
+            );
+        let root = ChangeRange::Commits {
+            first: ROOT.into(),
+            last: ROOT.into(),
+        };
+        let changes = block_on(connector.changes(&request(12), &root)).unwrap();
+        assert_eq!(changes.base, "");
+        assert_eq!(changes.files.len(), 1);
+    }
+
+    #[test]
+    fn diffs_past_the_pages_read_are_said_left_out() {
+        let (connector, read, _) = connector();
+        change(&read);
+        let page = |n: usize| format!("/api/v4{MR}/diffs?per_page=100&page={n}");
+        let next = |n: usize| format!("<https://gitlab.example.com{}>; rel=\"next\"", page(n));
+        read.on(
+            Method::Get,
+            &format!("{MR}/diffs"),
+            ok(fixture!("review-diffs-12.json"), &[("link", &next(2))]),
+        );
+        for n in 2..=30 {
+            read.on(
+                Method::Get,
+                &page(n),
+                ok(fixture!("review-diffs-12.json"), &[("link", &next(n + 1))]),
+            );
+        }
+
+        let changes = block_on(connector.changes(&request(12), &ChangeRange::All)).unwrap();
+
+        assert_eq!(changes.files.len(), 3 * 10);
+        // "3" files, says the merge request: fewer than read, so no total.
+        assert_eq!(
+            changes.files_left_out,
+            Some(gargouille_model::FilesLeftOut { total: None })
+        );
+    }
+}

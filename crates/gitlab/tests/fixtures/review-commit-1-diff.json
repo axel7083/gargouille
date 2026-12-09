@@ -1,0 +1,1 @@
+[{"old_path":"src/lib.rs","new_path":"src/lib.rs","new_file":false,"renamed_file":false,"deleted_file":false,"diff":"@@ -1 +1 @@\n-fn b() {}\n+fn b() -> u8 { 1 }\n"}]

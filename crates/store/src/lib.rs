@@ -17,6 +17,7 @@ mod briefs;
 mod llm_calls;
 mod read;
 mod repositories;
+mod review;
 mod sessions;
 mod worktrees;
 mod write;
@@ -60,6 +61,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../sql/user/0008.sql"),
     include_str!("../sql/user/0009.sql"),
     include_str!("../sql/user/0010.sql"),
+    include_str!("../sql/user/0011.sql"),
 ];
 const READERS: usize = 3;
 
@@ -123,6 +125,9 @@ pub enum Entity {
     ///
     /// [`SessionKey`]: gargouille_model::agent::SessionKey
     Snapshot,
+    /// A pull or merge request's review: the line comments the user is writing on it, the files
+    /// they marked viewed (key: its item key).
+    Review,
 }
 
 impl Entity {
@@ -136,6 +141,7 @@ impl Entity {
             Self::Session => "session",
             Self::Transcript => "transcript",
             Self::Snapshot => "snapshot",
+            Self::Review => "review",
         }
     }
 
@@ -149,6 +155,7 @@ impl Entity {
             Self::Session,
             Self::Transcript,
             Self::Snapshot,
+            Self::Review,
         ]
         .into_iter()
         .find(|entity| entity.as_str() == text)

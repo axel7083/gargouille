@@ -13,6 +13,7 @@ mod feeds;
 mod tests;
 
 mod references;
+mod review;
 mod writes;
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -353,6 +354,21 @@ impl Connector for GitLabConnector {
         Box::pin(async move {
             match key.item() {
                 ItemRef::Change(_) => details::live_checks(self.read.as_ref(), key.path(), checks).await,
+                _ => Err(Error::Unsupported),
+            }
+        })
+    }
+
+    fn changes<'a>(
+        &'a self,
+        key: &'a ItemKey,
+        range: &'a gargouille_model::ChangeRange,
+    ) -> BoxFuture<'a, Result<gargouille_model::Changes>> {
+        Box::pin(async move {
+            match key.item() {
+                ItemRef::Change(iid) if gargouille_source::is_safe_path(key.path(), 2..=MAX_DEPTH) => {
+                    review::changes(self.read.as_ref(), key.path(), *iid, range).await
+                }
                 _ => Err(Error::Unsupported),
             }
         })

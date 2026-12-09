@@ -1,0 +1,3 @@
+[{"old_path":"src/lib.rs","new_path":"src/lib.rs","new_file":false,"renamed_file":false,"deleted_file":false,"diff":"@@ -1,3 +1,4 @@\n fn a() {}\n-fn b() {}\n+fn b() -> u8 { 1 }\n+fn c() {}\n fn d() {}\n"},
+ {"old_path":"src/old_name.rs","new_path":"src/new_name.rs","new_file":false,"renamed_file":true,"deleted_file":false,"diff":""},
+ {"old_path":"big.json","new_path":"big.json","new_file":true,"renamed_file":false,"deleted_file":false,"diff":"","too_large":true}]

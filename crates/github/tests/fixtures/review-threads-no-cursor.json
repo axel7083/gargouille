@@ -1,0 +1,2 @@
+{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":null},"nodes":[
+ {"id":"PRRT_one","isResolved":false,"isOutdated":false,"path":"src/lib.rs","line":3,"startLine":null,"diffSide":"RIGHT","comments":{"nodes":[]}}]}}}}}

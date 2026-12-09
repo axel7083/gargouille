@@ -492,13 +492,14 @@ fn agent_menu() -> DropdownMenu {
 }
 
 /// A session's background work, as a session has it: a command left running, a sub-task, one
-/// done, one failed.
-fn background(open: bool) -> crate::BackgroundTasks {
+/// done, one failed; the task `stopping` asked to stop, not stopped yet.
+fn background(open: bool, stopping: Option<&'static str>) -> crate::BackgroundTasks {
     let task = |id: &'static str, name: &'static str, status, detail: &'static str| {
         crate::BackgroundTask::new(id, name, status)
             .detail(detail)
             .on_output("Output", |_, _, _| {})
             .on_stop("Stop", |_, _, _| {})
+            .when(stopping == Some(id), |task| task.stopping("Stopping…"))
     };
     crate::BackgroundTasks::new("background", "Background")
         .summary("2 running · 1 failed")
@@ -533,8 +534,19 @@ fn background_tasks_folded(window: &mut Window, cx: &mut App) -> AnyElement {
         .flex_col()
         .justify_end()
         .gap(Space::Xs)
-        .child(background(false))
+        .child(background(false, None))
         .child(Composer::new("background-box", &state, "Message to Claude", "Send", "Stop").agent(agent_menu()))
+        .into_any_element()
+}
+
+/// Open, a stop in flight: the first task's Stop spins, reads "Stopping…" and is disabled.
+fn background_tasks_stopping(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(background(true, Some("bg-watch")))
         .into_any_element()
 }
 
@@ -547,7 +559,7 @@ fn background_tasks_open(window: &mut Window, cx: &mut App) -> AnyElement {
         .flex_col()
         .justify_end()
         .gap(Space::Xs)
-        .child(background(true))
+        .child(background(true, None))
         .child(Composer::new("background-open-box", &state, "Message to Claude", "Send", "Stop").agent(agent_menu()))
         .into_any_element()
 }
@@ -970,6 +982,12 @@ fn composer_stories() -> Vec<Story> {
             name: "background-tasks-open",
             size: size(rems(48.), rems(22.)),
             render: background_tasks_open,
+        },
+        Story {
+            component: "BackgroundTask",
+            name: "background-tasks-stopping",
+            size: size(rems(48.), rems(16.)),
+            render: background_tasks_stopping,
         },
         Story {
             component: "ConversationStart",

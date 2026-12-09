@@ -25,6 +25,7 @@ pub struct BackgroundTask {
     detail: Option<SharedString>,
     output: Option<(SharedString, Handler)>,
     stop: Option<(SharedString, Handler)>,
+    stopping: Option<SharedString>,
 }
 
 impl BackgroundTask {
@@ -37,6 +38,7 @@ impl BackgroundTask {
             detail: None,
             output: None,
             stop: None,
+            stopping: None,
         }
     }
 
@@ -66,6 +68,15 @@ impl BackgroundTask {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.stop = Some((label.into(), Rc::new(handler)));
+        self
+    }
+
+    /// Asked to stop, not stopped yet: Stop spins, reads `label` ("Stopping…") and is disabled,
+    /// so a second click does nothing; the row is described by `label` too, for assistive
+    /// technology. Shown while it runs, as Stop is.
+    #[must_use]
+    pub fn stopping(mut self, label: impl Into<SharedString>) -> Self {
+        self.stopping = Some(label.into());
         self
     }
 
@@ -101,11 +112,14 @@ impl RenderOnce for BackgroundTask {
                 .on_click(move |event, window, cx| handler(event, window, cx))
         };
         let id = self.id.clone();
+        // There is no busy state to give assistive technology: the row says it in words.
+        let busy = self.stopping.clone().filter(|_| running);
         div()
             .id(self.id)
             .test_support()
             .role(Role::ListItem)
             .aria_label(self.name.clone())
+            .when_some(busy, |row, stopping| row.aria_description(stopping))
             .flex()
             .items_center()
             .gap(Space::Sm)
@@ -128,11 +142,20 @@ impl RenderOnce for BackgroundTask {
                 self.output
                     .map(|(label, handler)| action(&id, "output", label, handler)),
             )
-            .children(
-                self.stop
+            .children(match self.stopping {
+                // A stop in flight: the owner's words, a spinner, and nothing to click.
+                Some(label) => running.then(|| {
+                    Button::new((id.clone(), "stop"), label)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .loading(true)
+                        .disabled(true)
+                }),
+                None => self
+                    .stop
                     .filter(|_| running)
                     .map(|(label, handler)| action(&id, "stop", label, handler)),
-            )
+            })
     }
 }
 

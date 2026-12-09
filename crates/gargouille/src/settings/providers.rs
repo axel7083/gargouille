@@ -152,9 +152,13 @@ impl Settings {
         }));
     }
 
-    /// The AI providers' page is shown: they are listed and tested, once per engine.
+    /// The AI providers' page, or an agent's (which offers the providers it can use), is shown:
+    /// they are listed and tested, once per engine.
     pub(super) fn providers_once(&mut self, page: &SettingsPage, cx: &mut Context<Self>) {
-        let shows = *page == SettingsPage::Section(Section::Providers);
+        let shows = matches!(
+            page,
+            SettingsPage::Section(Section::Providers | Section::Agents) | SettingsPage::Agent(_)
+        );
         if shows && self.providers.is_none() && self.listing_providers.is_none() {
             self.list_providers(cx);
         }
@@ -212,6 +216,17 @@ impl Settings {
             }
         }
         self.list_providers(cx);
+        // What the agents through it said is of the provider as it was: asked again.
+        let through: Vec<String> = self
+            .agents()
+            .iter()
+            .filter(|agent| agent.provider.as_deref() == Some(id))
+            .map(|agent| agent.id.clone())
+            .filter(|agent| self.agent_checks.contains_key(agent))
+            .collect();
+        for agent in through {
+            self.check_agent(&agent, cx);
+        }
     }
 
     /// Removes provider `id`, and its key, through the engine.

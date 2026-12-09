@@ -696,10 +696,38 @@ settings.agent.own_sign_in:
   en: Its own sign-in
 settings.agent.own_sign_in.description:
   en: "Managed by %{agent}: its providers and logins are set up in %{agent}."
-settings.agent.sign_in.agent:
-  en: The agent signs in itself
-settings.agent.sign_in.terminal:
-  en: Sign in from a terminal
+settings.agent.access.through:
+  en: "Through %{provider}"
+settings.agent.access.through_models:
+  en: "Through %{provider} · %{models}"
+settings.agent.access.signed_in:
+  en: signed in
+settings.agent.access.not_signed_in:
+  en: not signed in
+settings.agent.access.not_required:
+  en: no sign-in needed
+settings.agent.own.signed_in:
+  en: Signed in.
+settings.agent.own.signed_in_as:
+  en: "Signed in as %{accounts}."
+settings.agent.own.not_signed_in:
+  en: Not signed in.
+settings.agent.own.not_required:
+  en: No sign-in needed.
+settings.agent.own.methods:
+  en: "%{agent} signs in with %{methods}."
+settings.agent.either:
+  en: "%{first} or %{last}"
+settings.agent.models.more:
+  en: "%{models} and %{count} more"
+settings.agent.provider.about:
+  en: "%{form} · %{models}, as the provider lists them"
+settings.agent.no_provider:
+  en: "%{agent} cannot use a provider of Gargouille's."
+settings.agent.no_provider_listed:
+  en: "%{agent} lists no provider Gargouille can set."
+settings.agent.no_compatible:
+  en: "None of Gargouille's AI providers speaks an API form %{agent} takes (%{forms})."
 settings.agent.unchecked:
   en: Not checked yet
 settings.agent.about:

@@ -115,6 +115,7 @@ pub struct Switch {
     label: SharedString,
     checked: bool,
     disabled: bool,
+    label_hidden: bool,
     size: Option<ControlSize>,
     on_change: Option<ChangeHandler>,
 }
@@ -128,9 +129,18 @@ impl Switch {
             label: label.into(),
             checked: false,
             disabled: false,
+            label_hidden: false,
             size: None,
             on_change: None,
         }
+    }
+
+    /// Its label named for assistive technology only, not drawn: the row it ends already
+    /// says what it switches.
+    #[must_use]
+    pub fn label_hidden(mut self, hidden: bool) -> Self {
+        self.label_hidden = hidden;
+        self
     }
 
     /// Whether it is on.
@@ -167,8 +177,11 @@ impl RenderOnce for Switch {
         let style = std::mem::take(&mut self.style);
 
         let size = self.size.unwrap_or_else(|| cx.density().size());
-        let mut switch = KitSwitch::new(self.id)
-            .label(self.label.clone())
+        let mut switch = KitSwitch::new(self.id);
+        if !self.label_hidden {
+            switch = switch.label(self.label.clone());
+        }
+        let mut switch = switch
             .accessibility_label(self.label)
             .checked(self.checked)
             .disabled(self.disabled)

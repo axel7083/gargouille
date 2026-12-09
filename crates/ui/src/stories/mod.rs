@@ -16,6 +16,7 @@ use crate::Label;
 use crate::tokens::{Radius, Space, Typography, TypographyExt as _};
 
 mod actions;
+mod background_mode;
 mod display;
 mod fake;
 mod forms;
@@ -26,6 +27,7 @@ mod live;
 mod navigation;
 mod overlays;
 mod panel;
+mod review;
 mod settings;
 mod views;
 
@@ -57,6 +59,8 @@ pub fn stories() -> Vec<Story> {
     stories.extend(item_panel::stories());
     stories.extend(settings::stories());
     stories.extend(views::stories());
+    stories.extend(review::stories());
+    stories.extend(background_mode::stories());
     stories
 }
 

@@ -70,5 +70,5 @@ pub use overlays::{
 };
 pub use review::{
     ChangedFile, Commit, CommitPicker, CommitSelection, FileTree, FileTreeEvent, FileTreeMode, FileTreeState,
-    PointPicker,
+    FinishReview, PendingComment, PointPicker, Verdict,
 };

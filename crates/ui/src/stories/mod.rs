@@ -21,6 +21,7 @@ mod commit_picker;
 mod display;
 mod fake;
 mod file_tree;
+mod finish_review;
 mod forms;
 mod frame;
 mod item_panel;
@@ -64,6 +65,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(views::stories());
     stories.extend(file_tree::stories());
     stories.extend(commit_picker::stories());
+    stories.extend(finish_review::stories());
     stories.extend(review::stories());
     stories.extend(background_mode::stories());
     stories

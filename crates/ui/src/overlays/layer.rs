@@ -46,6 +46,7 @@ pub enum PopoverSide {
 }
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+type OpenChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
 /// Closes the [`Popover`] whose content holds it: a choice taken in it closes it, as a click
 /// outside does.
@@ -85,6 +86,7 @@ pub struct Popover {
     side: PopoverSide,
     keep_focus: Option<FocusHandle>,
     on_dismiss: Option<DismissHandler>,
+    on_open_change: Option<OpenChangeHandler>,
 }
 
 impl Popover {
@@ -125,6 +127,7 @@ impl Popover {
             side: PopoverSide::Below,
             keep_focus: None,
             on_dismiss: None,
+            on_open_change: None,
         }
     }
 
@@ -162,6 +165,14 @@ impl Popover {
         self.on_dismiss = Some(Rc::new(handler));
         self
     }
+
+    /// What its button, a click outside it or Escape in it asks of a popover its owner opens:
+    /// open it (`true`) or close it (`false`).
+    #[must_use]
+    pub fn on_open_change(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_open_change = Some(Rc::new(handler));
+        self
+    }
 }
 
 /// The anchor of an anchored [`Popover`]: no size, no interaction.
@@ -196,10 +207,14 @@ impl RenderOnce for Popover {
             .default_open(self.default_open)
             .when_some(self.open, KitPopover::open)
             .when_some(self.keep_focus, |popover, focus| popover.track_focus(&focus))
-            .when_some(self.on_dismiss, |popover, handler| {
+            .when(self.on_dismiss.is_some() || self.on_open_change.is_some(), |popover| {
+                let (dismiss, change) = (self.on_dismiss, self.on_open_change);
                 popover.on_open_change(move |open, window, cx| {
-                    if !open {
-                        handler(window, cx);
+                    if let Some(change) = &change {
+                        change(open, window, cx);
+                    }
+                    if let (false, Some(dismiss)) = (*open, &dismiss) {
+                        dismiss(window, cx);
                     }
                 })
             })

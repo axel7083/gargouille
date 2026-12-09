@@ -185,9 +185,13 @@ impl ReviewFile {
             FileStatus::Copied if old != new => {
                 let _ = write!(patch, "copy from {}\ncopy to {}\n", quoted("", old), quoted("", new));
             }
+            // A file without hunks (empty, binary) says how it changed in its mode lines.
+            FileStatus::Added => patch.push_str("new file mode 100644\n"),
+            FileStatus::Removed => patch.push_str("deleted file mode 100644\n"),
             _ => {}
         }
-        if self.patch.contains("@@") {
+        let hunks = self.patch.starts_with("@@");
+        if hunks {
             let from = match self.status {
                 FileStatus::Added => "/dev/null".to_owned(),
                 _ => quoted("a/", old),
@@ -197,10 +201,11 @@ impl ReviewFile {
                 _ => quoted("b/", new),
             };
             let _ = write!(patch, "--- {from}\n+++ {to}\n");
-            patch += &self.patch;
-            if !patch.ends_with('\n') {
-                patch.push('\n');
-            }
+        }
+        // Its hunks, or what stands for them (`Binary files … differ`).
+        patch += &self.patch;
+        if !patch.ends_with('\n') {
+            patch.push('\n');
         }
         patch
     }
@@ -517,5 +522,49 @@ impl RenderOnce for ReviewDiff {
             .size_full()
             .child(diff)
             .refine_style(&self.style)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::diff::DiffFileStatus;
+
+    use super::*;
+
+    fn status(file: ReviewFile) -> Option<DiffFileStatus> {
+        parse([file]).first().map(DiffFile::status)
+    }
+
+    #[test]
+    fn a_file_without_hunks_keeps_its_status() {
+        assert_eq!(
+            status(ReviewFile::new("docs/empty.md", FileStatus::Added, "")),
+            Some(DiffFileStatus::Added)
+        );
+        assert_eq!(
+            status(ReviewFile::new("docs/gone.md", FileStatus::Removed, "")),
+            Some(DiffFileStatus::Deleted)
+        );
+        assert_eq!(
+            status(ReviewFile::new("docs/new.md", FileStatus::Renamed, "").old_path("docs/old.md")),
+            Some(DiffFileStatus::Renamed)
+        );
+    }
+
+    #[test]
+    fn only_hunks_get_the_files_lines_header() {
+        let binary = ReviewFile::new(
+            "docs/@@.png",
+            FileStatus::Modified,
+            "Binary files a/docs/@@.png and b/docs/@@.png differ",
+        );
+        assert!(!binary.git_patch().contains("\n--- "), "{}", binary.git_patch());
+        let hunks = ReviewFile::new("lib.rs", FileStatus::Modified, "@@ -1 +1 @@\n-a\n+b\n");
+        assert!(
+            hunks
+                .git_patch()
+                .contains("\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n")
+        );
+        assert_eq!(status(hunks), Some(DiffFileStatus::Modified));
     }
 }

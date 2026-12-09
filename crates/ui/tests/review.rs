@@ -793,6 +793,12 @@ fn a_review_is_built_from_each_files_hunks(cx: &mut TestAppContext) {
                     )
                     .old_path("src/reader.rs"),
                     ReviewFile::new("docs/a b \"c\".md", FileStatus::Modified, "@@ -1 +1 @@\n-a\n+b"),
+                    ReviewFile::new("docs/empty.md", FileStatus::Added, ""),
+                    ReviewFile::new(
+                        "docs/@@.png",
+                        FileStatus::Removed,
+                        "Binary files a/docs/@@.png and /dev/null differ",
+                    ),
                 ],
                 cx,
             )

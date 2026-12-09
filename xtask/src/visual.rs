@@ -14,17 +14,23 @@ const MESA_URL: &str = "https://github.com/gfx-rs/ci-build/releases/download/bui
 const MESA_SHA256: &str = "334ebc6c9ca5c5659f36536e987fe64d741cef750b64a17080a27b4646257460";
 const MESA_DIR: &str = "mesa-26.2.6-build31";
 
-/// The CI artifact holding the images of a failed `visual` job.
+/// The CI artifacts holding the images of failed `visual` shards: `visual-images-<k>`.
 pub const ARTIFACT: &str = "visual-images";
 
 /// Runs the visual test with lavapipe from the pinned Mesa build as the only Vulkan driver.
-/// `cargo_args` go to `cargo test` (CI passes `--profile ci`).
-pub fn visual(cargo_args: &[&str]) -> Result<()> {
+/// `--shard k/n` first draws only the k-th of n shards (CI); the other `args` go to
+/// `cargo test` (CI passes `--profile ci`).
+pub fn visual(args: &[&str]) -> Result<()> {
     ensure!(cfg!(target_os = "linux"), "golden images are rendered on Linux only");
+    let (shard, cargo_args) = split_shard(args)?;
     let target = target_dir()?;
     let icd = install_mesa(&target)?;
     let lib = target.join(MESA_DIR).join("lib/x86_64-linux-gnu");
-    let status = Command::new(env!("CARGO"))
+    let mut command = Command::new(env!("CARGO"));
+    if let Some(shard) = shard {
+        command.env("VISUAL_SHARD", shard);
+    }
+    let status = command
         .args(["test", "--package", "gargouille-ui", "--features", "test-support"])
         .args(["--test", "visual", "--locked"])
         .args(cargo_args)
@@ -38,8 +44,39 @@ pub fn visual(cargo_args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Copies rendered images over the goldens: from the artifact of CI run `run`, or from the
-/// last local `cargo xtask visual`.
+/// `--shard k/n` (or `--shard=k/n`), anywhere in `args`, and the other arguments.
+fn split_shard<'a>(args: &[&'a str]) -> Result<(Option<&'a str>, Vec<&'a str>)> {
+    let mut shard = None;
+    let mut rest = Vec::new();
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        let value = if arg == "--shard" {
+            args.next().context("--shard needs a value: k/n")?
+        } else if let Some(value) = arg.strip_prefix("--shard=") {
+            value
+        } else {
+            rest.push(arg);
+            continue;
+        };
+        ensure!(shard.is_none(), "--shard given twice");
+        ensure!(
+            parse_shard(value).is_some(),
+            "--shard {value}: expected k/n, with 1 <= k <= n"
+        );
+        shard = Some(value);
+    }
+    Ok((shard, rest))
+}
+
+/// `k/n` with 1 <= k <= n, as the visual test reads `VISUAL_SHARD`.
+fn parse_shard(value: &str) -> Option<(usize, usize)> {
+    let (shard, shards) = value.split_once('/')?;
+    let (shard, shards) = (shard.parse().ok()?, shards.parse().ok()?);
+    (1 <= shard && shard <= shards).then_some((shard, shards))
+}
+
+/// Copies rendered images over the goldens: from the artifacts of CI run `run` (every shard's),
+/// or from the last local `cargo xtask visual`.
 pub fn bless(run: Option<&str>) -> Result<()> {
     let metadata = MetadataCommand::new().no_deps().exec().context("cargo metadata")?;
     let target = metadata.target_directory.into_std_path_buf();
@@ -47,39 +84,63 @@ pub fn bless(run: Option<&str>) -> Result<()> {
         .workspace_root
         .join("crates/ui/tests/goldens")
         .into_std_path_buf();
-    let actual = match run {
-        Some(run) => {
-            let dir = target.join("visual-run").join(run);
-            if dir.exists() {
-                fs::remove_dir_all(&dir)?;
-            }
-            let status = Command::new("gh")
-                .args(["run", "download", run, "--name", ARTIFACT, "--dir"])
-                .arg(&dir)
-                .status()
-                .context("running gh (GitHub CLI)")?;
-            ensure!(
-                status.success(),
-                "could not download the {ARTIFACT} artifact of run {run}"
-            );
-            dir.join("actual")
+    let (source, images) = if let Some(run) = run {
+        let dir = target.join("visual-run").join(run);
+        if dir.exists() {
+            fs::remove_dir_all(&dir)?;
         }
-        None => target.join("tmp/visual/actual"),
+        // With a pattern, gh puts each artifact in a folder of its name.
+        let status = Command::new("gh")
+            .args(["run", "download", run, "--pattern", &format!("{ARTIFACT}*"), "--dir"])
+            .arg(&dir)
+            .status()
+            .context("running gh (GitHub CLI)")?;
+        ensure!(
+            status.success(),
+            "could not download the {ARTIFACT}-* artifacts of run {run}"
+        );
+        let images = artifact_images(&dir)?;
+        (dir, images)
+    } else {
+        let actual = target.join("tmp/visual/actual");
+        let images = images_in(&actual)?;
+        (actual, images)
     };
-    let mut blessed = 0;
-    for entry in fs::read_dir(&actual).with_context(|| format!("reading {}", actual.display()))? {
-        let path = entry?.path();
-        if path.extension().is_some_and(|ext| ext == "png") {
-            let name = path.file_name().context("an image without a name")?;
-            fs::copy(&path, goldens.join(name))?;
-            println!("blessed {}", name.to_string_lossy());
-            blessed += 1;
-        }
+    if images.is_empty() {
+        bail!("no image in {}", source.display());
     }
-    if blessed == 0 {
-        bail!("no image in {}", actual.display());
+    for path in images {
+        let name = path.file_name().context("an image without a name")?;
+        fs::copy(&path, goldens.join(name))?;
+        println!("blessed {}", name.to_string_lossy());
     }
     Ok(())
+}
+
+/// The rendered images of every artifact downloaded into `dir` (`<artifact>/actual/*.png`).
+fn artifact_images(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut images = Vec::new();
+    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let actual = entry?.path().join("actual");
+        if actual.is_dir() {
+            images.extend(images_in(&actual)?);
+        }
+    }
+    images.sort();
+    Ok(images)
+}
+
+/// The PNG files in `dir`.
+fn images_in(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut images = Vec::new();
+    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "png") {
+            images.push(path);
+        }
+    }
+    images.sort();
+    Ok(images)
 }
 
 fn target_dir() -> Result<PathBuf> {
@@ -151,6 +212,58 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shard_is_k_of_n() {
+        assert_eq!(parse_shard("1/4"), Some((1, 4)));
+        assert_eq!(parse_shard("4/4"), Some((4, 4)));
+        assert_eq!(parse_shard("1/1"), Some((1, 1)));
+        for bad in ["0/4", "5/4", "1/0", "1", "a/4", "1/4/2", "", "-1/4"] {
+            assert_eq!(parse_shard(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_shard_is_taken_out_of_the_arguments() {
+        let (shard, rest) = split_shard(&["--profile", "ci", "--shard", "2/4", "--", "x"]).unwrap();
+        assert_eq!((shard, rest), (Some("2/4"), vec!["--profile", "ci", "--", "x"]));
+        let (shard, rest) = split_shard(&["--shard=3/4"]).unwrap();
+        assert_eq!((shard, rest), (Some("3/4"), vec![]));
+        assert_eq!(
+            split_shard(&["--profile", "ci"]).unwrap(),
+            (None, vec!["--profile", "ci"])
+        );
+        assert!(split_shard(&["--shard"]).is_err());
+        assert!(split_shard(&["--shard", "5/4"]).is_err());
+        assert!(split_shard(&["--shard=1/4", "--shard", "2/4"]).is_err());
+    }
+
+    #[test]
+    fn bless_takes_the_images_of_every_shard() {
+        let dir = std::env::temp_dir().join(format!("xtask-bless-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for (artifact, image) in [("visual-images-1", "a-light.png"), ("visual-images-3", "b-dark.png")] {
+            let actual = dir.join(artifact).join("actual");
+            fs::create_dir_all(&actual).unwrap();
+            fs::write(actual.join(image), b"png").unwrap();
+            fs::write(actual.join("notes.txt"), b"not an image").unwrap();
+            fs::create_dir_all(dir.join(artifact).join("diff")).unwrap();
+            fs::write(dir.join(artifact).join("diff").join(image), b"diff").unwrap();
+        }
+        let names: Vec<_> = artifact_images(&dir)
+            .unwrap()
+            .iter()
+            .map(|path| path.strip_prefix(&dir).unwrap().to_path_buf())
+            .collect();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            names,
+            [
+                PathBuf::from("visual-images-1/actual/a-light.png"),
+                PathBuf::from("visual-images-3/actual/b-dark.png"),
+            ]
+        );
+    }
 
     #[test]
     fn hex_is_lowercase_and_padded() {

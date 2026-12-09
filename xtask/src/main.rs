@@ -6,8 +6,8 @@
 //!   the backend crates (they stay testable without a GPU).
 //! - `check-ui`: sizes come from the design tokens, and the app reaches gpui-kit's components
 //!   through `gargouille-ui` only (docs/design.md).
-//! - `visual [cargo test arguments]`: the golden-image test of the component stories, with the
-//!   pinned Mesa (Linux).
+//! - `visual [--shard k/n] [cargo test arguments]`: the golden-image test of the component
+//!   stories, with the pinned Mesa (Linux); `--shard` draws every n-th story from the k-th.
 //! - `flatpak`: the Flatpak, built, linted, installed for the user and run (Linux).
 //! - `flatpak-repo <command>`: the release workflow's steps for the signed Flatpak repository:
 //!   pull the published one, add and sign a build, bundle it, verify it, write the site's files.
@@ -56,7 +56,7 @@ commands:
   check-docs
   check-deps
   check-ui
-  visual [cargo test arguments]
+  visual [--shard k/n] [cargo test arguments]
   flatpak
   flatpak-repo pull | add | bundle | verify | site …
   package [--profile P] [--features F] [--formats F]

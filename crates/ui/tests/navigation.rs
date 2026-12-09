@@ -1,12 +1,12 @@
 //! The rail and the editor tabs in a window: the keyboard reaches them, shows where it is, and
 //! does what a click does.
 
-use gargouille_ui::{Rail, RailItem, Sidebar, SidebarGroup, SidebarItem, Tab, TabBar};
+use gargouille_ui::{Rail, RailItem, Sidebar, SidebarGroup, SidebarItem, Tab, TabBar, ViewSwitch};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{Context, TestAppContext, VisualTestContext, Window, div};
+use gpui_kit::{Context, Role, TestAppContext, VisualTestContext, Window, div};
 
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -368,4 +368,81 @@ impl Render for Partial {
             .item(SidebarItem::new("p-1", "A heading, not a place"))
             .item(SidebarItem::new("p-2", "Second").on_click(|_, _, _| {}))
     }
+}
+
+struct Views {
+    view: usize,
+}
+
+impl Render for Views {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().child(
+            ViewSwitch::new("view", "Session view")
+                .view("Conversation")
+                .view("Changes")
+                .view("Files")
+                .selected(self.view)
+                .on_select(cx.listener(|views, index: &usize, _, cx| {
+                    views.view = *index;
+                    cx.notify();
+                })),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_view_switch_is_a_tab_list_of_views_found_by_their_ids(cx: &mut TestAppContext) {
+    init(cx);
+    let (views, cx) = cx.add_window_view(|_, _| Views { view: 1 });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let list = window.find("view");
+        assert_eq!((list.role(), list.label()), (Some(Role::TabList), Some("Session view")));
+        let tabs: Vec<_> = ["view-0", "view-1", "view-2"]
+            .into_iter()
+            .map(|id| {
+                let tab = window.find(id);
+                (tab.role(), tab.label().map(str::to_owned), tab.selected())
+            })
+            .collect();
+        assert_eq!(
+            tabs,
+            [
+                (Some(Role::Tab), Some("Conversation".to_owned()), Some(false)),
+                (Some(Role::Tab), Some("Changes".to_owned()), Some(true)),
+                (Some(Role::Tab), Some("Files".to_owned()), Some(false)),
+            ]
+        );
+        window.click("view-2", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read_entity(&views, |views, _| views.view), 2);
+}
+
+#[gpui_kit::test]
+fn a_view_switch_is_one_tab_stop_and_the_arrows_choose(cx: &mut TestAppContext) {
+    init(cx);
+    let (views, cx) = cx.add_window_view(|_, _| Views { view: 1 });
+    let focused = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id).focused()
+        })
+    };
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.focus_next(cx);
+    });
+    assert_eq!(focused(cx, "view-1"), Some(true), "the shown view is the tab stop");
+    cx.update(|window, cx| window.focus_next(cx));
+    assert_eq!(focused(cx, "view-1"), Some(true), "and the only one");
+    let chosen = |cx: &mut VisualTestContext| cx.read_entity(&views, |views, _| views.view);
+    cx.simulate_keystrokes("right");
+    assert_eq!(chosen(cx), 2);
+    assert_eq!(focused(cx, "view-2"), Some(true), "the focus goes with the choice");
+    cx.simulate_keystrokes("home");
+    assert_eq!(chosen(cx), 0);
+    cx.simulate_keystrokes("end left");
+    assert_eq!(chosen(cx), 1);
+    assert_eq!(focused(cx, "view-1"), Some(true));
 }

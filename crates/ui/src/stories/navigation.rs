@@ -16,7 +16,7 @@ use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
     AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, GroupedList, IconName, Island, ItemRow,
     Label, ListGroup, PanelHeader, Rail, RailItem, Resizable, SidePanel, Sidebar, SidebarGroup, SidebarItem, StatusBar,
-    Tab, TabBar, TabVariant, TitleBar, Toolbar, WindowControlLabels,
+    Tab, TabBar, TabVariant, TitleBar, Toolbar, ViewSwitch, WindowControlLabels,
 };
 
 #[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
@@ -27,6 +27,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "tab-bars",
             size: size(rems(44.), rems(10.5)),
             render: tab_bars,
+        },
+        Story {
+            component: "ViewSwitch",
+            name: "view-switch",
+            size: size(rems(28.), rems(6.5)),
+            render: view_switch,
         },
         Story {
             component: "Sidebar",
@@ -152,6 +158,29 @@ fn count(n: usize) -> impl Fn(&mut Window, &mut App) -> AnyElement {
             .muted(true)
             .into_any_element()
     }
+}
+
+/// A session's views, and a list's, small and with icons.
+fn view_switch(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(Space::Lg)
+        .child(
+            ViewSwitch::new("session-view", "Session view")
+                .view("Conversation")
+                .view("Changes")
+                .selected(0),
+        )
+        .child(
+            ViewSwitch::new("list-view", "Show as")
+                .view_with_icon("List", IconName::ListChecks)
+                .view_with_icon("Board", IconName::LayoutDashboard)
+                .selected(1)
+                .size(ControlSize::Sm),
+        )
+        .into_any_element()
 }
 
 fn tab_bars(_: &mut Window, _: &mut App) -> AnyElement {

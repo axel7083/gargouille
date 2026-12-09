@@ -1,21 +1,25 @@
 use gpui_kit::StyleRefinement;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::description_list::DescriptionList as KitDescriptionList;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
-use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
+use crate::Label;
+use crate::tokens::{ActiveDensity as _, ControlSize, Typography, TypographyExt as _};
 
 /// Facts as names and values: an item's repository, author, dates.
 ///
 /// gpui-kit's description list; shadcn-svelte has none (its closest is a table of two columns).
+/// For assistive technology and tests, fact `index` is a term `{id}-name-{index}` and a
+/// definition `{id}-value-{index}`, named by its text when the value is one.
 #[derive(IntoElement)]
 pub struct DescriptionList {
     style: StyleRefinement,
     id: ElementId,
     label: SharedString,
-    items: Vec<(SharedString, AnyElement)>,
+    items: Vec<(SharedString, Value)>,
     vertical: bool,
     columns: usize,
     bordered: bool,
@@ -40,8 +44,7 @@ impl DescriptionList {
     /// Adds a fact, its value in the names' step; repeat for several.
     #[must_use]
     pub fn item(mut self, name: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
-        let value = crate::Label::new(value).typography(crate::tokens::Typography::Sm);
-        self.items.push((name.into(), value.into_any_element()));
+        self.items.push((name.into(), Value::Text(value.into())));
         self
     }
 
@@ -49,7 +52,7 @@ impl DescriptionList {
     /// repeat for several.
     #[must_use]
     pub fn entry(mut self, name: impl Into<SharedString>, value: impl IntoElement) -> Self {
-        self.items.push((name.into(), value.into_any_element()));
+        self.items.push((name.into(), Value::Element(value.into_any_element())));
         self
     }
 
@@ -82,6 +85,12 @@ impl DescriptionList {
     }
 }
 
+/// The value of a fact: a text, or elements that say themselves.
+enum Value {
+    Text(SharedString),
+    Element(AnyElement),
+}
+
 impl RenderOnce for DescriptionList {
     fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
@@ -108,11 +117,39 @@ impl RenderOnce for DescriptionList {
                     .into_any_element()
             }
         };
+        let id = self.id.clone();
         let list = self
             .items
             .into_iter()
-            .fold(list, |list, (name, value)| {
-                list.item(line(name.into_any_element()), line(value), 1)
+            .enumerate()
+            .fold(list, |list, (index, (name, value))| {
+                // Each fact found by its id: its name a term, its value a definition, both
+                // painted text when they are text.
+                let name_id = ElementId::Name(format!("{id}-name-{index}").into());
+                let name = div()
+                    .id(name_id)
+                    .test_support()
+                    .role(Role::Term)
+                    .aria_label(name.clone())
+                    // gpui-kit's own name: its size and colour.
+                    .child(name.clone())
+                    .test_text(name);
+                let value_id = ElementId::Name(format!("{id}-value-{index}").into());
+                let value = match value {
+                    Value::Text(text) => div()
+                        .id(value_id.clone())
+                        .test_support()
+                        .role(Role::Definition)
+                        .aria_label(text.clone())
+                        .child(Label::new(text).id((value_id, "text")).typography(Typography::Sm)),
+                    Value::Element(element) => div()
+                        .id(value_id)
+                        .test_support()
+                        .role(Role::Definition)
+                        .min_w_0()
+                        .child(element),
+                };
+                list.item(line(name.into_any_element()), line(value.into_any_element()), 1)
             })
             .columns(self.columns)
             .bordered(self.bordered)

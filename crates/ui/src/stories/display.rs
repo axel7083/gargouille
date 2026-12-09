@@ -306,7 +306,7 @@ fn alerts(_: &mut Window, _: &mut App) -> AnyElement {
         .child(
             Alert::new("warning", AlertVariant::Warning, "The GitHub token expires in 3 days.")
                 .title("Token expiring")
-                .on_close(|_, _, _| {}),
+                .on_close("Dismiss", |_, _, _| {}),
         )
         .child(Alert::new("destructive", AlertVariant::Destructive, "Jira refused the token.").title("Sync failed"))
         .child(Alert::new("banner", AlertVariant::Info, "A new version is ready.").banner(true))

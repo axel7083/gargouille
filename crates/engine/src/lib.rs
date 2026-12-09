@@ -1017,21 +1017,19 @@ impl Engine {
 }
 
 impl Drop for Engine {
-    /// Writes what agents told and is still queued (two seconds at most),
-    /// then stops the runtime without waiting for its work: a UI thread dropping the engine never
-    /// blocks on a database call or a keychain prompt for longer, and a drop inside an async
-    /// context does not panic. Other work in flight is abandoned; every write is a transaction,
-    /// so nothing half-written stays.
+    /// Writes everything agents told that is still queued, on this thread (bounded by that work,
+    /// not by a clock: the batch being written, then the rest in one transaction; see
+    /// `agents::Queue::drain`), then stops the runtime without waiting for its work: a UI thread
+    /// dropping the engine never blocks on a keychain prompt or another task's database call,
+    /// and a drop inside an async context does not panic. Other work in flight is abandoned;
+    /// every write is a transaction, so nothing half-written stays.
     fn drop(&mut self) {
-        self.shared.transcripts.drain(TRANSCRIPT_DRAIN);
+        self.shared.transcripts.drain();
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }
     }
 }
-
-/// How long dropping the engine waits for what agents told to be written.
-const TRANSCRIPT_DRAIN: Duration = Duration::from_secs(2);
 
 /// How far before the engine's start an item's update still counts as new.
 const NOTIFY_GRACE_MS: i64 = 5 * 60 * 1000;

@@ -622,7 +622,7 @@ fn agent_chunk(id: &str, text: &str) -> std::sync::Arc<gargouille_model::agent::
 }
 
 /// What agents told just before the app quits is written all the same: dropping the engine
-/// writes what is queued first (for a while at most).
+/// writes everything queued first, however loaded the machine (no time limit to miss).
 #[test]
 fn what_is_queued_when_the_engine_is_dropped_is_written() {
     use gargouille_store::Store;

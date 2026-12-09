@@ -20,13 +20,25 @@ macro_rules! fixture {
 }
 
 fn connector(api: Api, signed_in: bool) -> (JiraConnector, Arc<Replay>) {
-    let read = Arc::new(Replay::default());
+    let (connector, read, _) = connector_writing(api, signed_in);
+    (connector, read)
+}
+
+fn connector_writing(api: Api, signed_in: bool) -> (JiraConnector, Arc<Replay>, Arc<Replay>) {
+    let (read, write) = (Arc::new(Replay::default()), Arc::new(Replay::default()));
     let site = match api {
         Api::Cloud => "acme.atlassian.net",
         Api::Server => "issues.example.com",
     };
-    let connector = JiraConnector::new("jira", site, api, signed_in, Arc::clone(&read) as Arc<dyn Transport>);
-    (connector, read)
+    let connector = JiraConnector::new(
+        "jira",
+        site,
+        api,
+        signed_in,
+        Arc::clone(&read) as Arc<dyn Transport>,
+        Arc::clone(&write) as Arc<dyn Transport>,
+    );
+    (connector, read, write)
 }
 
 fn feed(options: &serde_json::Value) -> FeedConfig {
@@ -356,4 +368,78 @@ fn the_options_it_reads_are_declared() {
     assert_eq!(Jira.feed_options("jql"), ["query"]);
     assert_eq!(Jira.feed_options("filter"), ["filter"]);
     assert_eq!(Jira.feed_options("board"), ["board"]);
+}
+
+fn ticket(key: &str) -> ItemKey {
+    ItemKey::ticket("jira", "acme.atlassian.net", key)
+}
+
+#[test]
+fn a_comment_is_posted_with_the_write_token_as_the_api_writes_text() {
+    let target = gargouille_source::Target {
+        key: ticket("KEY-1288"),
+        thread: None,
+    };
+    let comment = gargouille_model::Action::Comment {
+        body: "Cut it Monday.\nThe notes are ready.\n\nThanks".into(),
+    };
+
+    let (cloud, read, write) = connector_writing(Api::Cloud, true);
+    write.on(Method::Post, "/issue/KEY-1288/comment", ok(r#"{"id": "10001"}"#, &[]));
+    block_on(cloud.perform(&target, &comment)).unwrap();
+    assert_eq!(read.sent(), Vec::new());
+    let document = write.sent()[0].body.clone().unwrap();
+    assert_eq!(document["body"]["type"], "doc");
+    assert_eq!(
+        document["body"]["content"].as_array().unwrap().len(),
+        2,
+        "two paragraphs"
+    );
+    assert_eq!(
+        crate::text::plain(&document["body"]),
+        "Cut it Monday.\nThe notes are ready.\nThanks"
+    );
+
+    let (server, _, write) = connector_writing(Api::Server, true);
+    write.on(Method::Post, "/issue/KEY-1288/comment", ok(r#"{"id": "10002"}"#, &[]));
+    block_on(server.perform(&target, &comment)).unwrap();
+    assert_eq!(
+        write.sent()[0].body,
+        Some(serde_json::json!({"body": "Cut it Monday.\nThe notes are ready.\n\nThanks"}))
+    );
+}
+
+#[test]
+fn a_ticket_is_commented_on_with_an_account_only() {
+    let item = gargouille_model::Item {
+        key: ticket("KEY-1"),
+        connection: "jira".into(),
+        item_type: ItemType::Ticket,
+        title: "A ticket".into(),
+        state: ItemState::Open,
+        url: "https://acme.atlassian.net/browse/KEY-1".into(),
+        author: None,
+        author_is_bot: false,
+        created_at: None,
+        updated_at: Timestamp(0),
+        labels: Vec::new(),
+        ext: None,
+    };
+    let (signed_in, _) = connector(Api::Cloud, true);
+    assert_eq!(
+        signed_in.actions(&item, &[]),
+        [gargouille_model::Action::Comment { body: String::new() }]
+    );
+    let (public, _) = connector(Api::Server, false);
+    assert_eq!(public.actions(&item, &[]), []);
+    assert!(matches!(
+        block_on(signed_in.perform(
+            &gargouille_source::Target {
+                key: ticket("KEY-1"),
+                thread: None
+            },
+            &gargouille_model::Action::MarkDone
+        )),
+        Err(Error::Unsupported)
+    ));
 }

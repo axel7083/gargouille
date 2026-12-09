@@ -1,5 +1,6 @@
 //! GitHub and GitHub Enterprise as a source kind: the notifications feed, pull request and issue
-//! details as sections, and marking a notification done.
+//! details as sections, and the writes a click makes: a notification done, a comment, a merge, a
+//! failed run rerun, a branch updated, ready for review.
 //!
 //! Everything goes through the REST API with the shared HTTP client of `gargouille-source`, so
 //! conditional requests, rate limits and errors behave like every other kind.
@@ -12,6 +13,7 @@ mod projects;
 mod tests;
 
 mod references;
+mod writes;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -300,28 +302,12 @@ impl Connector for GitHubConnector {
         })
     }
 
-    fn actions(&self, _item: &Item, _sections: &[Section]) -> Vec<Action> {
-        vec![Action::MarkDone]
+    fn actions(&self, item: &Item, sections: &[Section]) -> Vec<Action> {
+        writes::actions(item.state, sections)
     }
 
     fn perform<'a>(&'a self, target: &'a Target, action: &'a Action) -> BoxFuture<'a, Result<Receipt>> {
-        Box::pin(async move {
-            match action {
-                Action::MarkDone => {
-                    // Done on GitHub is a notification's: without a thread there is none.
-                    let thread = target.thread.as_deref().ok_or(Error::NotFound)?;
-                    let response = self
-                        .write
-                        .send(Request::new(Method::Delete, format!("/notifications/threads/{thread}")))
-                        .await?;
-                    Ok(Receipt {
-                        quota: response.quota(),
-                        ..Receipt::default()
-                    })
-                }
-                _ => Err(Error::Unsupported),
-            }
-        })
+        Box::pin(writes::perform(self, target, action))
     }
 }
 

@@ -433,3 +433,179 @@ fn a_connections_token_can_come_from_the_glab_login_of_its_host() {
     );
     assert!(GitLab.login_cli("http://gitlab.example.com").is_none());
 }
+
+fn an_item(key: ItemKey, item_type: ItemType, state: ItemState) -> gargouille_model::Item {
+    gargouille_model::Item {
+        key,
+        connection: "work".into(),
+        item_type,
+        title: "A merge request".into(),
+        state,
+        url: "https://gitlab.example.com/acme/tools/cli/-/merge_requests/12".into(),
+        author: None,
+        author_is_bot: false,
+        created_at: None,
+        updated_at: gargouille_model::Timestamp(0),
+        labels: Vec::new(),
+        ext: None,
+    }
+}
+
+fn merge_box(status: MergeStatus, auto_merge: bool, can_update_branch: bool) -> Vec<Section> {
+    use gargouille_model::{Check, CheckConclusion, Mergeability};
+    vec![
+        Section::Merge(Mergeability {
+            status,
+            can_merge: false,
+            can_bypass: false,
+            can_update_branch,
+            methods: vec![MergeMethod::Squash, MergeMethod::Merge],
+            head_sha: "abc123".into(),
+            auto_merge,
+            queue: None,
+        }),
+        Section::Checks(vec![Check {
+            name: "pipeline".into(),
+            status: CheckStatus::Completed,
+            conclusion: Some(CheckConclusion::Failure),
+            url: None,
+            run_id: Some("700".into()),
+            job_id: None,
+            started_at: None,
+            completed_at: None,
+        }]),
+    ]
+}
+
+#[test]
+fn a_merge_requests_actions_follow_its_merge_box_and_pipeline() {
+    let (connector, _, _) = connector();
+    let open = an_item(request(12), ItemType::MergeRequest, ItemState::Open);
+    let merge = |method| Action::Merge {
+        method,
+        head_sha: "abc123".into(),
+        message: None,
+    };
+    assert_eq!(
+        connector.actions(&open, &merge_box(MergeStatus::Behind, false, true)),
+        [
+            Action::MarkDone,
+            Action::Comment { body: String::new() },
+            merge(MergeMethod::Squash),
+            merge(MergeMethod::Merge),
+            Action::UpdateBranch { rebase: true },
+            Action::RerunFailed { run_id: "700".into() },
+        ]
+    );
+    let blocked = connector.actions(&open, &merge_box(MergeStatus::Blocked("ci".into()), false, false));
+    assert!(blocked.contains(&Action::AutoMerge {
+        enable: true,
+        method: Some(MergeMethod::Squash)
+    }));
+    let on = connector.actions(&open, &merge_box(MergeStatus::Checking, true, false));
+    assert!(on.contains(&Action::AutoMerge {
+        enable: false,
+        method: None
+    }));
+
+    let issue = an_item(
+        ItemKey::issue("gitlab", "gitlab.example.com", "acme/tools/cli", 4),
+        ItemType::Issue,
+        ItemState::Closed,
+    );
+    assert_eq!(
+        connector.actions(&issue, &[]),
+        [Action::MarkDone, Action::Comment { body: String::new() }]
+    );
+}
+
+#[test]
+fn a_comment_is_a_note_on_the_merge_request_or_the_issue() {
+    let (connector, read, write) = connector();
+    write
+        .on(
+            Method::Post,
+            "/projects/acme%2Ftools%2Fcli/merge_requests/12/notes",
+            ok(r#"{"id": 9, "body": "Looks good"}"#, &QUOTA),
+        )
+        .on(
+            Method::Post,
+            "/projects/acme%2Ftools%2Fcli/issues/4/notes",
+            ok(r#"{"id": 10, "body": "Same here"}"#, &[]),
+        );
+    let on = |key| Target { key, thread: None };
+    let receipt = block_on(connector.perform(
+        &on(request(12)),
+        &Action::Comment {
+            body: "Looks good".into(),
+        },
+    ))
+    .unwrap();
+    assert!(receipt.quota.is_some());
+    block_on(connector.perform(
+        &on(ItemKey::issue("gitlab", "gitlab.example.com", "acme/tools/cli", 4)),
+        &Action::Comment {
+            body: "Same here".into(),
+        },
+    ))
+    .unwrap();
+    assert_eq!(read.sent(), Vec::new());
+    assert_eq!(write.sent()[0].body, Some(serde_json::json!({"body": "Looks good"})));
+    assert_eq!(write.sent().len(), 2);
+}
+
+#[test]
+fn a_merge_request_merges_rebases_retries_and_merges_when_the_pipeline_succeeds() {
+    let (connector, _, write) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli";
+    let merged = r#"{"iid": 12, "state": "merged"}"#;
+    write
+        .on(Method::Put, &format!("{base}/merge_requests/12/merge"), ok(merged, &[]))
+        .on(Method::Put, &format!("{base}/merge_requests/12/merge"), ok(merged, &[]))
+        .on(
+            Method::Post,
+            &format!("{base}/merge_requests/12/cancel_merge_when_pipeline_succeeds"),
+            ok(merged, &[]),
+        )
+        .on(
+            Method::Put,
+            &format!("{base}/merge_requests/12/rebase"),
+            ok(r#"{"rebase_in_progress": true}"#, &[]),
+        )
+        .on(Method::Post, &format!("{base}/pipelines/700/retry"), ok("{}", &[]));
+    let on = Target {
+        key: request(12),
+        thread: None,
+    };
+    let perform = |action: Action| block_on(connector.perform(&on, &action));
+    perform(Action::Merge {
+        method: MergeMethod::Squash,
+        head_sha: "abc123".into(),
+        message: None,
+    })
+    .unwrap();
+    perform(Action::AutoMerge {
+        enable: true,
+        method: Some(MergeMethod::Merge),
+    })
+    .unwrap();
+    perform(Action::AutoMerge {
+        enable: false,
+        method: None,
+    })
+    .unwrap();
+    perform(Action::UpdateBranch { rebase: true }).unwrap();
+    perform(Action::RerunFailed { run_id: "700".into() }).unwrap();
+    let sent = write.sent();
+    assert_eq!(sent[0].body, Some(serde_json::json!({"sha": "abc123", "squash": true})));
+    assert_eq!(
+        sent[1].body,
+        Some(serde_json::json!({"squash": false, "auto_merge": true, "merge_when_pipeline_succeeds": true}))
+    );
+    assert_eq!(sent.len(), 5);
+    assert!(matches!(
+        perform(Action::UpdateBranch { rebase: false }),
+        Err(Error::Unsupported)
+    ));
+    assert!(perform(Action::RerunFailed { run_id: "7/x".into() }).is_err());
+}

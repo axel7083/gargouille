@@ -1,6 +1,6 @@
 //! GitLab, gitlab.com or self-hosted, as a source kind: pending todos and the merge requests
-//! that ask for your review as feeds, merge request and issue details as sections, and marking a
-//! todo done.
+//! that ask for your review as feeds, merge request and issue details as sections, and the writes
+//! a click makes: a todo done, a comment, a merge, a rebase, a pipeline retried.
 //!
 //! Everything goes through the REST API (v4) with the shared HTTP client of `gargouille-source`.
 //! A list returns whole merge requests and issues, so a feed costs one request per page.
@@ -12,6 +12,7 @@ mod feeds;
 mod tests;
 
 mod references;
+mod writes;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -311,28 +312,12 @@ impl Connector for GitLabConnector {
         })
     }
 
-    fn actions(&self, _item: &Item, _sections: &[Section]) -> Vec<Action> {
-        vec![Action::MarkDone]
+    fn actions(&self, item: &Item, sections: &[Section]) -> Vec<Action> {
+        writes::actions(item, sections)
     }
 
     fn perform<'a>(&'a self, target: &'a Target, action: &'a Action) -> BoxFuture<'a, Result<Receipt>> {
-        Box::pin(async move {
-            match action {
-                Action::MarkDone => {
-                    // Done on GitLab is a todo's: without one, there is none.
-                    let todo = target.thread.as_deref().ok_or(Error::NotFound)?;
-                    let response = self
-                        .write
-                        .send(Request::new(Method::Post, format!("/todos/{todo}/mark_as_done")))
-                        .await?;
-                    Ok(Receipt {
-                        quota: response.quota(),
-                        ..Receipt::default()
-                    })
-                }
-                _ => Err(Error::Unsupported),
-            }
-        })
+        Box::pin(writes::perform(self, target, action))
     }
 }
 

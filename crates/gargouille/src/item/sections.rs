@@ -430,13 +430,24 @@ pub(crate) fn full_time(at: Timestamp) -> SharedString {
     }
 }
 
-/// `part`, the `index`th section, drawn with its component.
-pub(crate) fn render(index: usize, part: &Part) -> AnyElement {
+/// What the item's actions add to its sections, each taken by the first section of its kind.
+#[derive(Default)]
+pub(crate) struct Extras {
+    /// The merge box's buttons.
+    pub(crate) merge: Vec<AnyElement>,
+    /// A tool at the end of the checks' title.
+    pub(crate) checks: Option<AnyElement>,
+    /// The comment editor, at the end of the discussion.
+    pub(crate) editor: Option<AnyElement>,
+}
+
+/// `part`, the `index`th section, drawn with its component and what `extras` it takes.
+pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras) -> AnyElement {
     match part {
-        Part::Checks(checks) => render_checks(checks),
-        Part::Merge(merge) => render_merge(merge),
+        Part::Checks(checks) => render_checks(checks, extras.checks.take()),
+        Part::Merge(merge) => render_merge(merge, std::mem::take(&mut extras.merge)),
         Part::Reviews(reviews) => render_reviews(reviews),
-        Part::Discussion(comments) => render_discussion(comments),
+        Part::Discussion(comments) => render_discussion(comments, extras.editor.take()),
         Part::Links(links) => render_links(index, links),
         Part::Facts(facts) => render_facts(index, facts),
         Part::Description(lines) => render_description(index, lines),
@@ -471,8 +482,9 @@ fn check_row(index: usize, check: &CheckShown) -> CheckRow {
     }
 }
 
-/// The checks: the ones to look at first, the passed ones folded under them.
-fn render_checks(checks: &[CheckShown]) -> AnyElement {
+/// The checks: the ones to look at first, the passed ones folded under them; `tool` at the end
+/// of their title.
+fn render_checks(checks: &[CheckShown], tool: Option<AnyElement>) -> AnyElement {
     let count = |state: CheckState| checks.iter().filter(|check| check.state == state).count();
     let summary: Vec<String> = [
         (CheckState::Failure, "checks.failed"),
@@ -509,21 +521,21 @@ fn render_checks(checks: &[CheckShown]) -> AnyElement {
     if !summary.is_empty() {
         checks_section = checks_section.description(summary.join(", "));
     }
+    if let Some(tool) = tool {
+        checks_section = checks_section.trailing(tool);
+    }
     checks_section.into_any_element()
 }
 
-fn render_merge(merge: &MergeShown) -> AnyElement {
+fn render_merge(merge: &MergeShown, actions: Vec<AnyElement>) -> AnyElement {
     let mut merge_box = MergeBox::new("item-merge", merge.state, merge.title.clone());
     if let Some(description) = &merge.description {
         merge_box = merge_box.description(description.clone());
     }
-    merge
-        .requirements
-        .iter()
-        .fold(merge_box, |merge_box, (state, line)| {
-            merge_box.requirement(*state, line.clone())
-        })
-        .into_any_element()
+    let merge_box = merge.requirements.iter().fold(merge_box, |merge_box, (state, line)| {
+        merge_box.requirement(*state, line.clone())
+    });
+    actions.into_iter().fold(merge_box, MergeBox::action).into_any_element()
 }
 
 fn render_reviews(reviews: &[ReviewShown]) -> AnyElement {
@@ -540,7 +552,8 @@ fn render_reviews(reviews: &[ReviewShown]) -> AnyElement {
     section("item-reviews", "section.reviews", Some(reviews.len()), group).into_any_element()
 }
 
-fn render_discussion(comments: &[CommentShown]) -> AnyElement {
+/// The conversation, `editor` at its end; drawn for the editor alone when nobody said anything.
+pub(crate) fn render_discussion(comments: &[CommentShown], editor: Option<AnyElement>) -> AnyElement {
     let count = comments.len();
     let comments = comments.iter().enumerate().map(|(index, comment)| {
         let id = format!("comment-{index}");
@@ -561,8 +574,8 @@ fn render_discussion(comments: &[CommentShown]) -> AnyElement {
     section(
         "item-discussion",
         "section.discussion",
-        Some(count),
-        column(Space::Md).children(comments),
+        (count > 0).then_some(count),
+        column(Space::Md).children(comments).children(editor),
     )
     .into_any_element()
 }

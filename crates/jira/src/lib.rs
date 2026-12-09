@@ -1,5 +1,6 @@
 //! Jira, Cloud or Server and Data Center, as a source kind: JQL and saved-filter feeds, ticket
-//! details as sections. Public projects work without an account (`auth = "none"`).
+//! details as sections, a comment posted with an account. Public projects work without an account
+//! (`auth = "none"`).
 //!
 //! Cloud (`*.atlassian.net`) speaks REST v3 and authenticates with an email and an API token
 //! (`email` on the connection); Server and Data Center speak v2 and take a personal access token.
@@ -16,11 +17,11 @@ mod references;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::future::BoxFuture;
-use gargouille_model::{ItemKey, ItemRef, Section, Timestamp};
-use gargouille_source::http::{Authorization, Http, Request, Transport};
+use gargouille_model::{Action, Item, ItemKey, ItemRef, Section, Timestamp};
+use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
     Account, Auth, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched, Poll, PollReport,
-    Result, Secrets, SourceKind, TokenUse, Validator,
+    Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -151,12 +152,14 @@ impl SourceKind for Jira {
         };
         let base = format!("https://{site}/rest/api/{}", api.version());
         let read = Http::new(&base, token(TokenUse::Read)?)?;
+        let write = Http::new(&base, token(TokenUse::Write)?)?;
         Ok(Arc::new(JiraConnector::new(
             &connection.id,
             &site,
             api,
             connection.auth == Auth::Token,
             Arc::new(read),
+            Arc::new(write),
         )))
     }
 
@@ -180,6 +183,7 @@ pub struct JiraConnector {
     /// With an account: it tells which tickets are assigned to you.
     signed_in: bool,
     read: Arc<dyn Transport>,
+    write: Arc<dyn Transport>,
     /// The account's id (Cloud) or name (Server), asked once.
     me: Mutex<Option<String>>,
 }
@@ -196,9 +200,17 @@ impl std::fmt::Debug for JiraConnector {
 
 impl JiraConnector {
     /// A connector for `connection` on `site` (`issues.example.com`, or with the path Jira is
-    /// served under), speaking `api`, reading through `read`; `signed_in` when it has an account.
+    /// served under), speaking `api`, reading through `read` and writing through `write`;
+    /// `signed_in` when it has an account.
     #[must_use]
-    pub fn new(connection: &str, site: &str, api: Api, signed_in: bool, read: Arc<dyn Transport>) -> Self {
+    pub fn new(
+        connection: &str,
+        site: &str,
+        api: Api,
+        signed_in: bool,
+        read: Arc<dyn Transport>,
+        write: Arc<dyn Transport>,
+    ) -> Self {
         Self {
             connection: connection.to_owned(),
             site: site.to_owned(),
@@ -206,6 +218,7 @@ impl JiraConnector {
             api,
             signed_in,
             read,
+            write,
             me: Mutex::default(),
         }
     }
@@ -264,6 +277,41 @@ impl Connector for JiraConnector {
             Ok(Fetched::Fresh {
                 value: details::ticket(self, ticket).await?,
                 validator: None,
+            })
+        })
+    }
+
+    /// A comment, with an account: a ticket has no inbox to be done in.
+    fn actions(&self, _item: &Item, _sections: &[Section]) -> Vec<Action> {
+        if self.signed_in {
+            vec![Action::Comment { body: String::new() }]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn perform<'a>(&'a self, target: &'a Target, action: &'a Action) -> BoxFuture<'a, Result<Receipt>> {
+        Box::pin(async move {
+            let (ItemRef::Ticket(ticket), Action::Comment { body }) = (target.key.item(), action) else {
+                return Err(Error::Unsupported);
+            };
+            if body.trim().is_empty() {
+                return Err(Error::Other("an empty comment is not posted".to_owned()));
+            }
+            let body = match self.api {
+                Api::Cloud => text::document(body),
+                Api::Server => serde_json::Value::String(body.clone()),
+            };
+            let response = self
+                .write
+                .send(
+                    Request::new(Method::Post, format!("/issue/{ticket}/comment"))
+                        .json(serde_json::json!({ "body": body })),
+                )
+                .await?;
+            Ok(Receipt {
+                quota: response.quota(),
+                ..Receipt::default()
             })
         })
     }

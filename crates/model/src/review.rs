@@ -191,6 +191,9 @@ pub fn count_lines(hunks: &str) -> (u32, u32) {
 #[must_use]
 pub fn line_in_patch(hunks: &str, side: Side, line: u32) -> Option<(Option<u32>, Option<u32>)> {
     let (mut old, mut new) = (0u32, 0u32);
+    // What comes before the first hunk (`diff --git`, `---`/`+++`, "Binary files … differ") is
+    // no line of the file.
+    let mut in_hunk = false;
     for text in hunks.lines() {
         if let Some(header) = text.strip_prefix("@@ ") {
             let mut ranges = header.split(' ');
@@ -198,6 +201,10 @@ pub fn line_in_patch(hunks: &str, side: Side, line: u32) -> Option<(Option<u32>,
                 |range: Option<&str>, sign: char| range?.strip_prefix(sign)?.split(',').next()?.parse::<u32>().ok();
             old = start(ranges.next(), '-')?;
             new = start(ranges.next(), '+')?;
+            in_hunk = true;
+            continue;
+        }
+        if !in_hunk {
             continue;
         }
         let at = match text.as_bytes().first() {
@@ -427,6 +434,19 @@ mod tests {
         assert_eq!(line_in_patch(hunks, Side::New, 31), Some((None, Some(31))));
         assert_eq!(line_in_patch(hunks, Side::New, 20), None, "between hunks");
         assert_eq!(line_in_patch("", Side::New, 1), None);
+    }
+
+    #[test]
+    fn lines_before_the_first_hunk_are_not_in_the_diff() {
+        let binary = "Binary files a/logo.png and b/logo.png differ\n";
+        assert_eq!(line_in_patch(binary, Side::New, 0), None);
+        assert_eq!(line_in_patch(binary, Side::Old, 0), None);
+        let headed = "diff --git a/x b/x\nindex 1..2\nmode\n--- a/x\n+++ b/x\n@@ -5 +5 @@\n-a\n+b\n";
+        for line in 0..5 {
+            assert_eq!(line_in_patch(headed, Side::New, line), None, "a header line");
+            assert_eq!(line_in_patch(headed, Side::Old, line), None, "a header line");
+        }
+        assert_eq!(line_in_patch(headed, Side::New, 5), Some((None, Some(5))));
     }
 
     #[test]

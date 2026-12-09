@@ -2,3 +2,7 @@
 [default.extend-words]
 # GnuPG's fingerprint record, in `gpg --with-colons` output (xtask/src/flatpak_repo.rs).
 fpr = "fpr"
+
+[files]
+# Armored keys are base64: any word typos finds in them is chance.
+extend-exclude = ["*.asc"]

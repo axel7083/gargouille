@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use cargo_metadata::MetadataCommand;
 
-use crate::flatpak::{APP_ID, FLATHUB, run, workspace_version};
+use crate::flatpak::{APP_ID, FLATHUB, run};
 
 /// The ref `cargo xtask flatpak` builds (flatpak-builder's default branch).
 const BUILD_REF: &str = "app/dev.gargouille.Gargouille/x86_64/master";
@@ -35,7 +35,7 @@ const PASSPHRASE_VAR: &str = "FLATPAK_GPG_PASSPHRASE";
 
 const USAGE: &str = "usage: cargo xtask flatpak-repo <command>
   pull <repo> --site <url> [--key <public key> --fingerprint <fingerprint>]
-  add <repo> --bundle <file> --fingerprint <fingerprint>  (key: FLATPAK_GPG_PRIVATE_KEY, FLATPAK_GPG_PASSPHRASE)
+  add <repo> --bundle <file> --fingerprint <fingerprint> --version <version>  (key: FLATPAK_GPG_PRIVATE_KEY, FLATPAK_GPG_PASSPHRASE)
   bundle <repo> <file> --site <url> --key <public key>
   verify <repo> --key <public key> (--fingerprint <fingerprint> | --refused)
   site <dir> --site <url> --key <public key>
@@ -55,10 +55,7 @@ pub fn flatpak_repo(args: &[&str]) -> Result<()> {
             };
             pull(Path::new(repo), &site, key)
         }
-        ("add", [repo]) => {
-            let bundle = options.bundle.as_deref().context("--bundle is required")?;
-            add(Path::new(repo), bundle, options.fingerprint()?)
-        }
+        ("add", [repo]) => add(Path::new(repo), &AddArgs::from_options(&options)?),
         ("bundle", [repo, out]) => bundle(Path::new(repo), Path::new(out), &options.site()?, options.key()?),
         ("verify", [repo]) => {
             let key = options.key()?;
@@ -84,6 +81,7 @@ struct Options {
     key: Option<PathBuf>,
     fingerprint: Option<String>,
     bundle: Option<PathBuf>,
+    version: Option<String>,
     refused: bool,
 }
 
@@ -106,6 +104,7 @@ impl Options {
                 "--key" => options.key = Some(value.into()),
                 "--fingerprint" => options.fingerprint = Some(value),
                 "--bundle" => options.bundle = Some(value.into()),
+                "--version" => options.version = Some(value),
                 other => bail!("unknown option {other}\n{USAGE}"),
             }
         }
@@ -128,6 +127,26 @@ impl Options {
              docs/releasing.md#the-flatpak-repository-key)"
         );
         Ok(fingerprint)
+    }
+}
+
+/// What `add` needs, all from its arguments: it runs while the private key is in the environment,
+/// so it never runs cargo (not even `cargo metadata`).
+#[derive(Debug, PartialEq, Eq)]
+struct AddArgs {
+    bundle: PathBuf,
+    fingerprint: String,
+    /// The release's version (the tag without its `v`), for the commit's subject.
+    version: String,
+}
+
+impl AddArgs {
+    fn from_options(options: &Options) -> Result<Self> {
+        Ok(Self {
+            bundle: options.bundle.clone().context("--bundle is required")?,
+            fingerprint: options.fingerprint()?.to_owned(),
+            version: options.version.clone().context("--version is required")?,
+        })
     }
 }
 
@@ -190,6 +209,10 @@ impl Site {
 /// against `key`, or empty when nothing is published yet.
 fn pull(repo: &Path, url: &str, key: Option<(&Path, &str)>) -> Result<()> {
     ensure!(!repo.exists(), "{} exists already", repo.display());
+    // First: a wrong committed key fails here, before the signing step, even the first time.
+    if let Some((key, fingerprint)) = key {
+        check_key(key, fingerprint)?;
+    }
     let site = Site::new(url, &[]);
     let summary = format!("{}summary", site.repo_url());
     let status = http_status(&summary)?;
@@ -197,8 +220,7 @@ fn pull(repo: &Path, url: &str, key: Option<(&Path, &str)>) -> Result<()> {
     ostree(repo, &["init", "--mode=archive-z2"])?;
     match (status.as_str(), key) {
         ("404", _) => println!("no repository at {} yet: starting an empty one", site.repo_url()),
-        ("200", Some((key, fingerprint))) => {
-            check_key(key, fingerprint)?;
+        ("200", Some((key, _))) => {
             let import = format!("--gpg-import={}", key.display());
             ostree(
                 repo,
@@ -229,11 +251,14 @@ fn pull(repo: &Path, url: &str, key: Option<(&Path, &str)>) -> Result<()> {
 }
 
 /// Adds the bundle's build to `repo` as the next commit of `stable`, signed with the key of
-/// `FLATPAK_GPG_PRIVATE_KEY` (which must be `fingerprint`), then updates the summary (signed),
+/// `FLATPAK_GPG_PRIVATE_KEY` (which must be the fingerprint), then updates the summary (signed),
 /// the static deltas and the `AppStream` branch, and prunes what the last versions no longer use.
-fn add(repo: &Path, bundle: &Path, fingerprint: &str) -> Result<()> {
-    let metadata = MetadataCommand::new().no_deps().exec().context("cargo metadata")?;
-    let version = workspace_version(&metadata)?;
+fn add(repo: &Path, args: &AddArgs) -> Result<()> {
+    let AddArgs {
+        bundle,
+        fingerprint,
+        version,
+    } = args;
     let import = TempDir::new("import")?;
     ostree(&import.0, &["init", "--mode=archive-z2"])?;
     run(Command::new("flatpak")
@@ -409,6 +434,7 @@ fn test_key(dir: &Path) -> Result<()> {
 
 /// The key in `key` (armored, public) is the one with `fingerprint`.
 fn check_key(key: &Path, fingerprint: &str) -> Result<()> {
+    ensure!(key.is_file(), "no key file {}", key.display());
     let home = GpgHome::new()?;
     let colons = output(
         home.gpg()
@@ -453,16 +479,17 @@ fn keygrips(colons: &str) -> Vec<String> {
         .collect()
 }
 
-/// The binary key of an ASCII-armored one: the base64 body, without headers and checksum.
+/// The binary key of an ASCII-armored public key: the base64 body, without headers and checksum.
+/// Any other block (a private key above all) is refused: what this returns is published.
 fn dearmor(armored: &str) -> Result<Vec<u8>> {
     let mut lines = armored.lines().map(str::trim);
     lines
-        .find(|line| line.starts_with("-----BEGIN PGP "))
-        .context("not an ASCII-armored key")?;
+        .find(|line| *line == "-----BEGIN PGP PUBLIC KEY BLOCK-----")
+        .context("not an ASCII-armored public key")?;
     let mut body = String::new();
     let mut in_headers = true;
     for line in lines {
-        if line.starts_with("-----END PGP ") {
+        if line == "-----END PGP PUBLIC KEY BLOCK-----" {
             ensure!(!body.is_empty(), "an empty armored key");
             return STANDARD.decode(body).context("the armored key is not valid base64");
         }
@@ -732,6 +759,55 @@ RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo
 GPGKey=aGVsbG8gd29ybGQ=
 "
         );
+    }
+
+    #[test]
+    fn only_a_public_key_block_is_dearmored() {
+        let private = ARMORED.replace("PUBLIC KEY", "PRIVATE KEY");
+        assert!(
+            dearmor(&private).is_err(),
+            "a private key block must never reach the site or a bundle"
+        );
+        let signature = ARMORED.replace("PUBLIC KEY BLOCK", "SIGNATURE");
+        assert!(dearmor(&signature).is_err());
+    }
+
+    #[test]
+    fn add_takes_its_version_as_an_option_never_from_cargo() {
+        let options = Options::parse(&[
+            "r",
+            "--bundle",
+            "b.flatpak",
+            "--fingerprint",
+            "ABCD",
+            "--version",
+            "1.2.3",
+        ])
+        .unwrap();
+        assert_eq!(
+            AddArgs::from_options(&options).unwrap(),
+            AddArgs {
+                bundle: "b.flatpak".into(),
+                fingerprint: "ABCD".to_owned(),
+                version: "1.2.3".to_owned()
+            }
+        );
+        let options = Options::parse(&["r", "--bundle", "b.flatpak", "--fingerprint", "ABCD"]).unwrap();
+        let error = AddArgs::from_options(&options).unwrap_err().to_string();
+        assert!(error.contains("--version"), "{error}");
+    }
+
+    #[test]
+    fn pull_checks_the_key_before_looking_at_the_site() {
+        let dir = TempDir::new("pull-test").unwrap();
+        let repo = dir.0.join("repo");
+        let key = dir.0.join("missing.asc");
+        // Nothing listens on port 9: had pull asked the site first, it would fail on that.
+        let error = pull(&repo, "http://127.0.0.1:9/gargouille", Some((&key, "ABCD")))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("missing.asc"), "{error}");
+        assert!(!repo.exists(), "nothing is created before the key is checked");
     }
 
     #[test]

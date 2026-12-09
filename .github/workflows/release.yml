@@ -204,7 +204,9 @@ jobs:
         env:
           FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
           FLATPAK_GPG_PASSPHRASE: ${{ secrets.FLATPAK_GPG_PASSPHRASE }}
-        run: ./target/debug/xtask flatpak-repo add site/repo --bundle "dist/Gargouille_${TAG#v}_x86_64.flatpak" --fingerprint "$FLATPAK_KEY_FINGERPRINT"
+        run: |
+          ./target/debug/xtask flatpak-repo add site/repo --bundle "dist/Gargouille_${TAG#v}_x86_64.flatpak" \
+            --fingerprint "$FLATPAK_KEY_FINGERPRINT" --version "${TAG#v}"
       - name: The repository verifies against the committed key, and is refused with another
         run: |
           cargo xtask flatpak-repo verify site/repo --key flatpak/repository.asc --fingerprint "$FLATPAK_KEY_FINGERPRINT"
@@ -297,10 +299,12 @@ jobs:
           cargo xtask flatpak-repo test-key "$RUNNER_TEMP/other-key"
       - name: Add the Flatpak to the repository, signed with the throwaway key
         run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "gargouille") | .version')
           FLATPAK_GPG_PRIVATE_KEY="$RUNNER_TEMP/test-key/private.asc" \
             FLATPAK_GPG_PASSPHRASE="$(cat "$RUNNER_TEMP/test-key/passphrase")" \
             ./target/debug/xtask flatpak-repo add site/repo --bundle dist/Gargouille_*_x86_64.flatpak \
-            --fingerprint "$(cat "$RUNNER_TEMP/test-key/fingerprint")"
+            --fingerprint "$(cat "$RUNNER_TEMP/test-key/fingerprint")" --version "$version"
       - name: The repository verifies against the throwaway key, and is refused with another
         run: |
           cargo xtask flatpak-repo verify site/repo --key "$RUNNER_TEMP/test-key/public.asc" \

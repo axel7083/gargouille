@@ -100,7 +100,7 @@ installed remotes follow the redirect and rewrite their URL. Then change `FLATPA
 
 ```sh
 cargo xtask flatpak-repo pull <repo> --site <url> [--key <public key> --fingerprint <fingerprint>]
-cargo xtask flatpak-repo add <repo> --bundle <file> --fingerprint <fingerprint>   # FLATPAK_GPG_PRIVATE_KEY, FLATPAK_GPG_PASSPHRASE
+cargo xtask flatpak-repo add <repo> --bundle <file> --fingerprint <fingerprint> --version <version>   # FLATPAK_GPG_PRIVATE_KEY, FLATPAK_GPG_PASSPHRASE
 cargo xtask flatpak-repo verify <repo> --key <public key> (--fingerprint <fingerprint> | --refused)
 cargo xtask flatpak-repo bundle <repo> <file> --site <url> --key <public key>
 cargo xtask flatpak-repo site <dir> --site <url> --key <public key>

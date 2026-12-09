@@ -80,8 +80,8 @@ them, so they trigger workflows):
      `cargo xtask flatpak-repo pull` mirrors the published one (its last five versions, verified
      against `flatpak/repository.asc`, whose fingerprint is pinned in the workflow as
      `FLATPAK_KEY_FINGERPRINT`), or starts it empty the first time (only on HTTP 404); `xtask
-     flatpak-repo add`, the xtask built before, adds the Flatpak as the next commit of `stable`,
-     signs it and the summary, generates the static deltas and prunes: it is the only step that
+     flatpak-repo add`, the xtask built before (given the version from the tag: it runs no
+     cargo), adds the Flatpak as the next commit of `stable`, signs it and the summary, generates the static deltas and prunes: it is the only step that
      sees the secrets `FLATPAK_GPG_PRIVATE_KEY` and `FLATPAK_GPG_PASSPHRASE`, imported into a GnuPG
      home of its own that is deleted when it ends. `verify` pulls the result as a client would,
      with the committed key (it must verify) and with a throwaway key (it must be refused);

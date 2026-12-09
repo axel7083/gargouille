@@ -173,7 +173,7 @@ fn runtime_version(manifest: &str) -> Result<String> {
         .context("no runtime-version in the manifest")
 }
 
-pub(crate) fn workspace_version(metadata: &cargo_metadata::Metadata) -> Result<String> {
+fn workspace_version(metadata: &cargo_metadata::Metadata) -> Result<String> {
     metadata
         .workspace_packages()
         .into_iter()

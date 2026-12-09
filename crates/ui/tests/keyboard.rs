@@ -214,3 +214,26 @@ fn a_suggestion_is_linked_or_dismissed_by_keyboard_without_opening_it(cx: &mut T
         );
     });
 }
+
+/// Clicks the middle of `id` with the pointer.
+fn click(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
+    let id = id.into();
+    let at = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds().center()
+    });
+    cx.simulate_click(at, gpui_kit::Modifiers::default());
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_suggestions_button_does_not_open_its_row(cx: &mut TestAppContext) {
+    let (log, cx) = linked(cx);
+    click(cx, (ElementId::from("offered"), "link"));
+    click(cx, (ElementId::from("offered"), "dismiss"));
+    click(cx, "linked-action");
+    assert_eq!(
+        *log.borrow(),
+        ["link", "dismiss", "action"],
+        "the rows stay as they are"
+    );
+}

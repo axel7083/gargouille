@@ -33,3 +33,66 @@ fn an_icon_is_decorative_unless_it_has_a_name(cx: &mut TestAppContext) {
         assert_eq!(window.find("problem").role(), Some(Role::Image));
     });
 }
+
+struct Suggested {
+    linked: bool,
+}
+
+impl Render for Suggested {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mark = || {
+            gargouille_ui::ItemMark::new(
+                gargouille_model::ItemType::Issue,
+                gargouille_model::ItemState::Open,
+                gargouille_ui::samples::GITHUB,
+            )
+        };
+        let linked = gargouille_ui::LinkedItems::new("linked", "Linked")
+            .empty("Nothing linked yet")
+            .suggested(
+                "Suggested",
+                [gargouille_ui::LinkedItem::new(
+                    "offered",
+                    mark(),
+                    "acme/widget#9",
+                    "Found",
+                )],
+            );
+        if self.linked {
+            linked
+                .item(gargouille_ui::LinkedItem::new("open", mark(), "acme/widget#1", "Open"))
+                .done(
+                    "Merged or closed",
+                    [gargouille_ui::LinkedItem::new("over", mark(), "acme/widget#2", "Over")],
+                )
+        } else {
+            linked
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn suggestions_come_last_so_nothing_above_moves(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Suggested { linked: true });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let done = gpui_kit::ElementId::from((gpui_kit::ElementId::from("linked"), "done"));
+        let done = window.find((done, "header")).bounds();
+        let offered = window.find("offered").bounds();
+        assert!(offered.origin.y > done.origin.y, "after what is over");
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Suggested { linked: false });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let empty = window.find((gpui_kit::ElementId::from("linked"), "empty")).bounds();
+        let offered = window.find("offered").bounds();
+        assert!(
+            offered.origin.y > empty.origin.y,
+            "after the sentence saying nothing is linked"
+        );
+    });
+}

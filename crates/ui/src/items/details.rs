@@ -256,7 +256,8 @@ impl LinkedItems {
     }
 
     /// Items found and not linked yet ([`LinkedItem::suggestion`]), under `title` ("Suggested"),
-    /// after the linked ones: what is linked stays where it is when a suggestion comes or goes.
+    /// last (after the linked ones and those over): nothing above moves when a suggestion comes
+    /// or goes.
     #[must_use]
     pub fn suggested(mut self, title: impl Into<SharedString>, items: impl IntoIterator<Item = LinkedItem>) -> Self {
         self.suggested = Some((title.into(), items.into_iter().collect()));
@@ -334,9 +335,11 @@ impl RenderOnce for LinkedItems {
                 .flex_col()
                 .gap(Space::Xxs)
                 .children(open)
-                .children(suggested)
                 .children(done)
-                .children(empty),
+                .children(empty)
+                // Last: what is linked, over, or the sentence saying nothing is, never moves as
+                // suggestions come and go.
+                .children(suggested),
         );
         if !self.actions.is_empty() {
             section = section.trailing(div().flex().items_center().gap(Space::Xxs).children(self.actions));

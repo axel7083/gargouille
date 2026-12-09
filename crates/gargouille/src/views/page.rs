@@ -343,7 +343,7 @@ impl ViewPage {
         let source = self.source_of(&key);
         let (engine, group, done, menu_key) = (
             Arc::clone(&self.engine),
-            crate::inbox::Group::of(&item.row),
+            crate::inbox::Group::sorted(&item.row, self.bridge.read(cx).inbox().read(cx).agent_sorted()),
             item.row.done,
             key.clone(),
         );

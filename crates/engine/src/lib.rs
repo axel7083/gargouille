@@ -798,23 +798,23 @@ impl Engine {
                 let ((), commit) = shared
                     .store(move |store| {
                         let version = store.read(|r| r.item(&key))?.map(|item| item.updated_at);
-                        // A brief the model wrote putting it elsewhere is corrected by the move.
+                        // A brief the model wrote of it as it is, putting it elsewhere, is
+                        // corrected by the move.
+                        let to = match care {
+                            Care::NeedsMe => BriefGroup::NeedsYou,
+                            Care::Later => BriefGroup::Fyi,
+                            Care::Dismissed => BriefGroup::Handled,
+                        };
                         let corrected = store.read(|r| r.brief(&key))?.filter(|brief| {
                             brief.written.is_some()
-                                && brief.group.as_deref().is_some_and(|group| {
-                                    (group == BriefGroup::NeedsYou.as_str()) != (care == Care::NeedsMe)
-                                })
+                                && version.is_some_and(|version| brief.version >= version)
+                                && brief.group.as_deref().is_some_and(|group| group != to.as_str())
                         });
                         store.write(|w| {
                             let now = Timestamp::now();
                             w.reopen(&key)?;
                             w.set_care(&key, Some(care), now)?;
                             if let Some(brief) = &corrected {
-                                let to = if care == Care::NeedsMe {
-                                    BriefGroup::NeedsYou
-                                } else {
-                                    BriefGroup::Fyi
-                                };
                                 w.record_outcome(brief.id, "corrected", Some(to.as_str()), now)?;
                             }
                             if let (Care::NeedsMe, Some(version)) = (care, version) {

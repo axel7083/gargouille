@@ -725,7 +725,11 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             let inbox_touched = everything || touched.iter().any(|change| touches_inbox(change.entity));
             // `providers.toml` is read anew: sorted by the agent once a model briefs the items.
             let (rows, agent_sorted) = if inbox_touched {
-                (Some(engine.inbox(query).await), engine.briefs_on().await.ok())
+                (
+                    Some(engine.inbox(query).await),
+                    // Unreadable: rules only, as the briefs themselves fall back to.
+                    Some(engine.briefs_on().await.unwrap_or(false)),
+                )
             } else {
                 (None, None)
             };
@@ -950,7 +954,8 @@ impl Bridge {
         if let Some(Ok(rows)) = rows {
             let rows: Vec<Row> = rows.iter().map(|row| Row::from_inbox(&self.engine, row)).collect();
             // The items in text change in the frame their rows do.
-            references |= self.live.set_rows(&rows, cx);
+            let agent = self.inbox.read(cx).agent_sorted();
+            references |= self.live.set_rows(&rows, agent, cx);
             self.inbox.update(cx, |inbox, cx| inbox.set(rows, cx));
         }
         // Items read by their key, after the rows: an item the inbox holds shows its row.

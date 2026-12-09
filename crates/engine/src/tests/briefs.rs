@@ -508,7 +508,43 @@ fn moving_an_item_elsewhere_than_its_brief_says_corrects_it_and_holds() {
     );
     assert!(row(&engine, 1).moved, "the user's move holds");
 
-    // Moved where the brief says: nothing to correct.
+    // From handled to for your information: corrected too.
     block_on(engine.move_to(key(1), crate::Care::Later)).unwrap();
-    assert_eq!(engine.shared.store.read(|r| r.outcomes(brief.id)).unwrap().len(), 1);
+    // Moved where the brief says (not for the user: handled): nothing to correct.
+    block_on(engine.move_to(key(1), crate::Care::Dismissed)).unwrap();
+    let outcomes = engine.shared.store.read(|r| r.outcomes(brief.id)).unwrap();
+    assert_eq!(
+        outcomes
+            .iter()
+            .map(|outcome| (outcome.kind.as_str(), outcome.detail.as_deref()))
+            .collect::<Vec<_>>(),
+        [("corrected", Some("needs_you")), ("corrected", Some("fyi"))]
+    );
+}
+
+#[test]
+fn a_brief_the_item_changed_since_is_not_corrected() {
+    let dir = TempDir::new();
+    providers(&dir, MODELS);
+    let provider = Arc::new(Provider::default());
+    provider.anthropic.on(
+        Method::Post,
+        "/v1/messages",
+        answer(&written("Checks failed", "needs_you", &json!([]))),
+    );
+    let script = script(&[1], failed());
+    let engine = start(&dir, &script, &provider);
+    sync(&engine);
+    let brief = row(&engine, 1).brief.unwrap();
+
+    // The source changed the item: its brief no longer holds (none is written yet).
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(500))], "e2")));
+    super::read_feed(&engine, "inbox");
+    assert_eq!(row(&engine, 1).brief, None);
+    block_on(engine.move_to(key(1), crate::Care::Later)).unwrap();
+    assert_eq!(engine.shared.store.read(|r| r.outcomes(brief.id)).unwrap(), []);
 }

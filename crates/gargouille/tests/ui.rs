@@ -1619,6 +1619,33 @@ fn with_briefs_the_inbox_is_sorted_by_the_agent(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn sorted_by_the_agent_an_item_is_in_the_same_group_wherever_it_is_shown(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![
+        entry(1, Reason::ReviewRequested),
+        entry(2, Reason::Mention),
+        entry(3, Reason::Subscribed),
+        entry(4, Reason::Author),
+    ];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    let live = cx.update(|cx| {
+        let shell = workspace.read(cx).shell().expect("the engine runs").read(cx);
+        std::rc::Rc::clone(shell.bridge().read(cx).live())
+    });
+    // Where a live item's menu, a linked item's and a view's row say it is.
+    wait_until(cx, window, |_, _| {
+        live.place(&key(2)).map(|(group, _)| group) == Some(gargouille::inbox::Group::Handled)
+    });
+    assert_eq!(
+        live.place(&key(3)).map(|(group, _)| group),
+        Some(gargouille::inbox::Group::Handled),
+        "dismissed by the rules: handled"
+    );
+}
+
+#[gpui_kit::test]
 fn a_move_by_hand_wins_over_the_brief(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open_sorted(cx, &dir, &fake);

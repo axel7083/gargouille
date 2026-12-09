@@ -102,6 +102,18 @@ impl Group {
         }
     }
 
+    /// Where its items come in what `@` suggests: what needs the user, what is worth knowing,
+    /// what the agent handled, what is done.
+    #[must_use]
+    pub fn suggestion_rank(self) -> usize {
+        match self {
+            Self::NeedsMe => 0,
+            Self::Later => 1,
+            Self::Handled => 2,
+            Self::Done => 3,
+        }
+    }
+
     /// The care that puts an item not done in it; none for Done (done is marked, not a care).
     /// Handled is what needs nothing now: later.
     fn care(self) -> Option<Care> {

@@ -27,6 +27,8 @@ use gargouille_source::{
 
 /// The kind's id, in `sources.toml` and in item keys.
 pub const KIND: &str = "gitlab";
+/// The most segments a project's path has: GitLab nests groups 20 deep, the project under them.
+const MAX_DEPTH: usize = 21;
 
 /// How often a running pipeline is re-read while a panel shows it.
 const LIVE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
@@ -149,7 +151,7 @@ impl SourceKind for GitLab {
         let mut parts = item.split(['/', '#', '?']);
         let (kind, iid) = (parts.next()?, parts.next()?.parse().ok()?);
         let host = host.to_ascii_lowercase();
-        if project.is_empty() || project.split('/').any(str::is_empty) {
+        if !gargouille_source::is_safe_path(project, 2..=MAX_DEPTH) {
             return None;
         }
         match kind {
@@ -190,7 +192,9 @@ impl GitLabConnector {
             ItemRef::Issue(iid) => ("issues", gargouille_model::ItemType::Issue, iid),
             ItemRef::Ticket(_) => return Ok(Vec::new()),
         };
-        if key.kind() != KIND || key.host() != self.host {
+        // The key may come from untrusted text: a project's path (groups nest), no dot segment.
+        if key.kind() != KIND || key.host() != self.host || !gargouille_source::is_safe_path(key.path(), 2..=MAX_DEPTH)
+        {
             return Ok(Vec::new());
         }
         let path = format!("/projects/{}/{segment}/{iid}", project_id(key.path()));

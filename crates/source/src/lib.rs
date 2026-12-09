@@ -466,9 +466,47 @@ pub struct Receipt {
     pub quota: Option<Quota>,
 }
 
+/// Whether `path` (`acme/widget`, `group/sub/project`), taken from untrusted text, may go into
+/// an endpoint's path: `segments` segments, each of letters, digits, `-`, `_` and `.`, none empty
+/// nor `.` or `..` (no escape either: `%` is no such character).
+#[must_use]
+pub fn is_safe_path(path: &str, segments: std::ops::RangeInclusive<usize>) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    segments.contains(&parts.len())
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && *part != "."
+                && *part != ".."
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_safe_path_has_its_segments_and_no_dot_segment_or_escape() {
+        assert!(is_safe_path("acme/widget", 2..=2));
+        assert!(is_safe_path("acme/tools/cli", 2..=20));
+        assert!(is_safe_path("acme/widget.js", 2..=2), "a dot inside a name is fine");
+        for path in [
+            "acme/..",
+            "../widget",
+            "acme/.",
+            "acme//widget",
+            "acme/%2e%2e",
+            "acme/wid get",
+            "acme",
+            "a/b/c",
+            "",
+        ] {
+            assert!(!is_safe_path(path, 2..=2), "{path:?}");
+        }
+        assert!(!is_safe_path("acme/../cli", 2..=20));
+    }
 
     struct Minimal;
 

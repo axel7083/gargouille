@@ -55,6 +55,12 @@ struct Script {
     found: Mutex<Vec<Item>>,
     /// The keys looked up, in order.
     looked_up: Mutex<Vec<ItemKey>>,
+    /// The connection each lookup went through, in order.
+    looked_up_by: Mutex<Vec<String>>,
+    /// What the next lookup fails with.
+    lookup_error: Mutex<Option<SourceError>>,
+    /// The connections that cannot connect.
+    refused: Mutex<Vec<String>>,
 }
 
 /// What a poll reports (each part's entries, and whether they are the whole feed), then its
@@ -71,8 +77,9 @@ struct Staged {
 }
 
 struct FakeKind(Arc<Script>);
-/// The fake's connector, with the read and write tokens it was connected with.
-struct FakeConnector(Arc<Script>, Option<String>, Option<String>);
+/// The fake's connector, with the read and write tokens it was connected with, and its
+/// connection's id.
+struct FakeConnector(Arc<Script>, Option<String>, Option<String>, String);
 
 impl SourceKind for FakeKind {
     fn identity(&self) -> gargouille_model::SourceIdentity {
@@ -113,8 +120,16 @@ impl SourceKind for FakeKind {
             secrets.token(&connection.id, TokenUse::Read),
             secrets.token(&connection.id, TokenUse::Write),
         );
+        if self.0.refused.lock().unwrap().contains(&connection.id) {
+            return Err(SourceError::Unauthorized("refused".into()));
+        }
         self.0.tokens_seen.lock().unwrap().clone_from(&read);
-        Ok(Arc::new(FakeConnector(Arc::clone(&self.0), read, write)))
+        Ok(Arc::new(FakeConnector(
+            Arc::clone(&self.0),
+            read,
+            write,
+            connection.id.clone(),
+        )))
     }
 }
 
@@ -191,6 +206,10 @@ impl Connector for FakeConnector {
             return Box::pin(async { Err(SourceError::Unsupported) });
         };
         self.0.looked_up.lock().unwrap().push(key.clone());
+        self.0.looked_up_by.lock().unwrap().push(self.3.clone());
+        if let Some(error) = self.0.lookup_error.lock().unwrap().take() {
+            return Box::pin(async move { Err(error) });
+        }
         let found = self
             .0
             .found
@@ -1363,6 +1382,83 @@ fn an_item_never_synced_is_fetched_by_its_key_once() {
     let elsewhere = ItemKey::change("fake", "elsewhere.example", "acme/widget", 9);
     assert_eq!(futures::executor::block_on(engine.fetch_item(elsewhere)).unwrap(), None);
     assert_eq!(*script.looked_up.lock().unwrap(), [key(9), key(8)]);
+}
+
+/// Two connections reading the same host, the first listed first.
+const TWO_ON_ONE_HOST: &str = r#"
+version = 1
+
+[[connection]]
+id = "first"
+kind = "fake"
+url = "https://example.com"
+auth = "none"
+
+[[connection]]
+id = "second"
+kind = "fake"
+url = "https://example.com"
+auth = "none"
+"#;
+
+fn fetch(engine: &Engine, number: u64) -> Option<Item> {
+    futures::executor::block_on(engine.fetch_item(key(number))).unwrap()
+}
+
+/// A connection that did not connect is passed by for another on the same host; with none, the
+/// key is not cached as missing: it is read once one connects.
+#[test]
+fn an_item_is_read_through_a_connected_connection_and_none_is_no_miss() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script.refused.lock().unwrap().push("first".into());
+    script
+        .found
+        .lock()
+        .unwrap()
+        .push(entry(9, Reason::Other, Timestamp(90)).item);
+    let engine = start_with(&dir, &script, TWO_ON_ONE_HOST, AgentsConfig::default());
+    assert!(fetch(&engine, 9).is_some(), "read through the second");
+    assert_eq!(*script.looked_up_by.lock().unwrap(), ["second"]);
+    drop(engine);
+
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .refused
+        .lock()
+        .unwrap()
+        .extend(["first".to_owned(), "second".to_owned()]);
+    let engine = start_with(&dir, &script, TWO_ON_ONE_HOST, AgentsConfig::default());
+    assert!(fetch(&engine, 9).is_none());
+    assert!(script.looked_up.lock().unwrap().is_empty(), "nothing to read through");
+    assert!(!engine.shared.fetches.missed(&key(9)), "not connected is not missing");
+}
+
+/// A lookup rate limited or cut off is no miss: its connection is passed by meanwhile (for
+/// another on the same host), and the key is read again once it may be.
+#[test]
+fn a_lookup_rate_limited_or_unreachable_passes_its_connection_by_and_is_no_miss() {
+    for error in [
+        SourceError::RateLimited {
+            reset_at: Some(Timestamp(Timestamp::now().0 + 3_600_000)),
+        },
+        SourceError::Unreachable("no network".into()),
+    ] {
+        let dir = TempDir::new();
+        let script = Arc::new(Script::default());
+        script
+            .found
+            .lock()
+            .unwrap()
+            .push(entry(9, Reason::Other, Timestamp(90)).item);
+        *script.lookup_error.lock().unwrap() = Some(error);
+        let engine = start_with(&dir, &script, TWO_ON_ONE_HOST, AgentsConfig::default());
+        assert!(fetch(&engine, 9).is_none(), "the first failed");
+        assert!(!engine.shared.fetches.missed(&key(9)));
+        assert!(fetch(&engine, 9).is_some(), "read through the second meanwhile");
+        assert_eq!(*script.looked_up_by.lock().unwrap(), ["first", "second"]);
+    }
 }
 
 #[test]

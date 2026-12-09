@@ -1691,3 +1691,23 @@ fn an_item_not_found_or_of_another_host_is_nothing() {
     );
     assert_eq!(read.sent().len(), 1, "nothing asked of a host it does not read");
 }
+
+/// Paths come from untrusted text (a reference, a pasted link): one that is not `owner/repo`
+/// reaches no endpoint.
+#[test]
+fn a_path_with_dot_segments_is_neither_parsed_nor_looked_up() {
+    assert_eq!(GitHub.parse_link("https://github.com/acme/../pull/12"), None);
+    assert_eq!(GitHub.parse_link("https://github.com/acme/%2e%2e/issues/7"), None);
+    let (connector, read, _) = connector();
+    for path in ["acme/..", "../widget", "acme/%2e%2e", "acme/widget/extra"] {
+        assert_eq!(
+            look_up(&connector, ItemKey::issue("github", "github.com", path, 7)),
+            Vec::new()
+        );
+        assert_eq!(
+            look_up(&connector, ItemKey::change("github", "github.com", path, 7)),
+            Vec::new()
+        );
+    }
+    assert_eq!(read.sent().len(), 0, "nothing sent");
+}

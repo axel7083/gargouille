@@ -292,7 +292,8 @@ impl Connector for JiraConnector {
                 return Err(Error::Unsupported);
             };
             match key.item() {
-                ItemRef::Ticket(ticket) if key.kind() == KIND && key.host() == self.host => {
+                // The key may come from untrusted text: a ticket's key, nothing else.
+                ItemRef::Ticket(ticket) if key.kind() == KIND && key.host() == self.host && is_key(ticket) => {
                     Ok(feeds::ticket(self, ticket).await?.into_iter().collect())
                 }
                 _ => Ok(Vec::new()),

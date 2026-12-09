@@ -914,3 +914,18 @@ fn an_item_not_found_is_nothing() {
     );
     assert_eq!(look_up(&connector, request(99)), Vec::new());
 }
+
+/// A project's path from untrusted text with a dot segment reaches no endpoint.
+#[test]
+fn a_path_with_dot_segments_is_not_looked_up() {
+    let (connector, read, _) = connector();
+    for path in ["acme/../cli", "acme/tools/..", "acme/%2e%2e/cli"] {
+        let key = ItemKey::change("gitlab", "gitlab.example.com", path, 12);
+        assert_eq!(look_up(&connector, key), Vec::new());
+    }
+    assert_eq!(read.sent().len(), 0, "nothing sent");
+    assert_eq!(
+        GitLab.parse_link("https://gitlab.example.com/acme/../cli/-/merge_requests/12"),
+        None
+    );
+}

@@ -4,8 +4,9 @@
 //!
 //! Bounded so that a text being typed cannot send a storm of requests: a key read or being read
 //! is not asked again, one not found (or failing) not again for [`MISS_FOR`], at most
-//! [`AT_ONCE`] reads at a time, and none while the connection's quota is spent or it cannot be
-//! reached.
+//! [`AT_ONCE`] reads at a time, and none through a connection not connected, whose quota is spent
+//! or that cannot be reached (another of the same host is asked instead; with none, the key is
+//! asked again later, not cached as missing).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
@@ -31,7 +32,15 @@ pub(crate) struct Fetches {
 struct State {
     reading: HashSet<ItemKey>,
     missed: HashMap<ItemKey, Instant>,
+    /// Connections a lookup found rate limited or unreachable, passed by until then.
+    limited: HashMap<String, Instant>,
 }
+
+/// How long a connection a lookup found unreachable (or rate limited, its source not saying
+/// until when) is passed by.
+pub(crate) const PASS_BY: Duration = Duration::from_mins(1);
+/// The longest a rate limit passes a connection by.
+const PASS_BY_AT_MOST: Duration = Duration::from_hours(1);
 
 impl Default for Fetches {
     fn default() -> Self {
@@ -57,6 +66,27 @@ impl Fetches {
         state.reading.insert(key.clone())
     }
 
+    /// Passes `connection` by until `until`.
+    fn limit(&self, connection: &str, until: Instant) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.limited.insert(connection.to_owned(), until);
+    }
+
+    /// Whether `connection` is passed by now.
+    fn is_limited(&self, connection: &str) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        state.limited.retain(|_, until| *until > now);
+        state.limited.contains_key(connection)
+    }
+
+    /// Whether `key` is cached as missing.
+    #[cfg(test)]
+    pub(crate) fn missed(&self, key: &ItemKey) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.missed.get(key).is_some_and(|at| at.elapsed() < MISS_FOR)
+    }
+
     /// `key` was read; `missed` when it is still not stored.
     fn end(&self, key: &ItemKey, missed: bool) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -75,7 +105,8 @@ enum Read {
     Stored(Box<Item>),
     /// Not there, not readable by any connection, or failed: not asked again for a while.
     Missed,
-    /// Not asked: the connection's quota is spent or it cannot be reached. Asked again later.
+    /// Not asked, or asked and rate limited or cut off: no connection of its host may be asked
+    /// now (not connected, its quota spent, unreachable). Asked again later.
     Skipped,
 }
 
@@ -105,12 +136,11 @@ pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<Item>> 
 
 async fn read(shared: &Shared, key: &ItemKey) -> Result<Read> {
     crate::ready(shared).await?;
-    let Some(connection) = connection_of(shared, key) else {
-        return Ok(Read::Missed);
+    let connection = match connection_of(shared, key) {
+        Reader::Connection(connection) => connection,
+        Reader::NoneNow => return Ok(Read::Skipped),
+        Reader::None => return Ok(Read::Missed),
     };
-    if limited(shared, &connection) {
-        return Ok(Read::Skipped);
-    }
     let connector = shared.connector(&connection)?;
     let _slot = shared
         .fetches
@@ -121,6 +151,20 @@ async fn read(shared: &Shared, key: &ItemKey) -> Result<Read> {
     let items = match connector.lookup(&Lookup::Reference(key.clone())).await {
         Ok(items) => items,
         Err(gargouille_source::Error::Unsupported | gargouille_source::Error::NotFound) => return Ok(Read::Missed),
+        Err(gargouille_source::Error::RateLimited { reset_at }) => {
+            let wait = reset_at.map_or(PASS_BY, |reset_at| {
+                let left = u64::try_from(reset_at.0.saturating_sub(Timestamp::now().0)).unwrap_or(0);
+                Duration::from_millis(left).clamp(Duration::from_secs(1), PASS_BY_AT_MOST)
+            });
+            tracing::debug!(connection, "rate limited reading an item by its key");
+            shared.fetches.limit(&connection, Instant::now() + wait);
+            return Ok(Read::Skipped);
+        }
+        Err(gargouille_source::Error::Unreachable(_)) => {
+            tracing::debug!(connection, "unreachable reading an item by its key");
+            shared.fetches.limit(&connection, Instant::now() + PASS_BY);
+            return Ok(Read::Skipped);
+        }
         Err(error) => {
             tracing::warn!(connection, "cannot read an item by its key: {error}");
             return Err(error.into());
@@ -135,28 +179,44 @@ async fn read(shared: &Shared, key: &ItemKey) -> Result<Read> {
     Ok(Read::Stored(Box::new(item)))
 }
 
-/// The connected connection reading `key`'s kind and host.
-fn connection_of(shared: &Shared, key: &ItemKey) -> Option<String> {
+/// Which connection reads an item.
+enum Reader {
+    /// This one: connected, its quota not spent, reachable.
+    Connection(String),
+    /// Some are configured for its kind and host, none may be asked now.
+    NoneNow,
+    /// None is configured for its kind and host.
+    None,
+}
+
+/// The first connection of `key`'s kind and host that may be asked now.
+fn connection_of(shared: &Shared, key: &ItemKey) -> Reader {
     let status = shared.status.borrow();
-    shared
+    let mut configured = shared
         .sources
         .connections
         .iter()
         .filter(|connection| connection.kind == key.kind())
         .filter(|connection| connection_host(&connection.url).as_deref() == Some(key.host()))
+        .peekable();
+    if configured.peek().is_none() {
+        return Reader::None;
+    }
+    configured
         .find(|connection| {
             status
                 .connections
                 .get(&connection.id)
                 .is_some_and(|state| state.connected)
+                && !limited(&status, &connection.id)
+                && !shared.fetches.is_limited(&connection.id)
         })
-        .map(|connection| connection.id.clone())
+        .map_or(Reader::NoneNow, |connection| Reader::Connection(connection.id.clone()))
 }
 
-/// Whether `connection` is not to be asked now: its quota spent until it resets, or it cannot be
-/// reached.
-fn limited(shared: &Shared, connection: &str) -> bool {
-    let status = shared.status.borrow();
+/// Whether the status says `connection` is not to be asked now: its quota spent until it resets,
+/// or it cannot be reached.
+fn limited(status: &crate::Status, connection: &str) -> bool {
     let Some(state) = status.connections.get(connection) else {
         return false;
     };

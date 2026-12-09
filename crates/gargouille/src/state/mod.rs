@@ -732,7 +732,9 @@ async fn read_fetched(
 
 /// Reads the items the views asked for (`wanted`) and no list holds, by their key: once the asks
 /// stop for [`QUIET`], the last [`PER_ROUND`] of them, one at a time (the engine dedups and bounds
-/// them too); the others may be asked again. What is read arrives as a change.
+/// them too); the others may be asked again. Each item the engine answers with joins the items
+/// shown live at once: one stored already (a previous run's, one that left its feed, the pull
+/// request an issue number named) publishes no change.
 fn follow_wants(
     engine: Arc<Engine>,
     live: Rc<LiveItems>,
@@ -755,11 +757,23 @@ fn follow_wants(
             for key in batch.drain(..older) {
                 live.forget_asked(&key);
             }
+            let mut found = Vec::new();
             for key in batch {
-                if let Err(error) = engine.fetch_item(key).await {
-                    tracing::debug!("an item asked for was not read: {error}");
+                match engine.fetch_item(key).await {
+                    Ok(Some(item)) => found.push(item),
+                    Ok(None) => {}
+                    Err(error) => tracing::debug!("an item asked for was not read: {error}"),
                 }
             }
+            if found.is_empty() {
+                continue;
+            }
+            cx.update(|cx| {
+                if live.set_fetched(&found, cx) {
+                    live.bump();
+                    cx.refresh_windows();
+                }
+            });
         }
     })
 }

@@ -159,6 +159,9 @@ impl SourceKind for GitHub {
         let host = host.as_str();
         let number = number.parse().ok()?;
         let path = format!("{owner}/{repo}");
+        if !gargouille_source::is_safe_path(&path, 2..=2) {
+            return None;
+        }
         match kind {
             "pull" => Some(ItemKey::change(KIND, host, &path, number)),
             "issues" => Some(ItemKey::issue(KIND, host, &path, number)),
@@ -349,7 +352,8 @@ impl GitHubConnector {
         let (ItemRef::Change(number) | ItemRef::Issue(number)) = *key.item() else {
             return Ok(Vec::new());
         };
-        if key.kind() != KIND || key.host() != self.host {
+        // The key may come from untrusted text: `owner/repo`, nothing that leaves it.
+        if key.kind() != KIND || key.host() != self.host || !gargouille_source::is_safe_path(key.path(), 2..=2) {
             return Ok(Vec::new());
         }
         let repository = key.path();

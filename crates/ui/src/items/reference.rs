@@ -75,7 +75,7 @@ impl Styled for ItemCard {
 }
 
 /// An item named in a text, as it is now: its icon in its state's colour, its source's mark at
-/// the icon's corner ([`ItemMark`](crate::ItemMark)), and its reference. A pull request merged
+/// the icon's corner ([`ItemMark`]), and its reference. A pull request merged
 /// while the text is on screen turns purple there. Opens the item on click, shows its
 /// [`ItemCard`] on hover and its menu on right click, like every item of the app.
 ///

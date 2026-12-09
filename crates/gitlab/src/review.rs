@@ -112,10 +112,13 @@ pub(crate) async fn changes(
 }
 
 /// Submits a review of merge request `request` (its API path) with the write token, in GitLab's
-/// steps: each line comment a draft note on its lines (an unchanged line on both sides), the
-/// drafts published together, the summary a note, then the approval. Read first: the merge
-/// request's diff refs (refused when its head is not `head`), and its diffs to place the lines;
-/// a line the diff does not show sends nothing. GitLab is not asked for changes here: refused.
+/// steps: the summary and each line comment a draft note (a line on its lines, an unchanged line
+/// on both sides), then the approval, then the drafts published together. Nothing is public
+/// before the last step: when one before it fails, the drafts made are taken back (a retry adds
+/// nothing twice), and an approval already given is not asked again. Read first: the merge
+/// request's diff refs (refused when its head is not `head`, or when a sha is missing), and its
+/// diffs to place the lines; a line the diff does not show sends nothing. GitLab is not asked for
+/// changes here: refused.
 pub(crate) async fn submit(
     transport: &dyn Transport,
     request: &str,
@@ -132,6 +135,9 @@ pub(crate) async fn submit(
         }
         _ => {}
     }
+    if head.is_some_and(|head| !is_commit_id(head)) {
+        return Err(Error::Other("a review is given on a commit".to_owned()));
+    }
     let refs = if comments.is_empty() && head.is_none() {
         None
     } else {
@@ -144,10 +150,21 @@ pub(crate) async fn submit(
                 "the merge request moved since it was read: read it again".to_owned(),
             ));
         }
+        if !is_commit_id(&refs.head_sha) {
+            return Err(Error::Other("GitLab gave no head commit: read it again".to_owned()));
+        }
         Some(refs)
     };
     let mut notes = Vec::new();
+    if said {
+        notes.push(serde_json::json!({ "note": body }));
+    }
     if let Some(refs) = refs.as_ref().filter(|_| !comments.is_empty()) {
+        if !is_commit_id(&refs.base_sha) || !is_commit_id(&refs.start_sha) {
+            return Err(Error::Other(
+                "GitLab gave no base for the lines: read it again".to_owned(),
+            ));
+        }
         let (diffs, _) = pages::<Diff>(
             transport,
             Request::get(format!("{request}/diffs")).query("per_page", "100"),
@@ -158,35 +175,26 @@ pub(crate) async fn submit(
             notes.push(draft_note(refs, &diffs, comment)?);
         }
     }
+    let mut drafts = Vec::new();
     let mut quota = None;
-    for note in notes {
-        let response = transport
-            .send(Request::new(Method::Post, format!("{request}/draft_notes")).json(note))
-            .await?;
-        quota = response.quota().or(quota);
-    }
-    if !comments.is_empty() {
-        let response = transport
-            .send(Request::new(
-                Method::Post,
-                format!("{request}/draft_notes/bulk_publish"),
-            ))
-            .await?;
-        quota = response.quota().or(quota);
-    }
-    if said {
-        let response = transport
-            .send(Request::new(Method::Post, format!("{request}/notes")).json(serde_json::json!({ "body": body })))
-            .await?;
-        quota = response.quota().or(quota);
-    }
-    if verdict == Verdict::Approve {
-        let mut approval = Request::new(Method::Post, format!("{request}/approve"));
-        if let Some(refs) = &refs {
-            approval = approval.json(serde_json::json!({ "sha": refs.head_sha }));
+    let published = publish(
+        transport,
+        request,
+        verdict,
+        refs.as_ref(),
+        notes,
+        &mut drafts,
+        &mut quota,
+    )
+    .await;
+    if let Err(error) = published {
+        // Taken back as far as GitLab lets: what is left stays a draft, the user's only.
+        for id in drafts {
+            let _ = transport
+                .send(Request::new(Method::Delete, format!("{request}/draft_notes/{id}")))
+                .await;
         }
-        let response = transport.send(approval).await?;
-        quota = response.quota().or(quota);
+        return Err(error);
     }
     Ok(Receipt {
         quota,
@@ -194,14 +202,65 @@ pub(crate) async fn submit(
     })
 }
 
-/// The draft note of `comment`, placed in `diffs` against `refs`.
+/// The steps of [`submit`] that write: `notes` as drafts (their ids kept in `drafts`), the
+/// approval, the drafts published.
+async fn publish(
+    transport: &dyn Transport,
+    request: &str,
+    verdict: Verdict,
+    refs: Option<&DiffRefs>,
+    notes: Vec<serde_json::Value>,
+    drafts: &mut Vec<u64>,
+    quota: &mut Option<gargouille_source::Quota>,
+) -> Result<()> {
+    for note in notes {
+        let response = transport
+            .send(Request::new(Method::Post, format!("{request}/draft_notes")).json(note))
+            .await?;
+        *quota = response.quota().or(quota.take());
+        drafts.push(response.json::<Created>()?.id);
+    }
+    if verdict == Verdict::Approve {
+        let approvals: Approvals = get(transport, Request::get(format!("{request}/approvals"))).await?;
+        if !approvals.user_has_approved {
+            let mut approval = Request::new(Method::Post, format!("{request}/approve"));
+            if let Some(refs) = refs {
+                approval = approval.json(serde_json::json!({ "sha": refs.head_sha }));
+            }
+            let response = transport.send(approval).await?;
+            *quota = response.quota().or(quota.take());
+        }
+    }
+    if !drafts.is_empty() {
+        let response = transport
+            .send(Request::new(
+                Method::Post,
+                format!("{request}/draft_notes/bulk_publish"),
+            ))
+            .await?;
+        *quota = response.quota().or(quota.take());
+    }
+    Ok(())
+}
+
+/// The draft note of `comment`, placed in `diffs` against `refs`: in the file at its path on its
+/// side (not a file deleted for the new side, nor one added for the old), by its path after the
+/// change first.
 fn draft_note(refs: &DiffRefs, diffs: &[Diff], comment: &LineComment) -> Result<serde_json::Value> {
     let not_shown = || Error::Other(format!("{} line {} is not in the diff", comment.path, comment.line));
+    let on_side = |diff: &&Diff| match comment.side {
+        Side::New => !diff.deleted_file,
+        Side::Old => !diff.new_file,
+    };
     let diff = diffs
         .iter()
-        .find(|diff| match comment.side {
-            Side::New => diff.new_path == comment.path,
-            Side::Old => diff.old_path == comment.path || diff.new_path == comment.path,
+        .filter(on_side)
+        .find(|diff| diff.new_path == comment.path)
+        .or_else(|| {
+            diffs
+                .iter()
+                .filter(on_side)
+                .find(|diff| comment.side == Side::Old && diff.old_path == comment.path)
         })
         .ok_or_else(not_shown)?;
     let (old, new) = line_in_patch(&diff.diff, comment.side, comment.line).ok_or_else(not_shown)?;
@@ -224,6 +283,19 @@ fn draft_note(refs: &DiffRefs, diffs: &[Diff], comment: &LineComment) -> Result<
         None => comment.body.clone(),
     };
     Ok(serde_json::json!({ "note": note, "position": position }))
+}
+
+/// A draft note GitLab made.
+#[derive(Debug, Deserialize)]
+struct Created {
+    id: u64,
+}
+
+/// A merge request's approvals, as the write token's user sees them.
+#[derive(Debug, Deserialize)]
+struct Approvals {
+    #[serde(default, deserialize_with = "null_as_default")]
+    user_has_approved: bool,
 }
 
 async fn get<T: serde::de::DeserializeOwned>(transport: &dyn Transport, request: Request) -> Result<T> {

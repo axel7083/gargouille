@@ -773,7 +773,7 @@ fn line(path: &str, side: Side, start_line: Option<u32>, line: u32, body: &str) 
 }
 
 #[test]
-fn a_review_is_draft_notes_published_together_then_its_summary_and_approval() {
+fn a_review_is_drafts_its_summary_among_them_approved_then_published_together() {
     let (connector, _, write) = connector();
     write
         .on(Method::Get, MR_12, ok(fixture!("review-merge-request-12.json"), &[]))
@@ -784,9 +784,18 @@ fn a_review_is_draft_notes_published_together_then_its_summary_and_approval() {
         )
         .on(Method::Post, &format!("{MR_12}/draft_notes"), ok(r#"{"id": 1}"#, &[]))
         .on(Method::Post, &format!("{MR_12}/draft_notes"), ok(r#"{"id": 2}"#, &[]))
-        .on(Method::Post, &format!("{MR_12}/draft_notes/bulk_publish"), status(204))
-        .on(Method::Post, &format!("{MR_12}/notes"), ok(r#"{"id": 9}"#, &[]))
-        .on(Method::Post, &format!("{MR_12}/approve"), ok("{}", &QUOTA));
+        .on(Method::Post, &format!("{MR_12}/draft_notes"), ok(r#"{"id": 3}"#, &[]))
+        .on(
+            Method::Get,
+            &format!("{MR_12}/approvals"),
+            ok(r#"{"user_has_approved": false}"#, &[]),
+        )
+        .on(Method::Post, &format!("{MR_12}/approve"), ok("{}", &[]))
+        .on(
+            Method::Post,
+            &format!("{MR_12}/draft_notes/bulk_publish"),
+            ok("", &QUOTA),
+        );
     let action = Action::Review {
         verdict: Verdict::Approve,
         body: "Thanks!".into(),
@@ -801,19 +810,22 @@ fn a_review_is_draft_notes_published_together_then_its_summary_and_approval() {
     let receipt = block_on(connector.perform(&on(request(12)), &action)).unwrap();
 
     let sent = write.sent();
-    let posted: Vec<_> = sent
+    let asked: Vec<_> = sent
         .iter()
-        .filter(|request| request.method == Method::Post)
-        .map(|request| request.path.trim_start_matches(MR_12))
+        .map(|request| (request.method, request.path.trim_start_matches(MR_12)))
         .collect();
+    // Nothing is public before the approval went through: a retry adds nothing twice.
     assert_eq!(
-        posted,
+        asked,
         [
-            "/draft_notes",
-            "/draft_notes",
-            "/draft_notes/bulk_publish",
-            "/notes",
-            "/approve"
+            (Method::Get, ""),
+            (Method::Get, "/diffs"),
+            (Method::Post, "/draft_notes"),
+            (Method::Post, "/draft_notes"),
+            (Method::Post, "/draft_notes"),
+            (Method::Get, "/approvals"),
+            (Method::Post, "/approve"),
+            (Method::Post, "/draft_notes/bulk_publish"),
         ]
     );
     let refs = serde_json::json!({
@@ -824,23 +836,179 @@ fn a_review_is_draft_notes_published_together_then_its_summary_and_approval() {
         "old_path": "src/lib.rs",
         "new_path": "src/lib.rs",
     });
+    // The summary first, a draft without a place: published with the rest.
+    assert_eq!(sent[2].body, Some(serde_json::json!({"note": "Thanks!"})));
     let mut first = refs.clone();
     first["old_line"] = 1.into();
     first["new_line"] = 1.into();
     assert_eq!(
-        sent[2].body,
+        sent[3].body,
         Some(serde_json::json!({"note": "Fine.", "position": first}))
     );
     // Several lines: on the last, saying which (GitLab's own ranges want its line codes).
     let mut second = refs;
     second["new_line"] = 3.into();
     assert_eq!(
-        sent[3].body,
+        sent[4].body,
         Some(serde_json::json!({"note": "Lines 2–3: Why `u8`?", "position": second}))
     );
-    assert_eq!(sent[5].body, Some(serde_json::json!({"body": "Thanks!"})));
     assert_eq!(sent[6].body, Some(serde_json::json!({"sha": HEAD})));
     assert!(receipt.quota.is_some());
+}
+
+#[test]
+fn a_review_whose_approval_fails_takes_back_its_drafts_and_publishes_nothing() {
+    let (connector, _, write) = connector();
+    write
+        .on(Method::Get, MR_12, ok(fixture!("review-merge-request-12.json"), &[]))
+        .on(
+            Method::Get,
+            &format!("{MR_12}/diffs"),
+            ok(fixture!("review-diffs-12.json"), &[]),
+        )
+        .on(Method::Post, &format!("{MR_12}/draft_notes"), ok(r#"{"id": 1}"#, &[]))
+        .on(Method::Post, &format!("{MR_12}/draft_notes"), ok(r#"{"id": 2}"#, &[]))
+        .on(
+            Method::Get,
+            &format!("{MR_12}/approvals"),
+            ok(r#"{"user_has_approved": false}"#, &[]),
+        )
+        .on(Method::Post, &format!("{MR_12}/approve"), status(401))
+        .on(Method::Delete, &format!("{MR_12}/draft_notes/1"), status(204))
+        .on(Method::Delete, &format!("{MR_12}/draft_notes/2"), status(204));
+    let action = Action::Review {
+        verdict: Verdict::Approve,
+        body: "Thanks!".into(),
+        comments: vec![line("src/lib.rs", Side::New, None, 1, "Fine.")],
+        head: Some(HEAD.into()),
+    };
+
+    assert!(block_on(connector.perform(&on(request(12)), &action)).is_err());
+
+    let sent = write.sent();
+    let deleted: Vec<_> = sent
+        .iter()
+        .filter(|request| request.method == Method::Delete)
+        .map(|request| request.path.trim_start_matches(MR_12))
+        .collect();
+    assert_eq!(deleted, ["/draft_notes/1", "/draft_notes/2"]);
+    assert!(
+        sent.iter().all(|request| !request.path.ends_with("/bulk_publish")),
+        "nothing published"
+    );
+}
+
+#[test]
+fn an_approval_already_given_is_not_asked_again() {
+    let (connector, _, write) = connector();
+    write
+        .on(Method::Get, MR_12, ok(fixture!("review-merge-request-12.json"), &[]))
+        .on(Method::Post, &format!("{MR_12}/draft_notes"), ok(r#"{"id": 1}"#, &[]))
+        .on(
+            Method::Get,
+            &format!("{MR_12}/approvals"),
+            ok(r#"{"user_has_approved": true}"#, &[]),
+        )
+        .on(Method::Post, &format!("{MR_12}/draft_notes/bulk_publish"), status(204));
+    let action = Action::Review {
+        verdict: Verdict::Approve,
+        body: "Still fine.".into(),
+        comments: Vec::new(),
+        head: Some(HEAD.into()),
+    };
+
+    block_on(connector.perform(&on(request(12)), &action)).unwrap();
+
+    assert!(write.sent().iter().all(|request| !request.path.ends_with("/approve")));
+}
+
+#[test]
+fn a_line_comment_goes_to_the_file_on_its_side_when_another_took_its_path() {
+    // `src/a.rs` deleted while `src/b.rs` is renamed to it; `src/c.rs` renamed to `src/d.rs`
+    // while a new `src/c.rs` is added. The entries that cannot have the side come first.
+    let diffs = serde_json::json!([
+        {"old_path": "src/a.rs", "new_path": "src/a.rs", "deleted_file": true,
+         "diff": "@@ -1,2 +0,0 @@\n-gone\n-gone too\n"},
+        {"old_path": "src/b.rs", "new_path": "src/a.rs", "renamed_file": true,
+         "diff": "@@ -1,2 +1,2 @@\n kept\n-old\n+new\n"},
+        {"old_path": "src/c.rs", "new_path": "src/c.rs", "new_file": true,
+         "diff": "@@ -0,0 +1,2 @@\n+fresh\n+fresh too\n"},
+        {"old_path": "src/c.rs", "new_path": "src/d.rs", "renamed_file": true,
+         "diff": "@@ -1,2 +1,2 @@\n kept\n-was\n+is\n"}
+    ]);
+    let (connector, _, write) = connector();
+    write
+        .on(Method::Get, MR_12, ok(fixture!("review-merge-request-12.json"), &[]))
+        .on(Method::Get, &format!("{MR_12}/diffs"), ok(&diffs.to_string(), &[]))
+        .on(Method::Post, &format!("{MR_12}/draft_notes"), ok(r#"{"id": 1}"#, &[]))
+        .on(Method::Post, &format!("{MR_12}/draft_notes"), ok(r#"{"id": 2}"#, &[]))
+        .on(Method::Post, &format!("{MR_12}/draft_notes/bulk_publish"), status(204));
+    let action = Action::Review {
+        verdict: Verdict::Comment,
+        body: String::new(),
+        comments: vec![
+            line("src/a.rs", Side::New, None, 2, "On the renamed file."),
+            line("src/c.rs", Side::Old, None, 2, "On the file renamed away."),
+        ],
+        head: Some(HEAD.into()),
+    };
+
+    block_on(connector.perform(&on(request(12)), &action)).unwrap();
+
+    let sent = write.sent();
+    let position = |at: usize| sent[at].body.as_ref().unwrap()["position"].clone();
+    assert_eq!(position(2)["old_path"], "src/b.rs");
+    assert_eq!(position(2)["new_path"], "src/a.rs");
+    assert_eq!(position(2)["new_line"], 2);
+    assert_eq!(position(3)["old_path"], "src/c.rs");
+    assert_eq!(position(3)["new_path"], "src/d.rs");
+    assert_eq!(position(3)["old_line"], 2);
+}
+
+#[test]
+fn a_review_without_its_commits_shas_sends_nothing() {
+    // GitLab gave no base or start (still computing the diff): no place for a line.
+    let (connector, _, write) = connector();
+    write.on(Method::Get, MR_12, ok(fixture!("review-merge-request-nulls.json"), &[]));
+    let action = Action::Review {
+        verdict: Verdict::Comment,
+        body: String::new(),
+        comments: vec![line("src/lib.rs", Side::New, None, 1, "Fine.")],
+        head: Some(HEAD.into()),
+    };
+    assert!(matches!(
+        block_on(connector.perform(&on(request(12)), &action)),
+        Err(Error::Other(_))
+    ));
+    // No head either: no approval on an empty `sha`.
+    write.on(
+        Method::Get,
+        MR_12,
+        ok(
+            r#"{"iid": 12, "diff_refs": {"base_sha": "", "start_sha": null, "head_sha": ""}}"#,
+            &[],
+        ),
+    );
+    let approve = Action::Review {
+        verdict: Verdict::Approve,
+        body: String::new(),
+        comments: vec![line("src/lib.rs", Side::New, None, 1, "Fine.")],
+        head: None,
+    };
+    assert!(matches!(
+        block_on(connector.perform(&on(request(12)), &approve)),
+        Err(Error::Other(_))
+    ));
+    // A head that is no commit is refused before anything is asked.
+    let odd = Action::Review {
+        verdict: Verdict::Approve,
+        body: String::new(),
+        comments: Vec::new(),
+        head: Some(String::new()),
+    };
+    assert!(block_on(connector.perform(&on(request(12)), &odd)).is_err());
+    assert_eq!(write.sent().len(), 2);
+    assert!(write.sent().iter().all(|request| request.method == Method::Get));
 }
 
 #[test]

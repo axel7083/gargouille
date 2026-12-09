@@ -413,6 +413,11 @@ fn a_view_switch_is_a_tab_list_of_views_found_by_their_ids(cx: &mut TestAppConte
                 (Some(Role::Tab), Some("Files".to_owned()), Some(false)),
             ]
         );
+        let painted: Vec<String> = gpui_kit::base::test_support::texts(window)
+            .iter()
+            .map(|text| text.text().to_owned())
+            .collect();
+        assert!(painted.iter().any(|text| text == "Changes"), "{painted:?}");
         window.click("view-2", cx);
     });
     cx.run_until_parked();

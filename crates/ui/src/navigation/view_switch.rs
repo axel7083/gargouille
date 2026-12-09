@@ -4,11 +4,11 @@ use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, FocusHandle, KeyDownEvent, Role, SharedString, TestSupportExt as _, Window, div};
 
-use crate::Label;
 use crate::keyboard;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, TypographyExt as _};
 
@@ -126,7 +126,6 @@ impl RenderOnce for ViewSwitch {
             .enumerate()
             .map(|(index, ((label, icon), (focus, ring)))| {
                 let selected = index == chosen;
-                let color = if selected { fg } else { muted };
                 let keys = (on_select.clone(), handles.clone());
                 div()
                     .id(view_id(&id, index))
@@ -142,7 +141,7 @@ impl RenderOnce for ViewSwitch {
                     .gap(Space::Xs)
                     .px(size.padding_x())
                     .rounded(Radius::Md.get(cx))
-                    .text_color(color)
+                    .text_color(if selected { fg } else { muted })
                     // Raised, and outlined so it shows on a dark track too (shadcn-svelte's
                     // dark tabs). The others keep a clear border: the same size.
                     .border_1()
@@ -155,13 +154,10 @@ impl RenderOnce for ViewSwitch {
                     .track_focus(&focus.tab_stop(selected))
                     .on_key_down(view_keys(index, keys))
                     .when(ring, |view| view.focus_ring_style(window, cx))
-                    .children(icon.map(|icon| Icon::new(icon).text_color(color)))
-                    .child(
-                        Label::new(label)
-                            .id(ElementId::Name(format!("{id}-{index}-label").into()))
-                            .typography(size.typography())
-                            .text_color(color),
-                    )
+                    // The icon and the name take the view's colour, the hover's too.
+                    .typography(size.typography())
+                    .children(icon.map(Icon::new))
+                    .child(div().child(label.clone()).test_text(label))
             });
         div()
             .id(self.id)

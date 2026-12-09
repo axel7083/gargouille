@@ -46,6 +46,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # The version and features gpui already uses on Linux: one oo7, and no tokio runtime needed.
 oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
 markdown = "1"
+# The version cargo-packager's updater verifies signatures with.
+minisign-verify = "0.3"
 regex = "1"
 similar = "3"
 # rustls with the platform verifier (the OS trust store: internal certificate authorities) and

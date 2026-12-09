@@ -10,10 +10,14 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 cargo_metadata.workspace = true
 # `record-agent`: the recorder, so the ACP SDK stays in `gargouille-agent`.
 gargouille-agent = { workspace = true, features = ["recorder"] }
+# `release verify`: the release's signatures, with the updater's own verifier.
+minisign-verify.workspace = true
 regex.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 
 [lints]

@@ -103,6 +103,7 @@ fn build(root: &Path, target: &Path, work: &Path, version: &str) -> Result<Versi
     let build = Build {
         profile: Some("ci".to_owned()),
         features: Some("e2e-key".to_owned()),
+        formats: None,
         signing_key: Some(source.join("crates/update/keys/e2e-test.key")),
         workspace: Some(source),
         target_dir: Some(target.to_owned()),
@@ -133,7 +134,7 @@ fn build(root: &Path, target: &Path, work: &Path, version: &str) -> Result<Versi
 }
 
 /// Installs `package` in `dir`; returns the installed binary.
-fn install(package: &Package, dir: &Path) -> Result<PathBuf> {
+pub(crate) fn install(package: &Package, dir: &Path) -> Result<PathBuf> {
     match package {
         Package::MacApp(app) => {
             let installed = dir.join(app.file_name().context("no name")?);

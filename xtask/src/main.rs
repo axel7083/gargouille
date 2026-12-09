@@ -9,13 +9,17 @@
 //! - `visual [cargo test arguments]`: the golden-image test of the component stories, with the
 //!   pinned Mesa (Linux).
 //! - `flatpak`: the Flatpak, built, linted, installed for the user and run (Linux).
-//! - `package [--profile P] [--features F]`: the app's package for this OS (macOS, Windows).
+//! - `package [--profile P] [--features F] [--formats F]`: the app's package for this OS (macOS,
+//!   Windows).
 //! - `smoke [cargo build arguments | --packaged [--profile P] [--features F]]`: the app prints its
 //!   version and installation, starts and opens its window.
 //! - `update-e2e`: an installed 0.0.1 updates itself to 0.0.2, and refuses bad packages (macOS,
 //!   Windows).
 //! - `bless [--from-run <id>]`: rendered images become the goldens, from a CI run or the last
 //!   local `visual`.
+//! - `release <command>`: the release workflow's steps: install the signing CLI, check an
+//!   installed package's version, key and endpoint, sign and verify a release's files, write the
+//!   updater's `latest.json` (docs/releasing.md).
 //! - `set-version <version> <date>`: the next release's version in the workspace, `Cargo.lock`
 //!   and the Flatpak's metainfo `<releases>` (docs/releasing.md).
 //! - `record-agent --out <file> --scenario <name> [--folder <dir>] [--resume <id>] -- <agent
@@ -25,6 +29,7 @@
 mod flatpak;
 mod package;
 mod record_agent;
+mod release;
 mod smoke;
 mod ui_check;
 mod update_e2e;
@@ -50,10 +55,11 @@ commands:
   check-ui
   visual [cargo test arguments]
   flatpak
-  package [--profile P] [--features F]
+  package [--profile P] [--features F] [--formats F]
   smoke [cargo build arguments | --packaged [--profile P] [--features F]]
   update-e2e
   bless [--from-run <CI run id>]
+  release install-packager | check-package | sign | verify | manifest …
   set-version <version> <date>
   record-agent --out <file> --scenario <name> [--folder <dir>] [--resume <session id>] -- <agent command> [args]";
 
@@ -69,6 +75,7 @@ fn main() -> ExitCode {
         ["package", args @ ..] => package::Build::parse(args)
             .and_then(|build| package::package(&build))
             .map(drop),
+        ["release", args @ ..] => release::release(args),
         ["smoke", args @ ..] => smoke::smoke(args),
         ["update-e2e"] => update_e2e::update_e2e(),
         ["bless"] => visual::bless(None),

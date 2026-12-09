@@ -30,9 +30,9 @@ pub use actions::{Button, ButtonGroup, ButtonVariant, Kbd, Link, TextLink, Toggl
 pub use assets::Assets;
 pub use card::Card;
 pub use display::{
-    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Change, DescriptionList, Diff, DiffStat, Empty, Item, ItemGroup,
-    ItemSize, ItemVariant, Label, Markdown, Progress, Separator, Skeleton, Spinner, Tag, TagVariant, change,
-    line_changes, patch_rows, unified_patch,
+    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Change, DescriptionList, Diff, DiffStat, Empty, Icon, IconSize,
+    IconTone, Item, ItemGroup, ItemSize, ItemVariant, Label, Markdown, Progress, Separator, Skeleton, Spinner, Tag,
+    TagVariant, change, line_changes, patch_rows, unified_patch,
 };
 pub use forms::typeahead;
 pub use forms::{Checkbox, ChoiceCard, Combobox, Field, Form, Input, RadioGroup, Select, Switch, Textarea};

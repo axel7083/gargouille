@@ -348,7 +348,12 @@ impl ViewPage {
         let id = format!("view-row-{key}");
         let selected = self.selected() == Some(&key);
         let source = self.source_of(&key);
-        let (engine, done, menu_key) = (Arc::clone(&self.engine), item.row.done, key.clone());
+        let (engine, group, done, menu_key) = (
+            Arc::clone(&self.engine),
+            crate::inbox::Group::of(&item.row),
+            item.row.done,
+            key.clone(),
+        );
         let on_open = Rc::clone(&self.on_open);
         ItemRow::new(
             ElementId::Name(id.clone().into()),
@@ -370,7 +375,7 @@ impl ViewPage {
         .context_menu(move |_, _| {
             let (on_open, open) = (Rc::clone(&on_open), menu_key.clone());
             // Open opens its tab, as the inbox's does.
-            item_menu(&engine, menu_key.clone(), done, move |window, cx| {
+            item_menu(&engine, menu_key.clone(), group, done, move |window, cx| {
                 on_open(&open, window, cx);
             })
         })

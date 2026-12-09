@@ -17,6 +17,7 @@ use crate::tokens::{Radius, Space, Typography, TypographyExt as _};
 
 mod actions;
 mod background_mode;
+mod commit_picker;
 mod display;
 mod fake;
 mod file_tree;
@@ -62,6 +63,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(settings::stories());
     stories.extend(views::stories());
     stories.extend(file_tree::stories());
+    stories.extend(commit_picker::stories());
     stories.extend(review::stories());
     stories.extend(background_mode::stories());
     stories

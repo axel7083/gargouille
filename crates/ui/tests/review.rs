@@ -1,10 +1,10 @@
 //! Reviewing a change in a window: the changed files moved through, folded and marked viewed
-//! from the keyboard and the pointer.
+//! from the keyboard and the pointer; the commits a review covers ticked.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gargouille_ui::{ChangedFile, FileTree, FileTreeEvent, FileTreeState};
+use gargouille_ui::{ChangedFile, Commit, CommitPicker, CommitSelection, FileTree, FileTreeEvent, FileTreeState};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
@@ -153,4 +153,58 @@ fn collapse_all_then_expand_all_and_a_box_marks_a_file_viewed(cx: &mut TestAppCo
         Some(FileTreeEvent::Open(HARNESS.into())),
         "a click on the row opens it"
     );
+}
+
+struct Picker {
+    selection: Rc<RefCell<CommitSelection>>,
+}
+
+impl Render for Picker {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let chosen = self.selection.clone();
+        div().size_full().child(
+            CommitPicker::new(
+                "commits",
+                [
+                    Commit::new(
+                        "9513c4f",
+                        "rt: release task reference if wake_by_val schedule panics",
+                        "2 Dec",
+                    ),
+                    Commit::new("6df8e9d", "rt: catch waker panics in LocalSet::schedule", "2 Dec"),
+                    Commit::new(
+                        "b755a7a",
+                        "rt: add test for panicking LocalSet waker in wake_by_val",
+                        "2 Dec",
+                    ),
+                    Commit::new("55c00d5", "rt: use task::catch_unwind in LocalSet::schedule", "4 Dec"),
+                ],
+            )
+            .selection(self.selection.borrow().clone())
+            .last_reviewed(2, "4 Dec")
+            .on_change(move |selection, _, _| *chosen.borrow_mut() = selection.clone()),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn the_picker_opens_at_its_button_and_its_choices_are_taken(cx: &mut TestAppContext) {
+    init(cx);
+    let selection = Rc::new(RefCell::new(CommitSelection::All));
+    let (_, cx) = cx.add_window_view({
+        let selection = selection.clone();
+        move |_, _| Picker { selection }
+    });
+    cx.run_until_parked();
+    click(cx, part("commits", "trigger"));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(part("commits", "menu")).role(), Some(gpui_kit::Role::Menu));
+        let item = window.find(part("commits", "commit-1"));
+        assert_eq!(item.role(), Some(gpui_kit::Role::MenuItemCheckBox));
+    });
+    click(cx, part("commits", "commit-1"));
+    assert_eq!(*selection.borrow(), CommitSelection::Some([0, 2, 3].into()));
+    click(cx, part("commits", "since"));
+    assert_eq!(*selection.borrow(), CommitSelection::SinceLastReview);
 }

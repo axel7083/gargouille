@@ -68,4 +68,7 @@ pub use overlays::{
     Sheet, Suggestion, SuggestionList, close_dialog, close_sheet, open_alert_dialog, open_dialog, open_sheet,
     push_notification,
 };
-pub use review::{ChangedFile, FileTree, FileTreeEvent, FileTreeMode, FileTreeState};
+pub use review::{
+    ChangedFile, Commit, CommitPicker, CommitSelection, FileTree, FileTreeEvent, FileTreeMode, FileTreeState,
+    PointPicker,
+};

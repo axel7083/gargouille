@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use gargouille_model::{Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Label, Reason, Revision, Timestamp};
 
-use crate::{CACHE_VERSION, Change, Entity, Error, Store};
+use crate::{CACHE_VERSION, Change, Entity, Error, StillFailing, Store};
 
 /// A folder of its own under the system's temp directory, removed on drop.
 struct TempDir(PathBuf);
@@ -374,24 +374,39 @@ fn connection_status_merges_instead_of_wiping() {
             row.last_error,
         )
     };
-    let ((), first) = store.write(|w| w.connection_reached("github", Some(quota))).unwrap();
-    let ((), again) = store.write(|w| w.connection_reached("github", Some(quota))).unwrap();
+    let ((), first) = store
+        .write(|w| w.connection_reached("github", Some(quota), None))
+        .unwrap();
+    let ((), again) = store
+        .write(|w| w.connection_reached("github", Some(quota), None))
+        .unwrap();
     assert_eq!((first.changes.len(), again.changes.len()), (1, 0));
 
     // A 304 has no quota: the stored one stays.
-    store.write(|w| w.connection_reached("github", None)).unwrap();
+    store.write(|w| w.connection_reached("github", None, None)).unwrap();
     assert_eq!(quota_of(&store), (Some(4000), None, None));
 
-    // Offline twice: the first failure is when it went offline; the quota stays.
+    // Offline, said twice: once is a change; the quota stays.
     store
-        .write(|w| w.connection_failed("github", "VPN down", true, Timestamp(10)))
+        .write(|w| w.connection_failed("github", "VPN down", Some(Timestamp(10))))
         .unwrap();
-    store
-        .write(|w| w.connection_failed("github", "VPN down", true, Timestamp(20)))
+    let ((), again) = store
+        .write(|w| w.connection_failed("github", "VPN down", Some(Timestamp(10))))
         .unwrap();
+    assert!(again.changes.is_empty(), "nothing changed");
     assert_eq!(quota_of(&store), (Some(4000), Some(10), Some("VPN down".into())));
 
-    store.write(|w| w.connection_reached("github", None)).unwrap();
+    // Reached through one feed while another still fails: what that one says stays (#57).
+    let failing = StillFailing {
+        error: "boom",
+        offline_since: Some(Timestamp(10)),
+    };
+    store
+        .write(|w| w.connection_reached("github", None, Some(failing)))
+        .unwrap();
+    assert_eq!(quota_of(&store), (Some(4000), Some(10), Some("boom".into())));
+
+    store.write(|w| w.connection_reached("github", None, None)).unwrap();
     assert_eq!(quota_of(&store), (Some(4000), None, None));
 }
 

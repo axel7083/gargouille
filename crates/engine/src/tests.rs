@@ -32,6 +32,8 @@ struct Script {
     /// A poll reporting these parts (entries, complete), then ending with the outcome; taken by
     /// the next poll before `polls`.
     reported: Mutex<Option<Reported>>,
+    /// What each feed's polls return, by feed, taken before `polls`.
+    by_feed: Mutex<std::collections::HashMap<String, VecDeque<Result<Poll, SourceError>>>>,
 }
 
 /// What a poll reports (each part's entries, and whether they are the whole feed), then its
@@ -95,10 +97,20 @@ impl Connector for FakeConnector {
 
     fn poll<'a>(
         &'a self,
-        _feed: &'a FeedConfig,
+        feed: &'a FeedConfig,
         state: &'a FeedState,
         report: &'a dyn PollReport,
     ) -> BoxFuture<'a, gargouille_source::Result<Poll>> {
+        let own = self
+            .0
+            .by_feed
+            .lock()
+            .unwrap()
+            .get_mut(&feed.id)
+            .and_then(VecDeque::pop_front);
+        if let Some(own) = own {
+            return Box::pin(async move { own });
+        }
         if let Some(staged) = self.0.staged.lock().unwrap().take() {
             return Box::pin(async move {
                 let total = u32::try_from(staged.listed.len()).unwrap();
@@ -283,9 +295,14 @@ fn start_idle(dir: &TempDir, script: &Arc<Script>) -> Engine {
 
 /// An engine with `agents`, reading its feeds only when asked.
 fn start_with_agents(dir: &TempDir, script: &Arc<Script>, agents: AgentsConfig) -> Engine {
+    start_with(dir, script, SOURCES, agents)
+}
+
+/// An engine on `sources` with `agents`, reading its feeds only when asked.
+fn start_with(dir: &TempDir, script: &Arc<Script>, sources: &str, agents: AgentsConfig) -> Engine {
     Engine::start(EngineOptions {
         database: dir.0.join("gargouille.db"),
-        sources: SourcesConfig::parse(SOURCES).unwrap(),
+        sources: SourcesConfig::parse(sources).unwrap(),
         agents,
         providers: dir.0.join("providers.toml"),
         llm: Arc::new(gargouille_llm::HttpConnect),
@@ -295,6 +312,27 @@ fn start_with_agents(dir: &TempDir, script: &Arc<Script>, agents: AgentsConfig) 
         git: crate::GitOptions::new(dir.0.join("data")),
     })
     .unwrap()
+}
+
+/// Reads feed `id` once, now; returns once it is stored.
+fn read_feed(engine: &Engine, id: &str) {
+    let feed = engine
+        .shared
+        .sources
+        .feeds
+        .iter()
+        .find(|feed| feed.id == id)
+        .unwrap()
+        .clone();
+    futures::executor::block_on(engine.spawn(move |shared| {
+        Box::pin(async move {
+            crate::ready(&shared).await?;
+            let connector = shared.connector(&feed.connection)?;
+            crate::sync::poll_once(&shared, connector.as_ref(), &feed, &mut 0).await;
+            Ok(())
+        })
+    }))
+    .unwrap();
 }
 
 /// Waits (up to 5 s) until `check` holds.
@@ -543,6 +581,159 @@ fn a_failing_source_is_reported_in_the_status() {
             .as_deref()
             .is_some_and(|e| e.contains("VPN down"))
     );
+}
+
+const TWO_FEEDS: &str = r#"
+version = 1
+
+[[connection]]
+id = "fake"
+kind = "fake"
+url = "https://example.com"
+
+[[feed]]
+id = "inbox"
+connection = "fake"
+kind = "notifications"
+
+[[feed]]
+id = "mentions"
+connection = "fake"
+kind = "notifications"
+"#;
+
+/// The next read of `feed` fails with `error`.
+fn fail(script: &Script, feed: &str, error: SourceError) {
+    script
+        .by_feed
+        .lock()
+        .unwrap()
+        .entry(feed.to_owned())
+        .or_default()
+        .push_back(Err(error));
+}
+
+/// What is wrong with connection `fake`, as the status says it, then as stored: its error and
+/// whether it is offline.
+fn connection(engine: &Engine) -> ((Option<String>, bool), (Option<String>, bool)) {
+    let status = engine.status().borrow().connections["fake"].clone();
+    let stored = engine
+        .shared
+        .store
+        .read(|r| r.connection_status("fake"))
+        .unwrap()
+        .unwrap();
+    (
+        (status.error, status.offline_since.is_some()),
+        (stored.last_error, stored.offline_since.is_some()),
+    )
+}
+
+/// Two feeds through one connection (#57): one read fine does not hide that the other fails;
+/// the connection is fine once both are.
+#[test]
+fn a_feeds_success_keeps_the_error_of_another_feed_of_its_connection() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    fail(&script, "inbox", SourceError::Other("boom".into()));
+    fail(&script, "mentions", SourceError::Unreachable("VPN down".into()));
+    let engine = start_with(&dir, &script, TWO_FEEDS, AgentsConfig::default());
+
+    read_feed(&engine, "inbox");
+    read_feed(&engine, "mentions");
+    let vpn = (Some("unreachable: VPN down".to_owned()), true);
+    assert_eq!(connection(&engine), (vpn.clone(), vpn), "the last failure");
+
+    // The offline feed reads fine: the connection is reached, the other feed still fails.
+    read_feed(&engine, "mentions");
+    let boom = (Some("boom".to_owned()), false);
+    assert_eq!(
+        connection(&engine),
+        (boom.clone(), boom),
+        "the other feed's error stays"
+    );
+
+    read_feed(&engine, "inbox");
+    assert_eq!(
+        connection(&engine),
+        ((None, false), (None, false)),
+        "nothing wrong any more"
+    );
+}
+
+/// A connection is offline while one of its feeds cannot reach it, whatever another fails on;
+/// the status and the store say the same (#57).
+#[test]
+fn a_connection_is_offline_while_one_of_its_feeds_cannot_reach_it() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    fail(&script, "mentions", SourceError::Unreachable("VPN down".into()));
+    fail(&script, "inbox", SourceError::Unauthorized("bad token".into()));
+    let engine = start_with(&dir, &script, TWO_FEEDS, AgentsConfig::default());
+
+    read_feed(&engine, "mentions");
+    read_feed(&engine, "inbox");
+    let refused = (Some("not authorized: bad token".to_owned()), true);
+    assert_eq!(
+        connection(&engine),
+        (refused.clone(), refused),
+        "mentions still cannot reach it"
+    );
+}
+
+/// A feed that could not reach its connection, then fails on something else: it reaches it, so
+/// the connection is not offline any more, in the status as in the store (#57).
+#[test]
+fn a_feed_failing_otherwise_after_being_offline_is_not_offline() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    fail(&script, "inbox", SourceError::Unreachable("VPN down".into()));
+    fail(&script, "inbox", SourceError::Other("boom".into()));
+    let engine = start_with(&dir, &script, TWO_FEEDS, AgentsConfig::default());
+
+    read_feed(&engine, "inbox");
+    read_feed(&engine, "inbox");
+    let boom = (Some("boom".to_owned()), false);
+    assert_eq!(connection(&engine), (boom.clone(), boom));
+}
+
+/// A feed read fine while another of its connection fails at the same time: whichever order
+/// they end in, the status and the store say the same (#57). The good read is held after it
+/// looked at the other feeds and before it stores; the failure ends meanwhile, if it can.
+#[test]
+fn a_failure_meanwhile_is_not_wiped_by_a_read_fine() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    fail(&script, "mentions", SourceError::Other("boom".into()));
+    let engine = start_with(&dir, &script, TWO_FEEDS, AgentsConfig::default());
+    futures::executor::block_on(engine.ready()).unwrap();
+    let (there, reached) = futures::channel::oneshot::channel();
+    let (go_on, held) = futures::channel::oneshot::channel();
+    *engine.shared.hold_store_poll.lock().unwrap() = Some((there, held));
+
+    let engine = Arc::new(engine);
+    let inbox = std::thread::spawn({
+        let engine = Arc::clone(&engine);
+        move || read_feed(&engine, "inbox")
+    });
+    futures::executor::block_on(reached).unwrap();
+    let mentions = std::thread::spawn({
+        let engine = Arc::clone(&engine);
+        move || read_feed(&engine, "mentions")
+    });
+    // The failure ends meanwhile when nothing holds it back.
+    for _ in 0..50 {
+        if mentions.is_finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    go_on.send(()).unwrap();
+    inbox.join().unwrap();
+    mentions.join().unwrap();
+
+    let boom = (Some("boom".to_owned()), false);
+    assert_eq!(connection(&engine), (boom.clone(), boom));
 }
 
 /// A source reads again only what changed since what the store has (GitHub's subjects, #51):

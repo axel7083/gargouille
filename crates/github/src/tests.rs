@@ -579,6 +579,23 @@ fn done_deletes_the_notification_thread_with_the_write_token() {
     ));
 }
 
+/// A connection without an account (`auth = "none"`) has nobody to ask about: the check says so
+/// without asking (#60), where asking would be refused.
+#[test]
+fn a_connection_without_an_account_is_not_asked_who_it_is() {
+    let (connector, read, write) = connector();
+    read.on(Method::Get, "/user", status(401));
+    let connector = connector.without_account();
+
+    let outcome = block_on(connector.account());
+
+    assert!(
+        matches!(&outcome, Err(Error::Unauthorized(said)) if said.contains("no account")),
+        "{outcome:?}"
+    );
+    assert!(read.sent().is_empty() && write.sent().is_empty(), "nothing is asked");
+}
+
 #[test]
 fn the_account_reports_the_scopes_and_whether_the_write_token_can_write() {
     let user = |scopes: Option<&str>| {

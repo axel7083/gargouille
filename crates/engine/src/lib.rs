@@ -300,6 +300,8 @@ pub struct FeedStatus {
     pub next_poll_at: Option<Timestamp>,
     /// What went wrong last.
     pub error: Option<String>,
+    /// Since when its reads cannot reach its connection, while they cannot.
+    pub offline_since: Option<Timestamp>,
 }
 
 /// The engine. Dropping it stops its runtime and every sync.
@@ -354,9 +356,27 @@ pub(crate) struct Shared {
     /// Items updated before this were known before the engine started: no notification for them.
     /// A few minutes before the start: forges stamp to the second, and their clock and ours differ.
     started_at: Timestamp,
+    /// Held by a feed's read from looking at its connection's other feeds until the connection's
+    /// state is stored and told, by connection: the store and the status say the same.
+    connection_locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Tests only: a feed read fine stops here before it stores its outcome, says it did, and
+    /// waits to be let go on.
+    #[cfg(test)]
+    hold_store_poll: std::sync::Mutex<Option<sync::Hold>>,
 }
 
 impl Shared {
+    /// The lock of `connection`'s state ([`Shared`]'s `connection_locks`).
+    fn connection_lock(&self, connection: &str) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(
+            self.connection_locks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(connection.to_owned())
+                .or_default(),
+        )
+    }
+
     fn connector(&self, connection: &str) -> Result<Arc<dyn Connector>> {
         self.connectors
             .read()
@@ -448,6 +468,9 @@ impl Engine {
             poll_interval: options.poll_interval,
             background: std::sync::atomic::AtomicBool::new(false),
             started_at: Timestamp(Timestamp::now().0 - NOTIFY_GRACE_MS),
+            connection_locks: std::sync::Mutex::default(),
+            #[cfg(test)]
+            hold_store_poll: std::sync::Mutex::default(),
             config_warnings,
             kinds: options.kinds.clone(),
         });

@@ -26,7 +26,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavio
 
 pub use read::{ConnectionRow, Details, EntryRow, FeedRow, Reader, Tier, UserState, WriteRow};
 pub use sessions::{NewSession, TERMINAL_OUTPUT_KEPT};
-pub use write::{FeedCursor, Origin, Writer};
+pub use write::{FeedCursor, Origin, StillFailing, Writer};
 
 /// The cache's schema version: bump it with any change to `sql/cache.sql`.
 pub const CACHE_VERSION: i64 = 1;

@@ -56,6 +56,16 @@ pub struct FeedCursor {
     pub last_error: Option<String>,
 }
 
+/// What is still wrong with a connection reached through one of its feeds: another feed's
+/// failure ([`Writer::connection_reached`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StillFailing<'a> {
+    /// What the other feed failed on.
+    pub error: &'a str,
+    /// Since when a feed of it cannot reach it, if one cannot.
+    pub offline_since: Option<Timestamp>,
+}
+
 impl<'a> Writer<'a> {
     pub(crate) fn new(transaction: &'a Transaction<'a>, revision: Revision) -> Self {
         Self {
@@ -368,28 +378,37 @@ impl<'a> Writer<'a> {
         Ok(key)
     }
 
-    /// Records that a request through `connection` succeeded: it is reachable, its last error is
-    /// cleared, and `quota`, when the response had one, replaces the stored one.
+    /// Records that a request through `connection` succeeded: `quota`, when the response had
+    /// one, replaces the stored one. It is reachable and nothing is wrong with it, unless `still`
+    /// says what another of its feeds still fails on.
     ///
     /// # Errors
     ///
     /// When a statement fails.
-    pub fn connection_reached(&mut self, connection: &str, quota: Option<Quota>) -> Result<()> {
+    pub fn connection_reached(
+        &mut self,
+        connection: &str,
+        quota: Option<Quota>,
+        still: Option<StillFailing<'_>>,
+    ) -> Result<()> {
         let changed = self.transaction.execute(
-            "INSERT INTO connection_state (connection, quota_remaining, quota_limit, quota_reset_at, rev)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO connection_state (connection, quota_remaining, quota_limit, quota_reset_at,
+                                           offline_since, last_error, rev)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (connection) DO UPDATE SET
                quota_remaining = COALESCE(?2, quota_remaining), quota_limit = COALESCE(?3, quota_limit),
-               quota_reset_at = COALESCE(?4, quota_reset_at), offline_since = NULL, last_error = NULL, rev = ?5
+               quota_reset_at = COALESCE(?4, quota_reset_at), offline_since = ?5, last_error = ?6, rev = ?7
              WHERE (connection_state.quota_remaining, connection_state.quota_limit, connection_state.quota_reset_at,
                     connection_state.offline_since, connection_state.last_error)
                 IS NOT (COALESCE(?2, connection_state.quota_remaining), COALESCE(?3, connection_state.quota_limit),
-                        COALESCE(?4, connection_state.quota_reset_at), NULL, NULL)",
+                        COALESCE(?4, connection_state.quota_reset_at), ?5, ?6)",
             params![
                 connection,
                 quota.and_then(|quota| i64::try_from(quota.remaining).ok()),
                 quota.and_then(|quota| i64::try_from(quota.limit).ok()),
                 quota.and_then(|quota| quota.reset_at).map(|at| at.0),
+                still.and_then(|still| still.offline_since).map(|at| at.0),
+                still.map(|still| still.error),
                 self.revision.0,
             ],
         )?;
@@ -399,22 +418,19 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Records that a request through `connection` failed with `error`. When it could not be
-    /// reached (`offline`), `offline_since` keeps the first failure; the quota and login stay.
+    /// Records that a request through `connection` failed with `error`; `offline_since` is since
+    /// when one of its feeds cannot reach it, if one cannot (the engine knows its feeds). The
+    /// quota and login stay.
     ///
     /// # Errors
     ///
     /// When a statement fails.
-    pub fn connection_failed(&mut self, connection: &str, error: &str, offline: bool, now: Timestamp) -> Result<()> {
-        let offline_since = offline.then_some(now.0);
+    pub fn connection_failed(&mut self, connection: &str, error: &str, offline_since: Option<Timestamp>) -> Result<()> {
         let changed = self.transaction.execute(
             "INSERT INTO connection_state (connection, offline_since, last_error, rev) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (connection) DO UPDATE SET
-               offline_since = CASE WHEN ?2 IS NULL THEN NULL ELSE COALESCE(offline_since, ?2) END,
-               last_error = ?3, rev = ?4
-             WHERE (connection_state.offline_since IS NULL) IS NOT (?2 IS NULL)
-                OR connection_state.last_error IS NOT ?3",
-            params![connection, offline_since, error, self.revision.0],
+             ON CONFLICT (connection) DO UPDATE SET offline_since = ?2, last_error = ?3, rev = ?4
+             WHERE connection_state.offline_since IS NOT ?2 OR connection_state.last_error IS NOT ?3",
+            params![connection, offline_since.map(|at| at.0), error, self.revision.0],
         )?;
         if changed > 0 {
             self.touch(Entity::Connection, connection);

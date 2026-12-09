@@ -40,6 +40,7 @@ pub use self::feeds::add_feed;
 pub use self::page::SettingsPageView;
 use self::providers::ProviderCheck;
 pub use self::providers::{add_provider, confirm_remove_provider};
+use crate::setup::off_the_ui;
 use crate::state::SyncStatus;
 use crate::{Setup, Workspace, text};
 
@@ -308,7 +309,8 @@ impl Settings {
             let mut tokens = HashMap::new();
             for (id, needs) in asks {
                 let token = if needs {
-                    match vault.has(account(&id, TokenUse::Read)).await {
+                    let name = account(&id, TokenUse::Read);
+                    match off_the_ui(&vault, move |vault| vault.has(name)).await {
                         Ok(true) => Token::Stored,
                         _ => Token::Missing,
                     }
@@ -445,7 +447,8 @@ impl Settings {
         self.removing = Some(cx.spawn(async move |settings, cx| {
             // Both tokens go: nothing is left in the keychain for a connection that is gone.
             for usage in [TokenUse::Read, TokenUse::Write] {
-                if let Err(error) = vault.delete(account(&id, usage)).await {
+                let name = account(&id, usage);
+                if let Err(error) = off_the_ui(&vault, move |vault| vault.delete(name)).await {
                     tracing::warn!("cannot remove a token of {id}: {error}");
                 }
             }

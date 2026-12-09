@@ -63,8 +63,9 @@ them, so they trigger workflows):
 
    cargo-packager writes the macOS update tarball only while signing, so these jobs sign with the
    committed end-to-end test key, and delete those signatures. `cargo xtask release
-   check-package` then installs the tarball's app and the installer, and checks that the installed
-   app prints the tag's version, trusts the release key (its key id, pinned in the workflow as
+   check-package` then installs the tarball's app and the installer (the job fails if there is
+   none), and checks that the installed app prints the tag's version, reports an installation
+   that updates itself (`MacApp`, `WindowsInstaller`), trusts the release key (its key id, pinned in the workflow as
    `RELEASE_KEY_ID`, which must also be the id of `crates/update/keys/release.pub`) and reads its
    updates from `<repository>/releases/latest/download/latest.json`, with the updater on.
    `cargo xtask flatpak` checks the Flatpak ([packaging](packaging.md#the-flatpak)). No Intel
@@ -75,11 +76,15 @@ them, so they trigger workflows):
    - it waits for the tag's draft release, and refuses a release that is already published;
    - it installs cargo-packager's CLI from the updater's revision, before the key is in the
      environment;
-   - `cargo xtask release sign` signs every file with the release key, the only step that sees
-     the secrets `CARGO_PACKAGER_SIGN_PRIVATE_KEY` and `…_PASSWORD`; each signature names the
-     version ([updates](updates.md#how-an-update-is-trusted));
+   - `xtask release sign`, the xtask binary built in the step before (never cargo: nothing is
+     built while the key is in the environment), signs every file with the release key through
+     the `cargo-packager` binary; it is the only step that sees the secrets
+     `CARGO_PACKAGER_SIGN_PRIVATE_KEY` and `…_PASSWORD`. Each signature names the version and
+     its signing time ([updates](updates.md#how-an-update-is-trusted)). An inline key is passed
+     on without surrounding whitespace (a pasted secret often ends with a newline, which
+     cargo-packager cannot decode); it is never printed;
    - `cargo xtask release verify` checks every file against `crates/update/keys/release.pub` and
-     `RELEASE_KEY_ID`, and that its signature names the tag's version;
+     `RELEASE_KEY_ID`, and that its signature has a signing time and names the tag's version;
    - `cargo xtask release manifest` writes `latest.json` (the macOS and Windows update packages,
      their URLs in this release, their signatures, the release notes), refusing a repository
      that is not the one the app reads its updates from;

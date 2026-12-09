@@ -86,10 +86,16 @@ jobs:
         env:
           TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
         run: |
+          checked=0
           for package in dist/*.app.tar.gz dist/*-setup.exe; do
             [ -e "$package" ] || continue
             cargo xtask release check-package "$package" --key-id "$RELEASE_KEY_ID" ${TAG:+--tag "$TAG"}
+            checked=$((checked + 1))
           done
+          if [ "$checked" -eq 0 ]; then
+            echo "::error::no update package to check in dist/"
+            exit 1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.os }}
@@ -154,6 +160,8 @@ jobs:
           path: dist
           merge-multiple: true
       # Before the key is in the environment: building xtask and cargo-packager runs build scripts.
+      # The signing step then runs the built xtask (target/debug), never cargo: nothing is built
+      # while the key is there.
       - name: The signing CLI, from the updater's revision
         run: cargo xtask release install-packager
       - name: The draft release of this tag
@@ -177,7 +185,7 @@ jobs:
         env:
           CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
           CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
-        run: cargo xtask release sign dist --tag "$TAG"
+        run: ./target/debug/xtask release sign dist --tag "$TAG"
       - name: Every file is signed by the committed release key, as this version
         run: cargo xtask release verify dist --key crates/update/keys/release.pub --key-id "$RELEASE_KEY_ID" --tag "$TAG"
       - name: The updater's manifest, latest.json
@@ -221,7 +229,7 @@ jobs:
         env:
           CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ github.workspace }}/crates/update/keys/e2e-test.key
           CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ""
-        run: cargo xtask release sign dist
+        run: ./target/debug/xtask release sign dist
       - name: Every file is signed by the test key, as this version
         run: cargo xtask release verify dist --key crates/update/keys/e2e-test.pub --key-id "$TEST_KEY_ID"
       - name: The updater's manifest, latest.json

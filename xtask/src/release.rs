@@ -161,7 +161,7 @@ fn check_package(workspace: &Workspace, package: &Path, options: &Options) -> Re
         fs::remove_dir_all(&work)?;
     }
     fs::create_dir_all(&work)?;
-    let app = if name.ends_with(".app.tar.gz") {
+    let (app, installation) = if name.ends_with(".app.tar.gz") {
         let status = Command::new("tar")
             .arg("-xzf")
             .arg(package)
@@ -175,9 +175,10 @@ fn check_package(workspace: &Workspace, package: &Path, options: &Options) -> Re
             .map(|entry| entry.path())
             .find(|path| path.extension().is_some_and(|ext| ext == "app"))
             .with_context(|| format!("no .app in {name}"))?;
-        install(&Package::MacApp(bundle), &work.join("installed"))?
+        (install(&Package::MacApp(bundle), &work.join("installed"))?, "MacApp")
     } else if name.ends_with("-setup.exe") {
-        install(&Package::WindowsInstaller(package.to_owned()), &work.join("installed"))?
+        let setup = Package::WindowsInstaller(package.to_owned());
+        (install(&setup, &work.join("installed"))?, "WindowsInstaller")
     } else {
         bail!("{name}: not a package the app updates itself from");
     };
@@ -201,17 +202,24 @@ fn check_package(workspace: &Workspace, package: &Path, options: &Options) -> Re
         version.trim() == expected,
         "{name}: `--version` printed {version:?}, expected {expected:?}"
     );
-    check_update_info(&output(&["update", "--info"])?, key_id, &workspace.endpoint())
-        .with_context(|| format!("{name}: `update --info`"))?;
+    check_update_info(
+        &output(&["update", "--info"])?,
+        key_id,
+        &workspace.endpoint(),
+        installation,
+    )
+    .with_context(|| format!("{name}: `update --info`"))?;
     println!("ok {name}: {expected}, key {key_id}, endpoint {}", workspace.endpoint());
     Ok(())
 }
 
-/// `gargouille update --info` names the release key, the release endpoint, and the updater on.
-fn check_update_info(info: &str, key_id: &str, endpoint: &str) -> Result<()> {
+/// `gargouille update --info` names the release key, the release endpoint, the installation
+/// (one that updates itself: an unrecognised layout is `Other`, never updated), and the updater on.
+fn check_update_info(info: &str, key_id: &str, endpoint: &str, installation: &str) -> Result<()> {
     for line in [
         format!("key {key_id}"),
         format!("endpoint {endpoint}"),
+        format!("install {installation}"),
         "updater on".to_owned(),
     ] {
         ensure!(info.lines().any(|l| l == line), "printed {info:?}, expected {line:?}");
@@ -219,20 +227,41 @@ fn check_update_info(info: &str, key_id: &str, endpoint: &str) -> Result<()> {
     Ok(())
 }
 
-/// Signs every file of `dir` with cargo-packager (the key in `CARGO_PACKAGER_SIGN_PRIVATE_KEY`
-/// and its password), the signature naming the release's version.
+/// The key variable cargo-packager reads.
+const SIGNING_KEY: &str = "CARGO_PACKAGER_SIGN_PRIVATE_KEY";
+
+/// Signs every file of `dir` with cargo-packager's CLI (the key in `CARGO_PACKAGER_SIGN_PRIVATE_KEY`
+/// and its password), the signature naming the release's version. The CLI is run directly, not
+/// through cargo: nothing is built while the key is in the environment.
 fn sign(workspace: &Workspace, dir: &Path) -> Result<()> {
     let files = release_files(dir)?;
     ensure!(!files.is_empty(), "nothing to sign in {}", dir.display());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "cargo-packager's own variable, passed on to it trimmed, not a configuration of ours"
+    )]
+    let key = std::env::var(SIGNING_KEY)
+        .ok()
+        .map(|key| signing_key(&key, Path::new(&key).is_file()).to_owned());
     for file in files {
-        let status = Command::new(env!("CARGO"))
-            .args(["packager", "signer", "sign", "--app-version", &workspace.version])
+        let mut packager = Command::new("cargo-packager");
+        packager.args(["packager", "signer", "sign", "--app-version", &workspace.version]);
+        if let Some(key) = &key {
+            packager.env(SIGNING_KEY, key);
+        }
+        let status = packager
             .arg(&file)
             .status()
             .context("running cargo packager signer sign")?;
         ensure!(status.success(), "could not sign {}", file.display());
     }
     Ok(())
+}
+
+/// The signing key as cargo-packager must get it: a path as it is, an inline key without the
+/// whitespace a pasted secret often ends with (cargo-packager cannot decode it otherwise).
+fn signing_key(value: &str, is_file: bool) -> &str {
+    if is_file { value } else { value.trim() }
 }
 
 /// Every file of `dir` has a signature by `--key`, whose key id is `--key-id`, naming the
@@ -384,9 +413,20 @@ fn verify_signature(data: &[u8], signature: &str, public_key: &str, version: &st
     let signature = minisign_verify::Signature::decode(&signature).context("not a minisign signature")?;
     key.verify(data, &signature, false)
         .context("it does not verify with the key")?;
-    let comment = signature.trusted_comment();
+    check_trusted_comment(signature.trusted_comment(), version)
+}
+
+/// A trusted comment as the updater reads it: a signing time, and the release's version.
+fn check_trusted_comment(comment: &str, version: &str) -> Result<()> {
+    let mut fields = comment.split('\t');
     ensure!(
-        comment.split('\t').any(|field| field == format!("version:{version}")),
+        fields.clone().any(|field| field
+            .strip_prefix("timestamp:")
+            .is_some_and(|time| time.trim().parse::<i64>().is_ok())),
+        "it has no signing timestamp: {comment:?}"
+    );
+    ensure!(
+        fields.any(|field| field == format!("version:{version}")),
         "it names another version than {version}: {comment:?}"
     );
     Ok(())
@@ -517,11 +557,53 @@ mod tests {
     fn update_info_must_name_the_release_key_and_endpoint() {
         let endpoint = workspace().endpoint();
         let info = format!("key 55495E00C5E4DEA7\nendpoint {endpoint}\ninstall MacApp\nupdater on\n");
-        check_update_info(&info, "55495E00C5E4DEA7", &endpoint).unwrap();
-        assert!(check_update_info(&info, "12719E2CC679EAA0", &endpoint).is_err());
-        assert!(check_update_info(&info, "55495E00C5E4DEA7", "http://127.0.0.1:38917/latest.json").is_err());
+        check_update_info(&info, "55495E00C5E4DEA7", &endpoint, "MacApp").unwrap();
+        assert!(check_update_info(&info, "12719E2CC679EAA0", &endpoint, "MacApp").is_err());
+        assert!(
+            check_update_info(
+                &info,
+                "55495E00C5E4DEA7",
+                "http://127.0.0.1:38917/latest.json",
+                "MacApp"
+            )
+            .is_err()
+        );
         let off = info.replace("updater on", "updater off");
-        assert!(check_update_info(&off, "55495E00C5E4DEA7", &endpoint).is_err());
+        assert!(check_update_info(&off, "55495E00C5E4DEA7", &endpoint, "MacApp").is_err());
+    }
+
+    #[test]
+    fn update_info_must_name_an_installation_that_updates_itself() {
+        let endpoint = workspace().endpoint();
+        let info =
+            |install: &str| format!("key 55495E00C5E4DEA7\nendpoint {endpoint}\ninstall {install}\nupdater on\n");
+        check_update_info(
+            &info("WindowsInstaller"),
+            "55495E00C5E4DEA7",
+            &endpoint,
+            "WindowsInstaller",
+        )
+        .unwrap();
+        // A layout the app does not recognise: it would never update itself.
+        let error = check_update_info(&info("Other"), "55495E00C5E4DEA7", &endpoint, "MacApp").unwrap_err();
+        assert!(error.to_string().contains("install MacApp"), "{error:#}");
+    }
+
+    #[test]
+    fn the_trusted_comment_needs_a_timestamp_and_the_version() {
+        check_trusted_comment("timestamp:1796807113\tfile:data\tversion:0.1.0", "0.1.0").unwrap();
+        let error = check_trusted_comment("timestamp:1796807113\tfile:data\tversion:0.1.1", "0.1.0").unwrap_err();
+        assert!(error.to_string().contains("another version"), "{error:#}");
+        let error = check_trusted_comment("file:data\tversion:0.1.0", "0.1.0").unwrap_err();
+        assert!(error.to_string().contains("timestamp"), "{error:#}");
+        assert!(check_trusted_comment("timestamp:soon\tfile:data\tversion:0.1.0", "0.1.0").is_err());
+    }
+
+    #[test]
+    fn an_inline_signing_key_is_trimmed_a_key_file_is_not() {
+        assert_eq!(signing_key("not-a-key\n", false), "not-a-key");
+        assert_eq!(signing_key("  not-a-key \r\n", false), "not-a-key");
+        assert_eq!(signing_key("/keys/a key ", true), "/keys/a key ");
     }
 
     #[test]

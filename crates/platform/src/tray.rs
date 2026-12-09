@@ -35,8 +35,9 @@ pub enum TrayEntry {
 pub struct TrayMenu {
     /// Its menu.
     pub entries: Vec<TrayEntry>,
-    /// What hovering the icon says.
-    pub tooltip: String,
+    /// What hovering the icon says after the app's name: what needs the user, whether it is
+    /// offline; empty when there is nothing to say.
+    pub status: String,
     /// Something needs the user: the icon has a dot.
     pub needs_you: bool,
 }
@@ -117,7 +118,20 @@ fn dot(pixels: &mut [u8], side: u32) {
 /// The system's tray.
 pub struct SystemTray {
     icon: tray_icon::TrayIcon,
+    /// The app's name, which the tooltip starts with.
+    name: String,
+    /// What the tray shows, once all of it was taken: a change not taken is tried again.
     shown: Option<TrayMenu>,
+}
+
+/// What hovering the icon says: the app's name, then `status`. A `StatusNotifierItem`'s tooltip
+/// (`linux`) has the name as its title already: `status` alone.
+fn tooltip(name: &str, status: &str, linux: bool) -> String {
+    match (linux, status.is_empty()) {
+        (true, _) => status.to_owned(),
+        (false, true) => name.to_owned(),
+        (false, false) => format!("{name} · {status}"),
+    }
 }
 
 impl fmt::Debug for SystemTray {
@@ -156,17 +170,29 @@ impl SystemTray {
         }));
         let (pixels, side) = icon_pixels(false)?;
         let icon = tray_icon::Icon::from_rgba(pixels, side, side).map_err(|error| TrayError(error.to_string()))?;
-        let icon = tray_icon::TrayIconBuilder::new()
-            .with_id(name)
-            .with_title(name)
-            .with_tooltip(name)
+        let builder =
+            tray_icon::TrayIconBuilder::new()
+                .with_id(name)
+                .with_tooltip(tooltip(name, "", cfg!(target_os = "linux")));
+        // A StatusNotifierItem's title names the app (its tooltip's title); on macOS a title
+        // would be drawn beside the icon in the menu bar.
+        let builder = if cfg!(target_os = "linux") {
+            builder.with_title(name)
+        } else {
+            builder
+        };
+        let icon = builder
             .with_icon(icon)
             .with_menu(Box::new(tray_icon::menu::Menu::new()))
             // The menu opens on a click, as a status item's does (macOS, Windows).
             .with_menu_on_left_click(!cfg!(target_os = "linux"))
             .build()
             .map_err(|error| TrayError(error.to_string()))?;
-        Ok(Self { icon, shown: None })
+        Ok(Self {
+            icon,
+            name: name.to_owned(),
+            shown: None,
+        })
     }
 }
 
@@ -184,9 +210,8 @@ impl Tray for SystemTray {
             append(&built, entry);
         }
         self.icon.set_menu(Some(Box::new(built)));
-        self.shown = Some(menu.clone());
         self.icon
-            .set_tooltip(Some(&menu.tooltip))
+            .set_tooltip(Some(tooltip(&self.name, &menu.status, cfg!(target_os = "linux"))))
             .map_err(|error| TrayError(error.to_string()))?;
         if dot_changed {
             let (pixels, side) = icon_pixels(menu.needs_you)?;
@@ -195,6 +220,8 @@ impl Tray for SystemTray {
                 .set_icon(Some(icon))
                 .map_err(|error| TrayError(error.to_string()))?;
         }
+        // Only now: a tooltip or an icon refused is tried again with the next menu.
+        self.shown = Some(menu.clone());
         Ok(())
     }
 }
@@ -236,6 +263,14 @@ impl Container for tray_icon::menu::Submenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tooltip_names_the_app_once() {
+        assert_eq!(tooltip("Gargouille", "", false), "Gargouille");
+        assert_eq!(tooltip("Gargouille", "2 need you", false), "Gargouille · 2 need you");
+        // A StatusNotifierItem's tooltip has the app's name as its title already.
+        assert_eq!(tooltip("Gargouille", "2 need you", true), "2 need you");
+    }
 
     #[test]
     fn the_icon_is_square_rgba_and_the_dot_marks_its_corner() {

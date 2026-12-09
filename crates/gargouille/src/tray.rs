@@ -42,8 +42,9 @@ pub enum TrayAction {
     Later(ItemKey),
     /// Opens the item's page in the browser.
     Browser(SharedString),
-    /// Opens the session's tab.
-    Session(SessionKey),
+    /// Opens the session's tab; on what it asks when it asks something (`asking`): its item's
+    /// tab when it is about one, as a notification's click does.
+    Session(SessionKey, bool),
 }
 
 /// The entries being built, and what each id does.
@@ -96,8 +97,8 @@ pub fn menu(bridge: &Bridge, engine: &Engine, paused: bool, cx: &App) -> (TrayMe
                 .map(|row| {
                     actions.entry(
                         format!("session-{}", row.key.0),
-                        row.title.clone(),
-                        TrayAction::Session(row.key),
+                        cut(&row.title),
+                        TrayAction::Session(row.key, row.state == Some(SessionState::RequiresAction)),
                     )
                 })
                 .collect(),
@@ -122,7 +123,7 @@ pub fn menu(bridge: &Bridge, engine: &Engine, paused: bool, cx: &App) -> (TrayMe
     (
         TrayMenu {
             entries,
-            tooltip: tooltip(bridge, needs_you, cx),
+            status: status(bridge, needs_you, cx),
             needs_you: needs_you > 0,
         },
         actions.0,
@@ -134,29 +135,23 @@ fn needs_entries(needs: &[&Row], engine: &Engine, actions: &mut Actions) -> Vec<
     let mut items: Vec<TrayEntry> = needs
         .iter()
         .take(ITEMS_LISTED)
-        .enumerate()
-        .map(|(index, row)| {
+        .map(|row| {
+            // By the item's key, not its place: a click on a menu that changed since acts on the
+            // item clicked, or on nothing when it left.
+            let id = |what: &str| format!("item-{what}-{}", row.key);
             let mut entries = vec![
                 actions.entry(
-                    format!("item-{index}-open"),
+                    id("open"),
                     text("tray.item.open"),
                     TrayAction::OpenItem(row.key.clone()),
                 ),
-                actions.entry(
-                    format!("item-{index}-done"),
-                    text("tray.item.done"),
-                    TrayAction::Done(row.key.clone()),
-                ),
-                actions.entry(
-                    format!("item-{index}-later"),
-                    text("tray.item.later"),
-                    TrayAction::Later(row.key.clone()),
-                ),
+                actions.entry(id("done"), text("tray.item.done"), TrayAction::Done(row.key.clone())),
+                actions.entry(id("later"), text("tray.item.later"), TrayAction::Later(row.key.clone())),
             ];
             if let Some(url) = &row.url {
                 entries.push(TrayEntry::Separator);
                 entries.push(actions.entry(
-                    format!("item-{index}-browser"),
+                    id("browser"),
                     text("tray.item.browser"),
                     TrayAction::Browser(url.clone()),
                 ));
@@ -174,8 +169,9 @@ fn needs_entries(needs: &[&Row], engine: &Engine, actions: &mut Actions) -> Vec<
     items
 }
 
-/// What hovering the icon says: the app, what needs the user, whether it is offline.
-fn tooltip(bridge: &Bridge, needs_you: usize, cx: &App) -> String {
+/// What hovering the icon says after the app's name: what needs the user, whether it is
+/// offline.
+fn status(bridge: &Bridge, needs_you: usize, cx: &App) -> String {
     let offline = bridge
         .status()
         .read(cx)
@@ -183,14 +179,35 @@ fn tooltip(bridge: &Bridge, needs_you: usize, cx: &App) -> String {
         .connections
         .values()
         .any(|connection| connection.offline_since.is_some());
-    let mut tooltip = text("app.name").to_string();
+    let mut parts = Vec::new();
     if needs_you > 0 {
-        tooltip = rust_i18n::t!("tray.tooltip", name = tooltip, what = needs_part(needs_you)).into_owned();
+        parts.push(needs_part(needs_you));
     }
     if offline {
-        tooltip = rust_i18n::t!("tray.tooltip", name = tooltip, what = text("tray.offline")).into_owned();
+        parts.push(text("tray.offline").to_string());
     }
-    tooltip
+    parts.join(" · ")
+}
+
+/// The tray's menu while no engine runs (it could not start): what happened, opening the window
+/// (which says why) and quitting.
+#[must_use]
+pub fn fallback(why: &str) -> (TrayMenu, HashMap<String, TrayAction>) {
+    let mut actions = Actions::default();
+    let entries = vec![
+        TrayEntry::Header(why.to_owned()),
+        TrayEntry::Separator,
+        actions.entry("open".to_owned(), text("tray.open"), TrayAction::Open),
+        actions.entry("quit".to_owned(), text("tray.quit"), TrayAction::Quit),
+    ];
+    (
+        TrayMenu {
+            entries,
+            status: why.to_owned(),
+            needs_you: false,
+        },
+        actions.0,
+    )
 }
 
 /// The menu's first line: what needs the user, what works, whether notifications are paused.
@@ -228,17 +245,30 @@ fn counted(label: &str, count: usize) -> String {
 
 /// An item's line: its reference, then its title, cut to fit a menu.
 fn line(reference: &str, title: &str) -> String {
-    let whole = format!("{reference}  {title}");
-    if whole.chars().count() <= LINE {
-        return whole;
+    cut(&format!("{reference}  {title}"))
+}
+
+/// `text`, cut to fit a menu.
+fn cut(text: &str) -> String {
+    if text.chars().count() <= LINE {
+        return text.to_owned();
     }
-    let cut: String = whole.chars().take(LINE - 1).collect();
+    let cut: String = text.chars().take(LINE - 1).collect();
     format!("{}…", cut.trim_end())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_session_title_is_cut_too() {
+        let long = "Review the reader's cache with me, then the docs and the changelog";
+        let shown = cut(long);
+        assert!(shown.chars().count() <= LINE, "{shown}");
+        assert!(shown.ends_with('…'), "{shown}");
+        assert_eq!(super::cut("Short"), "Short");
+    }
 
     #[test]
     fn a_long_line_is_cut_and_says_so() {

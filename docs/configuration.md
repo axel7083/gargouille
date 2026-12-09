@@ -47,7 +47,8 @@ again while it runs, Gargouille brings the window of the one running forward.
 The tray icon has a dot while something needs the user. Its native menu says how many things need
 the user and how many agents work; lists what needs the user, each item with Open, Mark done,
 Move to Later and Open in the browser; the agents working; pausing notifications for an hour or
-eight (what the agents ask still shows); Sync now, Open and Quit. On Linux it is a
+eight (what the agents ask still shows); Sync now, Open and Quit. When Gargouille could not start,
+the menu says so and offers Open (the window says why) and Quit. On Linux it is a
 StatusNotifierItem: KDE shows it, GNOME with the AppIndicator extension only (the Flatpak may talk to
 `org.kde.StatusNotifierWatcher`). Where the desktop shows none, the first close says so.
 

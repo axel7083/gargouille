@@ -59,6 +59,8 @@ pub struct Background {
     tray: Option<TrayHost>,
     /// Until when what can wait is not told.
     paused_until: Option<Instant>,
+    /// The pause's end, which the menu says.
+    pause_over: Option<Task<()>>,
     /// Work started for the user: opening what a notification told, asking before quitting.
     work: Vec<Task<()>>,
     /// Looking for another Gargouille's request to open the window.
@@ -142,6 +144,7 @@ impl Background {
                 tray_shown: false,
                 tray: None,
                 paused_until: None,
+                pause_over: None,
                 work: Vec::new(),
                 instance: None,
                 last_engine: std::sync::Weak::new(),
@@ -212,6 +215,7 @@ impl Background {
                 Err(format!("{error:#}").into())
             }
         };
+        self.refresh_tray(cx);
         cx.notify();
     }
 
@@ -303,7 +307,10 @@ impl Background {
                     let shown = off_the_ui(desktop.tray_shown());
                     let asked = cx.spawn(async move |this, cx| {
                         let shown = shown.await.unwrap_or(false);
-                        let _ = this.update(cx, |this, _| this.tray_shown = shown && this.tray.is_some());
+                        let _ = this.update(cx, |this, cx| {
+                            this.tray_shown = shown && this.tray.is_some();
+                            cx.notify();
+                        });
                     });
                     self.keep(asked);
                 }
@@ -320,12 +327,33 @@ impl Background {
     fn refresh_tray(&mut self, cx: &mut Context<Self>) {
         let paused = self.paused(Instant::now());
         let Some(host) = &mut self.tray else { return };
-        let Ok(running) = &self.engine else { return };
-        let (menu, actions) = tray::menu(running.bridge.read(cx), &running.engine, paused, cx);
+        let (menu, actions) = match &self.engine {
+            Ok(running) => tray::menu(running.bridge.read(cx), &running.engine, paused, cx),
+            // No engine: what happened, Open and Quit; nothing of the last one's.
+            Err(_) => tray::fallback(&text("engine.failed")),
+        };
         host.actions = actions;
         if let Err(error) = host.tray.show(&menu) {
             tracing::warn!("the tray icon: {error}");
         }
+    }
+
+    /// Tells nothing that can wait for `how_long` (what the agents ask still shows); `None`
+    /// tells again. A pause replaces the one before, its end with it.
+    pub fn pause(&mut self, how_long: Option<Duration>, cx: &mut Context<Self>) {
+        self.paused_until = how_long.map(|how_long| Instant::now() + how_long);
+        self.pause_over = how_long.map(|how_long| {
+            // The menu says when it is over.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(how_long).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.refresh_tray(cx);
+                    cx.notify();
+                });
+            })
+        });
+        self.refresh_tray(cx);
+        cx.notify();
     }
 
     /// Whether what can wait is not told at `now`.
@@ -355,31 +383,23 @@ impl Background {
                 }
             }
             TrayAction::Quit => Self::quit(cx),
-            TrayAction::Pause(minutes) => {
-                self.paused_until = Some(Instant::now() + Duration::from_secs(minutes * 60));
-                // The menu says when it is over.
-                let over = cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_secs(minutes * 60)).await;
-                    let _ = this.update(cx, |this, cx| this.refresh_tray(cx));
-                });
-                self.keep(over);
-                self.refresh_tray(cx);
-            }
-            TrayAction::Resume => {
-                self.paused_until = None;
-                self.refresh_tray(cx);
-            }
+            TrayAction::Pause(minutes) => self.pause(Some(Duration::from_secs(minutes * 60)), cx),
+            TrayAction::Resume => self.pause(None, cx),
             TrayAction::OpenItem(key) => {
                 let this = cx.entity();
                 cx.defer(move |cx| {
                     Self::open_on(&this, cx, move |shell, window, cx| shell.open_item(key, window, cx));
                 });
             }
-            TrayAction::Session(session) => {
+            TrayAction::Session(session, asking) => {
                 let this = cx.entity();
                 cx.defer(move |cx| {
                     Self::open_on(&this, cx, move |shell, window, cx| {
-                        shell.open_session(session, window, cx);
+                        if asking {
+                            shell.open_asking(session, window, cx);
+                        } else {
+                            shell.open_session(session, window, cx);
+                        }
                     });
                 });
             }
@@ -416,7 +436,13 @@ impl Background {
     ) {
         let opening = Self::show_window(this, cx);
         let opened = cx.spawn(async move |cx| {
-            let Ok((handle, workspace)) = opening.await else { return };
+            let (handle, workspace) = match opening.await {
+                Ok(opened) => opened,
+                Err(error) => {
+                    tracing::error!("cannot open the window: {error}");
+                    return;
+                }
+            };
             let _ = handle.update(cx, |_, window, cx| {
                 window.activate_window();
                 workspace.update(cx, |workspace, cx| {

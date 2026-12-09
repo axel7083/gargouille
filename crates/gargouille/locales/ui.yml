@@ -654,8 +654,6 @@ tray.open:
   en: Open Gargouille
 tray.quit:
   en: Quit Gargouille
-tray.tooltip:
-  en: "%{name} · %{what}"
 tray.offline:
   en: offline
 app.title_count:

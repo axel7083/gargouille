@@ -3094,7 +3094,10 @@ fn the_tray_says_what_needs_me_and_its_menu_acts(cx: &mut TestAppContext) {
             "Quit Gargouille"
         ]
     );
-    assert_eq!(menu.tooltip, "Gargouille · 2 need you");
+    assert_eq!(
+        menu.status, "2 need you",
+        "what the icon's tooltip says after the app's name"
+    );
     let TrayEntry::Submenu { entries: needs, .. } = &menu.entries[1] else {
         panic!()
     };
@@ -3131,7 +3134,7 @@ fn the_tray_says_what_needs_me_and_its_menu_acts(cx: &mut TestAppContext) {
     )));
     let menu = wait_tray(cx, &desktop, |menu| !menu.needs_you);
     assert_eq!(menu.entries[0], TrayEntry::Header("Nothing needs you".to_owned()));
-    assert_eq!(menu.tooltip, "Gargouille");
+    assert_eq!(menu.status, "");
 
     // With the window closed, Open opens it, on an item when it is the item's Open.
     cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
@@ -3147,6 +3150,73 @@ fn the_tray_says_what_needs_me_and_its_menu_acts(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!engine_runs(cx));
     assert!(desktop.menu().is_none(), "the icon went");
+}
+
+#[gpui_kit::test]
+fn a_click_in_the_tray_acts_on_its_item_even_once_the_menu_changed(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    let desktop = Arc::new(FakeDesktop::default());
+    let (window, workspace) = open_workspace(cx, setup_on(&dir, &fake, Arc::clone(&desktop)));
+    let menu = wait_tray(cx, &desktop, |menu| menu.needs_you);
+    // What the user clicks, in the menu as it was.
+    let done_1 = entry_id(&menu.entries, &["Needs you", "acme/widget#1", "Mark done"]);
+
+    // Meanwhile a newer item comes first.
+    fresh_entry(&fake, 2);
+    read_now(cx, &workspace);
+    wait_tray(cx, &desktop, |menu| {
+        menu.entries[0] == TrayEntry::Header("2 need you".to_owned())
+    });
+    desktop.choose(Some(&done_1));
+    let menu = wait_tray(cx, &desktop, |menu| {
+        menu.entries[0] == TrayEntry::Header("1 needs you".to_owned())
+    });
+    let TrayEntry::Submenu { entries: needs, .. } = &menu.entries[1] else {
+        panic!()
+    };
+    assert_eq!(
+        entry_texts(needs)[0],
+        "acme/widget#2  Change 2 ›",
+        "the newer one still needs me"
+    );
+    wait_until(cx, window, |_, _| fake.done.lock().unwrap().contains(&key(1)));
+    assert_eq!(
+        *fake.done.lock().unwrap(),
+        [key(1)],
+        "the one clicked is done, at its source"
+    );
+
+    // Clicked again, for an item no longer in the menu: nothing.
+    desktop.choose(Some(&done_1));
+    settle(cx);
+    let after = wait_tray(cx, &desktop, |_| true);
+    assert_eq!(after.entries[0], TrayEntry::Header("1 needs you".to_owned()));
+}
+
+#[gpui_kit::test]
+fn when_the_engine_cannot_start_the_tray_still_opens_and_quits(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let desktop = Arc::new(FakeDesktop::default());
+    let _window = open(
+        cx,
+        setup_full(
+            &dir,
+            &fake,
+            "[[connection]]\nid = \"x\"\n",
+            Vec::new(),
+            Arc::clone(&desktop),
+        ),
+    );
+    let menu = wait_tray(cx, &desktop, |_| true);
+    assert_eq!(
+        entry_texts(&menu.entries),
+        ["Gargouille could not start", "—", "Open Gargouille", "Quit Gargouille"]
+    );
+    assert!(!menu.needs_you);
+    desktop.choose(Some(&entry_id(&menu.entries, &["Quit Gargouille"])));
+    cx.run_until_parked();
+    assert!(desktop.menu().is_none(), "quit: the icon went");
 }
 
 #[gpui_kit::test]

@@ -34,6 +34,68 @@ fn an_icon_is_decorative_unless_it_has_a_name(cx: &mut TestAppContext) {
     });
 }
 
+struct Links;
+
+impl Render for Links {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mark = || {
+            gargouille_ui::ItemMark::new(
+                gargouille_model::ItemType::Issue,
+                gargouille_model::ItemState::Unknown,
+                gargouille_ui::samples::GITHUB,
+            )
+        };
+        gargouille_ui::LinkedItems::new("linked", "Linked")
+            .item(gargouille_ui::LinkedItem::untitled("bare", mark(), "acme/widget#9"))
+            .item(gargouille_ui::LinkedItem::untitled("loading", mark(), "acme/widget#10").loading("Loading"))
+            .item(
+                gargouille_ui::LinkedItem::untitled("missing", mark(), "acme/widget#11")
+                    .missing("Not found, or no access"),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn a_linked_item_without_a_title_says_why(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Links);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("bare").label(), Some("acme/widget#9"));
+        assert_eq!(window.find("loading").label(), Some("acme/widget#10, Loading"));
+        assert_eq!(
+            window.find("missing").label(),
+            Some("acme/widget#11, Not found, or no access")
+        );
+        assert!(
+            window
+                .find((gpui_kit::ElementId::from("missing"), "title"))
+                .bounds()
+                .size
+                .width
+                > gpui_kit::Pixels::ZERO,
+            "the reason shows"
+        );
+        // Loading is said in words, beside a spinner: not a blank bar.
+        assert!(
+            window
+                .find((gpui_kit::ElementId::from("loading"), "title"))
+                .bounds()
+                .size
+                .width
+                > gpui_kit::Pixels::ZERO,
+            "the loading words show"
+        );
+        assert_eq!(
+            window.find((gpui_kit::ElementId::from("loading"), "spinner")).role(),
+            Some(Role::ProgressIndicator)
+        );
+    });
+}
+
 struct Suggested {
     linked: bool,
 }

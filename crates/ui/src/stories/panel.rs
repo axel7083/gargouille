@@ -23,6 +23,7 @@ use crate::{
     ReviewState, Reviewer, Segment, StateTag, Tag, TagVariant, TextLink, TimelineEvent,
 };
 
+#[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
@@ -66,6 +67,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "linked-items-suggested",
             size: size(rems(32.), rems(15.)),
             render: linked_items_suggested,
+        },
+        Story {
+            component: "LinkedItem",
+            name: "linked-items-untitled",
+            size: size(rems(32.), rems(12.)),
+            render: linked_items_untitled,
         },
         Story {
             component: "LinkedItems",
@@ -401,6 +408,37 @@ fn linked_items_suggested(_: &mut Window, _: &mut App) -> AnyElement {
                             "named in a prompt",
                         ),
                     ],
+                ),
+        )
+        .into_any_element()
+}
+
+/// Links whose item is not read yet: only its key, its title loading, or why there is none.
+fn linked_items_untitled(_: &mut Window, _: &mut App) -> AnyElement {
+    let mark = |item_type| ItemMark::new(item_type, ItemState::Unknown, samples::GITHUB);
+    div()
+        .w(Width::Margin)
+        .child(
+            LinkedItems::new("linked-untitled", "Linked")
+                .item(linked(0))
+                .item(
+                    LinkedItem::untitled("untitled-bare", mark(ItemType::Issue), "acme/widget#9")
+                        .on_click(|_, _, _| {}),
+                )
+                .item(
+                    LinkedItem::untitled("untitled-loading", mark(ItemType::PullRequest), "acme/widget#51")
+                        .loading("Loading")
+                        .on_click(|_, _, _| {}),
+                )
+                .item(
+                    LinkedItem::untitled(
+                        "untitled-missing",
+                        ItemMark::new(ItemType::Ticket, ItemState::Unknown, samples::JIRA),
+                        "KEY-1301",
+                    )
+                    .relation("part of")
+                    .missing("Not found, or no access")
+                    .on_click(|_, _, _| {}),
                 ),
         )
         .into_any_element()

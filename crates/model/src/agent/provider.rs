@@ -118,6 +118,35 @@ impl std::fmt::Debug for HeaderValue {
     }
 }
 
+/// How an agent reaches its model: through a provider of Gargouille's, or by its own means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelAccess {
+    /// Through a provider of Gargouille's, set on the agent each time it starts (ACP
+    /// `providers/set`). While routed, the agent's own sign-in state (`unauthenticated`, often) is
+    /// not what decides: this is shown instead.
+    Provider(ProviderAccess),
+    /// Its own sign-in, whose state and accounts it tells (ACP `auth/status`).
+    SignIn(super::SignInStatus),
+    /// Managed by the agent: it tells nothing of its sign-in (no `auth/status`, or ACP v1).
+    Managed,
+}
+
+/// An agent routed through a provider of Gargouille's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderAccess {
+    /// The provider's id in `providers.toml`.
+    pub provider: String,
+    /// What the user calls it.
+    pub name: String,
+    /// The API form it is set in; `None` when it cannot be set (see `failure`).
+    pub form: Option<ProviderForm>,
+    /// The models the provider lists in that form, in its order: those the agent may offer (it
+    /// narrows them to the ones it knows). Empty when it could not be asked.
+    pub models: Vec<String>,
+    /// Why the agent could not be set to it, when it could not: its sessions do not start.
+    pub failure: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

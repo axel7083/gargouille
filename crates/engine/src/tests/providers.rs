@@ -22,7 +22,7 @@ const KEY: &str = "sk-test-s3cret";
 
 /// The keychain, in memory; refuses to store while `refuse` is set.
 #[derive(Default)]
-struct Keys(Mutex<HashMap<String, String>>, AtomicBool);
+pub(super) struct Keys(Mutex<HashMap<String, String>>, AtomicBool);
 
 impl Keys {
     fn get(&self, account: &str) -> Option<String> {
@@ -52,10 +52,10 @@ impl TokenStore for Keys {
 /// A provider answering OpenAI's form with `openai`'s responses and Anthropic's with
 /// `anthropic`'s; keeps the URL and key each test reached it with.
 #[derive(Default)]
-struct Provider {
-    openai: Replay,
-    anthropic: Replay,
-    reached: Mutex<Vec<(String, Option<Authorization>)>>,
+pub(super) struct Provider {
+    pub(super) openai: Replay,
+    pub(super) anthropic: Replay,
+    pub(super) reached: Mutex<Vec<(String, Option<Authorization>)>>,
     /// When set, answers wait until it is `true`.
     gate: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
 }
@@ -79,7 +79,7 @@ impl Transport for Via {
 }
 
 /// How the engine reaches `Provider`.
-struct Reach(Arc<Provider>);
+pub(super) struct Reach(pub(super) Arc<Provider>);
 
 impl Connect for Reach {
     fn connect(

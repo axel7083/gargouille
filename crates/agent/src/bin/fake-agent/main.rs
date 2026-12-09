@@ -21,10 +21,11 @@
 //! (`promptCapabilities`); a prompt holding what it did not advertise is refused `-32602`.
 //!
 //! `[--auth-status <json>] [--auth-status-update <json>] [--providers <json>]
-//! [--fail-provider-set <message>] [--unadvertised]`: it advertises and answers `auth/status` with
-//! `json`, tells the second `json` (`auth/status_update`) at the prompt `sign-in-changed`,
-//! advertises and lists the providers of `json` (a list), fails `providers/set` with `message`, or
-//! answers them all without advertising them (`auth.rs`).
+//! [--fail-provider-set <message> | --hang-provider-set] [--unadvertised] [--asked <file>]`: it
+//! advertises and answers `auth/status` with `json`, tells the second `json`
+//! (`auth/status_update`) at the prompt `sign-in-changed`, advertises and lists the providers of
+//! `json` (a list), fails `providers/set` with `message` or never answers it, or answers them all
+//! without advertising them; `--asked` appends each of these requests to `file` (`auth.rs`).
 //!
 //! `[--subagents-at-resume]`: resuming a session announces its sub-agents again (see the
 //! prompt `subagents`).
@@ -61,7 +62,7 @@ async fn main() -> ExitCode {
         flags => {
             let Some((options, pid_file)) = options(flags) else {
                 eprintln!(
-                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize] [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config] [--state <file>] [--resume] [--list] [--close] [--delete] [--system-prompt] [--additional-directories] [--image] [--audio] [--embedded-context] [--subagents-at-resume] [--auth-status <json>] [--auth-status-update <json>] [--providers <json>] [--fail-provider-set <message>] [--unadvertised] [--protocol 2 | --initialize-answer <json>] [--pid-file <file>]]"
+                    "usage: fake-agent [sleep | --replay <recording> [--pace recorded] | [--sign-in <file>] [--logout] [--ask-at-initialize | --fail-initialize] [--ask-at-new-session] [--config-options] [--update-after-config | --crash-on-set-config] [--state <file>] [--resume] [--list] [--close] [--delete] [--system-prompt] [--additional-directories] [--image] [--audio] [--embedded-context] [--subagents-at-resume] [--auth-status <json>] [--auth-status-update <json>] [--providers <json>] [--fail-provider-set <message> | --hang-provider-set] [--unadvertised] [--asked <file>] [--protocol 2 | --initialize-answer <json>] [--pid-file <file>]]"
                 );
                 return ExitCode::from(2);
             };
@@ -93,7 +94,7 @@ async fn main() -> ExitCode {
 /// [--state <file>] [--resume] [--list] [--close] [--delete] [--system-prompt]
 /// [--additional-directories] [--image] [--audio] [--embedded-context] [--subagents-at-resume]
 /// [--auth-status <json>] [--auth-status-update <json>] [--providers <json>]
-/// [--fail-provider-set <message>] [--unadvertised]
+/// [--fail-provider-set <message> | --hang-provider-set] [--unadvertised] [--asked <file>]
 /// [--protocol 2 | --initialize-answer <json>] [--pid-file <file>]`, with
 /// the pid file apart; `None` for anything
 /// else.
@@ -205,6 +206,14 @@ fn options(mut flags: &[&str]) -> Option<(agent::Options, Option<std::path::Path
             }
             ["--fail-provider-set", message, rest @ ..] => {
                 options.auth.set_fails = Some((*message).to_owned());
+                rest
+            }
+            ["--asked", file, rest @ ..] => {
+                options.auth.asked_file = Some(file.into());
+                rest
+            }
+            ["--hang-provider-set", rest @ ..] => {
+                options.auth.set_hangs = true;
                 rest
             }
             ["--unadvertised", rest @ ..] => {

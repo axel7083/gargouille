@@ -55,7 +55,7 @@ async fn file<T: Send + 'static>(
         .map_err(|_| Error::Stopped)?
 }
 
-async fn config(shared: &Shared) -> Result<ProvidersConfig> {
+pub(crate) async fn config(shared: &Shared) -> Result<ProvidersConfig> {
     file(shared, |path| Ok(ProvidersConfig::load(&path)?)).await
 }
 
@@ -160,6 +160,12 @@ pub(crate) async fn edit(shared: Arc<Shared>, provider: NewProvider, key: KeyCha
 }
 
 pub(crate) async fn remove(shared: Arc<Shared>, id: String) -> Result<()> {
+    // Agents reaching their model through it would stop starting: refused, so that the user
+    // chooses for them first, rather than their sessions going another way unseen.
+    let agents = crate::agents::provider_users(&shared, &id);
+    if !agents.is_empty() {
+        return Err(Error::ProviderInUse { provider: id, agents });
+    }
     let _changing = shared.providers_lock.lock().await;
     let removed = id.clone();
     let changed = changed(&shared, move |file, before| {

@@ -52,7 +52,7 @@ use std::time::Duration;
 
 use gargouille_model::SourceIdentity;
 use gargouille_model::agent::{
-    AgentDeletion, AgentReport, AgentSession, AnswerError, ConfigError, ConfigOption, ConfigValue, ConfiguredAgent,
+    AgentDeletion, AgentSession, AnswerError, CheckedAgent, ConfigError, ConfigOption, ConfigValue, ConfiguredAgent,
     PermissionAnswer, PromptContent, PromptError, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionKey,
     SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, TranscriptEntry, Window,
 };
@@ -150,6 +150,27 @@ pub enum Error {
     /// No agent with this id in `agents.toml`.
     #[error("unknown agent {0:?}")]
     UnknownAgent(String),
+    /// An agent cannot reach its model through the provider chosen for it (not in
+    /// `providers.toml`, the agent not letting Gargouille set one, no API form in common, no answer
+    /// in time): its session does not start. Never a key in it.
+    #[error("{agent} cannot reach its model through provider {provider:?}: {why}")]
+    ProviderUnusable {
+        /// The agent's name.
+        agent: String,
+        /// The provider's id.
+        provider: String,
+        /// Why.
+        why: String,
+    },
+    /// Agents reach their model through this provider: it is not removed. Choose another way for
+    /// them first.
+    #[error("provider {provider:?} is how {} reach their model: choose another for them first", .agents.join(", "))]
+    ProviderInUse {
+        /// The provider's id.
+        provider: String,
+        /// The agents' names.
+        agents: Vec<String>,
+    },
     /// No provider with this id in `providers.toml`.
     #[error("unknown provider {0:?}")]
     UnknownProvider(String),
@@ -702,8 +723,11 @@ impl Engine {
     }
 
     /// Starts agent `id` and tells what it says about itself (who it is, what it can do, how to
-    /// sign in), then stops it.
-    pub fn check_agent(&self, id: String) -> Handle<AgentReport> {
+    /// sign in) and how it reaches its model, then stops it. An agent routed through a provider
+    /// is set to it, as on every start, and the provider asked for its models in that form; a
+    /// failure to set it is told in [`ModelAccess::Provider`](gargouille_model::agent::ModelAccess),
+    /// not failing the check.
+    pub fn check_agent(&self, id: String) -> Handle<CheckedAgent> {
         self.spawn(move |shared| Box::pin(async move { agents::check(&shared, &id).await }))
     }
 

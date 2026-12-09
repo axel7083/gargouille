@@ -89,7 +89,7 @@ impl Settings {
             let outcome = call.await;
             let _ = settings.update(cx, |settings, cx| {
                 let check = match outcome {
-                    Ok(report) => AgentCheck::Said(report),
+                    Ok(checked) => AgentCheck::Said(checked.report),
                     Err(error) => AgentCheck::Failed(error.to_string().into()),
                 };
                 settings.agent_checking.remove(&key);

@@ -10,7 +10,10 @@
 //!   with the message, followed by the request's headers' values, as a careless agent might;
 //! - with [`Auth::unadvertised`] (`--unadvertised`), it answers them without advertising them: a
 //!   client never asks;
-//! - [`Auth::asked`] records each of these requests, method and params, in-process.
+//! - [`Auth::asked`] records each of these requests, method and params, in-process;
+//!   [`Auth::asked_file`] (`--asked <file>`) appends each to `file`, a JSON object per line, so
+//!   that a test sees what every process of the agent was asked;
+//! - with [`Auth::set_hangs`] (`--hang-provider-set`), `providers/set` is never answered.
 
 use std::sync::{Arc, Mutex};
 
@@ -41,6 +44,10 @@ pub struct Auth {
     pub unadvertised: bool,
     /// The requests above it received, method and params, in order.
     pub asked: Option<Recorded>,
+    /// The file each request above is appended to, `{"method": …, "params": …}` on a line.
+    pub asked_file: Option<std::path::PathBuf>,
+    /// `providers/set` is never answered.
+    pub set_hangs: bool,
 }
 
 /// The methods answered here.
@@ -148,6 +155,23 @@ impl Shared {
             let mut auth = lock(&self.0);
             if let Some(asked) = &auth.asked {
                 lock(asked).push((method.to_owned(), params.clone()));
+            }
+            if let Some(file) = &auth.asked_file {
+                use std::io::Write as _;
+                let line = json!({ "method": method, "params": params });
+                let appended = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(file)
+                    .and_then(|mut file| writeln!(file, "{line}"));
+                if let Err(error) = appended {
+                    eprintln!("fake-agent: cannot write {}: {error}", file.display());
+                }
+            }
+            if method == "providers/set" && auth.set_hangs {
+                // Never answered: the client's own timeout is what ends the wait.
+                std::mem::forget(responder);
+                return Ok(());
             }
             let answer = auth.answered(method, params);
             if method == "providers/set" && answer.is_ok() {

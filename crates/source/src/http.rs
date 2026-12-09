@@ -249,6 +249,30 @@ fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
         && a.port_or_known_default() == b.port_or_known_default()
 }
 
+/// Whether `url` is on the loopback interface (`localhost`, `127.0.0.1`, `::1`).
+fn is_loopback(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
+    })
+}
+
+/// Whether a key may be sent to `url`: over HTTPS, or over plain HTTP to this machine (the
+/// loopback interface). The rule of [`Http::for_endpoint`], for whoever hands a key on (an agent
+/// given an LLM provider).
+#[must_use]
+pub fn key_may_go_to(url: &str) -> bool {
+    reqwest::Url::parse(url.trim()).is_ok_and(|url| match url.scheme() {
+        "https" => true,
+        "http" => is_loopback(&url),
+        _ => false,
+    })
+}
+
 impl Http {
     /// A client for the API at `base` (`https://api.github.com`), authenticating with
     /// `authorization` when given.
@@ -285,17 +309,9 @@ impl Http {
     pub fn for_endpoint(base: &str, authorization: Option<Authorization>) -> Result<Self> {
         let url = reqwest::Url::parse(base.trim_end_matches('/'))
             .map_err(|error| Error::Other(format!("not a URL: {base:?} ({error})")))?;
-        let loopback = url.host_str().is_some_and(|host| {
-            host.eq_ignore_ascii_case("localhost")
-                || host
-                    .trim_start_matches('[')
-                    .trim_end_matches(']')
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|address| address.is_loopback())
-        });
         match url.scheme() {
             "https" => Self::new(base, authorization),
-            "http" if authorization.is_none() || loopback => {
+            "http" if authorization.is_none() || is_loopback(&url) => {
                 if has_userinfo(&url) {
                     return Err(Error::Other(format!(
                         "{} carries a user name or password: credentials are given apart from the URL",
@@ -1019,6 +1035,27 @@ mod tests {
         assert!(refused.contains("not HTTPS"), "{refused}");
         assert!(Http::for_endpoint("ftp://llm.example.com", None).is_err());
         assert!(Http::for_endpoint("https://me:pw@llm.example.com", None).is_err());
+    }
+
+    #[test]
+    fn a_key_may_go_over_https_or_to_this_machine_only() {
+        for url in [
+            "https://llm.example.com",
+            "http://localhost:11434",
+            "http://LOCALHOST:1",
+            "http://127.0.0.1:4000/",
+            "http://[::1]:8080",
+        ] {
+            assert!(key_may_go_to(url), "{url}");
+        }
+        for url in [
+            "http://llm.example.com",
+            "http://192.168.1.2:4000",
+            "ftp://localhost",
+            "not a url",
+        ] {
+            assert!(!key_may_go_to(url), "{url}");
+        }
     }
 
     #[test]

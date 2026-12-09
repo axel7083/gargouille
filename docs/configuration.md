@@ -41,6 +41,7 @@ name = "My agent"
 command = "my-agent"        # a name looked up on PATH, or a path
 args = ["--acp"]            # optional
 env = { MY_AGENT_LOG = "1" } # optional, added to Gargouille's environment
+provider = "company"        # optional: reaches its model through this provider of providers.toml
 ```
 
 Gargouille knows OpenCode (`opencode acp`), Claude (`claude-agent-acp`) and Codex (`codex-acp`)
@@ -57,6 +58,25 @@ and removed once the agents users rely on do. New features are v2's only. The ap
 user an agent speaks the deprecated v1 (`AgentReport::deprecated_protocol`), and the log says so
 once per connection. At the time of writing, Claude (`claude-agent-acp`) and Codex (`codex-acp`)
 speak v2; OpenCode, Gemini CLI and Goose speak v1. An agent answering another version is refused.
+
+An agent reaches its model by its own sign-in, unless it names a `provider` of
+[`providers.toml`](#providerstoml) (an optional key of version 1: a file without it reads as before,
+and an older Gargouille leaves it out with a warning). Choosing one in the settings for a built-in
+agent writes that agent whole into the file, with the provider; choosing its own sign-in again
+takes it out when it is then the same as the built-in one. The agent keeps a provider for its
+process only, so Gargouille sets it (ACP `providers/set`, ACP v2's) each time it starts the agent,
+after `initialize` and before any session: the first provider the agent lists that takes one of
+the forms the provider was recorded speaking, with the provider's base URL in that form's
+convention (Anthropic's as stored, without `/v1`: the agent adds `/v1/messages` and `/v1/models`;
+OpenAI's with `/v1`: the agent adds `/models`, `/chat/completions`) and its key, from the
+keychain, in that form's header (`x-api-key` for Anthropic's, `Authorization: Bearer` for
+OpenAI's; none for a provider without a key), over HTTPS or to this machine only, as Gargouille's
+own requests. When it cannot be set (the provider is not in `providers.toml`, a key would go over
+plain HTTP to another machine, the agent does not advertise `providers`, they have no form in common, the agent
+refuses it, or it does not answer within 20 s), the session does not start, and the error says
+why; Gargouille never falls back to the agent's own sign-in, which would send the work through
+another account than the one chosen. A provider agents use cannot be removed: choose another way
+for them first.
 
 When one needs signing in, Gargouille asks it to sign in with one of its own methods; a method
 the agent says is run in a terminal is shown to the user to run, never run by Gargouille.

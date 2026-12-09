@@ -39,7 +39,9 @@ pub use prompt::{
     Data, MAX_BLOCK_BYTES, MAX_PROMPT_BYTES, PromptBlock, PromptContent, PromptError, PromptKind, ResourceBody,
     Unsupported,
 };
-pub use provider::{AgentProvider, HeaderValue, ProviderForm, ProviderRoute, ProviderSetting};
+pub use provider::{
+    AgentProvider, HeaderValue, ModelAccess, ProviderAccess, ProviderForm, ProviderRoute, ProviderSetting,
+};
 pub use requests::{
     AnswerError, ChoiceOption, CloseReason, Field, FieldKind, PermissionAnswer, PermissionCommand, PermissionKind,
     PermissionOption, PermissionRequest, Question, QuestionAnswer, RequestId, TextFormat, Value,
@@ -514,6 +516,19 @@ pub struct ConfiguredAgent {
     pub is_default: bool,
     /// It comes with Gargouille (possibly changed by the user's `agents.toml`).
     pub built_in: bool,
+    /// The provider of Gargouille's it reaches its model through (its id in `providers.toml`);
+    /// `None`: its own sign-in.
+    pub provider: Option<String>,
+}
+
+/// What an agent said about itself when it was started, and how it reaches its model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedAgent {
+    /// What it said.
+    pub report: AgentReport,
+    /// How it reaches its model: the provider it was set to (as each time it starts), its own
+    /// sign-in, or managed by itself.
+    pub access: ModelAccess,
 }
 
 /// Who an agent says it is (ACP `agentInfo`).

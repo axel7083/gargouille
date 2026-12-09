@@ -18,6 +18,7 @@
 
 mod git;
 mod live;
+mod review;
 mod sessions;
 mod views;
 
@@ -38,6 +39,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEn
 
 pub use self::git::{DiffPair, DiffRead, FileChange};
 pub use self::live::{ASK_AGAIN, LiveItems, SUGGESTED};
+pub use self::review::{ChangesRead, ReviewFiles, ReviewModel};
 pub use self::sessions::{
     SessionList, SessionModel, SessionRow, TRANSCRIPT_PAGE, subagent_state, title as session_title,
 };
@@ -262,6 +264,8 @@ pub struct Bridge {
     open_sessions: HashMap<SessionKey, WeakEntity<SessionModel>>,
     /// Open sessions whose transcript was not read yet.
     unread_windows: HashSet<SessionKey>,
+    /// Open reviews; an entry leaves when its last tab releases the model.
+    reviews: HashMap<ItemKey, WeakEntity<ReviewModel>>,
     /// What each session's agent last said it is doing.
     states: HashMap<SessionKey, SessionState>,
     /// What the agents ask the user and is still waiting, with the session asking.
@@ -359,6 +363,7 @@ impl Bridge {
                 sessions,
                 open_sessions: HashMap::new(),
                 unread_windows: HashSet::new(),
+                reviews: HashMap::new(),
                 states: HashMap::new(),
                 asking: HashMap::new(),
                 live,
@@ -501,6 +506,38 @@ impl Bridge {
     #[must_use]
     pub fn item_model(&self, key: &ItemKey) -> Option<Entity<ItemModel>> {
         self.items.get(key).and_then(WeakEntity::upgrade)
+    }
+
+    /// The review of `key`, shared with every view of it: its changes read now from the source,
+    /// its drafts and viewed files kept current.
+    pub fn open_review(&mut self, key: ItemKey, cx: &mut Context<Self>) -> Entity<ReviewModel> {
+        if let Some(model) = self.reviews.get(&key).and_then(WeakEntity::upgrade) {
+            return model;
+        }
+        let engine = Arc::clone(&self.engine);
+        let model = cx.new(|cx| ReviewModel::new(engine, key.clone(), cx));
+        let released = key.clone();
+        cx.observe_release(&model, move |bridge, _, _| {
+            bridge.reviews.remove(&released);
+        })
+        .detach();
+        self.reviews.insert(key, model.downgrade());
+        model
+    }
+
+    /// The open reviews whose drafts or viewed files `touched` changed (all of them when changes
+    /// were `missed`) read them again.
+    fn refresh_reviews(&self, touched: &[Change], missed: bool, cx: &mut Context<Self>) {
+        for (key, model) in &self.reviews {
+            let name = key.to_string();
+            let touched = missed
+                || touched
+                    .iter()
+                    .any(|change| change.entity == Changed::Review && change.key == name);
+            if touched && let Some(model) = model.upgrade() {
+                model.update(cx, |model, cx| model.refresh_own(cx));
+            }
+        }
     }
 
     /// The model of `key`, shared with every other panel showing it; read now, and its details
@@ -785,6 +822,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
                 bridge.apply_sessions(agents, summaries, windows, cx);
                 bridge.apply_subagents(subagents, cx);
                 bridge.refresh_git(&touched, missed, cx);
+                bridge.refresh_reviews(&touched, missed, cx);
             });
             if applied.is_err() {
                 return;

@@ -38,6 +38,7 @@ pub use self::stopped::Stopped;
 use self::tabs::Tabs;
 use crate::inbox::{AddConnection, InboxView, OpenItem};
 use crate::item::ItemPanel;
+use crate::review::ReviewPage;
 use crate::sessions::{
     About, Listed, Margin, OpenHandler, OpenSession, SessionDetails, SessionPanel, SessionsView, StartSession,
     StartedSession, new_session,
@@ -163,11 +164,20 @@ struct ViewTab {
     _page: Subscription,
 }
 
-/// Something open in a tab: an item, a session, a view or a settings page.
+/// An open review of a pull or merge request: its changes, its threads, the review written.
+struct ReviewTab {
+    key: ItemKey,
+    page: Entity<ReviewPage>,
+    /// Its head (the commits, the drafts' count) follows the page.
+    _page: Subscription,
+}
+
+/// Something open in a tab: an item, a session, a view, a review or a settings page.
 enum OpenTab {
     Item(Box<ItemTab>),
     Session(Box<SessionTab>),
     View(ViewTab),
+    Review(ReviewTab),
     Settings(SettingsTab),
 }
 
@@ -177,6 +187,7 @@ enum Opened {
     Item(ItemKey),
     Session(SessionKey),
     View(ViewId),
+    Review(ItemKey),
     Settings(SettingsPage),
 }
 
@@ -187,6 +198,7 @@ impl OpenTab {
             Self::Item(tab) => Opened::Item(tab.key.clone()),
             Self::Session(tab) => Opened::Session(tab.conversation.key),
             Self::View(tab) => Opened::View(tab.id.clone()),
+            Self::Review(tab) => Opened::Review(tab.key.clone()),
             Self::Settings(tab) => Opened::Settings(tab.page().clone()),
         }
     }
@@ -203,7 +215,7 @@ impl OpenTab {
     fn item(&self) -> Option<&ItemKey> {
         match self {
             Self::Item(tab) => Some(&tab.key),
-            Self::Session(_) | Self::View(_) | Self::Settings(_) => None,
+            Self::Session(_) | Self::View(_) | Self::Review(_) | Self::Settings(_) => None,
         }
     }
 
@@ -212,7 +224,7 @@ impl OpenTab {
         match self {
             Self::Item(tab) => tab.conversation.as_ref(),
             Self::Session(tab) => Some(&tab.conversation),
-            Self::View(_) | Self::Settings(_) => None,
+            Self::View(_) | Self::Review(_) | Self::Settings(_) => None,
         }
     }
 
@@ -226,7 +238,7 @@ impl OpenTab {
         match self {
             Self::Item(tab) => Some(&mut tab.page),
             Self::Session(tab) => Some(&mut tab.page),
-            Self::View(_) | Self::Settings(_) => None,
+            Self::View(_) | Self::Review(_) | Self::Settings(_) => None,
         }
     }
 
@@ -234,7 +246,7 @@ impl OpenTab {
     fn settings(&self) -> Option<&SettingsPage> {
         match self {
             Self::Settings(tab) => Some(tab.page()),
-            Self::Item(_) | Self::Session(_) | Self::View(_) => None,
+            Self::Item(_) | Self::Session(_) | Self::View(_) | Self::Review(_) => None,
         }
     }
 }
@@ -535,7 +547,11 @@ impl Shell {
     ) -> Entity<ItemPanel> {
         let source = self.source(model.read(cx).key());
         let bridge = self.bridge.clone();
-        let (work, open) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (work, open, review) = (
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+        );
         cx.new(|cx| {
             ItemPanel::new(bridge, model, source, window, cx)
                 .links_on_top(links_on_top)
@@ -545,7 +561,38 @@ impl Shell {
                 .on_reference(move |key, window, cx| {
                     let _ = open.update(cx, |shell, cx| shell.open_item(key.clone(), window, cx));
                 })
+                .on_review(move |key, window, cx| {
+                    let _ = review.update(cx, |shell, cx| shell.open_review(key.clone(), window, cx));
+                })
         })
+    }
+
+    /// Opens the review of `key` (a pull or merge request) in a tab, or brings its tab forward.
+    pub fn open_review(&mut self, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .tabs
+            .find(|tab| matches!(tab, OpenTab::Review(tab) if tab.key == key))
+        {
+            self.activate(index, cx);
+            return;
+        }
+        // The verdicts its source offers, as the item's actions say.
+        let actions = self
+            .bridge
+            .read(cx)
+            .item_model(&key)
+            .and_then(|model| model.read(cx).view().map(|view| view.actions.clone()))
+            .unwrap_or_default();
+        let bridge = self.bridge.clone();
+        let shown = key.clone();
+        let page = cx.new(|cx| ReviewPage::new(&bridge, shown, &actions, window, cx));
+        let observe = cx.observe(&page, |_, _, cx| cx.notify());
+        self.tabs.push(OpenTab::Review(ReviewTab {
+            key,
+            page,
+            _page: observe,
+        }));
+        self.follow_active(cx);
     }
 
     /// The name of the agent a new session starts with: the default one, once the agents are
@@ -977,7 +1024,7 @@ impl Shell {
         let own = match self.tabs.active() {
             Some(OpenTab::Item(tab)) => Some(tab.key.clone()),
             Some(OpenTab::Session(tab)) => tab.home.as_ref().map(|(home, _)| home.clone()),
-            Some(OpenTab::View(_) | OpenTab::Settings(_)) | None => return,
+            Some(OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_)) | None => return,
         };
         let shown = self
             .tabs
@@ -1064,7 +1111,7 @@ impl Shell {
             let (own, page) = match tab {
                 OpenTab::Item(tab) => (Some(&tab.panel), &tab.page),
                 OpenTab::Session(tab) => (tab.home.as_ref().map(|(_, panel)| panel), &tab.page),
-                OpenTab::View(_) | OpenTab::Settings(_) => continue,
+                OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_) => continue,
             };
             let margin = active == Some(index) && !page.hidden;
             let chosen = page.chosen.as_ref().map(|chosen| &chosen.panel);
@@ -1196,6 +1243,11 @@ impl Shell {
                         .icon(crate::views::icon(&tab.id))
                         .on_close(close, on_close)
                 }
+                OpenTab::Review(tab) => {
+                    let name = review_tab_name(self.bridge.read(cx).engine(), &tab.key);
+                    let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
+                    Tab::new(name).icon(IconName::FileDiff).on_close(close, on_close)
+                }
                 OpenTab::Settings(tab) => {
                     let settings = self.settings.read(cx);
                     let close = rust_i18n::t!("tabs.close", tab = tab.name(settings)).into_owned();
@@ -1279,6 +1331,19 @@ impl Shell {
             Some(OpenTab::View(tab)) => {
                 head = self.view_head(head, tab, cx);
                 self.view_document(tab, cx)
+            }
+            // A review takes the width: its files at its left, its changes beside them.
+            Some(OpenTab::Review(tab)) => {
+                let key = &tab.key;
+                if let Some(source) = self.source(key) {
+                    head = head.part(SourceMark::new("head-source", source), key.path().to_owned());
+                }
+                for element in ReviewPage::head_trailing(&tab.page, cx) {
+                    head = head.trailing(element);
+                }
+                Document::new("document", review_tab_name(&engine, key))
+                    .wide(true)
+                    .child(tab.page.clone())
             }
             // A settings page lays itself out: it takes the width, no margin.
             Some(OpenTab::Settings(tab)) => Document::new("document", tab.name(self.settings.read(cx)))
@@ -1613,4 +1678,11 @@ fn settings_entry(active: bool) -> RailItem {
     RailItem::new("place-settings", Place::Settings.icon(), Place::Settings.name())
         .active(active)
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
+}
+
+/// A review's tab, named after its pull or merge request: "Review · acme/widget#12".
+fn review_tab_name(engine: &gargouille_engine::Engine, key: &ItemKey) -> SharedString {
+    rust_i18n::t!("review.tab", item = engine.reference(key))
+        .into_owned()
+        .into()
 }

@@ -218,6 +218,8 @@ item.open:
   en: Open in the browser
 item.work:
   en: Work on this with an agent
+item.review:
+  en: Review code
 item.write_failed:
   en: "Done here, but the source said: {}"
 item.reread_failed:
@@ -1624,3 +1626,109 @@ inbox.group.fyi:
   en: For your information
 inbox.by_rules:
   en: "rules: %{count}"
+review.tab:
+  en: "Review · %{item}"
+review.label:
+  en: Code review
+review.changes:
+  en: Changes
+review.reading:
+  en: Reading the changes…
+review.none:
+  en: No file changed
+review.files:
+  en: Files
+review.files.as:
+  en: Show the files as
+review.files.list:
+  en: List
+review.files.tree:
+  en: Tree
+review.viewed:
+  en: "%{viewed} of %{total} viewed"
+review.progress:
+  en: Files viewed
+review.left_out:
+  en: "Showing the first %{shown} files: the change has more than a review reads."
+review.left_out_of:
+  en: "Showing %{shown} of %{total} files: the change has more than a review reads."
+review.not_shown:
+  en: "Not shown: binary, or too large to show here."
+review.thread:
+  en: Review thread
+review.commits.all:
+  en: All commits
+review.commits.all_count:
+  en: "All commits · %{count}"
+review.commits.one:
+  en: One commit
+review.comment:
+  en: Comment on a line
+review.line:
+  en: "Line %{line}"
+review.lines:
+  en: "Lines %{start}–%{end}"
+review.line.gone:
+  en: Its line is gone
+review.before:
+  en: "%{at} (before the change)"
+review.outdated:
+  en: Outdated
+review.resolved:
+  en: Resolved
+review.reply:
+  en: Reply
+review.reply.placeholder:
+  en: Write a reply
+review.reply.send:
+  en: Send
+review.you:
+  en: You
+review.pending.role:
+  en: Pending
+review.draft:
+  en: Your comment
+review.draft.placeholder:
+  en: Write a comment on this line
+review.draft.side:
+  en: Which side
+review.side.old:
+  en: Before
+review.side.new:
+  en: After
+review.draft.line:
+  en: Line
+review.draft.line.placeholder:
+  en: "12"
+review.draft.line.invalid:
+  en: Say which line, as a number.
+review.draft.save:
+  en: Keep as pending
+review.draft.edit:
+  en: Edit
+review.draft.delete:
+  en: Delete
+review.cancel:
+  en: Cancel
+review.finish:
+  en: "Finish review · %{count}"
+review.yours:
+  en: Your review
+review.pending:
+  en: "%{count} pending"
+review.summary:
+  en: Summary
+review.summary.placeholder:
+  en: Leave a summary (optional)
+review.verdict:
+  en: Verdict
+review.verdict.comment:
+  en: Comment
+review.verdict.approve:
+  en: Approve
+review.verdict.request_changes:
+  en: Request changes
+review.submit:
+  en: Submit review
+review.discard:
+  en: Discard

@@ -182,14 +182,19 @@ async fn pages<T, P: serde::de::DeserializeOwned>(
     Ok(pages_with_etag(transport, first, entries).await?.0)
 }
 
-/// Every page of a list, as [`pages`], and the first page's `ETag`.
+/// Every page of a list, as [`pages`], and the first page's `ETag` when it is the only page: a
+/// change on a later page leaves the first page's `ETag` as it was.
 async fn pages_with_etag<T, P: serde::de::DeserializeOwned>(
     transport: &dyn Transport,
     first: Request,
     entries: impl Fn(P) -> Vec<T>,
 ) -> Result<(Vec<T>, Option<String>)> {
     let mut response = transport.send(first).await?;
-    let etag = response.etag().map(str::to_owned);
+    let etag = response
+        .next_page()
+        .is_none()
+        .then(|| response.etag().map(str::to_owned))
+        .flatten();
     let mut all = entries(response.json()?);
     for _ in 1..MAX_PAGES {
         let Some(next) = response.next_page() else { break };

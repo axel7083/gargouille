@@ -324,3 +324,87 @@ fn opening_an_item_counts_as_a_read() {
 
     assert_eq!(read(&script), Vec::<u64>::new(), "just read");
 }
+
+#[test]
+fn rounds_started_together_read_each_item_once() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, Timestamp(100)),
+            entry(2, Reason::ReviewRequested, Timestamp(200)),
+        ],
+        "e1",
+    )));
+    *script.refresh_every.lock().unwrap() = None;
+    sync(&engine);
+    *script.refresh_every.lock().unwrap() = Some(CHECKS_EVERY);
+    let (open, gate) = futures::channel::oneshot::channel();
+    *script.details_gate.lock().unwrap() = Some(gate);
+    let at = Instant::now();
+    let spawn_round = || {
+        engine.spawn(move |shared| {
+            Box::pin(async move {
+                crate::details::round(&shared, at).await;
+                Ok(())
+            })
+        })
+    };
+
+    // A feed read wakes the background round while `sync_once` runs its own.
+    let first = spawn_round();
+    super::eventually(|| script.details_read.lock().unwrap().len() == 1);
+    let second = spawn_round();
+    std::thread::sleep(Duration::from_millis(200));
+    open.send(()).unwrap();
+    block_on(first).unwrap();
+    block_on(second).unwrap();
+
+    let mut reads = read(&script);
+    reads.sort_unstable();
+    assert_eq!(reads, [1, 2], "each item once");
+}
+
+#[test]
+fn a_quota_said_to_reset_already_still_waits_a_poll_interval() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, Timestamp(100)),
+            entry(2, Reason::ReviewRequested, Timestamp(200)),
+        ],
+        "e1",
+    )));
+    script.details.lock().unwrap().push_back(Err(SourceError::RateLimited {
+        reset_at: Some(Timestamp(Timestamp::now().0 - 1_000)),
+    }));
+    sync(&engine);
+    assert_eq!(read(&script), [2]);
+
+    round(&engine, Instant::now() + Duration::from_secs(1));
+
+    assert_eq!(read(&script), Vec::<u64>::new(), "not at once again");
+}
+
+#[test]
+fn a_refused_token_stops_the_round() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+    script.polls.lock().unwrap().push_back(Ok(poll(
+        vec![
+            entry(1, Reason::ReviewRequested, Timestamp(100)),
+            entry(2, Reason::ReviewRequested, Timestamp(200)),
+        ],
+        "e1",
+    )));
+    script
+        .details
+        .lock()
+        .unwrap()
+        .push_back(Err(SourceError::Unauthorized("bad credentials".into())));
+
+    sync(&engine);
+
+    assert_eq!(read(&script), [2], "one refused request, not one per item");
+}

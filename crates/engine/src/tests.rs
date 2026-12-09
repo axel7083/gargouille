@@ -44,6 +44,8 @@ struct Script {
     details: Mutex<VecDeque<Result<Fetched<Vec<Section>>, SourceError>>>,
     /// Each details read: the item, the validator it was given.
     details_read: Mutex<Vec<(ItemKey, Option<String>)>>,
+    /// Held by the next details read until it is sent to (or dropped).
+    details_gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 }
 
 /// What a poll reports (each part's entries, and whether they are the whole feed), then its
@@ -175,7 +177,11 @@ impl Connector for FakeConnector {
             .unwrap()
             .push((key.clone(), cached.map(|validator| validator.0.clone())));
         let next = self.0.details.lock().unwrap().pop_front();
+        let gate = self.0.details_gate.lock().unwrap().take();
         Box::pin(async {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             next.unwrap_or_else(|| {
                 Ok(Fetched::Fresh {
                     value: vec![Section::Facts(vec![gargouille_model::Fact {

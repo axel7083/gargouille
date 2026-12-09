@@ -9,8 +9,8 @@ use gargouille_model::{
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
-    Account, Auth, CHECKS_EVERY, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Scopes, Secrets,
-    SourceKind as _, Target, TokenUse, Unreported,
+    Account, Auth, CHECKS_EVERY, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Scopes,
+    Secrets, SourceKind as _, Target, TokenUse, Unreported,
 };
 
 use crate::{GitLab, GitLabConnector, site};

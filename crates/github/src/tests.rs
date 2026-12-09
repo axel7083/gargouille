@@ -1383,3 +1383,44 @@ fn a_pull_requests_writes_are_refused_on_an_issue() {
         "nothing sent: an issue's number may be a pull request's"
     );
 }
+
+#[test]
+fn more_than_a_page_of_checks_is_always_read_in_full() {
+    let (connector, read, _) = connector();
+    let runs = |from: usize, count: usize| {
+        let runs: Vec<_> = (from..from + count)
+            .map(|n| {
+                serde_json::json!({"name": format!("job {n}"), "status": "completed", "conclusion": "success",
+                    "html_url": null, "started_at": null, "completed_at": null})
+            })
+            .collect();
+        serde_json::json!({"total_count": 101, "check_runs": runs}).to_string()
+    };
+    let next = r#"<https://api.github.com/repositories/1/commits/abc123/check-runs?page=2>; rel="next""#;
+    // Recorded before the usual routes: these answer first.
+    read.on(
+        Method::Get,
+        "/repos/acme/widget/commits/abc123/check-runs",
+        ok(&runs(0, 100), &[("etag", "W/\"r1\""), ("link", next)]),
+    )
+    .on(
+        Method::Get,
+        "/repositories/1/commits/abc123/check-runs?page=2",
+        ok(&runs(100, 1), &[]),
+    );
+    pull_request_routes(&read);
+
+    let Fetched::Fresh { value, validator } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("read without a validator");
+    };
+
+    assert!(
+        value
+            .iter()
+            .any(|section| matches!(section, Section::Checks(checks) if checks.len() == 102))
+    );
+    assert_eq!(
+        validator, None,
+        "the first page's ETag does not see a change on the second: no conditional read"
+    );
+}

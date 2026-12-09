@@ -21,8 +21,8 @@ use gargouille_model::{Action, Care, CheckStatus, Item, ItemKey, ItemRef, ItemSt
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
     Account, Auth, CHECKS_EVERY, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState,
-    Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets, SourceKind, Target,
-    TokenUse, Validator,
+    Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets, SourceKind,
+    Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.

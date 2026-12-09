@@ -33,6 +33,9 @@ pub(crate) struct Schedule {
     reads: Mutex<HashMap<ItemKey, Read>>,
     /// Connections whose quota is spent, until it resets.
     paused: Mutex<HashMap<String, Instant>>,
+    /// Held by a round: rounds started together (a feed read waking the background one while
+    /// `sync_once` runs its own) run one after the other, so no item is read twice.
+    round: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -98,6 +101,7 @@ fn low(quota: Option<Quota>) -> bool {
 
 /// One round of background reads, at `now`.
 pub(crate) async fn round(shared: &Shared, now: Instant) {
+    let _round = shared.details.round.lock().await;
     let due = match due(shared, now).await {
         Ok(due) => due,
         Err(error) => {
@@ -166,15 +170,23 @@ async fn read_connection(shared: &Shared, connector: Arc<dyn Connector>, items: 
         match read(shared, connector.as_ref(), &item).await {
             Ok(()) => shared.details.read(&item, now),
             Err(Error::Source(SourceError::RateLimited { reset_at })) => {
-                let wait = reset_at.map_or(SPENT_WAIT, |reset_at| {
-                    Duration::from_millis(u64::try_from(reset_at.0.saturating_sub(Timestamp::now().0)).unwrap_or(0))
-                });
+                // A reset said to be past (clocks differ) still waits a poll interval, as feeds do.
+                let wait = reset_at
+                    .map_or(SPENT_WAIT, |reset_at| {
+                        Duration::from_millis(u64::try_from(reset_at.0.saturating_sub(Timestamp::now().0)).unwrap_or(0))
+                    })
+                    .max(shared.poll_interval);
                 tracing::info!(connection = item.connection, "quota spent: background details wait");
                 shared.details.pause(&item.connection, now + wait);
                 return;
             }
             Err(Error::Source(SourceError::Unreachable(_))) => {
                 tracing::info!(connection = item.connection, "unreachable: background details stop");
+                return;
+            }
+            Err(Error::Source(SourceError::Unauthorized(_))) => {
+                // Every other read would be refused too; the next round tries again.
+                tracing::warn!(connection = item.connection, "token refused: background details stop");
                 return;
             }
             Err(error) => {

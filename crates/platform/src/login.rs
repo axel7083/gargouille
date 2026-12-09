@@ -35,8 +35,9 @@ pub async fn run_in_background(app: &AppIdentity, at_login: bool, reason: &str) 
     platform::run_in_background(app, at_login, reason, &exe).await
 }
 
-/// `path` as one argument of a desktop entry's `Exec`: quoted, with what the specification
-/// reserves escaped.
+/// `path` as one argument of a desktop entry's `Exec`, in two passes as the Desktop Entry
+/// specification reads it back: `Exec`'s quoting (in double quotes, a backslash before `"`,
+/// `` ` ``, `$` and `\`; `%` doubled), then a string value's escaping (each backslash doubled).
 #[cfg_attr(
     all(not(test), not(target_os = "linux")),
     expect(dead_code, reason = "Linux only; tested everywhere")
@@ -52,7 +53,9 @@ fn exec_argument(path: &str) -> String {
     }
     quoted.push('"');
     // `%` is a field code: a literal one is doubled.
-    quoted.replace('%', "%%")
+    let quoted = quoted.replace('%', "%%");
+    // The key's value is a string, whose backslashes are escapes themselves.
+    quoted.replace('\\', "\\\\")
 }
 
 /// The XDG autostart entry that starts `exe` at login.
@@ -259,7 +262,13 @@ mod tests {
             "{entry}"
         );
         assert!(entry.contains("\nIcon=dev.gargouille.Gargouille\n"), "{entry}");
-        assert_eq!(exec_argument("/a/$b\"c`d\\e%f"), "\"/a/\\$b\\\"c\\`d\\\\e%%f\"");
+        // Exec's quoting (a backslash before `"`, `` ` ``, `$` and `\`), then the string value's
+        // escaping (each backslash doubled): what GLib reads back is the path.
+        assert_eq!(
+            exec_argument(r#"/opt/My Apps/a"b$c`d\e%f"#),
+            r#""/opt/My Apps/a\\"b\\$c\\`d\\\\e%%f""#
+        );
+        assert_eq!(exec_argument("/usr/bin/gargouille"), "\"/usr/bin/gargouille\"");
     }
 
     #[test]

@@ -64,6 +64,8 @@ pub struct Background {
     pause_over: Option<Task<()>>,
     /// What the desktop allows: running with no window, starting at login. `None` until asked.
     grant: Option<Result<Grant, SharedString>>,
+    /// Waiting for the desktop's answer to the last ask.
+    asking_desktop: Option<Task<()>>,
     /// Work started for the user: opening what a notification told, asking before quitting.
     work: Vec<Task<()>>,
     /// Looking for another Gargouille's request to open the window.
@@ -149,6 +151,7 @@ impl Background {
                 paused_until: None,
                 pause_over: None,
                 grant: None,
+                asking_desktop: None,
                 work: Vec::new(),
                 instance: None,
                 last_engine: std::sync::Weak::new(),
@@ -277,10 +280,15 @@ impl Background {
             tracing::warn!("cannot write {}: {error}", self.notifications.path().display());
         }
         self.update_tray(cx);
-        if before.runs_in_background() != settings.runs_in_background()
-            || before.open_at_login != settings.open_at_login
+        // Asked when starting at login changes (on or off: the login item goes too), or when it
+        // starts running in the background; not when it stops: nothing is left to allow.
+        if before.open_at_login != settings.open_at_login
+            || (!before.runs_in_background() && settings.runs_in_background())
         {
             self.ask_desktop(cx);
+        }
+        if !settings.runs_in_background() {
+            self.grant = None;
         }
         cx.notify();
     }
@@ -318,11 +326,14 @@ impl Background {
                 Err(error) => tracing::warn!("cannot ask the desktop to run in the background: {error}"),
             }
             let _ = this.update(cx, |this, cx| {
-                this.grant = Some(grant);
+                // Kept to show while Gargouille runs in the background.
+                this.grant = this.notifications().runs_in_background().then_some(grant);
+                this.asking_desktop = None;
                 cx.notify();
             });
         });
-        self.keep(answered);
+        // One ask at a time: the one before is dropped, so its answer, older, never lands.
+        self.asking_desktop = Some(answered);
     }
 
     /// Shows the tray icon when `notifications.toml` wants one, or takes it away; then what the
@@ -703,6 +714,7 @@ impl Background {
         self.instance = None;
         self.opening = None;
         self.tray = None;
+        self.asking_desktop = None;
         self.work.clear();
         cx.notify();
     }

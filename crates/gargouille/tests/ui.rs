@@ -353,6 +353,10 @@ struct FakeDesktop {
     refuse_background: bool,
     /// Each time it was asked to run in the background: whether to start at login.
     asked: Arc<Mutex<Vec<bool>>>,
+    /// When set, each answer waits until the test sends it (in the order asked).
+    hold_answers: bool,
+    /// The answers held, in the order asked.
+    held: Mutex<Vec<futures::channel::oneshot::Sender<()>>>,
 }
 
 struct FakeTray(Arc<Mutex<Option<TrayMenu>>>);
@@ -392,7 +396,15 @@ impl Desktop for FakeDesktop {
     ) -> gargouille_platform::desktop::Asked<Result<gargouille_platform::login::Grant, String>> {
         self.asked.lock().unwrap().push(at_login);
         let refused = self.refuse_background;
+        let held = self.hold_answers.then(|| {
+            let (answer, held) = futures::channel::oneshot::channel();
+            self.held.lock().unwrap().push(answer);
+            held
+        });
         Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.await;
+            }
             Ok(gargouille_platform::login::Grant {
                 background: !refused,
                 at_login: at_login && !refused,
@@ -3341,6 +3353,73 @@ fn wait_grant(cx: &mut TestAppContext) -> gargouille_platform::login::Grant {
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("the desktop was never asked");
+}
+
+#[gpui_kit::test]
+fn turning_background_mode_off_asks_nothing_and_forgets_the_grant(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let desktop = Arc::new(FakeDesktop::default());
+    assert!(start(cx, setup_on(&dir, &fake, Arc::clone(&desktop)), false));
+    wait_grant(cx);
+    assert_eq!(
+        *desktop.asked.lock().unwrap(),
+        [false],
+        "asked at start: closing may keep it running"
+    );
+
+    let background = background(cx);
+    cx.update(|cx| {
+        background.update(cx, |background, cx| {
+            let settings = gargouille::notifications::NotificationSettings {
+                on_close: gargouille::notifications::OnClose::Quit,
+                ..background.notifications()
+            };
+            background.set_notifications(settings, cx);
+        });
+    });
+    settle(cx);
+    assert_eq!(
+        *desktop.asked.lock().unwrap(),
+        [false],
+        "nothing asked when it stops running in the background"
+    );
+    assert!(cx.update(|cx| background.read(cx).grant().is_none()), "nothing to show");
+}
+
+#[gpui_kit::test]
+fn an_older_answer_of_the_desktop_never_wins_over_a_newer_one(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let desktop = Arc::new(FakeDesktop {
+        hold_answers: true,
+        ..FakeDesktop::default()
+    });
+    assert!(start(cx, setup_on(&dir, &fake, Arc::clone(&desktop)), false));
+    settle(cx);
+    let background = background(cx);
+    cx.update(|cx| {
+        background.update(cx, |background, cx| {
+            let settings = gargouille::notifications::NotificationSettings {
+                open_at_login: true,
+                ..background.notifications()
+            };
+            background.set_notifications(settings, cx);
+        });
+    });
+    settle(cx);
+    assert_eq!(*desktop.asked.lock().unwrap(), [false, true]);
+    // The newer answer first, then the older one.
+    let mut held = std::mem::take(&mut *desktop.held.lock().unwrap());
+    let older = held.remove(0);
+    let _ = held.remove(0).send(());
+    let grant = wait_grant(cx);
+    assert!(grant.at_login);
+    let _ = older.send(());
+    settle(cx);
+    let grant = cx.update(|cx| background.read(cx).grant().cloned());
+    assert!(
+        grant.is_some_and(|grant| grant.is_ok_and(|grant| grant.at_login)),
+        "the older answer does not overwrite the newer"
+    );
 }
 
 #[gpui_kit::test]

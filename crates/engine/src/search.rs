@@ -412,6 +412,8 @@ mod tests {
             unread: true,
             done: false,
             feeds: vec!["notifications".into()],
+            by_me: false,
+            brief: None,
         }
     }
 

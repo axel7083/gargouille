@@ -31,7 +31,9 @@ pub(crate) async fn model(shared: &Shared, role: Role) -> Result<Option<ModelCho
 }
 
 pub(crate) async fn complete(shared: Arc<Shared>, role: Role, prompt: Prompt, schema: Schema) -> Result<Value> {
-    call(&shared, role, prompt, schema).await.result
+    let config = providers::config(&shared).await?;
+    let choice = config.models.for_role(role).cloned().ok_or(Error::NoModel(role))?;
+    call(&shared, role, &choice, prompt, schema).await.result
 }
 
 /// A call's answer, and the call it is recorded as (`llm_calls.call`) when an attempt was sent.
@@ -40,9 +42,10 @@ pub(crate) struct Answer {
     pub(crate) call: Option<i64>,
 }
 
-/// Asks `role`'s model `prompt` for one value matching `schema`; every attempt is recorded.
-pub(crate) async fn call(shared: &Shared, role: Role, prompt: Prompt, schema: Schema) -> Answer {
-    match ask(shared, role, prompt, schema).await {
+/// Asks `choice` (`role`'s model) `prompt` for one value matching `schema`; every attempt is
+/// recorded.
+pub(crate) async fn call(shared: &Shared, role: Role, choice: &ModelChoice, prompt: Prompt, schema: Schema) -> Answer {
+    match ask(shared, role, choice, prompt, schema).await {
         Ok((result, call)) => Answer { result, call },
         Err(error) => Answer {
             result: Err(error),
@@ -51,10 +54,16 @@ pub(crate) async fn call(shared: &Shared, role: Role, prompt: Prompt, schema: Sc
     }
 }
 
-/// The call's answer and its record; `Err` when it could not be sent at all.
-async fn ask(shared: &Shared, role: Role, prompt: Prompt, schema: Schema) -> Result<(Result<Value>, Option<i64>)> {
+/// The call's answer and its record; `Err` when it could not be sent at all (its provider is no
+/// longer in `providers.toml`…).
+async fn ask(
+    shared: &Shared,
+    role: Role,
+    choice: &ModelChoice,
+    prompt: Prompt,
+    schema: Schema,
+) -> Result<(Result<Value>, Option<i64>)> {
     let config = providers::config(shared).await?;
-    let choice = config.models.for_role(role).cloned().ok_or(Error::NoModel(role))?;
     // `[models]` names only providers of the file: one that is not is left out when read.
     let provider = config
         .provider(&choice.provider)

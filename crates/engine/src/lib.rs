@@ -388,6 +388,10 @@ pub(crate) struct Shared {
     details_wake: tokio::sync::Notify,
     /// Held by a round of briefs: rounds started together run one after the other.
     briefs_round: tokio::sync::Mutex<()>,
+    /// Wakes the background briefs: a round of details ended, an item was opened.
+    briefs_wake: tokio::sync::Notify,
+    /// The item the next round of briefs takes first: the one just opened.
+    briefs_first: std::sync::Mutex<Option<ItemKey>>,
     /// Items updated before this were known before the engine started: no notification for them.
     /// A few minutes before the start: forges stamp to the second, and their clock and ours differ.
     started_at: Timestamp,
@@ -528,6 +532,8 @@ impl Engine {
             details: details::Schedule::default(),
             details_wake: tokio::sync::Notify::new(),
             briefs_round: tokio::sync::Mutex::new(()),
+            briefs_wake: tokio::sync::Notify::new(),
+            briefs_first: std::sync::Mutex::new(None),
             started_at: Timestamp(Timestamp::now().0 - NOTIFY_GRACE_MS),
             connection_locks: std::sync::Mutex::default(),
             fetches: fetch::Fetches::default(),
@@ -651,9 +657,9 @@ impl Engine {
     pub fn refresh_details(&self, key: ItemKey) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                refresh_details(&shared, key).await?;
-                // What the details say may change the brief: briefed in the background.
-                tokio::spawn(async move { briefs::round(&shared).await });
+                refresh_details(&shared, key.clone()).await?;
+                // What the details say may change its brief: briefed first, in the background.
+                briefs::opened(&shared, key);
                 Ok(())
             })
         })

@@ -1492,6 +1492,16 @@ fn a_briefs_actions_go_through_the_engine_asking_first_as_the_panel_does(cx: &mu
     click(cx, window, "brief-action-1");
     wait_until(cx, window, |window, _| window.try_find("ok").is_some());
     assert_eq!(performed(&fake).len(), 1, "merging asks first");
+    click(cx, window, "cancel");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_none());
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        outcomes(cx, &workspace, 0),
+        [("accepted".to_owned(), Some("rerun_failed".to_owned()))],
+        "cancelled: not accepted"
+    );
+    click(cx, window, "brief-action-1");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
     click(cx, window, "ok");
     wait_until(cx, window, |_, _| performed(&fake).len() == 2);
     assert_eq!(performed(&fake)[1], squash());

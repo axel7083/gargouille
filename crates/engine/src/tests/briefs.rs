@@ -85,6 +85,7 @@ fn failed() -> Vec<Section> {
         job_id: None,
         started_at: None,
         completed_at: None,
+        steps: Vec::new(),
     }])]
 }
 
@@ -327,4 +328,145 @@ fn what_the_user_does_with_a_brief_is_recorded() {
         [("up", None), ("accepted", Some("rerun_failed"))]
     );
     assert!(block_on(engine.record_outcome(brief.id + 100, BriefOutcome::Down)).is_err());
+}
+
+/// Checks failed, and a merge box whose merge is for head commit `head`.
+fn mergeable_at(head: &str) -> Vec<Section> {
+    let mut sections = failed();
+    sections.push(Section::Merge(gargouille_model::Mergeability {
+        status: gargouille_model::MergeStatus::Clean,
+        can_merge: true,
+        can_bypass: false,
+        can_update_branch: false,
+        methods: vec![gargouille_model::MergeMethod::Squash],
+        head_sha: head.into(),
+        auto_merge: false,
+        queue: None,
+    }));
+    sections
+}
+
+fn merge_at(head: &str) -> Action {
+    Action::Merge {
+        method: gargouille_model::MergeMethod::Squash,
+        head_sha: head.into(),
+        message: None,
+    }
+}
+
+#[test]
+fn a_push_writes_the_brief_again_with_the_merge_for_the_new_head() {
+    let dir = TempDir::new();
+    providers(&dir, MODELS);
+    let provider = Arc::new(Provider::default());
+    for _ in 0..2 {
+        provider.anthropic.on(
+            Method::Post,
+            "/v1/messages",
+            answer(&written(
+                "Ready",
+                "needs_you",
+                &json!([{"id": "merge_squash", "primary": true}]),
+            )),
+        );
+    }
+    let script = script(&[1], mergeable_at("abc"));
+    *script.actions.lock().unwrap() = Some(vec![merge_at("abc")]);
+    let engine = start(&dir, &script, &provider);
+    sync(&engine);
+    assert_eq!(row(&engine, 1).brief.unwrap().actions[0].actions, [merge_at("abc")]);
+
+    // Pushed: the same text, another head commit.
+    *script.details_always.lock().unwrap() = Some(mergeable_at("def"));
+    *script.actions.lock().unwrap() = Some(vec![merge_at("def")]);
+    block_on(engine.refresh_details(key(1))).unwrap();
+    sync(&engine);
+    assert_eq!(provider.anthropic.sent().len(), 2, "briefed again");
+    assert_eq!(row(&engine, 1).brief.unwrap().actions[0].actions, [merge_at("def")]);
+}
+
+#[test]
+fn an_item_whose_connection_is_not_connected_keeps_its_brief() {
+    let dir = TempDir::new();
+    providers(&dir, "");
+    let provider = Arc::new(Provider::default());
+    let script = script(&[1], failed());
+    let first = {
+        let engine = start(&dir, &script, &provider);
+        sync(&engine);
+        row(&engine, 1).brief.unwrap().id
+    };
+    // Started again with a model, the connection refused: nothing to brief it with.
+    providers(&dir, MODELS);
+    script.refused.lock().unwrap().push("fake".into());
+    let engine = start(&dir, &script, &provider);
+    sync(&engine);
+    assert!(provider.anthropic.sent().is_empty(), "no call");
+    assert_eq!(
+        engine.shared.store.read(|r| r.brief(&key(1))).unwrap().unwrap().id,
+        first,
+        "the brief stays"
+    );
+}
+
+#[test]
+fn the_item_just_opened_is_briefed_first() {
+    let dir = TempDir::new();
+    providers(&dir, MODELS);
+    let provider = Arc::new(Provider::default());
+    let numbers: Vec<u64> = (1..=6).collect();
+    for _ in &numbers {
+        provider.anthropic.on(
+            Method::Post,
+            "/v1/messages",
+            answer(&written("Checks failed", "needs_you", &json!([]))),
+        );
+    }
+    let engine = start(&dir, &script(&numbers, failed()), &provider);
+    // The oldest, which a round would reach last.
+    crate::briefs::opened(&engine.shared, key(1));
+    sync(&engine);
+    assert!(
+        row(&engine, 1).brief.unwrap().written.is_some(),
+        "briefed in the first round"
+    );
+}
+
+#[test]
+fn a_call_goes_to_the_model_it_was_given_and_records_it() {
+    let dir = TempDir::new();
+    providers(&dir, MODELS);
+    let provider = Arc::new(Provider::default());
+    provider.anthropic.on(
+        Method::Post,
+        "/v1/messages",
+        answer(&written("Checks failed", "needs_you", &json!([]))),
+    );
+    let engine = start(&dir, &script(&[], Vec::new()), &provider);
+    // `providers.toml` says claude-haiku-5-5; the round chose another before it changed.
+    let chosen = crate::ModelChoice {
+        provider: "company".into(),
+        model: "claude-opus-5-5".into(),
+        form: Some(crate::ApiForm::Anthropic),
+        max_tokens: None,
+    };
+    let offered = gargouille_brief::offered(&[], &[]);
+    let prompt = gargouille_brief::prompt("a#1", "text", None, &offered);
+    let schema = gargouille_brief::schema(&offered);
+    let answer = block_on(engine.spawn(move |shared| {
+        Box::pin(async move {
+            let answer = crate::models::call(&shared, crate::Role::Brief, &chosen, prompt, schema).await;
+            Ok(answer.result.is_ok())
+        })
+    }))
+    .unwrap();
+    assert!(answer);
+    assert_eq!(
+        provider.anthropic.sent()[0].body.as_ref().unwrap()["model"],
+        "claude-opus-5-5"
+    );
+    assert_eq!(
+        engine.shared.store.read(|r| r.llm_calls(1)).unwrap()[0].model,
+        "claude-opus-5-5"
+    );
 }

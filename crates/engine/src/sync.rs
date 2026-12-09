@@ -66,6 +66,7 @@ pub(crate) fn in_background(shared: &Arc<Shared>) {
         tokio::spawn(run_feed(Arc::clone(shared), feed));
     }
     tokio::spawn(run_details(Arc::clone(shared)));
+    tokio::spawn(briefs::in_background(Arc::clone(shared)));
 }
 
 /// Reads the details of what needs the user after each feed read, and at least every poll
@@ -77,7 +78,8 @@ async fn run_details(shared: Arc<Shared>) {
             () = tokio::time::sleep(shared.poll_interval) => {}
         }
         details::round(&shared, Instant::now()).await;
-        briefs::round(&shared).await;
+        // Briefed in their own task: a model's answer never holds the next round of details.
+        shared.briefs_wake.notify_one();
     }
 }
 

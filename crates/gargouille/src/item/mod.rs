@@ -183,14 +183,24 @@ struct Shown {
     brief: Option<BriefShown>,
 }
 
+/// `text`, unless there is nothing in it: a brief's empty body or why is left out, not drawn as an
+/// empty line.
+fn non_empty(text: &str) -> Option<SharedString> {
+    (!text.trim().is_empty()).then(|| SharedString::from(text.to_owned()))
+}
+
+/// What the user accepted of a brief with a click (the brief, the outcome): recorded once the
+/// write it asks for starts, not when it is cancelled or refused.
+type Accepting = Option<(i64, BriefOutcome)>;
+
 /// An item's brief, in the words its card takes.
 #[derive(Debug, Clone)]
 struct BriefShown {
     /// Its id, for what the user does with it.
     id: i64,
     title: SharedString,
-    body: SharedString,
-    why: SharedString,
+    body: Option<SharedString>,
+    why: Option<SharedString>,
     /// When it was written: "brief · 20 min ago".
     meta: SharedString,
     /// Who sees it and who wrote it.
@@ -250,8 +260,8 @@ impl BriefShown {
         Some(Self {
             id: brief.id,
             title: written.title.clone().into(),
-            body: written.body.clone().into(),
-            why: written.why.clone().into(),
+            body: non_empty(&written.body),
+            why: non_empty(&written.why),
             meta: rust_i18n::t!("brief.meta", time = short_time(brief.at, now))
                 .into_owned()
                 .into(),
@@ -367,6 +377,7 @@ impl ItemPanel {
                 vec![comment],
                 text("action.done.comment"),
                 Some(body.clone()),
+                None,
                 window,
                 cx,
             );
@@ -540,8 +551,8 @@ impl ItemPanel {
         };
         let mut card = Brief::new("brief", text("brief.author"), shown.title.clone())
             .meta(shown.meta.clone())
-            .summary(shown.body.clone())
-            .why(shown.why.clone())
+            .when_some(shown.body.clone(), Brief::summary)
+            .when_some(shown.why.clone(), Brief::why)
             .provenance(shown.provenance.clone())
             .rating(text("brief.up"), text("brief.down"), rate(true), rate(false));
         for (index, (suggested, primary)) in shown.actions.iter().enumerate() {
@@ -554,8 +565,8 @@ impl ItemPanel {
         Some(card)
     }
 
-    /// The user clicked the brief's suggestion `index`: recorded, then done as its button in the
-    /// panel does it.
+    /// The user clicked the brief's suggestion `index`: done as its button in the panel does it,
+    /// recorded as accepted once its write starts.
     fn accept_brief(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(brief) = self.shown.as_ref().and_then(|shown| shown.brief.clone()) else {
             return;
@@ -563,10 +574,14 @@ impl ItemPanel {
         let Some((suggested, _)) = brief.actions.get(index).cloned() else {
             return;
         };
-        self.record(brief.id, BriefOutcome::Accepted(suggested.name().to_owned()), cx);
+        let accepted = (brief.id, BriefOutcome::Accepted(suggested.name().to_owned()));
         match suggested {
-            SuggestedShown::Done => self.toggle_done(cx),
-            SuggestedShown::Action(action) => self.act(&action, window, cx),
+            SuggestedShown::Done => {
+                // Done always starts its write.
+                self.record(accepted.0, accepted.1, cx);
+                self.toggle_done(cx);
+            }
+            SuggestedShown::Action(action) => self.act(&action, Some(accepted), window, cx),
         }
     }
 
@@ -600,16 +615,17 @@ impl ItemPanel {
         .detach();
     }
 
-    /// Performs `action`'s writes, after asking when it is an outward one.
-    fn act(&mut self, action: &ActionShown, window: &mut Window, cx: &mut Context<Self>) {
+    /// Performs `action`'s writes, after asking when it is an outward one; `accepted` is recorded
+    /// once they start.
+    fn act(&mut self, action: &ActionShown, accepted: Accepting, window: &mut Window, cx: &mut Context<Self>) {
         let Some(confirm) = action.confirm.clone() else {
-            self.perform(action.actions.clone(), action.done.clone(), None, window, cx);
+            self.perform(action.actions.clone(), action.done.clone(), None, accepted, window, cx);
             return;
         };
         let panel = cx.entity().downgrade();
         let (verb, actions, done) = (action.label.clone(), action.actions.clone(), action.done.clone());
         open_alert_dialog(window, cx, move |_, _| {
-            let (panel, actions, done) = (panel.clone(), actions.clone(), done.clone());
+            let (panel, actions, done, accepted) = (panel.clone(), actions.clone(), done.clone(), accepted.clone());
             let dialog = AlertDialog::new(
                 confirm.title.clone(),
                 confirm.description.clone(),
@@ -618,7 +634,7 @@ impl ItemPanel {
             )
             .on_confirm(move |window, cx| {
                 let _ = panel.update(cx, |panel, cx| {
-                    panel.perform(actions.clone(), done.clone(), None, window, cx);
+                    panel.perform(actions.clone(), done.clone(), None, accepted.clone(), window, cx);
                 });
             });
             if confirm.destructive {
@@ -631,12 +647,14 @@ impl ItemPanel {
 
     /// Performs `actions` at the item's source, in order, through the engine (each one logged);
     /// says `done` when they all were, or what the source refused, putting `unsent` (a
-    /// comment's text) back in the editor; then reads the item again.
+    /// comment's text) back in the editor; then reads the item again. What the user `accepted`
+    /// of a brief is recorded once the writes start.
     fn perform(
         &mut self,
         actions: Vec<Action>,
         done: SharedString,
         unsent: Option<String>,
+        accepted: Accepting,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -646,6 +664,9 @@ impl ItemPanel {
                 self.restore(&unsent, window, cx);
             }
             return;
+        }
+        if let Some((brief, outcome)) = accepted {
+            self.record(brief, outcome, cx);
         }
         let key = self.model.read(cx).key().clone();
         let engine = std::sync::Arc::clone(self.bridge.read(cx).engine());
@@ -709,7 +730,7 @@ impl ItemPanel {
         button
             .size(ControlSize::Sm)
             .disabled(action.disabled || self.writing.is_some())
-            .on_click(cx.listener(move |panel, _, window, cx| panel.act(&clicked, window, cx)))
+            .on_click(cx.listener(move |panel, _, window, cx| panel.act(&clicked, None, window, cx)))
     }
 
     /// Where each of `shown`'s actions goes: the header's are returned; a merge box's or the
@@ -958,5 +979,20 @@ impl Render for ItemPanel {
             .aria_label(text("item.panel"))
             .w_full()
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_text_of_a_brief_is_left_out() {
+        assert_eq!(non_empty(""), None);
+        assert_eq!(non_empty("  \n"), None);
+        assert_eq!(
+            non_empty("The lint fails."),
+            Some(SharedString::from("The lint fails."))
+        );
     }
 }

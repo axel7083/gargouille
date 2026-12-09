@@ -1500,6 +1500,7 @@ mod tests {
             care: Care::NeedsMe,
             reason: Some(Reason::ReviewRequested),
             why: None,
+            reasons: vec![Reason::ReviewRequested],
             unread: false,
             done: false,
             feeds: Vec::new(),

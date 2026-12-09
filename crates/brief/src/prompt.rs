@@ -22,12 +22,20 @@ pub struct Offered {
     pub actions: Vec<Action>,
 }
 
-/// What of `actions` (the source's offer) a brief may suggest, each with its id: everything but
-/// what writes the user's own words (a comment, a review); every failed run's rerun as one.
+/// What of `actions` (the source's offer on an item with `sections`) a brief may suggest, each
+/// with its id: everything but what writes the user's own words (a comment, a review), and a merge
+/// its merge box says the user cannot do; every failed run's rerun as one. Another action offered
+/// twice under one id goes once, as first offered.
 #[must_use]
-pub fn offered(actions: &[Action]) -> Vec<Offered> {
+pub fn offered(actions: &[Action], sections: &[gargouille_model::Section]) -> Vec<Offered> {
+    let cannot_merge = sections
+        .iter()
+        .any(|section| matches!(section, gargouille_model::Section::Merge(merge) if !merge.can_merge));
     let mut offered: Vec<Offered> = Vec::new();
     for action in actions {
+        if cannot_merge && matches!(action, Action::Merge { .. }) {
+            continue;
+        }
         let (id, said): (String, &'static str) = match action {
             Action::Comment { .. } | Action::Review { .. } => continue,
             Action::MarkDone => ("mark_done".into(), "mark it done: nothing left for the user"),
@@ -52,7 +60,8 @@ pub fn offered(actions: &[Action]) -> Vec<Offered> {
         };
         match offered.iter_mut().find(|known| known.id == id) {
             // Several failed runs: one click reruns them all.
-            Some(known) => known.actions.push(action.clone()),
+            Some(known) if matches!(action, Action::RerunFailed { .. }) => known.actions.push(action.clone()),
+            Some(_) => {}
             None => offered.push(Offered {
                 id,
                 said,
@@ -154,13 +163,21 @@ pub fn schema(offered: &[Offered]) -> Schema {
     .expect("the brief's schema is an object with a valid name")
 }
 
-/// What a brief was asked from: the prompt and the model (`rules` when none), with the prompt's
-/// version. The same fingerprint, the same brief: an item is briefed again only when it changes.
+/// What a brief was asked from: the prompt, the model (`rules` when none) and the actions
+/// `offered` with all they carry (the head commit a merge is for, the runs a rerun starts), with
+/// the prompt's version. The same fingerprint, the same brief: an item is briefed again only when
+/// it changes, and a brief never keeps a suggestion its source no longer offers.
 #[must_use]
-pub fn fingerprint(prompt: &Prompt, model: &str) -> String {
+pub fn fingerprint(prompt: &Prompt, model: &str, offered: &[Offered]) -> String {
+    let actions = offered
+        .iter()
+        .flat_map(|offer| &offer.actions)
+        .map(|action| serde_json::to_string(action).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
     // FNV-1a, 64 bits: stable across builds, unlike the standard library's hasher.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for part in [PROMPT_VERSION, model, &prompt.system, &prompt.user] {
+    for part in [PROMPT_VERSION, model, &prompt.system, &prompt.user, &actions] {
         for byte in part.bytes().chain([0]) {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0100_0000_01b3);
@@ -186,13 +203,16 @@ mod tests {
 
     #[test]
     fn what_writes_the_users_words_is_never_offered_and_reruns_go_together() {
-        let offered = offered(&[
-            Action::MarkDone,
-            Action::Comment { body: String::new() },
-            squash(),
-            Action::RerunFailed { run_id: "1".into() },
-            Action::RerunFailed { run_id: "2".into() },
-        ]);
+        let offered = offered(
+            &[
+                Action::MarkDone,
+                Action::Comment { body: String::new() },
+                squash(),
+                Action::RerunFailed { run_id: "1".into() },
+                Action::RerunFailed { run_id: "2".into() },
+            ],
+            &[],
+        );
         let ids: Vec<&str> = offered.iter().map(|action| action.id.as_str()).collect();
         assert_eq!(ids, ["mark_done", "merge_squash", "rerun_failed"]);
         assert_eq!(offered[2].actions.len(), 2);
@@ -200,7 +220,7 @@ mod tests {
 
     #[test]
     fn the_prompt_says_what_the_rules_found_and_what_is_offered() {
-        let offered = offered(&[squash()]);
+        let offered = offered(&[squash()], &[]);
         let found = Found {
             rule: Rule::ChecksFailed,
             group: Group::NeedsYou,
@@ -224,7 +244,7 @@ mod tests {
 
     #[test]
     fn the_schema_takes_only_the_offered_ids() {
-        let schema = schema(&offered(&[squash()]));
+        let schema = schema(&offered(&[squash()], &[]));
         let answer = |id: &str| {
             json!({"title": "t", "body": "b", "why": "w", "group": "needs_you",
                    "actions": [{"id": id, "primary": true}]})
@@ -239,13 +259,75 @@ mod tests {
         schema(&[])
     }
 
+    fn merge_box(can_merge: bool) -> gargouille_model::Section {
+        gargouille_model::Section::Merge(gargouille_model::Mergeability {
+            status: gargouille_model::MergeStatus::Clean,
+            can_merge,
+            can_bypass: false,
+            can_update_branch: false,
+            methods: vec![MergeMethod::Squash],
+            head_sha: "abc".into(),
+            auto_merge: false,
+            queue: None,
+        })
+    }
+
+    #[test]
+    fn a_merge_the_user_cannot_do_is_not_offered() {
+        let actions = [Action::MarkDone, squash()];
+        let ids = |sections: &[gargouille_model::Section]| -> Vec<String> {
+            offered(&actions, sections).into_iter().map(|offer| offer.id).collect()
+        };
+        assert_eq!(ids(&[merge_box(false)]), ["mark_done"]);
+        assert_eq!(ids(&[merge_box(true)]), ["mark_done", "merge_squash"]);
+        assert_eq!(
+            ids(&[]),
+            ["mark_done", "merge_squash"],
+            "no merge box: the source decides"
+        );
+    }
+
+    #[test]
+    fn only_failed_runs_go_together_another_twin_is_left_out() {
+        let other_head = Action::Merge {
+            method: MergeMethod::Squash,
+            head_sha: "def".into(),
+            message: None,
+        };
+        let offered = offered(&[squash(), other_head], &[]);
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].actions, [squash()]);
+    }
+
+    #[test]
+    fn the_fingerprint_covers_what_the_actions_carry() {
+        let prompt = prompt("a#1", "text", None, &[]);
+        let at = |head: &str, run: &str| {
+            offered(
+                &[
+                    Action::Merge {
+                        method: MergeMethod::Squash,
+                        head_sha: head.into(),
+                        message: None,
+                    },
+                    Action::RerunFailed { run_id: run.into() },
+                ],
+                &[],
+            )
+        };
+        let before = fingerprint(&prompt, "m", &at("abc", "1"));
+        assert_eq!(before, fingerprint(&prompt, "m", &at("abc", "1")));
+        assert_ne!(before, fingerprint(&prompt, "m", &at("def", "1")), "a push");
+        assert_ne!(before, fingerprint(&prompt, "m", &at("abc", "2")), "a new run");
+    }
+
     #[test]
     fn the_same_prompt_and_model_give_the_same_fingerprint() {
         let one = prompt("a#1", "text", None, &[]);
         let other = prompt("a#1", "text changed", None, &[]);
-        assert_eq!(fingerprint(&one, "m"), fingerprint(&one.clone(), "m"));
-        assert_ne!(fingerprint(&one, "m"), fingerprint(&other, "m"));
-        assert_ne!(fingerprint(&one, "m"), fingerprint(&one, "rules"));
-        assert_eq!(fingerprint(&one, "m").len(), 16);
+        assert_eq!(fingerprint(&one, "m", &[]), fingerprint(&one.clone(), "m", &[]));
+        assert_ne!(fingerprint(&one, "m", &[]), fingerprint(&other, "m", &[]));
+        assert_ne!(fingerprint(&one, "m", &[]), fingerprint(&one, "rules", &[]));
+        assert_eq!(fingerprint(&one, "m", &[]).len(), 16);
     }
 }

@@ -145,7 +145,8 @@ pub fn rules(facts: &Facts<'_>) -> Option<Found> {
         })
     };
     let asked = match reviews {
-        Some(_) => mine(ReviewState::Requested, false),
+        // Asked again after an earlier review is asked too (GitHub marks it out of date).
+        Some(_) => mine(ReviewState::Requested, false) || mine(ReviewState::Requested, true),
         None => facts.reason == Some(Reason::ReviewRequested),
     };
     let found = |rule, group, actions| Some(Found { rule, group, actions });
@@ -243,6 +244,7 @@ mod tests {
             job_id: None,
             started_at: None,
             completed_at: None,
+            steps: Vec::new(),
         }
     }
 
@@ -294,6 +296,12 @@ mod tests {
             name(rule(Reason::ReviewRequested, false, &[], &[])),
             Some((Rule::ReviewRequested, Group::NeedsYou)),
             "reviews not read: the feed's reason says so"
+        );
+        let asked_again = [Section::Reviews(vec![review(ReviewState::Requested, true, true)])];
+        assert_eq!(
+            name(rule(Reason::Subscribed, false, &asked_again, &[])),
+            Some((Rule::ReviewRequested, Group::NeedsYou)),
+            "asked again after an earlier review (GitHub marks it outdated)"
         );
         let given = [Section::Reviews(vec![review(ReviewState::Commented, true, false)])];
         assert_eq!(

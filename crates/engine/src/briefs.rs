@@ -1,10 +1,13 @@
-//! Briefs (#41) of the open items that need the user, after each round of background details
-//! reads: the rules first ([`gargouille_brief::rules`]), then, when `providers.toml` gives the
+//! Briefs (#41) of the open items that need the user, in a task of their own woken after each
+//! round of background details reads and when an item is opened (taken first); rounds asked for
+//! while one runs make one more, not one each. Items of a connection not connected are left as they
+//! are. Each brief: the rules first ([`gargouille_brief::rules`]), then, when `providers.toml` gives the
 //! `brief` role a model, a call to it with a schema, then the guard; never over ACP. Without a
 //! model only the rules run, and no text is written.
 //!
 //! An item is briefed again only when what its brief is asked from changes (its fingerprint: the
-//! prompt, the model, the prompt's version); a brief asked from the same still holds for the
+//! prompt, the model, the actions offered with what they carry, the prompt's version); a brief
+//! asked from the same still holds for the
 //! item's newer versions. A round calls the model for [`MAX_CALLS_PER_ROUND`] items at most (the
 //! newest first) and for none once [`MAX_CALLS_PER_DAY`] calls were sent in the last day: the
 //! others keep the rules' brief and wait for the next round. A call that gave no answer is tried
@@ -85,6 +88,24 @@ impl ItemBrief {
     }
 }
 
+/// Item `key` was just opened (its details read): briefed first by the next round, which is
+/// woken; rounds asked for while one runs make one more round, not one each.
+pub(crate) fn opened(shared: &Shared, key: gargouille_model::ItemKey) {
+    *shared
+        .briefs_first
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
+    shared.briefs_wake.notify_one();
+}
+
+/// Briefs in the background each time a round is asked for ([`opened`], a round of details).
+pub(crate) async fn in_background(shared: std::sync::Arc<Shared>) {
+    loop {
+        shared.briefs_wake.notified().await;
+        round(&shared).await;
+    }
+}
+
 /// Briefs the open items that need the user whose brief is due.
 pub(crate) async fn round(shared: &Shared) {
     let _round = shared.briefs_round.lock().await;
@@ -102,6 +123,16 @@ async fn run(shared: &Shared) -> Result<()> {
         })
         .collect();
     open.sort_by_key(|row| std::cmp::Reverse(row.item.updated_at));
+    // The item just opened first: the user is looking at it.
+    let first = shared
+        .briefs_first
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(at) = first.and_then(|first| open.iter().position(|row| row.item.key == first)) {
+        let opened = open.remove(at);
+        open.insert(0, opened);
+    }
     // A configuration that cannot be read is no model: the rules still run.
     let choice = models::model(shared, Role::Brief).await.unwrap_or_else(|error| {
         tracing::warn!("briefs: rules only, {error}");
@@ -125,19 +156,16 @@ async fn run(shared: &Shared) -> Result<()> {
         let lookup = item.key.clone();
         let details = shared.store(move |store| store.read(|r| r.details(&lookup))).await?;
         let sections = details.map(|details| details.sections);
-        let connector = shared.connector(&item.connection).ok();
+        // Not connected (yet): nothing it offers is known, its brief stays as it is.
+        let Ok(connector) = shared.connector(&item.connection) else {
+            continue;
+        };
         // Details read in the background come first: a brief written without them would be
         // written again once they are.
-        if sections.is_none()
-            && connector
-                .as_ref()
-                .is_some_and(|connector| connector.refresh_every(&item, Some(Care::NeedsMe)).is_some())
-        {
+        if sections.is_none() && connector.refresh_every(&item, Some(Care::NeedsMe)).is_some() {
             continue;
         }
-        let actions = connector.map_or_else(Vec::new, |connector| {
-            connector.actions(&item, sections.as_deref().unwrap_or_default())
-        });
+        let actions = connector.actions(&item, sections.as_deref().unwrap_or_default());
         let found = gargouille_brief::rules(&Facts {
             item: &item,
             reason: row.reason,
@@ -147,15 +175,16 @@ async fn run(shared: &Shared) -> Result<()> {
         });
         let reference = gargouille_source::reference(&shared.kinds, &item.key);
         let text = agents::context::render(&reference, &item, sections.as_deref(), MAX_ITEM_BYTES).unwrap_or_default();
-        let offered = gargouille_brief::offered(&actions);
+        let offered = gargouille_brief::offered(&actions, sections.as_deref().unwrap_or_default());
         let prompt = gargouille_brief::prompt(&reference, &text, found.as_ref(), &offered);
-        let fingerprint = gargouille_brief::fingerprint(&prompt, model_name);
+        let fingerprint = gargouille_brief::fingerprint(&prompt, model_name, &offered);
         let latest = known.briefs.get(&item.key);
         if let Some(latest) = latest.filter(|latest| latest.fingerprint == fingerprint) {
             let retry = match latest.failure.as_deref() {
+                // A clock gone back waits; no call left: it would only be written again as waiting.
                 Some("call") => {
                     let waited = Timestamp::now().0.saturating_sub(latest.at.0);
-                    u128::from(waited.unsigned_abs()) >= RETRY_AFTER.as_millis()
+                    calls_left > 0 && u128::try_from(waited).is_ok_and(|waited| waited >= RETRY_AFTER.as_millis())
                 }
                 Some("budget") => calls_left > 0,
                 _ => false,
@@ -196,7 +225,7 @@ async fn ask(
     choice: &gargouille_llm::ModelChoice,
 ) {
     let schema = gargouille_brief::schema(offered);
-    let answer = models::call(shared, Role::Brief, prompt, schema.clone()).await;
+    let answer = models::call(shared, Role::Brief, choice, prompt, schema.clone()).await;
     brief.call = answer.call;
     match answer.result {
         Ok(value) => match gargouille_brief::guard(&value, &schema, offered) {

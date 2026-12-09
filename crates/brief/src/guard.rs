@@ -127,15 +127,18 @@ mod tests {
     use crate::{offered, schema};
 
     fn offer() -> Vec<Offered> {
-        offered(&[
-            Action::MarkDone,
-            Action::Merge {
-                method: MergeMethod::Squash,
-                head_sha: "abc".into(),
-                message: None,
-            },
-            Action::RerunFailed { run_id: "1".into() },
-        ])
+        offered(
+            &[
+                Action::MarkDone,
+                Action::Merge {
+                    method: MergeMethod::Squash,
+                    head_sha: "abc".into(),
+                    message: None,
+                },
+                Action::RerunFailed { run_id: "1".into() },
+            ],
+            &[],
+        )
     }
 
     fn answer(actions: &Value) -> Value {

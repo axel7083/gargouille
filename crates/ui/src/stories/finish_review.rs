@@ -1,5 +1,5 @@
 //! Finishing a review, open at its button: pending comments, nothing to send, your own change,
-//! being sent. Real public data: a comment on tokio-rs/tokio#8870.
+//! being sent, a source with only Comment and Approve. Real public data: a comment on tokio-rs/tokio#8870.
 
 #![expect(
     clippy::disallowed_methods,
@@ -35,6 +35,9 @@ pub(super) fn stories() -> Vec<Story> {
         story("finish-review-submitting", 30., |window, cx| {
             finish_review("fr-sending", Finish::Submitting, window, cx)
         }),
+        story("finish-review-two-verdicts", 30., |window, cx| {
+            finish_review("fr-two", Finish::TwoVerdicts, window, cx)
+        }),
     ]
 }
 
@@ -67,6 +70,8 @@ enum Finish {
     Empty,
     Own,
     Submitting,
+    /// A source with no "Request changes", as GitLab.
+    TwoVerdicts,
 }
 
 fn finish_review(id: &'static str, finish: Finish, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -87,8 +92,11 @@ fn finish_review(id: &'static str, finish: Finish, window: &mut Window, cx: &mut
         div().w(Width::Margin).flex().justify_end().child(
             FinishReview::new(id, &summary, finish_review_labels())
                 .pending(pending)
+                .when(finish == Finish::TwoVerdicts, |review| {
+                    review.verdicts([Verdict::Comment, Verdict::Approve])
+                })
                 .verdict(match finish {
-                    Finish::Pending | Finish::Submitting => Verdict::Approve,
+                    Finish::Pending | Finish::Submitting | Finish::TwoVerdicts => Verdict::Approve,
                     Finish::Empty | Finish::Own => Verdict::Comment,
                 })
                 .own_change(finish == Finish::Own)

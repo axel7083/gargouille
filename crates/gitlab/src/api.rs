@@ -135,8 +135,6 @@ pub(crate) struct MergeApprovals {
     pub approvals_required: u32,
     #[serde(default, deserialize_with = "null_as_default")]
     pub approvals_left: u32,
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub approved_by: Vec<serde_json::Value>,
 }
 
 /// A reviewer and where their review stands.

@@ -1695,3 +1695,47 @@ fn a_squash_merge_takes_the_edited_message_as_the_squash_commits() {
         Some(serde_json::json!({"sha": "abc123", "squash": false, "merge_commit_message": "Cache the reader"}))
     );
 }
+
+#[test]
+fn approvals_count_what_the_rules_still_need_not_every_approver() {
+    use gargouille_model::{MergeRequirement, MergeRule, RuleState};
+    // Two rules of one approval each; two of the same rule's approvers approved.
+    let merge = merge_box_of(serde_json::json!({}), r#"{"squash_option": "default_off"}"#, |read| {
+        read.on(
+            Method::Get,
+            "/projects/acme%2Ftools%2Fcli/merge_requests/12/approvals",
+            ok(
+                r#"{"approvals_required": 2, "approvals_left": 1,
+                        "approved_by": [{"user": {"username": "bob"}}, {"user": {"username": "carol"}}]}"#,
+                &[],
+            ),
+        );
+    });
+    assert_eq!(
+        merge.requirements[0],
+        MergeRequirement::new(MergeRule::Approvals { have: 1, need: 2 }, RuleState::Unmet)
+    );
+    assert_eq!(merge.status, MergeStatus::Blocked("1 more approval needed".into()));
+}
+
+#[test]
+fn merging_when_ready_on_a_train_project_is_queued_and_can_be_cancelled() {
+    // Merge when ready asked while the pipeline runs: not on the train yet, waiting for it.
+    let merge = merge_box_of(
+        serde_json::json!({"detailed_merge_status": "ci_still_running", "auto_merge_enabled": true}),
+        r#"{"squash_option": "default_off", "merge_trains_enabled": true}"#,
+        |read| {
+            read.on(
+                Method::Get,
+                "/projects/acme%2Ftools%2Fcli/merge_trains/merge_requests/12",
+                status(404),
+            );
+        },
+    );
+    assert_eq!(merge.queue, Some(true), "it waits for the train");
+    let (connector, _, _) = connector();
+    let open = an_item(request(12), ItemType::MergeRequest, ItemState::Open);
+    let actions = connector.actions(&open, &[Section::Merge(merge)]);
+    assert!(actions.contains(&Action::MergeQueue { add: false }), "{actions:?}");
+    assert!(!actions.contains(&Action::MergeQueue { add: true }));
+}

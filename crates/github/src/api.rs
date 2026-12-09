@@ -324,6 +324,9 @@ pub(crate) struct MergePull {
 #[derive(Debug, Deserialize)]
 pub(crate) struct Nodes<T> {
     pub nodes: Vec<T>,
+    /// How many there are, when asked: more than `nodes` when not all were read.
+    #[serde(default, rename = "totalCount")]
+    pub total_count: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]

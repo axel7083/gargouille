@@ -323,7 +323,7 @@ async fn merge_rules(
     number: u64,
     open: bool,
 ) -> Result<Option<api::MergeRepository>> {
-    const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { viewerDefaultMergeMethod pullRequest(number: $number) { mergeStateStatus reviewDecision isInMergeQueue isMergeQueueEnabled viewerCanMergeAsAdmin squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH) squashBody: viewerMergeBodyText(mergeType: SQUASH) mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE) mergeBody: viewerMergeBodyText(mergeType: MERGE) reviewThreads(first: 100) { nodes { isResolved } } commits(last: 1) { nodes { commit { signature { isValid } } } } baseRef { refUpdateRule { requiredApprovingReviewCount requiredStatusCheckContexts requiresConversationResolution requiresSignatures } } } } }";
+    const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { viewerDefaultMergeMethod pullRequest(number: $number) { mergeStateStatus reviewDecision isInMergeQueue isMergeQueueEnabled viewerCanMergeAsAdmin squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH) squashBody: viewerMergeBodyText(mergeType: SQUASH) mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE) mergeBody: viewerMergeBodyText(mergeType: MERGE) reviewThreads(first: 100) { nodes { isResolved } } commits(last: 100) { totalCount nodes { commit { signature { isValid } } } } baseRef { refUpdateRule { requiredApprovingReviewCount requiredStatusCheckContexts requiresConversationResolution requiresSignatures } } } } }";
     let Some((owner, name)) = repository.split_once('/').filter(|_| open) else {
         return Ok(None);
     };
@@ -368,7 +368,9 @@ fn mergeability(
         .clone()
         .filter(|state| state != "unknown")
         .or_else(|| graphql.and_then(|pull| pull.merge_state_status.as_deref().map(str::to_ascii_lowercase)));
-    let requirements = graphql.map_or_else(Vec::new, |graphql| requirements(pull, graphql, reviews, checks));
+    let requirements = graphql.map_or_else(Vec::new, |graphql| {
+        requirements(pull, state.as_deref(), graphql, reviews, checks)
+    });
     let status = match state.as_deref() {
         _ if pull.draft => MergeStatus::Draft,
         Some("clean" | "has_hooks") => MergeStatus::Clean,
@@ -440,9 +442,11 @@ fn method_of(name: &str) -> Option<MergeMethod> {
 }
 
 /// The base branch's rules and where the pull request stands on each: approvals, changes asked
-/// for, the required checks by name, conversations, signed commits, conflicts.
+/// for, the required checks by name, conversations, signed commits, conflicts (`merge_state`:
+/// REST's, else GraphQL's; none said of a draft).
 fn requirements(
     pull: &api::Pull,
+    merge_state: Option<&str>,
     graphql: &api::MergePull,
     reviews: &[Review],
     checks: &[Check],
@@ -471,11 +475,11 @@ fn requirements(
         .filter(|review| review.state == ReviewState::ChangesRequested)
         .map(|review| review.reviewer.clone())
         .collect();
+    // GitHub may count a request for changes the reviews read do not show: unmet all the same.
     if !asking.is_empty() || decision == Some("CHANGES_REQUESTED") {
-        let met = asking.is_empty();
         requirements.push(MergeRequirement::new(
             MergeRule::NoChangesRequested { by: asking },
-            state(met),
+            RuleState::Unmet,
         ));
     }
     if let Some(required) = rule
@@ -520,21 +524,30 @@ fn requirements(
             state(unresolved == 0),
         ));
     }
+    // Every commit must be signed. The latest 100 are read: one unsigned among them is unmet;
+    // all signed is met only when they are all the pull request has, otherwise not said.
     if rule.is_some_and(|rule| rule.requires_signatures)
-        && let Some(head) = graphql.commits.as_ref().and_then(|commits| commits.nodes.last())
+        && let Some(commits) = graphql.commits.as_ref().filter(|commits| !commits.nodes.is_empty())
     {
-        let signed = head
-            .commit
-            .signature
-            .as_ref()
-            .is_some_and(|signature| signature.is_valid);
-        requirements.push(MergeRequirement::new(MergeRule::SignedCommits, state(signed)));
+        let unsigned = commits.nodes.iter().any(|node| {
+            !node
+                .commit
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.is_valid)
+        });
+        let all_read = commits.total_count.is_none_or(|total| total <= commits.nodes.len());
+        if unsigned || all_read {
+            requirements.push(MergeRequirement::new(MergeRule::SignedCommits, state(!unsigned)));
+        }
     }
     let base = pull.base.name.clone();
-    match pull.mergeable_state.as_deref() {
+    match merge_state {
+        // GitHub does not say whether a draft has conflicts.
+        _ if pull.draft => {}
+        Some("draft" | "unknown") | None => {}
         Some("dirty") => requirements.push(MergeRequirement::new(MergeRule::NoConflicts { base }, RuleState::Unmet)),
         Some("behind") => requirements.push(MergeRequirement::new(MergeRule::UpToDate { base }, RuleState::Unmet)),
-        Some("unknown") | None => {}
         Some(_) => requirements.push(MergeRequirement::new(MergeRule::NoConflicts { base }, RuleState::Met)),
     }
     requirements

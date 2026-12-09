@@ -275,13 +275,13 @@ fn status_and_rules(
         }
         "checking" | "unchecked" | "preparing" | "approvals_syncing" | "" => MergeStatus::Checking,
         "not_approved" => {
-            let (have, need) = approvals.map_or((0, 0), |approvals| {
+            // What the rules still need: an approver who counts for no rule left counts for none.
+            let (have, need, left) = approvals.map_or((0, 0, 0), |approvals| {
                 let have = approvals.approvals_required.saturating_sub(approvals.approvals_left);
-                let have = have.max(u32::try_from(approvals.approved_by.len()).unwrap_or(u32::MAX));
-                (have, approvals.approvals_required)
+                (have, approvals.approvals_required, approvals.approvals_left)
             });
             unmet(MergeRule::Approvals { have, need }, RuleState::Unmet);
-            match need.saturating_sub(have) {
+            match left {
                 0 => blocked("it needs approval"),
                 1 => blocked("1 more approval needed"),
                 more => MergeStatus::Blocked(format!("{more} more approvals needed")),
@@ -379,7 +379,9 @@ fn mergeability(
         methods,
         head_sha: request.sha.clone(),
         auto_merge: request.merge_when_pipeline_succeeds || request.auto_merge_enabled,
-        queue: in_train,
+        // Merging when ready on a train project waits for the train: queued, and cancelled
+        // as the train is left.
+        queue: in_train.map(|on_train| on_train || request.merge_when_pipeline_succeeds || request.auto_merge_enabled),
         auto_merge_allowed: true,
         requirements,
         // GitLab writes its template's message when none is given; the API does not show it.

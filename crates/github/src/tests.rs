@@ -441,6 +441,12 @@ fn pull_request_routes(read: &Replay) {
 
 /// Pull request 12's routes, `graphql` as GitHub's answer about its merge box.
 fn pull_request_routes_with(read: &Replay, graphql: &str) {
+    pull_request_routes_of(read, fixture!("pull-12.json"), fixture!("reviews-12.json"), graphql);
+}
+
+/// Pull request 12's routes: the pull request `pull`, its `reviews`, `graphql` as GitHub's
+/// answer about its merge box.
+fn pull_request_routes_of(read: &Replay, pull: &str, reviews: &str, graphql: &str) {
     let last = r#"<https://api.github.com/repositories/1/issues/12/comments?page=3>; rel="last""#;
     let prev = r#"<https://api.github.com/repositories/1/issues/12/comments?page=2>; rel="prev""#;
     // 101 comments: the last page holds one, so the page before it is read too.
@@ -462,13 +468,9 @@ fn pull_request_routes_with(read: &Replay, graphql: &str) {
     read.on(
         Method::Get,
         "/repos/acme/widget/pulls/12",
-        ok(fixture!("pull-12.json"), &[("etag", "\"p1\"")]),
+        ok(pull, &[("etag", "\"p1\"")]),
     )
-    .on(
-        Method::Get,
-        "/repos/acme/widget/pulls/12/reviews",
-        ok(fixture!("reviews-12.json"), &[]),
-    )
+    .on(Method::Get, "/repos/acme/widget/pulls/12/reviews", ok(reviews, &[]))
     .on(Method::Get, "/repos/acme/widget", ok(fixture!("repo.json"), &[]))
     .on(
         Method::Get,
@@ -2578,4 +2580,126 @@ fn a_review_is_asked_of_a_person_or_a_team() {
         Err(Error::Unsupported)
     ));
     assert_eq!(write.sent().len(), 2);
+}
+
+/// Pull request 12's merge box with `changes` to its recorded fields, `reviews` and `graphql`.
+fn merge_box_of(changes: serde_json::Value, reviews: &str, graphql: &str) -> gargouille_model::Mergeability {
+    let (connector, read, _) = connector();
+    let mut answer: serde_json::Value = serde_json::from_str(fixture!("pull-12.json")).unwrap();
+    let serde_json::Value::Object(changes) = changes else {
+        panic!("the changed fields, as an object");
+    };
+    for (field, value) in changes {
+        answer[field] = value;
+    }
+    pull_request_routes_of(&read, &answer.to_string(), reviews, graphql);
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    sections
+        .into_iter()
+        .find_map(|section| match section {
+            Section::Merge(merge) => Some(merge),
+            _ => None,
+        })
+        .expect("an open pull request has a merge box")
+}
+
+/// GitHub's answer about pull request 12's merge box: `state`, `decision`, the commits'
+/// `signatures` (of `total`), the branch requiring signed commits.
+fn graphql_with(state: &str, decision: &str, signatures: &[bool], total: usize) -> String {
+    let nodes: Vec<_> = signatures
+        .iter()
+        .map(|valid| serde_json::json!({"commit": {"signature": {"isValid": valid}}}))
+        .collect();
+    serde_json::json!({"data": {"repository": {"viewerDefaultMergeMethod": null, "pullRequest": {
+        "mergeStateStatus": state, "reviewDecision": decision, "isInMergeQueue": false,
+        "isMergeQueueEnabled": false, "viewerCanMergeAsAdmin": false,
+        "commits": {"totalCount": total, "nodes": nodes},
+        "baseRef": {"refUpdateRule": {"requiresSignatures": true}}}}}})
+    .to_string()
+}
+
+#[test]
+fn changes_requested_by_github_alone_still_block() {
+    use gargouille_model::{MergeRequirement, MergeRule, RuleState};
+    // A request for changes GitHub counts that the reviews read do not show (dismissed since,
+    // on a later page).
+    let reviews = r#"[{"user": {"login": "alice", "type": "User"}, "state": "APPROVED", "body": "",
+        "submitted_at": "2026-11-21T08:00:00Z"}]"#;
+    let merge = merge_box_of(
+        serde_json::json!({}),
+        reviews,
+        &graphql_with("BLOCKED", "CHANGES_REQUESTED", &[true], 1),
+    );
+    assert!(
+        merge.requirements.contains(&MergeRequirement::new(
+            MergeRule::NoChangesRequested { by: Vec::new() },
+            RuleState::Unmet
+        )),
+        "{:?}",
+        merge.requirements
+    );
+    assert_eq!(merge.status, MergeStatus::Blocked("changes were requested".into()));
+}
+
+#[test]
+fn conflicts_github_only_says_through_graphql_are_said_and_a_draft_claims_none() {
+    use gargouille_model::{MergeRequirement, MergeRule, RuleState};
+    let unknown = merge_box_of(
+        serde_json::json!({"mergeable_state": "unknown"}),
+        "[]",
+        &graphql_with("DIRTY", "REVIEW_REQUIRED", &[true], 1),
+    );
+    assert_eq!(unknown.status, MergeStatus::Conflicts);
+    assert!(
+        unknown.requirements.contains(&MergeRequirement::new(
+            MergeRule::NoConflicts { base: "main".into() },
+            RuleState::Unmet
+        )),
+        "{:?}",
+        unknown.requirements
+    );
+    let draft = merge_box_of(
+        serde_json::json!({"draft": true, "mergeable_state": "draft"}),
+        "[]",
+        &graphql_with("DRAFT", "REVIEW_REQUIRED", &[true], 1),
+    );
+    assert!(
+        !draft
+            .requirements
+            .iter()
+            .any(|requirement| matches!(requirement.rule, MergeRule::NoConflicts { .. })),
+        "GitHub does not say whether a draft has conflicts: {:?}",
+        draft.requirements
+    );
+}
+
+#[test]
+fn every_commit_must_be_signed_not_only_the_head() {
+    use gargouille_model::{MergeRequirement, MergeRule, RuleState};
+    let signed = |signatures: &[bool], total: usize| {
+        merge_box_of(
+            serde_json::json!({}),
+            "[]",
+            &graphql_with("BLOCKED", "APPROVED", signatures, total),
+        )
+        .requirements
+        .into_iter()
+        .find(|requirement| requirement.rule == MergeRule::SignedCommits)
+    };
+    assert_eq!(
+        signed(&[false, true], 2),
+        Some(MergeRequirement::new(MergeRule::SignedCommits, RuleState::Unmet)),
+        "an earlier commit is not signed"
+    );
+    assert_eq!(
+        signed(&[true, true], 2),
+        Some(MergeRequirement::new(MergeRule::SignedCommits, RuleState::Met))
+    );
+    assert_eq!(
+        signed(&[true; 100], 150),
+        None,
+        "the latest 100 are signed, the others are not read: not said"
+    );
 }

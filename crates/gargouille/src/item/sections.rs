@@ -85,6 +85,8 @@ pub(crate) struct CheckShown {
     pub(crate) url: Option<SharedString>,
     /// Its steps, when its source said them.
     pub(crate) steps: Vec<Segment>,
+    /// Whether its row moves with time: it says how long it has run.
+    pub(crate) ticks: bool,
 }
 
 /// A merge box: its state, title and why, and what it waits on.
@@ -219,6 +221,7 @@ fn check_shown(check: &Check, now: Timestamp) -> CheckShown {
                 .map_or_else(|| word.to_string(), |step| step.name.clone());
             SharedString::from(format!("{at} · {}", duration(now.0 - started.0)))
         });
+    let ticks = running.is_some();
     CheckShown {
         name: check.name.clone().into(),
         state: check_state(check.status, check.conclusion),
@@ -226,7 +229,15 @@ fn check_shown(check: &Check, now: Timestamp) -> CheckShown {
         word,
         url: check.url.as_deref().and_then(web_url),
         steps: check.steps.iter().map(segment).collect(),
+        ticks,
     }
+}
+
+/// Whether something `parts` show moves with time: a check saying how long it has run.
+pub(crate) fn ticks(parts: &[Part]) -> bool {
+    parts
+        .iter()
+        .any(|part| matches!(part, Part::Checks(checks) if checks.iter().any(|check| check.ticks)))
 }
 
 /// A step as a segment of its check's bar. How long a step usually takes is not known: one
@@ -721,6 +732,14 @@ mod tests {
         let mut queued = check(CheckStatus::Queued, None);
         queued.started_at = None;
         assert_eq!(check_shown(&queued, now).detail, "queued");
+        assert!(
+            !check_shown(&queued, now).ticks && !ended.ticks,
+            "nothing on its row moves with time"
+        );
+        assert!(running.ticks, "how long it has run moves");
+        let queued = Part::Checks(vec![check_shown(&queued, now)]);
+        assert!(!ticks(&[queued]), "a queued check alone: nothing to redraw");
+        assert!(ticks(&[Part::Checks(vec![running])]));
         assert_eq!(duration(45_000), "45s");
         assert_eq!(duration(3_900_000), "1h 05m");
     }

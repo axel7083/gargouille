@@ -412,14 +412,9 @@ impl ItemPanel {
         }));
     }
 
-    /// Whether one of its checks runs.
+    /// Whether something it shows moves with time: how long a running check has run.
     fn running(&self) -> bool {
-        self.shown.as_ref().is_some_and(|shown| {
-            shown.parts.iter().any(|part| {
-                matches!(part, sections::Part::Checks(checks)
-                    if checks.iter().any(|check| check.state == gargouille_ui::CheckState::Pending))
-            })
-        })
+        self.shown.as_ref().is_some_and(|shown| sections::ticks(&shown.parts))
     }
 
     /// Marks the item done, or takes it out of done.

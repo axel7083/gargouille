@@ -40,9 +40,15 @@ fn step(name: &str, status: CheckStatus) -> CheckStep {
 /// An engine whose item 1 has a running check, stored; its source re-reads running checks every
 /// ten seconds.
 fn engine(dir: &TempDir, status: CheckStatus) -> (Arc<Script>, Engine) {
+    engine_with(dir, vec![check("test", status, Vec::new())])
+}
+
+/// An engine whose item 1 has `checks`, stored; its source re-reads running checks every ten
+/// seconds.
+fn engine_with(dir: &TempDir, checks: Vec<Check>) -> (Arc<Script>, Engine) {
     let script = Arc::new(Script::default());
     *script.live_every.lock().unwrap() = Some(EVERY);
-    *script.details_always.lock().unwrap() = Some(vec![Section::Checks(vec![check("test", status, Vec::new())])]);
+    *script.details_always.lock().unwrap() = Some(vec![Section::Checks(checks)]);
     script
         .polls
         .lock()
@@ -55,16 +61,30 @@ fn engine(dir: &TempDir, status: CheckStatus) -> (Arc<Script>, Engine) {
     (script, engine)
 }
 
-/// One tick of item 1's watcher, at `at` on a clock that does not move by itself.
+/// One tick of item 1's latest watcher, at `at` on a clock that does not move by itself.
 fn tick(engine: &Engine, at: Instant) -> Next {
-    block_on(engine.spawn(move |shared| Box::pin(async move { Ok(crate::live::tick(&shared, &key(1), at).await) })))
-        .unwrap()
+    let generation = GENERATION.with(std::cell::Cell::get);
+    block_on(
+        engine.spawn(move |shared| {
+            Box::pin(async move { Ok(crate::live::tick(&shared, &key(1), generation, at).await) })
+        }),
+    )
+    .unwrap()
+}
+
+thread_local! {
+    /// The generation of the last watcher [`hold`] started.
+    static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Item 1 shown by one more panel, without the watcher's own loop: the test ticks it. Whether a
 /// loop was to start.
 fn hold(engine: &Engine) -> bool {
-    block_on(engine.spawn(|shared| Box::pin(async move { Ok(shared.live.hold(&key(1))) }))).unwrap()
+    let started = block_on(engine.spawn(|shared| Box::pin(async move { Ok(shared.live.hold(&key(1))) }))).unwrap();
+    if let Some(generation) = started {
+        GENERATION.with(|cell| cell.set(generation));
+    }
+    started.is_some()
 }
 
 /// One panel showing item 1 stops, at `at`.
@@ -256,4 +276,88 @@ fn an_item_shown_before_its_details_are_read_is_looked_at_again_soon() {
         Next::After(crate::live::UNREAD),
         "the panel's own read is under way"
     );
+}
+
+fn ended(name: &str) -> Check {
+    Check {
+        completed_at: Some(Timestamp(2_000)),
+        ..check(name, CheckStatus::Completed, Vec::new())
+    }
+}
+
+#[test]
+fn a_check_that_ends_is_stored_ended_even_when_the_whole_details_are_unchanged() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir, CheckStatus::InProgress);
+    script.live_checks.lock().unwrap().push_back(Ok(Fetched::Fresh {
+        value: vec![ended("test")],
+        validator: Some(Validator("j1".into())),
+    }));
+    // The pull request and its check runs still answer 304: their ETags lag behind the job.
+    script.details.lock().unwrap().push_back(Ok(Fetched::Unchanged));
+    assert!(hold(&engine));
+    assert_eq!(tick(&engine, Instant::now()), Next::After(EVERY));
+    assert_eq!(script.details_read.lock().unwrap().len(), 1, "read whole");
+    assert_eq!(
+        stored_checks(&engine)[0].status,
+        CheckStatus::Completed,
+        "not left running for good"
+    );
+}
+
+#[test]
+fn after_a_whole_read_the_next_live_read_is_not_conditional() {
+    let dir = TempDir::new();
+    let (script, engine) = engine_with(
+        &dir,
+        vec![
+            check("test", CheckStatus::InProgress, Vec::new()),
+            check("lint", CheckStatus::InProgress, Vec::new()),
+        ],
+    );
+    let steps = vec![step("Run", CheckStatus::InProgress)];
+    script.live_checks.lock().unwrap().extend([
+        Ok(Fetched::Fresh {
+            value: vec![ended("test"), check("lint", CheckStatus::InProgress, steps)],
+            validator: Some(Validator("j2".into())),
+        }),
+        Ok(Fetched::Unchanged),
+    ]);
+    let start = Instant::now();
+    assert!(hold(&engine));
+    // `test` ended: the whole details are read again, and the steps they do not have go.
+    assert_eq!(tick(&engine, start), Next::After(EVERY));
+    assert!(stored_checks(&engine)[1].steps.is_empty(), "read whole, without steps");
+    assert_eq!(tick(&engine, start + EVERY), Next::After(EVERY));
+    assert_eq!(
+        live_reads(&script),
+        [None, None],
+        "read in full again, so that `lint` gets its steps back"
+    );
+}
+
+#[test]
+fn an_earlier_run_of_the_same_name_does_not_count_as_ended() {
+    let dir = TempDir::new();
+    let old = Check {
+        job_id: Some("old-job".into()),
+        ..ended("test")
+    };
+    let (script, engine) = engine_with(
+        &dir,
+        vec![old.clone(), check("test", CheckStatus::InProgress, Vec::new())],
+    );
+    let steps = vec![step("Run", CheckStatus::InProgress)];
+    script.live_checks.lock().unwrap().push_back(Ok(Fetched::Fresh {
+        value: vec![old, check("test", CheckStatus::InProgress, steps)],
+        validator: None,
+    }));
+    assert!(hold(&engine));
+    assert_eq!(tick(&engine, Instant::now()), Next::After(EVERY));
+    assert_eq!(
+        script.details_read.lock().unwrap().len(),
+        0,
+        "the rerun still runs: nothing ended"
+    );
+    assert_eq!(stored_checks(&engine)[1].steps.len(), 1);
 }

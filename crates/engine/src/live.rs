@@ -41,6 +41,9 @@ pub(crate) enum Next {
 #[derive(Debug, Default)]
 pub(crate) struct Watches {
     items: Mutex<HashMap<ItemKey, Watch>>,
+    /// The next watcher's generation: a watcher acts on its item only while it is the one
+    /// started last, so one ending as another starts cannot touch the new one's state.
+    next: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Debug, Default)]
@@ -51,18 +54,26 @@ struct Watch {
     released: Option<Instant>,
     /// Whether its watcher runs.
     running: bool,
+    /// Which watcher runs.
+    generation: u64,
     /// What the last live read returned, for the next one.
     validator: Option<Validator>,
 }
 
 impl Watches {
-    /// One more panel shows `key`; whether its watcher is to start.
-    pub(crate) fn hold(&self, key: &ItemKey) -> bool {
+    /// One more panel shows `key`; the generation of the watcher to start, when none runs.
+    pub(crate) fn hold(&self, key: &ItemKey) -> Option<u64> {
         let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
         let watch = items.entry(key.clone()).or_default();
         watch.holders += 1;
         watch.released = None;
-        !std::mem::replace(&mut watch.running, true)
+        if watch.running {
+            return None;
+        }
+        watch.running = true;
+        watch.validator = None;
+        watch.generation = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(watch.generation)
     }
 
     /// One panel showing `key` went, at `at`.
@@ -88,10 +99,11 @@ impl Watches {
             .is_some_and(|watch| watch.holders > 0)
     }
 
-    /// Whether `key`'s watcher goes on at `now`; when not, it is forgotten.
-    fn goes_on(&self, key: &ItemKey, now: Instant) -> bool {
+    /// Whether `key`'s watcher `generation` goes on at `now`; when its time is up, the item is
+    /// forgotten (the next panel showing it starts another).
+    fn goes_on(&self, key: &ItemKey, generation: u64, now: Instant) -> bool {
         let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(watch) = items.get(key) else {
+        let Some(watch) = items.get(key).filter(|watch| watch.generation == generation) else {
             return false;
         };
         let on = watch.holders > 0
@@ -104,10 +116,11 @@ impl Watches {
         on
     }
 
-    /// `key`'s watcher ended; forgotten when nobody shows it.
-    fn stopped(&self, key: &ItemKey) {
+    /// `key`'s watcher `generation` ended; forgotten when nobody shows it. A newer watcher's
+    /// state is left alone.
+    fn stopped(&self, key: &ItemKey, generation: u64) {
         let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(watch) = items.get_mut(key) {
+        if let Some(watch) = items.get_mut(key).filter(|watch| watch.generation == generation) {
             watch.running = false;
             watch.validator = None;
             if watch.holders == 0 {
@@ -124,8 +137,14 @@ impl Watches {
             .and_then(|watch| watch.validator.clone())
     }
 
-    fn set_validator(&self, key: &ItemKey, validator: Option<Validator>) {
-        if let Some(watch) = self.items.lock().unwrap_or_else(PoisonError::into_inner).get_mut(key) {
+    fn set_validator(&self, key: &ItemKey, generation: u64, validator: Option<Validator>) {
+        if let Some(watch) = self
+            .items
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(key)
+            .filter(|watch| watch.generation == generation)
+        {
             watch.validator = validator;
         }
     }
@@ -156,8 +175,8 @@ impl Drop for DetailsWatch {
 
 /// Holds `key` for a panel, its watcher started on `runtime` when it does not run.
 pub(crate) fn watch(shared: &Arc<Shared>, runtime: &tokio::runtime::Handle, key: ItemKey) -> DetailsWatch {
-    if shared.live.hold(&key) {
-        runtime.spawn(run(Arc::downgrade(shared), key.clone()));
+    if let Some(generation) = shared.live.hold(&key) {
+        runtime.spawn(run(Arc::downgrade(shared), key.clone(), generation));
     }
     DetailsWatch {
         watches: Arc::clone(&shared.live),
@@ -166,10 +185,10 @@ pub(crate) fn watch(shared: &Arc<Shared>, runtime: &tokio::runtime::Handle, key:
 }
 
 /// `key`'s watcher: ticks until it stops, or the engine goes.
-async fn run(shared: std::sync::Weak<Shared>, key: ItemKey) {
+async fn run(shared: std::sync::Weak<Shared>, key: ItemKey, generation: u64) {
     loop {
         let Some(engine) = shared.upgrade() else { return };
-        let next = tick(&engine, &key, Instant::now()).await;
+        let next = tick(&engine, &key, generation, Instant::now()).await;
         drop(engine);
         match next {
             Next::After(wait) => tokio::time::sleep(wait).await,
@@ -179,16 +198,16 @@ async fn run(shared: std::sync::Weak<Shared>, key: ItemKey) {
 }
 
 /// One tick of `key`'s watcher at `now`: its running checks read again, stored when they changed.
-pub(crate) async fn tick(shared: &Shared, key: &ItemKey, now: Instant) -> Next {
-    let next = read(shared, key, now).await;
+pub(crate) async fn tick(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> Next {
+    let next = read(shared, key, generation, now).await;
     if next == Next::Stop {
-        shared.live.stopped(key);
+        shared.live.stopped(key, generation);
     }
     next
 }
 
-async fn read(shared: &Shared, key: &ItemKey, now: Instant) -> Next {
-    if !shared.live.goes_on(key, now) {
+async fn read(shared: &Shared, key: &ItemKey, generation: u64, now: Instant) -> Next {
+    if !shared.live.goes_on(key, generation, now) {
         return Next::Stop;
     }
     let lookup = key.clone();
@@ -226,16 +245,12 @@ async fn read(shared: &Shared, key: &ItemKey, now: Instant) -> Next {
     let Fetched::Fresh { value, validator } = answer else {
         return Next::After(spec.every);
     };
-    shared.live.set_validator(key, validator);
     let ended = value.iter().any(|check| {
         check.status == CheckStatus::Completed
             && before
                 .iter()
-                .any(|was| was.name == check.name && was.status != CheckStatus::Completed)
+                .any(|was| same(was, check) && was.status != CheckStatus::Completed)
     });
-    if ended {
-        return whole(shared, connector.as_ref(), &item, now, spec.every).await;
-    }
     let sections: Vec<Section> = details
         .sections
         .into_iter()
@@ -244,17 +259,50 @@ async fn read(shared: &Shared, key: &ItemKey, now: Instant) -> Next {
             other => other,
         })
         .collect();
-    let (key, stored_validator, version) = (key.clone(), details.validator, item.updated_at);
+    let (stored_key, stored_validator, version) = (key.clone(), details.validator, item.updated_at);
     let written = shared
         .store(move |store| {
-            store.write(|w| w.put_details(&key, &sections, stored_validator.as_deref(), version, Timestamp::now()))
+            store.write(|w| {
+                w.put_details(
+                    &stored_key,
+                    &sections,
+                    stored_validator.as_deref(),
+                    version,
+                    Timestamp::now(),
+                )
+            })
         })
         .await;
-    match written {
-        Ok(((), commit)) => shared.publish(commit),
-        Err(error) => tracing::warn!("cannot store the checks read: {error}"),
+    let stored = match written {
+        Ok(((), commit)) => {
+            shared.publish(commit);
+            true
+        }
+        Err(error) => {
+            tracing::warn!("cannot store the checks read: {error}");
+            false
+        }
+    };
+    if ended {
+        // Stored ended first: a whole read the source answers unchanged keeps it so. The whole
+        // read drops the steps: the next live read is not conditional, so they come back.
+        shared.live.set_validator(key, generation, None);
+        return whole(shared, connector.as_ref(), &item, now, spec.every).await;
     }
+    // Conditional on what was read only once it is stored.
+    shared
+        .live
+        .set_validator(key, generation, stored.then_some(validator).flatten());
     Next::After(spec.every)
+}
+
+/// Whether `a` and `b` are the same check: the same job, else the same run and name (a rerun
+/// of a job is another check of the same name).
+fn same(a: &Check, b: &Check) -> bool {
+    match (&a.job_id, &b.job_id) {
+        (Some(a_job), Some(b_job)) => a_job == b_job,
+        _ => a.run_id == b.run_id && a.name == b.name,
+    }
 }
 
 /// The whole details read again (conditionally), for the watcher of `item`.
@@ -306,4 +354,30 @@ fn checks(sections: &[Section]) -> &[Check] {
             _ => None,
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key() -> ItemKey {
+        ItemKey::change("fake", "example.com", "acme/widget", 1)
+    }
+
+    #[test]
+    fn a_watcher_ending_as_the_item_is_shown_again_leaves_one_watcher() {
+        let watches = Watches::default();
+        let start = Instant::now();
+        let first = watches.hold(&key()).expect("W1 starts");
+        watches.release(&key(), start);
+        // W1 finds its time is up…
+        assert!(!watches.goes_on(&key(), first, start + LINGER));
+        // …the item is shown again before W1 says it stopped: W2 starts…
+        let second = watches.hold(&key()).expect("W2 starts");
+        // …then W1 says it stopped: W2 still runs.
+        watches.stopped(&key(), first);
+        assert_eq!(watches.hold(&key()), None, "no third watcher");
+        assert!(watches.goes_on(&key(), second, start + LINGER), "W2 goes on");
+        assert!(!watches.goes_on(&key(), first, start + LINGER), "W1 is done");
+    }
 }

@@ -70,6 +70,12 @@ pub(crate) fn perform(
         if changes_the_item(&action) {
             read_again(&shared, connector.as_ref(), &key).await;
         }
+        if matches!(action, Action::Review { .. } | Action::Reply { .. }) {
+            // Its reviews and threads changed: shown as the source has them now.
+            if let Err(error) = crate::refresh_details(&shared, key.clone()).await {
+                tracing::debug!(item = %key, "details not read again after a review: {error}");
+            }
+        }
         for follow_up in receipt.follow_ups.clone() {
             // A failed follow-up is logged; it does not undo the write it follows.
             if let Err(error) = perform(Arc::clone(&shared), key.clone(), follow_up, Origin::FollowUp, Some(id)).await {

@@ -3,8 +3,9 @@
 
 use std::sync::Arc;
 
-use gargouille_model::{ChangeRange, Changes, ItemKey, NewReviewDraft, Timestamp};
-use gargouille_store::Writer;
+use gargouille_model::{Action, ChangeRange, Changes, ItemKey, NewReviewDraft, Timestamp, Verdict};
+use gargouille_source::Receipt;
+use gargouille_store::{Origin, Writer};
 
 use crate::{Error, Result, Shared};
 
@@ -18,6 +19,38 @@ pub(crate) async fn changes(shared: &Arc<Shared>, key: ItemKey, range: ChangeRan
     crate::ready(shared).await?;
     let connector = shared.connector(&item.connection)?;
     Ok(connector.changes(&key, &range).await?)
+}
+
+/// Submits the review of `key`: `verdict`, `body`, and its drafts as line comments, given on
+/// `head` when said; the drafts submitted are forgotten once the source took them (those written
+/// meanwhile stay), kept when it did not.
+pub(crate) async fn submit(
+    shared: Arc<Shared>,
+    key: ItemKey,
+    verdict: Verdict,
+    body: String,
+    head: Option<String>,
+) -> Result<Receipt> {
+    let lookup = key.clone();
+    let drafts = shared
+        .store(move |store| store.read(|r| r.review_drafts(&lookup)))
+        .await?;
+    let action = Action::Review {
+        verdict,
+        body,
+        comments: drafts.iter().map(gargouille_model::ReviewDraft::line_comment).collect(),
+        head,
+    };
+    let receipt = crate::writes::perform(Arc::clone(&shared), key, action, Origin::Click, None).await?;
+    let ids: Vec<i64> = drafts.iter().map(|draft| draft.id).collect();
+    write(&shared, move |w| {
+        for id in ids {
+            w.delete_review_draft(id)?;
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(receipt)
 }
 
 /// Keeps `draft`; refused without text.

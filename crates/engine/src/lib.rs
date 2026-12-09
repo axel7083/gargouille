@@ -66,7 +66,9 @@ use gargouille_model::agent::{
     PermissionAnswer, PromptContent, PromptError, PromptSupport, QuestionAnswer, RequestId, SessionEvent, SessionKey,
     SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, TranscriptEntry, Window,
 };
-use gargouille_model::{Action, Care, ChangeRange, Changes, Item, ItemKey, NewReviewDraft, ReviewDraft, Timestamp};
+use gargouille_model::{
+    Action, Care, ChangeRange, Changes, Item, ItemKey, NewReviewDraft, ReviewDraft, Timestamp, Verdict,
+};
 use gargouille_source::{Account, Auth, ConnectionConfig, Connector, Quota, Receipt, SourceKind};
 use gargouille_store::Store;
 use serde_json::Value;
@@ -843,6 +845,14 @@ impl Engine {
     /// connection that read it, for its review: never stored, read again each time.
     pub fn review_changes(&self, key: ItemKey, range: ChangeRange) -> Handle<Changes> {
         self.spawn(move |shared| Box::pin(async move { review::changes(&shared, key, range).await }))
+    }
+
+    /// Submits the review of `key` at its source: `verdict`, `body` (the summary), and the drafts
+    /// as line comments, given on `head` (the head the changes were read at) when said. Logged as
+    /// any write; the drafts sent are forgotten once the source took them, and the item's details
+    /// read again. A reply in a thread is [`perform`](Self::perform)'s `Action::Reply`.
+    pub fn submit_review(&self, key: ItemKey, verdict: Verdict, body: String, head: Option<String>) -> Handle<Receipt> {
+        self.spawn(move |shared| Box::pin(review::submit(shared, key, verdict, body, head)))
     }
 
     /// The line comments the user is writing on `key`, in the order written.

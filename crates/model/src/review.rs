@@ -185,6 +185,48 @@ pub fn count_lines(hunks: &str) -> (u32, u32) {
     (added, removed)
 }
 
+/// Where line `line` of side `side` is in `hunks` (a file's patch, as [`ChangedFile::patch`]):
+/// its number before and after the change, both for an unchanged line, one for a line added or
+/// removed; `None` when the hunks do not show it.
+#[must_use]
+pub fn line_in_patch(hunks: &str, side: Side, line: u32) -> Option<(Option<u32>, Option<u32>)> {
+    let (mut old, mut new) = (0u32, 0u32);
+    for text in hunks.lines() {
+        if let Some(header) = text.strip_prefix("@@ ") {
+            let mut ranges = header.split(' ');
+            let start =
+                |range: Option<&str>, sign: char| range?.strip_prefix(sign)?.split(',').next()?.parse::<u32>().ok();
+            old = start(ranges.next(), '-')?;
+            new = start(ranges.next(), '+')?;
+            continue;
+        }
+        let at = match text.as_bytes().first() {
+            Some(b'+') => {
+                new += 1;
+                (None, Some(new - 1))
+            }
+            Some(b'-') => {
+                old += 1;
+                (Some(old - 1), None)
+            }
+            Some(b'\\') => continue,
+            _ => {
+                old += 1;
+                new += 1;
+                (Some(old - 1), Some(new - 1))
+            }
+        };
+        let here = match side {
+            Side::Old => at.0,
+            Side::New => at.1,
+        };
+        if here == Some(line) {
+            return Some(at);
+        }
+    }
+    None
+}
+
 /// Keeps the patches of `files` within [`MAX_PATCH`] each and [`MAX_PATCHES`] in all: a patch
 /// larger than the first is dropped (spending nothing of the second), and from the first that
 /// would pass the second, every one after it (their files stay, their counts too).
@@ -372,6 +414,19 @@ mod tests {
                 .unwrap()
                 .starts_with("diff --git a/src/old.rs b/src/new.rs\n--- a/src/old.rs\n+++ b/src/new.rs\n")
         );
+    }
+
+    #[test]
+    fn a_line_is_found_on_both_sides_when_unchanged_and_on_its_own_otherwise() {
+        let hunks = "@@ -10,4 +10,5 @@ fn a()\n keep\n-gone\n+new\n+more\n same\n\\ No newline at end of file\n@@ -30 +31 @@\n-x\n+y\n";
+        assert_eq!(line_in_patch(hunks, Side::New, 10), Some((Some(10), Some(10))));
+        assert_eq!(line_in_patch(hunks, Side::Old, 11), Some((Some(11), None)));
+        assert_eq!(line_in_patch(hunks, Side::New, 12), Some((None, Some(12))));
+        assert_eq!(line_in_patch(hunks, Side::New, 13), Some((Some(12), Some(13))));
+        assert_eq!(line_in_patch(hunks, Side::Old, 12), Some((Some(12), Some(13))));
+        assert_eq!(line_in_patch(hunks, Side::New, 31), Some((None, Some(31))));
+        assert_eq!(line_in_patch(hunks, Side::New, 20), None, "between hunks");
+        assert_eq!(line_in_patch("", Side::New, 1), None);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use futures::executor::block_on;
-use gargouille_model::{ChangeRange, Changes, NewReviewDraft, Reason, Side, Timestamp};
+use gargouille_model::{Action, ChangeRange, Changes, NewReviewDraft, Reason, Side, Timestamp, Verdict};
 
 use super::{Script, TempDir, entry, eventually, inbox, key, poll, start};
 use crate::{Error, InboxQuery};
@@ -100,4 +100,68 @@ fn an_empty_draft_is_refused() {
         block_on(engine.edit_review_draft(id, String::new())),
         Err(Error::EmptyDraft)
     ));
+}
+
+#[test]
+fn a_review_takes_the_drafts_and_forgets_them_once_submitted() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
+    let engine = start(&dir, &script);
+    eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
+    block_on(engine.add_review_draft(draft(3, "Why?"))).unwrap();
+    let multi = NewReviewDraft {
+        start_line: Some(4),
+        ..draft(6, "And these?")
+    };
+    block_on(engine.add_review_draft(multi)).unwrap();
+    let reads_before = script.details_read.lock().unwrap().len();
+
+    block_on(engine.submit_review(key(1), Verdict::Approve, "Thanks!".into(), Some("2222222".into()))).unwrap();
+
+    let performed = script.performed.lock().unwrap().clone();
+    let (
+        performed_on,
+        Action::Review {
+            verdict,
+            body,
+            comments,
+            head,
+        },
+    ) = &performed[0]
+    else {
+        panic!("a review: {performed:?}")
+    };
+    assert_eq!(*performed_on, key(1));
+    assert_eq!(
+        (*verdict, body.as_str(), head.as_deref()),
+        (Verdict::Approve, "Thanks!", Some("2222222"))
+    );
+    let lines: Vec<_> = comments
+        .iter()
+        .map(|comment| (comment.start_line, comment.line, comment.body.as_str()))
+        .collect();
+    assert_eq!(lines, [(None, 3, "Why?"), (Some(4), 6, "And these?")]);
+    assert_eq!(block_on(engine.review_drafts(key(1))).unwrap(), []);
+    // What the review changed (its reviews, its threads) is read again.
+    eventually(|| script.details_read.lock().unwrap().len() > reads_before);
+    let writes = engine.shared.store.read(|r| r.writes(10)).unwrap();
+    assert_eq!(writes[0].action, "review");
+}
+
+#[test]
+fn a_review_that_fails_keeps_the_drafts() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let engine = start(&dir, &script);
+    block_on(engine.add_review_draft(draft(3, "Why?"))).unwrap();
+
+    // Item 1 was never read: nothing to submit it to.
+    assert!(block_on(engine.submit_review(key(1), Verdict::Comment, String::new(), None)).is_err());
+
+    assert_eq!(block_on(engine.review_drafts(key(1))).unwrap().len(), 1);
 }

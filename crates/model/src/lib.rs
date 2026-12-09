@@ -21,7 +21,7 @@ pub use item::{Care, Item, ItemState, ItemType, Label};
 pub use key::{ItemKey, ItemRef, KeyError};
 pub use review::{
     ChangeCommit, ChangeRange, ChangedFile, Changes, FileStatus, FilesLeftOut, MAX_PATCH, MAX_PATCHES, NewReviewDraft,
-    ReviewDraft, ReviewThread, bound_patches, count_lines, is_commit_id,
+    ReviewDraft, ReviewThread, bound_patches, count_lines, is_commit_id, line_in_patch,
 };
 pub use section::{
     Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, Link, MergeMessage, MergeRequirement, MergeRule,

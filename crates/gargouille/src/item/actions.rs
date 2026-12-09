@@ -146,7 +146,7 @@ fn offer(action: &Action, context: &Context<'_>) -> Option<Offer> {
     let reference = context.reference;
     let change = matches!(context.item_type, ItemType::PullRequest | ItemType::MergeRequest);
     Some(match action {
-        Action::MarkDone | Action::Review { .. } => return None,
+        Action::MarkDone | Action::Review { .. } | Action::Reply { .. } => return None,
         Action::Comment { .. } => Offer::new(Place::Editor, "action.comment", "action.done.comment"),
         Action::Merge { .. } | Action::AutoMerge { .. } | Action::MergeQueue { .. } | Action::UpdateBranch { .. } => {
             return merge_offer(action, reference);

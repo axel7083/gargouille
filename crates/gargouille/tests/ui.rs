@@ -1356,6 +1356,7 @@ fn forge_actions() -> Vec<Action> {
             verdict: gargouille_model::Verdict::Approve,
             body: String::new(),
             comments: Vec::new(),
+            head: None,
         },
     ]
 }

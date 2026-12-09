@@ -2,11 +2,11 @@
 //! discussions on its lines.
 
 use gargouille_model::{
-    ChangeCommit, ChangeRange, ChangedFile, Changes, Comment, FileStatus, FilesLeftOut, ReviewThread, Side, Timestamp,
-    bound_patches, count_lines, is_commit_id,
+    ChangeCommit, ChangeRange, ChangedFile, Changes, Comment, FileStatus, FilesLeftOut, LineComment, ReviewThread,
+    Side, Timestamp, Verdict, bound_patches, count_lines, is_commit_id, line_in_patch,
 };
-use gargouille_source::http::{Request, Response, Transport};
-use gargouille_source::{Error, Result};
+use gargouille_source::http::{Method, Request, Response, Transport};
+use gargouille_source::{Error, Receipt, Result};
 use serde::Deserialize;
 
 use crate::api::null_as_default;
@@ -111,6 +111,121 @@ pub(crate) async fn changes(
     })
 }
 
+/// Submits a review of merge request `request` (its API path) with the write token, in GitLab's
+/// steps: each line comment a draft note on its lines (an unchanged line on both sides), the
+/// drafts published together, the summary a note, then the approval. Read first: the merge
+/// request's diff refs (refused when its head is not `head`), and its diffs to place the lines;
+/// a line the diff does not show sends nothing. GitLab is not asked for changes here: refused.
+pub(crate) async fn submit(
+    transport: &dyn Transport,
+    request: &str,
+    verdict: Verdict,
+    body: &str,
+    comments: &[LineComment],
+    head: Option<&str>,
+) -> Result<Receipt> {
+    let said = !body.trim().is_empty();
+    match verdict {
+        Verdict::RequestChanges => return Err(Error::Unsupported),
+        Verdict::Comment if !said && comments.is_empty() => {
+            return Err(Error::Other("an empty review is not submitted".to_owned()));
+        }
+        _ => {}
+    }
+    let refs = if comments.is_empty() && head.is_none() {
+        None
+    } else {
+        let merge_request: MergeRequest = get(transport, Request::get(request.to_owned())).await?;
+        let refs = merge_request
+            .diff_refs
+            .ok_or_else(|| Error::Other("GitLab gave no diff refs".to_owned()))?;
+        if head.is_some_and(|head| head != refs.head_sha) {
+            return Err(Error::Other(
+                "the merge request moved since it was read: read it again".to_owned(),
+            ));
+        }
+        Some(refs)
+    };
+    let mut notes = Vec::new();
+    if let Some(refs) = refs.as_ref().filter(|_| !comments.is_empty()) {
+        let (diffs, _) = pages::<Diff>(
+            transport,
+            Request::get(format!("{request}/diffs")).query("per_page", "100"),
+            FILE_PAGES,
+        )
+        .await?;
+        for comment in comments {
+            notes.push(draft_note(refs, &diffs, comment)?);
+        }
+    }
+    let mut quota = None;
+    for note in notes {
+        let response = transport
+            .send(Request::new(Method::Post, format!("{request}/draft_notes")).json(note))
+            .await?;
+        quota = response.quota().or(quota);
+    }
+    if !comments.is_empty() {
+        let response = transport
+            .send(Request::new(
+                Method::Post,
+                format!("{request}/draft_notes/bulk_publish"),
+            ))
+            .await?;
+        quota = response.quota().or(quota);
+    }
+    if said {
+        let response = transport
+            .send(Request::new(Method::Post, format!("{request}/notes")).json(serde_json::json!({ "body": body })))
+            .await?;
+        quota = response.quota().or(quota);
+    }
+    if verdict == Verdict::Approve {
+        let mut approval = Request::new(Method::Post, format!("{request}/approve"));
+        if let Some(refs) = &refs {
+            approval = approval.json(serde_json::json!({ "sha": refs.head_sha }));
+        }
+        let response = transport.send(approval).await?;
+        quota = response.quota().or(quota);
+    }
+    Ok(Receipt {
+        quota,
+        ..Receipt::default()
+    })
+}
+
+/// The draft note of `comment`, placed in `diffs` against `refs`.
+fn draft_note(refs: &DiffRefs, diffs: &[Diff], comment: &LineComment) -> Result<serde_json::Value> {
+    let not_shown = || Error::Other(format!("{} line {} is not in the diff", comment.path, comment.line));
+    let diff = diffs
+        .iter()
+        .find(|diff| match comment.side {
+            Side::New => diff.new_path == comment.path,
+            Side::Old => diff.old_path == comment.path || diff.new_path == comment.path,
+        })
+        .ok_or_else(not_shown)?;
+    let (old, new) = line_in_patch(&diff.diff, comment.side, comment.line).ok_or_else(not_shown)?;
+    let mut position = serde_json::json!({
+        "position_type": "text",
+        "base_sha": refs.base_sha,
+        "start_sha": refs.start_sha,
+        "head_sha": refs.head_sha,
+        "old_path": diff.old_path,
+        "new_path": diff.new_path,
+    });
+    if let Some(old) = old {
+        position["old_line"] = old.into();
+    }
+    if let Some(new) = new {
+        position["new_line"] = new.into();
+    }
+    let note = match comment.start_line.filter(|&start| start < comment.line) {
+        Some(start) => format!("Lines {start}–{}: {}", comment.line, comment.body),
+        None => comment.body.clone(),
+    };
+    Ok(serde_json::json!({ "note": note, "position": position }))
+}
+
 async fn get<T: serde::de::DeserializeOwned>(transport: &dyn Transport, request: Request) -> Result<T> {
     transport.send(request).await?.json()
 }
@@ -141,9 +256,12 @@ struct MergeRequest {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[allow(clippy::struct_field_names, reason = "GitLab's names")]
 struct DiffRefs {
     #[serde(default, deserialize_with = "null_as_default")]
     base_sha: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    start_sha: String,
     #[serde(default, deserialize_with = "null_as_default")]
     head_sha: String,
 }

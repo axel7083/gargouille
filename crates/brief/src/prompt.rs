@@ -41,6 +41,7 @@ pub fn offered(actions: &[Action], sections: &[gargouille_model::Section]) -> Ve
             // workflow's moves: the user's choice, never suggested.
             Action::Comment { .. }
             | Action::Review { .. }
+            | Action::Reply { .. }
             | Action::RequestReview { .. }
             | Action::Transition { .. } => continue,
             Action::AssignToMe => ("assign_to_me".into(), "assign it to the user"),

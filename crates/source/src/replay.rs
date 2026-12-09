@@ -85,3 +85,23 @@ pub fn status(status: u16) -> Response {
         ..Response::default()
     }
 }
+
+/// A [`PollReport`](crate::PollReport) keeping what a poll told, in order.
+#[derive(Debug, Default)]
+pub struct Recorded {
+    /// The entries reported, each time with whether they were complete.
+    pub entries: Mutex<Vec<(Vec<gargouille_model::FeedEntry>, bool)>>,
+    /// The progress reported: `done` of `total`.
+    pub progress: Mutex<Vec<(u32, u32)>>,
+}
+
+impl crate::PollReport for Recorded {
+    fn entries(&self, entries: Vec<gargouille_model::FeedEntry>, complete: bool) -> BoxFuture<'_, ()> {
+        self.entries.lock().unwrap().push((entries, complete));
+        Box::pin(async {})
+    }
+
+    fn progress(&self, done: u32, total: u32) {
+        self.progress.lock().unwrap().push((done, total));
+    }
+}

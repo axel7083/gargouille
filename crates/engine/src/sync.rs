@@ -1,9 +1,11 @@
 use std::collections::HashMap;
-use std::sync::{Arc, PoisonError};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use gargouille_model::{Care, Timestamp};
-use gargouille_source::{Auth, Error as SourceError, FeedConfig, FeedState, Poll, Quota, SourceKind};
+use futures::future::BoxFuture;
+use gargouille_model::{Care, FeedEntry, Timestamp};
+use gargouille_source::{Auth, Error as SourceError, FeedConfig, FeedState, Poll, PollReport, Quota, SourceKind};
 use gargouille_store::{FeedCursor, Tier};
 
 use crate::tokens::{TokenStore, Tokens};
@@ -112,9 +114,13 @@ async fn poll_once(
     feed: &FeedConfig,
     failures: &mut u32,
 ) -> Duration {
-    shared
-        .status
-        .send_modify(|status| status.feeds.entry(feed.id.clone()).or_default().syncing = true);
+    let started = Instant::now();
+    shared.status.send_modify(|status| {
+        let entry = status.feeds.entry(feed.id.clone()).or_default();
+        entry.name = feed.name.clone().unwrap_or_else(|| feed.id.clone());
+        entry.syncing = true;
+        entry.progress = None;
+    });
     let id = feed.id.clone();
     let (previous, known) = shared
         .store(move |store| {
@@ -135,9 +141,31 @@ async fn poll_once(
         known,
     };
     let now = Timestamp::now();
-    let wait = match connector.poll(feed, &state).await {
+    let report = Report {
+        shared,
+        feed,
+        stored: AtomicBool::new(false),
+        progress: Mutex::new(None),
+    };
+    let outcome = connector.poll(feed, &state, &report).await;
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let (read, of) = report
+        .progress
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .unwrap_or_default();
+    let wait = match outcome {
         Ok(poll) => {
             *failures = 0;
+            tracing::info!(
+                feed = feed.id,
+                entries = poll.entries.len(),
+                unchanged = poll.unchanged,
+                read,
+                of,
+                elapsed_ms,
+                "feed read"
+            );
             let wait = pace(shared.poll_interval, poll.next_poll_after, poll.quota);
             if let Err(error) = store_poll(shared, feed, &previous, poll, now, wait).await {
                 tracing::error!(feed = feed.id, "cannot store a poll: {error}");
@@ -147,18 +175,61 @@ async fn poll_once(
         }
         Err(error) => {
             *failures = failures.saturating_add(1);
+            tracing::info!(feed = feed.id, read, of, elapsed_ms, "feed read stopped");
             let wait = backoff(shared.poll_interval, *failures, &error);
             record_failure(shared, feed, previous, &error, now, wait).await;
+            // What it reported before failing is stored: tell about it too.
+            if report.stored.load(Ordering::Relaxed) {
+                notify_new(shared).await;
+            }
             wait
         }
     };
     shared.status.send_modify(|status| {
         let entry = status.feeds.entry(feed.id.clone()).or_default();
         entry.syncing = false;
+        entry.progress = None;
         entry.polls += 1;
         entry.next_poll_at = Some(later(now, wait));
     });
     wait
+}
+
+/// Where a poll of `feed` reports as it goes: its entries stored at once, its progress in the
+/// status.
+struct Report<'a> {
+    shared: &'a Shared,
+    feed: &'a FeedConfig,
+    /// Some entries were stored.
+    stored: AtomicBool,
+    /// The last progress told, for the log.
+    progress: Mutex<Option<(u32, u32)>>,
+}
+
+impl PollReport for Report<'_> {
+    fn entries(&self, entries: Vec<FeedEntry>, complete: bool) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let (feed_id, connection) = (self.feed.id.clone(), self.feed.connection.clone());
+            let stored = self
+                .shared
+                .store(move |store| store.write(|w| w.put_feed(&feed_id, &connection, &entries, complete)))
+                .await;
+            match stored {
+                Ok(((), commit)) => {
+                    self.stored.store(true, Ordering::Relaxed);
+                    self.shared.publish(commit);
+                }
+                Err(error) => tracing::error!(feed = self.feed.id, "cannot store a poll's entries: {error}"),
+            }
+        })
+    }
+
+    fn progress(&self, done: u32, total: u32) {
+        *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = Some((done, total));
+        self.shared.status.send_modify(|status| {
+            status.feeds.entry(self.feed.id.clone()).or_default().progress = Some((done, total));
+        });
+    }
 }
 
 async fn store_poll(

@@ -10,8 +10,8 @@ use futures::future::BoxFuture;
 use gargouille_model::agent::StartOptions;
 use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Timestamp};
 use gargouille_source::{
-    Account, ConnectionConfig, Connector, Error as SourceError, FeedConfig, FeedKind, FeedState, Poll, Receipt,
-    Secrets, SourceKind, Target, TokenUse,
+    Account, ConnectionConfig, Connector, Error as SourceError, FeedConfig, FeedKind, FeedState, Poll, PollReport,
+    Receipt, Secrets, SourceKind, Target, TokenUse,
 };
 
 use crate::{AgentsConfig, Engine, EngineOptions, Error, InboxQuery, Origin, SourcesConfig, TokenStore};
@@ -27,6 +27,17 @@ struct Script {
     threads: Mutex<Vec<Option<String>>>,
     /// The state each poll was given.
     states: Mutex<Vec<FeedState>>,
+    /// A poll told in parts, taken by the next poll before `polls`.
+    staged: Mutex<Option<Staged>>,
+}
+
+/// A poll that reports its listing, waits for `gate`, reports what it read, then ends with
+/// `outcome`: a first read of many subjects, held half-way.
+struct Staged {
+    listed: Vec<FeedEntry>,
+    gate: futures::channel::oneshot::Receiver<()>,
+    read: Vec<FeedEntry>,
+    outcome: Result<Poll, SourceError>,
 }
 
 struct FakeKind(Arc<Script>);
@@ -79,7 +90,19 @@ impl Connector for FakeConnector {
         &'a self,
         _feed: &'a FeedConfig,
         state: &'a FeedState,
+        report: &'a dyn PollReport,
     ) -> BoxFuture<'a, gargouille_source::Result<Poll>> {
+        if let Some(staged) = self.0.staged.lock().unwrap().take() {
+            return Box::pin(async move {
+                let total = u32::try_from(staged.listed.len()).unwrap();
+                report.entries(staged.listed, true).await;
+                report.progress(0, total);
+                let _ = staged.gate.await;
+                report.entries(staged.read, false).await;
+                report.progress(total, total);
+                staged.outcome
+            });
+        }
         let next = self.0.polls.lock().unwrap().pop_front();
         self.0.states.lock().unwrap().push(state.clone());
         let state = state.clone();
@@ -508,8 +531,8 @@ fn a_failing_source_is_reported_in_the_status() {
 }
 
 /// A source reads again only what changed since what the store has (GitHub's subjects, #51):
-/// after a restart, the stored versions reach the feed; a poll failing half-way (a subject read
-/// refused) stores nothing; a stand-in for an item not read again replaces nothing.
+/// after a restart, the stored versions reach the feed; a poll failing before it reported
+/// anything stores nothing; a stand-in for an item not read again replaces nothing.
 #[test]
 fn a_feed_knows_what_is_stored_across_restarts_and_a_failed_poll_replaces_nothing() {
     let dir = TempDir::new();
@@ -562,6 +585,89 @@ fn a_feed_knows_what_is_stored_across_restarts_and_a_failed_poll_replaces_nothin
         !rows[0].unread,
         "the feed's own fields are still taken from the stand-in"
     );
+}
+
+/// Item `number` as its feed lists it, before its own read: its title, unknown state.
+fn listed(number: u64) -> FeedEntry {
+    let mut listed = entry(number, Reason::Mention, Timestamp(100));
+    listed.item.title = format!("Listed {number}");
+    listed.item.state = ItemState::Unknown;
+    listed.item.author = None;
+    listed.keep_stored_item = true;
+    listed
+}
+
+/// The feed's progress, while it reads.
+fn progress(engine: &Engine) -> Option<(u32, u32)> {
+    engine
+        .status()
+        .borrow()
+        .feeds
+        .get("inbox")
+        .and_then(|feed| feed.progress)
+}
+
+/// A first read of hundreds of subjects shows as it goes (#260): the listing is stored before the
+/// subjects are read, the status says how far the read is, and the read items replace the
+/// listed ones.
+#[test]
+fn a_feed_read_in_parts_shows_its_entries_before_it_ends() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let (release, gate) = futures::channel::oneshot::channel();
+    let read = vec![
+        entry(1, Reason::Mention, Timestamp(100)),
+        entry(2, Reason::Mention, Timestamp(100)),
+    ];
+    *script.staged.lock().unwrap() = Some(Staged {
+        listed: vec![listed(1), listed(2)],
+        gate,
+        read: read.clone(),
+        outcome: Ok(poll(read, "e1")),
+    });
+    let engine = start(&dir, &script);
+
+    eventually(|| inbox(&engine, InboxQuery::default()).len() == 2);
+    let rows = inbox(&engine, InboxQuery::default());
+    assert!(rows.iter().all(|row| row.item.title.starts_with("Listed")), "as listed");
+    assert_eq!(progress(&engine), Some((0, 2)));
+    assert!(engine.status().borrow().feeds["inbox"].syncing);
+    assert_eq!(engine.status().borrow().feeds["inbox"].name, "inbox");
+
+    release.send(()).unwrap();
+    polled_after(&engine, 0);
+    assert_eq!(progress(&engine), None, "no progress once read");
+    let rows = inbox(&engine, InboxQuery::default());
+    assert!(rows.iter().all(|row| row.item.state == ItemState::Open), "as read");
+}
+
+/// A read stopped half-way (the quota spent) keeps what it stored, and says it failed.
+#[test]
+fn a_read_failing_after_its_listing_keeps_what_it_stored() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let (release, gate) = futures::channel::oneshot::channel();
+    *script.staged.lock().unwrap() = Some(Staged {
+        listed: vec![listed(1), listed(2)],
+        gate,
+        read: vec![entry(1, Reason::Mention, Timestamp(100))],
+        outcome: Err(SourceError::RateLimited { reset_at: None }),
+    });
+    let engine = start(&dir, &script);
+    eventually(|| inbox(&engine, InboxQuery::default()).len() == 2);
+
+    release.send(()).unwrap();
+    polled_after(&engine, 0);
+
+    let status = engine.status().borrow().feeds["inbox"].clone();
+    assert!(status.error.is_some_and(|error| error.contains("rate")));
+    assert_eq!(status.progress, None);
+    let mut rows = inbox(&engine, InboxQuery::default());
+    rows.sort_by_key(|row| row.item.title.clone());
+    let titles: Vec<_> = rows.iter().map(|row| row.item.title.as_str()).collect();
+    assert_eq!(titles, ["Change 1", "Listed 2"], "the read one, and the listed one");
+    let cursor = engine.shared.store.read(|r| r.feed_cursor("inbox")).unwrap().unwrap();
+    assert_eq!(cursor.etag, None, "read in full next time");
 }
 
 #[test]

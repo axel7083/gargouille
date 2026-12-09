@@ -7,10 +7,10 @@ use gargouille_model::{
     Action, CheckStatus, ItemKey, ItemState, MergeMethod, MergeStatus, Reason, ReviewState, Section,
 };
 use gargouille_source::http::{Method, Response, Transport};
-use gargouille_source::replay::{Replay, ok, status};
+use gargouille_source::replay::{Recorded, Replay, ok, status};
 use gargouille_source::{
     Auth, ConnectionConfig, Connector as _, Error, FeedConfig, FeedState, Fetched, Secrets, SourceKind as _, Target,
-    TokenUse,
+    TokenUse, Unreported,
 };
 
 use crate::{GitHub, GitHubConnector, api_base};
@@ -87,7 +87,7 @@ fn a_first_poll_reads_every_page_and_each_subject() {
     let (connector, read, _) = connector();
     first_round(&read);
 
-    let poll = block_on(connector.poll(&feed(), &FeedState::default())).unwrap();
+    let poll = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported)).unwrap();
 
     assert!(poll.complete && !poll.unchanged);
     assert_eq!(poll.state.etag.as_deref(), Some("\"e1\""));
@@ -150,7 +150,7 @@ fn an_unchanged_inbox_costs_one_conditional_request() {
         ..FeedState::default()
     };
 
-    let poll = block_on(connector.poll(&feed(), &state)).unwrap();
+    let poll = block_on(connector.poll(&feed(), &state, &Unreported)).unwrap();
 
     assert!(poll.unchanged && poll.entries.is_empty());
     assert_eq!(poll.state.etag.as_deref(), Some("\"e1\""));
@@ -162,7 +162,7 @@ fn an_unchanged_inbox_costs_one_conditional_request() {
 fn a_thread_the_store_has_as_recent_is_not_read_again() {
     let (connector, read, _) = connector();
     first_round(&read);
-    let first = block_on(connector.poll(&feed(), &FeedState::default())).unwrap();
+    let first = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported)).unwrap();
     let before = read.sent().len();
 
     // A new process: the store says what it has, at which update time.
@@ -189,6 +189,7 @@ fn a_thread_the_store_has_as_recent_is_not_read_again() {
             known,
             ..FeedState::default()
         },
+        &Unreported,
     ))
     .unwrap();
 
@@ -199,8 +200,51 @@ fn a_thread_the_store_has_as_recent_is_not_read_again() {
     );
 }
 
+/// The listing is reported at once, before any subject is read (#260): the rows show while they
+/// are; then each batch of subjects read updates its items.
 #[test]
-fn a_failed_subject_read_fails_the_poll() {
+fn the_listing_is_reported_before_the_subjects_are_read() {
+    let (connector, read, _) = connector();
+    first_round(&read);
+    let report = Recorded::default();
+
+    let poll = block_on(connector.poll(&feed(), &FeedState::default(), &report)).unwrap();
+
+    let parts = report.entries.lock().unwrap().clone();
+    assert_eq!(parts.len(), 2, "the listing, then one batch");
+    let (listing, complete) = &parts[0];
+    assert!(complete, "the listing is the feed's every entry");
+    assert_eq!(listing.len(), 3);
+    assert!(
+        listing
+            .iter()
+            .all(|entry| entry.keep_stored_item && entry.item.state == ItemState::Unknown),
+        "as the notifications say, replacing nothing stored"
+    );
+    assert_eq!(listing[0].item.title, "Add a cache");
+    assert_eq!(listing[0].reason, Some(Reason::ReviewRequested));
+    let (batch, complete) = &parts[1];
+    assert!(!complete);
+    let read: Vec<_> = batch
+        .iter()
+        .map(|entry| (entry.item.key.to_string(), entry.item.state))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("github:github.com/acme/widget!12".to_owned(), ItemState::Open),
+            ("github:github.com/acme/widget#7".to_owned(), ItemState::Closed),
+        ],
+        "the gone one stays as listed"
+    );
+    assert_eq!(*report.progress.lock().unwrap(), [(0, 3), (3, 3)]);
+    assert_eq!(poll.entries.len(), 3, "the result still carries every entry");
+}
+
+/// One subject failing no longer discards the others (#260): it stays as its notification says,
+/// and the next poll lists everything again to read it.
+#[test]
+fn a_failed_subject_read_keeps_the_other_entries() {
     let (connector, read, _) = connector();
     read.on(
         Method::Get,
@@ -214,10 +258,99 @@ fn a_failed_subject_read_fails_the_poll() {
         ok(fixture!("issue-7.json"), &[]),
     );
 
-    let outcome = block_on(connector.poll(&feed(), &FeedState::default()));
+    let poll = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported)).unwrap();
 
-    // The engine then backs off and stores nothing: no item is replaced by a half-read one.
-    assert!(matches!(outcome, Err(Error::Other(message)) if message.contains("502")));
+    let summary: Vec<_> = poll
+        .entries
+        .iter()
+        .map(|entry| (entry.item.title.as_str(), entry.item.state, entry.keep_stored_item))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("Add a cache", ItemState::Unknown, true),
+            ("Crash on start", ItemState::Closed, false)
+        ]
+    );
+    assert!(poll.complete);
+    assert_eq!(poll.state.etag, None, "no conditional request next time");
+}
+
+/// `count` notifications, of issues 1 to `count`.
+fn many_notifications(count: u64) -> String {
+    let notifications: Vec<_> = (1..=count)
+        .map(|number| {
+            serde_json::json!({
+                "id": number.to_string(),
+                "unread": true,
+                "reason": "mention",
+                "updated_at": "2026-11-30T10:00:00Z",
+                "subject": {
+                    "title": format!("Issue {number}"),
+                    "url": format!("https://api.github.com/repos/acme/widget/issues/{number}"),
+                    "type": "Issue"
+                },
+                "repository": { "full_name": "acme/widget", "html_url": "https://github.com/acme/widget" }
+            })
+        })
+        .collect();
+    serde_json::to_string(&notifications).unwrap()
+}
+
+fn issue_body(number: u64) -> String {
+    serde_json::json!({
+        "number": number,
+        "title": format!("Issue {number}"),
+        "state": "open",
+        "html_url": format!("https://github.com/acme/widget/issues/{number}"),
+        "user": { "login": "octocat", "type": "User" },
+        "updated_at": "2026-11-30T09:00:00Z",
+        "labels": []
+    })
+    .to_string()
+}
+
+/// The quota spent half-way stops the subject reads for this round (#260): what was reported is
+/// kept by the engine, and the poll fails so that it waits for the quota.
+#[test]
+fn a_spent_quota_half_way_stops_the_reads_and_keeps_what_was_reported() {
+    let (connector, read, _) = connector();
+    read.on(Method::Get, "/notifications", ok(&many_notifications(120), &[]));
+    for number in 1..=120 {
+        let path = format!("/repos/acme/widget/issues/{number}");
+        if number == 51 {
+            read.on(
+                Method::Get,
+                &path,
+                Response {
+                    status: 403,
+                    headers: vec![
+                        ("x-ratelimit-remaining".into(), "0".into()),
+                        ("x-ratelimit-limit".into(), "5000".into()),
+                        ("x-ratelimit-reset".into(), "1800000000".into()),
+                    ],
+                    body: Vec::new(),
+                },
+            );
+        } else {
+            read.on(Method::Get, &path, ok(&issue_body(number), &[]));
+        }
+    }
+    let report = Recorded::default();
+
+    let outcome = block_on(connector.poll(&feed(), &FeedState::default(), &report));
+
+    assert!(matches!(outcome, Err(Error::RateLimited { reset_at: Some(_) })));
+    let parts = report.entries.lock().unwrap().clone();
+    let sizes: Vec<_> = parts
+        .iter()
+        .map(|(entries, complete)| (entries.len(), *complete))
+        .collect();
+    assert_eq!(sizes, [(120, true), (50, false)], "the listing, the first batch read");
+    assert!(parts[1].0.iter().all(|entry| entry.item.state == ItemState::Open));
+    assert_eq!(report.progress.lock().unwrap().last(), Some(&(51, 120)));
+    let subjects = read.sent().len() - 1;
+    assert!(subjects < 60, "no more reads after the quota is spent: {subjects}");
 }
 
 #[test]
@@ -236,7 +369,7 @@ fn a_spent_quota_stops_the_poll() {
             body: Vec::new(),
         },
     );
-    let outcome = block_on(connector.poll(&feed(), &FeedState::default()));
+    let outcome = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported));
     assert!(matches!(outcome, Err(Error::RateLimited { reset_at: Some(_) })));
 }
 
@@ -364,7 +497,7 @@ fn a_pull_request_has_facts_merge_box_reviews_checks_and_comments() {
 fn done_deletes_the_notification_thread_with_the_write_token() {
     let (connector, read, write) = connector();
     first_round(&read);
-    let poll = block_on(connector.poll(&feed(), &FeedState::default())).unwrap();
+    let poll = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported)).unwrap();
     assert_eq!(poll.entries[0].thread.as_deref(), Some("101"));
     assert_eq!(connector.actions(&poll.entries[0].item, &[]), [Action::MarkDone]);
     write.on(Method::Delete, "/notifications/threads/101", status(205));
@@ -506,7 +639,7 @@ fn a_project_board_lists_its_cards_in_order_with_their_column() {
     read.on(Method::Post, "/graphql", ok(fixture!("project-1.json"), &[]))
         .on(Method::Post, "/graphql", ok(fixture!("project-2.json"), &[]));
 
-    let poll = block_on(connector.poll(&project_feed(), &FeedState::default())).unwrap();
+    let poll = block_on(connector.poll(&project_feed(), &FeedState::default(), &Unreported)).unwrap();
 
     let summary: Vec<_> = poll
         .entries
@@ -550,6 +683,24 @@ fn a_project_board_lists_its_cards_in_order_with_their_column() {
     assert_eq!(second["variables"]["status"], "Status");
 }
 
+/// Each page of cards is reported before the next is read (#260): a page failing later keeps
+/// the ones read.
+#[test]
+fn a_project_page_failing_keeps_the_cards_read_before_it() {
+    let (connector, read, _) = connector();
+    read.on(Method::Post, "/graphql", ok(fixture!("project-1.json"), &[]))
+        .on(Method::Post, "/graphql", status(502));
+    let report = Recorded::default();
+
+    let outcome = block_on(connector.poll(&project_feed(), &FeedState::default(), &report));
+
+    assert!(matches!(outcome, Err(Error::Other(_))));
+    let parts = report.entries.lock().unwrap().clone();
+    assert_eq!(parts.len(), 1, "the first page");
+    assert!(!parts[0].1);
+    assert_ne!(parts[0].0.len(), 0);
+}
+
 #[test]
 fn a_project_that_is_not_there_is_not_found() {
     let (connector, read, _) = connector();
@@ -563,7 +714,7 @@ fn a_project_that_is_not_there_is_not_found() {
         ),
     );
     assert!(matches!(
-        block_on(connector.poll(&project_feed(), &FeedState::default())),
+        block_on(connector.poll(&project_feed(), &FeedState::default(), &Unreported)),
         Err(Error::NotFound)
     ));
 }
@@ -578,7 +729,7 @@ fn an_enterprise_server_has_graphql_under_api() {
         Arc::new(Replay::default()),
     );
     read.on(Method::Post, "/api/graphql", ok(fixture!("project-2.json"), &[]));
-    block_on(connector.poll(&project_feed(), &FeedState::default())).unwrap();
+    block_on(connector.poll(&project_feed(), &FeedState::default(), &Unreported)).unwrap();
     assert_eq!(read.sent()[0].path, "https://ghe.acme.com/api/graphql");
 }
 

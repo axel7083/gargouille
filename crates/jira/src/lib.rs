@@ -19,8 +19,8 @@ use futures::future::BoxFuture;
 use gargouille_model::{ItemKey, ItemRef, Section, Timestamp};
 use gargouille_source::http::{Authorization, Http, Request, Transport};
 use gargouille_source::{
-    Account, Auth, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched, Poll, Result, Secrets,
-    SourceKind, TokenUse, Validator,
+    Account, Auth, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched, Poll, PollReport,
+    Result, Secrets, SourceKind, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -243,8 +243,13 @@ impl Connector for JiraConnector {
         })
     }
 
-    fn poll<'a>(&'a self, feed: &'a FeedConfig, state: &'a FeedState) -> BoxFuture<'a, Result<Poll>> {
-        Box::pin(async move { feeds::poll(self, feed, state).await })
+    fn poll<'a>(
+        &'a self,
+        feed: &'a FeedConfig,
+        state: &'a FeedState,
+        report: &'a dyn PollReport,
+    ) -> BoxFuture<'a, Result<Poll>> {
+        Box::pin(async move { feeds::poll(self, feed, state, report).await })
     }
 
     fn details<'a>(

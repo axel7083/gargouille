@@ -264,8 +264,13 @@ pub struct ConnectionStatus {
 /// A feed's state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FeedStatus {
+    /// Its name for the user: the one it was given, or its id.
+    pub name: String,
     /// Being read right now.
     pub syncing: bool,
+    /// How far the read is, while it reads, when the source tells: `done` of `total` steps
+    /// (subjects read, pages).
+    pub progress: Option<(u32, u32)>,
     /// How many times it was read since the engine started, successfully or not.
     pub polls: u64,
     /// When it was last read.

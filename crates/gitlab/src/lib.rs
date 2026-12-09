@@ -20,7 +20,8 @@ use gargouille_model::{Action, CheckStatus, Item, ItemKey, ItemRef, Section};
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
     Account, Auth, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched,
-    GitAccess, LiveSpec, LoginCli, Lookup, Poll, Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
+    GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Secrets, SourceKind, Target, TokenUse,
+    Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -222,11 +223,16 @@ impl Connector for GitLabConnector {
         })
     }
 
-    fn poll<'a>(&'a self, feed: &'a FeedConfig, state: &'a FeedState) -> BoxFuture<'a, Result<Poll>> {
+    fn poll<'a>(
+        &'a self,
+        feed: &'a FeedConfig,
+        state: &'a FeedState,
+        report: &'a dyn PollReport,
+    ) -> BoxFuture<'a, Result<Poll>> {
         Box::pin(async move {
             match feed.kind.as_str() {
-                feeds::TODOS => feeds::todos(self, state).await,
-                feeds::REVIEW_REQUESTS => feeds::review_requests(self, state).await,
+                feeds::TODOS => feeds::todos(self, state, report).await,
+                feeds::REVIEW_REQUESTS => feeds::review_requests(self, state, report).await,
                 other => Err(Error::Other(format!("GitLab has no {other:?} feed"))),
             }
         })

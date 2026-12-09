@@ -17,7 +17,7 @@ use gargouille_platform::ProgramPath;
 use gargouille_source::http::{Authorization, Request, Response, Transport, check};
 use gargouille_source::{
     Account, ChangeRequest, ConnectionConfig, Connector, FeedConfig, FeedKind, FeedState, Fetched, GitAccess, LoginCli,
-    Poll, Receipt, Secrets, SourceKind, Target, Validator,
+    Poll, PollReport, Receipt, Secrets, SourceKind, Target, Validator,
 };
 use gargouille_ui::SidePanelWidth;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -37,6 +37,9 @@ struct Fake {
     refuse: Mutex<Option<String>>,
     /// The details it gives every item; a fact about its base when unset.
     details: Mutex<Option<Vec<Section>>>,
+    /// When set, the next poll reports its entries, then waits for it before it ends: a long
+    /// first read, held half-way.
+    held: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -114,10 +117,23 @@ impl Connector for FakeConnector {
         })
     }
 
-    fn poll<'a>(&'a self, _: &'a FeedConfig, state: &'a FeedState) -> BoxFuture<'a, gargouille_source::Result<Poll>> {
+    fn poll<'a>(
+        &'a self,
+        _: &'a FeedConfig,
+        state: &'a FeedState,
+        report: &'a dyn PollReport,
+    ) -> BoxFuture<'a, gargouille_source::Result<Poll>> {
         let entries = self.0.entries.lock().unwrap().clone();
+        let held = self.0.held.lock().unwrap().take();
         let state = state.clone();
         Box::pin(async move {
+            if let Some(held) = held {
+                let total = u32::try_from(entries.len()).unwrap();
+                report.entries(entries.clone(), true).await;
+                report.progress(0, total);
+                let _ = held.await;
+                report.progress(total, total);
+            }
             Ok(Poll {
                 entries,
                 unchanged: false,
@@ -1042,6 +1058,34 @@ fn the_status_bar_says_when_the_sources_were_read(cx: &mut TestAppContext) {
         assert!(window.try_find("status-read-now").is_some());
     })
     .unwrap();
+}
+
+/// A long first read shows as it goes (#260): its rows appear before it ends, and the status
+/// bar says how far it is.
+#[gpui_kit::test]
+fn rows_appear_before_a_long_read_ends(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention), entry(2, Reason::Mention)];
+    let (release, held) = futures::channel::oneshot::channel();
+    *fake.held.lock().unwrap() = Some(held);
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+
+    let sync_line = |window: &Window| {
+        window
+            .try_find("status-sync")
+            .and_then(|line| line.value().map(str::to_owned))
+    };
+    wait_until(cx, window, |window, _| {
+        window.try_find(row_id(1)).is_some() && window.try_find(row_id(2)).is_some()
+    });
+    wait_until(cx, window, |window, _| {
+        sync_line(window).as_deref() == Some("inbox: 0 of 2")
+    });
+
+    release.send(()).unwrap();
+    wait_until(cx, window, |window, _| {
+        sync_line(window).as_deref() == Some("Read just now")
+    });
 }
 
 // ----- the frame: places, the list, tabs, details -----

@@ -119,8 +119,15 @@ pub trait Connector: Send + Sync {
     }
 
     /// Reads a feed. `state` is what the previous poll returned: a source uses it for conditional
-    /// requests (`ETag`) and incremental reads (cursor).
-    fn poll<'a>(&'a self, feed: &'a FeedConfig, state: &'a FeedState) -> BoxFuture<'a, Result<Poll>>;
+    /// requests (`ETag`) and incremental reads (cursor). A read taking many requests tells
+    /// `report` how it goes: the entries read so far, stored before it ends (and kept when it then
+    /// fails), and how far it is.
+    fn poll<'a>(
+        &'a self,
+        feed: &'a FeedConfig,
+        state: &'a FeedState,
+        report: &'a dyn PollReport,
+    ) -> BoxFuture<'a, Result<Poll>>;
 
     /// An item's details, as sections. With `cached`, the source may answer
     /// [`Fetched::Unchanged`] without reading them again.
@@ -215,6 +222,31 @@ pub struct Poll {
     pub next_poll_after: Option<Duration>,
     /// What is left of the quota.
     pub quota: Option<Quota>,
+}
+
+/// Where a poll tells how it goes before it ends, so that a long read (a first one, of hundreds of
+/// notifications) shows as it goes. A poll that fails after reporting entries leaves them stored.
+pub trait PollReport: Send + Sync {
+    /// Entries read so far, to store now; resolves once they are. With `complete`, they are every
+    /// entry the feed lists (a listing read in full, its items maybe not yet): the others leave
+    /// the feed. Without, they add to or update what is stored. The poll's result still carries
+    /// every entry: these only show sooner.
+    fn entries(&self, entries: Vec<FeedEntry>, complete: bool) -> BoxFuture<'_, ()>;
+
+    /// How far the read is: `done` of `total` steps (subjects read, pages).
+    fn progress(&self, done: u32, total: u32);
+}
+
+/// A [`PollReport`] that drops what it is told, for a caller that wants only a poll's result.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Unreported;
+
+impl PollReport for Unreported {
+    fn entries(&self, _entries: Vec<FeedEntry>, _complete: bool) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn progress(&self, _done: u32, _total: u32) {}
 }
 
 /// What identifies a version of an item's details (an `ETag`, an update time).
@@ -380,7 +412,12 @@ mod tests {
             })
         }
 
-        fn poll<'a>(&'a self, _feed: &'a FeedConfig, state: &'a FeedState) -> BoxFuture<'a, Result<Poll>> {
+        fn poll<'a>(
+            &'a self,
+            _feed: &'a FeedConfig,
+            state: &'a FeedState,
+            _report: &'a dyn PollReport,
+        ) -> BoxFuture<'a, Result<Poll>> {
             Box::pin(async move {
                 Ok(Poll {
                     entries: Vec::new(),

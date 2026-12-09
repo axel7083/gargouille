@@ -2,7 +2,7 @@
 
 use gargouille_model::{FeedEntry, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Timestamp};
 use gargouille_source::http::{Method, Request};
-use gargouille_source::{Error, FeedConfig, FeedState, Poll, Result};
+use gargouille_source::{Error, FeedConfig, FeedState, Poll, PollReport, Result};
 use serde::Deserialize;
 
 use crate::{GitHubConnector, KIND};
@@ -154,7 +154,12 @@ struct Login {
     login: String,
 }
 
-pub(crate) async fn poll(connector: &GitHubConnector, feed: &FeedConfig, state: &FeedState) -> Result<Poll> {
+pub(crate) async fn poll(
+    connector: &GitHubConnector,
+    feed: &FeedConfig,
+    state: &FeedState,
+    report: &dyn PollReport,
+) -> Result<Poll> {
     let owner = feed
         .options
         .get("owner")
@@ -196,6 +201,7 @@ pub(crate) async fn poll(connector: &GitHubConnector, feed: &FeedConfig, state: 
             .and_then(|owner| owner.project_v2)
             .ok_or(Error::NotFound)?
             .items;
+        let from = entries.len();
         for card in items.nodes {
             let position = u32::try_from(entries.len()).ok();
             entries.extend(entry(connector, &data.viewer.login, card, position));
@@ -203,6 +209,8 @@ pub(crate) async fn poll(connector: &GitHubConnector, feed: &FeedConfig, state: 
         if !items.page_info.has_next_page {
             break;
         }
+        // This page's cards show while the next is read, and stay if it fails.
+        report.entries(entries[from..].to_vec(), false).await;
         if page + 1 == MAX_PAGES {
             tracing::warn!(
                 connection = connector.connection,

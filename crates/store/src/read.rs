@@ -347,7 +347,8 @@ impl<'a> Reader<'a> {
         Ok(entries)
     }
 
-    /// The stored update time of each item `feed` lists.
+    /// The stored update time of each item `feed` lists and that was read in full: an item stored
+    /// from what the feed said alone (its state unknown) is left out, so it is read next time.
     ///
     /// # Errors
     ///
@@ -355,7 +356,7 @@ impl<'a> Reader<'a> {
     pub fn feed_versions(&self, feed: &str) -> Result<HashMap<ItemKey, Timestamp>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT items.key, items.updated_at FROM feed_items JOIN items ON items.key = feed_items.key
-             WHERE feed_items.feed = ?1",
+             WHERE feed_items.feed = ?1 AND items.state != 'unknown'",
         )?;
         let rows = statement.query_map([feed], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
         let mut versions = HashMap::new();

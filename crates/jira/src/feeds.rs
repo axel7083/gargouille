@@ -2,7 +2,7 @@
 
 use gargouille_model::{FeedEntry, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Timestamp};
 use gargouille_source::http::Request;
-use gargouille_source::{Error, FeedConfig, FeedState, Poll, Result};
+use gargouille_source::{Error, FeedConfig, FeedState, Poll, PollReport, Result};
 
 use crate::{Api, JiraConnector, KIND, api, time};
 
@@ -19,49 +19,28 @@ const PER_PAGE: u64 = 100;
 /// At most 1 000 tickets.
 const MAX_PAGES: usize = 10;
 
-pub(crate) async fn poll(connector: &JiraConnector, feed: &FeedConfig, state: &FeedState) -> Result<Poll> {
+pub(crate) async fn poll(
+    connector: &JiraConnector,
+    feed: &FeedConfig,
+    state: &FeedState,
+    report: &dyn PollReport,
+) -> Result<Poll> {
     let me = connector.me().await?;
     let board = feed.kind == BOARD;
-    let (issues, quota) = if board {
+    let entry = |position: usize, issue: api::Issue| entry(connector, me.as_deref(), board, position, issue);
+    let (entries, quota) = if board {
         board_cards(
             connector,
             &option(feed, "board")
                 .filter(|id| is_id(id))
                 .ok_or_else(|| Error::Other(format!("feed {:?} needs a `board` id", feed.id)))?,
+            report,
+            entry,
         )
         .await?
     } else {
-        search(connector, &query(feed)?).await?
+        search(connector, &query(feed)?, report, entry).await?
     };
-    let entries = issues
-        .into_iter()
-        .enumerate()
-        .map(|(position, issue)| {
-            let mine = me.is_some() && issue.fields.assignee.as_ref().and_then(api::User::id) == me.as_deref();
-            let status = issue.fields.status.as_ref();
-            let (column, color) = if board {
-                (
-                    status.map(|status| status.name.clone()),
-                    status
-                        .and_then(|status| status.status_category.as_ref())
-                        .and_then(|category| category.color_name.clone()),
-                )
-            } else {
-                (None, None)
-            };
-            FeedEntry {
-                item: item(connector, issue),
-                thread: None,
-                // Assigned to you, or listed by a feed you set up to follow.
-                reason: Some(if mine { Reason::Assigned } else { Reason::Watching }),
-                unread: false,
-                position: u32::try_from(position).ok(),
-                board_status: column,
-                board_color: color,
-                keep_stored_item: false,
-            }
-        })
-        .collect();
     Ok(Poll {
         entries,
         unchanged: false,
@@ -70,6 +49,53 @@ pub(crate) async fn poll(connector: &JiraConnector, feed: &FeedConfig, state: &F
         next_poll_after: None,
         quota,
     })
+}
+
+/// The entry of `issue`, the feed's `position`th: on a board, with its column.
+fn entry(connector: &JiraConnector, me: Option<&str>, board: bool, position: usize, issue: api::Issue) -> FeedEntry {
+    let mine = me.is_some() && issue.fields.assignee.as_ref().and_then(api::User::id) == me;
+    let status = issue.fields.status.as_ref();
+    let (column, color) = if board {
+        (
+            status.map(|status| status.name.clone()),
+            status
+                .and_then(|status| status.status_category.as_ref())
+                .and_then(|category| category.color_name.clone()),
+        )
+    } else {
+        (None, None)
+    };
+    FeedEntry {
+        item: item(connector, issue),
+        thread: None,
+        // Assigned to you, or listed by a feed you set up to follow.
+        reason: Some(if mine { Reason::Assigned } else { Reason::Watching }),
+        unread: false,
+        position: u32::try_from(position).ok(),
+        board_status: column,
+        board_color: color,
+        keep_stored_item: false,
+    }
+}
+
+/// The entries of the tickets `page` holds, reported when another page follows: they show sooner,
+/// and a page failing later keeps them.
+async fn add_page(
+    entries: &mut Vec<FeedEntry>,
+    page: Vec<api::Issue>,
+    more: bool,
+    report: &dyn PollReport,
+    entry: &impl Fn(usize, api::Issue) -> FeedEntry,
+) {
+    let from = entries.len();
+    entries.extend(
+        page.into_iter()
+            .enumerate()
+            .map(|(index, issue)| entry(from + index, issue)),
+    );
+    if more {
+        report.entries(entries[from..].to_vec(), false).await;
+    }
 }
 
 /// A feed option, a string or a number, as text.
@@ -97,8 +123,14 @@ fn query(feed: &FeedConfig) -> Result<String> {
     }
 }
 
-/// Every page of a search, at most [`MAX_PAGES`]: Cloud pages with a token, Server with an offset.
-async fn search(connector: &JiraConnector, jql: &str) -> Result<(Vec<api::Issue>, Option<Quota>)> {
+/// The entries of every page of a search, at most [`MAX_PAGES`]: Cloud pages with a token, Server
+/// with an offset.
+async fn search(
+    connector: &JiraConnector,
+    jql: &str,
+    report: &dyn PollReport,
+    entry: impl Fn(usize, api::Issue) -> FeedEntry,
+) -> Result<(Vec<FeedEntry>, Option<Quota>)> {
     let mut issues = Vec::new();
     let mut quota = None;
     let mut token: Option<String> = None;
@@ -124,7 +156,6 @@ async fn search(connector: &JiraConnector, jql: &str) -> Result<(Vec<api::Issue>
         quota = response.quota().or(quota);
         let page: api::Search = response.json()?;
         let read = page.issues.len();
-        issues.extend(page.issues);
         let more = match connector.api {
             Api::Cloud => {
                 token = page.next_page_token;
@@ -132,6 +163,7 @@ async fn search(connector: &JiraConnector, jql: &str) -> Result<(Vec<api::Issue>
             }
             Api::Server => page.total.is_some_and(|total| page.start_at + (read as u64) < total) && read > 0,
         };
+        add_page(&mut issues, page.issues, more, report, &entry).await;
         if !more {
             return Ok((issues, quota));
         }
@@ -143,9 +175,14 @@ async fn search(connector: &JiraConnector, jql: &str) -> Result<(Vec<api::Issue>
     Ok((issues, quota))
 }
 
-/// Every card of board `id`, in the board's order, at most [`MAX_PAGES`] pages. The agile API
-/// lives next to the REST one, on the same site.
-async fn board_cards(connector: &JiraConnector, id: &str) -> Result<(Vec<api::Issue>, Option<Quota>)> {
+/// The entries of every card of board `id`, in the board's order, at most [`MAX_PAGES`] pages.
+/// The agile API lives next to the REST one, on the same site.
+async fn board_cards(
+    connector: &JiraConnector,
+    id: &str,
+    report: &dyn PollReport,
+    entry: impl Fn(usize, api::Issue) -> FeedEntry,
+) -> Result<(Vec<FeedEntry>, Option<Quota>)> {
     let url = format!("https://{}/rest/agile/1.0/board/{id}/issue", connector.site);
     let mut issues = Vec::new();
     let mut quota = None;
@@ -158,8 +195,9 @@ async fn board_cards(connector: &JiraConnector, id: &str) -> Result<(Vec<api::Is
         quota = response.quota().or(quota);
         let page: api::Search = response.json()?;
         let read = page.issues.len();
-        issues.extend(page.issues);
-        if read == 0 || page.total.is_none_or(|total| page.start_at + (read as u64) >= total) {
+        let last = read == 0 || page.total.is_none_or(|total| page.start_at + (read as u64) >= total);
+        add_page(&mut issues, page.issues, !last, report, &entry).await;
+        if last {
             return Ok((issues, quota));
         }
     }

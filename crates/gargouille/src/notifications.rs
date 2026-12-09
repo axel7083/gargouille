@@ -31,6 +31,10 @@ pub struct NotificationSettings {
     pub on_close: OnClose,
     /// Its icon in the system tray, while it runs.
     pub tray: bool,
+    /// Gargouille starts when the user logs in.
+    pub open_at_login: bool,
+    /// Started at login, it opens no window: the tray icon and notifications only.
+    pub start_in_background: bool,
 }
 
 impl Default for NotificationSettings {
@@ -38,11 +42,20 @@ impl Default for NotificationSettings {
         Self {
             on_close: OnClose::Ask,
             tray: true,
+            open_at_login: false,
+            start_in_background: true,
         }
     }
 }
 
 impl NotificationSettings {
+    /// Whether Gargouille asks the desktop to let it run with no window: it keeps running when the
+    /// window closes, or starts at login.
+    #[must_use]
+    pub fn runs_in_background(&self) -> bool {
+        self.keeps_running() || self.open_at_login
+    }
+
     /// Whether closing the window keeps Gargouille running, as the settings' switch shows it:
     /// asking first counts as on, since keeping running is what the question offers first.
     #[must_use]
@@ -56,6 +69,8 @@ impl NotificationSettings {
 struct File {
     on_close: Option<OnClose>,
     tray: Option<bool>,
+    open_at_login: Option<bool>,
+    start_in_background: Option<bool>,
     /// Anything else (`version` included, read first): a newer version's additions, or a typo.
     #[serde(flatten)]
     other: toml::Table,
@@ -113,6 +128,8 @@ impl NotificationSettings {
             Self {
                 on_close: file.on_close.unwrap_or(defaults.on_close),
                 tray: file.tray.unwrap_or(defaults.tray),
+                open_at_login: file.open_at_login.unwrap_or(defaults.open_at_login),
+                start_in_background: file.start_in_background.unwrap_or(defaults.start_in_background),
             },
             warnings,
         ))
@@ -124,6 +141,8 @@ impl NotificationSettings {
         document["version"] = toml_edit::value(i64::from(NOTIFICATIONS_VERSION));
         document["on_close"] = toml_edit::value(self.on_close.as_str());
         document["tray"] = toml_edit::value(self.tray);
+        document["open_at_login"] = toml_edit::value(self.open_at_login);
+        document["start_in_background"] = toml_edit::value(self.start_in_background);
     }
 
     /// The text of a new `notifications.toml` for these settings.
@@ -283,6 +302,8 @@ mod tests {
         assert_eq!(defaults.on_close, OnClose::Ask);
         assert!(defaults.keeps_running());
         assert!(defaults.tray, "the tray icon shows unless turned off");
+        assert!(!defaults.open_at_login, "opt-in");
+        assert!(defaults.start_in_background, "at login, no window unless asked");
         let quits = NotificationSettings {
             on_close: OnClose::Quit,
             ..defaults
@@ -302,6 +323,8 @@ mod tests {
         let changed = NotificationSettings {
             on_close: OnClose::Quit,
             tray: false,
+            open_at_login: true,
+            start_in_background: false,
         };
         let written = changed.to_toml();
         assert!(written.starts_with("version = 1\n"), "{written}");

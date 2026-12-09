@@ -16,6 +16,7 @@ use gargouille_model::agent::{SessionKey, SessionState, SessionStatus};
 use gargouille_model::{Care, ItemKey};
 use gargouille_platform::desktop::Asked;
 use gargouille_platform::instance::Instance;
+use gargouille_platform::login::Grant;
 use gargouille_platform::tray::Tray;
 use gargouille_ui::tokens::{Space, Typography, TypographyExt as _};
 use gargouille_ui::{Checkbox, Dialog, Label, open_dialog};
@@ -61,6 +62,8 @@ pub struct Background {
     paused_until: Option<Instant>,
     /// The pause's end, which the menu says.
     pause_over: Option<Task<()>>,
+    /// What the desktop allows: running with no window, starting at login. `None` until asked.
+    grant: Option<Result<Grant, SharedString>>,
     /// Work started for the user: opening what a notification told, asking before quitting.
     work: Vec<Task<()>>,
     /// Looking for another Gargouille's request to open the window.
@@ -145,6 +148,7 @@ impl Background {
                 tray: None,
                 paused_until: None,
                 pause_over: None,
+                grant: None,
                 work: Vec::new(),
                 instance: None,
                 last_engine: std::sync::Weak::new(),
@@ -161,6 +165,9 @@ impl Background {
             };
             background.start_engine(cx);
             background.update_tray(cx);
+            if background.notifications().runs_in_background() {
+                background.ask_desktop(cx);
+            }
             background
         });
         cx.set_global(Installed(background.clone()));
@@ -265,11 +272,57 @@ impl Background {
     /// Changes what `notifications.toml` says; they hold for this run even when the file cannot
     /// be written, which is logged.
     pub fn set_notifications(&mut self, settings: NotificationSettings, cx: &mut Context<Self>) {
+        let before = self.notifications();
         if let Err(error) = self.notifications.save(settings) {
             tracing::warn!("cannot write {}: {error}", self.notifications.path().display());
         }
         self.update_tray(cx);
+        if before.runs_in_background() != settings.runs_in_background()
+            || before.open_at_login != settings.open_at_login
+        {
+            self.ask_desktop(cx);
+        }
         cx.notify();
+    }
+
+    /// What the desktop allows: running with no window, starting at login; `None` until it
+    /// answered, an error when it could not be asked.
+    #[must_use]
+    pub fn grant(&self) -> Option<&Result<Grant, SharedString>> {
+        self.grant.as_ref()
+    }
+
+    /// Asks the desktop to let Gargouille run with no window, and to start it at login as
+    /// `notifications.toml` says (the Background portal on Linux).
+    fn ask_desktop(&mut self, cx: &mut Context<Self>) {
+        let at_login = self.notifications().open_at_login;
+        let asked = off_the_ui(
+            self.setup
+                .desktop
+                .run_in_background(at_login, text("background.reason").to_string()),
+        );
+        let answered = cx.spawn(async move |this, cx| {
+            let grant = match asked.await {
+                Some(Ok(grant)) => Ok(grant),
+                Some(Err(error)) => Err(SharedString::from(error)),
+                None => Err(text("background.unasked")),
+            };
+            match &grant {
+                Ok(grant) if !grant.background => {
+                    tracing::warn!("the desktop does not let Gargouille run with no window");
+                }
+                Ok(grant) if grant.at_login != at_login => {
+                    tracing::warn!("the desktop did not change starting at login");
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!("cannot ask the desktop to run in the background: {error}"),
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.grant = Some(grant);
+                cx.notify();
+            });
+        });
+        self.keep(answered);
     }
 
     /// Shows the tray icon when `notifications.toml` wants one, or takes it away; then what the

@@ -16,9 +16,9 @@ publish = false
 # with tokio).
 agent-client-protocol = "5.6"
 anyhow = "1"
-# Linux: the session bus (whether a tray is shown) and the desktop portals, through the version and
-# runtime oo7 already uses.
-ashpd = { version = "0.14", default-features = false, features = ["async-io"] }
+# Linux: the session bus (whether a tray is shown) and the Background portal, through the version
+# and runtime oo7 already uses.
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "background"] }
 base64 = "0.23"
 # A git revision for the updater's version-in-signature check (anti-rollback), not released yet.
 # The signing CLI in CI is installed from the same revision (docs/updates.md).
@@ -78,6 +78,8 @@ toml = "1"
 toml_edit = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "fmt", "std"] }
+# Windows: the user's Run key (starting at login), through a safe API; the version gpui uses.
+windows-registry = "0.6"
 # Windows: an agent's processes in a job object that kills them when closed, through a safe API.
 win32job = "2"
 

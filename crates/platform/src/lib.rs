@@ -11,6 +11,7 @@ use etcetera::app_strategy::{AppStrategy as _, AppStrategyArgs, choose_native_st
 pub mod desktop;
 mod install;
 pub mod instance;
+pub mod login;
 mod programs;
 mod secrets;
 pub mod tray;

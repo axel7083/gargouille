@@ -11,6 +11,10 @@ use clap::{Parser, Subcommand};
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
+    /// Started at login: opens no window when Settings › Notifications says to start in the
+    /// background (the tray icon and notifications only).
+    #[arg(long)]
+    login: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -27,7 +31,8 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    if let Some(Command::Update { yes, info }) = Cli::parse().command {
+    let cli = Cli::parse();
+    if let Some(Command::Update { yes, info }) = cli.command {
         return match gargouille::update::run(yes, info) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -66,7 +71,7 @@ fn main() -> ExitCode {
             std::process::exit(1);
         };
         let opening = match gargouille::init(cx).and_then(|()| gargouille::Setup::detect()) {
-            Ok(setup) => gargouille::start(std::sync::Arc::new(setup), instance, cx),
+            Ok(setup) => gargouille::start(std::sync::Arc::new(setup), instance, cli.login, cx),
             Err(error) => fail(error),
         };
         // The window opens asynchronously.
@@ -75,7 +80,8 @@ fn main() -> ExitCode {
             reason = "one-shot: the app's start, which owns nothing to hold it"
         )]
         cx.spawn(async move |_| match opening.await {
-            Ok(_) => tracing::info!("window opened"),
+            Ok(true) => tracing::info!("window opened"),
+            Ok(false) => tracing::info!("started in the background"),
             Err(error) => fail(error),
         })
         .detach();

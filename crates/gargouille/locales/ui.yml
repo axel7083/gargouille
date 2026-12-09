@@ -610,6 +610,10 @@ background.quoted:
   en: "“%{title}”"
 background.and:
   en: "%{rest} and %{last}"
+background.reason:
+  en: Gargouille keeps syncing and tells you when something needs you, its window closed.
+background.unasked:
+  en: The desktop could not be asked
 background.quitting:
   en: Gargouille is quitting
 tray.needs.none:

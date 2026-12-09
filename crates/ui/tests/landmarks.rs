@@ -1,5 +1,4 @@
-//! The window's landmarks: the frame's centre is its main one, its right panel the complementary
-//! one, each named.
+//! The window's landmarks: the frame's centre is its main one, named.
 
 use gargouille_ui::{AppFrame, SidePanel};
 use gpui_kit::component::theme::ThemeMode;
@@ -16,8 +15,6 @@ impl Render for Frame {
             .left(SidePanel::new("list", "Inbox"))
             .center(div().child("acme/widget#42"))
             .center_label("acme/widget#42")
-            .right(SidePanel::new("details", "Details"))
-            .right_label("Details")
     }
 }
 
@@ -27,7 +24,7 @@ fn part(name: &'static str) -> gpui_kit::ElementId {
 }
 
 #[gpui_kit::test]
-fn the_centre_is_the_main_landmark_and_the_right_panel_the_complementary_one(cx: &mut TestAppContext) {
+fn the_centre_is_the_main_landmark(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
@@ -38,8 +35,5 @@ fn the_centre_is_the_main_landmark_and_the_right_panel_the_complementary_one(cx:
         let center = window.find(part("center"));
         assert_eq!(center.role(), Some(Role::Main));
         assert_eq!(center.label(), Some("acme/widget#42"));
-        let right = window.find(part("right"));
-        assert_eq!(right.role(), Some(Role::Complementary));
-        assert_eq!(right.label(), Some("Details"));
     });
 }

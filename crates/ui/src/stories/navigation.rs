@@ -460,11 +460,6 @@ fn app_frame(_: &mut Window, _: &mut App) -> AnyElement {
                 .size_full()
                 .child(placeholder("What is open, in tabs")),
         )
-        .right(
-            SidePanel::new("frame-right", "Details")
-                .header(PanelHeader::new("frame-right-header", "Details"))
-                .child(placeholder("The details of what is chosen")),
-        )
         .status(StatusBar::new("frame-status", "Status").start(Label::new("Synced").muted(true)))
         .into_any_element()
 }

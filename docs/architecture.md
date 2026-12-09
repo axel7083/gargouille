@@ -133,7 +133,8 @@ engine.agent_events() ──▶ what each agent says it is doing (running, needs
   change comes back through the bridge.
 - **The window** is frame H (`shell`): the rail's places (Inbox, Agents, Views) change only the
   list beside it; the tabs are the same in every place, and anything opened is one (opening an
-  item again brings its tab forward). The list and the details share one width
-  (`SidePanelWidth`), saved in [`ui.toml`](configuration.md#uitoml) once a resize stops.
+  item again brings its tab forward). The list's width (`SidePanelWidth`) is saved in
+  [`ui.toml`](configuration.md#uitoml) once a resize stops; what is chosen shows in the open tab's
+  margin.
 - **The status bar** follows `engine.status()`: reading or when last read, the first problem and
   how many others, offline sources, each connection's quota, and "Read now".

@@ -70,6 +70,24 @@ impl Writer<'_> {
         Ok(item.map(|item| self.touch(Entity::Review, item)).is_some())
     }
 
+    /// Deletes `draft` when it is still as it was read (its text and last change): a draft
+    /// submitted with a review. One changed since stays; false then, or when it is gone.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn delete_review_draft_as_read(&mut self, draft: &ReviewDraft) -> Result<bool> {
+        let item: Option<String> = self
+            .transaction
+            .query_row(
+                "DELETE FROM review_drafts WHERE id = ?1 AND body = ?2 AND updated_at = ?3 RETURNING item",
+                params![draft.id, draft.body, draft.updated_at.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(item.map(|item| self.touch(Entity::Review, item)).is_some())
+    }
+
     /// Deletes every draft of `item` (its review was submitted, or the user discarded it); how
     /// many there were.
     ///

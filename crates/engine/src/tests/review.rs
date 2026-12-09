@@ -165,3 +165,30 @@ fn a_review_that_fails_keeps_the_drafts() {
 
     assert_eq!(block_on(engine.review_drafts(key(1))).unwrap().len(), 1);
 }
+
+#[test]
+fn a_draft_changed_while_its_review_was_sent_stays() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
+    let engine = start(&dir, &script);
+    eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
+    let edited = block_on(engine.add_review_draft(draft(3, "Why?"))).unwrap();
+    block_on(engine.add_review_draft(draft(6, "And these?"))).unwrap();
+    let (open, gate) = futures::channel::oneshot::channel();
+    *script.perform_gate.lock().unwrap() = Some(gate);
+
+    let submitted = engine.submit_review(key(1), Verdict::Comment, String::new(), None);
+    eventually(|| !script.performed.lock().unwrap().is_empty());
+    assert!(block_on(engine.edit_review_draft(edited, "Why `u8`?".into())).unwrap());
+    open.send(()).unwrap();
+    block_on(submitted).unwrap();
+
+    let left = block_on(engine.review_drafts(key(1))).unwrap();
+    let left: Vec<_> = left.iter().map(|draft| (draft.id, draft.body.as_str())).collect();
+    assert_eq!(left, [(edited, "Why `u8`?")], "the edit was not in the review sent");
+}

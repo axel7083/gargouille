@@ -23,7 +23,7 @@ pub(crate) async fn changes(shared: &Arc<Shared>, key: ItemKey, range: ChangeRan
 
 /// Submits the review of `key`: `verdict`, `body`, and its drafts as line comments, given on
 /// `head` when said; the drafts submitted are forgotten once the source took them (those written
-/// meanwhile stay), kept when it did not.
+/// or changed meanwhile stay), kept when it did not.
 pub(crate) async fn submit(
     shared: Arc<Shared>,
     key: ItemKey,
@@ -42,14 +42,16 @@ pub(crate) async fn submit(
         head,
     };
     let receipt = crate::writes::perform(Arc::clone(&shared), key, action, Origin::Click, None).await?;
-    let ids: Vec<i64> = drafts.iter().map(|draft| draft.id).collect();
-    write(&shared, move |w| {
-        for id in ids {
-            w.delete_review_draft(id)?;
-        }
-        Ok(())
-    })
-    .await?;
+    // Those changed while the review was sent stay: what the source took is not what they say.
+    if !drafts.is_empty() {
+        write(&shared, move |w| {
+            for draft in &drafts {
+                w.delete_review_draft_as_read(draft)?;
+            }
+            Ok(())
+        })
+        .await?;
+    }
     Ok(receipt)
 }
 

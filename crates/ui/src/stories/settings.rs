@@ -1037,7 +1037,7 @@ fn menu_row(id: &'static str, title: &'static str, description: &'static str, va
 }
 
 /// What keeps running once the window is closed: the same in both variants.
-fn background_section(cx: &App) -> Div {
+fn background_section(cx: &App) -> FormSection {
     section(
         "background",
         "In the background",
@@ -1067,7 +1067,7 @@ fn background_section(cx: &App) -> Div {
     )
 }
 
-fn delivery_section(cx: &App) -> Div {
+fn delivery_section(cx: &App) -> FormSection {
     section(
         "delivery",
         "Delivery",

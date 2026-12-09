@@ -799,12 +799,17 @@ impl SessionPanel {
         if child.is_some() {
             return toolbar;
         }
-        toolbar.end(act(
-            "session-delete",
-            IconName::Trash,
-            text("session.delete"),
-            SessionAction::Delete,
-        ))
+        let checking = super::checking_delete(key, cx);
+        toolbar.end(
+            act(
+                "session-delete",
+                IconName::Trash,
+                text("session.delete"),
+                SessionAction::Delete,
+            )
+            .loading(checking)
+            .disabled(checking),
+        )
     }
 
     /// What the last push did: the branch pushed to, the pull request opened (which opens in

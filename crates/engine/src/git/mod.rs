@@ -579,10 +579,12 @@ async fn unsaved_work(shared: &Shared, key: SessionKey) -> Result<Option<Unsaved
     }
     let known = [snapshot::base_ref(key), snapshot::pushed_ref(key)];
     let work = repo::unsaved(&shared.git.git, &worktree.path, &known).await?;
-    Ok((!work.is_empty()).then_some(UnsavedWork {
-        branch: worktree.branch,
-        ..work
-    }))
+    if work.is_empty() {
+        return Ok(None);
+    }
+    // The branch it is on now: the agent may have made another, or left it on none.
+    let branch = repo::current_branch(&shared.git.git, &worktree.path).await?;
+    Ok(Some(UnsavedWork { branch, ..work }))
 }
 
 /// Session `key`'s worktree: [`Error::NoWorktree`] without one.
@@ -616,15 +618,28 @@ async fn push(shared: Arc<Shared>, key: SessionKey, options: PushOptions) -> Res
         None,
     )
     .await?;
-    let outcome = repo::push(git, &worktree.path, &forge.url, &branch, forge.credentials.as_ref()).await;
+    // The commit pushed, by its id: a commit made while it is pushed is not marked pushed.
+    let outcome = match repo::head(git, &worktree.path).await {
+        Ok(commit) => repo::push(
+            git,
+            &worktree.path,
+            &commit,
+            &forge.url,
+            &branch,
+            forge.credentials.as_ref(),
+        )
+        .await
+        .map(|()| commit),
+        Err(error) => Err(error),
+    };
     finished(&shared, id, outcome.as_ref().err().map(ToString::to_string), None).await?;
-    outcome?;
+    let commit = outcome?;
     // What was pushed is saved: deleting the session does not warn about it.
     let pushed_ref = snapshot::pushed_ref(key);
     if let Err(error) = git
         .output(process::Run::new(
             &worktree.path,
-            ["update-ref", "--", pushed_ref.as_str(), "HEAD"],
+            ["update-ref", "--", pushed_ref.as_str(), commit.as_str()],
         ))
         .await
     {

@@ -829,6 +829,67 @@ fn logging_git(scratch: &Scratch) -> (PathBuf, PathBuf) {
 const TOKEN_CONNECTION: &str =
     "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
 
+/// What a push marks pushed is what it pushed: a commit made while it runs (git wrapped to
+/// commit just before it pushes) is pushed by none, and still counted unpushed.
+#[cfg(unix)]
+#[test]
+fn a_commit_made_while_pushing_is_not_marked_pushed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let setup = Setup::new();
+    let wrapper = setup.scratch.path("committing-git");
+    let real = gargouille_platform::find_program("git").unwrap();
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *\" push \"*) '{real}' commit -q --allow-empty -m meanwhile ;; esac\nexec '{real}' \"$@\"\n",
+            real = real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let sources = "version = 1\n\n[[connection]]\nid = \"forge\"\nkind = \"forge\"\nurl = \"https://forge.test\"\n";
+    let engine = setup.engine_with(sources, Arc::new(ForgeTokens), Some(wrapper));
+    let key = setup.start(&engine, "fake", WorktreeAt::DefaultBranch).unwrap();
+    let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
+    std::fs::write(path.join("fix.rs"), "fn fixed() {}\n").unwrap();
+    setup.git(&path, &["add", "-A"]);
+    setup.git(&path, &["commit", "-qm", "the fix"]);
+    let fix = setup.git(&path, &["rev-parse", "HEAD"]);
+
+    block_on(engine.push(
+        key,
+        PushOptions {
+            branch: "fix-cache".into(),
+            open_change: None,
+        },
+    ))
+    .unwrap();
+
+    assert_eq!(setup.git(&setup.bare(), &["rev-parse", "refs/heads/fix-cache"]), fix);
+    assert_eq!(setup.git(&path, &["log", "-1", "--format=%s"]), "meanwhile");
+    let work = block_on(engine.unsaved_work(key))
+        .unwrap()
+        .expect("the commit made meanwhile");
+    assert_eq!(work.unpushed, 1);
+}
+
+/// What deleting would lose names the branch the worktree is on now (the agent may have made
+/// another), none when it is on no branch.
+#[test]
+fn unsaved_work_names_the_branch_checked_out_now() {
+    let setup = Setup::new();
+    let engine = setup.engine();
+    let key = setup.start(&engine, "fake", WorktreeAt::DefaultBranch).unwrap();
+    let path = block_on(engine.worktree(key)).unwrap().unwrap().path;
+    std::fs::write(path.join("notes.txt"), "notes\n").unwrap();
+    setup.git(&path, &["switch", "-q", "-c", "agent-made"]);
+    let work = block_on(engine.unsaved_work(key)).unwrap().unwrap();
+    assert_eq!(work.branch.as_deref(), Some("agent-made"));
+    setup.git(&path, &["switch", "-q", "--detach"]);
+    let work = block_on(engine.unsaved_work(key)).unwrap().unwrap();
+    assert_eq!(work.branch, None);
+}
+
 /// A connection authenticated by a token that did not connect, or has no token: nothing reaches
 /// its forge, unauthenticated or not; each says it is not connected.
 #[cfg(unix)]

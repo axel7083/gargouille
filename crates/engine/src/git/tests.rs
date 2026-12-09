@@ -485,7 +485,15 @@ fn the_token_is_never_written_to_disk() {
         "refs/gargouille/fetch/w1",
     ))
     .unwrap();
-    block_on(repo::push(&git, &path, &url, "fix-from-gargouille", Some(&credentials))).unwrap();
+    block_on(repo::push(
+        &git,
+        &path,
+        "HEAD",
+        &url,
+        "fix-from-gargouille",
+        Some(&credentials),
+    ))
+    .unwrap();
     block_on(repo::clone(
         &git,
         &url,
@@ -522,14 +530,14 @@ fn a_push_is_never_forced() {
     let url = format!("{base}acme/widget.git");
     // The forge's `main` has the first commit; the pull request's head is not on it: a push of
     // an older commit onto the pull request's ref is not a fast-forward.
-    block_on(repo::push(&git, &clone, &url, "main", None)).unwrap();
+    block_on(repo::push(&git, &clone, "HEAD", &url, "main", None)).unwrap();
     scratch.run(&clone, &["checkout", "-q", "--detach", "HEAD"]);
     std::fs::write(clone.join("other.txt"), "other\n").unwrap();
     scratch.run(&clone, &["add", "-A"]);
     scratch.run(&clone, &["commit", "-qm", "other"]);
     scratch.run(&clone, &["push", "-q", "origin", "HEAD:refs/heads/moved"]);
     scratch.run(&clone, &["reset", "-q", "--hard", "HEAD^"]);
-    assert!(block_on(repo::push(&git, &clone, &url, "moved", None)).is_err());
+    assert!(block_on(repo::push(&git, &clone, "HEAD", &url, "moved", None)).is_err());
     assert!(!block_on(repo::valid_branch(&git, &clone, "bad..name")).unwrap());
     assert!(!block_on(repo::valid_branch(&git, &clone, "-x")).unwrap());
     assert!(!block_on(repo::valid_branch(&git, &clone, "@{-1}")).unwrap());

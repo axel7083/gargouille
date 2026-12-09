@@ -235,16 +235,17 @@ pub(crate) async fn valid_branch(git: &Git, dir: &Path, branch: &str) -> Result<
     git.status(Run::new(dir, ["check-ref-format", name.as_str()])).await
 }
 
-/// Pushes `HEAD` of `dir` to `branch` of `url`: created, or moved forward; never forced, and no
-/// hook runs (`--no-verify`).
+/// Pushes commit `commit` of `dir` (an id, or `HEAD`) to `branch` of `url`: created, or moved
+/// forward; never forced, and no hook runs (`--no-verify`).
 pub(crate) async fn push(
     git: &Git,
     dir: &Path,
+    commit: &str,
     url: &str,
     branch: &str,
     credentials: Option<&Credentials>,
 ) -> Result<()> {
-    let refspec = format!("HEAD:refs/heads/{branch}");
+    let refspec = format!("{commit}:refs/heads/{branch}");
     git.output(
         Run::new(
             dir,
@@ -391,4 +392,20 @@ pub(crate) async fn unsaved(git: &Git, dir: &Path, known: &[String]) -> Result<U
         untracked,
         unpushed,
     })
+}
+
+/// The commit `HEAD` of `dir` is at, by its id.
+pub(crate) async fn head(git: &Git, dir: &Path) -> Result<String> {
+    git.output(Run::new(dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]))
+        .await
+}
+
+/// The branch checked out in `dir` now (`fix`), `None` when it is on none (detached).
+pub(crate) async fn current_branch(git: &Git, dir: &Path) -> Result<Option<String>> {
+    let run = Run::new(dir, ["symbolic-ref", "--short", "-q", "HEAD"]);
+    match git.output(run).await {
+        Ok(branch) if !branch.is_empty() => Ok(Some(branch)),
+        Ok(_) | Err(Error::Git(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
 }

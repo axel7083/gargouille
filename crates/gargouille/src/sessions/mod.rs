@@ -131,31 +131,53 @@ pub fn act(
 /// Asks before deleting `session`, once its worktree is checked: what would be lost of it said
 /// first (changes not committed, untracked files, commits never pushed), or the usual question.
 fn confirm_delete(engine: Arc<Engine>, session: SessionKey, title: SharedString, window: &mut Window, cx: &mut App) {
+    if checking_delete(session, cx) {
+        return;
+    }
     let checking = engine.unsaved_work(session);
-    // One-shot: it ends with the engine's answer, then asks.
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "one-shot engine call; the question it opens is the window's"
-    )]
-    window
-        .spawn(cx, async move |cx| {
-            let checked = checking.await;
-            let _ = cx.update(|window, cx| {
-                let (description, confirm) = delete_question(&checked);
-                open_alert_dialog(window, cx, move |_, _| {
-                    let engine = Arc::clone(&engine);
-                    AlertDialog::new(
-                        rust_i18n::t!("session.delete.title", session = title).into_owned(),
-                        description.clone(),
-                        confirm.clone(),
-                        text("dialog.cancel"),
-                    )
-                    .destructive()
-                    .on_confirm(move |window, cx| run(engine.delete_session(session), window, cx))
-                });
+    let task = window.spawn(cx, async move |cx| {
+        let checked = checking.await;
+        // Deleted meanwhile (elsewhere, or by an earlier question): nothing to ask.
+        let there = engine.session(session).await.map_or(true, |stored| stored.is_some());
+        let _ = cx.update(|window, cx| {
+            if cx.has_global::<DeleteCheck>() {
+                cx.global_mut::<DeleteCheck>().0.take();
+            }
+            window.refresh();
+            if !there {
+                return;
+            }
+            let (description, confirm) = delete_question(&checked);
+            open_alert_dialog(window, cx, move |_, _| {
+                let engine = Arc::clone(&engine);
+                AlertDialog::new(
+                    rust_i18n::t!("session.delete.title", session = title).into_owned(),
+                    description.clone(),
+                    confirm.clone(),
+                    text("dialog.cancel"),
+                )
+                .destructive()
+                .on_confirm(move |window, cx| run(engine.delete_session(session), window, cx))
             });
-        })
-        .detach();
+        });
+    });
+    // One check at a time: one asked for another session replaces it (dropped, it is cancelled).
+    cx.set_global(DeleteCheck(Some((session, task))));
+    window.refresh();
+}
+
+/// The worktree being checked before a session is deleted, one at a time.
+#[derive(Default)]
+struct DeleteCheck(Option<(SessionKey, Task<()>)>);
+
+impl gpui_kit::Global for DeleteCheck {}
+
+/// Whether `session`'s worktree is being checked before it is deleted: its delete action waits.
+#[must_use]
+pub fn checking_delete(session: SessionKey, cx: &App) -> bool {
+    cx.try_global::<DeleteCheck>()
+        .and_then(|check| check.0.as_ref())
+        .is_some_and(|(checked, _)| *checked == session)
 }
 
 /// What the question deleting a session says, as its worktree was `checked`, and its verb.

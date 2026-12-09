@@ -11,9 +11,9 @@ use std::process::Command;
 use anyhow::{Context as _, Result, ensure};
 use cargo_metadata::MetadataCommand;
 
-const APP_ID: &str = "dev.gargouille.Gargouille";
+pub(crate) const APP_ID: &str = "dev.gargouille.Gargouille";
 const MANIFEST: &str = "flatpak/dev.gargouille.Gargouille.yml";
-const FLATHUB: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
+pub(crate) const FLATHUB: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
 /// flatpak-builder-lint, as Flathub runs it (building uses the system's flatpak-builder: inside
 /// this sandbox it would not see the user installation holding the SDK).
 const BUILDER: &str = "org.flatpak.Builder";
@@ -186,7 +186,7 @@ fn flatpak_cmd<const N: usize>(args: [&str; N]) -> Result<()> {
     run(Command::new("flatpak").args(args))
 }
 
-fn run(command: &mut Command) -> Result<()> {
+pub(crate) fn run(command: &mut Command) -> Result<()> {
     let status = command.status().with_context(|| format!("running {command:?}"))?;
     ensure!(status.success(), "{command:?} failed: {status}");
     Ok(())

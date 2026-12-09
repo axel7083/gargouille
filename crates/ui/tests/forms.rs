@@ -1,7 +1,7 @@
 //! Forms as assistive technology reads them, and as they lay out.
 
 use gargouille_ui::tokens::Width;
-use gargouille_ui::{Field, FieldRow, FormSection, Label};
+use gargouille_ui::{Field, FieldRow, FormSection, Label, RadioGroup};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -128,4 +128,74 @@ fn a_share_that_is_not_a_positive_number_counts_as_one(cx: &mut TestAppContext) 
     );
     assert_eq!(widths[0], widths[2], "zero counts as one");
     assert_eq!(widths[1], widths[2], "infinity counts as one");
+}
+
+/// Where an agent works: three choices, two of them described.
+struct Where {
+    chosen: Option<usize>,
+}
+
+impl Render for Where {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        div().child(
+            RadioGroup::new("where", "Where the agent works")
+                .option_with_description("In a worktree", "A checkout of its own, beside the clone.")
+                .option("In the clone")
+                .option_with_description("In the folder", "Without git.")
+                .selected(Some(0))
+                .on_change(move |index, _, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.chosen = Some(*index);
+                        cx.notify();
+                    });
+                }),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn each_radio_has_an_id_of_its_group_and_place(cx: &mut TestAppContext) {
+    init(cx);
+    let (view, cx) = cx.add_window_view(|_, _| Where { chosen: None });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let options: Vec<_> = ["where-0", "where-1", "where-2"]
+            .into_iter()
+            .map(|id| {
+                let radio = window.find(id);
+                (radio.role(), radio.label().map(str::to_owned), radio.checked())
+            })
+            .collect();
+        assert_eq!(
+            options,
+            [
+                (Some(Role::RadioButton), Some("In a worktree".to_owned()), Some(true)),
+                (Some(Role::RadioButton), Some("In the clone".to_owned()), Some(false)),
+                (Some(Role::RadioButton), Some("In the folder".to_owned()), Some(false)),
+            ]
+        );
+        window.click("where-2", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read_entity(&view, |view, _| view.chosen), Some(2));
+}
+
+#[gpui_kit::test]
+fn a_radio_says_its_description(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Where { chosen: None });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("where-0").description(),
+            Some("A checkout of its own, beside the clone.")
+        );
+        assert_eq!(window.find("where-1").description(), None);
+        let painted: Vec<String> = gpui_kit::base::test_support::texts(window)
+            .iter()
+            .map(|text| text.text().to_owned())
+            .collect();
+        assert!(painted.iter().any(|text| text == "Without git."), "{painted:?}");
+    });
 }

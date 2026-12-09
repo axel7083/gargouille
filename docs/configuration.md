@@ -9,7 +9,7 @@ on Windows). Each has a required `version` ([guidelines](guidelines.md)).
 | `sources.toml` | The connections to forges and trackers, and the feeds read through them; changed by the settings window |
 | `agents.toml` | The coding agents a session can start with, over the ones Gargouille knows |
 | `providers.toml` | The LLM providers: where a model is reached, and in which API forms |
-| `notifications.toml` | What closing the window does; written by the app when the user chooses |
+| `notifications.toml` | Background mode, starting at login, the tray icon; changed by Settings › Notifications |
 
 Gargouille keeps how the window was left in the state directory (`~/.local/state/gargouille`
 on Linux, `state` in the data directory on macOS and Windows): `ui.toml`. It is the app's, written

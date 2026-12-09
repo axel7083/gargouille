@@ -420,6 +420,12 @@ impl Background {
         cx.notify();
     }
 
+    /// Whether what can wait is not told now.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.paused(Instant::now())
+    }
+
     /// Whether what can wait is not told at `now`.
     fn paused(&self, now: Instant) -> bool {
         self.paused_until.is_some_and(|until| now < until)

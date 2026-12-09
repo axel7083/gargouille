@@ -13,6 +13,7 @@ mod agents_page;
 mod connection;
 mod feeds;
 mod layout;
+mod notifications_page;
 mod page;
 mod providers;
 mod providers_page;

@@ -3560,6 +3560,118 @@ fn the_desktop_is_asked_again_when_starting_at_login_changes_and_a_refusal_is_ke
     );
 }
 
+// ----- Settings › Notifications -----
+
+/// Opens Settings › Notifications in `window`.
+fn open_notifications(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    click(cx, window, "place-settings");
+    wait_until(cx, window, |window, _| {
+        window.try_find("settings-section-notifications").is_some()
+    });
+    click(cx, window, "settings-section-notifications");
+    wait_until(cx, window, |window, _| window.try_find("notifications-page").is_some());
+}
+
+/// The switch `id` of the Notifications page: whether it is on, whether it can be changed.
+fn switch(window: &Window, id: &str) -> (bool, bool) {
+    let switch = window.find(format!("notifications-switch-{id}"));
+    (switch.checked() == Some(true), switch.disabled() != Some(true))
+}
+
+#[gpui_kit::test]
+fn the_notifications_page_switches_background_mode_login_and_the_tray(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let desktop = Arc::new(FakeDesktop::default());
+    let window = open(cx, setup_on(&dir, &fake, Arc::clone(&desktop)));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_notifications(cx, window);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("notifications-page").role(), Some(Role::Region));
+        assert_eq!(
+            window.find("notifications-switch-keep_running").label(),
+            Some("Keep running when the window is closed")
+        );
+        assert_eq!(switch(window, "keep_running"), (true, true), "asking first shows on");
+        assert_eq!(switch(window, "open_at_login"), (false, true), "opt-in");
+        assert_eq!(
+            switch(window, "start_in_background"),
+            (true, false),
+            "only with open at login"
+        );
+        assert_eq!(switch(window, "tray"), (true, true));
+    })
+    .unwrap();
+    wait_tray(cx, &desktop, |_| true);
+
+    // Background mode off: closing quits.
+    click(cx, window, "notifications-switch-keep_running");
+    let written = || std::fs::read_to_string(dir.0.join("notifications.toml")).unwrap_or_default();
+    assert!(written().contains("on_close = \"quit\""), "{}", written());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(switch(window, "keep_running"), (false, true));
+    })
+    .unwrap();
+
+    // Open at login: the desktop is asked, and start in the background can be changed.
+    click(cx, window, "notifications-switch-open_at_login");
+    wait_grant(cx);
+    assert_eq!(
+        desktop.asked.lock().unwrap().last(),
+        Some(&true),
+        "asked at start, when background mode went off, then to start at login"
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(switch(window, "start_in_background"), (true, true));
+        assert!(!painted(window).contains("Your desktop"), "allowed");
+    })
+    .unwrap();
+
+    // No tray icon.
+    click(cx, window, "notifications-switch-tray");
+    assert!(desktop.menu().is_none(), "the icon went");
+    assert!(written().contains("tray = false"), "{}", written());
+}
+
+#[gpui_kit::test]
+fn the_notifications_page_says_what_the_desktop_refused(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let desktop = Arc::new(FakeDesktop {
+        refuse_background: true,
+        ..FakeDesktop::default()
+    });
+    let window = open(cx, setup_on(&dir, &fake, Arc::clone(&desktop)));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    assert!(!wait_grant(cx).background);
+    open_notifications(cx, window);
+    wait_until(cx, window, |window, _| {
+        said_by(window, "background-refused")
+            .is_some_and(|said| said.starts_with("Your desktop does not let Gargouille run with its window closed"))
+    });
+}
+
+#[gpui_kit::test]
+fn notifications_are_paused_from_the_page(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    open_notifications(cx, window);
+    let items = menu_items(cx, window, "notifications-pause-value");
+    assert_eq!(labels(&items), ["For 1 hour", "For 8 hours"]);
+    click(cx, window, items[0].1.clone());
+    let background = background(cx);
+    assert!(cx.update(|cx| background.read(cx).is_paused()));
+    wait_until(cx, window, |window, _| {
+        window.find("notifications-pause-value").label() == Some("Paused")
+    });
+    let items = menu_items(cx, window, "notifications-pause-value");
+    assert_eq!(labels(&items), ["For 1 hour", "For 8 hours", "Resume notifications"]);
+    click(cx, window, items[2].1.clone());
+    assert!(!cx.update(|cx| background.read(cx).is_paused()));
+}
+
 /// The system notifications posted so far: their titles and bodies.
 fn posted(cx: &mut TestAppContext) -> Vec<(String, String)> {
     cx.run_until_parked();

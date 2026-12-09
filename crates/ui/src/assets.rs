@@ -54,6 +54,9 @@ icon_assets!(
         Plug,
         // An AI provider's row: an endpoint serving models.
         Server,
+        // Reviewing a change: its folders folded all at once, the comments on its files.
+        ChevronsDownUp,
+        MessageSquare,
     ]
 );
 

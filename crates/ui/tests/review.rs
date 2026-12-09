@@ -1,0 +1,156 @@
+//! Reviewing a change in a window: the changed files moved through, folded and marked viewed
+//! from the keyboard and the pointer.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gargouille_ui::{ChangedFile, FileTree, FileTreeEvent, FileTreeState};
+use gpui_kit::component::theme::ThemeMode;
+use gpui_kit::prelude::*;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    Context, ElementId, Entity, SharedString, Subscription, TestAppContext, VisualTestContext, Window, div,
+};
+
+fn init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+}
+
+fn part(id: &'static str, part: impl Into<SharedString>) -> ElementId {
+    ElementId::NamedChild(std::sync::Arc::new(ElementId::from(id)), part.into())
+}
+
+fn click(cx: &mut VisualTestContext, id: ElementId) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    });
+    cx.run_until_parked();
+}
+
+const HARNESS: &str = "tokio/src/runtime/task/harness.rs";
+
+fn tokio() -> Vec<ChangedFile> {
+    vec![
+        ChangedFile::new(HARNESS, 10, 6).comments(1),
+        ChangedFile::new("tokio/src/runtime/task/mod.rs", 1, 0).viewed(true),
+        ChangedFile::new("tokio/src/task/local.rs", 8, 3).comments(5),
+        ChangedFile::new("tokio/tests/task_local_set.rs", 47, 0),
+    ]
+}
+
+struct Files {
+    tree: Entity<FileTreeState>,
+    heard: Rc<RefCell<Vec<FileTreeEvent>>>,
+    _events: Subscription,
+}
+
+impl Render for Files {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(FileTree::new("files", &self.tree).flex_1())
+    }
+}
+
+fn files(cx: &mut TestAppContext) -> (Entity<Files>, &mut VisualTestContext) {
+    init(cx);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let tree = cx.new(|cx| FileTreeState::new(tokio(), cx));
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let log = heard.clone();
+        let events = cx.subscribe(&tree, move |_, _, event: &FileTreeEvent, _| {
+            log.borrow_mut().push(event.clone());
+        });
+        Files {
+            tree,
+            heard,
+            _events: events,
+        }
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+#[gpui_kit::test]
+fn the_tree_is_one_tab_stop_its_arrows_fold_and_enter_opens_a_file(cx: &mut TestAppContext) {
+    let (view, cx) = files(cx);
+    let tree = cx.read(|cx| view.read(cx).tree.clone());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(part("files", "tree")).role(), Some(gpui_kit::Role::Tree));
+        for _ in 0..8 {
+            if window.find(part("files", "tree")).focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+        assert_eq!(
+            window.find(part("files", "tree")).focused(),
+            Some(true),
+            "Tab reaches the tree"
+        );
+    });
+    let selected = |cx: &mut VisualTestContext| cx.read(|cx| tree.read(cx).selected().map(|path| path.to_string()));
+
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected(cx).as_deref(), Some("tokio"));
+    cx.simulate_keystrokes("left");
+    assert_eq!(cx.read(|cx| tree.read(cx).visible_paths().len()), 1, "Left folds");
+    cx.simulate_keystrokes("right right down down");
+    assert_eq!(selected(cx).as_deref(), Some(HARNESS));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let row = window.find(part("files", HARNESS));
+        assert_eq!(row.role(), Some(gpui_kit::Role::TreeItem));
+        assert_eq!(row.selected(), Some(true));
+    });
+
+    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("space");
+    let heard = cx.read(|cx| view.read(cx).heard.borrow().clone());
+    assert_eq!(
+        heard,
+        [
+            FileTreeEvent::Open(HARNESS.into()),
+            FileTreeEvent::Viewed {
+                path: HARNESS.into(),
+                viewed: true,
+            },
+        ]
+    );
+    assert_eq!(cx.read(|cx| tree.read(cx).viewed_count()), 2);
+}
+
+#[gpui_kit::test]
+fn collapse_all_then_expand_all_and_a_box_marks_a_file_viewed(cx: &mut TestAppContext) {
+    let (view, cx) = files(cx);
+    let tree = cx.read(|cx| view.read(cx).tree.clone());
+    click(cx, part("files", "collapse-all"));
+    assert_eq!(cx.read(|cx| tree.read(cx).visible_paths()), ["tokio"]);
+    click(cx, part("files", "expand-all"));
+    assert_eq!(cx.read(|cx| tree.read(cx).visible_paths().len()), 9);
+
+    click(cx, part("files", format!("{HARNESS}/viewed")));
+    let heard = cx.read(|cx| view.read(cx).heard.borrow().clone());
+    assert_eq!(
+        heard,
+        [FileTreeEvent::Viewed {
+            path: HARNESS.into(),
+            viewed: true,
+        }],
+        "the box marks it, without opening it"
+    );
+    click(cx, part("files", HARNESS));
+    assert_eq!(
+        cx.read(|cx| view.read(cx).heard.borrow().last().cloned()),
+        Some(FileTreeEvent::Open(HARNESS.into())),
+        "a click on the row opens it"
+    );
+}

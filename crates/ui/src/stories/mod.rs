@@ -19,6 +19,7 @@ mod actions;
 mod background_mode;
 mod display;
 mod fake;
+mod file_tree;
 mod forms;
 mod frame;
 mod item_panel;
@@ -29,6 +30,7 @@ mod overlays;
 mod panel;
 mod review;
 mod settings;
+mod tokio_8870;
 mod views;
 
 /// One state of one component.
@@ -59,6 +61,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(item_panel::stories());
     stories.extend(settings::stories());
     stories.extend(views::stories());
+    stories.extend(file_tree::stories());
     stories.extend(review::stories());
     stories.extend(background_mode::stories());
     stories

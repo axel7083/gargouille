@@ -23,8 +23,10 @@ pub struct Checkbox {
     style: StyleRefinement,
     id: ElementId,
     label: SharedString,
+    accessible_label: Option<SharedString>,
     checked: Option<bool>,
     disabled: bool,
+    tab_stop: bool,
     size: Option<ControlSize>,
     on_change: Option<ChangeHandler>,
 }
@@ -36,11 +38,28 @@ impl Checkbox {
             style: StyleRefinement::default(),
             id: id.into(),
             label: label.into(),
+            accessible_label: None,
             checked: Some(false),
             disabled: false,
+            tab_stop: true,
             size: None,
             on_change: None,
         }
+    }
+
+    /// What assistive technology reads instead of its label, when the label alone is not enough:
+    /// "Viewed tokio/src/lib.rs" for a "Viewed" box repeated per file.
+    #[must_use]
+    pub fn accessible_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessible_label = Some(label.into());
+        self
+    }
+
+    /// Whether Tab reaches it: off in a row of a list or tree, whose keys reach it instead.
+    #[must_use]
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_stop = tab_stop;
+        self
     }
 
     /// Whether it is checked.
@@ -84,12 +103,14 @@ impl RenderOnce for Checkbox {
         let style = std::mem::take(&mut self.style);
 
         let size = self.size.unwrap_or_else(|| cx.density().size());
+        // No label drawn when it has none (its name then comes from `accessible_label`).
         let mut checkbox = KitCheckbox::new(self.id)
-            .label(self.label.clone())
-            .accessibility_label(self.label)
+            .when(!self.label.is_empty(), |checkbox| checkbox.label(self.label.clone()))
+            .accessibility_label(self.accessible_label.unwrap_or(self.label))
             .checked(self.checked.unwrap_or(false))
             .indeterminate(self.checked.is_none())
             .disabled(self.disabled)
+            .tab_stop(self.tab_stop)
             .with_size(size.content())
             .typography(size.typography());
         if let Some(handler) = self.on_change {

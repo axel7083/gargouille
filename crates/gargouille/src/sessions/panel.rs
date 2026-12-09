@@ -223,6 +223,12 @@ impl SessionPanel {
         &self.composer
     }
 
+    /// Its background work, above its composer.
+    #[must_use]
+    pub fn background(&self) -> &Entity<SessionBackground> {
+        &self.background
+    }
+
     /// What it shows.
     #[must_use]
     pub fn view(&self) -> SessionView {

@@ -8593,6 +8593,14 @@ fn background_work_shows_above_the_composer_folded_and_a_terminal_is_stopped_and
         _ => None,
     });
     assert_eq!(exit.unwrap().1.signal.as_deref(), Some("SIGTERM"));
+    let panel = session_panel(cx, &workspace, key);
+    cx.update(|cx| {
+        assert_eq!(
+            panel.read(cx).background().read(cx).outputs_open(),
+            0,
+            "the output of a terminal no longer listed is let go"
+        );
+    });
 
     // The tool call cancelled too: nothing runs, nothing shows.
     cx.update_window(window, |_, window, cx| {
@@ -8619,6 +8627,43 @@ fn no_background_work_shows_no_strip(cx: &mut TestAppContext) {
         model.read(cx).background().is_some_and(<[_]>::is_empty)
     });
     assert!(!shown(cx, window, "session-background"), "nothing runs");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let conversation = window.find("session-conversation").bounds();
+        let composer = window.find("session-composer").bounds();
+        assert_eq!(
+            composer.origin.y,
+            conversation.origin.y + conversation.size.height,
+            "no gap left above the composer"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn stop_clicked_twice_cancels_once(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &["--protocol", "2"]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+
+    send(cx, window, &workspace, key, "background-tool");
+    assert_eq!(background_item(cx, window, "background-tool-watch-1"), "Watch the logs");
+    // A second click while the first cancel is on its way: the agent is asked once (asked
+    // twice, it refuses the second, the item being cancelled already).
+    cx.update_window(window, |_, window, cx| {
+        window.click(child("background-tool-watch-1", "stop"), cx);
+        window.click(child("background-tool-watch-1", "stop"), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-background").is_none());
+    send(cx, window, &workspace, key, "hello");
+    wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
+    assert!(
+        !shown(cx, window, "session-background-problem"),
+        "no refusal of a second cancel"
+    );
 }
 
 #[gpui_kit::test]

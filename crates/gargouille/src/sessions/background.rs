@@ -147,18 +147,25 @@ impl SessionBackground {
         }
     }
 
+    /// How many terminals' outputs are open.
+    #[must_use]
+    pub fn outputs_open(&self) -> usize {
+        self.outputs.len()
+    }
+
     /// Opens or folds its strip.
     pub fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.open = open;
         cx.notify();
     }
 
-    /// The session changed: open outputs that grew are read again.
+    /// The session changed: open outputs that grew are read again, those of terminals no longer
+    /// listed let go.
     fn model_changed(&mut self, cx: &mut Context<Self>) {
         let open: Vec<i64> = self.outputs.keys().copied().collect();
         for seq in open {
             let Some(terminal) = self.terminal(seq, cx) else {
-                // No longer listed: nothing more to show.
+                // No longer listed: nothing more to show, nor to keep.
                 self.outputs.remove(&seq);
                 continue;
             };
@@ -171,13 +178,12 @@ impl SessionBackground {
         cx.notify();
     }
 
-    /// The terminal at entry `seq`, as last read.
+    /// The terminal at entry `seq`, as last read, while the background list names it.
     fn terminal(&self, seq: i64, cx: &Context<Self>) -> Option<Terminal> {
-        let model = self.model.read(cx);
-        model
+        self.model
+            .read(cx)
             .background_entries()
             .iter()
-            .chain(model.entries())
             .find(|entry| entry.seq == seq)
             .and_then(|entry| match &entry.entry {
                 Entry::Terminal(terminal) => Some(terminal.clone()),
@@ -250,15 +256,21 @@ impl SessionBackground {
         cx.notify();
     }
 
-    /// Cancels tool call `id` of the session on its own.
+    /// Cancels tool call `id` of the session on its own; once, while its cancel is on its way.
     pub fn cancel_tool_call(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.cancelling.contains_key(&format!("tool:{id}")) {
+            return;
+        }
         let key = self.model.read(cx).key();
         let call = self.engine.cancel_tool_call(key, id.to_owned());
         self.cancelling(format!("tool:{id}"), call, cx);
     }
 
-    /// Stops terminal `id` of the session.
+    /// Stops terminal `id` of the session; once, while its cancel is on its way.
     pub fn cancel_terminal(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.cancelling.contains_key(&format!("terminal:{id}")) {
+            return;
+        }
         let key = self.model.read(cx).key();
         let call = self.engine.cancel_terminal(key, id.to_owned());
         self.cancelling(format!("terminal:{id}"), call, cx);
@@ -505,6 +517,10 @@ impl Render for SessionBackground {
             strip = strip.task(shown.task);
             outputs.extend(shown.output);
         }
+        if listed.is_empty() && self.error.is_none() {
+            // Nothing to say: no room taken either (no gap above the composer).
+            return gpui_kit::Empty.into_any_element();
+        }
         let open = self.open;
         div()
             .flex()
@@ -522,6 +538,7 @@ impl Render for SessionBackground {
                     .aria_label(error.clone())
                     .child(Alert::new("session-background-alert", AlertVariant::Destructive, error))
             }))
+            .into_any_element()
     }
 }
 

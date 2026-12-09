@@ -64,7 +64,7 @@ impl AgentsFile {
     }
 
     /// Adds `agent`, or replaces the file's agent with its id where it is (its comments stay, and
-    /// so does its `provider`: [`AgentsFile::set_provider`] changes it). An id of a built-in agent
+    /// so do its `provider`, which [`AgentsFile::set_provider`] changes, and its `system_prompt`). An id of a built-in agent
     /// replaces that one.
     ///
     /// # Errors
@@ -94,8 +94,10 @@ impl AgentsFile {
                 match index.and_then(|index| tables.get_mut(index)) {
                     Some(existing) => {
                         let decor = existing.decor().clone();
-                        if let Some(provider) = existing.get("provider") {
-                            table.insert("provider", provider.clone());
+                        for kept in ["provider", "system_prompt"] {
+                            if let Some(item) = existing.get(kept) {
+                                table.insert(kept, item.clone());
+                            }
                         }
                         *existing = table;
                         *existing.decor_mut() = decor;
@@ -205,6 +207,7 @@ impl AgentsFile {
                 && builtin.command == agent.command
                 && builtin.args == agent.args
                 && builtin.env == agent.env
+                && builtin.system_prompt == agent.system_prompt
         });
         if same {
             tables.remove(index);
@@ -385,6 +388,35 @@ mod tests {
         let config = file.config().unwrap();
         assert_eq!(config.default.as_deref(), Some("mine"));
         assert_eq!(config.agent("mine").unwrap().command, "/opt/mine/agent");
+    }
+
+    #[test]
+    fn an_agents_system_prompt_is_kept_when_it_changes_and_keeps_a_built_in_one_written() {
+        let dir = TempDir::new();
+        let path = dir.0.join("agents.toml");
+        std::fs::write(
+            &path,
+            "version = 1\n[[agent]]\nid = \"mine\"\nname = \"Mine\"\ncommand = \"/opt/mine/agent\"\nsystem_prompt = \"Be brief.\"\n\n[[agent]]\nid = \"claude\"\nname = \"Claude\"\ncommand = \"claude-agent-acp\"\nenv = { CLAUDE_CODE_ENABLE_TODO_TOOLS = \"1\" }\nsystem_prompt = \"Answer in French.\"\nprovider = \"company\"\n",
+        )
+        .unwrap();
+        let mut file = AgentsFile::open(&path).unwrap();
+        file.set_agent(&NewAgent {
+            name: "Mine, renamed".into(),
+            ..mine()
+        })
+        .unwrap();
+        // Back to its own sign-in, the built-in agent stays written: it has a system prompt.
+        file.set_provider("claude", None).unwrap();
+        let config = file.config().unwrap();
+        assert_eq!(
+            config.agent("mine").unwrap().system_prompt.as_deref(),
+            Some("Be brief.")
+        );
+        let claude = config.agent("claude").unwrap();
+        assert_eq!(
+            (claude.provider.as_deref(), claude.system_prompt.as_deref()),
+            (None, Some("Answer in French."))
+        );
     }
 
     #[test]

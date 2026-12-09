@@ -177,6 +177,9 @@ pub struct Options {
     pub speaks: Speaks,
     /// Its sign-in state and LLM providers.
     pub auth: Auth,
+    /// When set, each prompt it receives is appended to this file whole, its blocks as ACP JSON on
+    /// one line (`--prompts-to <file>`): what a client sent, for a test to read.
+    pub prompts_to: Option<PathBuf>,
 }
 
 #[cfg(test)]
@@ -302,6 +305,7 @@ where
 pub(crate) fn v1_agent(options: Options) -> impl ConnectTo<Client> {
     let advertised = options.sessions;
     let takes = options.prompt;
+    let prompts_to = options.prompts_to;
     let opened = Arc::new(Opened::new(
         options.session_config,
         options.at_config,
@@ -457,6 +461,9 @@ pub(crate) fn v1_agent(options: Options) -> impl ConnectTo<Client> {
                     return responder.respond_with_error(SchemaError::session_not_found(request.session_id).into());
                 }
                 opened.prompted(&request);
+                if let Some(file) = &prompts_to {
+                    record_prompt(file, &request.prompt);
+                }
                 if let Err(refused) = refuse_content(&request.prompt, takes) {
                     return responder.respond_with_error(agent_client_protocol::Error::invalid_params().data(refused));
                 }
@@ -863,6 +870,20 @@ impl Opened {
 
 fn paths(paths: &[PathBuf]) -> Vec<String> {
     paths.iter().map(|path| path.display().to_string()).collect()
+}
+
+/// Appends `prompt`, whole, to `file`: its blocks as ACP JSON, on one line.
+fn record_prompt(file: &std::path::Path, prompt: &[ContentBlock]) {
+    use std::io::Write as _;
+    let line = serde_json::to_string(prompt).unwrap_or_default();
+    let appended = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .and_then(|mut file| writeln!(file, "{line}"));
+    if let Err(error) = appended {
+        eprintln!("fake-agent: cannot write {}: {error}", file.display());
+    }
 }
 
 /// A system prompt's text, its blocks joined.

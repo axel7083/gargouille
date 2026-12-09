@@ -690,7 +690,9 @@ impl Shell {
     }
 
     /// Sends `prompt`, the first message, in item `key`'s conversation, with the items the agent
-    /// reads (and those it mentions) as links to their pages; the start's field is emptied.
+    /// reads (and those it mentions): links to their pages, and the items themselves when the
+    /// agent takes them ([`Engine::item_context`](gargouille_engine::Engine::item_context)); the
+    /// start's field is emptied.
     fn send_first(&mut self, key: &ItemKey, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
         let engine = Arc::clone(self.bridge.read(cx).engine());
         let Some(tab) = self.item_tab(key) else { return };
@@ -709,26 +711,16 @@ impl Shell {
                 items.push(item.clone());
             }
         }
-        let panel = conversation.panel.clone();
+        let (panel, session) = (conversation.panel.clone(), conversation.key);
         tab.sending = Some(cx.spawn(async move |_, cx| {
-            let mut blocks = vec![PromptContent::Text(prompt.text)];
-            for item in items {
-                // Read from the store: what the source said of it last.
-                let Ok(Some(view)) = engine.item(item.clone()).await else {
-                    continue;
-                };
-                let found = &view.row.item;
-                if let Some(url) = crate::item::web_url(&found.url) {
-                    blocks.push(PromptContent::ResourceLink {
-                        uri: url.to_string(),
-                        name: engine.reference(&item),
-                        mime_type: None,
-                        title: Some(found.title.clone()),
-                        description: None,
-                        size: None,
-                    });
-                }
-            }
+            // Each item's page, and the item itself when the agent takes embedded context.
+            let context = engine.item_context(session, items).await.unwrap_or_else(|error| {
+                tracing::warn!(%session, "cannot give the agent its items: {error}");
+                Vec::new()
+            });
+            let blocks = std::iter::once(PromptContent::Text(prompt.text))
+                .chain(context)
+                .collect();
             panel.update(cx, |panel, cx| panel.send_prompt(blocks, cx));
         }));
     }

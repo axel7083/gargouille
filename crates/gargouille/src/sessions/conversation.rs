@@ -184,8 +184,8 @@ fn row_of(entry: &TranscriptEntry, forms: &HashMap<RequestId, Entity<QuestionFor
             role, text, content, ..
         } => {
             let mut shown = text.clone();
-            // The items given, as chips under it; what else a prompt held besides text, named:
-            // its payload is read apart.
+            // The items given, as chips under it (an item embedded with its link is that chip);
+            // what else a prompt held besides text, named: its payload is read apart.
             let links: Vec<(SharedString, SharedString)> = content
                 .iter()
                 .filter_map(|block| match block {
@@ -197,7 +197,11 @@ fn row_of(entry: &TranscriptEntry, forms: &HashMap<RequestId, Entity<QuestionFor
                 .collect();
             for named in content
                 .iter()
-                .filter(|block| !matches!(block, PromptBlock::ResourceLink { .. }))
+                .filter(|block| match block {
+                    PromptBlock::ResourceLink { .. } => false,
+                    PromptBlock::Resource { uri, .. } => !links.iter().any(|(_, link)| link.as_ref() == uri.as_str()),
+                    _ => true,
+                })
                 .filter_map(block_name)
             {
                 shown.push_str("\n\n_");
@@ -693,6 +697,45 @@ mod tests {
         let rows = rows(&entries, false, false, false, &HashMap::new());
         assert_eq!(rows.len(), 3);
         assert!(matches!(&rows[1], ConvRow::Trace { seq: 2, steps, running: false } if steps.len() == 3));
+    }
+
+    #[test]
+    fn an_item_embedded_with_its_link_is_its_chip_and_another_resource_is_named() {
+        let page = "https://example.com/acme/widget/pull/1";
+        let resource = |uri: &str| PromptBlock::Resource {
+            uri: uri.into(),
+            mime_type: Some("text/markdown".into()),
+            text: true,
+            bytes: 10,
+        };
+        let sent = entry(
+            1,
+            Entry::Message {
+                role: MessageRole::User,
+                id: None,
+                text: "look".into(),
+                content: vec![
+                    PromptBlock::Text("look".into()),
+                    PromptBlock::ResourceLink {
+                        uri: page.into(),
+                        name: "acme/widget#1".into(),
+                        mime_type: None,
+                        title: None,
+                        description: None,
+                        size: None,
+                    },
+                    resource(page),
+                    resource("file:///notes.md"),
+                ],
+            },
+        );
+        let rows = rows(&[sent], false, false, false, &HashMap::new());
+        let ConvRow::User { text, links, .. } = &rows[0] else {
+            panic!("{rows:?}");
+        };
+        assert_eq!(links.len(), 1);
+        assert!(!text.contains(page), "{text}");
+        assert!(text.contains("file:///notes.md"), "{text}");
     }
 
     #[test]

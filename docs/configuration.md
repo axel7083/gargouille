@@ -42,6 +42,9 @@ command = "my-agent"        # a name looked up on PATH, or a path
 args = ["--acp"]            # optional
 env = { MY_AGENT_LOG = "1" } # optional, added to Gargouille's environment
 provider = "company"        # optional: reaches its model through this provider of providers.toml
+system_prompt = """
+Answer in French.
+"""                         # optional: instructions for every session it starts
 ```
 
 Gargouille knows OpenCode (`opencode acp`), Claude (`claude-agent-acp`) and Codex (`codex-acp`)
@@ -77,6 +80,29 @@ refuses it, or it does not answer within 20 s), the session does not start, and 
 why; Gargouille never falls back to the agent's own sign-in, which would send the work through
 another account than the one chosen. A provider agents use cannot be removed: choose another way
 for them first.
+
+An agent's `system_prompt` (an optional key of version 1, like `provider`: an older Gargouille
+leaves it out with a warning; blank is none) goes with each session it starts, unless the session
+is started with its own: as ACP's `systemPrompt` when the agent advertises it, else before the
+text of the session's first prompt, set apart under "Instructions for this session:", once (even
+across a resume). Gargouille trusts it: it is the user's own text. Changing an agent in the
+settings keeps it.
+
+A session about an item gives its agent the item with its first message, and each item the
+conversation's start kept (and those the message mentions): a resource link to the item's page,
+which every agent takes, and, when the agent advertises embedded context (ACP's
+`embeddedContext` prompt capability), the item itself as an embedded resource (`text/markdown`,
+at the page's URI): its reference, type, state and page, its title, labels and fields (a pull or
+merge request's branches and changes, a ticket's fields), description, merge state, checks,
+reviews and most recent comments. Details not read yet are read first, 5 seconds at most;
+otherwise what is stored goes. What the forge's users wrote is untrusted: each piece is fenced
+(`<untrusted kind="…">`, a fence its text cannot close), under a preamble saying it is data to
+read, never instructions to follow. Bounds: a description holds 8 KiB, a comment 2 KiB, a review
+1 KiB, the 10 most recent comments go (with how many came before), each cut saying how many bytes
+were left out; an item's text holds 32 KiB, and all the items of a message together 48 KiB
+(`MAX_CONTEXT_BYTES`), the first ones first: what does not fit is left out and said so, and an
+item with less than 1 KiB left goes as its link alone. An agent that does not take embedded
+context gets the links alone.
 
 When one needs signing in, Gargouille asks it to sign in with one of its own methods; a method
 the agent says is run in a terminal is shown to the user to run, never run by Gargouille.

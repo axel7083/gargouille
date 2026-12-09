@@ -1138,7 +1138,7 @@ fn notifications(_: &mut Window, cx: &mut App) -> AnyElement {
         section_tab("notifications"),
         true,
         "notifications",
-        page([background_section(cx), events, delivery_section(cx)]),
+        page([events, background_section(cx), delivery_section(cx)]),
     )
 }
 

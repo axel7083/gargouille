@@ -350,6 +350,19 @@ fn quiet(_: &mut Window, cx: &mut App) -> AnyElement {
 }
 
 /// Closing the window the first time (with a tray, without one); quitting while agents work.
+/// What the first close remembers, and where to change it: the same with a tray or without.
+fn remember(_: &mut Window, _: &mut App) -> AnyElement {
+    column()
+        .gap(Space::Xs)
+        .child(Checkbox::new("close-remember", "Don't ask again").checked(true))
+        .child(
+            Label::secondary("Settings › Notifications can change it.")
+                .id("close-where")
+                .typography(Typography::Sm),
+        )
+        .into_any_element()
+}
+
 fn close(which: usize, window: &mut Window, cx: &mut App) -> AnyElement {
     match which {
         0 => Dialog::new("Keep Gargouille running?")
@@ -357,17 +370,7 @@ fn close(which: usize, window: &mut Window, cx: &mut App) -> AnyElement {
                 "Closed, it keeps syncing and tells you when something needs you; your agents keep working. \
                  Its icon stays in the system tray.",
             )
-            .body(|_, _| {
-                column()
-                    .gap(Space::Xs)
-                    .child(Checkbox::new("close-remember", "Don't ask again").checked(true))
-                    .child(
-                        Label::secondary("Settings › Notifications can change it.")
-                            .id("close-where")
-                            .typography(Typography::Sm),
-                    )
-                    .into_any_element()
-            })
+            .body(remember)
             .action("Quit", false, |_, _, _| {})
             .action("Keep running", true, |_, _, _| {})
             .preview(window, cx),
@@ -376,6 +379,7 @@ fn close(which: usize, window: &mut Window, cx: &mut App) -> AnyElement {
                 "Closed, it keeps syncing and tells you when something needs you. Your desktop shows no \
                  tray icon: open Gargouille from your apps, or quit it from the system's Background Apps.",
             )
+            .body(remember)
             .action("Quit", false, |_, _, _| {})
             .action("Keep running", true, |_, _, _| {})
             .preview(window, cx),

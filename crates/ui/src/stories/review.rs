@@ -26,8 +26,8 @@ use crate::samples;
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    Button, ButtonVariant, Checkbox, Comment, Document, DocumentHead, ItemMark, Label, Markdown, Progress, RadioGroup,
-    RelativeTime, SidePanel, Tab, TabBar, TabVariant, Tag, TagVariant, Textarea, TextareaState,
+    Button, ButtonVariant, Checkbox, Comment, Document, DocumentHead, IconName, ItemMark, Label, Markdown, Progress,
+    RadioGroup, RelativeTime, SidePanel, Tab, TabBar, TabVariant, Tag, TagVariant, Textarea, TextareaState,
 };
 
 /// A part of `id`.
@@ -56,25 +56,21 @@ pub(super) fn stories() -> Vec<Story> {
     ]
 }
 
-/// The open tabs: the pull request first.
-fn tabs(review_tab: bool) -> TabBar {
+/// The open tabs: the pull request, its review (open), the issue it fixes.
+fn tabs() -> TabBar {
     let pr = || ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB).into_any_element();
     let bar = TabBar::new("tabs").variant(TabVariant::Editor).tab(
         Tab::new(REFERENCE)
             .leading(move |_, _| pr())
             .on_close("Close tokio-rs/tokio#8870", |_, _, _| {}),
     );
-    let bar = if review_tab {
-        bar.tab(
-            Tab::new("Review · tokio#8870")
-                .icon(IconName::FileDiff)
-                .on_close("Close the review", |_, _, _| {}),
-        )
-        .selected(1)
-    } else {
-        bar.selected(0)
-    };
     bar.tab(
+        Tab::new("Review · tokio#8870")
+            .icon(IconName::FileDiff)
+            .on_close("Close the review", |_, _, _| {}),
+    )
+    .selected(1)
+    .tab(
         Tab::new("tokio-rs/tokio#8866")
             .leading(|_, _| ItemMark::new(ItemType::Issue, ItemState::Closed, samples::GITHUB).into_any_element())
             .on_close("Close tokio-rs/tokio#8866", |_, _, _| {}),
@@ -83,8 +79,8 @@ fn tabs(review_tab: bool) -> TabBar {
 }
 
 /// The head: the tabs, where the pull request lives, and what follows.
-fn head(review_tab: bool, trailing: Vec<AnyElement>) -> DocumentHead {
-    let head = DocumentHead::new("head", tabs(review_tab))
+fn head(trailing: Vec<AnyElement>) -> DocumentHead {
+    let head = DocumentHead::new("head", tabs())
         .part(crate::SourceMark::new("ctx-mark", samples::GITHUB), "tokio-rs/tokio")
         .part(Icon::new(IconName::GitBranch), "fix-8866 → master");
     trailing.into_iter().fold(head, DocumentHead::trailing)
@@ -218,7 +214,7 @@ fn changes(key: &'static str, mode: DiffMode, window: &mut Window, cx: &mut App)
         .on_add_annotation(|_, _, _| {})
 }
 
-/// A file of the list: viewed or not, its comments, its counts.
+/// A file of the tree: viewed or not, its comments, its counts.
 #[expect(clippy::too_many_arguments, reason = "a mockup's row of literal data")]
 fn file_row(
     id: &'static str,
@@ -228,12 +224,10 @@ fn file_row(
     comments: usize,
     viewed: bool,
     selected: bool,
-    tree: bool,
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
     let name = path.rsplit('/').next().unwrap_or(path);
-    let dir = path.strip_suffix(name).unwrap_or("");
     line()
         .id(id)
         .gap_x(Space::Sm)
@@ -242,26 +236,11 @@ fn file_row(
         .rounded(Radius::Md.get(cx))
         .when(selected, |row| row.bg(theme.list_active))
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(Space::Xs)
-                .child(
-                    Checkbox::new(sub(id, "viewed"), name)
-                        .size(ControlSize::Sm)
-                        .checked(viewed),
-                )
-                .when(!tree, |row| {
-                    row.child(
-                        Label::new(dir.trim_end_matches('/'))
-                            .id(sub(id, "dir"))
-                            .typography(Typography::Xs)
-                            .muted(true)
-                            .truncate(),
-                    )
-                }),
+            div().flex_1().min_w_0().flex().items_center().gap(Space::Xs).child(
+                Checkbox::new(sub(id, "viewed"), name)
+                    .size(ControlSize::Sm)
+                    .checked(viewed),
+            ),
         )
         .when(comments > 0, |row| {
             row.child(
@@ -314,31 +293,20 @@ fn folder(id: &'static str, path: &'static str, depth: f32, cx: &App) -> Statefu
         .child(Label::new(path).id(sub(id, "name")).typography(Typography::Sm))
 }
 
-/// The pull request's four files, with what you have seen of them: as a list, or as a tree.
-fn files(tree: bool, cx: &App) -> Div {
+/// The pull request's four files, with what you have seen of them, as a tree (a list is the
+/// switch's other choice).
+fn files(cx: &App) -> Div {
     let indent = |row: Stateful<Div>, depth: f32| row.pl(gpui_kit::rems(0.5 + depth));
-    let rows = if tree {
-        column()
-            .pt(Space::Xs)
-            .child(folder("d-tokio", "tokio", 0., cx))
-            .child(folder("d-task", "src/runtime/task", 1., cx))
-            .child(indent(
-                file_row("f-harness", HARNESS, 10, 6, 1, false, true, true, cx),
-                2.,
-            ))
-            .child(indent(file_row("f-mod", MOD, 1, 0, 0, true, false, true, cx), 2.))
-            .child(folder("d-local", "src/task", 1., cx))
-            .child(indent(file_row("f-local", LOCAL, 8, 3, 5, false, false, true, cx), 2.))
-            .child(folder("d-tests", "tests", 1., cx))
-            .child(indent(file_row("f-test", TEST, 47, 0, 0, false, false, true, cx), 2.))
-    } else {
-        column()
-            .pt(Space::Xs)
-            .child(file_row("f-harness", HARNESS, 10, 6, 1, false, true, false, cx))
-            .child(file_row("f-mod", MOD, 1, 0, 0, true, false, false, cx))
-            .child(file_row("f-local", LOCAL, 8, 3, 5, false, false, false, cx))
-            .child(file_row("f-test", TEST, 47, 0, 0, false, false, false, cx))
-    };
+    let rows = column()
+        .pt(Space::Xs)
+        .child(folder("d-tokio", "tokio", 0., cx))
+        .child(folder("d-task", "src/runtime/task", 1., cx))
+        .child(indent(file_row("f-harness", HARNESS, 10, 6, 1, false, true, cx), 2.))
+        .child(indent(file_row("f-mod", MOD, 1, 0, 0, true, false, cx), 2.))
+        .child(folder("d-local", "src/task", 1., cx))
+        .child(indent(file_row("f-local", LOCAL, 8, 3, 5, false, false, cx), 2.))
+        .child(folder("d-tests", "tests", 1., cx))
+        .child(indent(file_row("f-test", TEST, 47, 0, 0, false, false, cx), 2.));
     column()
         .gap(Space::Xs)
         .child(
@@ -350,15 +318,13 @@ fn files(tree: bool, cx: &App) -> Div {
                         .flex_1(),
                 )
                 .child(Label::secondary("1 of 4 viewed").id("files-viewed"))
-                .when(tree, |line| {
-                    line.child(
-                        TabBar::new("files-as")
-                            .variant(TabVariant::Segmented)
-                            .tab(Tab::new("List").icon(IconName::List))
-                            .tab(Tab::new("Tree").icon(IconName::FolderTree))
-                            .selected(1),
-                    )
-                })
+                .child(
+                    TabBar::new("files-as")
+                        .variant(TabVariant::Segmented)
+                        .tab(Tab::new("List").icon(IconName::List))
+                        .tab(Tab::new("Tree").icon(IconName::FolderTree))
+                        .selected(1),
+                )
                 .child(tool("files-collapse", IconName::ChevronsDownUp, "Collapse all")),
         )
         .child(Progress::new("files-progress", "Files viewed").value(25.))
@@ -366,7 +332,7 @@ fn files(tree: bool, cx: &App) -> Div {
 }
 
 /// The review you are writing: its pending comments, a summary, your verdict.
-fn your_review(window: &mut Window, cx: &mut App, with_list: bool) -> Div {
+fn your_review(window: &mut Window, cx: &mut App) -> Div {
     let summary = window.use_keyed_state("review-summary", cx, |window, cx| {
         TextareaState::new(window, cx)
             .placeholder("Leave a summary (optional)")
@@ -388,25 +354,23 @@ fn your_review(window: &mut Window, cx: &mut App, with_list: bool) -> Div {
                         .size(ControlSize::Sm),
                 ),
         )
-        .when(with_list, |review| {
-            review.child(
-                column().gap(Space::Xxs).child(
-                    line()
-                        .gap_x(Space::Xs)
-                        .child(Icon::new(IconName::MessageSquare).size(px(12.)))
-                        .child(
-                            Label::new("harness.rs:87")
-                                .id("pending-at")
-                                .typography(Typography::Mono),
-                        )
-                        .child(
-                            Label::secondary("Could DropRef live beside RawTask…")
-                                .id("pending-text")
-                                .truncate(),
-                        ),
-                ),
-            )
-        })
+        .child(
+            column().gap(Space::Xxs).child(
+                line()
+                    .gap_x(Space::Xs)
+                    .child(Icon::new(IconName::MessageSquare).size(px(12.)))
+                    .child(
+                        Label::new("harness.rs:87")
+                            .id("pending-at")
+                            .typography(Typography::Mono),
+                    )
+                    .child(
+                        Label::secondary("Could DropRef live beside RawTask…")
+                            .id("pending-text")
+                            .truncate(),
+                    ),
+            ),
+        )
         .child(Textarea::new("review-summary-box", &summary, "Summary"))
         .child(
             RadioGroup::new("review-verdict", "Verdict")
@@ -485,7 +449,7 @@ fn commits_menu(cx: &App) -> Stateful<Div> {
                 .py(Space::Xs)
                 .pl(gpui_kit::rems(1.75))
                 .child(Label::new("Since your last review").id("commits-since-label").flex_1())
-                .child(Label::secondary("1 commit · 5 Dec").id("commits-since-count")),
+                .child(Label::secondary("1 commit · 4 Dec").id("commits-since-count")),
         )
         .child(crate::Separator::horizontal())
         .child(
@@ -551,7 +515,7 @@ fn review_tab(commits_open: bool, window: &mut Window, cx: &mut App) -> AnyEleme
             .border_color(theme.border)
             .bg(theme.popover)
             .shadow_lg()
-            .child(your_review(window, cx, true))
+            .child(your_review(window, cx))
     };
     let mode = TabBar::new("diff-mode")
         .variant(TabVariant::Segmented)
@@ -560,14 +524,11 @@ fn review_tab(commits_open: bool, window: &mut Window, cx: &mut App) -> AnyEleme
         .selected(1);
     let center = Document::new("review-b", "Review")
         .wide(true)
-        .head(head(
-            true,
-            vec![
-                commits.into_any_element(),
-                mode.into_any_element(),
-                finish.into_any_element(),
-            ],
-        ))
+        .head(head(vec![
+            commits.into_any_element(),
+            mode.into_any_element(),
+            finish.into_any_element(),
+        ]))
         .child(
             div()
                 .flex_1()
@@ -580,7 +541,7 @@ fn review_tab(commits_open: bool, window: &mut Window, cx: &mut App) -> AnyEleme
                         .p(Space::Md)
                         .border_r_1()
                         .border_color(theme.border)
-                        .child(files(true, cx)),
+                        .child(files(cx)),
                 )
                 .child(div().flex_1().min_w_0().h_full().child(diff)),
         );
@@ -632,5 +593,3 @@ fn inbox() -> SidePanel {
         .header(panel("inbox-header", "Inbox", Some(4), &[], false))
         .child(list)
 }
-
-use crate::IconName;

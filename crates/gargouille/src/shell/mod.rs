@@ -408,6 +408,12 @@ impl Shell {
         self.tabs.active().and_then(OpenTab::settings)
     }
 
+    /// The bridge to the engine: what the views read.
+    #[must_use]
+    pub fn bridge(&self) -> &Entity<Bridge> {
+        &self.bridge
+    }
+
     /// The inbox's list.
     #[must_use]
     pub fn inbox(&self) -> &Entity<InboxView> {

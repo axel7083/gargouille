@@ -1091,11 +1091,30 @@ fn follow_agent_events(engine: &Engine, cx: &mut Context<Bridge>) -> Task<()> {
                 } else {
                     Vec::new()
                 };
-                (stale, Arc::clone(&bridge.engine))
+                // Their closing may be among what was missed too: every session's requests still
+                // counted are read again, whatever it told since.
+                let asked: HashMap<SessionKey, Vec<RequestId>> = if missed {
+                    bridge
+                        .asking
+                        .iter()
+                        .fold(HashMap::new(), |mut asked, (request, session)| {
+                            asked.entry(*session).or_insert_with(Vec::new).push(*request);
+                            asked
+                        })
+                } else {
+                    HashMap::new()
+                };
+                (stale, asked, Arc::clone(&bridge.engine))
             });
-            let Ok((stale, engine)) = applied else { return };
+            let Ok((stale, asked, engine)) = applied else { return };
             for (session, was) in stale {
                 let Ok(read) = bridge.update(cx, |_, cx| resync_state(&engine, session, was, cx)) else {
+                    return;
+                };
+                read.await;
+            }
+            for (session, requests) in asked {
+                let Ok(read) = bridge.update(cx, |_, cx| resync_asking(&engine, session, requests, cx)) else {
                     return;
                 };
                 read.await;
@@ -1140,6 +1159,41 @@ fn resync_state(engine: &Engine, session: SessionKey, was: SessionState, cx: &mu
                 bridge.set_state(session, state, cx);
                 let states = &bridge.states;
                 bridge.sessions.update(cx, |list, cx| list.states_changed(states, cx));
+            }
+        });
+    })
+}
+
+/// Reads again what session `session` asked (`requests`, counted when its events were missed):
+/// those its transcript says are answered or closed are no longer counted. One it does not show
+/// so (not written yet, or out of the page read) stays, until it closes or its turn ends.
+fn resync_asking(engine: &Engine, session: SessionKey, requests: Vec<RequestId>, cx: &mut Context<Bridge>) -> Task<()> {
+    use gargouille_model::agent::Entry;
+
+    let read = engine.session_window(session, Window::Last(TRANSCRIPT_PAGE));
+    cx.spawn(async move |bridge, cx| {
+        let Ok(Some(transcript)) = read.await else { return };
+        let over: HashSet<RequestId> = transcript
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.entry {
+                Entry::Permission {
+                    request,
+                    answer,
+                    closed,
+                    ..
+                } if answer.is_some() || closed.is_some() => Some(request.id),
+                Entry::Question {
+                    question,
+                    answer,
+                    closed,
+                } if answer.is_some() || closed.is_some() => Some(question.id),
+                _ => None,
+            })
+            .collect();
+        let _ = bridge.update(cx, |bridge, cx| {
+            for request in requests.into_iter().filter(|request| over.contains(request)) {
+                bridge.apply_request(Request::Closed(request), cx);
             }
         });
     })

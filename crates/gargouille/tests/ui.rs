@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use gargouille::state::{LiveQuery, Row, SessionModel};
+use gargouille::state::{Interrupt, LiveQuery, Row, SessionModel};
 use gargouille::{CloseTab, NextTab, OpenSettings, Quit, Setup, Vault, Workspace};
 use gargouille_engine::{Connect, TokenStore};
 use gargouille_model::agent::SessionKey;
@@ -1600,6 +1600,18 @@ fn title(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
         .unwrap_or_default()
 }
 
+/// Waits until the window's title is `expected`.
+#[track_caller]
+fn wait_title(cx: &mut TestAppContext, window: AnyWindowHandle, expected: &str) {
+    for _ in 0..500 {
+        if title(cx, window) == expected {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the title stays {:?}, not {expected:?}", title(cx, window));
+}
+
 /// The user clicks the last system notification posted.
 fn click_posted(cx: &mut TestAppContext) {
     let tag = cx
@@ -1619,6 +1631,29 @@ fn fresh_entry(fake: &Fake, number: u64) {
     fake.entries.lock().unwrap().push(fresh);
 }
 
+/// What the bridge tells the window from now on.
+fn interrupts(
+    cx: &mut TestAppContext,
+    workspace: &gpui_kit::Entity<Workspace>,
+) -> std::rc::Rc<std::cell::RefCell<Vec<Interrupt>>> {
+    let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let keep = std::rc::Rc::clone(&told);
+    cx.update(|cx| {
+        let bridge = workspace
+            .read(cx)
+            .shell()
+            .expect("the engine runs")
+            .read(cx)
+            .bridge()
+            .clone();
+        cx.subscribe(&bridge, move |_, interrupt: &Interrupt, _| {
+            keep.borrow_mut().push(interrupt.clone());
+        })
+        .detach();
+    });
+    told
+}
+
 /// Reads the sources now.
 fn read_now(cx: &mut TestAppContext, workspace: &gpui_kit::Entity<Workspace>) {
     cx.update(|cx| workspace.read(cx).engine().expect("the engine runs").sync_now());
@@ -1631,11 +1666,17 @@ fn a_new_item_that_needs_me_is_not_told_while_i_am_in_the_window(cx: &mut TestAp
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
     assert_eq!(title(cx, window), "Gargouille", "nothing needs me yet");
 
+    let told = interrupts(cx, &workspace);
     fresh_entry(&fake, 4);
     read_now(cx, &workspace);
     // The inbox shows it, and the title counts it.
     wait_until(cx, window, |window, _| window.try_find(row_id(4)).is_some());
-    settle(cx);
+    // The bridge told the window about it: the window chose not to tell the system.
+    wait_until(cx, window, |_, _| {
+        told.borrow()
+            .iter()
+            .any(|told| matches!(told, Interrupt::Item { key, .. } if *key == crate::key(4)))
+    });
     assert_eq!(posted(cx), Vec::<(String, String)>::new(), "nothing goes to the system");
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -1692,8 +1733,8 @@ fn an_agents_permission_while_i_am_in_the_window_is_counted_not_told(cx: &mut Te
 
     send(cx, window, &workspace, key, "permission");
     let (seq, _) = permission_request(cx, window, &model);
-    settle(cx);
-    assert_eq!(title(cx, window), "Gargouille (1)", "it waits for me");
+    // Counted when the bridge told the window about it: the window chose not to tell the system.
+    wait_title(cx, window, "Gargouille (1)");
     assert_eq!(posted(cx), Vec::<(String, String)>::new(), "I see it already");
 
     cx.update_window(window, |_, window, cx| {
@@ -1738,6 +1779,40 @@ fn an_agents_requests_while_i_am_away_are_told_once_each_and_a_click_opens_its_s
         assert!(window.is_window_active(), "the window comes forward");
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_request_answered_while_its_events_are_missed_is_no_longer_counted(cx: &mut TestAppContext) {
+    use gargouille_model::agent::PermissionAnswer;
+
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let model = session_model(cx, &workspace, key);
+    let engine = engine(cx, &workspace);
+    let busy = futures::executor::block_on(engine.start_session(
+        "fake".into(),
+        dir.0.clone(),
+        gargouille_model::agent::StartOptions::default(),
+    ))
+    .unwrap();
+
+    // A permission and a question at once: both wait.
+    send(cx, window, &workspace, key, "permission-wait");
+    let (_, permission) = permission_request(cx, window, &model);
+    question_request(cx, window, &model);
+    wait_title(cx, window, "Gargouille (2)");
+
+    // While the window does nothing, the permission is answered (elsewhere), then another session
+    // floods the events: its closing is dropped before the window reads it. The question still
+    // waits, so the session still does.
+    futures::executor::block_on(engine.answer_permission(permission, PermissionAnswer::Cancelled)).unwrap();
+    for turn in 0..60 {
+        futures::executor::block_on(engine.prompt_text(busy, format!("turn {turn}"))).unwrap();
+    }
+    wait_title(cx, window, "Gargouille (1)");
 }
 
 #[gpui_kit::test]

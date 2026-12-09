@@ -2,7 +2,7 @@
 //! the options, with the pointer and with the keyboard.
 
 use gargouille_model::agent::{ConfigCategory, ConfigChoice, ConfigChoices, ConfigKind, ConfigOption, ConfigValue};
-use gargouille_ui::ConfigMenu;
+use gargouille_ui::{ConfigMenu, ConfigPicker};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -186,4 +186,29 @@ fn tab_does_not_stop_on_a_switch_of_the_open_menu(cx: &mut TestAppContext) {
             }
         });
     }
+}
+
+/// A picker of the mode alone, in the composer's toolbar.
+struct Picker;
+
+impl Render for Picker {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(ConfigPicker::new("mode", options().remove(0), |_, _, _| {}))
+    }
+}
+
+#[gpui_kit::test]
+fn a_picker_says_which_option_it_sets(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Picker);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        // Its label is what it shows, too (the `config-pickers` story).
+        assert_eq!(window.find("mode").label(), Some("Mode: Auto"));
+    });
 }

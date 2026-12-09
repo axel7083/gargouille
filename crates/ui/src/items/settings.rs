@@ -15,7 +15,8 @@ use crate::{Button, ButtonVariant, DropdownMenu, Label, Menu, MenuItem, Progress
 type ConfigHandler = Rc<dyn Fn(&ConfigValue, &mut Window, &mut App)>;
 
 /// One of a session's config options (model, mode, effort…), in the composer's toolbar: a menu
-/// of the agent's values showing the current one, or a toggle for one that is on or off.
+/// of the agent's values whose button says the option and its current value ("Mode: Plan"), or
+/// a toggle for one that is on or off.
 #[derive(IntoElement)]
 pub struct ConfigPicker {
     style: StyleRefinement,
@@ -56,10 +57,12 @@ impl RenderOnce for ConfigPicker {
                     ConfigChoices::Flat(choices) => choices.iter().collect(),
                     ConfigChoices::Grouped(groups) => groups.iter().flat_map(|group| &group.options).collect(),
                 };
-                let label = all
-                    .iter()
-                    .find(|choice| choice.value == current)
-                    .map_or_else(|| self.option.name.clone(), |choice| choice.name.clone());
+                // The option's name, then its value ("Mode: Plan"): beside a switch ("Fast mode"),
+                // a value alone does not say what it sets.
+                let label = match all.iter().find(|choice| choice.value == current) {
+                    Some(choice) => format!("{}: {}", self.option.name, choice.name),
+                    None => self.option.name.clone(),
+                };
                 DropdownMenu::new(
                     Button::new(self.id, label)
                         .variant(ButtonVariant::Ghost)

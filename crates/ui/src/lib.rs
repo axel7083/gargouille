@@ -36,7 +36,7 @@ pub use display::{
 };
 pub use forms::typeahead;
 pub use forms::{
-    Checkbox, ChoiceCard, Combobox, Field, Form, FormSection, Input, RadioGroup, Select, Switch, Textarea,
+    Checkbox, ChoiceCard, Combobox, Field, FieldRow, Form, FormSection, Input, RadioGroup, Select, Switch, Textarea,
 };
 /// The icons components take: Lucide's, those registered in [`Assets`].
 pub use gpui_kit::assets::IconName;

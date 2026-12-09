@@ -11,8 +11,8 @@ use gpui_kit::{AnyElement, App, Div, Window, div, rems, size};
 use super::Story;
 use crate::tokens::{ControlSize, Space, Width};
 use crate::{
-    Button, ButtonVariant, Checkbox, Combobox, ComboboxState, Field, Form, FormSection, IconName, IndexPath, Input,
-    InputState, RadioGroup, SearchableVec, Select, SelectState, Switch, Textarea, TextareaState,
+    Button, ButtonVariant, Checkbox, Combobox, ComboboxState, Field, FieldRow, Form, FormSection, IconName, IndexPath,
+    Input, InputState, RadioGroup, SearchableVec, Select, SelectState, Switch, Textarea, TextareaState,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -22,6 +22,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "form-sections",
             size: size(rems(36.), rems(19.)),
             render: form_sections,
+        },
+        Story {
+            component: "FieldRow",
+            name: "field-rows",
+            size: size(rems(52.), rems(25.)),
+            render: field_rows,
         },
         Story {
             component: "Checkbox",
@@ -259,6 +265,60 @@ fn form_sections(window: &mut Window, cx: &mut App) -> AnyElement {
                         .child(Switch::new("section-login", "Start at login").label_hidden(true)),
                 ),
         )
+        .into_any_element()
+}
+
+fn eid(a: &str, b: &str) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::Name(format!("{a}-{b}").into())
+}
+
+/// Fields side by side: in a dialog, equal shares then two to one; narrow, they wrap.
+fn field_rows(window: &mut Window, cx: &mut App) -> AnyElement {
+    let input = |key: &'static str, value: &'static str, window: &mut Window, cx: &mut App| {
+        window.use_keyed_state(key, cx, move |window, cx| {
+            InputState::new(window, cx).default_value(value)
+        })
+    };
+    let (owner, number, host, port) = (
+        input("row-owner", "acme", window, cx),
+        input("row-number", "7", window, cx),
+        input("row-host", "gitlab.example.com", window, cx),
+        input("row-port", "443", window, cx),
+    );
+    let rows = |id: &'static str| {
+        Form::new(id, "Feed")
+            .row(
+                FieldRow::new(eid(id, "board"))
+                    .field(Field::new(eid(id, "owner"), "Project owner").control(Input::new(
+                        eid(id, "owner-input"),
+                        &owner,
+                        "Project owner",
+                    )))
+                    .field(
+                        Field::new(eid(id, "number"), "Number")
+                            .description("From the board's address.")
+                            .control(Input::new(eid(id, "number-input"), &number, "Number")),
+                    ),
+            )
+            .row(
+                FieldRow::new(eid(id, "server"))
+                    .field_share(
+                        Field::new(eid(id, "host"), "Host").control(Input::new(eid(id, "host-input"), &host, "Host")),
+                        2.,
+                    )
+                    .field(
+                        Field::new(eid(id, "port"), "Port")
+                            .error(Some("A number from 1 to 65535".into()))
+                            .control(Input::new(eid(id, "port-input"), &port, "Port")),
+                    ),
+            )
+    };
+    div()
+        .flex()
+        .items_start()
+        .gap(Space::Xl)
+        .child(div().w(Width::Dialog).child(rows("row-wide")))
+        .child(div().w(Width::Sidebar).child(rows("row-narrow")))
         .into_any_element()
 }
 

@@ -59,11 +59,11 @@ impl ItemDirectory for AppDirectory {
     }
 
     fn menu(&self, key: &ItemKey, _window: &mut Window, _cx: &mut App) -> Menu {
-        let Some(done) = self.live.done(key) else {
+        let Some((group, done)) = self.live.place(key) else {
             return Menu::new();
         };
         let (shell, open) = (self.shell.clone(), key.clone());
-        item_menu(&self.engine, key.clone(), done, move |window, cx| {
+        item_menu(&self.engine, key.clone(), group, done, move |window, cx| {
             open_in(&shell, &open, window, cx);
         })
     }

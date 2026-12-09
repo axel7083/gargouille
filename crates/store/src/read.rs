@@ -43,10 +43,12 @@ pub struct UserState {
     pub done_at: Option<Timestamp>,
     /// The item's update time when it was marked done.
     pub done_version: Option<Timestamp>,
-    /// The user's own verdict, if they gave one.
+    /// The user's own verdict, if they gave one; see [`UserState::user_care`].
     pub care: Option<Care>,
     /// When the user read it.
     pub read_at: Option<Timestamp>,
+    /// The item's update time when the user gave their verdict.
+    pub care_version: Option<Timestamp>,
 }
 
 impl UserState {
@@ -57,6 +59,16 @@ impl UserState {
             (Some(_), Some(version)) => updated_at <= version,
             (Some(_), None) => true,
             (None, _) => false,
+        }
+    }
+
+    /// The user's own verdict while it holds: given, and the item not changed by its source
+    /// since (then the rules decide again).
+    #[must_use]
+    pub fn user_care(&self, updated_at: Timestamp) -> Option<Care> {
+        match self.care_version {
+            Some(version) if updated_at > version => None,
+            _ => self.care,
         }
     }
 }
@@ -160,7 +172,8 @@ fn board_from(row: &Row<'_>, at: usize) -> rusqlite::Result<Board> {
     Ok((row.get(at)?, row.get(at + 1)?, row.get(at + 2)?))
 }
 
-const STATE_COLUMNS: &str = "item_state.done_at, item_state.done_version, item_state.care, item_state.read_at";
+const STATE_COLUMNS: &str = "item_state.done_at, item_state.done_version, item_state.care, item_state.read_at,
+     item_state.care_version";
 
 impl<'a> Reader<'a> {
     pub(crate) fn new(connection: &'a Connection) -> Self {
@@ -278,7 +291,7 @@ impl<'a> Reader<'a> {
                 row.get::<_, bool>(12)?,
                 row.get::<_, Option<String>>(13)?,
                 state_from(row, 14),
-                board_from(row, 18)?,
+                board_from(row, 19)?,
             ))
         })?;
         let mut labels = self.labels()?;
@@ -348,8 +361,8 @@ impl<'a> Reader<'a> {
                 row.get::<_, bool>(12)?,
                 row.get::<_, Option<String>>(13)?,
                 state_from(row, 14),
-                row.get::<_, String>(18)?,
-                board_from(row, 19)?,
+                row.get::<_, String>(19)?,
+                board_from(row, 20)?,
             ))
         })?;
         let mut labels = self.labels()?;
@@ -613,6 +626,7 @@ fn state_from(row: &Row<'_>, at: usize) -> Result<UserState> {
         done_version: row.get::<_, Option<i64>>(at + 1)?.map(Timestamp),
         care: care.map(|care| parse::<Care>(&care, "item_state.care")).transpose()?,
         read_at: row.get::<_, Option<i64>>(at + 3)?.map(Timestamp),
+        care_version: row.get::<_, Option<i64>>(at + 4)?.map(Timestamp),
     })
 }
 

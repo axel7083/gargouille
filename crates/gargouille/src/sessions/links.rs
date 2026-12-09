@@ -94,13 +94,13 @@ impl Margin<'_> {
         let row = row
             .selected(self.chosen == Some(key))
             .on_click(move |_, window, cx| choose(&chosen, window, cx));
-        let Some(done) = self.live.done(key) else {
+        let Some((group, done)) = self.live.place(key) else {
             return row;
         };
         let (engine, open, menu_key) = (Arc::clone(self.engine), Rc::clone(self.open), key.clone());
         row.context_menu(move |_, _| {
             let (open, opened) = (Rc::clone(&open), menu_key.clone());
-            item_menu(&engine, menu_key.clone(), done, move |window, cx| {
+            item_menu(&engine, menu_key.clone(), group, done, move |window, cx| {
                 open(&opened, window, cx);
             })
         })

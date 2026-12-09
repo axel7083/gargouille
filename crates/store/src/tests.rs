@@ -245,6 +245,21 @@ fn the_users_verdict_is_kept_and_can_be_cleared() {
 }
 
 #[test]
+fn the_users_verdict_holds_until_the_source_changes_the_item() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 100), Reason::Mention)], true))
+        .unwrap();
+    store
+        .write(|w| w.set_care(&key(1), Some(Care::Later), Timestamp(150)))
+        .unwrap();
+    let state = store.read(|r| r.user_state(&key(1))).unwrap();
+    assert_eq!(state.user_care(Timestamp(100)), Some(Care::Later));
+    assert_eq!(state.user_care(Timestamp(200)), None, "a newer update hands it back");
+}
+
+#[test]
 fn a_cache_version_change_wipes_the_cache_but_keeps_user_data() {
     let dir = TempDir::new();
     let store = open(&dir.db());

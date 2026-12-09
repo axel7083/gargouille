@@ -279,7 +279,11 @@ fn a_database_at_the_sixth_migration_gains_worktrees_and_links() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(
+        version,
+        i64::try_from(crate::MIGRATIONS.len()).unwrap(),
+        "up to the latest"
+    );
     drop(connection);
     store.write(|w| w.set_session_worktree(key, &worktree())).unwrap();
     assert_eq!(store.read(|r| r.session_worktree(key)).unwrap(), Some(worktree()));

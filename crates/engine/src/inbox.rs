@@ -89,7 +89,7 @@ pub(crate) fn merge(entries: Vec<EntryRow>) -> Vec<InboxRow> {
             reason: row.reason,
             state: row.item.state,
             author_is_bot: row.item.author_is_bot,
-            user_care: row.state.care,
+            user_care: row.state.user_care(row.item.updated_at),
         });
         if let Some(&at) = index.get(&row.item.key) {
             let merged = &mut rows[at];

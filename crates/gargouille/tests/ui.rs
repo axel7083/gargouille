@@ -1360,6 +1360,72 @@ fn the_keyboard_moves_through_the_groups_and_opens_what_it_is_on(cx: &mut TestAp
     assert_eq!(selected(cx), [2], "Home goes to the first open group's first row");
 }
 
+/// The row menu moves an item between Needs me, Later and Done, and so do keys on the row
+/// selected (N, L, D); a move shows in the list and in the item's tab in the same frame.
+#[gpui_kit::test]
+fn an_item_moves_between_needs_me_later_and_done_from_its_menu_and_keys(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)];
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(2)).is_some());
+    toggle_group(cx, window, "done");
+    let in_group = |number: u64, name: &'static str| {
+        move |window: &mut Window, _: &mut App| {
+            window
+                .try_find(row_id(number))
+                .is_some_and(|row| row.path().contains(&group(name)))
+        }
+    };
+
+    // Down selects the first row (Needs me) and opens it; its menu offers the other groups.
+    tab_to(cx, window, &"inbox-rows".into());
+    cx.simulate_keystrokes(window, "down");
+    wait_until(cx, window, |window, _| window.try_find("item-done").is_some());
+    cx.simulate_keystrokes(window, "shift-f10");
+    let mut items = Vec::new();
+    wait_until(cx, window, |window, _| {
+        items = window
+            .find_all_by_role(Role::MenuItem)
+            .iter()
+            .filter_map(|item| item.label().map(str::to_owned))
+            .collect();
+        !items.is_empty()
+    });
+    assert_eq!(items, ["Open", "Move to Later", "Mark done"]);
+    cx.update_window(window, |_, window, cx| {
+        let id = window.find_by_label("Move to Later").path().last().unwrap().clone();
+        window.click(id, cx);
+    })
+    .unwrap();
+    wait_until(cx, window, in_group(1, "later"));
+    assert_eq!(groups(cx, window)[1].3, [2, 1], "newest first in its new group");
+
+    // The keys act on the row selected, which follows it.
+    tab_to(cx, window, &"inbox-rows".into());
+    cx.simulate_keystrokes(window, "n");
+    wait_until(cx, window, in_group(1, "needs-me"));
+    cx.simulate_keystrokes(window, "d");
+    wait_until(cx, window, in_group(1, "done"));
+    cx.update_window(window, |_, window, _| {
+        // The frame the row moved is the frame its tab says it is done.
+        assert_eq!(window.find("item-done").label(), Some("Not done"));
+        assert_eq!(window.find(row_id(1)).selected(), Some(true), "still selected");
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, "l");
+    wait_until(cx, window, in_group(1, "later"));
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("item-done").label(), Some("Done"), "out of done");
+    })
+    .unwrap();
+    // D on what is done takes it out of done, back where it was put.
+    cx.simulate_keystrokes(window, "d");
+    wait_until(cx, window, in_group(1, "done"));
+    cx.simulate_keystrokes(window, "d");
+    wait_until(cx, window, in_group(1, "later"));
+    wait_until(cx, window, |_, _| fake.done.lock().unwrap().contains(&key(1)));
+}
+
 #[gpui_kit::test]
 fn an_engine_that_cannot_start_is_shown(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -6893,7 +6959,11 @@ fn an_item_named_in_a_conversation_shows_its_state_now_and_opens(cx: &mut TestAp
         open_menu(window).iter().any(|item| item == "Mark done")
     });
     cx.update_window(window, |_, window, cx| {
-        assert_eq!(open_menu(window), ["Open", "Mark done"]);
+        // Merged: not for the user, in Done but not marked done; it may move to either group.
+        assert_eq!(
+            open_menu(window),
+            ["Open", "Move to Needs me", "Move to Later", "Mark done"]
+        );
         let item = window
             .find_all_by_role(Role::MenuItem)
             .into_iter()

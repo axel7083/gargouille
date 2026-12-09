@@ -97,10 +97,10 @@ impl LiveItems {
         self.items.borrow().get(key).map(|known| known.entity.clone())
     }
 
-    /// Whether `key` is marked done; `None` when it is not known.
+    /// The inbox group `key` is in, and whether it is marked done; `None` when it is not known.
     #[must_use]
-    pub fn done(&self, key: &ItemKey) -> Option<bool> {
-        self.items.borrow().get(key).map(|known| known.done)
+    pub fn place(&self, key: &ItemKey) -> Option<(Group, bool)> {
+        self.items.borrow().get(key).map(|known| (known.group, known.done))
     }
 
     /// The items matching `query` (typed after `@`), [`SUGGESTED`] at most.

@@ -339,16 +339,28 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Records the user's own verdict on `key` (`None`: back to what the rules and brief say).
+    /// Records the user's own verdict on `key` (`None`: back to what the rules and brief say). It
+    /// holds until the source changes the item after this.
     ///
     /// # Errors
     ///
     /// When a statement fails.
     pub fn set_care(&mut self, key: &ItemKey, care: Option<Care>, now: Timestamp) -> Result<()> {
         let key = self.state_row(key)?;
+        let version: Option<i64> = self
+            .transaction
+            .query_row("SELECT updated_at FROM items WHERE key = ?1", [&key], |row| row.get(0))
+            .optional()?;
+        let version = care.map(|_| version.unwrap_or(now.0));
         self.transaction.execute(
-            "UPDATE item_state SET care = ?2, care_at = ?3, rev = ?4 WHERE key = ?1",
-            params![key, care.map(Care::as_str), care.map(|_| now.0), self.revision.0],
+            "UPDATE item_state SET care = ?2, care_at = ?3, care_version = ?4, rev = ?5 WHERE key = ?1",
+            params![
+                key,
+                care.map(Care::as_str),
+                care.map(|_| now.0),
+                version,
+                self.revision.0
+            ],
         )?;
         Ok(())
     }

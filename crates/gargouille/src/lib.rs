@@ -114,6 +114,10 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
         KeyBinding::new("ctrl-tab", NextTab, Some(WORKSPACE)),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(WORKSPACE)),
         KeyBinding::new(CLOSE_TAB_KEYS, CloseTab, Some(WORKSPACE)),
+        // On the inbox's row selected, as its menu's entries.
+        KeyBinding::new("n", inbox::MoveToNeedsMe, Some(inbox::KEY_CONTEXT)),
+        KeyBinding::new("l", inbox::MoveToLater, Some(inbox::KEY_CONTEXT)),
+        KeyBinding::new("d", inbox::ToggleDone, Some(inbox::KEY_CONTEXT)),
     ]);
     cx.set_menus([Menu {
         name: text("app.name"),

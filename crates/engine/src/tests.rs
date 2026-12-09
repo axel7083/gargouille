@@ -1171,6 +1171,64 @@ fn done_on_an_item_no_feed_lists_with_a_thread_tells_the_source_nothing() {
     );
 }
 
+/// A move by hand takes the item out of done, in one change, and sticks across sync rounds until
+/// its source changes the item again: then the rules decide again.
+#[test]
+fn an_item_moved_by_hand_stays_there_until_its_source_changes_it() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script.polls.lock().unwrap().extend([
+        Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")),
+        Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e2")),
+        Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(200))], "e3")),
+    ]);
+    let engine = start_idle(&dir, &script);
+    futures::executor::block_on(engine.sync_once()).unwrap();
+    let row = |engine: &Engine| {
+        let rows = inbox(
+            engine,
+            InboxQuery {
+                include_done: true,
+                ..InboxQuery::default()
+            },
+        );
+        (rows[0].care, rows[0].done)
+    };
+    assert_eq!(row(&engine), (Care::NeedsMe, false));
+    futures::executor::block_on(engine.mark_done(key(1), Origin::Click)).unwrap();
+    assert_eq!(row(&engine), (Care::NeedsMe, true));
+
+    let mut changes = engine.changes();
+    futures::executor::block_on(engine.move_to(key(1), Care::Later)).unwrap();
+    assert_eq!(row(&engine), (Care::Later, false), "out of done, in Later");
+    let commit = futures::executor::block_on(async {
+        loop {
+            let commit = changes.recv().await.unwrap();
+            if commit
+                .changes
+                .iter()
+                .any(|change| change.entity == gargouille_store::Entity::ItemState)
+            {
+                return commit;
+            }
+        }
+    });
+    assert_eq!(commit.changes.len(), 1, "one change: the move shows everywhere at once");
+
+    futures::executor::block_on(engine.sync_once()).unwrap();
+    assert_eq!(
+        row(&engine),
+        (Care::Later, false),
+        "a sync round finding the same version keeps it"
+    );
+    futures::executor::block_on(engine.sync_once()).unwrap();
+    assert_eq!(
+        row(&engine),
+        (Care::NeedsMe, false),
+        "changed at its source: the rules decide again"
+    );
+}
+
 #[test]
 fn an_item_view_has_its_row_details_and_actions() {
     let dir = TempDir::new();

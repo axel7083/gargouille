@@ -700,6 +700,25 @@ impl Engine {
         })
     }
 
+    /// Moves `key` by hand to `care`, out of done, in one change: the user's verdict until its
+    /// source changes the item again. Done is [`Engine::mark_done`].
+    pub fn move_to(&self, key: ItemKey, care: Care) -> Handle<()> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let ((), commit) = shared
+                    .store(move |store| {
+                        store.write(|w| {
+                            w.reopen(&key)?;
+                            w.set_care(&key, Some(care), Timestamp::now())
+                        })
+                    })
+                    .await?;
+                shared.publish(commit);
+                Ok(())
+            })
+        })
+    }
+
     /// Performs `action` on `key` at its source, with the write token, logged.
     pub fn perform(&self, key: ItemKey, action: Action, origin: Origin) -> Handle<Receipt> {
         self.spawn(move |shared| writes::perform(shared, key, action, origin, None))

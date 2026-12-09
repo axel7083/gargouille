@@ -2411,6 +2411,75 @@ fn an_items_empty_sections_are_left_out(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// The text painted under `scope`, each run as drawn.
+fn texts_in(window: &Window, scope: &gpui_kit::ElementId) -> Vec<String> {
+    gpui_kit::base::test_support::texts(window)
+        .into_iter()
+        .filter(|text| text.path().contains(scope))
+        .map(|text| text.text().to_owned())
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_description_and_its_comments_read_as_safe_markdown(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)];
+    // What anyone may write on a forge: Markdown, a link to an item (the fake kind reads no bare
+    // `#2`), and what must not run or load.
+    *fake.details.lock().unwrap() = Some(vec![
+        Section::Description(
+            "## Why\n\nKeeps **what was read** last, after https://example.com/acme/widget/pull/2.\n\n\
+             - [the docs](https://example.com/docs)\n\
+             - [run me](javascript:alert(1))\n\
+             - ![tracker](https://example.com/pixel.png)\n\n\
+             <img src=x onerror=alert(1)>"
+                .into(),
+        ),
+        Section::Discussion(vec![gargouille_model::Comment {
+            author: "grace".into(),
+            author_is_bot: false,
+            body: "Can it be **dropped** on each round, as in https://example.com/acme/widget/pull/2?".into(),
+            at: Timestamp(1000),
+        }]),
+    ]);
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    // The references are the items, live, in the description and in the comment.
+    wait_until(cx, window, |window, _| {
+        window
+            .find_all_by_role(Role::Link)
+            .iter()
+            .filter(|link| link.label() == Some("acme/widget#2, Open, Change 2"))
+            .count()
+            == 2
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let description = texts_in(window, &gpui_kit::ElementId::from(("item-description", 0_usize))).join("\n");
+        assert!(description.contains("Why"), "the heading: {description}");
+        assert!(description.contains("what was read"), "the strong words: {description}");
+        assert!(!description.contains("**"), "Markdown, not its marks: {description}");
+        assert!(!description.contains("##"), "a heading, not its marks: {description}");
+        assert!(description.contains("the docs"), "a link's words: {description}");
+        assert!(
+            description.contains("run me"),
+            "a link that may not open, as its words: {description}"
+        );
+        assert!(!description.contains("javascript"), "its address hidden: {description}");
+        assert!(
+            description.contains("tracker"),
+            "an image is its words, never fetched: {description}"
+        );
+        assert!(description.contains("<img"), "HTML is the text written: {description}");
+
+        let comment = texts_in(window, &gpui_kit::ElementId::from("comment-0")).join("\n");
+        assert!(comment.contains("dropped"), "the comment: {comment}");
+        assert!(!comment.contains("**"), "Markdown, not its marks: {comment}");
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn the_keyboard_moves_through_the_groups_and_opens_what_it_is_on(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

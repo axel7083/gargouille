@@ -33,6 +33,7 @@ pub(crate) struct Roving {
     handles: std::rc::Rc<Vec<FocusHandle>>,
     index: usize,
     stop: usize,
+    across: bool,
 }
 
 impl Roving {
@@ -57,8 +58,16 @@ impl Roving {
                 handles: handles.clone(),
                 index,
                 stop,
+                across: false,
             })
             .collect()
+    }
+
+    /// A group laid out in rows that wrap (a grid of choices): Left and Right move as Up and
+    /// Down do.
+    pub(crate) fn across(mut self) -> Self {
+        self.across = true;
+        self
     }
 
     /// Makes `element` this entry: focusable, the group's tab stop if it is the one, Up, Down,
@@ -69,12 +78,13 @@ impl Roving {
     {
         let handle = self.handles[self.index].clone();
         let ring = handle.is_focused(window) && window.last_input_was_keyboard();
-        let (handles, index) = (self.handles, self.index);
+        let (handles, index, across) = (self.handles, self.index, self.across);
         let element =
             element
                 .track_focus(&handle.tab_stop(index == self.stop))
                 .on_key_down(move |event, window, cx| {
-                    if let Some(to) = moves(event) {
+                    let to = moves(event).or_else(|| if across { moves_across(event) } else { None });
+                    if let Some(to) = to {
                         cx.stop_propagation();
                         window.focus(&handles[to.from(index, handles.len())], cx);
                     }

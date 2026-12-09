@@ -10,7 +10,7 @@ use gargouille_ui::{
     Label, PendingComment, Reaction, ReactionCount, ReviewDiff, ReviewOptions, ReviewThread, TextareaState,
     ThreadVisibility, Verdict,
 };
-use gpui_kit::component::diff::{DiffFile, DiffState};
+use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffLineRange, DiffSide, DiffState};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -616,4 +616,127 @@ fn another_source_offers_its_own_reactions(cx: &mut TestAppContext) {
             "GitLab names its thumbs up thumbsup"
         );
     });
+}
+
+#[gpui_kit::test]
+fn a_reaction_is_a_tab_stop_and_the_arrows_go_across_the_choice(cx: &mut TestAppContext) {
+    let (view, cx) = thread(GITHUB_REACTIONS, cx);
+    let pill = nested("thread", "reactions-0", "+1");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..12 {
+            if window.find(pill.clone()).focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+        assert_eq!(
+            window.find(pill.clone()).focused(),
+            Some(true),
+            "Tab reaches a reaction"
+        );
+    });
+    gargouille_ui::test_support::press(cx, "enter");
+    assert_eq!(
+        cx.read(|cx| view.read(cx).reacted.borrow().last().copied()),
+        Some((0, THUMBS_UP)),
+        "Enter takes yours back"
+    );
+
+    click(cx, nested("thread", "reactions-0", "add"));
+    let first = nested("thread", "reactions-0", "+1-choice");
+    let second = nested("thread", "reactions-0", "-1-choice");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..16 {
+            if window.find(first.clone()).focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+        assert_eq!(window.find(first.clone()).focused(), Some(true));
+    });
+    gargouille_ui::test_support::press(cx, "right");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(second.clone()).focused(),
+            Some(true),
+            "Right goes to the next"
+        );
+    });
+    gargouille_ui::test_support::press(cx, "left");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(first).focused(), Some(true), "Left comes back");
+    });
+}
+
+/// tokio-rs/tokio#8870's change, lines selected, a thread under one of them.
+struct Selected {
+    state: Entity<DiffState>,
+    asked: Rc<RefCell<usize>>,
+}
+
+impl Render for Selected {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let asked = self.asked.clone();
+        div().size_full().child(
+            ReviewDiff::new("diff", &self.state)
+                .thread(DiffLinePosition::new(HARNESS, DiffSide::Modified, 87), |_, _| {
+                    ReviewThread::new("in-diff", "Thread on harness.rs line 87")
+                        .comment(Comment::new("d-0", "ADD-SP").body(Label::new("A comment.").id("db-0")))
+                        .on_toggle(|_, _, _| {})
+                })
+                .on_comment(move |_, _, _| *asked.borrow_mut() += 1),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn c_comments_only_from_the_diff_itself(cx: &mut TestAppContext) {
+    init(cx);
+    let (view, cx) = cx.add_window_view(|_, cx| Selected {
+        state: cx.new(|cx| {
+            let mut state = DiffState::new(
+                DiffFile::parse(include_str!("../src/stories/data/tokio-8870.patch")).unwrap_or_default(),
+                cx,
+            );
+            state.set_selected_lines(Some(DiffLineRange::new(HARNESS, DiffSide::Modified, 81, 83)), cx);
+            state
+        }),
+        asked: Rc::default(),
+    });
+    cx.run_until_parked();
+    let head = part("in-diff", "head");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..12 {
+            if window.find(head.clone()).focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+        assert_eq!(window.find(head).focused(), Some(true));
+    });
+    gargouille_ui::test_support::press(cx, "c");
+    assert_eq!(
+        cx.read(|cx| *view.read(cx).asked.borrow()),
+        0,
+        "C on a thread's head is not the diff's"
+    );
+    let state = cx.read(|cx| view.read(cx).state.clone());
+    cx.update(|window, cx| {
+        let focus = gpui_kit::Focusable::focus_handle(state.read(cx), cx);
+        window.focus(&focus, cx);
+    });
+    gargouille_ui::test_support::press(cx, "c");
+    assert_eq!(
+        cx.read(|cx| *view.read(cx).asked.borrow()),
+        1,
+        "C on the diff comments on its lines"
+    );
 }

@@ -10,7 +10,9 @@ use gpui_kit::component::diff::{
     Diff as KitDiff, DiffAnnotation, DiffHoverHighlight, DiffLinePosition, DiffLineRange, DiffMode, DiffState,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Entity, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div};
+use gpui_kit::{
+    App, ElementId, Entity, Focusable, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div,
+};
 
 use super::ReviewThread;
 use super::child;
@@ -234,6 +236,10 @@ impl RenderOnce for ReviewDiff {
                 wrapper.aria_keyshortcuts("C").on_key_down(move |event, window, cx| {
                     let keystroke = &event.keystroke;
                     if keystroke.key != "c" || keystroke.modifiers.modified() || event.is_held {
+                        return;
+                    }
+                    // The diff's own key: not a thread's, a header's or a reply's in it.
+                    if !Focusable::focus_handle(state.read(cx), cx).is_focused(window) {
                         return;
                     }
                     if let Some(range) = state.read(cx).selected_lines() {

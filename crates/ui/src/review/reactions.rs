@@ -5,12 +5,12 @@
 use std::rc::Rc;
 
 use gargouille_model::Reaction;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, TestSupportExt as _, Toggled, Window, div};
 
 use super::child;
-use crate::keyboard::Roving;
+use crate::keyboard::{self, Roving};
 use crate::theme::EMOJI_FAMILY;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
 use crate::{Button, ButtonVariant, IconName, Label, Popover, PopoverDismiss};
@@ -49,7 +49,8 @@ impl ReactionCount {
 /// highlighted; a click gives or takes back yours), then a button opening the choice of the
 /// source's reactions, anchored at it. A reaction chosen closes the choice.
 ///
-/// Its pills are toggle buttons; the choice is a menu, the arrows going through it. A source with
+/// Its pills are toggle buttons, each a tab stop; the choice is a menu, the four arrows going
+/// through it. A source with
 /// no reactions offers none: nothing is drawn.
 #[derive(IntoElement)]
 pub struct Reactions {
@@ -106,7 +107,16 @@ impl std::fmt::Debug for Reactions {
 }
 
 /// A reaction given: its emoji and count, a toggle of yours.
-fn pill(id: &ElementId, count: ReactionCount, handler: Option<ReactHandler>, cx: &App) -> impl IntoElement {
+fn pill(
+    id: &ElementId,
+    count: ReactionCount,
+    handler: Option<ReactHandler>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let pill_id = child(id, count.reaction.key);
+    // A tab stop: a click, Enter or Space gives or takes back yours.
+    let (focus, ring) = keyboard::tab_stop(&pill_id, window, cx);
     let theme = cx.theme();
     let reaction = count.reaction;
     let said = format!(
@@ -122,9 +132,11 @@ fn pill(id: &ElementId, count: ReactionCount, handler: Option<ReactHandler>, cx:
     };
     let hover = theme.list_hover;
     div()
-        .id(child(id, reaction.key))
+        .id(pill_id)
         .test_support()
         .role(Role::Button)
+        .track_focus(&focus)
+        .when(ring, |pill| pill.focus_ring_style(window, cx))
         .aria_label(said)
         .aria_toggled(if count.mine { Toggled::True } else { Toggled::False })
         .flex()
@@ -151,7 +163,7 @@ fn pill(id: &ElementId, count: ReactionCount, handler: Option<ReactHandler>, cx:
 }
 
 impl RenderOnce for Reactions {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
         if self.choices.is_empty() {
             // The source has no reactions: nothing to show or give.
@@ -160,7 +172,7 @@ impl RenderOnce for Reactions {
         let pills: Vec<_> = self
             .counts
             .iter()
-            .map(|count| pill(&id, *count, self.on_react.clone(), cx).into_any_element())
+            .map(|count| pill(&id, *count, self.on_react.clone(), window, cx).into_any_element())
             .collect();
         let mine: Vec<Reaction> = self
             .counts
@@ -201,7 +213,7 @@ impl RenderOnce for Reactions {
                         }
                         dismiss.dismiss(window, cx);
                     });
-                roving.apply(button, window, cx)
+                roving.across().apply(button, window, cx)
             });
             div()
                 .id(child(&menu_id, "choices"))

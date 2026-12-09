@@ -65,6 +65,7 @@ pub(crate) struct References {
 )]
 pub(crate) struct MergeRequest {
     pub state: String,
+    pub author: Option<User>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub draft: bool,
     #[serde(default, deserialize_with = "null_as_default")]
@@ -114,6 +115,25 @@ pub(crate) struct Reviewer {
     pub user: User,
     #[serde(default, deserialize_with = "null_as_default")]
     pub state: String,
+}
+
+/// A merge request's approval rules and where each stands (`GET …/approval_state`).
+#[derive(Debug, Deserialize)]
+pub(crate) struct ApprovalState {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub rules: Vec<ApprovalRule>,
+}
+
+/// An approval rule: who may approve (its groups' members listed), whether it is met.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ApprovalRule {
+    pub name: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub approved: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub eligible_approvers: Vec<User>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub approved_by: Vec<User>,
 }
 
 #[derive(Debug, Deserialize)]

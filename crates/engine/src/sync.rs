@@ -406,9 +406,11 @@ async fn record_failure(
 /// Tells the user once about each new "needs me" item (updated after the engine started).
 async fn notify_new(shared: &Shared) {
     let started_at = shared.started_at;
+    let logins = shared.logins.all();
     let fresh = shared
         .store(move |store| {
-            let rows = inbox::merge(store.read(|r| r.entries())?);
+            let (entries, known) = inbox::Known::read(store, logins)?;
+            let rows = inbox::merge(entries, &known);
             let mut fresh = Vec::new();
             for row in rows {
                 let version = row.item.updated_at;

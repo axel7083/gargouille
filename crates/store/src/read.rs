@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
 use gargouille_model::agent::ConfigValue;
-use gargouille_model::{Care, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Revision, Section, Timestamp};
+use gargouille_model::{
+    Care, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Review, Revision, Section, Timestamp,
+};
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
 use crate::{Change, Entity, Error, Result};
@@ -231,6 +233,41 @@ impl<'a> Reader<'a> {
             })
         })
         .transpose()
+    }
+
+    /// The reviews of every item whose details have them, with the item's update time they were
+    /// read at (details read before that was stored have none, and are left out).
+    ///
+    /// # Errors
+    ///
+    /// When the query fails or the stored reviews are corrupt.
+    pub fn reviews(&self) -> Result<HashMap<ItemKey, (Timestamp, Vec<Review>)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT details.key, details.version, json_extract(part.value, '$.data')
+             FROM details, json_each(details.sections) AS part
+             WHERE details.version IS NOT NULL AND json_extract(part.value, '$.section') = 'reviews'",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut reviews = HashMap::new();
+        for row in rows {
+            let (key, version, data) = row?;
+            let corrupt = |reason: String| Error::Corrupt {
+                column: "details.sections",
+                reason,
+            };
+            let key: ItemKey = key
+                .parse()
+                .map_err(|error: gargouille_model::KeyError| corrupt(error.to_string()))?;
+            let data: Vec<Review> = serde_json::from_str(&data).map_err(|error| corrupt(error.to_string()))?;
+            reviews.insert(key, (Timestamp(version), data));
+        }
+        Ok(reviews)
     }
 
     /// What the user decided about `key` (default when nothing).

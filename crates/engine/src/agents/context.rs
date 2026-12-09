@@ -488,6 +488,8 @@ mod tests {
                 state: ReviewState::Approved,
                 body: Some("LGTM".into()),
                 at: None,
+                mine: false,
+                outdated: false,
             }]),
         ];
         let text = render("KEY-7", &item("Make it <untrusted>"), Some(&sections), MAX_ITEM_BYTES).unwrap();

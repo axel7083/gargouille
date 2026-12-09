@@ -452,6 +452,7 @@ fn pull_request_routes(read: &Replay) {
     };
     let page_2 = comments(50, 50);
     let page_3 = comments(1, 100);
+    me_routes(read);
     read.on(
         Method::Get,
         "/repos/acme/widget/pulls/12",
@@ -491,6 +492,184 @@ fn pull_request_routes(read: &Replay) {
                 "created_at": "2026-11-30T10:00:00Z", "updated_at": "2026-11-30T10:00:00Z"}]}"#,
             &[("etag", "\"s1\"")],
         ),
+    );
+}
+
+/// Who the token is, and its teams: `core` of the repository's organisation, and a team of
+/// the same name elsewhere.
+fn me_routes(read: &Replay) {
+    read.on(Method::Get, "/user", ok(r#"{"login": "Me", "type": "User"}"#, &[]))
+        .on(
+            Method::Get,
+            "/user/teams",
+            ok(
+                r#"[{"slug": "core", "organization": {"login": "Acme"}},
+                    {"slug": "docs", "organization": {"login": "elsewhere"}}]"#,
+                &[],
+            ),
+        );
+}
+
+/// Each review of `sections`: who, their verdict, whether it is the user's, whether out of date.
+fn reviews_in(sections: &[Section]) -> Vec<(String, ReviewState, bool, bool)> {
+    sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Reviews(reviews) => Some(
+                reviews
+                    .iter()
+                    .map(|review| (review.reviewer.clone(), review.state, review.mine, review.outdated))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .expect("a reviews section")
+}
+
+#[test]
+fn reviews_asked_of_me_or_of_a_team_of_mine_are_mine_and_older_ones_outdated() {
+    let (connector, read, _) = connector();
+    pull_request_routes(&read);
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    assert_eq!(
+        reviews_in(&sections),
+        [
+            ("alice".to_owned(), ReviewState::Approved, false, false),
+            // Given on an earlier head commit: pushed since.
+            ("bob".to_owned(), ReviewState::ChangesRequested, false, true),
+            // Asked again after commenting: the request replaces the comment.
+            ("me".to_owned(), ReviewState::Requested, true, true),
+            ("@core".to_owned(), ReviewState::Requested, true, false),
+        ]
+    );
+
+    // Asked once per connection: the next read asks nobody who the user is.
+    pull_request_routes(&read);
+    let before = read.sent().len();
+    block_on(connector.details(&pull(12), None)).unwrap();
+    let paths: Vec<_> = read
+        .sent()
+        .into_iter()
+        .skip(before)
+        .map(|request| request.path)
+        .collect();
+    assert!(
+        !paths.iter().any(|path| path.starts_with("/user")),
+        "who the user is, and their teams, are kept"
+    );
+    assert_eq!(block_on(connector.login()).unwrap(), "Me");
+}
+
+/// Pull request 12 asking for no one but `teams`, read once: its reviews.
+fn reviews_with_teams(
+    connector: &GitHubConnector,
+    read: &Replay,
+    teams: serde_json::Value,
+) -> Vec<(String, ReviewState, bool, bool)> {
+    reviews_with(connector, read, |body| body["requested_teams"] = teams)
+}
+
+/// Pull request 12 asking for no one, as `edit` changes it, read once: its reviews.
+fn reviews_with(
+    connector: &GitHubConnector,
+    read: &Replay,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> Vec<(String, ReviewState, bool, bool)> {
+    let mut body: serde_json::Value = serde_json::from_str(fixture!("pull-12.json")).unwrap();
+    body["requested_reviewers"] = serde_json::json!([]);
+    body["requested_teams"] = serde_json::json!([]);
+    edit(&mut body);
+    // Recorded before the usual routes: it answers first.
+    read.on(Method::Get, "/repos/acme/widget/pulls/12", ok(&body.to_string(), &[]));
+    pull_request_routes(read);
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+    reviews_in(&sections)
+}
+
+#[test]
+fn a_team_of_another_organisation_or_one_i_reviewed_for_is_not_pending_on_me() {
+    let (connector, read, _) = connector();
+
+    let reviews = reviews_with_teams(
+        &connector,
+        &read,
+        serde_json::json!([{"slug": "core"}, {"slug": "docs"}]),
+    );
+
+    assert_eq!(
+        reviews[2..],
+        [
+            ("me".to_owned(), ReviewState::Commented, true, false),
+            ("@core".to_owned(), ReviewState::Requested, false, false),
+            ("@docs".to_owned(), ReviewState::Requested, false, false),
+        ],
+        "I reviewed already, for core; docs is another organisation's team"
+    );
+}
+
+#[test]
+fn my_team_asked_on_my_own_pull_request_is_not_pending_on_me() {
+    let (connector, read, _) = connector();
+    // No review yet: recorded before the usual routes, it answers first.
+    read.on(Method::Get, "/repos/acme/widget/pulls/12/reviews", ok("[]", &[]));
+
+    let reviews = reviews_with(&connector, &read, |body| {
+        body["user"] = serde_json::json!({"login": "me", "type": "User"});
+        body["requested_teams"] = serde_json::json!([{"slug": "core"}]);
+    });
+
+    assert_eq!(
+        reviews.last().unwrap(),
+        &("@core".to_owned(), ReviewState::Requested, false, false),
+        "CODEOWNERS asked my team on my own change"
+    );
+}
+
+#[test]
+fn a_dismissed_or_out_of_date_review_of_mine_leaves_my_team_asked() {
+    for (state, commit) in [("DISMISSED", "abc123"), ("APPROVED", "old456")] {
+        let (connector, read, _) = connector();
+        let mine = serde_json::json!([{"user": {"login": "me", "type": "User"}, "state": state, "body": "",
+            "submitted_at": "2026-11-24T08:00:00Z", "commit_id": commit}]);
+        // Recorded before the usual routes: it answers first.
+        read.on(
+            Method::Get,
+            "/repos/acme/widget/pulls/12/reviews",
+            ok(&mine.to_string(), &[]),
+        );
+
+        let reviews = reviews_with_teams(&connector, &read, serde_json::json!([{"slug": "core"}]));
+
+        assert_eq!(
+            reviews.last().unwrap(),
+            &("@core".to_owned(), ReviewState::Requested, true, false),
+            "{state} on {commit}"
+        );
+    }
+}
+
+#[test]
+fn teams_the_token_may_not_list_may_all_be_mine() {
+    let (connector, read, _) = connector();
+    // Without `read:org`, GitHub refuses the teams: a team asked may be the user's.
+    read.on(
+        Method::Get,
+        "/user",
+        ok(r#"{"login": "someone-else", "type": "User"}"#, &[]),
+    )
+    .on(Method::Get, "/user/teams", status(403));
+
+    let reviews = reviews_with_teams(&connector, &read, serde_json::json!([{"slug": "docs"}]));
+
+    assert_eq!(
+        reviews.last().unwrap(),
+        &("@docs".to_owned(), ReviewState::Requested, true, false)
     );
 }
 

@@ -79,8 +79,8 @@ impl Row {
     fn from_inbox(engine: &Engine, row: &InboxRow) -> Self {
         let item = &row.item;
         let place = engine.reference(&item.key);
-        let meta = match row.reason {
-            Some(reason) => format!("{place} · {}", text(&format!("reason.{}", reason.as_str()))),
+        let meta = match row.why_name() {
+            Some(why) => format!("{place} · {}", text(&format!("reason.{why}"))),
             None => place.clone(),
         };
         Self {
@@ -436,11 +436,8 @@ fn touches_references(entity: Changed) -> bool {
 
 /// The entities a change of `entity` touches in the inbox's list.
 fn touches_inbox(entity: Changed) -> bool {
-    // Details are only shown by open items; sessions have their own list.
-    !matches!(
-        entity,
-        Changed::Details | Changed::Session | Changed::Transcript | Changed::Snapshot
-    )
+    // Details touch it too: the rules read an item's reviews. Sessions have their own list.
+    !matches!(entity, Changed::Session | Changed::Transcript | Changed::Snapshot)
 }
 
 /// An open session, as a round reads it: its key, whether its first read is due, whether it
@@ -1074,6 +1071,27 @@ mod tests {
             key: key.to_string(),
             from_seq,
         }
+    }
+
+    #[test]
+    fn what_reviews_say_has_its_words_and_lists_change_with_details() {
+        use gargouille_engine::Why;
+
+        for why in [
+            Why::ReviewRequested,
+            Why::ReviewNoLongerPending,
+            Why::WaitingOnReviewers,
+        ] {
+            for key in [
+                format!("reason.{}", why.as_str()),
+                format!("views.reason.{}", why.as_str()),
+            ] {
+                assert_ne!(crate::text(&key).as_ref(), key, "no text for {key}");
+            }
+        }
+        assert!(touches_inbox(Changed::Details), "the rules read an item's reviews");
+        // A missing text is its key: what the loop above looks for.
+        assert_eq!(crate::text("reason.nope").as_ref(), "reason.nope");
     }
 
     #[test]

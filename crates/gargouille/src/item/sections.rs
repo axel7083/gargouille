@@ -638,6 +638,8 @@ mod tests {
             state,
             body: None,
             at: None,
+            mine: false,
+            outdated: false,
         }
     }
 

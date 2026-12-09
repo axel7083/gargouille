@@ -264,6 +264,17 @@ impl Connector for GitLabConnector {
         })
     }
 
+    fn login(&self) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async move {
+            if !self.signed_in {
+                return Err(Error::Unauthorized(
+                    "no account: public data only (auth = \"none\")".to_owned(),
+                ));
+            }
+            self.username().await
+        })
+    }
+
     fn poll<'a>(
         &'a self,
         feed: &'a FeedConfig,
@@ -286,7 +297,15 @@ impl Connector for GitLabConnector {
     ) -> BoxFuture<'a, Result<Fetched<Vec<Section>>>> {
         Box::pin(async move {
             let sections = match key.item() {
-                ItemRef::Change(iid) => details::merge_request(self.read.as_ref(), key.path(), *iid).await?,
+                ItemRef::Change(iid) => {
+                    // Which reviews are the user's; without an account (public data), none.
+                    let me = if self.signed_in {
+                        Some(self.username().await?)
+                    } else {
+                        None
+                    };
+                    details::merge_request(self.read.as_ref(), key.path(), *iid, me.as_deref()).await?
+                }
                 ItemRef::Issue(iid) => details::issue(self.read.as_ref(), key.path(), *iid).await?,
                 ItemRef::Ticket(_) => return Err(Error::Unsupported),
             };

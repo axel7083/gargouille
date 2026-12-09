@@ -3,7 +3,7 @@
 //! that touches the inbox, as the inbox's own rows are.
 
 use gargouille_engine::{BoardCard, Engine, ViewId, ViewInfo, ViewRow};
-use gargouille_model::{ItemState, Reason, Timestamp};
+use gargouille_model::{ItemState, Timestamp};
 use gpui_kit::{Context, SharedString};
 
 use super::Row;
@@ -51,8 +51,9 @@ pub struct ViewItem {
     pub row: Row,
     /// How its source writes it (`acme/widget#12`).
     pub reference: SharedString,
-    /// Why its feeds brought it (the strongest reason).
-    pub reason: Option<Reason>,
+    /// Why it is here, as the texts name it: what its reviews say, or why its feeds brought it
+    /// (the strongest reason).
+    pub why: Option<&'static str>,
     /// Its labels, with their colours as the source writes them.
     pub labels: Vec<(SharedString, Option<String>)>,
     /// When it last changed: short, and in full.
@@ -66,8 +67,8 @@ impl ViewItem {
         let item = &row.row.item;
         let reference = engine.reference(&item.key);
         // Where it is, why the view has it, as a sentence; a draft says so.
-        let mut meta = match row.row.reason {
-            Some(reason) => format!("{reference} · {}", text(&format!("views.reason.{}", reason.as_str()))),
+        let mut meta = match row.row.why_name() {
+            Some(why) => format!("{reference} · {}", text(&format!("views.reason.{why}"))),
             None => reference.clone(),
         };
         if item.state == ItemState::Draft {
@@ -79,7 +80,7 @@ impl ViewItem {
                 ..Row::from_inbox(engine, &row.row)
             },
             reference: reference.into(),
-            reason: row.row.reason,
+            why: row.row.why_name(),
             labels: item
                 .labels
                 .iter()

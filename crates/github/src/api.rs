@@ -92,6 +92,7 @@ pub(crate) struct Label {
 #[derive(Debug, Deserialize)]
 pub(crate) struct Pull {
     pub state: String,
+    pub user: Option<User>,
     #[serde(default)]
     pub draft: bool,
     #[serde(default)]
@@ -132,6 +133,20 @@ pub(crate) struct Review {
     pub state: String,
     pub body: Option<String>,
     pub submitted_at: Option<String>,
+    /// The head commit it was given on.
+    pub commit_id: Option<String>,
+}
+
+/// A team the user is in (`GET /user/teams`).
+#[derive(Debug, Deserialize)]
+pub(crate) struct MyTeam {
+    pub slug: String,
+    pub organization: Organization,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Organization {
+    pub login: String,
 }
 
 #[derive(Debug, Deserialize)]

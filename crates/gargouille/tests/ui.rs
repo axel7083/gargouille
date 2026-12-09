@@ -861,12 +861,16 @@ fn pull_request_details() -> Vec<Section> {
                 state: ReviewState::Approved,
                 body: None,
                 at: None,
+                mine: false,
+                outdated: false,
             },
             Review {
                 reviewer: "alan".into(),
                 state: ReviewState::Requested,
                 body: None,
                 at: None,
+                mine: false,
+                outdated: false,
             },
         ]),
         Section::Discussion(vec![

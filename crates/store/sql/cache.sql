@@ -54,6 +54,7 @@ CREATE TABLE details (
   key        TEXT PRIMARY KEY REFERENCES items (key) ON DELETE CASCADE,
   sections   TEXT NOT NULL CHECK (json_valid(sections)),
   validator  TEXT,                            -- ETag or updated_at the sections were read at
+  version    INTEGER,                         -- the item's updated_at they were read at (or confirmed)
   fetched_at INTEGER NOT NULL,
   rev        INTEGER NOT NULL
 ) STRICT;

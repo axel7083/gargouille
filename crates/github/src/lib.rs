@@ -7,6 +7,7 @@
 
 mod api;
 mod details;
+mod me;
 mod notifications;
 mod projects;
 #[cfg(test)]
@@ -174,6 +175,8 @@ pub struct GitHubConnector {
     write: Arc<dyn Transport>,
     /// It reads with a token (not public data only, `auth = "none"`).
     signed_in: bool,
+    /// Who the user is, and their teams.
+    me: me::Whoami,
 }
 
 impl std::fmt::Debug for GitHubConnector {
@@ -196,6 +199,7 @@ impl GitHubConnector {
             read,
             write,
             signed_in: true,
+            me: me::Whoami::default(),
         }
     }
 
@@ -206,6 +210,16 @@ impl GitHubConnector {
             signed_in: false,
             ..self
         }
+    }
+
+    /// Who the user is (asked once); public data only has no user.
+    async fn me(&self) -> Result<Arc<me::Me>> {
+        if !self.signed_in {
+            return Err(Error::Unauthorized(
+                "no account: public data only (auth = \"none\")".to_owned(),
+            ));
+        }
+        self.me.get(self.read.as_ref()).await
     }
 
     /// Where GraphQL is: next to REST on github.com and Enterprise Cloud, at `/api/graphql` on
@@ -234,6 +248,10 @@ impl Connector for GitHubConnector {
         })
     }
 
+    fn login(&self) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async move { Ok(self.me().await?.login.clone()) })
+    }
+
     fn poll<'a>(
         &'a self,
         feed: &'a FeedConfig,
@@ -256,7 +274,7 @@ impl Connector for GitHubConnector {
     ) -> BoxFuture<'a, Result<Fetched<Vec<Section>>>> {
         Box::pin(async move {
             match key.item() {
-                ItemRef::Change(number) => details::pull_request(self.read.as_ref(), key.path(), *number, cached).await,
+                ItemRef::Change(number) => details::pull_request(self, key.path(), *number, cached).await,
                 ItemRef::Issue(number) => details::issue(self.read.as_ref(), key.path(), *number, cached).await,
                 ItemRef::Ticket(_) => Err(Error::Unsupported),
             }

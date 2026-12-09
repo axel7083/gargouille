@@ -5,14 +5,14 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 /// The version of `notifications.toml` this build reads and writes. Additive changes keep it; a
 /// breaking change bumps it.
 pub const NOTIFICATIONS_VERSION: u32 = 1;
 
 /// What closing the main window does.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OnClose {
     /// Ask, the first time: keep running or quit.
@@ -43,18 +43,10 @@ impl NotificationSettings {
 /// The file as written.
 #[derive(Deserialize)]
 struct File {
-    version: Option<u32>,
     on_close: Option<OnClose>,
-    /// Anything else: a newer version's additions, or a typo.
+    /// Anything else (`version` included, read first): a newer version's additions, or a typo.
     #[serde(flatten)]
     other: toml::Table,
-}
-
-/// The file as this build writes it.
-#[derive(Serialize)]
-struct Written {
-    version: u32,
-    on_close: OnClose,
 }
 
 /// Why `notifications.toml` was not read.
@@ -71,33 +63,37 @@ impl NotificationSettings {
     ///
     /// # Errors
     ///
-    /// When the text is not TOML of this shape, has no `version`, `version = 0`, or a newer one
-    /// than this build reads.
+    /// When the text is not TOML, has no `version`, `version = 0`, or a newer one than this build
+    /// reads (checked first: a newer file's keys may have another shape), or keys of another shape.
     pub fn parse(text: &str) -> Result<(Self, Vec<String>), Refused> {
-        let file: File =
+        let table: toml::Table =
             toml::from_str(text).map_err(|error| Refused::Invalid(format!("notifications.toml: {error}")))?;
-        match file.version {
+        match table.get("version").map(toml::Value::as_integer) {
             None => {
                 return Err(Refused::Invalid(format!(
                     "notifications.toml has no `version`: this build writes `version = {NOTIFICATIONS_VERSION}`"
                 )));
             }
-            Some(0) => {
-                return Err(Refused::Invalid(
-                    "notifications.toml has `version = 0`: there is none".to_owned(),
-                ));
-            }
-            Some(version) if version > NOTIFICATIONS_VERSION => {
+            Some(Some(version)) if version > i64::from(NOTIFICATIONS_VERSION) => {
                 return Err(Refused::Newer(format!(
                     "notifications.toml is version {version}, written by a newer Gargouille; this one reads \
                      version {NOTIFICATIONS_VERSION}"
                 )));
             }
-            Some(_) => {}
+            Some(Some(version)) if version >= 1 => {}
+            Some(_) => {
+                return Err(Refused::Invalid(
+                    "notifications.toml has a `version` there is none of".to_owned(),
+                ));
+            }
         }
+        let file: File = table
+            .try_into()
+            .map_err(|error| Refused::Invalid(format!("notifications.toml: {error}")))?;
         let warnings = file
             .other
             .keys()
+            .filter(|key| *key != "version")
             .map(|key| format!("notifications.toml: `{key}` is unknown to this version, left out"))
             .collect();
         let defaults = Self::default();
@@ -109,22 +105,44 @@ impl NotificationSettings {
         ))
     }
 
-    /// The text of `notifications.toml` for these settings.
+    /// Writes these settings into `document`, leaving the rest of it (comments, keys this build
+    /// does not know) as it is.
+    fn apply(self, document: &mut toml_edit::DocumentMut) {
+        document["version"] = toml_edit::value(i64::from(NOTIFICATIONS_VERSION));
+        document["on_close"] = toml_edit::value(self.on_close.as_str());
+    }
+
+    /// The text of a new `notifications.toml` for these settings.
     #[must_use]
     pub fn to_toml(&self) -> String {
-        let written = Written {
-            version: NOTIFICATIONS_VERSION,
-            on_close: self.on_close,
-        };
-        toml::to_string(&written).unwrap_or_else(|error| unreachable!("a plain table serializes: {error}"))
+        let mut document = toml_edit::DocumentMut::new();
+        self.apply(&mut document);
+        document.to_string()
     }
 }
 
-/// `notifications.toml` at its path: what it says, and whether this build may write it.
+impl OnClose {
+    /// As `notifications.toml` writes it.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::KeepRunning => "keep-running",
+            Self::Quit => "quit",
+        }
+    }
+}
+
+/// `notifications.toml` at its path: what it says, what this run wants, and whether this build
+/// may write it.
 #[derive(Debug, Clone)]
 pub struct NotificationsFile {
     path: PathBuf,
+    /// The file as read, edited in place: the user's comments and the keys of newer versions stay.
+    document: toml_edit::DocumentMut,
+    /// What is on disk.
     saved: NotificationSettings,
+    /// What holds for this run: what is on disk, or a change not written yet.
+    wanted: NotificationSettings,
     /// False when a newer Gargouille wrote it, it is not valid, or it could not be read: this one
     /// leaves the user's file as it is and goes on with the defaults.
     writable: bool,
@@ -135,55 +153,79 @@ impl NotificationsFile {
     /// the defaults too, logged, and never written over: it is the user's.
     #[must_use]
     pub fn load(path: PathBuf) -> Self {
-        let (saved, writable) = match std::fs::read_to_string(&path) {
-            Ok(text) => match NotificationSettings::parse(&text) {
-                Ok((settings, warnings)) => {
+        let (saved, document, writable) = match std::fs::read_to_string(&path) {
+            Ok(text) => match (
+                NotificationSettings::parse(&text),
+                text.parse::<toml_edit::DocumentMut>(),
+            ) {
+                (Ok((settings, warnings)), Ok(document)) => {
                     for warning in warnings {
                         tracing::warn!("{warning}");
                     }
-                    (settings, true)
+                    (settings, document, true)
                 }
-                Err(Refused::Invalid(why) | Refused::Newer(why)) => {
+                (Err(Refused::Invalid(why) | Refused::Newer(why)), _) => {
                     tracing::warn!("{why}; Gargouille goes on with the defaults and leaves the file as it is");
-                    (NotificationSettings::default(), false)
+                    (NotificationSettings::default(), toml_edit::DocumentMut::new(), false)
+                }
+                (Ok(_), Err(error)) => {
+                    tracing::warn!(
+                        "notifications.toml: {error}; Gargouille goes on with the defaults and leaves the file as it is"
+                    );
+                    (NotificationSettings::default(), toml_edit::DocumentMut::new(), false)
                 }
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (NotificationSettings::default(), true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (NotificationSettings::default(), toml_edit::DocumentMut::new(), true)
+            }
             Err(error) => {
                 tracing::warn!(
                     "cannot read {}: {error}; Gargouille goes on with the defaults and leaves the file as it is",
                     path.display()
                 );
-                (NotificationSettings::default(), false)
+                (NotificationSettings::default(), toml_edit::DocumentMut::new(), false)
             }
         };
-        Self { path, saved, writable }
+        Self {
+            path,
+            document,
+            saved,
+            wanted: saved,
+            writable,
+        }
     }
 
-    /// What the file says.
+    /// What holds for this run.
     #[must_use]
     pub fn settings(&self) -> NotificationSettings {
-        self.saved
+        self.wanted
     }
 
-    /// Writes `settings` when they differ from what is on disk. They hold for this run either way;
-    /// a file this build may not write is left as it is, and that is the error.
+    /// Holds `settings` for this run, and writes them when they differ from what is on disk,
+    /// editing the file in place. They count as saved only once written: a failed write is tried
+    /// again on the next save. A file this build may not write is left as it is, and that is the
+    /// error.
     ///
     /// # Errors
     ///
     /// When the file cannot be written, or may not be.
     pub fn save(&mut self, settings: NotificationSettings) -> std::io::Result<()> {
+        self.wanted = settings;
         if settings == self.saved {
             return Ok(());
         }
-        self.saved = settings;
         if !self.writable {
             return Err(std::io::Error::other(format!(
                 "{} is not this version's to write",
                 self.path.display()
             )));
         }
-        crate::ui_state::write(&self.path, &settings.to_toml())
+        let mut document = self.document.clone();
+        settings.apply(&mut document);
+        crate::ui_state::write(&self.path, &document.to_string())?;
+        self.document = document;
+        self.saved = settings;
+        Ok(())
     }
 
     /// Where the file is.
@@ -247,6 +289,59 @@ mod tests {
         let written = changed.to_toml();
         assert!(written.starts_with("version = 1\n"), "{written}");
         assert_eq!(NotificationSettings::parse(&written).unwrap().0, changed);
+    }
+
+    #[test]
+    fn a_newer_version_is_refused_as_newer_whatever_its_keys_say() {
+        assert!(matches!(
+            NotificationSettings::parse("version = 2\non_close = { when = \"later\" }\n"),
+            Err(Refused::Newer(_))
+        ));
+    }
+
+    /// A file in its own directory, removed with it.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gargouille-notifications-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("notifications.toml")
+    }
+
+    #[test]
+    fn a_change_keeps_the_users_comments_and_the_keys_it_does_not_know() {
+        let path = scratch("keep");
+        std::fs::write(&path, "# Mine.\nversion = 1\nsound = true # a newer key\n").unwrap();
+        let mut file = NotificationsFile::load(path.clone());
+        let quit = NotificationSettings {
+            on_close: OnClose::Quit,
+        };
+        file.save(quit).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.starts_with("# Mine.\nversion = 1\n"), "{written}");
+        assert!(written.contains("sound = true # a newer key"), "{written}");
+        assert!(written.contains("on_close = \"quit\""), "{written}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_failed_write_is_tried_again() {
+        let path = scratch("retry")
+            .parent()
+            .unwrap()
+            .join("config")
+            .join("notifications.toml");
+        let mut file = NotificationsFile::load(path.clone());
+        // Its directory cannot be made for now: a file is in the way.
+        std::fs::write(path.parent().unwrap(), "").unwrap();
+        let quit = NotificationSettings {
+            on_close: OnClose::Quit,
+        };
+        assert!(file.save(quit).is_err());
+        assert_eq!(file.settings(), quit, "it holds for this run");
+        std::fs::remove_file(path.parent().unwrap()).unwrap();
+        file.save(quit).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("on_close = \"quit\""));
+        std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
 
     #[test]

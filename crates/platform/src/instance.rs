@@ -71,6 +71,29 @@ pub fn ask_to_open(dir: &Path) -> io::Result<()> {
     std::fs::write(dir.join(REQUEST), b"open\n")
 }
 
+/// What starting found, once it asked the one running to open its window.
+#[derive(Debug)]
+pub enum Opened {
+    /// No other Gargouille runs: this one does, while it holds this.
+    First(Instance),
+    /// Another Gargouille runs, and was asked to open its window: whether the request was
+    /// written. Either way this one must not run: the other holds the database.
+    Asked(io::Result<()>),
+}
+
+/// Claims `dir` (the state directory) for this process, or asks the Gargouille holding it to open
+/// its window.
+///
+/// # Errors
+///
+/// When it cannot tell whether another Gargouille runs ([`claim`]).
+pub fn open_or_ask(dir: &Path) -> io::Result<Opened> {
+    Ok(match claim(dir)? {
+        Claim::First(instance) => Opened::First(instance),
+        Claim::Running => Opened::Asked(ask_to_open(dir)),
+    })
+}
+
 impl Instance {
     /// Whether another Gargouille asked this one to open its window since the last call; the
     /// request is taken, so it is answered once.
@@ -117,6 +140,20 @@ mod tests {
         ask_to_open(&dir.0).unwrap();
         assert!(first.take_request(), "asked");
         assert!(!first.take_request(), "answered once");
+    }
+
+    #[test]
+    fn a_second_one_never_runs_even_when_its_request_cannot_be_written() {
+        let dir = TempDir::new();
+        let Opened::First(_first) = open_or_ask(&dir.0).unwrap() else {
+            panic!("nothing runs yet")
+        };
+        // The request cannot be written: a directory is where it goes.
+        std::fs::create_dir_all(dir.0.join(REQUEST)).unwrap();
+        let Opened::Asked(asked) = open_or_ask(&dir.0).unwrap() else {
+            panic!("the first one runs: the second one must not")
+        };
+        assert!(asked.is_err(), "the request was not written");
     }
 
     #[test]

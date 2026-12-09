@@ -54,6 +54,15 @@ pub struct Background {
     work: Vec<Task<()>>,
     /// Looking for another Gargouille's request to open the window.
     instance: Option<Task<()>>,
+    /// The last engine started, to tell whether it is gone when the next one starts.
+    last_engine: std::sync::Weak<Engine>,
+    /// How many engines started while the one before still ran (on the same database).
+    overlaps: usize,
+    /// A close or quit prompt was opened, and is open while the window shows a dialog.
+    prompting: bool,
+    /// Quitting: what runs lets go, nothing opens again.
+    quitting: bool,
+    _quit: Subscription,
     _window_closed: Subscription,
 }
 
@@ -114,6 +123,16 @@ impl Background {
                 tray_shown: false,
                 work: Vec::new(),
                 instance: None,
+                last_engine: std::sync::Weak::new(),
+                overlaps: 0,
+                prompting: false,
+                quitting: false,
+                // However the app quits (the menu, the system, logging out), what runs lets go of
+                // the engine, so that it drains what it still has to write.
+                _quit: cx.on_app_quit(|this, cx| {
+                    this.let_go(cx);
+                    async {}
+                }),
                 _window_closed: window_closed,
             };
             background.start_engine(cx);
@@ -129,12 +148,24 @@ impl Background {
         cx.try_global::<Installed>().map(|global| global.0.clone())
     }
 
-    /// Starts the engine on the setup's files again; the last one stops when its last holder (the
-    /// bridge, the views) lets go.
+    /// Lets go of the engine and what follows it (the bridge); it stops once its last holder
+    /// (the window's views) lets go too.
+    pub fn stop_engine(&mut self, cx: &mut Context<Self>) {
+        self.engine = Err(SharedString::default());
+        cx.notify();
+    }
+
+    /// Starts the engine on the setup's files; call [`Background::stop_engine`] first, and let the
+    /// views go, so that two engines never run on one database.
     pub fn start_engine(&mut self, cx: &mut Context<Self>) {
         self.engine = Err(SharedString::default());
+        if self.last_engine.upgrade().is_some() {
+            tracing::warn!("an engine starts while the one before still runs");
+            self.overlaps += 1;
+        }
         self.engine = match self.setup.start_engine() {
             Ok(engine) => {
+                self.last_engine = Arc::downgrade(&engine);
                 let bridge = Bridge::new(Arc::clone(&engine), cx);
                 let interrupts = cx.subscribe(&bridge, |this, bridge, interrupt, cx| this.tell(&bridge, interrupt, cx));
                 Ok(Running {
@@ -169,6 +200,19 @@ impl Background {
         self.engine.as_ref().ok().map(|running| &running.engine)
     }
 
+    /// Whether the last engine started still runs: something still holds it.
+    #[must_use]
+    pub fn engine_alive(&self) -> bool {
+        self.last_engine.strong_count() > 0
+    }
+
+    /// How many engines started while the one before still ran: none, when restarts let go of
+    /// the old one first.
+    #[must_use]
+    pub fn started_over_a_running_engine(&self) -> usize {
+        self.overlaps
+    }
+
     /// The main window, while it is open.
     #[must_use]
     pub fn window(&self) -> Option<AnyWindowHandle> {
@@ -198,10 +242,17 @@ impl Background {
 
     /// Follows another Gargouille's requests to open the window, while `instance` is held.
     pub fn listen(&mut self, instance: Instance, cx: &mut Context<Self>) {
+        let instance = Arc::new(instance);
         self.instance = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(INSTANCE_POLL).await;
-                if instance.take_request() && this.update(cx, |_, cx| Self::open_window(cx)).is_err() {
+                // Off this thread: a slow file system never stalls the window.
+                let asked = Arc::clone(&instance);
+                let asked = cx
+                    .background_executor()
+                    .spawn(async move { asked.take_request() })
+                    .await;
+                if asked && this.update(cx, |_, cx| Self::open_window(cx)).is_err() {
                     return;
                 }
             }
@@ -230,11 +281,16 @@ impl Background {
     /// Opens the main window, or brings it forward when it is open. Resolves to it, or to why the
     /// platform could not open one.
     pub fn show_window(this: &Entity<Self>, cx: &mut App) -> Task<Opened> {
+        if this.read(cx).quitting {
+            return Task::ready(Err(text("background.quitting")));
+        }
         let open = this.read(cx).window.clone();
         if let Some((handle, workspace)) = open
             && let Some(workspace) = workspace.upgrade()
             && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
         {
+            // The app too, when it is not in front.
+            cx.activate(true);
             return Task::ready(Ok((handle, workspace)));
         }
         if let Some(opening) = this.read(cx).opening.clone() {
@@ -250,11 +306,18 @@ impl Background {
         let weak = this.downgrade();
         let opened = cx.spawn(async move |cx| {
             let opened = window.await.map_err(|error| SharedString::from(format!("{error:#}")));
-            let _ = weak.update(cx, |this, _| {
+            let _ = weak.update(cx, |this, cx| {
                 this.opening = None;
-                if let Ok((handle, workspace)) = &opened {
-                    this.window = Some((*handle, workspace.downgrade()));
+                match &opened {
+                    Ok((handle, workspace)) => this.window = Some((*handle, workspace.downgrade())),
+                    // Still no window: still no Dock icon.
+                    #[cfg(target_os = "macos")]
+                    Err(_) if this.window.is_none() => {
+                        cx.set_activation_policy(gpui_kit::ActivationPolicy::Accessory);
+                    }
+                    Err(_) => {}
                 }
+                let _ = cx;
             });
             opened
         });
@@ -267,6 +330,8 @@ impl Background {
     fn window_closed(&mut self, id: WindowId, cx: &mut Context<Self>) {
         if self.window.as_ref().is_some_and(|(handle, _)| handle.window_id() == id) {
             self.window = None;
+            // The live items open in the window's frame, gone with it.
+            crate::live::install(None, cx);
             // No Dock icon while no window is open.
             #[cfg(target_os = "macos")]
             cx.set_activation_policy(gpui_kit::ActivationPolicy::Accessory);
@@ -332,7 +397,13 @@ impl Background {
         let asking = cx.spawn({
             let this = this.downgrade();
             async move |cx| {
-                let Ok((handle, _)) = opening.await else { return };
+                let handle = match opening.await {
+                    Ok((handle, _)) => handle,
+                    Err(error) => {
+                        tracing::error!("cannot open the window to ask before quitting: {error}");
+                        return;
+                    }
+                };
                 let _ = handle.update(cx, |_, window, cx| {
                     window.activate_window();
                     ask_before_quitting(this, &working, window, cx);
@@ -344,10 +415,25 @@ impl Background {
 
     /// Stops the engine and quits.
     pub fn quit_now(&mut self, cx: &mut Context<Self>) {
+        self.let_go(cx);
+        cx.quit();
+    }
+
+    /// Quitting: lets go of the engine (in the globals too) so it drains, of the lock another
+    /// Gargouille started would find, and of the work in flight; nothing opens again.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.quitting = true;
         self.engine = Err(text("background.quitting"));
+        crate::live::install(None, cx);
+        self.instance = None;
+        self.opening = None;
         self.work.clear();
         cx.notify();
-        cx.quit();
+    }
+
+    /// Whether a close or quit prompt shows in `window` now: a second one is not stacked on it.
+    fn prompting(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> bool {
+        this.read(cx).prompting && crate::dialog_open(window, cx)
     }
 
     /// Tells the user about something that needs them, in the system's notification center,
@@ -462,6 +548,10 @@ fn escape_markup(text: &str) -> String {
 
 /// The first close: keep running, or quit? Remembered unless the user unticks it.
 fn ask_on_close(this: Entity<Background>, window: &mut Window, cx: &mut App) {
+    if Background::prompting(&this, window, cx) {
+        return;
+    }
+    this.update(cx, |this, _| this.prompting = true);
     let remember = Rc::new(std::cell::Cell::new(true));
     let description = if this.read(cx).tray_shown() {
         text("background.close.tray")
@@ -518,6 +608,11 @@ fn remember_on_close(this: &WeakEntity<Background>, on_close: OnClose, cx: &mut 
 
 /// Quitting stops the agents working: quit anyway, or keep running in the background?
 fn ask_before_quitting(this: WeakEntity<Background>, working: &[SharedString], window: &mut Window, cx: &mut App) {
+    let Some(background) = this.upgrade() else { return };
+    if Background::prompting(&background, window, cx) {
+        return;
+    }
+    background.update(cx, |background, _| background.prompting = true);
     let count = working.len();
     let names = quoted_list(working);
     let (title, description) = if count == 1 {

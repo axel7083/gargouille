@@ -44,8 +44,10 @@ work. The first close asks which, with "Don't ask again" ticked: the answer is w
 again while it runs, Gargouille brings the window of the one running forward.
 
 Without the file, closing asks. A file without a `version`, with one there is none of, of another
-shape, or written by a newer Gargouille is not read: Gargouille goes on with the defaults and never
-writes over it. Keys this version does not know are logged and left out.
+shape, or written by a newer Gargouille (its `version` is read first) is not read: Gargouille goes
+on with the defaults and never writes over it. Gargouille changes the file in place: your comments
+and the keys this version does not know (logged) stay. A change that cannot be written holds for
+the run, and is written with the next one.
 
 ## `agents.toml`
 

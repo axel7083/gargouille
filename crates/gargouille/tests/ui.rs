@@ -2670,6 +2670,88 @@ fn quit_is_bound_to_the_platform_shortcut(cx: &mut TestAppContext) {
 
 // ----- background mode (#99) -----
 
+/// The engine `workspace` runs, as a weak reference: it is gone once nothing holds it.
+fn weak_engine(
+    cx: &mut TestAppContext,
+    workspace: &gpui_kit::Entity<Workspace>,
+) -> std::sync::Weak<gargouille_engine::Engine> {
+    let engine = engine(cx, workspace);
+    Arc::downgrade(&engine)
+}
+
+#[gpui_kit::test]
+fn quitting_lets_go_of_the_engine_so_it_drains(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let engine = weak_engine(cx, &workspace);
+    drop(workspace);
+
+    cx.dispatch_action(window, Quit);
+    cx.run_until_parked();
+    // Quitting closes the window, as the platform does.
+    cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+    assert!(engine.upgrade().is_none(), "nothing holds the engine once quit");
+}
+
+#[gpui_kit::test]
+fn a_restart_stops_the_old_engine_before_the_new_one_starts(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let old = weak_engine(cx, &workspace);
+
+    cx.update(|cx| workspace.update(cx, |workspace, cx| workspace.restart(cx)));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let background = background(cx);
+    assert_eq!(
+        cx.update(|cx| background.read(cx).started_over_a_running_engine()),
+        0,
+        "the old engine was gone when the new one started"
+    );
+    assert!(old.upgrade().is_none());
+    assert!(engine_runs(cx), "the new one runs");
+}
+
+#[gpui_kit::test]
+fn closing_twice_asks_once(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    assert!(!close_window(cx, window));
+    assert!(!close_window(cx, window));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all(dialog_action(1)).len(), 1, "one dialog");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn quitting_twice_while_an_agent_works_asks_once(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let model = session_model(cx, &workspace, key);
+    send(cx, window, &workspace, key, "permission-wait");
+    permission_request(cx, window, &model);
+    let background = background(cx);
+    wait_until(cx, window, |_, cx| background.read(cx).working(cx).len() == 1);
+
+    cx.dispatch_action(window, Quit);
+    cx.run_until_parked();
+    cx.dispatch_action(window, Quit);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all(dialog_action(1)).len(), 1, "one dialog");
+    })
+    .unwrap();
+}
+
 /// The user closes the main window, as its close button does: `true` when it closed (the
 /// platform removes it then, as the test platform does not).
 fn close_window(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {

@@ -43,7 +43,7 @@ outside it, such as a new major version or a new gpui-kit.
 | `tokio` | `gargouille-engine`: its runtime (network, timers, the blocking pool for SQLite); `gargouille-agent`: agent processes and their pipes, the grace periods when stopping them; `gargouille-source`'s tests: the HTTP client against servers on the loopback interface; `gargouille-llm`'s opt-in live test (a real model call) | tokio-rs organisation |
 | `tokio-util` (`compat`) | `gargouille-agent`: tokio's pipes as the futures I/O traits the ACP SDK reads and writes | tokio-rs organisation; already in the graph |
 | `toml` | `gargouille-engine`: `sources.toml`, `agents.toml`; `gargouille-llm`: `providers.toml`; `gargouille`: `ui.toml` | toml-rs organisation |
-| `toml_edit` | `gargouille-engine`: changing `sources.toml` from the settings, and `agents.toml`; `gargouille-llm`: `providers.toml`; while keeping the user's comments, order and spacing | toml-rs organisation, like `toml`; shares its parser and writer crates |
+| `toml_edit` | `gargouille-engine`: changing `sources.toml` from the settings, and `agents.toml`; `gargouille-llm`: `providers.toml`; `gargouille`: `notifications.toml`; while keeping the user's comments, order and spacing | toml-rs organisation, like `toml`; shares its parser and writer crates |
 | `tracing`, `tracing-subscriber` | `gargouille`: the log, on stderr | tokio-rs; the logging the Rust async ecosystem uses |
 | `win32job`, Windows only | `gargouille-agent`: an agent's processes in a job object that kills them all when it is closed | The safe API over job objects (the `windows` crate's is `unsafe`), on `windows` 0.62, which gpui already uses; adds only `thiserror` 1. One publisher (Ohad Ravid), small and stable |
 

@@ -85,6 +85,11 @@ const CLOSE_TAB_KEYS: &str = "cmd-w";
 const CLOSE_TAB_KEYS: &str = "ctrl-w";
 /// The key context of the main window, where its shortcuts apply.
 const WORKSPACE: &str = "Workspace";
+/// How long a restart waits, each time, for the old engine to be let go of; and how many times.
+const RESTART_WAIT: Duration = Duration::from_millis(10);
+const RESTART_WAITS: usize = 500;
+/// How many times a restart first only lets the app run, before it waits.
+const RESTART_YIELDS: usize = 8;
 /// How long the window waits after the side panels stop being resized before it saves their width.
 const SAVE_UI_STATE_AFTER: Duration = Duration::from_millis(500);
 
@@ -140,18 +145,21 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
 }
 
 /// Claims the state directory for this process: `None` when another Gargouille runs, which is
-/// then asked to open its window.
+/// then asked to open its window (a request that cannot be written is logged: this one must not
+/// run either way).
 ///
 /// # Errors
 ///
-/// When the home directory cannot be found, or the lock cannot be taken or the request written.
+/// When the home directory cannot be found, or it cannot be told whether another Gargouille runs.
 pub fn claim_instance() -> anyhow::Result<Option<Instance>> {
     let paths =
         Paths::detect(&AppIdentity::GARGOUILLE).map_err(|_| anyhow::anyhow!("cannot find the home directory"))?;
-    match instance::claim(paths.state())? {
-        instance::Claim::First(instance) => Ok(Some(instance)),
-        instance::Claim::Running => {
-            instance::ask_to_open(paths.state())?;
+    match instance::open_or_ask(paths.state())? {
+        instance::Opened::First(instance) => Ok(Some(instance)),
+        instance::Opened::Asked(asked) => {
+            if let Err(error) = asked {
+                tracing::error!("cannot ask the Gargouille running to open its window: {error}");
+            }
             Ok(None)
         }
     }
@@ -226,6 +234,8 @@ fn open_workspace_window(
                 count: Vec::new(),
                 counted: None,
                 ui_state,
+                carry: None,
+                starting: None,
                 pending: None,
                 saving: None,
                 _resized: resized,
@@ -239,6 +249,13 @@ fn open_workspace_window(
             workspace
         })
     })
+}
+
+/// Whether `window` shows a dialog now. `gargouille-ui` does not say: asked of gpui-kit here,
+/// where the app still reaches it directly (#110).
+pub(crate) fn dialog_open(window: &mut Window, cx: &mut App) -> bool {
+    use gpui_kit::component::WindowExt as _;
+    window.has_active_dialog(cx)
 }
 
 /// The side panels' width stored as `rems`, within what a side panel may be.
@@ -262,6 +279,10 @@ pub struct Workspace {
     counted: Option<usize>,
     /// `ui.toml`: how the user left the window.
     ui_state: UiStateFile,
+    /// The settings' tabs of the frame stopped, for the next one.
+    carry: Option<SettingsCarry>,
+    /// Starting the engine again, once the old one is let go of.
+    starting: Option<Task<()>>,
     /// What `ui.toml` is to say once the resizing stops; saved when the workspace goes, if it has
     /// not been yet.
     pending: Option<UiState>,
@@ -291,16 +312,8 @@ impl Workspace {
     /// Starts the engine on the setup's files and shows the frame, or why it could not start; the
     /// settings' tabs of the last frame stay.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let carry = match std::mem::replace(&mut self.content, Content::Starting) {
-            Content::Starting => SettingsCarry::default(),
-            Content::Running(shell) => shell.update(cx, |shell, _| shell.take_settings()),
-            Content::Failed(stopped) => stopped.update(cx, |stopped, _| stopped.take_settings()),
-        };
-        self.count.clear();
-        self.engine = None;
-        self.settings.update(cx, |settings, cx| settings.set_engine(None, cx));
-        // The last engine's items and references go with it.
-        live::install(None, cx);
+        self.stop(cx);
+        let carry = self.carry.take().unwrap_or_default();
         let running = Background::global(cx).map_or_else(
             || Err(text("engine.failed")),
             |background| background.read(cx).running(),
@@ -341,18 +354,64 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Lets go of the engine: the frame (its settings' tabs kept for the next), the settings'
+    /// hold, the live items.
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        let carry = match std::mem::replace(&mut self.content, Content::Starting) {
+            Content::Starting => None,
+            Content::Running(shell) => Some(shell.update(cx, |shell, _| shell.take_settings())),
+            Content::Failed(stopped) => Some(stopped.update(cx, |stopped, _| stopped.take_settings())),
+        };
+        if carry.is_some() {
+            self.carry = carry;
+        }
+        self.count.clear();
+        self.engine = None;
+        self.settings.update(cx, |settings, cx| settings.set_engine(None, cx));
+        // The last engine's items and references go with it.
+        live::install(None, cx);
+        cx.notify();
+    }
+
     /// Starts the engine again on what the files say now, after the settings changed them: once
-    /// the current update is over, in the main window.
+    /// the current update is over, in the main window. The old engine is let go of first, and
+    /// what held it released, so that two never run on one database.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         let (handle, workspace) = (self.window, cx.entity());
+        // Out of the settings' update, which asks for it.
         cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, _, cx| workspace.update(cx, Workspace::stop));
             if let Some(background) = Background::global(cx) {
-                background.update(cx, Background::start_engine);
+                background.update(cx, Background::stop_engine);
             }
-            let _ = handle.update(cx, |_, window, cx| {
-                // The old engine stops when its last holder (this, the bridge, the views) lets go.
-                workspace.update(cx, |workspace, cx| workspace.start(window, cx));
+            // Once what held the old engine (the frame's views, the bridge) is released.
+            let holder = workspace.clone();
+            let starting = cx.spawn(async move |cx| {
+                // The views let go as soon as the app runs again; a call in flight shortly after;
+                // not forever.
+                for round in 0..RESTART_WAITS {
+                    let gone = cx.update(|cx| {
+                        Background::global(cx).is_none_or(|background| !background.read(cx).engine_alive())
+                    });
+                    if gone {
+                        break;
+                    }
+                    if round < RESTART_YIELDS {
+                        cx.background_executor().spawn(async {}).await;
+                    } else {
+                        cx.background_executor().timer(RESTART_WAIT).await;
+                    }
+                }
+                cx.update(|cx| {
+                    if let Some(background) = Background::global(cx) {
+                        background.update(cx, Background::start_engine);
+                    }
+                    let _ = handle.update(cx, |_, window, cx| {
+                        workspace.update(cx, |workspace, cx| workspace.start(window, cx));
+                    });
+                });
             });
+            holder.update(cx, |workspace, _| workspace.starting = Some(starting));
         });
     }
 

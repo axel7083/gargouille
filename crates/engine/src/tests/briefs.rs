@@ -470,3 +470,45 @@ fn a_call_goes_to_the_model_it_was_given_and_records_it() {
         "claude-opus-5-5"
     );
 }
+
+#[test]
+fn briefs_are_on_with_a_brief_model() {
+    let dir = TempDir::new();
+    providers(&dir, "");
+    let provider = Arc::new(Provider::default());
+    let engine = start(&dir, &script(&[], Vec::new()), &provider);
+    assert!(!block_on(engine.briefs_on()).unwrap());
+    providers(&dir, MODELS);
+    assert!(block_on(engine.briefs_on()).unwrap(), "read anew at each call");
+}
+
+#[test]
+fn moving_an_item_elsewhere_than_its_brief_says_corrects_it_and_holds() {
+    let dir = TempDir::new();
+    providers(&dir, MODELS);
+    let provider = Arc::new(Provider::default());
+    provider.anthropic.on(
+        Method::Post,
+        "/v1/messages",
+        answer(&written("Waits on the release pipeline", "handled", &json!([]))),
+    );
+    let engine = start(&dir, &script(&[1], failed()), &provider);
+    sync(&engine);
+    let brief = row(&engine, 1).brief.unwrap();
+    assert!(!row(&engine, 1).moved);
+
+    block_on(engine.move_to(key(1), crate::Care::NeedsMe)).unwrap();
+    let outcomes = engine.shared.store.read(|r| r.outcomes(brief.id)).unwrap();
+    assert_eq!(
+        outcomes
+            .iter()
+            .map(|outcome| (outcome.kind.as_str(), outcome.detail.as_deref()))
+            .collect::<Vec<_>>(),
+        [("corrected", Some("needs_you"))]
+    );
+    assert!(row(&engine, 1).moved, "the user's move holds");
+
+    // Moved where the brief says: nothing to correct.
+    block_on(engine.move_to(key(1), crate::Care::Later)).unwrap();
+    assert_eq!(engine.shared.store.read(|r| r.outcomes(brief.id)).unwrap().len(), 1);
+}

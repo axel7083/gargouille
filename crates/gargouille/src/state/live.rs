@@ -364,7 +364,7 @@ fn likeliest(found: Vec<Found>, known: impl Fn(&ItemKey) -> bool) -> Vec<(Range<
 fn suggest<'a>(query: &str, items: impl Iterator<Item = (&'a ItemKey, &'a str, Group)>) -> Vec<ItemKey> {
     let query = query.trim().to_lowercase();
     // (by reference, by title) × the inbox's groups
-    let mut tiers: [Vec<ItemKey>; 6] = Default::default();
+    let mut tiers: [Vec<ItemKey>; 2 * crate::inbox::GROUPS] = Default::default();
     for (key, search, group) in items {
         let (reference, _) = search.split_once(' ').unwrap_or((search, ""));
         let tier = if reference.contains(&query) {
@@ -374,7 +374,7 @@ fn suggest<'a>(query: &str, items: impl Iterator<Item = (&'a ItemKey, &'a str, G
         } else {
             continue;
         };
-        let tier = tier * Group::ALL.len() + group as usize;
+        let tier = tier * crate::inbox::GROUPS + group as usize;
         if query.is_empty() && group == Group::Done {
             continue;
         }

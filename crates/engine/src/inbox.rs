@@ -21,6 +21,10 @@ pub struct InboxQuery {
 
 /// An item of the inbox, merged across the feeds that returned it.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of an item the rules and the lists read"
+)]
 pub struct InboxRow {
     /// The item.
     pub item: Item,
@@ -40,6 +44,9 @@ pub struct InboxRow {
     pub feeds: Vec<String>,
     /// The user opened it: a feed says so, or its author is the connection's account.
     pub by_me: bool,
+    /// The user moved it by hand ([`crate::Engine::move_to`]), and its source has not changed it
+    /// since: their verdict holds.
+    pub moved: bool,
     /// Its brief, when one holds for it as it is now (see [`crate::Engine::record_outcome`]).
     pub brief: Option<ItemBrief>,
 }
@@ -200,6 +207,7 @@ pub(crate) fn merge(entries: Vec<EntryRow>, known: &Known) -> Vec<InboxRow> {
             .get(&item.key)
             .filter(|(version, _)| *version >= item.updated_at)
             .map(|(_, reviews)| ReviewFacts::of(reviews));
+        let moved = row.state.user_care(item.updated_at).is_some();
         let attention = attention::attention(Facts {
             reason: row.reason,
             state: item.state,
@@ -218,6 +226,7 @@ pub(crate) fn merge(entries: Vec<EntryRow>, known: &Known) -> Vec<InboxRow> {
                 merged.reasons.push(reason);
             }
             merged.by_me |= by_me;
+            merged.moved |= moved;
             // The strongest care wins; on a tie, what the reviews say rather than a feed's reason.
             let rank = (attention::rank(attention.care), attention.why.is_some());
             if rank > (attention::rank(merged.care), merged.why.is_some()) {
@@ -244,6 +253,7 @@ pub(crate) fn merge(entries: Vec<EntryRow>, known: &Known) -> Vec<InboxRow> {
             .and_then(ItemBrief::of);
         rows.push(InboxRow {
             by_me,
+            moved,
             brief,
             done: row.state.is_done(row.item.updated_at),
             item: row.item,

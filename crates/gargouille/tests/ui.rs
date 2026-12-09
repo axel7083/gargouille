@@ -513,7 +513,13 @@ impl Transport for FakeProvider {
             "https://llm.example.com" => answer_ok(r#"{"data":[{"id":"a"},{"id":"b"},{"id":"c"}]}"#, &[]),
             // A brief, written by the local model.
             "http://localhost:11434" if request.path.ends_with("/v1/chat/completions") => {
-                answer_ok(&chat_completion(BRIEF_ANSWER), &[])
+                let body = request.body.as_ref().map_or_else(String::new, ToString::to_string);
+                let answer = if body.contains("Change 2") {
+                    HANDLED_ANSWER
+                } else {
+                    BRIEF_ANSWER
+                };
+                answer_ok(&chat_completion(answer), &[])
             }
             "http://localhost:11434" if anthropic => answer_status(404),
             "http://localhost:11434" => answer_ok(r#"{"data":[{"id":"small"}]}"#, &[]),
@@ -528,6 +534,9 @@ impl Transport for FakeProvider {
 /// What the local model writes of an item: a brief suggesting to rerun the failed checks, then to
 /// merge.
 const BRIEF_ANSWER: &str = r#"{"title":"Checks failed on a renamed task","body":"The lint job calls a task the last commit renamed.","why":"Why it is here: your review is asked.","group":"needs_you","actions":[{"id":"rerun_failed","primary":true},{"id":"merge_squash","primary":false}]}"#;
+
+/// What the local model writes of change 2: nothing for the user.
+const HANDLED_ANSWER: &str = r#"{"title":"Waits on the 1.3 pipeline; nothing for you yet","body":"The release job is queued.","why":"Why it is here: you are mentioned.","group":"handled","actions":[]}"#;
 
 /// `content`, as OpenAI's form answers a chat completion.
 fn chat_completion(content: &str) -> String {
@@ -699,11 +708,21 @@ fn group(name: &str) -> gpui_kit::ElementId {
 /// The inbox's groups as drawn: each one's title, whether it is open, its count, and the items
 /// drawn under it.
 fn groups(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<(String, bool, String, Vec<u64>)> {
+    groups_named(cx, window, &["needs-me", "later", "done"])
+}
+
+/// [`groups`], those named `names`.
+fn groups_named(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    names: &[&str],
+) -> Vec<(String, bool, String, Vec<u64>)> {
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        ["needs-me", "later", "done"]
-            .into_iter()
+        names
+            .iter()
+            .copied()
             .map(|name| {
                 let header = window.find(child_of(&format!("inbox-group-{name}"), "header"));
                 let count_id = child_of(&format!("inbox-group-{name}"), "count");
@@ -1542,6 +1561,81 @@ fn without_a_model_an_item_has_no_brief_card(cx: &mut TestAppContext) {
         .unwrap();
 }
 
+/// Items 1 to 4, sorted by the agent: change 2's brief says it is handled.
+fn open_sorted(cx: &mut TestAppContext, dir: &TempDir, fake: &Arc<Fake>) -> AnyWindowHandle {
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![
+        entry(1, Reason::ReviewRequested),
+        entry(2, Reason::Mention),
+        entry(3, Reason::Subscribed),
+        entry(4, Reason::Author),
+    ];
+    let window = open(cx, setup(dir, fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    for _ in 0..500 {
+        if groups_named(cx, window, &["handled"])[0].2 == "2" {
+            return window;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!(
+        "the agent never sorted the inbox: {:?}",
+        groups_named(cx, window, &["needs-me", "handled", "later", "done"])
+    );
+}
+
+#[gpui_kit::test]
+fn with_briefs_the_inbox_is_sorted_by_the_agent(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_sorted(cx, &dir, &fake);
+    let names = ["needs-me", "handled", "later", "done"];
+    // What needs you open; what the agent handled and what is for your information folded.
+    assert_eq!(
+        groups_named(cx, window, &names),
+        [
+            ("Needs you".to_owned(), true, "1".to_owned(), vec![1]),
+            ("Handled by the agent".to_owned(), false, "2".to_owned(), vec![]),
+            ("For your information".to_owned(), false, "1".to_owned(), vec![]),
+            ("Done".to_owned(), false, "0".to_owned(), vec![]),
+        ]
+    );
+    toggle_group(cx, window, "handled");
+    toggle_group(cx, window, "later");
+    let sorted = groups_named(cx, window, &names);
+    assert_eq!(sorted[1].3, [3, 2], "the brief's say, and what the rules dismissed");
+    assert_eq!(sorted[2].3, [4]);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            written_by(window, "inbox-group-handled-rules").as_deref(),
+            Some("rules: 1"),
+            "how many the rules put there"
+        );
+        assert_eq!(
+            written_by(window, (row_id(2), "brief")).as_deref(),
+            Some("· Waits on the 1.3 pipeline; nothing for you yet")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_move_by_hand_wins_over_the_brief(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_sorted(cx, &dir, &fake);
+    toggle_group(cx, window, "handled");
+    click(cx, window, row_id(2));
+    tab_to(cx, window, &"inbox-rows".into());
+    cx.simulate_keystrokes(window, "n");
+    let names = ["needs-me", "handled", "later", "done"];
+    for _ in 0..500 {
+        if groups_named(cx, window, &names)[0].3 == [2, 1] {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("not moved: {:?}", groups_named(cx, window, &names));
+}
+
 /// The text written by the element `id`, when it is drawn.
 fn written_by(window: &Window, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
     let id = id.into();
@@ -1869,6 +1963,8 @@ fn ten_thousand_rows_draw_a_page_at_a_time(cx: &mut TestAppContext) {
             care: Care::NeedsMe,
             meta: "acme/widget · review requested".into(),
             brief: None,
+            group: None,
+            moved: false,
             done: false,
         })
         .collect();

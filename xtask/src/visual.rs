@@ -107,6 +107,7 @@ pub fn bless(run: Option<&str>) -> Result<()> {
         let images = artifact_images(&dir)?;
         (dir, images)
     } else {
+        refuse_errors(&target.join("tmp/visual"))?;
         let actual = target.join("tmp/visual/actual");
         let images = images_in(&actual)?;
         (actual, images)
@@ -120,6 +121,16 @@ pub fn bless(run: Option<&str>) -> Result<()> {
         println!("blessed {}", name.to_string_lossy());
     }
     Ok(())
+}
+
+/// Fails when the last run in `out` had stories that did not draw or orphan goldens
+/// (`errors.txt`, written by the visual test): blessing would hide them.
+fn refuse_errors(out: &Path) -> Result<()> {
+    match fs::read_to_string(out.join("errors.txt")) {
+        Ok(errors) => bail!("the last visual run failed in a way blessing cannot fix:\n{errors}"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("reading the last visual run's errors.txt"),
+    }
 }
 
 /// The rendered images of every artifact downloaded into `dir` (`<artifact>/actual/*.png`).
@@ -341,6 +352,18 @@ mod tests {
         assert!(split_shard(&["--shard"]).is_err());
         assert!(split_shard(&["--shard", "5/4"]).is_err());
         assert!(split_shard(&["--shard=1/4", "--shard", "2/4"]).is_err());
+    }
+
+    #[test]
+    fn bless_refuses_a_run_with_errors() {
+        let dir = std::env::temp_dir().join(format!("xtask-errors-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(refuse_errors(&dir).is_ok());
+        fs::write(dir.join("errors.txt"), "ORPHAN   gone-light.png: no story draws it\n").unwrap();
+        let error = refuse_errors(&dir).unwrap_err().to_string();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(error.contains("ORPHAN   gone-light.png"), "{error}");
     }
 
     #[test]

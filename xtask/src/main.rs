@@ -75,7 +75,10 @@ fn main() -> ExitCode {
         ["check-docs"] => check_docs(),
         ["check-deps"] => check_deps(),
         ["check-ui"] => workspace_root().and_then(|root| ui_check::check_ui(&root)),
-        ["visual", "--container", args @ ..] => visual::visual_in_container(args),
+        ["visual", args @ ..] if args.contains(&"--container") => {
+            let args: Vec<&str> = args.iter().copied().filter(|arg| *arg != "--container").collect();
+            visual::visual_in_container(&args)
+        }
         ["visual", cargo_args @ ..] => visual::visual(cargo_args),
         ["flatpak"] => flatpak::flatpak(),
         ["flatpak-repo", args @ ..] => flatpak_repo::flatpak_repo(args),

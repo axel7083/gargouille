@@ -14,7 +14,10 @@ RUN apt-get update \
 
 # The channel of rust-toolchain.toml, passed by the xtask.
 ARG RUST_TOOLCHAIN
-ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
+# RUSTUP_TOOLCHAIN: rustup would otherwise add rust-toolchain.toml's rustfmt and clippy (not
+# needed here) on every run, into the container's throwaway layer.
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH \
+    RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN
 RUN curl --proto '=https' --tlsv1.2 --fail --silent --show-error https://sh.rustup.rs \
       | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN" \
  && chmod -R a+rX "$RUSTUP_HOME" "$CARGO_HOME"

@@ -69,6 +69,8 @@ mod linux {
         }
         let mut cx = headless_app();
         let mut failures = 0;
+        // What blessing cannot fix: a story that failed to draw, a golden no story draws.
+        let mut errors = Vec::new();
         for story in chosen {
             for (mode, suffix) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
                 let name = format!("{}-{suffix}", story.name);
@@ -82,6 +84,7 @@ mod linux {
                     Err(error) => {
                         failures += 1;
                         println!("ERROR    {name}: {error:#}");
+                        errors.push(format!("ERROR    {name}: {error:#}"));
                     }
                 }
             }
@@ -102,16 +105,26 @@ mod linux {
                 if !expected.iter().any(|expected| *expected == name) {
                     failures += 1;
                     println!("ORPHAN   {name}: no story draws it, delete it");
+                    errors.push(format!("ORPHAN   {name}: no story draws it, delete it"));
                 }
             }
         }
         if failures == 0 {
             return ExitCode::SUCCESS;
         }
+        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("visual");
+        if !errors.is_empty() {
+            // `cargo xtask bless` refuses to bless while this file is there.
+            let written = std::fs::create_dir_all(&out)
+                .and_then(|()| std::fs::write(out.join("errors.txt"), errors.join("\n") + "\n"));
+            if let Err(error) = written {
+                println!("could not write {}: {error}", out.join("errors.txt").display());
+            }
+        }
         println!(
             "\n{failures} image(s) differ. Rendered images and differences are in {}.\n\
-             To accept them: cargo xtask bless --from-run <CI run id> (docs/testing.md).",
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join("visual").display()
+             To accept them: cargo xtask bless --container (docs/testing.md).",
+            out.display()
         );
         ExitCode::FAILURE
     }

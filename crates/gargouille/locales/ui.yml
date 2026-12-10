@@ -6,6 +6,8 @@ menu.quit:
   en: Quit Gargouille
 menu.settings:
   en: Settings…
+menu.side_panel:
+  en: Hide or Show the Side Panel
 engine.failed:
   en: Gargouille could not start
 rail.label:
@@ -18,6 +20,8 @@ place.views:
   en: Views
 place.settings:
   en: Settings
+panel.collapse:
+  en: Hide %{place}
 agents.empty.title:
   en: No sessions yet
 agents.empty.description:

@@ -1,6 +1,7 @@
-//! `ui.toml`, in the state directory: how the user left the window (the side panels' width), read
-//! at start and written when it changes. It is the app's, not the user's to edit; like every file
-//! of Gargouille's, it has a required `version` (docs/configuration.md).
+//! `ui.toml`, in the state directory: how the user left the window (the side panels' width, the
+//! side panel collapsed), read at start and written when it changes. It is the app's, not the
+//! user's to edit; like every file of Gargouille's, it has a required `version`
+//! (docs/configuration.md).
 
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,8 @@ pub const UI_STATE_VERSION: u32 = 1;
 pub struct UiState {
     /// The width of the side panels, in rems (the base font size's): `None` until resized.
     pub side_panel_width: Option<f32>,
+    /// The side panel collapsed: the rail and the centre only.
+    pub side_panel_collapsed: bool,
 }
 
 /// The file as written.
@@ -22,6 +25,8 @@ pub struct UiState {
 struct File {
     version: Option<u32>,
     side_panel_width: Option<f32>,
+    #[serde(default)]
+    side_panel_collapsed: bool,
     /// Anything else: a newer version's additions, or a typo.
     #[serde(flatten)]
     other: toml::Table,
@@ -33,6 +38,8 @@ struct Written {
     version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     side_panel_width: Option<f32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    side_panel_collapsed: bool,
 }
 
 /// Why `ui.toml` was not read.
@@ -74,7 +81,13 @@ impl UiState {
             .map(|key| format!("ui.toml: `{key}` is unknown to this version, left out"))
             .collect();
         let side_panel_width = file.side_panel_width.filter(|width| width.is_finite() && *width > 0.0);
-        Ok((Self { side_panel_width }, warnings))
+        Ok((
+            Self {
+                side_panel_width,
+                side_panel_collapsed: file.side_panel_collapsed,
+            },
+            warnings,
+        ))
     }
 
     /// The text of `ui.toml` for this state.
@@ -83,6 +96,7 @@ impl UiState {
         let written = Written {
             version: UI_STATE_VERSION,
             side_panel_width: self.side_panel_width,
+            side_panel_collapsed: self.side_panel_collapsed,
         };
         toml::to_string(&written).unwrap_or_else(|error| unreachable!("a plain table serializes: {error}"))
     }
@@ -208,5 +222,16 @@ mod tests {
         assert_eq!(UiState::parse(&written).unwrap().0, state);
         let none = UiState::parse("version = 1\nside_panel_width = -3.0\n").unwrap().0;
         assert_eq!(none.side_panel_width, None, "a width that cannot be is left out");
+    }
+
+    #[test]
+    fn the_side_panel_collapsed_is_written_only_when_it_is() {
+        let (state, warnings) = UiState::parse("version = 1\nside_panel_collapsed = true\n").unwrap();
+        assert!(state.side_panel_collapsed);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let written = state.to_toml();
+        assert_eq!(written, "version = 1\nside_panel_collapsed = true\n");
+        assert_eq!(UiState::parse(&written).unwrap().0, state);
+        assert_eq!(UiState::default().to_toml(), "version = 1\n", "shown is the default");
     }
 }

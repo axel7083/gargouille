@@ -48,7 +48,7 @@ use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, ad
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
 use crate::status::StatusBarView;
 use crate::views::{FormDone, FormOpening, ItemHandler, OpenView, ViewPage, ViewsPanel, open_view_form};
-use crate::{OpenSettings, Setup, text};
+use crate::{OpenSettings, Setup, ToggleSidePanel, text};
 
 #[cfg(doc)]
 use gargouille_ui::SidePanelWidth;
@@ -691,7 +691,13 @@ impl Shell {
         self.place
     }
 
-    /// Shows `place`: its list; the tabs stay.
+    /// Goes to `place`, as the rail or a shortcut does: its list, shown if it was collapsed.
+    pub fn go_to(&mut self, place: Place, cx: &mut Context<Self>) {
+        SidePanelCollapsed::set(false, cx);
+        self.show(place, cx);
+    }
+
+    /// Shows `place`: its list (collapsed, it stays so); the tabs stay.
     pub fn show(&mut self, place: Place, cx: &mut Context<Self>) {
         if self.place != place {
             self.place = place;
@@ -1316,7 +1322,7 @@ impl Shell {
                     RailItem::new(format!("place-{}", place.id()), place.icon(), place.name())
                         .active(place == self.place)
                         .dot((place == Place::Inbox && needs_me) || (place == Place::Agents && agents_need_me))
-                        .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| shell.show(place, cx))),
+                        .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| shell.go_to(place, cx))),
                 )
             })
             .bottom(settings_entry(self.place == Place::Settings))
@@ -1324,7 +1330,8 @@ impl Shell {
 
     fn render_list(&self, window: &Window, cx: &mut Context<Self>) -> SidePanel {
         let place = self.place;
-        let header = PanelHeader::new(format!("{}-header", place.id()), place.name());
+        let header = PanelHeader::new(format!("{}-header", place.id()), place.name())
+            .on_collapse(collapse_label(place), collapse_side_panel);
         let panel = SidePanel::new(format!("{}-panel", place.id()), place.name());
         match place {
             Place::Inbox => {
@@ -1923,10 +1930,17 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = AppFrame::new("window")
             .label(text("app.name"))
-            .rail(self.render_rail(cx))
-            .left(self.render_list(window, cx))
-            .center(self.render_center(cx))
-            .status(self.status.read(cx).bar("status", text("status.label"), cx));
+            .rail(self.render_rail(cx));
+        // Collapsed, the list is left out: the centre takes its room.
+        let frame = if SidePanelCollapsed::get(cx) {
+            frame
+        } else {
+            frame.left(self.render_list(window, cx))
+        };
+        let frame =
+            frame
+                .center(self.render_center(cx))
+                .status(self.status.read(cx).bar("status", text("status.label"), cx));
         match crate::title_bar(window, cx) {
             Some(bar) => frame.title_bar(bar),
             None => frame,
@@ -1986,6 +2000,43 @@ fn kind_of(key: &ItemKey) -> ItemType {
         ItemRef::Change(_) => ItemType::PullRequest,
         ItemRef::Ticket(_) => ItemType::Ticket,
     }
+}
+
+/// Whether the side panel, the place's list, is collapsed: the rail and the centre only. The
+/// window's, whatever the engine; the workspace stores it in `ui.toml`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SidePanelCollapsed(bool);
+
+impl gpui_kit::Global for SidePanelCollapsed {}
+
+impl SidePanelCollapsed {
+    /// Whether it is collapsed.
+    #[must_use]
+    pub fn get(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|collapsed| collapsed.0)
+    }
+
+    /// Collapses the side panel, or shows it; the windows are drawn again when it changes.
+    pub fn set(collapsed: bool, cx: &mut App) {
+        if cx.has_global::<Self>() && Self::get(cx) == collapsed {
+            return;
+        }
+        cx.set_global(Self(collapsed));
+        cx.refresh_windows();
+    }
+}
+
+/// The name of the button that collapses `place`'s list: "Hide Inbox".
+pub(crate) fn collapse_label(place: Place) -> SharedString {
+    rust_i18n::t!("panel.collapse", place = place.name())
+        .into_owned()
+        .into()
+}
+
+/// What the side panel's collapse button does: what its shortcut does (shown, the panel
+/// collapses).
+pub(crate) fn collapse_side_panel(_: &ClickEvent, window: &mut Window, cx: &mut App) {
+    window.dispatch_action(Box::new(ToggleSidePanel), cx);
 }
 
 /// The rail, without its places.

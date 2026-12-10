@@ -5,7 +5,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Context, Entity, Role, SharedString, Subscription, TestSupportExt as _, Window, div};
 
 use super::tabs::Tabs;
-use super::{SettingsCarry, rail, settings_entry};
+use super::{SettingsCarry, SidePanelCollapsed, rail, settings_entry};
 use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, sections_panel};
 use crate::{OpenSettings, text};
 
@@ -84,6 +84,12 @@ impl Stopped {
         cx.notify();
     }
 
+    /// Whether the Settings place is shown: its sections in the side panel.
+    #[must_use]
+    pub fn showing(&self) -> bool {
+        self.showing
+    }
+
     /// Shows the Settings place; the Connections open in a tab when no settings page is.
     pub fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.showing = true;
@@ -148,7 +154,7 @@ impl Render for Stopped {
             Some(bar) => frame.title_bar(bar),
             None => frame,
         };
-        let frame = if self.showing {
+        let frame = if self.showing && !SidePanelCollapsed::get(cx) {
             let active = self.tabs.active().map(|tab| tab.page().section());
             frame.left(sections_panel(active, &self.opener(cx)))
         } else {

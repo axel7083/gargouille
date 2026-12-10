@@ -735,7 +735,10 @@ pub fn sections_panel(active: Option<Section>, open: &OpenPage) -> SidePanel {
         },
     );
     SidePanel::new("settings-panel", title.clone())
-        .header(PanelHeader::new("settings-header", title))
+        .header(PanelHeader::new("settings-header", title).on_collapse(
+            crate::shell::collapse_label(crate::shell::Place::Settings),
+            crate::shell::collapse_side_panel,
+        ))
         .child(list)
 }
 

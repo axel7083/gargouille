@@ -27,8 +27,6 @@ type ThreadBuilder = Rc<dyn Fn(&mut Window, &mut App) -> ReviewThread>;
 type ViewedHandler = Rc<dyn Fn(&SharedString, bool, &mut Window, &mut App)>;
 type CommentHandler = Rc<dyn Fn(&ReviewLines, &mut Window, &mut App)>;
 type FileHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
-/// Words about a file, given its path.
-type PathLabel = Rc<dyn Fn(&str) -> SharedString>;
 
 /// The words of a [`ReviewDiff`], translated by its owner: those about a file are functions of
 /// its path, so each language says them its own way. gpui-kit's own words in the diff (a file's
@@ -40,9 +38,9 @@ pub struct ReviewDiffLabels {
     /// A file's box marking it viewed: "Viewed".
     pub viewed: SharedString,
     /// The box read with its file, given its path: "Viewed tokio/src/lib.rs".
-    pub viewed_file: PathLabel,
+    pub viewed_file: Rc<dyn Fn(&str) -> SharedString>,
     /// A file's button commenting on it, read, given its path: "Comment on tokio/src/lib.rs".
-    pub comment_file: PathLabel,
+    pub comment_file: Rc<dyn Fn(&str) -> SharedString>,
     /// The button's tooltip: "Comment on this file".
     pub comment_file_tooltip: SharedString,
 }

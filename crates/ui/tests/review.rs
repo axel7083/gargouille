@@ -149,7 +149,10 @@ fn thread_labels() -> ReviewThreadLabels {
             1 => "1 more reply".into(),
             count => format!("{count} more replies").into(),
         }),
-        folded: Rc::new(|label, replies| format!("{label}, folded: {replies}").into()),
+        folded: Rc::new(|label, replies| match replies {
+            1 => format!("{label}, folded: 1 reply").into(),
+            replies => format!("{label}, folded: {replies} replies").into(),
+        }),
     }
 }
 
@@ -1608,7 +1611,7 @@ fn thread_labels_fr() -> ReviewThreadLabels {
         comments: Rc::new(|count| format!("{count} commentaire(s)").into()),
         replies: Rc::new(|count| format!("{count} réponse(s)").into()),
         more_replies: Rc::new(|count| format!("{count} autre(s) réponse(s)").into()),
-        folded: Rc::new(|label, replies| format!("{label}, repliée : {replies}").into()),
+        folded: Rc::new(|label, replies| format!("{label}, repliée : {replies} réponse(s)").into()),
     }
 }
 
@@ -1660,6 +1663,21 @@ impl Render for ReviewInFrench {
                         .collapsed(true)
                         .on_toggle(|_, _, _| {})
                 })
+                .thread(ReviewLine::new(HARNESS, Side::New, 90), |_, _| {
+                    ReviewThread::new("open", "Discussion de harness.rs ligne 90", thread_labels_fr())
+                        .comment(Comment::new("o-0", "Darksonn").body(Label::new("Ouverte.").id("ob-0")))
+                        .on_resolve(|_, _| {})
+                })
+                .thread(ReviewLine::new(HARNESS, Side::New, 84), |_, _| {
+                    ReviewThread::pending(
+                        "yours-folded",
+                        "Votre commentaire, harness.rs ligne 84",
+                        Comment::new("yf-0", "Vous").body(Label::new("Plié aussi.").id("yfb-0")),
+                        thread_labels_fr(),
+                    )
+                    .collapsed(true)
+                    .on_toggle(|_, _, _| {})
+                })
                 .viewed([SharedString::from(HARNESS)])
                 .on_viewed(|_, _, _, _| {})
                 .on_comment_file(|_, _, _| {}),
@@ -1682,7 +1700,6 @@ const THREAD_ENGLISH: &[&str] = &[
     "1 more reply",
     "Changes",
     "Viewed",
-    "Comment on this file",
 ];
 
 #[gpui_kit::test]
@@ -1712,6 +1729,12 @@ fn a_thread_and_the_change_speak_their_owners_language(cx: &mut TestAppContext) 
         assert_eq!(
             window.find(part("posted", "more")).label(),
             Some("1 autre(s) réponse(s)")
+        );
+        assert_eq!(window.find(part("open", "resolve")).label(), Some("Résoudre"));
+        assert_eq!(window.find("yours").description(), Some("En attente"));
+        assert_eq!(
+            window.find(part("yours-folded", "head-pending")).label(),
+            Some("En attente")
         );
         assert_eq!(window.find(part("yours", "edit")).label(), Some("Modifier"));
         assert_eq!(window.find(part("yours", "delete")).label(), Some("Supprimer"));

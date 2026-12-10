@@ -19,10 +19,10 @@ use crate::{Button, ButtonVariant, Comment, Icon, IconName, IconSize, IconTone, 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 type ReactHandler = Rc<dyn Fn(&usize, &Reaction, &mut Window, &mut App)>;
-/// A count in words: "1 reply", "4 replies".
-type CountLabel = Rc<dyn Fn(usize) -> SharedString>;
-/// A folded thread read: its label and its replies in words.
-type FoldedLabel = Rc<dyn Fn(&str, &str) -> SharedString>;
+
+/// How a folded [`ReviewThread`] reads, given its label and how many replies it has
+/// ([`ReviewThreadLabels::folded`]).
+pub type FoldedLabel = Rc<dyn Fn(&str, usize) -> SharedString>;
 
 /// The words of a [`ReviewThread`], translated by its owner: counts too, so each language says
 /// them its own way.
@@ -44,13 +44,13 @@ pub struct ReviewThreadLabels {
     /// "Delete".
     pub delete: SharedString,
     /// Open, how many comments it has: "1 comment", "5 comments".
-    pub comments: CountLabel,
+    pub comments: Rc<dyn Fn(usize) -> SharedString>,
     /// Folded, how many replies it has: "1 reply", "4 replies".
-    pub replies: CountLabel,
+    pub replies: Rc<dyn Fn(usize) -> SharedString>,
     /// The replies not shown, a button: "1 more reply", "3 more replies".
-    pub more_replies: CountLabel,
-    /// Its head folded, read: given its label and its replies in words ([`Self::replies`]),
-    /// "Thread on local.rs line 1113, folded: 4 replies".
+    pub more_replies: Rc<dyn Fn(usize) -> SharedString>,
+    /// Its head folded, read: given its label and how many replies it has, "Thread on
+    /// local.rs line 1113, folded: 4 replies".
     pub folded: FoldedLabel,
 }
 
@@ -331,7 +331,7 @@ impl ReviewThread {
         let author = self.comments.first().map(|(comment, _)| comment.author().clone());
         let replies = self.replies();
         let said = if collapsed {
-            (self.labels.folded)(&self.label, &(self.labels.replies)(replies))
+            (self.labels.folded)(&self.label, replies)
         } else {
             self.label.clone()
         };

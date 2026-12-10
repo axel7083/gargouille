@@ -533,8 +533,10 @@ impl ReviewPage {
                 let _ = comment.update(cx, |_, cx| Self::comment(lines, window, cx));
             });
         let now = Timestamp::now();
+        // Once for every thread: each builder clones it.
+        let labels = review_thread_labels();
         for thread in &files.changes.threads {
-            let built = self.thread(thread, now, cx);
+            let built = self.thread(thread, now, &labels, cx);
             diff = match thread.line {
                 Some(line) => diff.thread(ReviewLine::new(thread.path.clone(), thread.side, line), built),
                 // Its line is gone: on the whole file.
@@ -544,7 +546,7 @@ impl ReviewPage {
         let drafts = self.model.read(cx).drafts().to_vec();
         for draft in &drafts {
             let at = ReviewLine::new(draft.path.clone(), draft.side, draft.line);
-            diff = diff.thread(at, self.draft(draft, cx));
+            diff = diff.thread(at, self.draft(draft, &labels, cx));
         }
         diff
     }
@@ -554,16 +556,18 @@ impl ReviewPage {
         &self,
         thread: &ReviewThread,
         now: Timestamp,
+        labels: &ReviewThreadLabels,
         cx: &mut Context<Self>,
     ) -> impl Fn(&mut Window, &mut App) -> gargouille_ui::ReviewThread + 'static {
         let id: SharedString = format!("review-thread-{}", thread.id).into();
+        let labels = labels.clone();
         let collapsed = self.folds(&id, thread.resolved);
         let thread = thread.clone();
         let page = cx.entity().downgrade();
         move |_, _| {
             let at = lines_said(thread.side, thread.start_line, thread.line);
             let label = rust_i18n::t!("review.thread.label", at = at, file = file_name(&thread.path)).into_owned();
-            let mut view = gargouille_ui::ReviewThread::new(ElementId::Name(id.clone()), label, review_thread_labels())
+            let mut view = gargouille_ui::ReviewThread::new(ElementId::Name(id.clone()), label, labels.clone())
                 .resolved(thread.resolved)
                 .collapsed(collapsed);
             for (index, comment) in thread.comments.iter().enumerate() {
@@ -606,9 +610,11 @@ impl ReviewPage {
     fn draft(
         &self,
         draft: &ReviewDraft,
+        labels: &ReviewThreadLabels,
         cx: &mut Context<Self>,
     ) -> impl Fn(&mut Window, &mut App) -> gargouille_ui::ReviewThread + 'static {
         let id: SharedString = format!("review-draft-{}", draft.id).into();
+        let labels = labels.clone();
         let collapsed = self.folds(&id, false);
         let draft = draft.clone();
         let page = cx.entity().downgrade();
@@ -623,7 +629,7 @@ impl ReviewPage {
             );
             let (toggle, edit, delete, toggled) = (page.clone(), page.clone(), page.clone(), id.clone());
             let (shown, engine, draft_id) = (draft.clone(), Arc::clone(&engine), draft.id);
-            gargouille_ui::ReviewThread::pending(ElementId::Name(id.clone()), label, comment, review_thread_labels())
+            gargouille_ui::ReviewThread::pending(ElementId::Name(id.clone()), label, comment, labels.clone())
                 .excerpt(draft.body.clone())
                 .collapsed(collapsed)
                 .on_toggle(move |folded, _, cx| {
@@ -757,12 +763,7 @@ fn review_thread_labels() -> ReviewThreadLabels {
                 .into_owned()
                 .into(),
         }),
-        replies: Rc::new(|count| match count {
-            1 => text("review.thread.one_reply"),
-            count => rust_i18n::t!("review.thread.replies", count = count)
-                .into_owned()
-                .into(),
-        }),
+        replies: Rc::new(replies_said),
         more_replies: Rc::new(|count| match count {
             1 => text("review.thread.one_more_reply"),
             count => rust_i18n::t!("review.thread.more_replies", count = count)
@@ -770,17 +771,27 @@ fn review_thread_labels() -> ReviewThreadLabels {
                 .into(),
         }),
         folded: Rc::new(|label, replies| {
-            rust_i18n::t!("review.thread.folded", label = label, replies = replies)
+            rust_i18n::t!("review.thread.folded", label = label, replies = replies_said(replies))
                 .into_owned()
                 .into()
         }),
     }
 }
 
+/// "1 reply", "4 replies".
+fn replies_said(count: usize) -> SharedString {
+    match count {
+        1 => text("review.thread.one_reply"),
+        count => rust_i18n::t!("review.thread.replies", count = count)
+            .into_owned()
+            .into(),
+    }
+}
+
 /// The change's words, in the user's language.
 fn review_diff_labels() -> ReviewDiffLabels {
     ReviewDiffLabels {
-        changes: text("review.diff.changes"),
+        changes: text("review.changes"),
         viewed: text("review.diff.viewed"),
         viewed_file: Rc::new(|path| {
             rust_i18n::t!("review.files.mark_viewed", path = path)

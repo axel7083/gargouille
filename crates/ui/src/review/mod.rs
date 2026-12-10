@@ -20,7 +20,7 @@ pub use finish::{FinishReview, FinishReviewLabels, PendingComment, Verdict};
 pub use gargouille_model::Reaction;
 pub use options::{ReviewOptions, ReviewOptionsLabels, ThreadVisibility};
 pub use reactions::{ReactionCount, Reactions, ReactionsLabels};
-pub use thread::{ReviewThread, ReviewThreadLabels};
+pub use thread::{FoldedLabel, ReviewThread, ReviewThreadLabels};
 
 /// The part `part` of the element `id`: "files-tokio/src/lib.rs" for a test to find.
 pub(crate) fn child(id: &ElementId, part: impl Into<SharedString>) -> ElementId {

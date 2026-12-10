@@ -79,7 +79,10 @@ pub(super) fn review_thread_labels() -> ReviewThreadLabels {
             1 => "1 more reply".into(),
             count => format!("{count} more replies").into(),
         }),
-        folded: Rc::new(|label, replies| format!("{label}, folded: {replies}").into()),
+        folded: Rc::new(|label, replies| match replies {
+            1 => format!("{label}, folded: 1 reply").into(),
+            replies => format!("{label}, folded: {replies} replies").into(),
+        }),
     }
 }
 

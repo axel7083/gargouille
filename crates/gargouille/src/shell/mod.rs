@@ -27,11 +27,11 @@ use gargouille_ui::{
     ConversationStart, Document, DocumentHead, DropdownMenu, Empty, IconName, ItemIcon, ItemMark, Menu, MenuItem,
     Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Tab, TabBar, TabVariant,
     open_alert_dialog, push_notification,
-    tokens::{ControlSize, Space},
+    tokens::{ControlSize, Space, Width},
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, Role, SharedString, Subscription,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable as _, Pixels, Role, SharedString, Subscription,
     TestSupportExt as _, WeakEntity, Window, div,
 };
 
@@ -1987,8 +1987,14 @@ impl Render for Shell {
         let frame = AppFrame::new("window")
             .label(text("app.name"))
             .rail(self.render_rail(cx));
-        // Collapsed, the list is left out: the centre takes its room.
-        let frame = if SidePanelCollapsed::get(cx) {
+        // Collapsed, the list is left out: the centre takes its room. So it is while the window
+        // is too narrow for it beside a page and its margin: the reading column keeps its room.
+        let margin = self
+            .tabs
+            .active()
+            .is_some_and(|tab| matches!(tab, OpenTab::Item(_) | OpenTab::Session(_)));
+        let fits = !margin || list_fits(window, cx);
+        let frame = if SidePanelCollapsed::get(cx) || !fits {
             frame
         } else {
             frame.left(self.render_list(window, cx))
@@ -2056,6 +2062,31 @@ fn kind_of(key: &ItemKey) -> ItemType {
         ItemRef::Change(_) => ItemType::PullRequest,
         ItemRef::Ticket(_) => ItemType::Ticket,
     }
+}
+
+/// The least the reading column gets beside the margin.
+const READING_LEAST: Width = Width::Dock;
+
+/// The width the frame takes around a page with its margin, its reading column at its least: the
+/// rail, the margin, the gaps and paddings of the frame and the page.
+pub(crate) fn page_least_width(rem: Pixels) -> Pixels {
+    let widths = [Width::Rail, Width::Margin, READING_LEAST].map(|width| width.rems().to_pixels(rem));
+    // The frame's padding on both sides, after the rail; the page's on both sides, its gap.
+    let spaces =
+        [Space::Xs, Space::Xs, Space::Xs, Space::Xl, Space::Xl, Space::Xl].map(|space| space.rems().to_pixels(rem));
+    widths
+        .into_iter()
+        .chain(spaces)
+        .fold(Pixels::ZERO, |sum, width| sum + width)
+}
+
+/// Whether the window holds the list beside a page with its margin, the reading column at its
+/// least or wider.
+fn list_fits(window: &Window, cx: &App) -> bool {
+    let rem = window.rem_size();
+    // The list, and the edge between it and the centre.
+    let list = gargouille_ui::SidePanelWidth::get(cx).to_pixels(rem) + Space::Xs.rems().to_pixels(rem);
+    window.viewport_size().width >= page_least_width(rem) + list
 }
 
 /// Whether the side panel, the place's list, is collapsed: the rail and the centre only. The

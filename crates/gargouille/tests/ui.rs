@@ -12289,6 +12289,34 @@ fn with_no_agent_installed_the_start_says_so_and_leads_to_the_agents_settings(cx
     assert_eq!(tabs(cx, window).last(), Some(&("Agents".to_owned(), true)));
 }
 
+/// The window narrowed: the reading column keeps its least width ([`Width::Dock`]) beside the
+/// margin; the list gives its room first, and comes back once the window is wide again.
+#[gpui_kit::test]
+fn a_narrow_window_keeps_the_reading_column_beside_the_margin(cx: &mut TestAppContext) {
+    let (_dir, window, _) = open_items(&[1])(cx);
+    let least = cx
+        .update_window(window, |_, window, _| {
+            gargouille_ui::tokens::Width::Dock.rems().to_pixels(window.rem_size())
+        })
+        .unwrap();
+    for (width, list) in [(900.0, false), (1100.0, false), (1500.0, true)] {
+        cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(width), Pixels::from(900.0)));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(margin()).is_some(), "{width}: the margin shows");
+            let column = window.find("start").bounds().size.width;
+            assert!(
+                column >= least,
+                "{width}: the reading column is {column:?}, less than {least:?}"
+            );
+
+            assert_eq!(window.try_find("inbox-panel").is_some(), list, "{width}: the list");
+        })
+        .unwrap();
+    }
+}
+
 #[gpui_kit::test]
 fn the_margin_is_always_shown_with_no_button_to_hide_it(cx: &mut TestAppContext) {
     let (_dir, window, _) = open_items(&[1, 3])(cx);

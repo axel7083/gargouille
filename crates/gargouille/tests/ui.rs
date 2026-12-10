@@ -12273,10 +12273,15 @@ fn the_first_message_starts_a_session_and_the_item_stays_in_the_margin(cx: &mut 
         window.click(child_of(&format!("start-chip-{}", key(2)), "remove"), cx);
     })
     .unwrap();
+    // The margin, and how far under the head it starts.
+    let under_head = |window: &mut Window| {
+        let margin = window.find(margin()).bounds();
+        (margin, margin.top() - window.find("head").bounds().bottom())
+    };
     let margin_before = cx
         .update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            window.find(margin()).bounds()
+            under_head(window)
         })
         .unwrap();
     tab_to(cx, window, &"start-composer".into());
@@ -12312,7 +12317,19 @@ fn the_first_message_starts_a_session_and_the_item_stays_in_the_margin(cx: &mut 
         );
         assert!(painted(window).contains("what does it fix?"), "the first message");
         assert!(in_margin(window, &"item-header".into()), "the item stays in the margin");
-        assert_eq!(window.find(margin()).bounds(), margin_before, "where it was");
+        // Where it was, under a head that may have grown: the session's actions join it (the
+        // head keeping one height is #486's).
+        let (margin, gap) = under_head(window);
+        assert_eq!(gap, margin_before.1, "right under the head, as it was");
+        assert_eq!(
+            (margin.left(), margin.size.width, margin.bottom()),
+            (
+                margin_before.0.left(),
+                margin_before.0.size.width,
+                margin_before.0.bottom()
+            ),
+            "where it was"
+        );
     })
     .unwrap();
     // The agent read the item, not what was left out.
@@ -12482,42 +12499,46 @@ fn with_no_agent_installed_the_start_says_so_and_leads_to_the_agents_settings(cx
     assert_eq!(tabs(cx, window).last(), Some(&("Agents".to_owned(), true)));
 }
 
+/// The window narrowed: the reading column keeps its least width ([`Width::Dock`]) beside the
+/// margin; the list gives its room first, and comes back once the window is wide again.
 #[gpui_kit::test]
-fn the_margin_hides_and_shows_per_tab(cx: &mut TestAppContext) {
+fn a_narrow_window_keeps_the_reading_column_beside_the_margin(cx: &mut TestAppContext) {
+    let (_dir, window, _) = open_items(&[1])(cx);
+    let least = cx
+        .update_window(window, |_, window, _| {
+            gargouille_ui::tokens::Width::Dock.rems().to_pixels(window.rem_size())
+        })
+        .unwrap();
+    for (width, list) in [(900.0, false), (1100.0, false), (1500.0, true)] {
+        cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(width), Pixels::from(900.0)));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(margin()).is_some(), "{width}: the margin shows");
+            let column = window.find("start").bounds().size.width;
+            assert!(
+                column >= least,
+                "{width}: the reading column is {column:?}, less than {least:?}"
+            );
+
+            assert_eq!(window.try_find("inbox-panel").is_some(), list, "{width}: the list");
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn the_margin_is_always_shown_with_no_button_to_hide_it(cx: &mut TestAppContext) {
     let (_dir, window, _) = open_items(&[1, 3])(cx);
-    cx.update_window(window, |_, window, _| {
-        let toggle = window.find("margin-toggle");
-        assert_eq!(toggle.role(), Some(Role::Button));
-        assert_eq!(toggle.label(), Some("Hide the margin"));
-    })
-    .unwrap();
-    cx.update_window(window, |_, window, cx| window.click("margin-toggle", cx))
+    for tab in ["tabs-tab-0", "tabs-tab-1"] {
+        click(cx, window, tab);
+        wait_until(cx, window, |window, _| window.try_find(margin()).is_some());
+        cx.update_window(window, |_, window, _| {
+            assert!(window.try_find("margin-toggle").is_none(), "{tab}: nothing hides it");
+            assert!(window.try_find("start").is_some(), "{tab}: the column beside it");
+        })
         .unwrap();
-    wait_until(cx, window, |window, _| window.try_find(margin()).is_none());
-    cx.update_window(window, |_, window, _| {
-        assert_eq!(window.find("margin-toggle").label(), Some("Show the margin"));
-        assert!(window.try_find("start").is_some(), "the column stays");
-    })
-    .unwrap();
-    // The other tab kept its own.
-    cx.update_window(window, |_, window, cx| window.click("tabs-tab-0", cx))
-        .unwrap();
-    wait_until(cx, window, |window, _| window.try_find(margin()).is_some());
-    // Back: still hidden, as it was left.
-    cx.update_window(window, |_, window, cx| window.click("tabs-tab-1", cx))
-        .unwrap();
-    wait_until(cx, window, |window, _| {
-        window
-            .try_find("margin-toggle")
-            .and_then(|toggle| toggle.label().map(str::to_owned))
-            == Some("Show the margin".to_owned())
-    });
-    cx.update_window(window, |_, window, _| assert!(window.try_find(margin()).is_none()))
-        .unwrap();
-    // The keyboard shows it again.
-    tab_to(cx, window, &"margin-toggle".into());
-    press(cx, window, "enter");
-    wait_until(cx, window, |window, _| window.try_find(margin()).is_some());
+    }
 }
 
 #[gpui_kit::test]

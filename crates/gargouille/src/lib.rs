@@ -229,6 +229,12 @@ fn open_workspace_window(
         // On Linux the app draws its own decorations, as GNOME on Wayland leaves them to it
         // anyway: one title bar on every desktop. macOS and Windows keep the system's.
         window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
+        // No narrower than a page beside its margin, its reading column at its least (the list
+        // gives its room first); no lower than a dialog is wide.
+        window_min_size: Some(gpui_kit::size(
+            shell::page_least_width(cx.theme().font_size),
+            Width::Dialog.rems().to_pixels(cx.theme().font_size),
+        )),
         ..WindowOptions::default()
     };
     gpui_kit::open_window(options, cx, |window, cx| {

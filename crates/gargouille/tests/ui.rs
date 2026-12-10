@@ -14436,6 +14436,69 @@ fn a_draft_is_deleted_from_under_its_lines(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_file_opened_from_the_tree_scrolls_the_change_to_its_header_and_focuses_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    // Three long files: the third far below what the change shows.
+    let long = |path: &str| gargouille_model::ChangedFile {
+        path: path.into(),
+        old_path: None,
+        status: gargouille_model::FileStatus::Added,
+        added: 120,
+        removed: 0,
+        patch: Some((1..=120).fold("@@ -0,0 +1,120 @@\n".to_owned(), |mut patch, n| {
+            let _ = std::fmt::Write::write_fmt(&mut patch, format_args!("+line {n}\n"));
+            patch
+        })),
+    };
+    let mut changes = review_changes();
+    changes.files = vec![long("src/a.rs"), long("src/b.rs"), long("src/c.rs")];
+    changes.threads.clear();
+    changes.files_left_out = None;
+    *fake.changes.lock().unwrap() = Some(changes);
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(actionable_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find("item-review").is_some());
+    click(cx, window, "item-review");
+    wait_until(cx, window, |window, _| window.try_find("review-changes").is_some());
+    // The file's header, by its Viewed box.
+    let header = review_part("review-changes", "viewed-src/c.rs");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find(header.clone()).is_none(),
+            "the third file is out of view"
+        );
+    })
+    .unwrap();
+
+    click(cx, window, review_part("review-files", "src/c.rs"));
+    let state = cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let page = shell.review(&key(1)).expect("the review is open").read(cx);
+        page.changes_state().expect("the changes are shown").clone()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let shown = window.find("review-changes").bounds();
+        let at = window
+            .try_find(header.clone())
+            .expect("the third file's header is in view")
+            .bounds();
+        assert!(
+            at.top() >= shown.top() && at.bottom() <= shown.bottom(),
+            "its header is inside the change: {at:?} in {shown:?}"
+        );
+        let focus = gpui_kit::Focusable::focus_handle(state.read(cx), cx);
+        assert!(focus.is_focused(window), "the change has the focus");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn a_review_being_sent_is_not_dropped_by_a_file_marked_viewed_meanwhile(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let (window, workspace) = open_review_in(cx, &dir, &fake);

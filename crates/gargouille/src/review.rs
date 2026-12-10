@@ -119,7 +119,9 @@ impl ReviewPage {
             cx.notify();
         });
         let tree = cx.new(|cx| FileTreeState::new([], cx));
-        let heard = cx.subscribe(&tree, |page, _, event: &FileTreeEvent, cx| page.heard(event, cx));
+        let heard = cx.subscribe_in(&tree, window, |page, _, event: &FileTreeEvent, window, cx| {
+            page.heard(event, window, cx);
+        });
         let summary = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(text("review.summary.placeholder"))
@@ -223,10 +225,16 @@ impl ReviewPage {
         }
     }
 
-    /// What the files at the left ask: mark a file viewed or not.
-    fn heard(&mut self, event: &FileTreeEvent, cx: &mut Context<Self>) {
-        if let FileTreeEvent::Viewed { path, viewed } = event {
-            self.set_viewed(path, *viewed, cx);
+    /// What the files at the left ask: open a file (its header brought into view, the change
+    /// given the focus), or mark it viewed or not.
+    fn heard(&mut self, event: &FileTreeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FileTreeEvent::Open(path) => {
+                if let Some(changes) = &self.changes {
+                    changes.update(cx, |changes, cx| changes.scroll_to_file(path, window, cx));
+                }
+            }
+            FileTreeEvent::Viewed { path, viewed } => self.set_viewed(path, *viewed, cx),
         }
     }
 

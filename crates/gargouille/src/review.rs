@@ -21,10 +21,10 @@ use gargouille_model::{
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use gargouille_ui::{
     Alert, AlertVariant, Button, Comment, Commit, CommitPicker, CommitPickerLabels, CommitSelection, Dialog, Empty,
-    FileTree, FileTreeEvent, FileTreeLabels, FileTreeState, FinishReview, FinishReviewLabels, IconName, Label,
-    PendingComment, ReviewDiff, ReviewDiffLabels, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions,
-    ReviewOptionsLabels, ReviewThreadLabels, Separator, Textarea, TextareaState, ThreadVisibility, ViewSwitch,
-    open_dialog,
+    FileTree, FileTreeEvent, FileTreeLabels, FileTreeMode, FileTreeState, FinishReview, FinishReviewLabels, IconName,
+    Label, PendingComment, ReviewDiff, ReviewDiffLabels, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines,
+    ReviewOptions, ReviewOptionsLabels, ReviewThreadLabels, Separator, Textarea, TextareaState, ThreadVisibility,
+    ViewSwitch, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -49,6 +49,8 @@ pub struct ReviewPage {
     changes: Option<Entity<ReviewDiffState>>,
     /// The files read, as the change shows them.
     shown: Option<Arc<ReviewFiles>>,
+    /// How the files at the left were shown when the change took their order.
+    ordered: Option<FileTreeMode>,
     /// The files folded because they are viewed.
     folded: HashSet<String>,
     /// The old and the new side by side, or one column.
@@ -77,6 +79,8 @@ pub struct ReviewPage {
     said: Option<SharedString>,
     _model: Subscription,
     _tree: Subscription,
+    /// Puts the change in the order of the files at the left when they are shown otherwise.
+    _tree_mode: Subscription,
     /// Draws the change again when its state changes.
     observing_changes: Option<Subscription>,
 }
@@ -119,7 +123,10 @@ impl ReviewPage {
             cx.notify();
         });
         let tree = cx.new(|cx| FileTreeState::new([], cx));
-        let heard = cx.subscribe(&tree, |page, _, event: &FileTreeEvent, cx| page.heard(event, cx));
+        let heard = cx.subscribe_in(&tree, window, |page, _, event: &FileTreeEvent, window, cx| {
+            page.heard(event, window, cx);
+        });
+        let tree_mode = cx.observe(&tree, |page, _, cx| page.follow(cx));
         let summary = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(text("review.summary.placeholder"))
@@ -131,6 +138,7 @@ impl ReviewPage {
             tree,
             changes: None,
             shown: None,
+            ordered: None,
             folded: HashSet::new(),
             split: true,
             visibility: ThreadVisibility::All,
@@ -146,6 +154,7 @@ impl ReviewPage {
             said: None,
             _model: observe,
             _tree: heard,
+            _tree_mode: tree_mode,
             observing_changes: None,
         };
         page.follow(cx);
@@ -156,6 +165,12 @@ impl ReviewPage {
     #[must_use]
     pub fn key(&self, cx: &App) -> ItemKey {
         self.model.read(cx).key().clone()
+    }
+
+    /// The state of the files at the left: their order, the one selected.
+    #[must_use]
+    pub fn tree_state(&self) -> &Entity<FileTreeState> {
+        &self.tree
     }
 
     /// The state of the change shown, once read: what is folded, the lines selected.
@@ -170,8 +185,9 @@ impl ReviewPage {
         let ChangesRead::Read(files) = self.model.read(cx).changes().clone() else {
             return;
         };
-        if self.shown.as_ref().is_none_or(|shown| !Arc::ptr_eq(shown, &files)) {
-            let diffed = review_files(&files);
+        let mode = self.tree.read(cx).mode();
+        if self.shown.as_ref().is_none_or(|shown| !Arc::ptr_eq(shown, &files)) || self.ordered != Some(mode) {
+            let diffed = review_files(&files, mode);
             if let Some(changes) = &self.changes {
                 changes.update(cx, |changes, cx| changes.set_files(diffed, cx));
             } else {
@@ -180,6 +196,7 @@ impl ReviewPage {
                 self.changes = Some(changes);
             }
             self.shown = Some(Arc::clone(&files));
+            self.ordered = Some(mode);
         }
         let model = self.model.read(cx);
         let mut listed = Vec::with_capacity(files.changes.files.len());
@@ -223,10 +240,19 @@ impl ReviewPage {
         }
     }
 
-    /// What the files at the left ask: mark a file viewed or not.
-    fn heard(&mut self, event: &FileTreeEvent, cx: &mut Context<Self>) {
-        if let FileTreeEvent::Viewed { path, viewed } = event {
-            self.set_viewed(path, *viewed, cx);
+    /// What the files at the left ask: open a file (unfolded if viewed, still marked so, its
+    /// header brought into view, the change given the focus), or mark it viewed or not.
+    fn heard(&mut self, event: &FileTreeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FileTreeEvent::Open(path) => {
+                if let Some(changes) = &self.changes {
+                    changes.update(cx, |changes, cx| {
+                        changes.set_folded(path, false, cx);
+                        changes.scroll_to_file(path, window, cx);
+                    });
+                }
+            }
+            FileTreeEvent::Viewed { path, viewed } => self.set_viewed(path, *viewed, cx),
         }
     }
 
@@ -649,21 +675,45 @@ impl ReviewPage {
     }
 }
 
-/// The files of `files` a diff shows: those with a patch, in the source's order.
-fn review_files(files: &ReviewFiles) -> Vec<ReviewFile> {
-    files
-        .changes
-        .files
-        .iter()
-        .filter_map(|file| {
-            let patch = file.patch.clone()?;
-            let shown = ReviewFile::new(file.path.clone(), file.status, patch);
-            Some(match &file.old_path {
+/// The files of `files` as the diff shows them, in the order of the files at the left in
+/// `mode`: a file without a patch (binary, too large) keeps its header and says why.
+fn review_files(files: &ReviewFiles, mode: FileTreeMode) -> Vec<ReviewFile> {
+    let mut listed: Vec<&gargouille_model::ChangedFile> = files.changes.files.iter().collect();
+    listed.sort_by(|a, b| tree_order(&a.path, &b.path, mode));
+    listed
+        .into_iter()
+        .map(|file| {
+            let shown = match &file.patch {
+                Some(patch) => ReviewFile::new(file.path.clone(), file.status, patch.clone()),
+                None => ReviewFile::not_shown(file.path.clone(), file.status, text("review.file_not_shown")),
+            };
+            match &file.old_path {
                 Some(old) => shown.old_path(old.clone()),
                 None => shown,
-            })
+            }
         })
         .collect()
+}
+
+/// The order of the files at the left (`FileTree`) in `mode`, for the change to read the same:
+/// by path in a list; in a tree, folders before files at each level, each by name.
+fn tree_order(a: &str, b: &str, mode: FileTreeMode) -> std::cmp::Ordering {
+    if mode == FileTreeMode::List {
+        return a.cmp(b);
+    }
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.split('/').collect(), b.split('/').collect());
+    for (index, (x, y)) in a.iter().zip(&b).enumerate() {
+        let (x_file, y_file) = (index + 1 == a.len(), index + 1 == b.len());
+        if x_file != y_file {
+            // The folder first.
+            return x_file.cmp(&y_file);
+        }
+        match x.cmp(y) {
+            std::cmp::Ordering::Equal => {}
+            other => return other,
+        }
+    }
+    a.len().cmp(&b.len())
 }
 
 /// The commits the review covers, picked under its button: all of them, or a run of them (the
@@ -956,12 +1006,6 @@ impl ReviewPage {
                 .into_owned();
             alert("review-left-out", AlertVariant::Warning, said)
         });
-        // A file without a patch (binary, too large) is not in the diff: said here.
-        let not_shown = files.changes.files.iter().filter(|file| file.patch.is_none()).count();
-        let not_shown = (not_shown > 0).then(|| {
-            let said = rust_i18n::t!("review.not_shown", count = not_shown).into_owned();
-            alert("review-not-shown", AlertVariant::Info, said)
-        });
         // A write that failed (the review refused): said above the changes.
         let said = self
             .said
@@ -991,7 +1035,6 @@ impl ReviewPage {
                     .flex_col()
                     .children(said)
                     .children(left_out)
-                    .children(not_shown)
                     .child(div().flex_1().min_h_0().child(diff)),
             )
             .into_any_element()

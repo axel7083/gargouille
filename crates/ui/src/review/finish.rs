@@ -45,10 +45,6 @@ impl Verdict {
             Self::RequestChanges => labels.request_changes.clone(),
         }
     }
-
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|verdict| *verdict == self).unwrap_or(0)
-    }
 }
 
 /// The words of a [`FinishReview`], translated by its owner: counts too, so each language says
@@ -110,8 +106,8 @@ impl PendingComment {
 }
 
 /// Finishing a review, from a popover under its button ("Finish review · 1"): the comments you
-/// wrote and will send, a summary, your verdict (Comment, Approve, Request changes), then Submit
-/// review or Discard.
+/// wrote and will send, a summary, your verdict (Comment, Approve, Request changes: those the
+/// source supports, [`FinishReview::verdicts`]), then Submit review or Discard.
 ///
 /// Its summary's state is kept by its owner, as is the verdict. On your own change, only
 /// Comment is offered ([`FinishReview::own_change`]), as forges allow. A review that is not an
@@ -125,6 +121,7 @@ pub struct FinishReview {
     summary: Entity<TextareaState>,
     labels: FinishReviewLabels,
     pending: Rc<Vec<PendingComment>>,
+    verdicts: Rc<Vec<Verdict>>,
     verdict: Verdict,
     own: bool,
     submitting: bool,
@@ -144,6 +141,7 @@ impl FinishReview {
             summary: summary.clone(),
             labels,
             pending: Rc::default(),
+            verdicts: Rc::new(Verdict::ALL.to_vec()),
             verdict: Verdict::Comment,
             own: false,
             submitting: false,
@@ -163,7 +161,15 @@ impl FinishReview {
         self
     }
 
-    /// The verdict chosen.
+    /// The verdicts offered, in order: those the source supports (GitLab has no
+    /// [`Verdict::RequestChanges`]). All three when not given.
+    #[must_use]
+    pub fn verdicts(mut self, verdicts: impl IntoIterator<Item = Verdict>) -> Self {
+        self.verdicts = Rc::new(verdicts.into_iter().collect());
+        self
+    }
+
+    /// The verdict chosen. One not offered is not: the first offered is.
     #[must_use]
     pub fn verdict(mut self, verdict: Verdict) -> Self {
         self.verdict = verdict;
@@ -243,6 +249,18 @@ fn can_submit(verdict: Verdict, pending: usize, summary: &str) -> bool {
     verdict == Verdict::Approve || pending > 0 || !summary.trim().is_empty()
 }
 
+/// The verdict a review gives: a comment on your own change, else the one chosen if it is
+/// offered, else the first offered.
+fn effective(chosen: Verdict, offered: &[Verdict], own: bool) -> Verdict {
+    if own {
+        Verdict::Comment
+    } else if offered.contains(&chosen) {
+        chosen
+    } else {
+        offered.first().copied().unwrap_or(Verdict::Comment)
+    }
+}
+
 /// The comments to send, one line each: where, and how they start.
 fn pending_list(id: &ElementId, pending: &[PendingComment], name: SharedString, cx: &App) -> gpui_kit::AnyElement {
     let rows = pending.iter().enumerate().map(|(at, comment)| {
@@ -292,21 +310,23 @@ fn pending_list(id: &ElementId, pending: &[PendingComment], name: SharedString, 
 fn form(review: &FinishReview, dismiss: &PopoverDismiss, cx: &App) -> gpui_kit::AnyElement {
     let id = &review.id;
     let count = review.pending.len();
-    let verdict = if review.own { Verdict::Comment } else { review.verdict };
+    let verdict = effective(review.verdict, &review.verdicts, review.own);
     let summary_text = review.summary.read(cx).value();
     let ready = can_submit(verdict, count, &summary_text) && !review.submitting;
     let labels = &review.labels;
     let pending = pending_list(id, &review.pending, labels.pending_list.clone(), cx);
     let radios = {
-        let handler = review.on_verdict.clone();
-        RadioGroup::new(child(id, "verdict"), labels.verdict.clone())
-            .option(Verdict::Comment.label(labels))
-            .option(Verdict::Approve.label(labels))
-            .option(Verdict::RequestChanges.label(labels))
-            .selected(Some(verdict.index()))
+        let (handler, offered) = (review.on_verdict.clone(), review.verdicts.clone());
+        offered
+            .iter()
+            .fold(
+                RadioGroup::new(child(id, "verdict"), labels.verdict.clone()),
+                |radios, offer| radios.option(offer.label(labels)),
+            )
+            .selected(offered.iter().position(|offer| *offer == verdict))
             .disabled(review.submitting)
             .on_change(move |index, window, cx| {
-                if let (Some(handler), Some(verdict)) = (&handler, Verdict::ALL.get(*index)) {
+                if let (Some(handler), Some(verdict)) = (&handler, offered.get(*index)) {
                     handler(verdict, window, cx);
                 }
             })
@@ -412,6 +432,23 @@ impl RenderOnce for FinishReview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_verdict_not_offered_gives_way_to_the_first_offered() {
+        let gitlab = [Verdict::Comment, Verdict::Approve];
+        assert_eq!(effective(Verdict::Approve, &gitlab, false), Verdict::Approve);
+        assert_eq!(effective(Verdict::RequestChanges, &gitlab, false), Verdict::Comment);
+        assert_eq!(
+            effective(Verdict::Approve, &gitlab, true),
+            Verdict::Comment,
+            "your own change"
+        );
+        assert_eq!(
+            effective(Verdict::Approve, &[], false),
+            Verdict::Comment,
+            "nothing offered"
+        );
+    }
 
     #[test]
     fn a_comment_only_review_needs_something_to_say() {

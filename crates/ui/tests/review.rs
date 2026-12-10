@@ -385,6 +385,91 @@ fn discard_closes_the_popover(cx: &mut TestAppContext) {
     assert!(!cx.read(|cx| view.read(cx).open), "its owner is told it closed");
 }
 
+/// A review on a forge with no "Request changes" (GitLab): its owner offers Comment and
+/// Approve, and keeps the verdict chosen.
+struct TwoVerdicts {
+    summary: Entity<TextareaState>,
+    verdict: Verdict,
+    own: bool,
+}
+
+impl Render for TwoVerdicts {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            FinishReview::new("finish", &self.summary, finish_labels())
+                .verdicts([Verdict::Comment, Verdict::Approve])
+                .verdict(self.verdict)
+                .own_change(self.own)
+                .default_open(true)
+                .on_verdict(cx.listener(|this, verdict: &Verdict, _, cx| {
+                    this.verdict = *verdict;
+                    cx.notify();
+                })),
+        )
+    }
+}
+
+fn two_verdicts(cx: &mut TestAppContext, verdict: Verdict, own: bool) -> (Entity<TwoVerdicts>, &mut VisualTestContext) {
+    init(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| TwoVerdicts {
+        summary: cx.new(|cx| TextareaState::new(window, cx)),
+        verdict,
+        own,
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// The verdicts offered, by name, and whether each is the one chosen.
+fn radios(cx: &mut VisualTestContext) -> Vec<(String, Option<bool>)> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_role(gpui_kit::Role::RadioButton)
+            .iter()
+            .map(|radio| (radio.label().unwrap_or_default().to_owned(), radio.checked()))
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_review_offers_only_the_verdicts_its_owner_gives(cx: &mut TestAppContext) {
+    let (view, cx) = two_verdicts(cx, Verdict::Comment, false);
+    assert_eq!(
+        radios(cx),
+        [("Comment".to_owned(), Some(true)), ("Approve".to_owned(), Some(false))],
+        "no Request changes where the forge has none"
+    );
+    let approve = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find_by_label("Approve").bounds().center()
+    });
+    cx.simulate_click(approve, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| view.read(cx).verdict), Verdict::Approve);
+    assert_eq!(radios(cx)[1], ("Approve".to_owned(), Some(true)));
+}
+
+#[gpui_kit::test]
+fn a_verdict_not_offered_is_not_chosen(cx: &mut TestAppContext) {
+    let (_, cx) = two_verdicts(cx, Verdict::RequestChanges, false);
+    assert_eq!(
+        radios(cx),
+        [("Comment".to_owned(), Some(true)), ("Approve".to_owned(), Some(false))],
+        "it falls back to the first offered"
+    );
+}
+
+#[gpui_kit::test]
+fn on_your_own_change_only_a_comment_is_offered(cx: &mut TestAppContext) {
+    let (_, cx) = two_verdicts(cx, Verdict::Approve, true);
+    assert!(radios(cx).is_empty(), "no verdict to choose");
+    assert!(
+        painted(cx).iter().any(|said| said.starts_with("Your own change")),
+        "it says why"
+    );
+}
+
 /// The three review components in another language: their words are their owner's.
 struct InFrench {
     files: Entity<FileTreeState>,

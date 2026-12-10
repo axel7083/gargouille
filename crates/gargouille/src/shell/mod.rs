@@ -516,6 +516,15 @@ impl Shell {
         self.conversation_of(key).map(|conversation| &conversation.details)
     }
 
+    /// The review of `key` (a pull or merge request), when a tab shows it.
+    #[must_use]
+    pub fn review(&self, key: &ItemKey) -> Option<&Entity<ReviewPage>> {
+        self.tabs.iter().find_map(|tab| match tab {
+            OpenTab::Review(tab) if tab.key == *key => Some(&tab.page),
+            _ => None,
+        })
+    }
+
     /// The session the active tab shows, if it shows one: a session's tab, an item's.
     #[must_use]
     pub fn active_session(&self) -> Option<SessionKey> {

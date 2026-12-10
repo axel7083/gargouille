@@ -11898,16 +11898,58 @@ fn review_part(id: &'static str, part: &str) -> gpui_kit::ElementId {
 
 /// Opens pull request 1 and its review, once its changes are shown.
 fn open_review(cx: &mut TestAppContext, dir: &TempDir, fake: &Arc<Fake>) -> AnyWindowHandle {
+    open_review_in(cx, dir, fake).0
+}
+
+/// [`open_review`], with the window's workspace.
+fn open_review_in(
+    cx: &mut TestAppContext,
+    dir: &TempDir,
+    fake: &Arc<Fake>,
+) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>) {
     *fake.changes.lock().unwrap() = Some(review_changes());
-    let window = open_with_actions(cx, dir, fake);
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(actionable_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let (window, workspace) = open_workspace(cx, setup(dir, fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
     wait_until(cx, window, |window, _| window.try_find("item-review").is_some());
     cx.update_window(window, |_, window, _| {
         assert_eq!(window.find("item-review").label(), Some("Review code"));
     })
     .unwrap();
     click(cx, window, "item-review");
-    wait_until(cx, window, |window, _| window.try_find("review-file-0").is_some());
-    window
+    wait_until(cx, window, |window, _| window.try_find("review-changes").is_some());
+    (window, workspace)
+}
+
+/// Selects `start` to `end` of `src/lib.rs` after the change in the review's diff, and presses
+/// C there: what commenting from the keyboard does.
+fn comment_on_lines(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &gpui_kit::Entity<Workspace>,
+    start: u32,
+    end: u32,
+) {
+    let state = cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let page = shell.review(&key(1)).expect("the review is open").read(cx);
+        page.changes_state().expect("the changes are shown").clone()
+    });
+    cx.update_window(window, |_, window, cx| {
+        state.update(cx, |state, cx| {
+            let lines = gargouille_ui::ReviewLines::new("src/lib.rs", gargouille_model::Side::New, start, end);
+            state.select_lines(Some(lines), cx);
+        });
+        let focus = gpui_kit::Focusable::focus_handle(state.read(cx), cx);
+        window.focus(&focus, cx);
+        window.render_frame(cx);
+        window.press("c", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -11915,17 +11957,14 @@ fn review_code_opens_the_changes_in_a_tab_with_their_files_and_threads(cx: &mut 
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open_review(cx, &dir, &fake);
     cx.update_window(window, |_, window, _| {
-        let file = window.find("review-file-0");
-        assert!(
-            file.label().is_some_and(|label| label.contains("lib.rs")),
-            "{:?}",
-            file.label()
-        );
-        assert!(window.try_find("review-file-1").is_some());
-        // Its file's diff, its thread under it; a file the source does not show says so.
-        assert!(window.try_find("review-diff-0").is_some());
+        // One diff for every file, its thread under its line, Viewed in each file's header.
+        assert_eq!(window.find("review-changes").role(), Some(Role::Group));
         assert!(window.try_find("review-thread-t1").is_some());
-        assert!(window.try_find("review-not-shown-1").is_some());
+        assert!(
+            window
+                .try_find(review_part("review-changes", "viewed-src/lib.rs"))
+                .is_some()
+        );
         assert_eq!(window.find("review-left-out").role(), Some(Role::Alert));
         // The files at the left, as the kit's tree.
         assert_eq!(
@@ -11942,12 +11981,11 @@ fn review_code_opens_the_changes_in_a_tab_with_their_files_and_threads(cx: &mut 
 #[gpui_kit::test]
 fn a_line_comment_is_a_draft_until_the_review_is_submitted(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let window = open_review(cx, &dir, &fake);
-    click(cx, window, "review-comment-0");
-    wait_until(cx, window, |window, _| window.try_find("review-draft-line").is_some());
-    type_in(cx, window, "review-draft-line", "4");
+    let (window, workspace) = open_review_in(cx, &dir, &fake);
+    // Lines picked in the diff, C: a comment on them, kept as a draft under them.
+    comment_on_lines(cx, window, &workspace, 3, 4);
     type_in_textarea(cx, window, "Your comment", "Is `c` used?");
-    click(cx, window, "review-draft-save");
+    click(cx, window, dialog_action(1));
     wait_until(cx, window, |window, _| window.try_find("review-draft-1").is_some());
     assert_eq!(performed(&fake), [], "a draft stays here");
 
@@ -11973,7 +12011,7 @@ fn a_line_comment_is_a_draft_until_the_review_is_submitted(cx: &mut TestAppConte
             comments: vec![gargouille_model::LineComment {
                 path: "src/lib.rs".into(),
                 side: gargouille_model::Side::New,
-                start_line: None,
+                start_line: Some(3),
                 line: 4,
                 body: "Is `c` used?".into(),
             }],
@@ -11988,9 +12026,9 @@ fn a_line_comment_is_a_draft_until_the_review_is_submitted(cx: &mut TestAppConte
 fn a_reply_is_sent_into_its_thread(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open_review(cx, &dir, &fake);
-    click(cx, window, "review-thread-t1-reply");
+    click(cx, window, review_part("review-thread-t1", "reply"));
     type_in_textarea(cx, window, "Reply", "Because.");
-    click(cx, window, "review-reply-send");
+    click(cx, window, dialog_action(1));
     wait_until(cx, window, |_, _| !performed(&fake).is_empty());
     assert_eq!(
         performed(&fake),
@@ -12043,4 +12081,27 @@ fn a_file_marked_viewed_is_counted_and_kept(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| {
         said(window, review_part("review-files", "viewed")).as_deref() == Some("1 of 2 viewed")
     });
+}
+
+#[gpui_kit::test]
+fn a_file_marked_viewed_in_the_diff_is_counted_in_the_tree(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_review(cx, &dir, &fake);
+    click(cx, window, review_part("review-changes", "viewed-src/lib.rs"));
+    wait_until(cx, window, |window, _| {
+        said(window, review_part("review-files", "viewed")).as_deref() == Some("1 of 2 viewed")
+    });
+}
+
+#[gpui_kit::test]
+fn a_draft_is_deleted_from_under_its_lines(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_review_in(cx, &dir, &fake);
+    comment_on_lines(cx, window, &workspace, 4, 4);
+    type_in_textarea(cx, window, "Your comment", "Is `c` used?");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("review-draft-1").is_some());
+    click(cx, window, review_part("review-draft-1", "delete"));
+    wait_until(cx, window, |window, _| window.try_find("review-draft-1").is_none());
+    assert_eq!(performed(&fake), [], "a draft is the user's: nothing sent");
 }

@@ -70,7 +70,7 @@ pub use overlays::{
 };
 pub use review::{
     ChangedFile, Commit, CommitPicker, CommitPickerLabels, CommitSelection, FileTree, FileTreeEvent, FileTreeLabels,
-    FileTreeMode, FileTreeState, FinishReview, FinishReviewLabels, PendingComment, PointPicker, Reaction,
-    ReactionCount, Reactions, ReactionsLabels, ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines,
-    ReviewOptions, ReviewOptionsLabels, ReviewThread, ThreadVisibility, Verdict,
+    FileTreeMode, FileTreeState, FinishReview, FinishReviewLabels, FoldedLabel, PendingComment, PointPicker, Reaction,
+    ReactionCount, Reactions, ReactionsLabels, ReviewDiff, ReviewDiffLabels, ReviewDiffState, ReviewFile, ReviewLine,
+    ReviewLines, ReviewOptions, ReviewOptionsLabels, ReviewThread, ReviewThreadLabels, ThreadVisibility, Verdict,
 };

@@ -2036,6 +2036,38 @@ review.thread.label:
   en: "Thread on %{file}, %{at}"
 review.draft.label:
   en: "Your pending comment on %{file}, %{at}"
+review.thread.pending:
+  en: Pending
+review.thread.resolved:
+  en: Resolved
+review.thread.resolve:
+  en: Resolve
+review.thread.unresolve:
+  en: Unresolve
+review.thread.edit:
+  en: Edit
+review.thread.delete:
+  en: Delete
+review.thread.one_comment:
+  en: 1 comment
+review.thread.comments:
+  en: "%{count} comments"
+review.thread.one_reply:
+  en: 1 reply
+review.thread.replies:
+  en: "%{count} replies"
+review.thread.one_more_reply:
+  en: 1 more reply
+review.thread.more_replies:
+  en: "%{count} more replies"
+review.thread.folded:
+  en: "%{label}, folded: %{replies}"
+review.diff.viewed:
+  en: Viewed
+review.diff.comment_file:
+  en: "Comment on %{path}"
+review.diff.comment_file.tooltip:
+  en: Comment on this file
 review.cancel:
   en: Cancel
 review.summary.placeholder:

@@ -20,6 +20,49 @@ type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 type ReactHandler = Rc<dyn Fn(&usize, &Reaction, &mut Window, &mut App)>;
 
+/// How a folded [`ReviewThread`] reads, given its label and how many replies it has
+/// ([`ReviewThreadLabels::folded`]).
+pub type FoldedLabel = Rc<dyn Fn(&str, usize) -> SharedString>;
+
+/// The words of a [`ReviewThread`], translated by its owner: counts too, so each language says
+/// them its own way.
+#[derive(Clone)]
+pub struct ReviewThreadLabels {
+    /// Your comment not sent yet: beside your name, on its folded head, and read with the
+    /// thread: "Pending".
+    pub pending: SharedString,
+    /// A thread resolved, on its head: "Resolved".
+    pub resolved: SharedString,
+    /// "Reply".
+    pub reply: SharedString,
+    /// "Resolve".
+    pub resolve: SharedString,
+    /// What Resolve becomes on a thread resolved: "Unresolve".
+    pub unresolve: SharedString,
+    /// "Edit".
+    pub edit: SharedString,
+    /// "Delete".
+    pub delete: SharedString,
+    /// Open, how many comments it has: "1 comment", "5 comments".
+    pub comments: Rc<dyn Fn(usize) -> SharedString>,
+    /// Folded, how many replies it has: "1 reply", "4 replies".
+    pub replies: Rc<dyn Fn(usize) -> SharedString>,
+    /// The replies not shown, a button: "1 more reply", "3 more replies".
+    pub more_replies: Rc<dyn Fn(usize) -> SharedString>,
+    /// Its head folded, read: given its label and how many replies it has, "Thread on
+    /// local.rs line 1113, folded: 4 replies".
+    pub folded: FoldedLabel,
+}
+
+impl std::fmt::Debug for ReviewThreadLabels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReviewThreadLabels")
+            .field("pending", &self.pending)
+            .field("resolved", &self.resolved)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Where a thread stands: posted and open, posted and resolved, or yours not sent yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -39,6 +82,7 @@ enum Status {
 pub struct ReviewThread {
     id: ElementId,
     label: SharedString,
+    labels: ReviewThreadLabels,
     status: Status,
     collapsed: bool,
     excerpt: Option<SharedString>,
@@ -57,12 +101,13 @@ pub struct ReviewThread {
 }
 
 impl ReviewThread {
-    /// A thread posted; `label` says where for assistive technology ("Thread on local.rs line
-    /// 1113").
-    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+    /// A thread posted, in the words of `labels`; `label` says where for assistive technology
+    /// ("Thread on local.rs line 1113").
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, labels: ReviewThreadLabels) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
+            labels,
             status: Status::Open,
             collapsed: false,
             excerpt: None,
@@ -81,12 +126,18 @@ impl ReviewThread {
         }
     }
 
-    /// Your comment `comment`, not sent yet: it reads "Pending" beside your name.
-    pub fn pending(id: impl Into<ElementId>, label: impl Into<SharedString>, comment: Comment) -> Self {
+    /// Your comment `comment`, not sent yet: it reads [`ReviewThreadLabels::pending`] beside
+    /// your name.
+    pub fn pending(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        comment: Comment,
+        labels: ReviewThreadLabels,
+    ) -> Self {
         Self {
             status: Status::Pending,
-            comments: vec![(comment.role("Pending"), Vec::new())],
-            ..Self::new(id, label)
+            comments: vec![(comment.role(labels.pending.clone()), Vec::new())],
+            ..Self::new(id, label, labels)
         }
     }
 
@@ -226,37 +277,52 @@ impl std::fmt::Debug for ReviewThread {
 fn action(
     id: &ElementId,
     part: &'static str,
-    label: &'static str,
+    label: &SharedString,
     variant: ButtonVariant,
     handler: Option<Handler>,
 ) -> Option<Button> {
     handler.map(|handler| {
-        Button::new(child(id, part), label)
+        Button::new(child(id, part), label.clone())
             .variant(variant)
             .size(ControlSize::Sm)
             .on_click(move |_, window, cx| handler(window, cx))
     })
 }
 
-/// "1 more reply", "3 more replies".
-fn more_said(count: usize) -> String {
-    if count == 1 {
-        "1 more reply".to_owned()
-    } else {
-        format!("{count} more replies")
-    }
-}
-
-/// "1 reply", "4 replies".
-fn replies_said(count: usize) -> String {
-    if count == 1 {
-        "1 reply".to_owned()
-    } else {
-        format!("{count} replies")
-    }
-}
-
 impl ReviewThread {
+    /// Its buttons: Edit and Delete on yours not sent yet, else Reply and Resolve (Unresolve);
+    /// each when it does something.
+    fn actions(&mut self, id: &ElementId) -> [Option<Button>; 2] {
+        let labels = &self.labels;
+        if self.is_pending() {
+            [
+                action(id, "edit", &labels.edit, ButtonVariant::Ghost, self.on_edit.take()),
+                action(
+                    id,
+                    "delete",
+                    &labels.delete,
+                    ButtonVariant::Ghost,
+                    self.on_delete.take(),
+                ),
+            ]
+        } else {
+            [
+                action(id, "reply", &labels.reply, ButtonVariant::Outline, self.on_reply.take()),
+                action(
+                    id,
+                    "resolve",
+                    if self.is_resolved() {
+                        &labels.unresolve
+                    } else {
+                        &labels.resolve
+                    },
+                    ButtonVariant::Ghost,
+                    self.on_resolve.take(),
+                ),
+            ]
+        }
+    }
+
     /// Its head: a chevron, then folded who and what and how many replies, open how many
     /// comments; Resolved when it is.
     fn head(&self, window: &mut Window, cx: &mut App) -> gpui_kit::AnyElement {
@@ -265,9 +331,9 @@ impl ReviewThread {
         let author = self.comments.first().map(|(comment, _)| comment.author().clone());
         let replies = self.replies();
         let said = if collapsed {
-            format!("{}, folded: {}", self.label, replies_said(replies))
+            (self.labels.folded)(&self.label, replies)
         } else {
-            self.label.to_string()
+            self.label.clone()
         };
         let head = div()
             .id(id.clone())
@@ -310,25 +376,23 @@ impl ReviewThread {
             // Open, the comment itself reads "Pending".
             .when(self.is_pending() && collapsed, |head| {
                 head.child(
-                    Tag::new(child(&self.id, "head-pending"), "Pending")
+                    Tag::new(child(&self.id, "head-pending"), self.labels.pending.clone())
                         .variant(TagVariant::Warning)
                         .size(ControlSize::Sm),
                 )
             })
             .when(self.is_resolved(), |head| {
                 head.child(
-                    Tag::new(child(&self.id, "head-resolved"), "Resolved")
+                    Tag::new(child(&self.id, "head-resolved"), self.labels.resolved.clone())
                         .variant(TagVariant::Success)
                         .size(ControlSize::Sm),
                 )
             })
             .when(replies > 0 || !collapsed, |head| {
                 let count = if collapsed {
-                    replies_said(replies)
-                } else if self.comments.len() + self.hidden == 1 {
-                    "1 comment".to_owned()
+                    (self.labels.replies)(replies)
                 } else {
-                    format!("{} comments", self.comments.len() + self.hidden)
+                    (self.labels.comments)(self.comments.len() + self.hidden)
                 };
                 head.child(
                     Label::secondary(count)
@@ -364,7 +428,7 @@ impl RenderOnce for ReviewThread {
         let hidden = (self.hidden > 0 && !collapsed).then(|| {
             let handler = self.on_show.clone();
             div().flex().child(
-                Button::new(child(&id, "more"), more_said(self.hidden))
+                Button::new(child(&id, "more"), (self.labels.more_replies)(self.hidden))
                     .variant(ButtonVariant::Link)
                     .size(ControlSize::Sm)
                     .on_click(move |_, window, cx| {
@@ -374,23 +438,7 @@ impl RenderOnce for ReviewThread {
                     }),
             )
         });
-        let actions = if self.is_pending() {
-            [
-                action(&id, "edit", "Edit", ButtonVariant::Ghost, self.on_edit.take()),
-                action(&id, "delete", "Delete", ButtonVariant::Ghost, self.on_delete.take()),
-            ]
-        } else {
-            [
-                action(&id, "reply", "Reply", ButtonVariant::Outline, self.on_reply.take()),
-                action(
-                    &id,
-                    "resolve",
-                    if self.is_resolved() { "Unresolve" } else { "Resolve" },
-                    ButtonVariant::Ghost,
-                    self.on_resolve.take(),
-                ),
-            ]
-        };
+        let actions = self.actions(&id);
         let has_actions = actions.iter().any(Option::is_some);
         // Reactions on what was posted, where the forge has them.
         let reactions = self
@@ -424,7 +472,9 @@ impl RenderOnce for ReviewThread {
             .test_support()
             .role(Role::Group)
             .aria_label(self.label.clone())
-            .when(self.is_pending(), |thread| thread.aria_description("Pending"))
+            .when(self.is_pending(), |thread| {
+                thread.aria_description(self.labels.pending.clone())
+            })
             .mx(Space::Md)
             .my(Space::Sm)
             .p(if collapsed { Space::Sm } else { Space::Md })

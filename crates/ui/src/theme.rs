@@ -32,9 +32,6 @@ pub const MONO_FAMILY: &str = "JetBrains Mono";
 /// and renamed, under the SIL Open Font License (`assets/fonts/NotoColorEmoji-LICENSE.txt`). Its
 /// colour bitmaps draw the same everywhere, the golden images too. It maps `m` to an empty glyph:
 /// gpui takes as a family only a font that has one.
-///
-/// On macOS, the interface font: Core Text refuses a font of colour bitmaps only (`CBDT`), and
-/// draws every emoji the interface font lacks in the system's Apple Color Emoji.
 #[cfg(not(target_os = "macos"))]
 pub const EMOJI_FAMILY: &str = "Gargouille Emoji";
 
@@ -45,11 +42,11 @@ pub const EMOJI_FAMILY: &str = "Gargouille Emoji";
 pub const EMOJI_FAMILY: &str = FAMILY;
 
 /// A bundled font file: its name, for the log, and its bytes.
-type Bundled = (&'static str, &'static [u8]);
+pub type Bundled = (&'static str, &'static [u8]);
 
 /// Every bundled font file: the weights the type scale uses, so no system font changes how the
 /// interface looks, and the emoji where the text system takes them.
-const FONTS: &[Bundled] = &[
+pub const FONTS: &[Bundled] = &[
     ("Inter-Regular.ttf", include_bytes!("../assets/fonts/Inter-Regular.ttf")),
     ("Inter-Medium.ttf", include_bytes!("../assets/fonts/Inter-Medium.ttf")),
     (
@@ -74,7 +71,7 @@ const FONTS: &[Bundled] = &[
 ///
 /// # Errors
 ///
-/// None today: kept so a font the app cannot do without may stop it one day.
+/// None: no font stops the app. The `Result` stays so the callers need no change.
 pub fn register_fonts(cx: &mut App) -> gpui_kit::Result<()> {
     add_fonts(FONTS, |font| cx.text_system().add_fonts(vec![Cow::Borrowed(font)]));
     Ok(())
@@ -278,73 +275,28 @@ pub fn source_color(source: &gargouille_model::SourceIdentity, cx: &App) -> Hsla
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use gpui_kit::{FontRun, PlatformTextSystem, font, px};
-
     use super::*;
 
-    fn text_system() -> Arc<dyn PlatformTextSystem> {
-        gpui_kit::platform::current_platform(true).text_system()
-    }
-
-    #[test]
-    fn every_bundled_font_loads_on_this_platforms_text_system() {
-        let text_system = text_system();
-        for &(name, bytes) in FONTS {
-            assert!(
-                text_system.add_fonts(vec![Cow::Borrowed(bytes)]).is_ok(),
-                "{name} is rejected by the text system"
-            );
-        }
-        for family in [FAMILY, MONO_FAMILY, EMOJI_FAMILY] {
-            assert!(text_system.font_id(&font(family)).is_ok(), "{family} has no font");
-        }
-    }
-
-    #[test]
-    fn the_emoji_family_draws_a_reaction() {
-        let text_system = text_system();
-        assert_eq!(
-            add_fonts(FONTS, |bytes| text_system.add_fonts(vec![Cow::Borrowed(bytes)])),
-            FONTS.len()
-        );
-        let font_id = text_system
-            .font_id(&font(EMOJI_FAMILY))
-            .expect("the emoji family has a font");
-        let emoji = "\u{1f44d}";
-        let line = text_system.layout_line(
-            emoji,
-            px(16.),
-            &[FontRun {
-                len: emoji.len(),
-                font_id,
-            }],
-        );
-        let glyphs: Vec<_> = line.runs.iter().flat_map(|run| run.glyphs.iter()).collect();
-        assert!(!glyphs.is_empty(), "the thumbs up is shaped");
-        assert!(
-            glyphs.iter().all(|glyph| glyph.id.0 != 0),
-            "the thumbs up has a glyph, not the missing one"
-        );
-    }
+    // That each font loads on the platform's own text system is `tests/fonts.rs`: macOS builds
+    // its platform only on the main thread, where no `#[test]` runs.
 
     #[test]
     fn a_rejected_font_is_skipped_and_the_others_still_added() {
-        let fonts: &[Bundled] = &[("broken.ttf", b"not a font"), FONTS[0]];
-        let text_system = text_system();
+        let fonts: &[Bundled] = &[FONTS[0], ("broken.ttf", b"not a font"), FONTS[1]];
+        let mut given = Vec::new();
         let added = add_fonts(fonts, |bytes| {
+            given.push(bytes);
             if bytes == b"not a font" {
-                return Err("Could not load an embedded font.".to_owned());
+                Err("Could not load an embedded font.")
+            } else {
+                Ok(())
             }
-            text_system
-                .add_fonts(vec![Cow::Borrowed(bytes)])
-                .map_err(|error| error.to_string())
         });
-        assert_eq!(added, 1);
-        assert!(
-            text_system.font_id(&font(FAMILY)).is_ok(),
-            "the interface font is still added"
+        assert_eq!(added, 2);
+        assert_eq!(
+            given,
+            [FONTS[0].1, b"not a font".as_slice(), FONTS[1].1],
+            "each font on its own, in order"
         );
     }
 }

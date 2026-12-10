@@ -121,3 +121,10 @@ required-features = ["test-support"]
 [[test]]
 name = "review"
 required-features = ["test-support"]
+
+# Every bundled font on the platform's own text system: its own `main`, on the main thread
+# (macOS builds its platform there only).
+[[test]]
+name = "fonts"
+harness = false
+required-features = ["test-support"]

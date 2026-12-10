@@ -277,13 +277,29 @@ fn the_picker_opens_at_its_button_and_its_choices_are_taken(cx: &mut TestAppCont
         let item = window.find(part("commits", "commit-1"));
         assert_eq!(item.role(), Some(gpui_kit::Role::MenuItemCheckBox));
     });
-    click(cx, part("commits", "commit-1"));
-    assert_eq!(*selection.borrow(), CommitSelection::Some([0, 2, 3].into()));
+    click(cx, part("commits", "commit-0"));
+    assert_eq!(*selection.borrow(), CommitSelection::Range { first: 1, last: 3 });
+    click(cx, part("commits", "commit-2"));
+    assert_eq!(
+        *selection.borrow(),
+        CommitSelection::SinceLastReview,
+        "unticking one in the middle keeps the newer side, no gap: here the new commit"
+    );
     click(cx, part("commits", "commit-1"));
     assert_eq!(
         *selection.borrow(),
+        CommitSelection::Range { first: 1, last: 3 },
+        "ticking one fills the commits between"
+    );
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(part("commits", "commit-2")).checked(), Some(true));
+    });
+    click(cx, part("commits", "commit-0"));
+    assert_eq!(
+        *selection.borrow(),
         CommitSelection::All,
-        "drawn again: ticking it back is all of them"
+        "drawn again: ticking the first back is all of them"
     );
     click(cx, part("commits", "since"));
     assert_eq!(*selection.borrow(), CommitSelection::SinceLastReview);
@@ -540,7 +556,7 @@ impl Render for InFrench {
                             ],
                             commits,
                         )
-                        .selection(CommitSelection::Some([2].into()))
+                        .selection(CommitSelection::Range { first: 2, last: 2 })
                         .last_reviewed(1, "4 Dec"),
                     )
                     .child(

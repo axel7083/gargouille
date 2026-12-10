@@ -1,7 +1,7 @@
 //! Which commits a review covers, picked from a popover at its button; and a point picked from
 //! choices, read as one labelled control ("From: 9513c4f").
 
-use std::collections::BTreeSet;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
@@ -73,7 +73,8 @@ impl Commit {
     }
 }
 
-/// The commits a review covers.
+/// The commits a review covers: always one run of them, oldest to newest, with no gap, since a
+/// review is fetched as the changes between two commits.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum CommitSelection {
     /// All of them: the whole change.
@@ -81,43 +82,68 @@ pub enum CommitSelection {
     All,
     /// Those after the last one you reviewed.
     SinceLastReview,
-    /// Some, by their index, oldest first.
-    Some(BTreeSet<usize>),
+    /// Those from `first` to `last`, by their index, oldest first, both included.
+    Range {
+        /// The oldest commit covered.
+        first: usize,
+        /// The newest commit covered.
+        last: usize,
+    },
 }
 
 impl CommitSelection {
     /// The indices of the commits it covers among `count`, those after `reviewed` (the last
-    /// one you reviewed) being new.
+    /// one you reviewed) being new: one run, maybe empty (nothing new since your last review).
     #[must_use]
-    pub fn commits(&self, count: usize, reviewed: Option<usize>) -> BTreeSet<usize> {
-        match self {
-            Self::All => (0..count).collect(),
-            Self::SinceLastReview => (reviewed.map_or(0, |at| at + 1).min(count)..count).collect(),
-            Self::Some(some) => some.iter().copied().filter(|at| *at < count).collect(),
+    pub fn commits(&self, count: usize, reviewed: Option<usize>) -> Range<usize> {
+        match *self {
+            Self::All => 0..count,
+            Self::SinceLastReview => reviewed.map_or(0, |at| at + 1).min(count)..count,
+            Self::Range { first, last } => {
+                let (first, last) = (first.min(last), first.max(last));
+                first.min(count)..last.saturating_add(1).min(count)
+            }
         }
     }
 
-    /// The selection once the commit `index` is ticked or unticked: all of them is
-    /// [`CommitSelection::All`], those since your last review
-    /// [`CommitSelection::SinceLastReview`]; the last commit left stays ticked.
+    /// The selection once the commit `index` is ticked or unticked, still one run:
+    ///
+    /// - ticking a commit ticks every one between it and the run (as a shift-click does);
+    /// - unticking the oldest or the newest shrinks the run by it;
+    /// - unticking one in the middle keeps the newer side, the commits after it: a review goes
+    ///   forward through the history, and the rule needs no memory of earlier clicks;
+    /// - the last commit left stays ticked.
+    ///
+    /// All of them is [`CommitSelection::All`], those since your last review
+    /// [`CommitSelection::SinceLastReview`].
     #[must_use]
     pub fn toggle(&self, index: usize, count: usize, reviewed: Option<usize>) -> Self {
         if index >= count {
             return self.clone();
         }
-        let mut some = self.commits(count, reviewed);
-        if !some.remove(&index) {
-            some.insert(index);
-        }
-        if some.is_empty() {
-            return self.clone();
-        }
-        if some.len() == count {
+        let run = self.commits(count, reviewed);
+        let (first, last) = if run.is_empty() {
+            (index, index)
+        } else if run.contains(&index) {
+            let (first, last) = (run.start, run.end - 1);
+            if first == last {
+                return self.clone();
+            } else if index == last {
+                (first, last - 1)
+            } else if index == first {
+                (first + 1, last)
+            } else {
+                (index + 1, last)
+            }
+        } else {
+            (run.start.min(index), (run.end - 1).max(index))
+        };
+        if first == 0 && last + 1 == count {
             Self::All
-        } else if reviewed.is_some() && some == Self::SinceLastReview.commits(count, reviewed) {
+        } else if reviewed.is_some() && Self::SinceLastReview.commits(count, reviewed) == (first..last + 1) {
             Self::SinceLastReview
         } else {
-            Self::Some(some)
+            Self::Range { first, last }
         }
     }
 
@@ -131,10 +157,10 @@ impl CommitSelection {
             Self::SinceLastReview => {
                 format!("{} · {}", labels.since_last_review, self.commits(count, reviewed).len()).into()
             }
-            Self::Some(_) => {
-                let some = self.commits(count, reviewed);
-                match (some.len(), some.first()) {
-                    (1, Some(at)) => (labels.one)(&commits[*at].sha),
+            Self::Range { .. } => {
+                let run = self.commits(count, reviewed);
+                match (run.len(), commits.get(run.start)) {
+                    (1, Some(commit)) => (labels.one)(&commit.sha),
                     (picked, _) => (labels.some)(picked, count),
                 }
             }
@@ -184,7 +210,8 @@ pub(super) fn choice<F: Fn(&mut Window, &mut App) + 'static>(
 }
 
 /// The commits a review covers, chosen from a popover under its button: all of them (the
-/// default), those since your last review, or some, ticked one by one.
+/// default), those since your last review, or a run of them, ticked: never with a gap, as
+/// [`CommitSelection::toggle`] says.
 ///
 /// The button reads the choice ("All commits · 4"). In the popover, Up and Down go through the
 /// choices, Enter or Space takes one; Escape or a click outside closes it.
@@ -351,7 +378,7 @@ fn commit_menu(picker: &CommitPicker, dismiss: &PopoverDismiss, window: &mut Win
     let current = match selection {
         CommitSelection::All => Some(0),
         CommitSelection::SinceLastReview => since.is_some().then_some(1),
-        CommitSelection::Some(_) => None,
+        CommitSelection::Range { .. } => None,
     };
     let mut roving = Roving::group(&ids, current, window, cx).into_iter();
     let choose = |next: CommitSelection| chooser(picker.on_change.clone(), next, None);
@@ -690,37 +717,73 @@ mod tests {
         ]
     }
 
+    /// A range from `first` to `last`, both ticked.
+    fn range(first: usize, last: usize) -> CommitSelection {
+        CommitSelection::Range { first, last }
+    }
+
     #[test]
-    fn unticking_one_of_all_leaves_the_others_and_ticking_it_back_is_all() {
-        let some = CommitSelection::All.toggle(1, 4, None);
-        assert_eq!(some, CommitSelection::Some([0, 2, 3].into()));
+    fn unticking_an_end_of_all_shrinks_it_and_ticking_it_back_is_all() {
+        let some = CommitSelection::All.toggle(0, 4, None);
+        assert_eq!(some, range(1, 3));
         assert_eq!(some.label(&tokio(), None, &labels()), "3 of 4 commits");
-        assert_eq!(some.toggle(1, 4, None), CommitSelection::All);
+        assert_eq!(some.toggle(0, 4, None), CommitSelection::All);
+        assert_eq!(
+            CommitSelection::All.toggle(3, 4, None),
+            range(0, 2),
+            "the newest end too"
+        );
+    }
+
+    #[test]
+    fn unticking_one_in_the_middle_keeps_the_newer_side() {
+        assert_eq!(CommitSelection::All.toggle(1, 4, None), range(2, 3));
+        assert_eq!(range(0, 3).toggle(2, 4, None), range(3, 3), "then it is the one commit");
+    }
+
+    #[test]
+    fn ticking_a_commit_fills_the_gap_to_the_range() {
+        assert_eq!(range(1, 1).toggle(3, 4, None), range(1, 3), "newer: up to it");
+        assert_eq!(
+            range(2, 3).toggle(0, 4, None),
+            CommitSelection::All,
+            "older: down to it"
+        );
+        assert_eq!(range(3, 3).toggle(1, 4, None), range(1, 3));
+    }
+
+    #[test]
+    fn a_range_has_no_gap() {
+        assert_eq!(range(1, 2).commits(4, None), 1..3);
+        assert_eq!(range(2, 9).commits(4, None), 2..4, "past the end: to the last");
+        assert_eq!(CommitSelection::SinceLastReview.commits(4, Some(1)), 2..4);
     }
 
     #[test]
     fn the_commits_since_your_last_review_are_named_so() {
         let since = CommitSelection::SinceLastReview;
-        assert_eq!(since.commits(4, Some(2)), [3].into());
+        assert_eq!(since.commits(4, Some(2)), 3..4);
         assert_eq!(since.label(&tokio(), Some(2), &labels()), "Since your last review · 1");
-        let some = CommitSelection::Some([3].into());
-        assert_eq!(some.label(&tokio(), None, &labels()), "Commit 55c00d5");
-        // Ticking down to the new commits is choosing them.
-        let narrowed = CommitSelection::Some([2, 3].into()).toggle(2, 4, Some(2));
-        assert_eq!(narrowed, CommitSelection::SinceLastReview);
+        assert_eq!(range(3, 3).label(&tokio(), None, &labels()), "Commit 55c00d5");
+        // Shrinking down to the new commits is choosing them.
+        assert_eq!(range(2, 3).toggle(2, 4, Some(2)), CommitSelection::SinceLastReview);
+        // Nothing new yet: ticking one starts a range there.
+        assert_eq!(CommitSelection::SinceLastReview.toggle(1, 4, Some(3)), range(1, 1));
     }
 
     #[test]
     fn a_commit_past_the_end_changes_nothing() {
-        let some = CommitSelection::Some([0, 1, 2].into());
-        assert_eq!(some.toggle(4, 4, None), some, "not a fourth of four, then All");
+        assert_eq!(
+            range(0, 2).toggle(4, 4, None),
+            range(0, 2),
+            "not a fourth of four, then All"
+        );
         assert_eq!(CommitSelection::All.toggle(9, 4, None), CommitSelection::All);
     }
 
     #[test]
     fn the_last_commit_ticked_stays() {
-        let one = CommitSelection::Some([2].into());
-        assert_eq!(one.toggle(2, 4, None), one);
+        assert_eq!(range(2, 2).toggle(2, 4, None), range(2, 2));
     }
 
     #[test]

@@ -161,6 +161,11 @@ pub struct ItemPanel {
     notice_link: Option<SharedString>,
     /// Whom the editor's `@` offers: the item's participants, as last given to it.
     people: Vec<String>,
+    /// How many of its comments, from the oldest, are drawn: the ones that come while it is read
+    /// wait behind a button, so what is read does not move. `None` until its details are read.
+    comments_seen: Option<usize>,
+    /// The user just posted a comment: the next ones that come are drawn at once (it is theirs).
+    comment_posted: bool,
     _model: Subscription,
     _editor: Subscription,
 }
@@ -513,6 +518,8 @@ impl ItemPanel {
             ticking: None,
             notice_link: None,
             people: Vec::new(),
+            comments_seen: None,
+            comment_posted: false,
             _model: observe,
             _editor: submitted,
         };
@@ -650,11 +657,50 @@ impl ItemPanel {
     /// Maps the item, as it is now, to what its components take.
     fn reshow(&mut self, cx: &Context<Self>) {
         let engine = self.bridge.read(cx).engine();
-        self.shown = self
-            .model
-            .read(cx)
-            .view()
-            .map(|view| Shown::new(view, engine, Timestamp::now()));
+        let view = self.model.read(cx).view();
+        self.shown = view.map(|view| Shown::new(view, engine, Timestamp::now()));
+        let comments = view.and_then(|view| view.sections.as_deref()).map(|sections| {
+            sections
+                .iter()
+                .map(|section| match section {
+                    Section::Discussion(comments) => comments.len(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+        });
+        self.comments_seen = match (self.comments_seen, comments) {
+            (_, None) => self.comments_seen,
+            // The first read, or the user's own comment: all of them.
+            (None, Some(now)) => Some(now),
+            (Some(seen), Some(now)) if now > seen && self.comment_posted => {
+                self.comment_posted = false;
+                Some(now)
+            }
+            // Some were taken away: nothing waits for the ones left.
+            (Some(seen), Some(now)) => Some(seen.min(now)),
+        };
+    }
+
+    /// The discussion's newest comments not drawn yet: they came while it was read.
+    fn comments_held(&self) -> usize {
+        let comments = self.shown.as_ref().map_or(0, |shown| {
+            shown
+                .parts
+                .iter()
+                .map(|part| match part {
+                    Part::Discussion(comments) => comments.len(),
+                    _ => 0,
+                })
+                .sum()
+        });
+        comments.saturating_sub(self.comments_seen.unwrap_or(comments))
+    }
+
+    /// Draws the comments that came while the discussion was read: on top, under the editor.
+    fn show_held_comments(&mut self, cx: &mut Context<Self>) {
+        self.comments_seen = None;
+        self.reshow(cx);
+        cx.notify();
     }
 
     /// Whether it is on screen: while it is, its running checks are read again and how long they
@@ -996,6 +1042,7 @@ impl ItemPanel {
         }
         let key = self.model.read(cx).key().clone();
         let engine = std::sync::Arc::clone(self.bridge.read(cx).engine());
+        let posting = actions.iter().any(|action| matches!(action, Action::Comment { .. }));
         self.error = None;
         self.notice = None;
         self.notice_link = None;
@@ -1017,6 +1064,7 @@ impl ItemPanel {
                 match outcome {
                     Ok(()) => {
                         panel.notice = Some(done);
+                        panel.comment_posted |= posting;
                         // Only a page on the web is linked.
                         panel.notice_link = link.as_deref().and_then(sections::web_url);
                     }
@@ -1094,7 +1142,24 @@ impl ItemPanel {
         let mut more = Vec::new();
         let mut moves = Vec::new();
         let panel = cx.entity().downgrade();
+        let held = self.comments_held();
+        let show_held = (held > 0).then(|| {
+            let label: SharedString = if held == 1 {
+                text("item.comments.new.one")
+            } else {
+                rust_i18n::t!("item.comments.new.other", count = held)
+                    .into_owned()
+                    .into()
+            };
+            Button::new("item-discussion-new", label)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(cx.listener(|panel, _, _, cx| panel.show_held_comments(cx)))
+                .into_any_element()
+        });
         let mut extras = Extras {
+            held,
+            show_held,
             review,
             check_act: Some(std::rc::Rc::new(
                 move |action: &ActionShown, window: &mut Window, cx: &mut App| {
@@ -1422,7 +1487,7 @@ impl Render for ItemPanel {
                 let editor = extras
                     .editor
                     .take()
-                    .map(|editor| sections::render_discussion(&[], Some(editor), None));
+                    .map(|editor| sections::render_discussion(&[], Some(editor), None, None));
                 div()
                     .flex()
                     .flex_col()

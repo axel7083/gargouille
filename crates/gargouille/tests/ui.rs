@@ -1384,7 +1384,7 @@ fn an_opened_pull_request_shows_its_checks_merge_box_reviewers_and_discussion(cx
         // The discussion: one comment per entry, a bot said so.
         let comments = window.find_all_by_role(Role::Comment);
         let authors: Vec<_> = comments.iter().filter_map(|comment| comment.label()).collect();
-        assert_eq!(authors, ["grace", "ci-bot"]);
+        assert_eq!(authors, ["ci-bot", "grace"], "newest first");
         assert_eq!(window.find(child_of("comment-1", "role")).label(), Some("Bot"));
 
         // The facts stay; the links are on top of the margin, with how they relate.
@@ -1543,7 +1543,7 @@ fn an_items_actions_show_where_the_mockup_puts_them(cx: &mut TestAppContext) {
             Some("Ready for review")
         );
         assert!(within("item-header", "item-action-ready_for_review"));
-        // The discussion ends with where a comment is written.
+        // The discussion starts with where a comment is written.
         assert!(within("item-discussion", "item-comment"));
         assert_eq!(window.find("item-comment").role(), Some(Role::Form));
         // Done has its own button; a review is the code review's, not here.
@@ -1596,6 +1596,126 @@ fn a_comment_from_the_editor_is_posted_and_the_editor_empties(cx: &mut TestAppCo
             }]
     });
     wait_until(cx, window, |window, _| comment_written(window).as_deref() == Some(""));
+}
+
+/// [`actionable_details`], `comment` said last.
+fn details_with_comment(comment: &str) -> Vec<Section> {
+    actionable_details()
+        .into_iter()
+        .map(|section| match section {
+            Section::Discussion(mut comments) => {
+                comments.push(gargouille_model::Comment {
+                    author: "alan".into(),
+                    author_is_bot: false,
+                    body: comment.into(),
+                    at: Timestamp(3000),
+                });
+                Section::Discussion(comments)
+            }
+            other => other,
+        })
+        .collect()
+}
+
+/// How far under the discussion's top the element `id` is drawn now.
+fn in_discussion(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Pixels {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.find(id.to_owned()).bounds().top() - window.find(child_of("item-discussion", "header")).bounds().top()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_discussion_reads_newest_first_under_the_editor(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        // As a forge's timeline reads now: the newest comment first, the oldest last.
+        let authors: Vec<_> = window
+            .find_all_by_role(Role::Comment)
+            .iter()
+            .filter_map(|comment| comment.label().map(str::to_owned))
+            .collect();
+        assert_eq!(authors, ["ci-bot", "grace"]);
+        let (editor, newest, oldest) = (
+            window.find("item-comment").bounds(),
+            window.find("comment-1").bounds(),
+            window.find("comment-0").bounds(),
+        );
+        assert!(
+            editor.bottom() <= newest.top(),
+            "the editor is above the newest comment"
+        );
+        assert!(
+            newest.bottom() <= oldest.top(),
+            "the newest comment is above the oldest"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_comment_arriving_waits_above_and_moves_nothing_read(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    let (newest, oldest) = (
+        in_discussion(cx, window, "comment-1"),
+        in_discussion(cx, window, "comment-0"),
+    );
+    // Someone comments; the item is read again.
+    *fake.details.lock().unwrap() = Some(details_with_comment("Merged it locally, works."));
+    let read = fake.details_read.load(Ordering::SeqCst);
+    click(cx, window, "item-action-rerun_failed");
+    wait_until(cx, window, |_, _| fake.details_read.load(Ordering::SeqCst) > read);
+    wait_until(cx, window, |window, _| window.try_find("item-discussion-new").is_some());
+    // What was being read stays where it was in the discussion: the new comment waits behind a
+    // button in its title (what the click said shows above the discussion, not in it).
+    assert_eq!(in_discussion(cx, window, "comment-1"), newest);
+    assert_eq!(in_discussion(cx, window, "comment-0"), oldest);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("comment-2").is_none(), "not drawn yet");
+        let new = window.find("item-discussion-new");
+        assert_eq!(new.role(), Some(Role::Button));
+        assert_eq!(new.label(), Some("Show 1 new comment"));
+        assert!(
+            new.path()
+                .contains(&gpui_kit::ElementId::from("item-discussion".to_owned())),
+            "in the discussion's title"
+        );
+    })
+    .unwrap();
+    // Asked for, it comes first, under the editor.
+    click(cx, window, "item-discussion-new");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("item-discussion-new").is_none());
+        assert!(window.find("item-comment").bounds().bottom() <= window.find("comment-2").bounds().top());
+        assert!(window.find("comment-2").bounds().bottom() <= window.find("comment-1").bounds().top());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_comment_just_posted_shows_at_once_under_the_editor(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    // The source has it once posted.
+    *fake.details.lock().unwrap() = Some(details_with_comment("Looks good"));
+    write_comment(cx, window, "Looks good");
+    cx.update_window(window, |_, window, cx| window.press("secondary-enter", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("comment-2").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("item-discussion-new").is_none(),
+            "the writer sees it, no button"
+        );
+        assert!(window.find("item-comment").bounds().bottom() <= window.find("comment-2").bounds().top());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

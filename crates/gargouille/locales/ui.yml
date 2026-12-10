@@ -578,6 +578,10 @@ action.result_link:
   en: "See it on the web"
 action.reply:
   en: "Reply to %{author}"
+item.comments.new.one:
+  en: "Show 1 new comment"
+item.comments.new.other:
+  en: "Show %{count} new comments"
 item.more:
   en: "More"
 item.copy_link:

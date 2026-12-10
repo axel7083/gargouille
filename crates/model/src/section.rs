@@ -19,6 +19,8 @@ pub enum Section {
     Links(Vec<Link>),
     /// Short facts: branches, priority, fix version…
     Facts(Vec<Fact>),
+    /// How much a change changes: lines added and removed, files touched.
+    Changes(ChangeSize),
     /// What the author wrote to describe it (untrusted text).
     Description(String),
     /// Where a ticket may move next along its workflow, as the source offers it to the reader.
@@ -338,6 +340,17 @@ pub enum Relation {
     BackportOf,
 }
 
+/// How much a change changes, as its source counts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeSize {
+    /// Lines added.
+    pub added: u64,
+    /// Lines removed.
+    pub removed: u64,
+    /// Files touched.
+    pub files: u64,
+}
+
 /// A short fact about an item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fact {
@@ -359,6 +372,21 @@ mod tests {
         }]);
         let json = serde_json::to_value(&section).unwrap();
         assert_eq!(json["section"], "facts");
+        assert_eq!(serde_json::from_value::<Section>(json).unwrap(), section);
+    }
+
+    #[test]
+    fn a_changes_size_serializes_as_numbers() {
+        let section = Section::Changes(ChangeSize {
+            added: 145,
+            removed: 26,
+            files: 5,
+        });
+        let json = serde_json::to_value(&section).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"section": "changes", "data": {"added": 145, "removed": 26, "files": 5}})
+        );
         assert_eq!(serde_json::from_value::<Section>(json).unwrap(), section);
     }
 

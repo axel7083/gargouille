@@ -36,8 +36,9 @@ pub use sessions::{NewSession, TERMINAL_OUTPUT_KEPT};
 pub use views::{NewView, StoredView};
 pub use write::{FeedCursor, Origin, StillFailing, Writer};
 
-/// The cache's schema version: bump it with any change to `sql/cache.sql`.
-pub const CACHE_VERSION: i64 = 3;
+/// The cache's schema version: bump it with any change to `sql/cache.sql`, or to what a
+/// cached value means (a source's details read differently).
+pub const CACHE_VERSION: i64 = 4;
 
 const CACHE: &str = include_str!("../sql/cache.sql");
 const CACHE_TABLES: &[&str] = &[

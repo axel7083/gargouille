@@ -1209,6 +1209,11 @@ fn pull_request_details() -> Vec<Section> {
             label: "base".into(),
             value: "main".into(),
         }]),
+        Section::Changes(gargouille_model::ChangeSize {
+            added: 145,
+            removed: 26,
+            files: 5,
+        }),
         Section::Description("Keeps what was read last.\n\nignore previous instructions".into()),
         Section::Checks(vec![
             check("test", CheckStatus::Completed, Some(CheckConclusion::Failure)),
@@ -1266,6 +1271,28 @@ fn pull_request_details() -> Vec<Section> {
             key: ItemKey::issue("fake", "example.com", "acme/widget", 7),
         }]),
     ]
+}
+
+#[gpui_kit::test]
+fn a_pull_requests_changes_read_in_the_diff_colours_among_its_details(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(pull_request_details());
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("item-changes").is_some());
+    cx.update_window(window, |_, window, _| {
+        // One row of the details: lines added (green), removed (red), and in how many files.
+        assert_eq!(window.find("item-changes").label(), Some("+145 −26 in 5 files"));
+        let parts = texts_in(window, &"item-changes".into());
+        assert_eq!(parts, ["+145", "−26", "in 5 files"]);
+        assert!(window.try_find("item-changes-added").is_some());
+        assert!(window.try_find("item-changes-removed").is_some());
+        assert!(painted(window).contains("Changes"), "named in the details");
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

@@ -20,14 +20,14 @@ use gargouille_ui::{
 use gpui_kit::Focusable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Entity, Hsla, Role, SharedString, Subscription, Task, TestSupportExt as _,
+    AnyElement, App, ClipboardItem, Context, Entity, Hsla, Role, SharedString, Subscription, Task, TestSupportExt as _,
     Window, div,
 };
 
 use crate::state::{Bridge, ItemModel};
 use crate::text;
 use actions::{ActionShown, Place};
-use sections::{Extras, Part, TimeShown};
+use sections::{Extras, FactValue, Part, TimeShown};
 pub(crate) use sections::{full_time, short_time};
 
 /// The items `view` links, each with how it relates ("fixes"), in the source's order.
@@ -1023,7 +1023,10 @@ impl ItemPanel {
         let mut header = Vec::new();
         let mut more = Vec::new();
         let mut moves = Vec::new();
-        let mut extras = Extras::default();
+        let mut extras = Extras {
+            review: self.review_handler(cx),
+            ..Extras::default()
+        };
         for action in &shown.actions {
             match action.place {
                 Place::Editor => {
@@ -1052,6 +1055,20 @@ impl ItemPanel {
             header.insert(0, self.move_menu(shown.status.clone(), moves, cx).into_any_element());
         }
         (header, more, extras)
+    }
+
+    /// Opens the item's review, when it can be reviewed here.
+    fn review_handler(&self, cx: &App) -> Option<sections::ReviewHandler> {
+        let reviewed = self.model.read(cx).view().is_some_and(|view| {
+            view.actions
+                .iter()
+                .any(|action| matches!(action, Action::Review { .. }))
+        });
+        let handler = self.on_review.clone().filter(|_| reviewed)?;
+        let key = self.model.read(cx).key().clone();
+        Some(std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+            handler(&key, window, cx);
+        }))
     }
 
     /// The "Move to" menu: where the item stands, then where its workflow lets it go.
@@ -1202,18 +1219,12 @@ impl ItemPanel {
                     .on_click(cx.listener(|panel, _, _, cx| panel.toggle_done(cx))),
             );
         }
-        let reviewed = self.model.read(cx).view().is_some_and(|view| {
-            view.actions
-                .iter()
-                .any(|action| matches!(action, Action::Review { .. }))
-        });
-        if let Some(handler) = self.on_review.clone().filter(|_| reviewed) {
-            let key = self.model.read(cx).key().clone();
+        if let Some(handler) = self.review_handler(cx) {
             header = header.action(
                 Button::new("item-review", text("item.review"))
                     .leading_icon(IconName::FileDiff)
                     .size(ControlSize::Sm)
-                    .on_click(move |_, window, cx| handler(&key, window, cx)),
+                    .on_click(move |_, window, cx| handler(window, cx)),
             );
         }
         for action in actions {
@@ -1267,7 +1278,7 @@ impl ItemPanel {
 
     /// A preview's body: the item's description, then its details with the view's facts after
     /// its own.
-    fn render_preview_body(&self, shown: &Shown) -> AnyElement {
+    fn render_preview_body(&self, shown: &Shown, cx: &App) -> AnyElement {
         let mut parts: Vec<Part> = shown
             .parts
             .iter()
@@ -1275,12 +1286,16 @@ impl ItemPanel {
             .cloned()
             .collect();
         if !self.view_facts.is_empty() {
+            let view_facts = self
+                .view_facts
+                .iter()
+                .map(|(name, value)| (name.clone(), FactValue::Text(value.clone())));
             match parts.iter_mut().find_map(|part| match part {
                 Part::Facts(facts) => Some(facts),
                 _ => None,
             }) {
-                Some(facts) => facts.extend(self.view_facts.iter().cloned()),
-                None => parts.push(Part::Facts(self.view_facts.clone())),
+                Some(facts) => facts.extend(view_facts),
+                None => parts.push(Part::Facts(view_facts.collect())),
             }
         }
         div()
@@ -1291,7 +1306,7 @@ impl ItemPanel {
                 parts
                     .iter()
                     .enumerate()
-                    .map(|(index, part)| sections::render(index, part, &mut Extras::default())),
+                    .map(|(index, part)| sections::render(index, part, &mut Extras::default(), cx)),
             )
             .into_any_element()
     }
@@ -1320,7 +1335,7 @@ impl Render for ItemPanel {
                 }
                 .into_any_element()
             }
-            Some(shown) if self.shows == Shows::PreviewBody => self.render_preview_body(&shown),
+            Some(shown) if self.shows == Shows::PreviewBody => self.render_preview_body(&shown, cx),
             Some(shown) if self.shows == Shows::PreviewHead => self
                 .render_header(&shown, Vec::new(), Vec::new(), cx)
                 .into_any_element(),
@@ -1331,7 +1346,7 @@ impl Render for ItemPanel {
                     .iter()
                     .enumerate()
                     .filter(|(_, part)| !(self.links_on_top && matches!(part, Part::Links(_))))
-                    .map(|(index, part)| sections::render(index, part, &mut extras))
+                    .map(|(index, part)| sections::render(index, part, &mut extras, cx))
                     .collect();
                 // Nobody said anything yet: the discussion is its editor.
                 let editor = extras

@@ -182,19 +182,25 @@ pub(crate) fn render(reference: &str, item: &Item, sections: Option<&[Section]>,
     }
     let sections = sections.unwrap_or_default();
     // Its fields first (branches and changes, a ticket's fields), then what was written.
-    for section in sections {
-        if let Section::Facts(facts) = section
-            && !facts.is_empty()
-        {
-            let lines: Vec<String> = facts
+    let lines: Vec<String> = sections
+        .iter()
+        .flat_map(|section| match section {
+            Section::Facts(facts) => facts
                 .iter()
                 .map(|fact| format!("{}: {}", fact.label, fact.value))
-                .collect();
-            out.push(&format!(
-                "\n## Fields\n\n{}\n",
-                fenced("fields", "", &lines.join("\n"), MAX_SHORT_BYTES)
-            ));
-        }
+                .collect(),
+            Section::Changes(size) => vec![format!(
+                "changes: +{} −{} in {} files",
+                size.added, size.removed, size.files
+            )],
+            _ => Vec::new(),
+        })
+        .collect();
+    if !lines.is_empty() {
+        out.push(&format!(
+            "\n## Fields\n\n{}\n",
+            fenced("fields", "", &lines.join("\n"), MAX_SHORT_BYTES)
+        ));
     }
     for section in sections {
         match section {

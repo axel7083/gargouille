@@ -402,6 +402,12 @@ item.work:
   en: Work on this with an agent
 item.review:
   en: Review code
+item.changes:
+  en: Changes
+item.changes.files.one:
+  en: in 1 file
+item.changes.files.other:
+  en: in %{count} files
 item.write_failed:
   en: "Done here, but the source said: {}"
 item.reread_failed:

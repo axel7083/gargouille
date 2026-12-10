@@ -8,8 +8,9 @@
 
 use gargouille_engine::Engine;
 use gargouille_model::{
-    ChangeSize, Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemRef, ItemState, ItemType, Link,
-    MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, RuleState, Section, Timestamp,
+    ApprovalRuleKind, ChangeSize, Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemRef, ItemState,
+    ItemType, Link, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, RuleState, Section,
+    Timestamp,
 };
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
@@ -117,6 +118,8 @@ pub(crate) struct MergeShown {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ReviewShown {
     pub(crate) name: SharedString,
+    /// Said after the name, quieter: how many approvals a rule needs.
+    pub(crate) note: Option<SharedString>,
     pub(crate) state: ReviewState,
     pub(crate) word: SharedString,
 }
@@ -333,10 +336,35 @@ fn review_word(state: gargouille_model::ReviewState) -> SharedString {
 }
 
 fn review_shown(review: &Review) -> ReviewShown {
+    let state = review_state(review.state);
+    let Some(rule) = review.rule else {
+        return ReviewShown {
+            name: review.reviewer.clone().into(),
+            note: None,
+            state,
+            word: review_word(review.state),
+        };
+    };
+    let name = match rule.kind {
+        ApprovalRuleKind::AnyApprover => text("review.rule.any_approver"),
+        ApprovalRuleKind::CodeOwners => rust_i18n::t!("review.rule.code_owners", paths = review.reviewer.as_str())
+            .into_owned()
+            .into(),
+        ApprovalRuleKind::Named => review.reviewer.clone().into(),
+    };
     ReviewShown {
-        name: review.reviewer.clone().into(),
-        state: review_state(review.state),
-        word: review_word(review.state),
+        name,
+        note: Some(
+            rust_i18n::t!("review.rule.needed", count = rule.required)
+                .into_owned()
+                .into(),
+        ),
+        state,
+        // A rule is met or waits for approvals; nobody was asked.
+        word: text(match review.state {
+            gargouille_model::ReviewState::Approved => "review.approved",
+            _ => "review.rule.waiting",
+        }),
     }
 }
 
@@ -491,7 +519,13 @@ fn checks_requirement(checks: &[Check]) -> (CheckState, SharedString) {
 /// when they are only comments or dismissed.
 fn reviews_requirement(reviews: &[Review]) -> Option<(CheckState, SharedString)> {
     use gargouille_model::ReviewState as Verdict;
-    let count = |wanted: Verdict| reviews.iter().filter(|review| review.state == wanted).count();
+    // People's reviews: a rule met is not one more approval.
+    let count = |wanted: Verdict| {
+        reviews
+            .iter()
+            .filter(|review| review.rule.is_none() && review.state == wanted)
+            .count()
+    };
     let (changes, approved) = (count(Verdict::ChangesRequested), count(Verdict::Approved));
     if changes > 0 {
         Some((CheckState::Failure, text("merge.requirement.changes_requested")))
@@ -818,12 +852,16 @@ fn render_merge(merge: &MergeShown, actions: Vec<AnyElement>) -> AnyElement {
 fn render_reviews(reviews: &[ReviewShown], tool: Option<AnyElement>) -> AnyElement {
     let group = ItemGroup::new("item-reviewers", text("item.reviewers")).items(reviews.iter().enumerate().map(
         |(index, review)| {
-            Reviewer::new(
+            let reviewer = Reviewer::new(
                 ElementId::Name(format!("reviewer-{index}").into()),
                 review.name.clone(),
                 review.state,
                 review.word.clone(),
-            )
+            );
+            match &review.note {
+                Some(note) => reviewer.note(note.clone()),
+                None => reviewer,
+            }
         },
     ));
     let reviews_section = section("item-reviews", "section.reviews", Some(reviews.len()), group);
@@ -999,7 +1037,7 @@ fn render_description(index: usize, text: &SharedString, home: &ItemKey) -> AnyE
 
 #[cfg(test)]
 mod tests {
-    use gargouille_model::ReviewState as Verdict;
+    use gargouille_model::{ApprovalRule, ReviewState as Verdict};
 
     use super::*;
 
@@ -1025,6 +1063,7 @@ mod tests {
             at: None,
             mine: false,
             outdated: false,
+            rule: None,
         }
     }
 
@@ -1326,6 +1365,57 @@ mod tests {
         assert_eq!(
             check_shown(&local, Timestamp(0)).url.as_deref(),
             Some("https://ci.example.com/1")
+        );
+    }
+
+    fn rule(reviewer: &str, kind: ApprovalRuleKind, required: u32, state: Verdict) -> Review {
+        Review {
+            reviewer: reviewer.into(),
+            rule: Some(ApprovalRule { kind, required }),
+            ..review(state)
+        }
+    }
+
+    #[test]
+    fn an_approval_rule_reads_as_a_rule_with_what_it_needs() {
+        let any = review_shown(&rule(
+            "All Eligible Users",
+            ApprovalRuleKind::AnyApprover,
+            1,
+            Verdict::Requested,
+        ));
+        assert_eq!(
+            (any.name.as_ref(), any.note.as_deref(), any.state, any.word.as_ref()),
+            ("Any approver", Some("1 needed"), ReviewState::Pending, "waiting")
+        );
+        let owners = review_shown(&rule("*", ApprovalRuleKind::CodeOwners, 2, Verdict::Approved));
+        assert_eq!(
+            (
+                owners.name.as_ref(),
+                owners.note.as_deref(),
+                owners.state,
+                owners.word.as_ref()
+            ),
+            ("Code owners (*)", Some("2 needed"), ReviewState::Approved, "approved")
+        );
+        let named = review_shown(&rule("Security", ApprovalRuleKind::Named, 1, Verdict::Requested));
+        assert_eq!(
+            (named.name.as_ref(), named.note.as_deref()),
+            ("Security", Some("1 needed"))
+        );
+        let person = review_shown(&review(Verdict::Requested));
+        assert_eq!(
+            (person.name.as_ref(), person.note.as_deref(), person.word.as_ref()),
+            ("grace", None, "requested"),
+            "a person reads as before"
+        );
+        assert_eq!(
+            reviews_requirement(&[
+                rule("Security", ApprovalRuleKind::Named, 1, Verdict::Approved),
+                review(Verdict::Requested)
+            ]),
+            Some((CheckState::Pending, "Review requested".into())),
+            "a met rule is no one's approval"
         );
     }
 

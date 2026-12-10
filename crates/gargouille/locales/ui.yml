@@ -668,6 +668,14 @@ review.changes_requested:
   en: changes requested
 review.dismissed:
   en: dismissed
+review.rule.any_approver:
+  en: Any approver
+review.rule.code_owners:
+  en: "Code owners (%{paths})"
+review.rule.needed:
+  en: "%{count} needed"
+review.rule.waiting:
+  en: waiting
 check.queued:
   en: queued
 check.running:

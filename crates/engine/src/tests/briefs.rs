@@ -481,6 +481,7 @@ fn a_model_brief_can_move_its_item_out_of_needs_you() {
         at: None,
         mine: true,
         outdated: false,
+        rule: None,
     }])];
     let script = script(&[1], given);
     script.polls.lock().unwrap().clear();
@@ -898,6 +899,7 @@ fn an_approval_a_push_made_out_of_date_is_briefed() {
         at: None,
         mine: true,
         outdated: true,
+        rule: None,
     }])];
     let engine = start(&dir, &script(&[1], reviews), &provider);
     sync(&engine);

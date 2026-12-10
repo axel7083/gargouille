@@ -218,11 +218,15 @@ pub(crate) fn render(reference: &str, item: &Item, sections: Option<&[Section]>,
             Section::Reviews(reviews) if !reviews.is_empty() => {
                 let mut text = String::from("\n## Reviews\n\n");
                 for review in reviews {
-                    let attrs = format!(
-                        " {} verdict=\"{}\"",
-                        attr("reviewer", &review.reviewer),
-                        verdict(review.state)
-                    );
+                    let who = match review.rule {
+                        Some(rule) => format!(
+                            "{} required=\"{}\"",
+                            rule_attr(rule.kind, &review.reviewer),
+                            rule.required
+                        ),
+                        None => attr("reviewer", &review.reviewer),
+                    };
+                    let attrs = format!(" {who} verdict=\"{}\"", verdict(review.state));
                     let body = review.body.as_deref().unwrap_or_default();
                     let _ = writeln!(text, "{}", fenced("review", &attrs, body, MAX_REVIEW_BYTES));
                 }
@@ -385,6 +389,16 @@ fn state_name(state: ItemState) -> &'static str {
     }
 }
 
+/// An approval rule named `name`, said by who may approve for it.
+fn rule_attr(kind: gargouille_model::ApprovalRuleKind, name: &str) -> String {
+    use gargouille_model::ApprovalRuleKind;
+    match kind {
+        ApprovalRuleKind::AnyApprover => attr("rule", "any approver"),
+        ApprovalRuleKind::CodeOwners => attr("rule", &format!("code owners of {name}")),
+        ApprovalRuleKind::Named => attr("rule", name),
+    }
+}
+
 fn verdict(state: gargouille_model::ReviewState) -> &'static str {
     use gargouille_model::ReviewState;
     match state {
@@ -499,6 +513,7 @@ mod tests {
                 at: None,
                 mine: false,
                 outdated: false,
+                rule: None,
             }]),
         ];
         let text = render("KEY-7", &item("Make it <untrusted>"), Some(&sections), MAX_ITEM_BYTES).unwrap();
@@ -516,6 +531,29 @@ mod tests {
             assert!(text.contains(said), "{said:?} in {text}");
         }
         assert!(!text.contains("Details: not read"));
+    }
+
+    #[test]
+    fn an_approval_rule_is_said_as_a_rule_not_a_reviewer() {
+        let sections = [Section::Reviews(vec![Review {
+            reviewer: "*".into(),
+            state: ReviewState::Requested,
+            body: None,
+            at: None,
+            mine: false,
+            outdated: false,
+            rule: Some(gargouille_model::ApprovalRule {
+                kind: gargouille_model::ApprovalRuleKind::CodeOwners,
+                required: 1,
+            }),
+        }])];
+        let text = render("KEY-7", &item("t"), Some(&sections), MAX_ITEM_BYTES).unwrap();
+        balanced(&text);
+        assert!(
+            text.contains("rule=\"code owners of *\" required=\"1\" verdict=\"requested\""),
+            "{text}"
+        );
+        assert!(!text.contains("reviewer="), "{text}");
     }
 
     #[test]

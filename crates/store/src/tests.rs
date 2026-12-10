@@ -615,6 +615,7 @@ fn reviews_are_read_with_the_version_they_were_read_at() {
         at: None,
         mine: true,
         outdated: false,
+        rule: None,
     };
     let sections = vec![
         Section::Description("Why".into()),

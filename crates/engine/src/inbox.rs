@@ -329,6 +329,7 @@ mod tests {
             at: None,
             mine: true,
             outdated: false,
+            rule: None,
         };
         let key = ItemKey::change("fake", "example.com", "acme/widget", 1);
         let known = Known {

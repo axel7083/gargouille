@@ -249,6 +249,7 @@ mod tests {
             at: None,
             mine,
             outdated,
+            rule: None,
         }
     }
 

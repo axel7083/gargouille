@@ -1255,6 +1255,7 @@ fn pull_request_details() -> Vec<Section> {
                 at: None,
                 mine: false,
                 outdated: false,
+                rule: None,
             },
             Review {
                 reviewer: "alan".into(),
@@ -1263,6 +1264,7 @@ fn pull_request_details() -> Vec<Section> {
                 at: None,
                 mine: false,
                 outdated: false,
+                rule: None,
             },
         ]),
         Section::Discussion(vec![
@@ -2029,6 +2031,7 @@ fn asked_details() -> Vec<Section> {
                     at: None,
                     mine: true,
                     outdated: false,
+                    rule: None,
                 });
                 Section::Reviews(reviews)
             }

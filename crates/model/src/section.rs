@@ -276,6 +276,31 @@ pub struct Review {
     /// Out of date: given on an earlier head commit (pushed since), or asked again since.
     #[serde(default)]
     pub outdated: bool,
+    /// Not a person: an approval rule of the source, [`Review::reviewer`] its name (a code
+    /// owners' rule's, the paths it covers). Approved once met, requested while not.
+    #[serde(default)]
+    pub rule: Option<ApprovalRule>,
+}
+
+/// An approval rule a change has to meet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalRule {
+    /// Who may approve for it.
+    pub kind: ApprovalRuleKind,
+    /// How many approvals it needs.
+    pub required: u32,
+}
+
+/// Who may approve for an [`ApprovalRule`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalRuleKind {
+    /// Anyone eligible to approve.
+    AnyApprover,
+    /// The code owners of the paths the rule is named after.
+    CodeOwners,
+    /// The approvers the project named the rule for.
+    Named,
 }
 
 /// A reviewer's verdict.

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, Care, CheckStatus, ItemKey, ItemState, ItemType, LineComment, Link, MergeMethod, MergeStatus, Reason,
-    Relation, ReviewState, Section, Side, Verdict,
+    Action, ApprovalRule, ApprovalRuleKind, Care, CheckStatus, ItemKey, ItemState, ItemType, LineComment, Link,
+    MergeMethod, MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
@@ -209,10 +209,11 @@ fn reviews_asked_of_me_directly_or_through_an_approval_rule_are_mine() {
             // A commit was added after carol asked for changes.
             ("carol".to_owned(), ReviewState::ChangesRequested, false, true),
             // GitLab lists a rule's approvers with its groups' members: me among them.
-            ("@Backend".to_owned(), ReviewState::Requested, true, false),
-            ("@Docs".to_owned(), ReviewState::Requested, false, false),
+            ("Backend".to_owned(), ReviewState::Requested, true, false),
+            ("Docs".to_owned(), ReviewState::Requested, false, false),
+            ("Security".to_owned(), ReviewState::Approved, false, false),
         ],
-        "approved rules are left out"
+        "a rule that needs no approval is left out"
     );
 
     // Asked once per connection.
@@ -245,11 +246,67 @@ fn an_approval_rule_on_my_own_merge_request_is_not_pending_on_me() {
 
     let backend = reviews_in(&sections)
         .into_iter()
-        .find(|(reviewer, ..)| reviewer == "@Backend");
+        .find(|(reviewer, ..)| reviewer == "Backend");
     assert_eq!(
         backend,
-        Some(("@Backend".to_owned(), ReviewState::Requested, false, false)),
+        Some(("Backend".to_owned(), ReviewState::Requested, false, false)),
         "the author is eligible, never asked"
+    );
+}
+
+#[test]
+fn approval_rules_are_rules_not_people() {
+    let (connector, read, _) = connector();
+    let rules = serde_json::json!({"rules": [
+        {"id": 1, "name": "All Eligible Users", "rule_type": "any_approver", "approvals_required": 1,
+         "approved": false, "eligible_approvers": [], "approved_by": []},
+        {"id": 2, "name": "*", "rule_type": "code_owner", "approvals_required": 1, "approved": false,
+         "eligible_approvers": [{"username": "erin"}], "approved_by": [], "section": "codeowners"},
+        {"id": 3, "name": "/docs/", "rule_type": "code_owner", "approvals_required": 2, "approved": true,
+         "eligible_approvers": [{"username": "frank"}], "approved_by": [{"username": "frank"}]},
+        {"id": 4, "name": "Coverage-Check", "rule_type": "report_approver", "approvals_required": 1,
+         "approved": false, "eligible_approvers": [], "approved_by": []}
+    ]});
+    merge_request_routes(&read, Ok(&rules.to_string()));
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let Some(Section::Reviews(reviews)) = sections.iter().find(|section| matches!(section, Section::Reviews(_))) else {
+        panic!("a reviews section");
+    };
+    assert!(
+        reviews.iter().all(|review| !review.reviewer.starts_with('@')),
+        "no rule is shown as a person named after it"
+    );
+    let people: Vec<_> = reviews
+        .iter()
+        .filter(|review| review.rule.is_none())
+        .map(|review| review.reviewer.as_str())
+        .collect();
+    assert_eq!(people, ["bob", "me", "carol"], "the reviewers are as they were");
+    let rules: Vec<_> = reviews
+        .iter()
+        .filter_map(|review| review.rule.map(|rule| (review.reviewer.as_str(), rule, review.state)))
+        .collect();
+    let rule = |kind, required| ApprovalRule { kind, required };
+    assert_eq!(
+        rules,
+        [
+            (
+                "All Eligible Users",
+                rule(ApprovalRuleKind::AnyApprover, 1),
+                ReviewState::Requested
+            ),
+            ("*", rule(ApprovalRuleKind::CodeOwners, 1), ReviewState::Requested),
+            ("/docs/", rule(ApprovalRuleKind::CodeOwners, 2), ReviewState::Approved),
+            (
+                "Coverage-Check",
+                rule(ApprovalRuleKind::Named, 1),
+                ReviewState::Requested
+            ),
+        ]
     );
 }
 

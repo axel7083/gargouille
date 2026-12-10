@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use super::providers::{KEY, Keys, Provider, Reach};
 use super::{FakeKind, SOURCES, Script, TempDir, entry, key, poll};
 use crate::{
-    AgentsConfig, BriefGroup, BriefOutcome, BriefRule, Engine, EngineOptions, InboxQuery, InboxRow, SourcesConfig,
-    Suggested, TokenStore,
+    AgentsConfig, BriefGroup, BriefOutcome, BriefRule, BriefsStatus, Engine, EngineOptions, InboxQuery, InboxRow,
+    SourcesConfig, Suggested, TokenStore,
 };
 
 const MODELS: &str =
@@ -237,7 +237,7 @@ fn an_answer_off_the_schema_is_no_brief_and_is_tried_again_later() {
 }
 
 #[test]
-fn a_round_calls_the_model_for_a_few_items_and_the_next_one_for_the_rest() {
+fn a_round_calls_the_model_a_few_items_at_a_time_until_every_brief_is_written() {
     let dir = TempDir::new();
     providers(&dir, MODELS);
     let provider = Arc::new(Provider::default());
@@ -252,21 +252,118 @@ fn a_round_calls_the_model_for_a_few_items_and_the_next_one_for_the_rest() {
     let engine = start(&dir, &script(&numbers, failed()), &provider);
     sync(&engine);
 
-    let written = |engine: &Engine| {
-        rows(engine)
-            .iter()
-            .filter(|row| row.brief.as_ref().is_some_and(|brief| brief.written.is_some()))
-            .count()
-    };
-    assert_eq!(provider.anthropic.sent().len(), crate::briefs::MAX_CALLS_PER_ROUND);
-    assert_eq!(written(&engine), crate::briefs::MAX_CALLS_PER_ROUND);
-    let waiting = engine.shared.store.read(|r| r.brief(&key(1))).unwrap().unwrap();
-    assert_eq!(waiting.failure.as_deref(), Some("budget"), "the oldest wait");
-    assert!(row(&engine, 1).brief.unwrap().rule.is_some(), "with the rules' brief");
+    let written = rows(&engine)
+        .iter()
+        .filter(|row| row.brief.as_ref().is_some_and(|brief| brief.written.is_some()))
+        .count();
+    assert!(numbers.len() > crate::briefs::MAX_CALLS_PER_ROUND, "more than a batch");
+    assert_eq!(provider.anthropic.sent().len(), 6, "one round, batch after batch");
+    assert_eq!(written, 6);
+    assert_eq!(
+        engine.status().borrow().briefs,
+        BriefsStatus::default(),
+        "none left to write"
+    );
+}
 
+/// Six items to brief whose answers each wait for a permit; the round runs in a thread.
+fn held_round(numbers: &[u64]) -> (TempDir, Arc<Provider>, Arc<tokio::sync::Semaphore>, Arc<Engine>) {
+    let dir = TempDir::new();
+    providers(&dir, MODELS);
+    let provider = Arc::new(Provider::default());
+    for _ in numbers {
+        provider.anthropic.on(
+            Method::Post,
+            "/v1/messages",
+            answer(&written("Checks failed", "needs_you", &json!([]))),
+        );
+    }
+    let permits = Arc::new(tokio::sync::Semaphore::new(0));
+    *provider.permits.lock().unwrap() = Some(Arc::clone(&permits));
+    let engine = Arc::new(start(&dir, &script(numbers, failed()), &provider));
+    let syncing = Arc::clone(&engine);
+    std::thread::spawn(move || sync(&syncing));
+    (dir, provider, permits, engine)
+}
+
+/// The briefs' status once `check` holds (5 s at most).
+fn briefs_when(engine: &Engine, check: impl Fn(&BriefsStatus) -> bool) -> BriefsStatus {
+    super::eventually(|| check(&engine.status().borrow().briefs));
+    engine.status().borrow().briefs.clone()
+}
+
+#[test]
+fn the_briefs_progress_is_published_as_they_are_written() {
+    let numbers: Vec<u64> = (1..=6).collect();
+    let (_dir, _provider, permits, engine) = held_round(&numbers);
+
+    let status = briefs_when(&engine, |status| status.writing.is_some());
+    assert_eq!(status.writing, Some(key(6)), "the newest first");
+    assert_eq!(status.queued, [key(5), key(4), key(3), key(2), key(1)]);
+    assert_eq!((status.written, status.total()), (0, 6));
+
+    permits.add_permits(1);
+    let status = briefs_when(&engine, |status| status.written == 1);
+    assert_eq!(status.writing, Some(key(5)));
+    assert_eq!(status.total(), 6);
+
+    // The next batch counts on.
+    permits.add_permits(4);
+    let status = briefs_when(&engine, |status| status.written == 5);
+    assert_eq!((status.writing.clone(), status.total()), (Some(key(1)), 6));
+
+    permits.add_permits(1);
+    briefs_when(&engine, |status| *status == BriefsStatus::default());
+    assert!(row(&engine, 1).brief.unwrap().written.is_some());
+}
+
+#[test]
+fn an_item_asked_first_is_briefed_next_in_the_round_running() {
+    let numbers: Vec<u64> = (1..=6).collect();
+    let (_dir, _provider, permits, engine) = held_round(&numbers);
+    briefs_when(&engine, |status| status.writing == Some(key(6)));
+
+    engine.brief_first(key(1));
+    permits.add_permits(1);
+    let status = briefs_when(&engine, |status| status.written == 1);
+    assert_eq!(status.writing, Some(key(1)), "taken next");
+    assert_eq!(status.queued, [key(5), key(4), key(3), key(2)]);
+    permits.add_permits(5);
+    briefs_when(&engine, |status| *status == BriefsStatus::default());
+}
+
+#[test]
+fn failed_briefs_are_told_and_written_again_on_retry() {
+    let dir = TempDir::new();
+    providers(&dir, MODELS);
+    let provider = Arc::new(Provider::default());
+    // The newest first: 2's answer is refused, 1's is written.
+    provider
+        .anthropic
+        .on(
+            Method::Post,
+            "/v1/messages",
+            answer(&written("  \n ", "handled", &json!([]))),
+        )
+        .on(
+            Method::Post,
+            "/v1/messages",
+            answer(&written("Checks failed", "needs_you", &json!([]))),
+        );
+    let engine = start(&dir, &script(&[1, 2], failed()), &provider);
     sync(&engine);
-    assert_eq!(provider.anthropic.sent().len(), 6);
-    assert_eq!(written(&engine), 6);
+    assert_eq!(engine.status().borrow().briefs.failed, [key(2)]);
+    assert_eq!(engine.status().borrow().briefs.total(), 0, "none being written");
+
+    provider.anthropic.on(
+        Method::Post,
+        "/v1/messages",
+        answer(&written("Checks failed", "needs_you", &json!([]))),
+    );
+    block_on(engine.retry_briefs()).unwrap();
+    assert!(row(&engine, 2).brief.unwrap().written.is_some(), "written this time");
+    assert_eq!(provider.anthropic.sent().len(), 3, "1's brief holds: not asked again");
+    assert_eq!(engine.status().borrow().briefs, BriefsStatus::default());
 }
 
 #[test]

@@ -8,10 +8,13 @@
 //! An item is briefed again only when what its brief is asked from changes (its fingerprint: the
 //! prompt, the model, the actions offered with what they carry, the prompt's version); a brief
 //! asked from the same still holds for the
-//! item's newer versions. A round calls the model for [`MAX_CALLS_PER_ROUND`] items at most (the
-//! newest first) and for none once [`MAX_CALLS_PER_DAY`] calls were sent in the last day: the
-//! others keep the rules' brief and wait for the next round. A call that gave no answer is tried
-//! again after [`RETRY_AFTER`]; an answer the guard refused, only when the item changes.
+//! item's newer versions. A round calls the model in batches of [`MAX_CALLS_PER_ROUND`] items (the
+//! newest first, the one just opened next), batch after batch until none is due, and for none once
+//! [`MAX_CALLS_PER_DAY`] calls were sent in the last day: the others keep the rules' brief while
+//! they wait. A call that gave no answer is tried again after [`RETRY_AFTER`]; an answer the guard
+//! refused, only when the item changes; both at once when the user asks
+//! ([`crate::Engine::retry_briefs`]). How far a round is, and which briefs failed, is in
+//! [`crate::Status::briefs`].
 //!
 //! A round that wrote a brief prunes the earlier ones the improvement loop's eval sets will not
 //! need: a brief the user did something with (accepted, edited, corrected, rated) is kept, and so
@@ -21,12 +24,12 @@ use std::time::Duration;
 
 use gargouille_brief::{Facts, Found, Group, Outcome, PROMPT_VERSION, Rule, Suggested, Written};
 use gargouille_llm::Role;
-use gargouille_model::{Care, ItemState, Timestamp};
+use gargouille_model::{Care, ItemKey, ItemState, Timestamp};
 use gargouille_store::{BriefRow, NewBrief, WrittenRow};
 
 use crate::{Result, Shared, agents, inbox, models};
 
-/// The most items a round asks the model about.
+/// The most items a batch of a round asks the model about.
 pub(crate) const MAX_CALLS_PER_ROUND: usize = 4;
 
 /// The most brief calls sent in a day (the last 24 hours).
@@ -96,14 +99,55 @@ impl ItemBrief {
     }
 }
 
-/// Item `key` was just opened (its details read): briefed first by the next round, which is
-/// woken; rounds asked for while one runs make one more round, not one each.
-pub(crate) fn opened(shared: &Shared, key: gargouille_model::ItemKey) {
+/// Where the briefs a model writes stand, for the status bar: published by each round of briefs
+/// as it goes ([`crate::Status::briefs`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BriefsStatus {
+    /// The items whose brief is still to be written by the round running, in order.
+    pub queued: Vec<ItemKey>,
+    /// The item whose brief is being written.
+    pub writing: Option<ItemKey>,
+    /// How many briefs the round running asked the model for so far, answered or not.
+    pub written: usize,
+    /// The open items that need the user whose brief the model did not write (no answer, or an
+    /// answer refused), once no round runs: [`crate::Engine::retry_briefs`] asks again.
+    pub failed: Vec<ItemKey>,
+}
+
+impl BriefsStatus {
+    /// The briefs of the round running: written, being written and queued; 0 when none runs.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.written + usize::from(self.writing.is_some()) + self.queued.len()
+    }
+
+    /// Whether briefs are being written.
+    #[must_use]
+    pub fn running(&self) -> bool {
+        self.writing.is_some() || !self.queued.is_empty()
+    }
+}
+
+/// Item `key` was just opened (its details read): briefed next by the round running, or first by
+/// the next round, which is woken; rounds asked for while one runs make one more round, not one
+/// each.
+pub(crate) fn opened(shared: &Shared, key: ItemKey) {
     *shared
         .briefs_first
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
     shared.briefs_wake.notify_one();
+}
+
+/// The briefs that failed are written again, in a round of their own.
+pub(crate) async fn retry(shared: &Shared) {
+    let failed = shared.status.borrow().briefs.failed.clone();
+    shared
+        .briefs_retry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .extend(failed);
+    round(shared).await;
 }
 
 /// Briefs in the background each time a round is asked for ([`opened`], a round of details).
@@ -114,28 +158,51 @@ pub(crate) async fn in_background(shared: std::sync::Arc<Shared>) {
     }
 }
 
-/// Briefs the open items that need the user whose brief is due.
+/// Briefs the open items that need the user whose brief is due, a batch of calls after the
+/// other until none is left (or the day's calls are spent), then says which failed.
 pub(crate) async fn round(shared: &Shared) {
     let _round = shared.briefs_round.lock().await;
-    match run(shared).await {
-        // Only a new brief makes one more to prune; nothing the user sees changes.
-        Ok(true) => {
-            match shared
-                .store(|store| store.write(|w| w.prune_briefs(KEPT_PER_ITEM)))
-                .await
-            {
-                Ok((removed, _)) if removed > 0 => tracing::debug!("briefs: pruned {removed} earlier ones"),
-                Ok(_) => {}
-                Err(error) => tracing::warn!("cannot prune the earlier briefs: {error}"),
+    let mut written = 0;
+    let mut wrote = false;
+    loop {
+        match run(shared, &mut written).await {
+            Ok(batch) => {
+                wrote |= batch.wrote;
+                if !batch.more {
+                    break;
+                }
+            }
+            Err(error) => {
+                tracing::warn!("cannot brief the items that need the user: {error}");
+                break;
             }
         }
-        Ok(false) => {}
-        Err(error) => tracing::warn!("cannot brief the items that need the user: {error}"),
+    }
+    let failed = failed(shared).await.unwrap_or_else(|error| {
+        tracing::warn!("cannot tell which briefs failed: {error}");
+        Vec::new()
+    });
+    shared.status.send_modify(|status| {
+        status.briefs = BriefsStatus {
+            failed,
+            ..BriefsStatus::default()
+        };
+    });
+    // Only a new brief makes one more to prune; nothing the user sees changes.
+    if wrote {
+        match shared
+            .store(|store| store.write(|w| w.prune_briefs(KEPT_PER_ITEM)))
+            .await
+        {
+            Ok((removed, _)) if removed > 0 => tracing::debug!("briefs: pruned {removed} earlier ones"),
+            Ok(_) => {}
+            Err(error) => tracing::warn!("cannot prune the earlier briefs: {error}"),
+        }
     }
 }
 
-/// Briefs what is due; says whether it wrote a brief.
-async fn run(shared: &Shared) -> Result<bool> {
+/// The open items of the inbox that need the user, the newest first.
+async fn open_needing(shared: &Shared) -> Result<(Vec<inbox::InboxRow>, inbox::Known)> {
     let (entries, known) = inbox::event_entries(shared).await?;
     let mut open: Vec<inbox::InboxRow> = inbox::merge(entries, &known)
         .into_iter()
@@ -144,6 +211,69 @@ async fn run(shared: &Shared) -> Result<bool> {
         })
         .collect();
     open.sort_by_key(|row| std::cmp::Reverse(row.item.updated_at));
+    Ok((open, known))
+}
+
+/// The open items that need the user whose latest brief the model failed to write.
+async fn failed(shared: &Shared) -> Result<Vec<ItemKey>> {
+    let (open, known) = open_needing(shared).await?;
+    Ok(open
+        .into_iter()
+        .filter(|row| {
+            known
+                .briefs
+                .get(&row.item.key)
+                .is_some_and(|brief| matches!(brief.failure.as_deref(), Some("call" | "guard")))
+        })
+        .map(|row| row.item.key)
+        .collect())
+}
+
+/// What a batch did.
+struct Batch {
+    /// It wrote a brief.
+    wrote: bool,
+    /// Briefs are left for the next batch: it ran out of calls before the day did, or an item
+    /// it did not have was asked first.
+    more: bool,
+}
+
+/// An item's brief to write.
+struct Due {
+    /// Its rules' brief, which the model's replaces.
+    brief: NewBrief,
+    prompt: gargouille_llm::Prompt,
+    offered: Vec<gargouille_brief::Offered>,
+    /// It already waits for a call (its brief is the rules', with nothing changed since).
+    waiting: bool,
+}
+
+/// The next brief to write: the one asked first when the batch has it (and calls left), else the
+/// next in order.
+fn next(shared: &Shared, due: &mut std::collections::VecDeque<Due>, calls_left: bool) -> Option<Due> {
+    if calls_left {
+        let mut first = shared
+            .briefs_first
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = first
+            .as_ref()
+            .and_then(|first| due.iter().position(|due| &due.brief.item == first))
+        {
+            *first = None;
+            return due.remove(at);
+        }
+    }
+    due.pop_front()
+}
+
+/// Briefs what is due, [`MAX_CALLS_PER_ROUND`] calls at most; `written` counts the calls made.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the items, then one over their calls"
+)]
+async fn run(shared: &Shared, written: &mut usize) -> Result<Batch> {
+    let (mut open, known) = open_needing(shared).await?;
     // The item just opened first: the user is looking at it.
     let first = shared
         .briefs_first
@@ -154,25 +284,30 @@ async fn run(shared: &Shared) -> Result<bool> {
         let opened = open.remove(at);
         open.insert(0, opened);
     }
+    let retrying = std::mem::take(
+        &mut *shared
+            .briefs_retry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
     // A configuration that cannot be read is no model: the rules still run.
     let choice = models::model(shared, Role::Brief).await.unwrap_or_else(|error| {
         tracing::warn!("briefs: rules only, {error}");
         None
     });
-    let mut calls_left = match &choice {
+    let mut day_left = match &choice {
         Some(_) => {
             let day_ago = Timestamp(Timestamp::now().0 - 24 * 3600 * 1000);
             let sent = shared
                 .store(move |store| store.read(|r| r.llm_calls_since(Role::Brief.as_str(), day_ago)))
                 .await?;
-            usize::try_from(MAX_CALLS_PER_DAY.saturating_sub(sent))
-                .unwrap_or(usize::MAX)
-                .min(MAX_CALLS_PER_ROUND)
+            usize::try_from(MAX_CALLS_PER_DAY.saturating_sub(sent)).unwrap_or(usize::MAX)
         }
         None => 0,
     };
+    let mut calls_left = day_left.min(MAX_CALLS_PER_ROUND);
     let model_name = choice.as_ref().map_or("rules", |choice| choice.model.as_str());
-    let mut wrote = false;
+    let mut due = std::collections::VecDeque::new();
     for row in open {
         let item = row.item;
         let lookup = item.key.clone();
@@ -201,14 +336,20 @@ async fn run(shared: &Shared) -> Result<bool> {
         let prompt = gargouille_brief::prompt(&reference, &text, found.as_ref(), &offered);
         let fingerprint = gargouille_brief::fingerprint(&prompt, model_name, &offered);
         let latest = known.briefs.get(&item.key);
+        let mut waiting = false;
         if let Some(latest) = latest.filter(|latest| latest.fingerprint == fingerprint) {
             let retry = match latest.failure.as_deref() {
+                // Asked again by the user.
+                Some("call" | "guard") if retrying.contains(&item.key) => calls_left > 0,
                 // A clock gone back waits; no call left: it would only be written again as waiting.
                 Some("call") => {
                     let waited = Timestamp::now().0.saturating_sub(latest.at.0);
                     calls_left > 0 && u128::try_from(waited).is_ok_and(|waited| waited >= RETRY_AFTER.as_millis())
                 }
-                Some("budget") => calls_left > 0,
+                Some("budget") => {
+                    waiting = true;
+                    calls_left > 0
+                }
                 _ => false,
             };
             if !retry {
@@ -222,20 +363,83 @@ async fn run(shared: &Shared) -> Result<bool> {
                 continue;
             }
         }
-        let mut brief = rules_brief(&item, fingerprint, found.as_ref());
+        due.push_back(Due {
+            brief: rules_brief(&item, fingerprint, found.as_ref()),
+            prompt,
+            offered,
+            waiting,
+        });
+    }
+
+    let mut batch = Batch {
+        wrote: false,
+        more: false,
+    };
+    // What the model is to write, this batch and the next ones, as far as the day's calls go.
+    let queued = |due: &std::collections::VecDeque<Due>, day_left: usize| -> Vec<ItemKey> {
+        due.iter().take(day_left).map(|due| due.brief.item.clone()).collect()
+    };
+    if choice.is_some() {
+        let queued = queued(&due, day_left);
+        let written = *written;
+        shared.status.send_modify(|status| {
+            status.briefs.queued = queued;
+            status.briefs.writing = None;
+            status.briefs.written = written;
+        });
+    }
+    let mut deferred = Vec::new();
+    while let Some(Due {
+        mut brief,
+        prompt,
+        offered,
+        waiting,
+    }) = next(shared, &mut due, calls_left > 0)
+    {
         if let Some(choice) = &choice {
             if calls_left == 0 {
+                batch.more |= day_left > 0;
+                if day_left > 0 {
+                    deferred.push(brief.item.clone());
+                }
+                // Already written as waiting: nothing to write again.
+                if waiting {
+                    continue;
+                }
                 brief.failure = Some("budget".to_owned());
             } else {
                 calls_left -= 1;
+                day_left -= 1;
+                // Told with the count of those before: one change, never a brief counted twice.
+                let (writing, queued, count) = (brief.item.clone(), queued(&due, day_left), *written);
+                shared.status.send_modify(|status| {
+                    status.briefs.writing = Some(writing);
+                    status.briefs.queued = queued;
+                    status.briefs.written = count;
+                });
                 ask(shared, &mut brief, prompt, &offered, choice).await;
+                *written += 1;
             }
         }
         let (_, commit) = shared.store(move |store| store.write(|w| w.put_brief(&brief))).await?;
         shared.publish(commit);
-        wrote = true;
+        batch.wrote = true;
     }
-    Ok(wrote)
+    if choice.is_some() {
+        let count = *written;
+        shared.status.send_modify(|status| {
+            status.briefs.writing = None;
+            status.briefs.written = count;
+            status.briefs.queued = deferred;
+        });
+    }
+    // Asked first while this batch had nothing of it: the next one takes it.
+    batch.more |= shared
+        .briefs_first
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some();
+    Ok(batch)
 }
 
 /// Asks `choice` (the `brief` role's model) `prompt`, `offered` actions to suggest: `brief` takes

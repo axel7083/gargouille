@@ -1,9 +1,10 @@
 //! What the status bar says: whether the sources are being read (and how far a long read is), when
-//! they last were, what went wrong, and what is left of each quota.
+//! they last were, what went wrong, how far the briefs being written are (and how many failed, to
+//! retry), and what is left of each quota.
 
 use std::time::Duration;
 
-use gargouille_engine::Status;
+use gargouille_engine::{BriefsStatus, Status};
 use gargouille_model::Timestamp;
 use gargouille_ui::tokens::{ControlSize, Typography, TypographyExt as _};
 use gargouille_ui::{Button, ButtonVariant, Label, StatusBar};
@@ -88,6 +89,20 @@ impl StatusBarView {
             Some(line) => bar.start(label_line("status-problem", line, danger)),
             None => bar,
         };
+        let bar = match briefs_line(&status.briefs) {
+            Some(line) if status.briefs.running() => bar.start(label_line("status-briefs", line, muted)),
+            Some(line) => {
+                let engine = std::sync::Arc::clone(&engine);
+                bar.start(label_line("status-briefs", line, warning)).start(
+                    Button::new("status-briefs-retry", text("status.briefs.retry"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        // What it writes shows through the bridge, as the round goes.
+                        .on_click(move |_, _, _| drop(engine.retry_briefs())),
+                )
+            }
+            None => bar,
+        };
         end.into_iter().fold(bar, StatusBar::end).end(
             Button::new("status-read-now", text("status.read_now"))
                 .variant(ButtonVariant::Ghost)
@@ -137,6 +152,24 @@ fn sync_line(status: &Status, now: Timestamp) -> SharedString {
         Some(at) => ago("status.read", at, now),
         None => text("status.reading"),
     }
+}
+
+/// How far the briefs being written are, or how many failed once none is; nothing otherwise.
+fn briefs_line(briefs: &BriefsStatus) -> Option<SharedString> {
+    if briefs.running() {
+        return Some(
+            rust_i18n::t!("status.briefs.writing", done = briefs.written, total = briefs.total())
+                .into_owned()
+                .into(),
+        );
+    }
+    Some(match briefs.failed.len() {
+        0 => return None,
+        1 => text("status.briefs.failed.one"),
+        count => rust_i18n::t!("status.briefs.failed.other", count = count)
+            .into_owned()
+            .into(),
+    })
 }
 
 /// The first thing that went wrong, and how many others did.
@@ -192,6 +225,7 @@ mod tests {
             ready: true,
             connections: [("github".to_owned(), connection)].into(),
             feeds: [("inbox".to_owned(), feed)].into(),
+            ..Status::default()
         }
     }
 
@@ -223,6 +257,29 @@ mod tests {
             "Notifications: 120 of 800",
             "how far a long read is"
         );
+    }
+
+    #[test]
+    fn the_briefs_line_says_how_far_they_are_then_what_failed() {
+        let key = |number: u64| gargouille_model::ItemKey::change("fake", "example.com", "acme/widget", number);
+        let writing = BriefsStatus {
+            queued: (3..=34).map(key).collect(),
+            writing: Some(key(2)),
+            written: 12,
+            failed: Vec::new(),
+        };
+        assert_eq!(
+            briefs_line(&writing).unwrap(),
+            "Writing briefs · 12 of 45",
+            "written, being written and queued"
+        );
+        let failed = |count: u64| BriefsStatus {
+            failed: (1..=count).map(key).collect(),
+            ..BriefsStatus::default()
+        };
+        assert_eq!(briefs_line(&failed(1)).unwrap(), "1 brief failed");
+        assert_eq!(briefs_line(&failed(3)).unwrap(), "3 briefs failed");
+        assert_eq!(briefs_line(&BriefsStatus::default()), None, "nothing to say");
     }
 
     #[test]

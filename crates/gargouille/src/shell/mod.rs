@@ -1637,12 +1637,16 @@ struct Shown<'a> {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        AppFrame::new("window")
+        let frame = AppFrame::new("window")
             .label(text("app.name"))
             .rail(self.render_rail(cx))
             .left(self.render_list(window, cx))
             .center(self.render_center(cx))
-            .status(self.status.read(cx).bar("status", text("status.label"), cx))
+            .status(self.status.read(cx).bar("status", text("status.label"), cx));
+        match crate::title_bar(window, cx) {
+            Some(bar) => frame.title_bar(bar),
+            None => frame,
+        }
     }
 }
 

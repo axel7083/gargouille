@@ -10,12 +10,12 @@ use std::time::Duration;
 use gargouille_engine::Engine;
 use gargouille_platform::instance::{self, Instance};
 use gargouille_platform::{AppIdentity, Paths};
-use gargouille_ui::{SidePanelWidth, theme, tokens::Width};
+use gargouille_ui::{AppFrame, SidePanelWidth, TitleBar, WindowControlLabels, theme, tokens::Width};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Context, Entity, FocusHandle, KeyBinding, Menu, MenuItem, Rems, SharedString, Subscription,
-    Task, TitlebarOptions, Window, WindowOptions, div,
+    AnyWindowHandle, App, Context, Decorations, Entity, FocusHandle, Global, KeyBinding, Menu, MenuItem, Rems,
+    SharedString, Subscription, Task, TitlebarOptions, Window, WindowDecorations, WindowOptions, div,
 };
 
 pub mod background;
@@ -218,6 +218,9 @@ fn open_workspace_window(
             title: Some(text("app.name")),
             ..TitlebarOptions::default()
         }),
+        // On Linux the app draws its own decorations, as GNOME on Wayland leaves them to it
+        // anyway: one title bar on every desktop. macOS and Windows keep the system's.
+        window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
         ..WindowOptions::default()
     };
     gpui_kit::open_window(options, cx, |window, cx| {
@@ -529,7 +532,11 @@ impl Workspace {
             return;
         }
         self.counted = Some(count);
-        window.set_window_title(&window_title(count));
+        let title = window_title(count);
+        window.set_window_title(&title);
+        // The title bar the app draws says it too.
+        cx.set_global(WindowTitle(title.into()));
+        cx.notify();
     }
 }
 
@@ -538,6 +545,34 @@ impl Drop for Workspace {
     fn drop(&mut self) {
         self.save_ui_state();
     }
+}
+
+/// The main window's title, for the title bar the app draws: [`window_title`].
+struct WindowTitle(SharedString);
+
+impl Global for WindowTitle {}
+
+/// The title bar over `window` where the app decorates it (on Linux; GNOME on Wayland leaves it
+/// no choice), none where the system draws its own. Dragging it moves the window, a double click
+/// maximises it; its Close closes as the system's would, so Gargouille may keep running or ask.
+pub(crate) fn title_bar(window: &Window, cx: &App) -> Option<TitleBar> {
+    if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+        return None;
+    }
+    let title = cx
+        .try_global::<WindowTitle>()
+        .map_or_else(|| text("app.name"), |title| title.0.clone());
+    let labels = WindowControlLabels {
+        minimize: text("window.minimize"),
+        maximize: text("window.maximize"),
+        restore: text("window.restore"),
+        close: text("window.close"),
+    };
+    Some(TitleBar::new("window-bar", title, labels).on_close(|_, window, cx| {
+        if Background::should_close(window, cx) {
+            window.remove_window();
+        }
+    }))
 }
 
 /// The window's title, with how many things need the user when some do.
@@ -550,11 +585,17 @@ fn window_title(count: usize) -> String {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.content {
             Content::Running(shell) => shell.clone().into_any_element(),
             Content::Failed(stopped) => stopped.clone().into_any_element(),
-            Content::Starting => div().into_any_element(),
+            Content::Starting => match title_bar(window, cx) {
+                Some(bar) => AppFrame::new("window")
+                    .label(text("app.name"))
+                    .title_bar(bar)
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
         };
         div()
             .id("workspace")

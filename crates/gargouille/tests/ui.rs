@@ -3104,6 +3104,122 @@ fn with_background_mode_off_closing_quits(cx: &mut TestAppContext) {
     assert!(!engine_runs(cx), "quitting stops the engine");
 }
 
+/// The desktop leaves the window's decorations to the app, as GNOME on Wayland does.
+fn decorate_client_side(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.simulate_window_decorations_change(
+        window,
+        gpui_kit::Decorations::Client {
+            tiling: gpui_kit::Tiling::default(),
+        },
+    );
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_title_bar_is_drawn_only_where_the_app_decorates_the_window(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("window-bar").is_none(), "the system draws it");
+    })
+    .unwrap();
+
+    decorate_client_side(cx, window);
+    wait_until(cx, window, |window, _| window.try_find("window-bar").is_some());
+    cx.update_window(window, |_, window, _| {
+        let bar = window.find("window-bar");
+        assert_eq!(bar.role(), Some(Role::TitleBar));
+        assert_eq!(bar.label(), Some("Gargouille"));
+        let main = window.find(child("window", "center"));
+        assert!(
+            bar.bounds().bottom() <= main.bounds().top(),
+            "over the window's content"
+        );
+        #[cfg(not(target_os = "macos"))]
+        for (id, name) in [("minimize", "Minimise"), ("maximize", "Maximise"), ("close", "Close")] {
+            let button = window.find(child("window-bar", id));
+            assert_eq!(button.role(), Some(Role::Button), "{id}");
+            assert_eq!(button.label(), Some(name), "{id}");
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_stopped_engine_s_window_has_its_title_bar_too(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, "[[connection]]\nid = \"x\"\n"));
+    decorate_client_side(cx, window);
+    wait_until(cx, window, |window, _| window.try_find("engine-failed").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("window-bar").role(), Some(Role::TitleBar));
+    })
+    .unwrap();
+}
+
+/// The title bar's Close is the window's close: asked first, then Gargouille keeps running.
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+fn the_title_bar_s_close_closes_as_the_window_does(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    decorate_client_side(cx, window);
+    wait_until(cx, window, |window, _| window.try_find("window-bar").is_some());
+
+    cx.update_window(window, |_, window, cx| window.click(child("window-bar", "close"), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(main_window(cx), Some(window), "asked first, still open");
+    let asked = dialog_text(cx, window);
+    assert!(asked.contains("Keep Gargouille running?"), "{asked}");
+    cx.update_window(window, |_, window, cx| window.click(dialog_action(1), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(main_window(cx), None, "the window closed");
+    assert!(engine_runs(cx), "Gargouille keeps running");
+}
+
+/// With background mode off, the title bar's Close quits, as closing the window does.
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+fn with_background_mode_off_the_title_bar_s_close_quits(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("notifications.toml"), "version = 1\non_close = \"quit\"\n").unwrap();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    decorate_client_side(cx, window);
+    wait_until(cx, window, |window, _| window.try_find("window-bar").is_some());
+
+    cx.update_window(window, |_, window, cx| window.click(child("window-bar", "close"), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!engine_runs(cx), "quitting stops the engine");
+}
+
+/// Remembered "keep running": the title bar's Close closes at once, Gargouille still runs.
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+fn kept_running_the_title_bar_s_close_closes_at_once(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(
+        dir.0.join("notifications.toml"),
+        "version = 1\non_close = \"keep-running\"\n",
+    )
+    .unwrap();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    decorate_client_side(cx, window);
+    wait_until(cx, window, |window, _| window.try_find("window-bar").is_some());
+
+    cx.update_window(window, |_, window, cx| window.click(child("window-bar", "close"), cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(main_window(cx), None, "the window closed");
+    assert!(engine_runs(cx), "Gargouille keeps running");
+}
+
 #[gpui_kit::test]
 fn quitting_with_nothing_working_quits_at_once(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -3942,6 +4058,13 @@ fn a_new_item_that_needs_me_is_not_told_while_i_am_in_the_window(cx: &mut TestAp
     })
     .unwrap();
     assert_eq!(title(cx, window), "Gargouille (1)");
+    // The title bar the app draws says the same.
+    decorate_client_side(cx, window);
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("window-bar")
+            .is_some_and(|bar| bar.label() == Some("Gargouille (1)"))
+    });
 }
 
 #[gpui_kit::test]

@@ -140,10 +140,14 @@ impl Stopped {
 }
 
 impl Render for Stopped {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = AppFrame::new("window")
             .label(text("app.name"))
             .rail(rail().bottom(settings_entry(self.showing)));
+        let frame = match crate::title_bar(window, cx) {
+            Some(bar) => frame.title_bar(bar),
+            None => frame,
+        };
         let frame = if self.showing {
             let active = self.tabs.active().map(|tab| tab.page().section());
             frame.left(sections_panel(active, &self.opener(cx)))

@@ -664,6 +664,14 @@ tray.offline:
   en: offline
 app.title_count:
   en: "%{name} (%{count})"
+window.minimize:
+  en: Minimise
+window.maximize:
+  en: Maximise
+window.restore:
+  en: Restore
+window.close:
+  en: Close
 status.connecting:
   en: Connecting…
 status.no_sources:

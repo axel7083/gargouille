@@ -105,11 +105,13 @@ impl SourceKind for FakeKind {
                 id: "notifications",
                 label: "Notifications",
                 board: false,
+                event: true,
             },
             FeedKind {
                 id: "board",
                 label: "A board",
                 board: true,
+                event: false,
             },
         ]
     }
@@ -5966,14 +5968,35 @@ fn an_issue_search_is_added_with_its_query_and_says_what_it_reads(cx: &mut TestA
 
     click(cx, window, "add-feed");
     wait_until(cx, window, |window, _| window.try_find("feed-name").is_some());
-    // The third of GitHub's feeds: the search.
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said(window, child_of("feed-goes-field", "description")).as_deref(),
+            Some("In the inbox: the tray and notifications tell you."),
+            "the notifications first"
+        );
+    })
+    .unwrap();
+    // A list for views: GitHub's board and search.
+    click(cx, window, gpui_kit::ElementId::from(("feed-goes", 1usize)));
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said(window, child_of("feed-goes-field", "description")).as_deref(),
+            Some("Shown in Views, never in the inbox.")
+        );
+        assert!(
+            window.try_find("feed-option-days").is_none(),
+            "the notifications' setting goes"
+        );
+    })
+    .unwrap();
+    // The second of the lists: the search.
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click("feed-kind", cx);
     })
     .unwrap();
     cx.run_until_parked();
-    for key in ["down", "down", "enter"] {
+    for key in ["down", "enter"] {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             window.press(key, cx);
@@ -5986,10 +6009,6 @@ fn an_issue_search_is_added_with_its_query_and_says_what_it_reads(cx: &mut TestA
         assert_eq!(
             said(window, child_of("feed-option-search-field", "label")).as_deref(),
             Some("Search")
-        );
-        assert!(
-            window.try_find("feed-option-days").is_none(),
-            "the notifications' setting goes"
         );
     })
     .unwrap();

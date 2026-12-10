@@ -407,14 +407,16 @@ async fn record_failure(
     });
 }
 
-/// Tells the user once about each new "needs me" item (updated after the engine started).
+/// Tells the user once about each new "needs me" item of the inbox (an event feed's, updated
+/// after the engine started).
 async fn notify_new(shared: &Shared) {
     let started_at = shared.started_at;
     let logins = shared.logins.all();
+    let events = shared.event_feeds();
     let fresh = shared
         .store(move |store| {
             let (entries, known) = inbox::Known::read(store, logins)?;
-            let rows = inbox::merge(entries, &known);
+            let rows = inbox::merge(inbox::events_only(entries, &events), &known);
             let mut fresh = Vec::new();
             for row in rows {
                 let version = row.item.updated_at;

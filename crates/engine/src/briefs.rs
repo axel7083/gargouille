@@ -1,4 +1,4 @@
-//! Briefs (#41) of the open items that need the user, in a task of their own woken after each
+//! Briefs (#41) of the open items of the inbox (an event feed's, #418) that need the user, in a task of their own woken after each
 //! round of background details reads and when an item is opened (taken first); rounds asked for
 //! while one runs make one more, not one each. Items of a connection not connected are left as they
 //! are. Each brief: the rules first ([`gargouille_brief::rules`]), then, when `providers.toml` gives the
@@ -136,7 +136,7 @@ pub(crate) async fn round(shared: &Shared) {
 
 /// Briefs what is due; says whether it wrote a brief.
 async fn run(shared: &Shared) -> Result<bool> {
-    let (entries, known) = inbox::entries(shared).await?;
+    let (entries, known) = inbox::event_entries(shared).await?;
     let mut open: Vec<inbox::InboxRow> = inbox::merge(entries, &known)
         .into_iter()
         .filter(|row| {

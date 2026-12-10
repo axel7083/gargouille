@@ -227,7 +227,8 @@ fn unsupported<'a, T: Send + 'a>() -> BoxFuture<'a, Result<T>> {
     Box::pin(async { Err(Error::Unsupported) })
 }
 
-/// A feed a kind can read: `notifications`, `project`, `jql`…
+/// A feed a kind can read: `notifications`, `project`, `jql`…; an event feed or a list feed
+/// ([`FeedKind::event`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FeedKind {
     /// Its id in `sources.toml`.
@@ -237,6 +238,10 @@ pub struct FeedKind {
     /// Whether it is a board: its entries carry their column (`board_status`), and its view
     /// shows them in columns.
     pub board: bool,
+    /// Whether it is an event feed: what happened that concerns the user (a notification, a
+    /// to-do item). Its items reach the inbox, the tray, notifications and briefs. A list feed
+    /// (what matches a query now: a search, a board, an assigned list) feeds views only.
+    pub event: bool,
 }
 
 /// What a feed's previous poll left for the next one.

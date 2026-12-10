@@ -1,5 +1,5 @@
 //! Views, in the Views place: its list of views in groups (the built-in ones, then each
-//! connection's boards) with their counts ([`ViewsPanel`]); a view chosen opens in its own tab
+//! connection's lists and boards) with their counts ([`ViewsPanel`]); a view chosen opens in its own tab
 //! ([`OpenView`]), where its page ([`ViewPage`]) shows what it keeps as a list in groups, or as a
 //! board in the columns of the board feed, a filter field as wide as either over it, and the
 //! selected item previewed in the margin.
@@ -22,11 +22,11 @@ use crate::text;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenView(pub ViewId);
 
-/// What view `info` is called: a built-in one's name, a board's feed's.
+/// What view `info` is called: a built-in one's name, a list's or a board's feed's.
 #[must_use]
 pub fn name(info: &ViewInfo) -> SharedString {
     match (&info.id, &info.feed) {
-        (ViewId::Board(id), feed) => feed
+        (ViewId::List(id) | ViewId::Board(id), feed) => feed
             .as_ref()
             .and_then(|feed| feed.name.clone())
             .unwrap_or_else(|| id.clone())
@@ -42,6 +42,7 @@ pub fn icon(id: &ViewId) -> IconName {
         ViewId::ReviewRequests => IconName::Eye,
         ViewId::Authored => IconName::GitPullRequest,
         ViewId::Assigned => IconName::ListChecks,
+        ViewId::List(_) => IconName::ListFilter,
         ViewId::Board(_) => IconName::LayoutDashboard,
     }
 }
@@ -52,6 +53,7 @@ fn slug(id: &ViewId) -> String {
         ViewId::ReviewRequests => "review_requests".to_owned(),
         ViewId::Authored => "authored".to_owned(),
         ViewId::Assigned => "assigned".to_owned(),
+        ViewId::List(feed) => format!("list-{feed}"),
         ViewId::Board(feed) => format!("board-{feed}"),
     }
 }
@@ -115,8 +117,8 @@ impl ViewsPanel {
         self.list.read(cx).views().len()
     }
 
-    /// The views in their groups, in order: the built-in ones, then each connection's boards
-    /// (titled by the connection).
+    /// The views in their groups, in order: the built-in ones, then each connection's lists and
+    /// boards (titled by the connection).
     fn groups(views: &[ViewInfo]) -> Vec<(SharedString, Vec<&ViewInfo>)> {
         let mut groups: Vec<(SharedString, Vec<&ViewInfo>)> = vec![(text("views.group.built_in"), Vec::new())];
         for view in views {

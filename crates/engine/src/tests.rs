@@ -117,11 +117,19 @@ impl SourceKind for FakeKind {
                 id: "notifications",
                 label: "Notifications",
                 board: false,
+                event: true,
+            },
+            FeedKind {
+                id: "search",
+                label: "A search",
+                board: false,
+                event: false,
             },
             FeedKind {
                 id: "board",
                 label: "A board",
                 board: true,
+                event: false,
             },
         ]
     }
@@ -2425,6 +2433,7 @@ mod background;
 mod briefs;
 mod context;
 mod details;
+mod feeds;
 mod git;
 mod live;
 mod models;

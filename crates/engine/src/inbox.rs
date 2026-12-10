@@ -91,14 +91,30 @@ impl Known {
     }
 }
 
-/// Every entry of every feed, and what the rules read with them.
+/// Every entry of every feed, and what the rules read with them: what views read.
 pub(crate) async fn entries(shared: &Shared) -> Result<(Vec<EntryRow>, Known)> {
     let logins = shared.logins.all();
     shared.store(move |store| Known::read(store, logins)).await
 }
 
-pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<Vec<InboxRow>> {
+/// The entries of the event feeds, and what the rules read with them: what the inbox, the tray,
+/// notifications and briefs read. A list feed's entries are left out (#418): an item it lists is
+/// in the inbox only when an event brings it too.
+pub(crate) async fn event_entries(shared: &Shared) -> Result<(Vec<EntryRow>, Known)> {
     let (entries, known) = entries(shared).await?;
+    Ok((events_only(entries, &shared.event_feeds()), known))
+}
+
+/// The entries among `entries` of the feeds `events`.
+pub(crate) fn events_only(entries: Vec<EntryRow>, events: &HashSet<String>) -> Vec<EntryRow> {
+    entries
+        .into_iter()
+        .filter(|entry| events.contains(&entry.feed))
+        .collect()
+}
+
+pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<Vec<InboxRow>> {
+    let (entries, known) = event_entries(shared).await?;
     Ok(merge(entries, &known)
         .into_iter()
         .filter(|row| query.include_done || !row.done)

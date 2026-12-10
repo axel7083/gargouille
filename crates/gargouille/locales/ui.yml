@@ -832,6 +832,16 @@ settings.feed.add.from_as:
   en: "From %{host}, as %{login}."
 settings.feed.add.button:
   en: Add feed
+settings.feed.goes:
+  en: Where it goes
+settings.feed.goes.events:
+  en: Notifications
+settings.feed.goes.events.description:
+  en: "In the inbox: the tray and notifications tell you."
+settings.feed.goes.list:
+  en: A list for views
+settings.feed.goes.list.description:
+  en: "Shown in Views, never in the inbox."
 settings.feed.kind:
   en: What to read
 settings.feed.name:

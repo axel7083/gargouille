@@ -285,6 +285,19 @@ impl ReviewDiffState {
         }
     }
 
+    /// Brings the header of the file at `path` to the top and gives the change the focus, as a
+    /// file is opened from the [`FileTree`](super::FileTree): the arrows scroll on from that
+    /// file, and Tab reaches its header's controls (its fold, comment and Viewed). Whether the
+    /// change has the file; without it, nothing moves.
+    pub fn scroll_to_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.diff.read(cx).files().iter().any(|file| file.path() == path) {
+            return false;
+        }
+        self.diff.update(cx, |diff, cx| diff.scroll_to_file(path, cx));
+        window.focus(&self.diff.read(cx).focus_handle(cx), cx);
+        true
+    }
+
     /// The lines selected, if any: what C comments on.
     pub fn selected_lines(&self, cx: &App) -> Option<ReviewLines> {
         self.diff

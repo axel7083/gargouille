@@ -1431,3 +1431,71 @@ fn the_review_menu_and_the_reactions_speak_their_owners_language(cx: &mut TestAp
         .collect();
     assert!(english.is_empty(), "no English in the choice of reactions: {english:?}");
 }
+
+const TASK_LOCAL_SET: &str = "tokio/tests/task_local_set.rs";
+
+/// tokio-rs/tokio#8870's change in a short pane: its last file below what it shows.
+struct ShortPane {
+    state: Entity<ReviewDiffState>,
+}
+
+impl Render for ShortPane {
+    #[expect(clippy::disallowed_methods, reason = "a test's pane, not a size drawn")]
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            div().h(gpui_kit::px(320.)).child(
+                ReviewDiff::new("diff", &self.state)
+                    .on_comment_file(|_, _, _| {})
+                    .on_viewed(|_, _, _, _| {}),
+            ),
+        )
+    }
+}
+
+#[gpui_kit::test]
+#[expect(clippy::disallowed_methods, reason = "a test's positions, not sizes drawn")]
+fn a_file_opened_brings_its_header_to_the_top_and_the_focus_to_it(cx: &mut TestAppContext) {
+    init(cx);
+    let (view, cx) = cx.add_window_view(|_, cx| ShortPane {
+        state: cx.new(|cx| ReviewDiffState::new(patch_files(include_str!("../src/stories/data/tokio-8870.patch")), cx)),
+    });
+    cx.run_until_parked();
+    let comment = part("diff", format!("comment-{TASK_LOCAL_SET}"));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find(comment.clone()).is_none(),
+            "the last file is out of view"
+        );
+    });
+    let state = cx.read(|cx| view.read(cx).state.clone());
+    let found = cx.update(|window, cx| state.update(cx, |state, cx| state.scroll_to_file(TASK_LOCAL_SET, window, cx)));
+    assert!(found, "the change has the file");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let diff = window.find("diff").bounds();
+        let button = window.find(comment.clone()).bounds();
+        assert!(
+            button.top() >= diff.top() && button.bottom() <= diff.top() + gpui_kit::px(48.),
+            "its header is at the top: {button:?} in {diff:?}"
+        );
+        let focus = gpui_kit::Focusable::focus_handle(state.read(cx), cx);
+        assert!(focus.is_focused(window), "the change has the focus");
+        // Tab goes on to the header's own controls: its fold, then its comment button.
+        for _ in 0..3 {
+            if window.find(comment.clone()).focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+        assert_eq!(
+            window.find(comment.clone()).focused(),
+            Some(true),
+            "Tab reaches its header"
+        );
+    });
+    let missing = cx.update(|window, cx| state.update(cx, |state, cx| state.scroll_to_file("nowhere.rs", window, cx)));
+    assert!(!missing, "a file the change lacks is not there to scroll to");
+}

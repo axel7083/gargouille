@@ -529,3 +529,165 @@ fn every_tab_bar_is_a_tab_list_named_by_its_label(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("home");
     assert_eq!(chosen(cx), 0, "Home chooses the first");
 }
+
+/// Fourteen open tabs in a bar narrower than them, the twelfth chosen.
+struct Many {
+    chosen: usize,
+}
+
+/// The titles of [`Many`]'s tabs: long ones, as an item's.
+const MANY: [&str; 14] = [
+    "ui: a LabelTag longer than its line is cut with an ellipsis",
+    "ui: Select with groups (section headers)",
+    "ui: a counts-only diff stat (+N −M)",
+    "app: collapse the side panel; remember it",
+    "ui: PanelHeader/SidePanel get a collapse button",
+    "Side panel: a collapse button",
+    "app: agent picker on a conversation start",
+    "ui: ConversationStart takes an agent picker",
+    "Views: the preview's head overflows in a view's tab",
+    "Details: an item's changes coloured",
+    "app: discussion order and composer position",
+    "ui: Comment folds to one line",
+    "Discussion: bots' comments folded by default",
+    "app: check menu: Re-run, Open in the browser",
+];
+
+impl Render for Many {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = MANY
+            .iter()
+            .map(|title| Tab::new(*title).on_close("Close", |_, _, _| {}));
+        div().size_full().child(
+            tabs.fold(TabBar::new("many").label("Open"), TabBar::tab)
+                .w(gargouille_ui::tokens::Width::Dialog)
+                .trailing(
+                    gpui_kit::TestSupportExt::test_support(div().id("many-trailing"))
+                        .size(gargouille_ui::tokens::Space::Lg),
+                )
+                .selected(self.chosen)
+                .on_select(cx.listener(|many, index: &usize, _, cx| {
+                    many.chosen = *index;
+                    cx.notify();
+                })),
+        )
+    }
+}
+
+/// Draws `cx`'s window: twice, as the app does when the strip asks for it (its scroll and fades
+/// follow its layout, a frame later).
+fn settle(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+}
+
+/// Whether the tab `id` is in view in the strip of the bar `many`, clear of its fades.
+fn in_view(cx: &mut VisualTestContext, id: &'static str) -> bool {
+    cx.update(|window, _| {
+        let fade = gargouille_ui::tokens::Space::Xl.rems().to_pixels(window.rem_size());
+        let (strip, tab) = (window.find("many-tabs").bounds(), window.find(id).bounds());
+        // The first tab, at the strip's start, has no fade before it.
+        let start = if id == "many-tab-0" {
+            strip.left()
+        } else {
+            strip.left() + fade
+        };
+        tab.left() >= start && tab.right() <= strip.right() - fade
+    })
+}
+
+/// Whether the bar `bar` shows its fade at its start and at its end.
+fn fades(cx: &mut VisualTestContext, bar: &str) -> (bool, bool) {
+    let (start, end) = (format!("{bar}-fade-start"), format!("{bar}-fade-end"));
+    cx.update(|window, _| (window.try_find(start).is_some(), window.try_find(end).is_some()))
+}
+
+#[gpui_kit::test]
+fn many_tabs_keep_their_width_and_the_chosen_one_is_scrolled_into_view(cx: &mut TestAppContext) {
+    init(cx);
+    let (many, cx) = cx.add_window_view(|_, _| Many { chosen: 11 });
+    settle(cx);
+    assert!(in_view(cx, "many-tab-11"), "the chosen tab, in view clear of the fades");
+    assert_eq!(fades(cx, "many"), (true, true), "cut at both ends");
+    cx.update(|window, _| {
+        let widest = gargouille_ui::tokens::Width::Sidebar
+            .rems()
+            .to_pixels(window.rem_size());
+        for index in 0..MANY.len() {
+            let width = window.find(format!("many-tab-{index}")).bounds().size.width;
+            assert!(
+                (width - widest).abs() < widest * 0.01,
+                "tab {index} is {width:?} wide: a long title, cut at the widest a tab gets"
+            );
+        }
+        let (bar, trailing) = (window.find("many").bounds(), window.find("many-trailing").bounds());
+        assert!(trailing.right() <= bar.right(), "the trailing part stays in the bar");
+    });
+
+    // Choosing the first tab brings it into view; the strip is cut only at its end.
+    cx.update(|_, cx| {
+        many.update(cx, |many, cx| {
+            many.chosen = 0;
+            cx.notify();
+        });
+    });
+    settle(cx);
+    assert!(in_view(cx, "many-tab-0"), "the newly chosen tab, in view");
+    assert_eq!(fades(cx, "many"), (false, true));
+
+    // The wheel scrolls the strip, the fades following it.
+    cx.update(|window, cx| {
+        window.scroll(
+            "many-tabs",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(pixels(0.), pixels(-20000.))),
+            cx,
+        );
+    });
+    settle(cx);
+    assert!(!in_view(cx, "many-tab-0"), "scrolled by the wheel");
+    assert_eq!(fades(cx, "many"), (true, false), "at the end, cut only at its start");
+
+    // The keyboard coming to the bar brings the chosen tab, its tab stop, into view.
+    cx.update(|window, cx| {
+        for _ in 0..4 {
+            if window.find("many-tab-0").focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+    });
+    settle(cx);
+    assert!(in_view(cx, "many-tab-0"), "the focused tab, in view");
+}
+
+#[gpui_kit::test]
+fn a_few_tabs_keep_their_titles_width_without_fades(cx: &mut TestAppContext) {
+    let (_, cx) = frame(cx);
+    settle(cx);
+    cx.update(|window, _| {
+        let field = gargouille_ui::tokens::Width::Field.rems().to_pixels(window.rem_size());
+        let inbox = window.find("tabs-tab-0").bounds().size.width;
+        assert!(inbox < field, "a short title's tab is as wide as it: {inbox:?}");
+    });
+    assert_eq!(fades(cx, "tabs"), (false, false), "nothing is cut");
+    // The wheel over a bar that fits does not fake a cut edge.
+    cx.update(|window, cx| {
+        window.scroll(
+            "tabs-tabs",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(pixels(0.), pixels(-200.))),
+            cx,
+        );
+    });
+    settle(cx);
+    assert_eq!(fades(cx, "tabs"), (false, false), "still nothing cut");
+}
+
+/// A distance on screen, in a test: how far to scroll.
+#[expect(clippy::disallowed_methods, reason = "a test's positions, not sizes drawn")]
+fn pixels(value: f32) -> gpui_kit::Pixels {
+    gpui_kit::px(value)
+}

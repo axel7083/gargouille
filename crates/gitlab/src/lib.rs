@@ -141,19 +141,19 @@ impl SourceKind for GitLab {
         &[
             DefaultView {
                 id: "my_merge_requests",
-                name: "My merge requests",
+                name: "Open MRs I wrote",
                 feed: feeds::AUTHORED_MERGE_REQUESTS,
                 options: &[],
             },
             DefaultView {
                 id: "to_review",
-                name: "To review",
+                name: "Open MRs I'm asked to review",
                 feed: feeds::REVIEW_REQUESTS,
                 options: &[],
             },
             DefaultView {
                 id: "assigned_issues",
-                name: "Assigned issues",
+                name: "Open issues assigned to me",
                 feed: feeds::ASSIGNED_ISSUES,
                 options: &[],
             },

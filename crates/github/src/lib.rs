@@ -165,19 +165,19 @@ impl SourceKind for GitHub {
         &[
             DefaultView {
                 id: "my_pull_requests",
-                name: "My pull requests",
+                name: "Open PRs I wrote",
                 feed: search::FEED,
                 options: &[(search::QUERY, "is:open is:pr author:@me archived:false")],
             },
             DefaultView {
                 id: "review_requested",
-                name: "Review requested",
+                name: "Open PRs I'm asked to review",
                 feed: search::FEED,
                 options: &[(search::QUERY, "is:open is:pr review-requested:@me archived:false")],
             },
             DefaultView {
                 id: "assigned_issues",
-                name: "Assigned issues",
+                name: "Open issues assigned to me",
                 feed: search::FEED,
                 options: &[(search::QUERY, "is:open is:issue assignee:@me archived:false")],
             },

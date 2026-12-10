@@ -1068,7 +1068,7 @@ fn a_connections_default_views_query_the_users_open_and_reported_issues() {
     let views = Jira.default_views();
     assert_eq!(
         views.iter().map(|view| view.name).collect::<Vec<_>>(),
-        ["Assigned to me (open)", "Reported by me"]
+        ["Unresolved, assigned to me", "Reported by me"]
     );
     let mut asked = Vec::new();
     for view in views {

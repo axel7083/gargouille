@@ -2425,7 +2425,11 @@ fn a_connections_default_views_read_the_users_own_lists() {
     let views = GitLab.default_views();
     assert_eq!(
         views.iter().map(|view| view.name).collect::<Vec<_>>(),
-        ["My merge requests", "To review", "Assigned issues"]
+        [
+            "Open MRs I wrote",
+            "Open MRs I'm asked to review",
+            "Open issues assigned to me"
+        ]
     );
     for (view, path, fixture, reason) in [
         (

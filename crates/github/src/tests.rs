@@ -3323,7 +3323,11 @@ fn a_connections_default_views_search_the_users_open_pull_requests_and_issues() 
     let views = GitHub.default_views();
     assert_eq!(
         views.iter().map(|view| view.name).collect::<Vec<_>>(),
-        ["My pull requests", "Review requested", "Assigned issues"]
+        [
+            "Open PRs I wrote",
+            "Open PRs I'm asked to review",
+            "Open issues assigned to me"
+        ]
     );
     let mut asked = Vec::new();
     for view in views {

@@ -133,7 +133,7 @@ impl SourceKind for Jira {
         &[
             DefaultView {
                 id: "assigned_open",
-                name: "Assigned to me (open)",
+                name: "Unresolved, assigned to me",
                 feed: feeds::JQL,
                 options: &[(
                     "query",

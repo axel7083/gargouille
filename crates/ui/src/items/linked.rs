@@ -16,12 +16,13 @@ use crate::{Button, ButtonVariant, Item, ItemSize, Label, Menu, Spinner};
 use gpui_kit::assets::IconName;
 
 /// What an item is and where it comes from at once: its icon, with its source's mark at the
-/// corner. On tabs, linked items, chips.
+/// corner, or beside it ([`ItemMark::beside`]). On tabs, linked items, chips.
 #[derive(Debug, Clone, IntoElement)]
 pub struct ItemMark {
     item_type: ItemType,
     state: ItemState,
     source: SourceIdentity,
+    beside: bool,
 }
 
 impl ItemMark {
@@ -32,7 +33,16 @@ impl ItemMark {
             item_type,
             state,
             source,
+            beside: false,
         }
+    }
+
+    /// Its source's mark after its icon rather than over its corner: on a surface other than
+    /// the island (a popover, a row selected), the mark's disc would cover the icon.
+    #[must_use]
+    pub fn beside(mut self) -> Self {
+        self.beside = true;
+        self
     }
 }
 
@@ -40,6 +50,19 @@ impl RenderOnce for ItemMark {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let surfaces = cx.surfaces();
         let color = source_color(&self.source, cx);
+        let mark = Icon::new(super::source::Mark(source_mark(&self.source)))
+            .size(Space::Sm)
+            .text_color(color);
+        if self.beside {
+            return div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(Space::Xxs)
+                .child(ItemIcon::new(self.item_type, self.state))
+                .child(mark)
+                .into_any_element();
+        }
         div()
             .relative()
             .flex_shrink_0()
@@ -62,12 +85,9 @@ impl RenderOnce for ItemMark {
                     .justify_center()
                     .rounded(Radius::Full.get(cx))
                     .bg(surfaces.island)
-                    .child(
-                        Icon::new(super::source::Mark(source_mark(&self.source)))
-                            .size(Space::Sm)
-                            .text_color(color),
-                    ),
+                    .child(mark),
             )
+            .into_any_element()
     }
 }
 

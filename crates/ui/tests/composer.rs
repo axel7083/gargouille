@@ -112,3 +112,51 @@ fn stop_stops_the_running_turn_and_a_chip_is_removed(cx: &mut TestAppContext) {
         assert!(session.read(cx).removed.get(), "the chip's remove button was clicked");
     });
 }
+
+/// A story, drawn in a window as the gallery draws it.
+struct StoryView {
+    render: fn(&mut Window, &mut gpui_kit::App) -> gpui_kit::AnyElement,
+}
+
+impl Render for StoryView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child((self.render)(window, cx))
+    }
+}
+
+#[gpui_kit::test]
+fn the_mention_list_stays_over_a_narrow_composer(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let story = gargouille_ui::stories::stories()
+        .into_iter()
+        .find(|story| story.name == "composer-mention-narrow")
+        .expect("the story");
+    let window = cx.add_window(|window, cx| {
+        let view = cx.new(|_| StoryView { render: story.render });
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    let cx = &mut gpui_kit::VisualTestContext::from_window(window.into(), cx);
+    for _ in 0..3 {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+    cx.update(|window, _| {
+        let composer = window.find("composer-mention-narrow").bounds();
+        let list = window
+            .find(ElementId::from((
+                ElementId::from("composer-mention-narrow"),
+                "suggestion-list",
+            )))
+            .bounds();
+        assert!(
+            list.left() >= composer.left() && list.right() <= composer.right(),
+            "the list {list:?} stays over the composer {composer:?}"
+        );
+    });
+}

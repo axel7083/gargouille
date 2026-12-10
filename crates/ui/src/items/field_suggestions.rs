@@ -6,10 +6,11 @@ use std::ops::Range;
 use gargouille_model::ItemKey;
 use gpui_kit::component::input::{InlineToken, TextareaState};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Div, ElementId, Entity, FocusHandle, Pixels, Point, Window, div};
+use gpui_kit::{AnyElement, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, Point, Window, div, point, size};
 
 use super::ItemMark;
 use crate::forms::typeahead::Typeahead;
+use crate::tokens::Space;
 use crate::{Popover, PopoverSide, Suggestion, live};
 
 /// The token of `key`, written `text`.
@@ -57,31 +58,53 @@ pub(super) fn finished(
         .collect()
 }
 
-/// Where `typeahead`'s trigger is drawn in `input`, from the start of its text: the list hangs
-/// from it. `None` while the field was never laid out.
-pub(super) fn trigger_at(input: &TextareaState, typeahead: &Typeahead) -> Option<Point<Pixels>> {
+/// Where a list of suggestions hangs: at its trigger in the field, inside the field's room.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Hang {
+    /// Where the trigger is drawn, from the start of the field's text.
+    at: Point<Pixels>,
+    /// The room the list stays in, in the window: as wide as the field and its padding, as tall
+    /// as the window.
+    room: Bounds<Pixels>,
+}
+
+/// Where `typeahead`'s trigger is drawn in `input`, and the room its list stays in: the list
+/// hangs from it. `None` while the field was never laid out.
+pub(super) fn trigger_at(input: &TextareaState, typeahead: &Typeahead, window: &Window) -> Option<Hang> {
     let trigger = typeahead.range.start;
     input
         .range_to_bounds(&(trigger..trigger + 1))
         .zip(input.text_bounds())
-        .map(|(trigger, field)| trigger.origin - field.origin)
+        .map(|(trigger, field)| {
+            // The field's text and the padding around it, where the list's rows line up with it.
+            let padding = Space::Md.rems().to_pixels(window.rem_size());
+            Hang {
+                at: trigger.origin - field.origin,
+                room: Bounds::new(
+                    point(field.left() - padding, Pixels::ZERO),
+                    size(field.size.width + padding * 2., window.viewport_size().height),
+                ),
+            }
+        })
 }
 
-/// `list` in a [`Popover`] anchored `at` the trigger: it opens above it, over what is above the
-/// field, and the field keeps the focus; a click outside calls `dismiss`.
+/// `list` in a [`Popover`] anchored at the `trigger`: it opens above it, over what is above the
+/// field, no wider than the field and kept over it; the field keeps the focus; a click outside
+/// calls `dismiss`.
 pub(super) fn anchored_list(
     id: ElementId,
-    at: Option<Point<Pixels>>,
+    trigger: Option<Hang>,
     focus: &FocusHandle,
     list: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
     dismiss: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Div {
     // A mark of no size at the trigger.
-    let at = at.unwrap_or_default();
+    let at = trigger.map_or_else(Point::default, |trigger| trigger.at);
     div().absolute().left(at.x).top(at.y).w_0().child(
         Popover::anchored(id, list)
             .open(true)
             .side(PopoverSide::Above)
+            .when_some(trigger, |popover, trigger| popover.within(trigger.room))
             .keep_focus(focus)
             .on_dismiss(dismiss),
     )
@@ -94,7 +117,7 @@ pub(super) fn item_suggestion(key: &ItemKey, cx: &mut App) -> Suggestion {
         Some(item) => Suggestion::new(item.reference.clone())
             .detail(item.title.clone())
             .label(item.summary())
-            .leading(ItemMark::new(item.item_type, item.state, item.source)),
+            .leading(ItemMark::new(item.item_type, item.state, item.source).beside()),
         None => Suggestion::new(key.to_string()),
     }
 }

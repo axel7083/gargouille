@@ -842,6 +842,35 @@ fn composer_mention(window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// The `@` list in the app's centre at its real width: the reading column of a 1280 px window
+/// beside the side panel, the margin of what is open to its right. The list stays over the
+/// column, and each row's mark beside its icon.
+fn composer_mention_narrow(window: &mut Window, cx: &mut App) -> AnyElement {
+    use crate::theme::ActiveSurfaces as _;
+    let state = composer_with("composer-mention-narrow-state", "Does it wait for @rel", window, cx);
+    let margin = cx.surfaces().inline;
+    div()
+        .size_full()
+        .flex()
+        .gap(Space::Xl)
+        .child(
+            // 1280 px less the rail, the side panel, the margin and the gutters.
+            div()
+                .w(rems(408. / 14.))
+                .h_full()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .child(
+                    Composer::new("composer-mention-narrow", &state, "Message to Claude", "Send", "Stop")
+                        .agent(agent_menu())
+                        .hint("Enter to insert · Esc to close"),
+                ),
+        )
+        .child(div().flex_1().h_full().bg(margin))
+        .into_any_element()
+}
+
 fn composer_states(window: &mut Window, cx: &mut App) -> AnyElement {
     let working = composer_with("composer-working", "", window, cx);
     let waiting = composer_with("composer-waiting", "", window, cx);
@@ -946,6 +975,12 @@ fn composer_stories() -> Vec<Story> {
             name: "composer-mention",
             size: size(rems(48.), rems(20.)),
             render: composer_mention,
+        },
+        Story {
+            component: "Composer",
+            name: "composer-mention-narrow",
+            size: size(rems(42.), rems(20.)),
+            render: composer_mention_narrow,
         },
         Story {
             component: "Composer",

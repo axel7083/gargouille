@@ -16,7 +16,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window, div, rems, size};
 
 use super::Story;
-use super::tokio_8870::{HARNESS, LOCAL, MOD};
+use super::tokio_8870::{HARNESS, LOCAL, MOD, TEST};
 use crate::samples;
 use crate::tokens::Space;
 use crate::{
@@ -72,6 +72,13 @@ pub(super) fn stories() -> Vec<Story> {
             review_diff("rd-unified", false, window, cx)
         }),
         story("ReviewDiff", "review-file-comment", 60., 56., review_file_comment),
+        story(
+            "ReviewDiff",
+            "review-diff-file-opened",
+            60.,
+            24.,
+            review_diff_file_opened,
+        ),
         story("ReviewThread", "review-thread", 44., 44., review_threads),
         story(
             "ReviewThread",
@@ -220,6 +227,21 @@ fn review_diff(key: &'static str, split: bool, window: &mut Window, cx: &mut App
     div()
         .size_full()
         .child(tokio_review_diff(key, &state, split))
+        .into_any_element()
+}
+
+/// The pull request's change, its last file opened from the file tree: its header at the top,
+/// the change focused.
+fn review_diff_file_opened(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = window.use_keyed_state("rd-opened", cx, |window, cx| {
+        let mut state = ReviewDiffState::new(files(PATCH), cx);
+        state.fold_viewed([MOD], cx);
+        state.scroll_to_file(TEST, window, cx);
+        state
+    });
+    div()
+        .size_full()
+        .child(tokio_review_diff("rd-opened", &state, false))
         .into_any_element()
 }
 

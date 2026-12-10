@@ -263,12 +263,16 @@ not stored; otherwise the stored copy stays. Tickets are read 8 at once and hand
 come. One that cannot be read shows what its notification said (or stays as stored) and is read
 again next poll; the quota spent or the network gone stops the reads and fails the poll.
 
-Why a ticket is there comes from its notification's type: `mentioned` (a mention) and `assigned`
-(an assignment) need you; a comment (`commented`) and anything else on a ticket of yours (a
-`direct` notification: `updated`, a change of status) can wait, and so can what you watch. A
-mention or an assignment wins over newer notifications about the same ticket. Unread is the
-notifications' `readState`. It reads the newest 100 notifications (5 pages of 20), at most every
-two minutes. A public connection (`auth = "none"`) and Jira Server or Data Center do not offer it;
+Why a ticket is there comes from its notifications' `category` and `content.type` (the types seen
+on a real site: `mentioned`, `updated`, `created`, `reacted`; the `message` is in the user's
+language and is never read). A mention needs you. An assignment arrives as a direct `updated`: it
+is one when the ticket, read, is assigned to you and was not when last read (an `assigned` type is
+taken too, should a site send it); it needs you, and stays so until the ticket is read again.
+Anything else on a ticket of yours (a direct `created` linking to a comment, a reaction to your
+comment, another change, the ticket created) can wait, and so can what you watch. A mention or an
+assignment wins over newer notifications about the same ticket. Unread is the notifications'
+`readState`. The cursor keeps the newest notification seen and which tickets were yours. It
+reads the newest 100 notifications (5 pages of 20), at most every two minutes. A public connection (`auth = "none"`) and Jira Server or Data Center do not offer it;
 Add a feed lists it after the documented kinds.
 
 ## Clones and worktrees

@@ -651,8 +651,8 @@ fn notifications() -> FeedConfig {
     feed(&serde_json::json!({"kind": "notifications"}))
 }
 
-/// The bell's feed of this site, one entry per ticket: direct notifications need the user,
-/// watched ones can wait; the ticket is read like other feeds read it, unless the stored one is
+const ME: &str = r#"{"accountId": "me-1", "displayName": "Me"}"#;
+
 /// Each entry's key, reason, whether unread, whether the stored item stays.
 fn summary(poll: &gargouille_source::Poll) -> Vec<(String, Option<Reason>, bool, bool)> {
     poll.entries
@@ -668,19 +668,38 @@ fn summary(poll: &gargouille_source::Poll) -> Vec<(String, Option<Reason>, bool,
         .collect()
 }
 
-/// current.
+/// The newest notification time the poll saw, from its cursor.
+fn seen(poll: &gargouille_source::Poll) -> i64 {
+    let cursor: serde_json::Value = serde_json::from_str(poll.state.cursor.as_deref().unwrap()).unwrap();
+    cursor["seen"].as_i64().unwrap()
+}
+
+/// What the engine keeps for the next poll: the state, and each stored item's update time.
+fn stored(poll: &gargouille_source::Poll) -> FeedState {
+    let mut state = poll.state.clone();
+    for entry in &poll.entries {
+        state.known.insert(entry.item.key.clone(), entry.item.updated_at);
+    }
+    state
+}
+
+/// The bell's feed of this site, one entry per ticket, with the notification types seen on a real
+/// site (`mentioned`, `updated`, `created`, `reacted`); the ticket is read like other feeds read
+/// it, unless no notification about it came since the previous poll.
 #[test]
 fn the_notifications_feed_brings_this_sites_tickets_with_why() {
     let (connector, read) = connector(Api::Cloud, true);
     read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]))
         .on(Method::Post, GATEWAY_PATH, ok(fixture!("notifications-1.json"), &[]))
         .on(Method::Post, GATEWAY_PATH, ok(fixture!("notifications-2.json"), &[]))
+        .on(Method::Get, "/myself", ok(ME, &[]))
         .on(Method::Get, "/issue/OCPBUGS-9", ok(fixture!("ticket-9.json"), &[]))
         .on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]))
         .on(Method::Get, "/issue/OCPBUGS-30", status(404));
     // OCPBUGS-12 is stored, and its newest notification was seen by the previous poll.
+    let at = Timestamp::parse("2026-12-09T10:00:00Z").unwrap().0;
     let mut state = FeedState {
-        cursor: Some(Timestamp::parse("2026-12-09T10:00:00Z").unwrap().0.to_string()),
+        cursor: Some(format!(r#"{{"seen": {at}}}"#)),
         ..FeedState::default()
     };
     state
@@ -689,35 +708,17 @@ fn the_notifications_feed_brings_this_sites_tickets_with_why() {
 
     let poll = block_on(connector.poll(&notifications(), &state, &Unreported)).unwrap();
 
+    let key = |key: &str| format!("jira:acme.atlassian.net/{key}");
     assert_eq!(
         summary(&poll),
         [
-            (
-                "jira:acme.atlassian.net/OCPBUGS-12".to_owned(),
-                Some(Reason::Mention),
-                true,
-                true
-            ),
-            (
-                "jira:acme.atlassian.net/OCPBUGS-9".to_owned(),
-                Some(Reason::StateChange),
-                false,
-                false
-            ),
-            (
-                "jira:acme.atlassian.net/OCPBUGS-7".to_owned(),
-                Some(Reason::Assigned),
-                false,
-                false
-            ),
-            (
-                "jira:acme.atlassian.net/OCPBUGS-30".to_owned(),
-                Some(Reason::StateChange),
-                false,
-                false
-            ),
+            (key("OCPBUGS-12"), Some(Reason::Mention), true, true),
+            (key("OCPBUGS-9"), Some(Reason::Comment), false, false),
+            (key("OCPBUGS-7"), Some(Reason::Assigned), false, false),
+            (key("OCPBUGS-30"), Some(Reason::StateChange), false, false),
         ],
-        "newest first; another site's and the wiki's left out"
+        "newest first; another site's and the wiki's left out; a comment on a ticket over watching \
+         it; an update that leaves the ticket newly assigned to me is an assignment"
     );
     let nine = &poll.entries[1].item;
     assert_eq!(
@@ -749,17 +750,14 @@ fn the_notifications_feed_brings_this_sites_tickets_with_why() {
             TENANT,
             GATEWAY,
             GATEWAY,
+            "/myself",
             "/issue/OCPBUGS-9",
             "/issue/OCPBUGS-7",
             "/issue/OCPBUGS-30"
         ],
         "a stored ticket with no notification since the previous poll is not read again"
     );
-    assert_eq!(
-        poll.state.cursor,
-        Some(Timestamp::parse("2026-12-09T10:00:00Z").unwrap().0.to_string()),
-        "the newest notification seen"
-    );
+    assert_eq!(seen(&poll), at, "the newest notification seen");
     let first = sent[1].body.clone().unwrap();
     assert_eq!(first["operationName"], "Feed");
     assert_eq!(first["variables"]["ari"], "ari:cloud:jira::site/0000-cloud");
@@ -872,11 +870,12 @@ fn the_notifications_feed_is_marked_experimental() {
 }
 
 /// Freshness comes from the notifications, not from the ticket's `updated` (which a notification
-/// follows): a second poll with nothing new reads no ticket.
+/// follows): a second poll with nothing new reads no ticket, and keeps why each is there.
 #[test]
 fn a_second_poll_with_no_new_notification_reads_no_ticket() {
     let (connector, read) = connector(Api::Cloud, true);
-    read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]));
+    read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]))
+        .on(Method::Get, "/myself", ok(ME, &[]));
     for _ in 0..2 {
         read.on(Method::Post, GATEWAY_PATH, ok(fixture!("notifications-1.json"), &[]))
             .on(Method::Post, GATEWAY_PATH, ok(fixture!("notifications-2.json"), &[]));
@@ -887,12 +886,6 @@ fn a_second_poll_with_no_new_notification_reads_no_ticket() {
         .on(Method::Get, "/issue/OCPBUGS-30", status(404));
 
     let first = block_on(connector.poll(&notifications(), &FeedState::default(), &Unreported)).unwrap();
-    // What the engine keeps: the state, and each stored item's update time (Jira's, older than
-    // the notifications).
-    let mut state = first.state.clone();
-    for entry in &first.entries {
-        state.known.insert(entry.item.key.clone(), entry.item.updated_at);
-    }
     let reads = |read: &Replay| {
         read.sent()
             .iter()
@@ -901,11 +894,54 @@ fn a_second_poll_with_no_new_notification_reads_no_ticket() {
     };
     assert_eq!(reads(&read), 4);
 
-    let second = block_on(connector.poll(&notifications(), &state, &Unreported)).unwrap();
+    let second = block_on(connector.poll(&notifications(), &stored(&first), &Unreported)).unwrap();
 
     assert_eq!(reads(&read), 4, "no ticket read again");
     assert!(second.entries.iter().all(|entry| entry.keep_stored_item));
-    assert_eq!(second.entries.len(), 4);
+    let reasons = |poll: &gargouille_source::Poll| poll.entries.iter().map(|entry| entry.reason).collect::<Vec<_>>();
+    assert_eq!(reasons(&second), reasons(&first), "an assignment found stays one");
+}
+
+/// An assignment arrives as a direct `updated`: it is one when the ticket became mine since the
+/// previous read, not when another change comes on a ticket already mine.
+#[test]
+fn an_update_is_an_assignment_only_when_the_ticket_becomes_mine() {
+    let (connector, read) = connector(Api::Cloud, true);
+    let page = |at: &str| {
+        format!(
+            r#"{{"data": {{"notifications": {{"notificationFeed": {{"nodes": [{{"headNotification": {{
+                "category": "direct", "readState": "unread", "timestamp": "{at}",
+                "content": {{"type": "updated", "url": "https://acme.atlassian.net/browse/OCPBUGS-7"}}}}}}],
+                "pageInfo": {{}}}}}}}}}}"#
+        )
+    };
+    let other = fixture!("ticket-7.json").replace("me-1", "someone-else");
+    read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]))
+        .on(Method::Get, "/myself", ok(ME, &[]))
+        .on(Method::Post, GATEWAY_PATH, ok(&page("2026-12-09T08:00:00.000Z"), &[]))
+        .on(Method::Get, "/issue/OCPBUGS-7", ok(&other, &[]))
+        .on(Method::Post, GATEWAY_PATH, ok(&page("2026-12-09T09:00:00.000Z"), &[]))
+        .on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]))
+        .on(Method::Post, GATEWAY_PATH, ok(&page("2026-12-09T10:00:00.000Z"), &[]))
+        .on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]));
+
+    let mut state = FeedState::default();
+    let mut reasons = Vec::new();
+    for _ in 0..3 {
+        let poll = block_on(connector.poll(&notifications(), &state, &Unreported)).unwrap();
+        reasons.push(poll.entries[0].reason);
+        state = stored(&poll);
+    }
+
+    assert_eq!(
+        reasons,
+        [
+            Some(Reason::StateChange),
+            Some(Reason::Assigned),
+            Some(Reason::StateChange)
+        ],
+        "someone else's; then mine; then a change on a ticket already mine"
+    );
 }
 
 /// A ticket that fails to read is one ticket: the others are read and reported as they come,
@@ -916,6 +952,7 @@ fn a_ticket_failing_to_read_keeps_the_poll() {
     read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]))
         .on(Method::Post, GATEWAY_PATH, ok(fixture!("notifications-1.json"), &[]))
         .on(Method::Post, GATEWAY_PATH, ok(fixture!("notifications-2.json"), &[]))
+        .on(Method::Get, "/myself", ok(ME, &[]))
         .on(Method::Get, "/issue/OCPBUGS-12", ok(fixture!("cloud-issue.json"), &[]))
         .on(Method::Get, "/issue/OCPBUGS-9", status(503))
         .on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]))
@@ -934,9 +971,8 @@ fn a_ticket_failing_to_read_keeps_the_poll() {
     let parts = report.entries.lock().unwrap().clone();
     assert!(parts.len() >= 2, "the listing, then the tickets read");
     assert!(parts[0].1, "the listing is the whole feed");
-    let cursor: i64 = poll.state.cursor.as_deref().unwrap().parse().unwrap();
     assert!(
-        cursor < Timestamp::parse("2026-12-09T09:00:00Z").unwrap().0,
+        seen(&poll) < Timestamp::parse("2026-12-09T09:00:00Z").unwrap().0,
         "the failed ticket's notification is newer than what the next poll skips"
     );
 }
@@ -946,6 +982,7 @@ fn the_network_gone_stops_the_ticket_reads() {
     let (connector, read) = connector(Api::Cloud, true);
     read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]))
         .on(Method::Post, GATEWAY_PATH, ok(fixture!("notifications-2.json"), &[]))
+        .on(Method::Get, "/myself", ok(ME, &[]))
         .unreachable(Method::Get, "/issue/OCPBUGS-7", "no route")
         .on(Method::Get, "/issue/OCPBUGS-9", ok(fixture!("ticket-9.json"), &[]))
         .on(Method::Get, "/issue/OCPBUGS-30", ok(fixture!("ticket-7.json"), &[]));
@@ -958,39 +995,51 @@ fn the_network_gone_stops_the_ticket_reads() {
     assert_eq!(parts[0].0.len(), 3, "the listing was handed over first");
 }
 
-/// Why each kind of notification brings its ticket: what is addressed to the user needs them,
-/// the rest can wait.
+/// Why each type of notification brings its ticket, with the types seen on a real site (and
+/// `assigned`, in case a site sends it): a mention or an assignment needs the user, the rest
+/// can wait. The localized `message` is never read.
 #[test]
 fn each_notification_type_gives_its_reason() {
-    for (category, kind, reason) in [
-        ("direct", "mentioned", Reason::Mention),
-        ("direct", "assigned", Reason::Assigned),
-        ("direct", "unassigned", Reason::StateChange),
-        ("direct", "commented", Reason::Comment),
-        ("direct", "comment", Reason::Comment),
-        ("direct", "updated", Reason::StateChange),
-        ("direct", "status_changed", Reason::StateChange),
-        ("direct", "created", Reason::StateChange),
-        ("watching", "commented", Reason::Comment),
-        ("watching", "updated", Reason::Watching),
-        ("watching", "created", Reason::Watching),
+    let comment = "?focusedCommentId=10001";
+    for (category, kind, after_key, mine, reason) in [
+        ("direct", "mentioned", comment, false, Reason::Mention),
+        ("direct", "assigned", "", true, Reason::Assigned),
+        ("direct", "updated", "", true, Reason::Assigned),
+        ("direct", "updated", "", false, Reason::StateChange),
+        ("direct", "created", comment, false, Reason::Comment),
+        ("direct", "created", "", false, Reason::StateChange),
+        ("direct", "reacted", comment, false, Reason::Comment),
+        ("direct", "something_new", "", false, Reason::StateChange),
+        ("watching", "updated", "", true, Reason::Watching),
+        ("watching", "created", comment, false, Reason::Watching),
     ] {
         let (connector, read) = connector(Api::Cloud, true);
         let page = format!(
             r#"{{"data": {{"notifications": {{"notificationFeed": {{"nodes": [{{"headNotification": {{
                 "category": "{category}", "readState": "unread", "timestamp": "2026-12-09T10:00:00.000Z",
-                "content": {{"type": "{kind}", "url": "https://acme.atlassian.net/browse/OCPBUGS-7",
+                "content": {{"type": "{kind}", "message": "vous a assigné un bug",
+                "url": "https://acme.atlassian.net/browse/OCPBUGS-7{after_key}",
                 "entity": {{"title": "A ticket"}}}}}}}}], "pageInfo": {{"hasNextPage": false}}}}}}}}}}"#
         );
+        let ticket = if mine {
+            fixture!("ticket-7.json").to_owned()
+        } else {
+            fixture!("ticket-7.json").replace("me-1", "someone-else")
+        };
         read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]))
             .on(Method::Post, GATEWAY_PATH, ok(&page, &[]))
-            .on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]));
+            .on(Method::Get, "/myself", ok(ME, &[]))
+            .on(Method::Get, "/issue/OCPBUGS-7", ok(&ticket, &[]));
         let poll = block_on(connector.poll(&notifications(), &FeedState::default(), &Unreported)).unwrap();
-        assert_eq!(poll.entries[0].reason, Some(reason), "{category} {kind}");
+        assert_eq!(
+            poll.entries[0].reason,
+            Some(reason),
+            "{category} {kind}{after_key}, mine: {mine}"
+        );
     }
 }
 
-/// A mention or an assignment wins over what else happened on the ticket, newer or not.
+/// A mention wins over what else happened on the ticket, newer or not.
 #[test]
 fn a_mention_wins_over_newer_changes() {
     let (connector, read) = connector(Api::Cloud, true);

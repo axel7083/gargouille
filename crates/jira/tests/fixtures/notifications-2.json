@@ -3,19 +3,19 @@
     { "groupSize": 1, "headNotification": {
       "notificationId": "n-5", "category": "direct", "readState": "read",
       "timestamp": "2026-12-08T16:00:00.000Z",
-      "content": { "type": "assigned", "message": "Sam assigned an issue to you",
+      "content": { "type": "updated", "message": "Sam assigned a bug to you",
         "url": "https://acme.atlassian.net/browse/OCPBUGS-7",
         "actor": { "displayName": "Sam" }, "entity": { "title": "Console crashes on login" } } } },
     { "groupSize": 1, "headNotification": {
       "notificationId": "n-6", "category": "direct", "readState": "read",
       "timestamp": "2026-12-08T15:00:00.000Z",
-      "content": { "type": "updated", "message": "Sam changed the status",
-        "url": "https://acme.atlassian.net/browse/OCPBUGS-9",
+      "content": { "type": "created", "message": "Sam commented on a story",
+        "url": "https://acme.atlassian.net/browse/OCPBUGS-9?focusedCommentId=10002",
         "actor": { "displayName": "Sam" }, "entity": { "title": "Dark mode toggle" } } } },
     { "groupSize": 1, "headNotification": {
       "notificationId": "n-7", "category": "direct", "readState": "read",
       "timestamp": "2026-12-08T14:00:00.000Z",
-      "content": { "type": "created", "message": "Sam created an issue",
+      "content": { "type": "created", "message": "Sam created a bug",
         "url": "https://acme.atlassian.net/browse/OCPBUGS-30",
         "actor": { "displayName": "Sam" }, "entity": { "title": "Login page is blank" } } } }
   ],

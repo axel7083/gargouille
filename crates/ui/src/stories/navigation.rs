@@ -30,6 +30,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: tab_bars,
         },
         Story {
+            component: "TabBar",
+            name: "tabs-many",
+            size: size(rems(44.), rems(3.5)),
+            render: tabs_many,
+        },
+        Story {
             component: "ViewSwitch",
             name: "view-switch",
             size: size(rems(28.), rems(6.5)),
@@ -230,6 +236,44 @@ fn tab_bars(_: &mut Window, _: &mut App) -> AnyElement {
                 .tab(Tab::new("Commits").suffix(count(2)))
                 .tab(Tab::new("Checks").suffix(count(34)))
                 .tab(Tab::new("Files").suffix(count(7))),
+        )
+        .into_any_element()
+}
+
+/// More open tabs than the bar holds: each keeps its width, the strip scrolls, the chosen
+/// twelfth in view, a fade where the strip is cut.
+fn tabs_many(_: &mut Window, _: &mut App) -> AnyElement {
+    // gargouille's own issues: real, public titles.
+    const OPEN: [&str; 14] = [
+        "ui: a LabelTag longer than its line is cut with an ellipsis",
+        "ui: Select with groups (section headers)",
+        "ui: a counts-only diff stat (+N −M)",
+        "app: collapse the side panel; remember it",
+        "ui: PanelHeader/SidePanel get a collapse button",
+        "Side panel: a collapse button",
+        "ui: ConversationStart takes an agent picker",
+        "Views: the preview's head overflows in a view's tab",
+        "Details: an item's changes coloured (+ green, − red)",
+        "app: discussion order and composer position",
+        "ui: Discussion supports newest-first with the composer on top",
+        "ui: Comment folds to one line",
+        "Discussion: bots' comments folded by default",
+        "app: check menu: Re-run, Open in the browser",
+    ];
+    OPEN.into_iter()
+        .fold(TabBar::new("many").label("Open items").selected(11), |bar, title| {
+            bar.tab(
+                Tab::new(title)
+                    .leading(|_, _| {
+                        crate::ItemMark::new(ItemType::Issue, ItemState::Open, samples::GITHUB).into_any_element()
+                    })
+                    .on_close("Close this tab", |_, _, _| {}),
+            )
+        })
+        .trailing(
+            Button::icon("many-new-tab", IconName::Plus, "New tab")
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
         )
         .into_any_element()
 }

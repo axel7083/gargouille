@@ -8,8 +8,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, KeyDownEvent, Role, SharedString, TestSupportExt as _, Window,
-    div,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, KeyDownEvent, Role, ScrollHandle, SharedString,
+    TestSupportExt as _, Window, div,
 };
 
 use crate::Label;
@@ -251,14 +251,19 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
                 .role(Role::Tab)
                 .group(group)
                 .aria_label(tab.label.clone())
+                .tooltip({
+                    let title = tab.label.clone();
+                    move |window, cx| Tooltip::new(title.clone()).build(window, cx)
+                })
                 .aria_selected(selected)
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(count)
                 .relative()
                 .h(height)
-                // Tabs share the bar: past its width they shrink, their labels truncated, as an
-                // editor's do.
-                .min_w_0()
+                // A tab keeps its title's width, up to the widest a tab gets, its title then
+                // truncated (and whole in its tooltip): past the bar's width the strip scrolls
+                // instead of squeezing them into stubs.
+                .flex_shrink_0()
                 .max_w(crate::tokens::Width::Sidebar)
                 .flex()
                 .items_center()
@@ -299,10 +304,80 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
         .flex()
         .items_center()
         .map(|list| list_look(list, variant, cx))
-        .children(tabs)
-        .child(div().flex_1())
+        .child(strip(&bar_id, tabs, chosen, variant, window, cx))
         .children(bar.trailing)
         .refine_style(style)
+}
+
+/// The `tabs` of the bar `bar`, in a strip that scrolls past the bar's width, the `chosen` one
+/// brought into view; a fade where the strip is cut says there is more past it.
+fn strip(
+    bar: &ElementId,
+    tabs: Vec<impl IntoElement>,
+    chosen: usize,
+    variant: TabVariant,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let scroll = strip_scroll(bar, chosen, window, cx);
+    let offset = scroll.offset().x;
+    let (before, after) = (offset < gpui_kit::Pixels::ZERO, offset > -scroll.max_offset().x);
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .child(
+            div()
+                .id(ElementId::Name(format!("{bar}-tabs").into()))
+                .test_support()
+                .size_full()
+                .flex()
+                .items_center()
+                .overflow_x_scroll()
+                .track_scroll(&scroll)
+                .map(|strip| strip_look(strip, variant))
+                .children(tabs),
+        )
+        .when(before, |strip| strip.child(fade(Side::Start, cx)))
+        .when(after, |strip| strip.child(fade(Side::End, cx)))
+}
+
+/// The scroll of the strip of the bar `bar`, kept between frames, brought to the `chosen` tab
+/// when the choice changes (and when first drawn).
+fn strip_scroll(bar: &ElementId, chosen: usize, window: &mut Window, cx: &mut App) -> ScrollHandle {
+    let state = window.use_keyed_state((bar.clone(), "strip"), cx, |_, _| (ScrollHandle::new(), None));
+    let (scroll, shown) = state.read(cx).clone();
+    if shown != Some(chosen) {
+        scroll.scroll_to_item(chosen);
+        state.update(cx, |state, _| state.1 = Some(chosen));
+    }
+    scroll
+}
+
+/// An edge of the strip.
+#[derive(Clone, Copy)]
+enum Side {
+    Start,
+    End,
+}
+
+/// A fade over the strip's `side`, from the island it sits on to nothing.
+fn fade(side: Side, cx: &App) -> impl IntoElement {
+    let island = cx.surfaces().island;
+    let (angle, edge) = match side {
+        Side::Start => (90., div().left_0()),
+        Side::End => (270., div().right_0()),
+    };
+    edge.absolute()
+        .top_0()
+        .bottom_0()
+        .w(Space::Xl)
+        .bg(gpui_kit::linear_gradient(
+            angle,
+            gpui_kit::linear_color_stop(island, 0.),
+            gpui_kit::linear_color_stop(island.opacity(0.), 1.),
+        ))
 }
 
 /// A tab's `label`, in `text` and `color`. An underlined tab's takes the tab's colour, which a
@@ -374,8 +449,17 @@ fn tab_look<E: Styled + ParentElement + InteractiveElement + IntoElement>(
 /// What the bar looks like in its `variant`.
 fn list_look<E: Styled + IntoElement>(list: E, variant: TabVariant, cx: &App) -> E {
     match variant {
-        TabVariant::Editor => list.gap(Space::Xs).px(Space::Sm).py(Space::Xs),
+        TabVariant::Editor => list.gap(Space::Xs).pr(Space::Sm),
         TabVariant::Underline => list.gap(Space::Sm).border_b_1().border_color(cx.theme().border),
+    }
+}
+
+/// What the strip of tabs looks like in the bar's `variant`. The editor's padding is inside the
+/// strip, so the scroll does not cut a focused tab's ring.
+fn strip_look<E: Styled + IntoElement>(strip: E, variant: TabVariant) -> E {
+    match variant {
+        TabVariant::Editor => strip.gap(Space::Xs).px(Space::Sm).py(Space::Xs),
+        TabVariant::Underline => strip.gap(Space::Sm),
     }
 }
 

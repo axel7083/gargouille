@@ -529,3 +529,108 @@ fn every_tab_bar_is_a_tab_list_named_by_its_label(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("home");
     assert_eq!(chosen(cx), 0, "Home chooses the first");
 }
+
+/// Fourteen open tabs in a bar narrower than them, the twelfth chosen.
+struct Many {
+    chosen: usize,
+}
+
+/// The titles of [`Many`]'s tabs: long ones, as an item's.
+const MANY: [&str; 14] = [
+    "ui: a LabelTag longer than its line is cut with an ellipsis",
+    "ui: Select with groups (section headers)",
+    "ui: a counts-only diff stat (+N −M)",
+    "app: collapse the side panel; remember it",
+    "ui: PanelHeader/SidePanel get a collapse button",
+    "Side panel: a collapse button",
+    "app: agent picker on a conversation start",
+    "ui: ConversationStart takes an agent picker",
+    "Views: the preview's head overflows in a view's tab",
+    "Details: an item's changes coloured",
+    "app: discussion order and composer position",
+    "ui: Comment folds to one line",
+    "Discussion: bots' comments folded by default",
+    "app: check menu: Re-run, Open in the browser",
+];
+
+impl Render for Many {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = MANY
+            .iter()
+            .map(|title| Tab::new(*title).on_close("Close", |_, _, _| {}));
+        div().size_full().child(
+            tabs.fold(TabBar::new("many").label("Open"), TabBar::tab)
+                .w(gargouille_ui::tokens::Width::Dialog)
+                .trailing(
+                    gpui_kit::TestSupportExt::test_support(div().id("many-trailing"))
+                        .size(gargouille_ui::tokens::Space::Lg),
+                )
+                .selected(self.chosen)
+                .on_select(cx.listener(|many, index: &usize, _, cx| {
+                    many.chosen = *index;
+                    cx.notify();
+                })),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn many_tabs_keep_their_width_and_the_chosen_one_is_scrolled_into_view(cx: &mut TestAppContext) {
+    init(cx);
+    let (many, cx) = cx.add_window_view(|_, _| Many { chosen: 11 });
+    let shown = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, cx| {
+            // The scroll to the chosen tab lands once its place is known: a frame later.
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let (bar, tab) = (window.find("many-tabs").bounds(), window.find(id).bounds());
+            tab.left() >= bar.left() && tab.right() <= bar.right()
+        })
+    };
+    assert!(shown(cx, "many-tab-11"), "the chosen tab, scrolled into view");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let rem = window.rem_size();
+        let least = gargouille_ui::tokens::Width::Field.rems().to_pixels(rem);
+        for index in 0..MANY.len() {
+            let width = window.find(format!("many-tab-{index}")).bounds().size.width;
+            assert!(width >= least, "tab {index} is {width:?} wide: no stub");
+        }
+        let (bar, trailing) = (window.find("many").bounds(), window.find("many-trailing").bounds());
+        assert!(trailing.right() <= bar.right(), "the trailing part stays in the bar");
+        assert!(!shown_now(window, "many-tab-0"), "the first tab scrolled out");
+    });
+
+    // Choosing another tab brings it into view.
+    cx.update(|_, cx| {
+        many.update(cx, |many, cx| {
+            many.chosen = 0;
+            cx.notify();
+        });
+    });
+    assert!(shown(cx, "many-tab-0"), "the newly chosen tab, in view");
+
+    // The wheel scrolls the strip.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.scroll(
+            "many-tabs",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(pixels(0.), pixels(-2000.))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(!shown_now(window, "many-tab-0"), "scrolled by the wheel");
+    });
+}
+
+/// Whether `id` is inside the strip of the bar `many`, in the last frame.
+fn shown_now(window: &Window, id: &'static str) -> bool {
+    let (bar, tab) = (window.find("many-tabs").bounds(), window.find(id).bounds());
+    tab.left() >= bar.left() && tab.right() <= bar.right()
+}
+
+/// A distance on screen, in a test: how far to scroll.
+#[expect(clippy::disallowed_methods, reason = "a test's positions, not sizes drawn")]
+fn pixels(value: f32) -> gpui_kit::Pixels {
+    gpui_kit::px(value)
+}

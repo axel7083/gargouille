@@ -4,13 +4,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gargouille_model::{FileStatus, Side};
 use gargouille_ui::samples::GITHUB_REACTIONS;
 use gargouille_ui::{
     ChangedFile, Comment, Commit, CommitPicker, CommitSelection, FileTree, FileTreeEvent, FileTreeState, FinishReview,
-    Label, PendingComment, Reaction, ReactionCount, ReviewDiff, ReviewOptions, ReviewThread, TextareaState,
-    ThreadVisibility, Verdict,
+    Label, PendingComment, Reaction, ReactionCount, ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines,
+    ReviewOptions, ReviewThread, TextareaState, ThreadVisibility, Verdict,
 };
-use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffLineRange, DiffSide, DiffState};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -553,7 +553,7 @@ const TIME_ALT: &str = "tokio/tests/time_alt.rs";
 
 /// tokio-rs/tokio#8755: a comment on a whole file.
 struct FileComment {
-    state: Entity<DiffState>,
+    state: Entity<ReviewDiffState>,
     asked: Rc<RefCell<Vec<SharedString>>>,
 }
 
@@ -576,12 +576,7 @@ impl Render for FileComment {
 fn a_file_has_a_comment_button_and_its_thread_under_its_header(cx: &mut TestAppContext) {
     init(cx);
     let (view, cx) = cx.add_window_view(|_, cx| FileComment {
-        state: cx.new(|cx| {
-            DiffState::new(
-                DiffFile::parse(include_str!("../src/stories/data/tokio-8755.patch")).unwrap_or_default(),
-                cx,
-            )
-        }),
+        state: cx.new(|cx| ReviewDiffState::new(patch_files(include_str!("../src/stories/data/tokio-8755.patch")), cx)),
         asked: Rc::default(),
     });
     cx.run_until_parked();
@@ -674,10 +669,33 @@ fn a_reaction_is_a_tab_stop_and_the_arrows_go_across_the_choice(cx: &mut TestApp
     });
 }
 
+/// Each file of a whole patch, as a forge gives them: its path, how it changed, its patch.
+fn patch_files(patch: &str) -> Vec<ReviewFile> {
+    patch
+        .split_inclusive('\n')
+        .fold(Vec::<String>::new(), |mut files, line| {
+            match files.last_mut() {
+                Some(file) if !line.starts_with("diff --git") => file.push_str(line),
+                _ => files.push(line.to_owned()),
+            }
+            files
+        })
+        .into_iter()
+        .map(|file| {
+            let name = file
+                .lines()
+                .next()
+                .and_then(|head| head.rsplit_once(" b/"))
+                .map_or_else(String::new, |(_, name)| name.to_owned());
+            ReviewFile::new(name, FileStatus::Modified, file)
+        })
+        .collect()
+}
+
 /// tokio-rs/tokio#8870's change, lines selected, a thread under one of them.
 struct Selected {
-    state: Entity<DiffState>,
-    asked: Rc<RefCell<usize>>,
+    state: Entity<ReviewDiffState>,
+    asked: Rc<RefCell<Vec<ReviewLines>>>,
 }
 
 impl Render for Selected {
@@ -685,12 +703,12 @@ impl Render for Selected {
         let asked = self.asked.clone();
         div().size_full().child(
             ReviewDiff::new("diff", &self.state)
-                .thread(DiffLinePosition::new(HARNESS, DiffSide::Modified, 87), |_, _| {
+                .thread(ReviewLine::new(HARNESS, Side::New, 87), |_, _| {
                     ReviewThread::new("in-diff", "Thread on harness.rs line 87")
                         .comment(Comment::new("d-0", "ADD-SP").body(Label::new("A comment.").id("db-0")))
                         .on_toggle(|_, _, _| {})
                 })
-                .on_comment(move |_, _, _| *asked.borrow_mut() += 1),
+                .on_comment(move |lines, _, _| asked.borrow_mut().push(lines.clone())),
         )
     }
 }
@@ -700,11 +718,8 @@ fn c_comments_only_from_the_diff_itself(cx: &mut TestAppContext) {
     init(cx);
     let (view, cx) = cx.add_window_view(|_, cx| Selected {
         state: cx.new(|cx| {
-            let mut state = DiffState::new(
-                DiffFile::parse(include_str!("../src/stories/data/tokio-8870.patch")).unwrap_or_default(),
-                cx,
-            );
-            state.set_selected_lines(Some(DiffLineRange::new(HARNESS, DiffSide::Modified, 81, 83)), cx);
+            let mut state = ReviewDiffState::new(patch_files(include_str!("../src/stories/data/tokio-8870.patch")), cx);
+            state.select_lines(Some(ReviewLines::new(HARNESS, Side::New, 81, 83)), cx);
             state
         }),
         asked: Rc::default(),
@@ -723,9 +738,8 @@ fn c_comments_only_from_the_diff_itself(cx: &mut TestAppContext) {
         assert_eq!(window.find(head).focused(), Some(true));
     });
     gargouille_ui::test_support::press(cx, "c");
-    assert_eq!(
-        cx.read(|cx| *view.read(cx).asked.borrow()),
-        0,
+    assert!(
+        cx.read(|cx| view.read(cx).asked.borrow().is_empty()),
         "C on a thread's head is not the diff's"
     );
     let state = cx.read(|cx| view.read(cx).state.clone());
@@ -735,8 +749,98 @@ fn c_comments_only_from_the_diff_itself(cx: &mut TestAppContext) {
     });
     gargouille_ui::test_support::press(cx, "c");
     assert_eq!(
-        cx.read(|cx| *view.read(cx).asked.borrow()),
-        1,
+        cx.read(|cx| view.read(cx).asked.borrow().clone()),
+        [ReviewLines::new(HARNESS, Side::New, 81, 83)],
         "C on the diff comments on its lines"
     );
+}
+
+/// A change as a forge gives it: per file its path, the path it had, how it changed, its hunks.
+struct FromForge {
+    state: Entity<ReviewDiffState>,
+}
+
+impl Render for FromForge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(ReviewDiff::new("forge", &self.state).on_comment_file(|_, _, _| {}))
+    }
+}
+
+#[gpui_kit::test]
+fn a_review_is_built_from_each_files_hunks(cx: &mut TestAppContext) {
+    init(cx);
+    let (view, cx) = cx.add_window_view(|_, cx| FromForge {
+        state: cx.new(|cx| {
+            ReviewDiffState::new(
+                [
+                    ReviewFile::new(
+                        "src/cache.rs",
+                        FileStatus::Added,
+                        "@@ -0,0 +1,2 @@\n+pub struct Cache;\n+\n",
+                    ),
+                    ReviewFile::new(
+                        "src/lib.rs",
+                        FileStatus::Modified,
+                        "@@ -1,2 +1,2 @@\n mod reader;\n-mod old;\n+mod cache;\n",
+                    ),
+                    ReviewFile::new("src/old.rs", FileStatus::Removed, "@@ -1 +0,0 @@\n-pub struct Old;\n"),
+                    ReviewFile::new(
+                        "src/read.rs",
+                        FileStatus::Renamed,
+                        "@@ -1 +1 @@\n-fn a() {}\n+fn b() {}\n",
+                    )
+                    .old_path("src/reader.rs"),
+                    ReviewFile::new("docs/a b \"c\".md", FileStatus::Modified, "@@ -1 +1 @@\n-a\n+b"),
+                    ReviewFile::new("docs/empty.md", FileStatus::Added, ""),
+                    ReviewFile::new(
+                        "docs/@@.png",
+                        FileStatus::Removed,
+                        "Binary files a/docs/@@.png and /dev/null differ",
+                    ),
+                ],
+                cx,
+            )
+        }),
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for path in [
+            "src/cache.rs",
+            "src/lib.rs",
+            "src/old.rs",
+            "src/read.rs",
+            "docs/a b \"c\".md",
+        ] {
+            assert!(
+                window.try_find(part("forge", format!("comment-{path}"))).is_some(),
+                "{path} has its header"
+            );
+        }
+    });
+    // Read again: the files replaced, the lines selected on the new ones.
+    cx.update(|_, cx| {
+        view.read(cx).state.clone().update(cx, |state, cx| {
+            state.set_files(
+                [ReviewFile::new(
+                    "src/lib.rs",
+                    FileStatus::Modified,
+                    "@@ -1 +1 @@\n-a\n+b\n",
+                )],
+                cx,
+            );
+            state.select_lines(Some(ReviewLines::new("src/lib.rs", Side::Old, 1, 1)), cx);
+        });
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(part("forge", "comment-src/cache.rs")).is_none());
+        assert!(window.try_find(part("forge", "comment-src/lib.rs")).is_some());
+        assert_eq!(
+            view.read(cx).state.read(cx).selected_lines(cx),
+            Some(ReviewLines::new("src/lib.rs", Side::Old, 1, 1))
+        );
+    });
 }

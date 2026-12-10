@@ -20,7 +20,6 @@ pub use alert::{Alert, AlertVariant};
 pub use avatar::{Avatar, AvatarGroup};
 pub use badge::Badge;
 pub use description_list::DescriptionList;
-#[cfg(feature = "stories")]
 pub(crate) use diff::parse as parse_patch;
 pub use diff::{Change, Diff, DiffStat, change, line_changes, patch_rows, unified_patch};
 pub use empty::Empty;

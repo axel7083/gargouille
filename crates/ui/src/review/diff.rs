@@ -5,13 +5,16 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use gargouille_model::{FileStatus, Side};
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::diff::{
-    Diff as KitDiff, DiffAnnotation, DiffHoverHighlight, DiffLinePosition, DiffLineRange, DiffMode, DiffState,
+    Diff as KitDiff, DiffAnnotation, DiffFile, DiffHoverHighlight, DiffLinePosition, DiffLineRange, DiffMode, DiffSide,
+    DiffState,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ElementId, Entity, Focusable, Role, SharedString, StyleRefinement, TestSupportExt as _, Window, div,
+    App, Context, ElementId, Entity, FocusHandle, Focusable, Role, SharedString, StyleRefinement, Subscription,
+    TestSupportExt as _, Window, div,
 };
 
 use super::ReviewThread;
@@ -21,13 +24,292 @@ use crate::{Button, ButtonVariant, Checkbox, IconName};
 
 type ThreadBuilder = Rc<dyn Fn(&mut Window, &mut App) -> ReviewThread>;
 type ViewedHandler = Rc<dyn Fn(&SharedString, bool, &mut Window, &mut App)>;
-type CommentHandler = Rc<dyn Fn(&DiffLineRange, &mut Window, &mut App)>;
+type CommentHandler = Rc<dyn Fn(&ReviewLines, &mut Window, &mut App)>;
 type FileHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 
 /// Where a thread is: under a line, or under a file's header, on the whole file.
 enum Place {
-    Line(DiffLinePosition),
+    Line(ReviewLine),
     File(SharedString),
+}
+
+/// A line of a change under review: its file, its side, its number on that side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewLine {
+    /// Its file's path, as its [`ReviewFile`] names it.
+    pub path: SharedString,
+    /// Before the change or after.
+    pub side: Side,
+    /// Its number on that side, from 1.
+    pub line: u32,
+}
+
+impl ReviewLine {
+    /// Line `line` of `path` on `side`.
+    pub fn new(path: impl Into<SharedString>, side: Side, line: u32) -> Self {
+        Self {
+            path: path.into(),
+            side,
+            line,
+        }
+    }
+
+    fn kit(&self) -> DiffLinePosition {
+        DiffLinePosition::new(self.path.clone(), kit_side(self.side), self.line as usize)
+    }
+}
+
+/// Lines of a change under review: in one file, from `start` on `side` to `end` on `end_side`.
+/// Both sides are the same, but in one column a selection may start on a line removed and end
+/// on a line added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewLines {
+    /// Its file's path, as its [`ReviewFile`] names it.
+    pub path: SharedString,
+    /// The side of its first line.
+    pub side: Side,
+    /// Its first line's number.
+    pub start: u32,
+    /// The side of its last line.
+    pub end_side: Side,
+    /// Its last line's number.
+    pub end: u32,
+}
+
+impl ReviewLines {
+    /// Lines `start` to `end` of `path`, on `side`.
+    pub fn new(path: impl Into<SharedString>, side: Side, start: u32, end: u32) -> Self {
+        Self {
+            path: path.into(),
+            side,
+            start,
+            end_side: side,
+            end,
+        }
+    }
+
+    /// Ending on the other side: in one column, from a line removed to a line added.
+    #[must_use]
+    pub fn end_side(mut self, side: Side) -> Self {
+        self.end_side = side;
+        self
+    }
+
+    fn kit(&self) -> DiffLineRange {
+        DiffLineRange::new(
+            self.path.clone(),
+            kit_side(self.side),
+            self.start as usize,
+            self.end as usize,
+        )
+        .with_end_side(kit_side(self.end_side))
+    }
+
+    fn from_kit(range: &DiffLineRange) -> Self {
+        let line = |line: usize| u32::try_from(line).unwrap_or(u32::MAX);
+        Self {
+            path: range.path().clone(),
+            side: side(range.side()),
+            start: line(range.start()),
+            end_side: side(range.end_side()),
+            end: line(range.end()),
+        }
+    }
+}
+
+fn kit_side(side: Side) -> DiffSide {
+    match side {
+        Side::Old => DiffSide::Original,
+        Side::New => DiffSide::Modified,
+    }
+}
+
+fn side(side: DiffSide) -> Side {
+    match side {
+        DiffSide::Original => Side::Old,
+        DiffSide::Modified => Side::New,
+    }
+}
+
+/// A file of a change under review, as a forge gives it: its path, the path it had when it moved
+/// or was copied, how it changed, and its patch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewFile {
+    /// Its path after the change (before it, when removed), `/`-separated.
+    pub path: SharedString,
+    /// Its path before the change, when it was renamed or copied.
+    pub old_path: Option<SharedString>,
+    /// How it changed.
+    pub status: FileStatus,
+    /// Its hunks (`@@ -1,3 +1,4 @@` and their lines), as forges give them; or its whole patch
+    /// from `diff --git`, taken as is.
+    pub patch: SharedString,
+}
+
+impl ReviewFile {
+    /// `file`, changed as `status` says, with its hunks (or whole patch) `hunks`.
+    pub fn new(file: impl Into<SharedString>, status: FileStatus, hunks: impl Into<SharedString>) -> Self {
+        Self {
+            path: file.into(),
+            old_path: None,
+            status,
+            patch: hunks.into(),
+        }
+    }
+
+    /// The path it had before it was renamed or copied.
+    #[must_use]
+    pub fn old_path(mut self, path: impl Into<SharedString>) -> Self {
+        self.old_path = Some(path.into());
+        self
+    }
+
+    /// Its patch as `git diff` writes it: the hunks under the file's header.
+    fn git_patch(&self) -> String {
+        use std::fmt::Write as _;
+        if self.patch.starts_with("diff --git ") {
+            return self.patch.to_string();
+        }
+        let new = self.path.as_ref();
+        let old = self.old_path.as_deref().unwrap_or(new);
+        let mut patch = format!("diff --git {} {}\n", quoted("a/", old), quoted("b/", new));
+        match self.status {
+            FileStatus::Renamed if old != new => {
+                let _ = write!(
+                    patch,
+                    "rename from {}\nrename to {}\n",
+                    quoted("", old),
+                    quoted("", new)
+                );
+            }
+            FileStatus::Copied if old != new => {
+                let _ = write!(patch, "copy from {}\ncopy to {}\n", quoted("", old), quoted("", new));
+            }
+            // A file without hunks (empty, binary) says how it changed in its mode lines.
+            FileStatus::Added => patch.push_str("new file mode 100644\n"),
+            FileStatus::Removed => patch.push_str("deleted file mode 100644\n"),
+            _ => {}
+        }
+        let hunks = self.patch.starts_with("@@");
+        if hunks {
+            let from = match self.status {
+                FileStatus::Added => "/dev/null".to_owned(),
+                _ => quoted("a/", old),
+            };
+            let to = match self.status {
+                FileStatus::Removed => "/dev/null".to_owned(),
+                _ => quoted("b/", new),
+            };
+            let _ = write!(patch, "--- {from}\n+++ {to}\n");
+        }
+        // Its hunks, or what stands for them (`Binary files … differ`).
+        patch += &self.patch;
+        if !patch.ends_with('\n') {
+            patch.push('\n');
+        }
+        patch
+    }
+}
+
+/// `prefix` and `path` as git writes a path in a patch's header: as is, or in double quotes with
+/// C escapes when it holds a quote, a backslash or a control character.
+fn quoted(prefix: &str, path: &str) -> String {
+    use std::fmt::Write as _;
+    if !path.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
+        return format!("{prefix}{path}");
+    }
+    let mut quoted = String::from("\"");
+    for c in prefix.chars().chain(path.chars()) {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            '\r' => quoted.push_str("\\r"),
+            c if c.is_control() => {
+                let mut bytes = [0u8; 4];
+                for byte in c.encode_utf8(&mut bytes).bytes() {
+                    let _ = write!(quoted, "\\{byte:03o}");
+                }
+            }
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// The files of `files` gpui-kit's diff can read, each on its own: a hunk miscounted by its
+/// header is recounted (`display::parse_patch`, #380), and a patch still refused is left out,
+/// not the whole change with it.
+fn parse(files: impl IntoIterator<Item = ReviewFile>) -> Vec<DiffFile> {
+    files
+        .into_iter()
+        .flat_map(|file| crate::display::parse_patch(&file.git_patch()))
+        .collect()
+}
+
+/// What a [`ReviewDiff`] shows, kept by its owner: the change's files, those folded, the lines
+/// selected, where it is scrolled. Made from one patch per file ([`ReviewFile`]).
+pub struct ReviewDiffState {
+    diff: Entity<DiffState>,
+    _diff: Subscription,
+}
+
+impl ReviewDiffState {
+    /// The change of `files`, in the order given.
+    pub fn new(files: impl IntoIterator<Item = ReviewFile>, cx: &mut Context<Self>) -> Self {
+        let files = parse(files);
+        let diff = cx.new(|cx| DiffState::new(files, cx));
+        let observed = cx.observe(&diff, |_, _, cx| cx.notify());
+        Self { diff, _diff: observed }
+    }
+
+    /// The change read again: `files` replace the files shown. Those folded stay folded.
+    pub fn set_files(&mut self, files: impl IntoIterator<Item = ReviewFile>, cx: &mut Context<Self>) {
+        let files = parse(files);
+        self.diff.update(cx, |diff, cx| diff.set_files(files, cx));
+    }
+
+    /// Folds the file at `path`, or unfolds it: a file marked viewed is folded.
+    pub fn set_folded(&mut self, path: &str, folded: bool, cx: &mut Context<Self>) {
+        self.diff
+            .update(cx, |diff, cx| diff.set_file_collapsed(path, folded, cx));
+    }
+
+    /// Folds the files marked viewed: as the review opens, so that what is left to read comes
+    /// first.
+    pub fn fold_viewed<'a>(&mut self, viewed: impl IntoIterator<Item = &'a str>, cx: &mut Context<Self>) {
+        for path in viewed {
+            self.set_folded(path, true, cx);
+        }
+    }
+
+    /// The lines selected, if any: what C comments on.
+    pub fn selected_lines(&self, cx: &App) -> Option<ReviewLines> {
+        self.diff
+            .read(cx)
+            .selected_lines()
+            .map(|range| ReviewLines::from_kit(&range))
+    }
+
+    /// Selects `lines`, or nothing.
+    pub fn select_lines(&mut self, lines: Option<ReviewLines>, cx: &mut Context<Self>) {
+        let range = lines.map(|lines| lines.kit());
+        self.diff.update(cx, |diff, cx| diff.set_selected_lines(range, cx));
+    }
+}
+
+impl Focusable for ReviewDiffState {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.diff.read(cx).focus_handle(cx)
+    }
+}
+
+impl std::fmt::Debug for ReviewDiffState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReviewDiffState").finish_non_exhaustive()
+    }
 }
 
 /// A change under review: gpui-kit's diff in the app's tokens, filling its place. Under their
@@ -37,12 +319,13 @@ enum Place {
 /// under the pointer, and at the end of the lines selected, a "+" to comment.
 ///
 /// From the keyboard: the change is a tab stop whose arrows scroll and Shift+Up or Down select
-/// lines; C comments on the lines selected. Its state, a [`DiffState`], is kept by its owner,
-/// which folds the files already viewed when it first shows them ([`ReviewDiff::fold_viewed`]).
+/// lines; C comments on the lines selected. Its state, a [`ReviewDiffState`], is kept by its
+/// owner, which folds the files already viewed when it first shows them
+/// ([`ReviewDiffState::fold_viewed`]).
 #[derive(IntoElement)]
 pub struct ReviewDiff {
     id: ElementId,
-    state: Entity<DiffState>,
+    state: Entity<ReviewDiffState>,
     split: bool,
     threads: Vec<(Place, ThreadBuilder)>,
     viewed: Rc<HashSet<SharedString>>,
@@ -54,7 +337,7 @@ pub struct ReviewDiff {
 
 impl ReviewDiff {
     /// The change `state` holds, in one column.
-    pub fn new(id: impl Into<ElementId>, state: &Entity<DiffState>) -> Self {
+    pub fn new(id: impl Into<ElementId>, state: &Entity<ReviewDiffState>) -> Self {
         Self {
             id: id.into(),
             state: state.clone(),
@@ -77,11 +360,7 @@ impl ReviewDiff {
 
     /// A thread under the line `at`, drawn when visible; repeat for several.
     #[must_use]
-    pub fn thread(
-        mut self,
-        at: DiffLinePosition,
-        thread: impl Fn(&mut Window, &mut App) -> ReviewThread + 'static,
-    ) -> Self {
+    pub fn thread(mut self, at: ReviewLine, thread: impl Fn(&mut Window, &mut App) -> ReviewThread + 'static) -> Self {
         self.threads.push((Place::Line(at), Rc::new(thread)));
         self
     }
@@ -116,7 +395,7 @@ impl ReviewDiff {
     /// What commenting does, given the lines: the "+" beside a line, or C on the lines
     /// selected. Without it, no "+".
     #[must_use]
-    pub fn on_comment(mut self, handler: impl Fn(&DiffLineRange, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_comment(mut self, handler: impl Fn(&ReviewLines, &mut Window, &mut App) + 'static) -> Self {
         self.on_comment = Some(Rc::new(handler));
         self
     }
@@ -127,18 +406,6 @@ impl ReviewDiff {
     pub fn on_comment_file(mut self, handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
         self.on_comment_file = Some(Rc::new(handler));
         self
-    }
-
-    /// Folds the files of `state` marked viewed: as the review opens, so that what is left to
-    /// read comes first.
-    pub fn fold_viewed<'a>(
-        state: &mut DiffState,
-        viewed: impl IntoIterator<Item = &'a str>,
-        cx: &mut gpui_kit::Context<DiffState>,
-    ) {
-        for path in viewed {
-            state.set_file_collapsed(path, true, cx);
-        }
     }
 }
 
@@ -159,20 +426,22 @@ impl std::fmt::Debug for ReviewDiff {
 
 impl RenderOnce for ReviewDiff {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let review = self.state.clone();
+        let state = review.read(cx).diff.clone();
         let mode = if self.split { DiffMode::Split } else { DiffMode::Unified };
-        if self.state.read(cx).mode() != mode {
-            self.state.update(cx, |state, cx| state.set_mode(mode, cx));
+        if state.read(cx).mode() != mode {
+            state.update(cx, |state, cx| state.set_mode(mode, cx));
         }
         let id = self.id;
         let threads: Rc<Vec<ThreadBuilder>> = Rc::new(self.threads.iter().map(|(_, thread)| thread.clone()).collect());
         let annotations = self.threads.into_iter().enumerate().map(|(index, (place, _))| {
             let id = ElementId::named_usize("thread", index);
             match place {
-                Place::Line(at) => DiffAnnotation::line(id, at),
+                Place::Line(at) => DiffAnnotation::line(id, at.kit()),
                 Place::File(path) => DiffAnnotation::file(id, path),
             }
         });
-        let mut diff = KitDiff::new(&self.state)
+        let mut diff = KitDiff::new(&state)
             .typography(Typography::Mono)
             .hover_highlight(DiffHoverHighlight::Both)
             .annotations(annotations)
@@ -188,7 +457,7 @@ impl RenderOnce for ReviewDiff {
             });
         if self.on_viewed.is_some() || self.on_comment_file.is_some() {
             let (on_viewed, on_file) = (self.on_viewed, self.on_comment_file);
-            let (viewed, state, id) = (self.viewed, self.state.clone(), id.clone());
+            let (viewed, state, id) = (self.viewed, state.clone(), id.clone());
             diff = diff.header_suffix(move |file, _, _| {
                 let path = file.path().clone();
                 // A comment on the whole file, then the box marking it viewed.
@@ -223,9 +492,11 @@ impl RenderOnce for ReviewDiff {
                     .children(viewed)
             });
         }
-        let keys = self.on_comment.clone().map(|handler| (handler, self.state.clone()));
+        let keys = self.on_comment.clone().map(|handler| (handler, review));
         if let Some(on_comment) = self.on_comment {
-            diff = diff.on_add_annotation(move |range, window, cx| on_comment(range, window, cx));
+            diff = diff.on_add_annotation(move |range, window, cx| {
+                on_comment(&ReviewLines::from_kit(range), window, cx);
+            });
         }
         div()
             .id(id)
@@ -242,14 +513,65 @@ impl RenderOnce for ReviewDiff {
                     if !Focusable::focus_handle(state.read(cx), cx).is_focused(window) {
                         return;
                     }
-                    if let Some(range) = state.read(cx).selected_lines() {
+                    if let Some(lines) = state.read(cx).selected_lines(cx) {
                         cx.stop_propagation();
-                        handler(&range, window, cx);
+                        handler(&lines, window, cx);
                     }
                 })
             })
             .size_full()
             .child(diff)
             .refine_style(&self.style)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::diff::DiffFileStatus;
+
+    use super::*;
+
+    fn status(file: ReviewFile) -> Option<DiffFileStatus> {
+        parse([file]).first().map(DiffFile::status)
+    }
+
+    #[test]
+    fn a_file_without_hunks_keeps_its_status() {
+        assert_eq!(
+            status(ReviewFile::new("docs/empty.md", FileStatus::Added, "")),
+            Some(DiffFileStatus::Added)
+        );
+        assert_eq!(
+            status(ReviewFile::new("docs/gone.md", FileStatus::Removed, "")),
+            Some(DiffFileStatus::Deleted)
+        );
+        assert_eq!(
+            status(ReviewFile::new("docs/new.md", FileStatus::Renamed, "").old_path("docs/old.md")),
+            Some(DiffFileStatus::Renamed)
+        );
+    }
+
+    #[test]
+    fn only_hunks_get_the_files_lines_header() {
+        let binary = ReviewFile::new(
+            "docs/@@.png",
+            FileStatus::Modified,
+            "Binary files a/docs/@@.png and b/docs/@@.png differ",
+        );
+        assert!(!binary.git_patch().contains("\n--- "), "{}", binary.git_patch());
+        let hunks = ReviewFile::new("lib.rs", FileStatus::Modified, "@@ -1 +1 @@\n-a\n+b\n");
+        assert!(
+            hunks
+                .git_patch()
+                .contains("\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n")
+        );
+        assert_eq!(status(hunks), Some(DiffFileStatus::Modified));
+    }
+
+    #[test]
+    fn a_hunk_miscounted_by_its_header_still_shows() {
+        // The header says 1 old and 1 new line; the hunk has 2 of each (#380).
+        let file = ReviewFile::new("lib.rs", FileStatus::Modified, "@@ -1 +1 @@\n a\n-b\n+c\n");
+        assert_eq!(status(file), Some(DiffFileStatus::Modified));
     }
 }

@@ -12309,6 +12309,101 @@ fn a_selected_item_is_previewed_and_start_a_session_opens_its_tab_ready(cx: &mut
 }
 
 #[gpui_kit::test]
+fn a_previews_head_stays_in_the_margin_in_a_narrow_window_with_many_tabs(cx: &mut TestAppContext) {
+    // A long title, a long branch, long labels (#452).
+    let fake = views_fake();
+    {
+        let mut entries = fake.entries.lock().unwrap();
+        let item = &mut entries[0].item;
+        item.title = "Bump the container engine bindings and every one of their transitive dependencies \
+                      to the versions the next release needs"
+            .to_owned();
+        item.labels = [
+            "domain/containers/inreview",
+            "area/dependencies-and-supply-chain-updates",
+            "kind/a-very-long-label-name-without-any-space-in-it-at-all",
+        ]
+        .into_iter()
+        .map(|name| gargouille_model::Label {
+            name: name.to_owned(),
+            color: Some("0e8a16".to_owned()),
+        })
+        .collect();
+    }
+    *fake.details.lock().unwrap() = Some(vec![Section::Facts(vec![
+        gargouille_model::Fact {
+            label: "head".into(),
+            value: "dependabot/npm_and_yarn/packages/renderer/containers-engine-bindings-12.3.4".into(),
+        },
+        gargouille_model::Fact {
+            label: "base".into(),
+            value: "main".into(),
+        },
+    ])]);
+    let (_dir, window, _, _) = open_views_of(cx, fake);
+    cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(1000.0), Pixels::from(700.0)));
+    // Several tabs open.
+    for view in ["authored", "board-roadmap", "assigned", "review_requests"] {
+        click(cx, window, view_entry(view));
+    }
+    wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
+    click(cx, window, view_row(1));
+    wait_until(cx, window, |window, _| {
+        said_label(window, "item-byline").is_some_and(|said| said.contains("containers-engine-bindings"))
+            && window.try_find("preview-session").is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        let margin = window.find(margin()).bounds();
+        assert!(
+            margin.right() <= window.viewport_size().width,
+            "the margin ({margin:?}) is in the window ({:?})",
+            window.viewport_size()
+        );
+        let head = gpui_kit::ElementId::from("preview-head");
+        let within = |bounds: gpui_kit::Bounds<gpui_kit::Pixels>| {
+            bounds.left() >= margin.left() - Pixels::from(0.5) && bounds.right() <= margin.right() + Pixels::from(0.5)
+        };
+        // A label's name longer than the line is clipped by its chip, which stays in: the chip
+        // has no ellipsis yet (#461).
+        let label_names: Vec<gpui_kit::ElementId> = (0_usize..3)
+            .map(|at| gpui_kit::ElementId::from((gpui_kit::ElementId::from(("item-label", at)), "name")))
+            .collect();
+        let checked =
+            |path: &[gpui_kit::ElementId]| path.contains(&head) && !label_names.iter().any(|name| path.contains(name));
+        let mut out = Vec::new();
+        let mut seen = 0;
+        for element in window.elements() {
+            if checked(element.path()) {
+                seen += 1;
+                if !within(element.bounds()) {
+                    out.push(format!("{:?} {:?}", element.path().last(), element.bounds()));
+                }
+            }
+        }
+        for text in gpui_kit::base::test_support::texts(window) {
+            if checked(text.path()) {
+                seen += 1;
+                if !within(text.bounds()) {
+                    out.push(format!("{:?} {:?}", text.text(), text.bounds()));
+                }
+            }
+        }
+        assert!(out.is_empty(), "out of the margin ({margin:?}): {out:#?}");
+        assert!(seen > 10, "the head's parts were found");
+        for id in ["item-byline", "preview-session", "preview-open", "preview-close"] {
+            assert!(within(window.find(id).bounds()), "{id} in the margin");
+        }
+        for at in 0_usize..3 {
+            assert!(
+                within(window.find(gpui_kit::ElementId::from(("item-label", at))).bounds()),
+                "label {at} in the margin"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn a_board_view_shows_the_boards_columns_and_shows_as_a_list(cx: &mut TestAppContext) {
     let (_dir, window, _) = open_views(cx);
     click(cx, window, view_entry("board-roadmap"));

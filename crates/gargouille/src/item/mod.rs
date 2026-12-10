@@ -1163,8 +1163,11 @@ impl ItemPanel {
             header = header.tool(self.more_menu(shown.url.clone(), more, cx));
         }
         if shown.byline.is_some() || shown.created.is_some() {
+            // Narrower than the line (a long branch, a narrow margin): it wraps, never runs out
+            // (#452).
             header = header.byline(
                 div()
+                    .min_w_0()
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -1173,7 +1176,7 @@ impl ItemPanel {
                         shown
                             .byline
                             .clone()
-                            .map(|line| Label::secondary(line).id("item-byline")),
+                            .map(|line| Label::secondary(line).id("item-byline").min_w_0()),
                     )
                     .when(shown.byline.is_some() && shown.created.is_some(), |line| {
                         line.child(Label::secondary("·").id("item-byline-dot"))
@@ -1182,7 +1185,12 @@ impl ItemPanel {
             );
         }
         for (index, (name, color)) in shown.labels.iter().enumerate() {
-            header = header.label_tag(LabelTag::new(("item-label", index), name.clone(), *color));
+            // A label longer than the line is cut at its edge (#452).
+            header = header.label_tag(
+                LabelTag::new(("item-label", index), name.clone(), *color)
+                    .max_w_full()
+                    .overflow_hidden(),
+            );
         }
         if preview {
             return self.preview_actions(header, cx);

@@ -11,6 +11,7 @@ use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
     Button, ButtonVariant, DropdownMenu, Empty, IconName, Item, ItemGroup, ItemSize, Label, Menu, MenuItem, SourceMark,
+    Tag, TagVariant,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, Window, div};
@@ -559,6 +560,7 @@ impl SettingsPageView {
                         .into(),
                         None => feed_about(feed, label),
                     };
+                    let experimental = known.and_then(|kind| kind.experimental);
                     let name = feed_name(feed);
                     let row = Item::new(eid("feed", &feed.id)).size(ItemSize::Sm).title(name.clone());
                     let row = match errors.get(&feed.id) {
@@ -567,7 +569,18 @@ impl SettingsPageView {
                             error.clone().into(),
                             cx,
                         )),
-                        None => row.description(about),
+                        None => row.description(match experimental {
+                            Some(why) => format!("{about} · {why}").into(),
+                            None => about,
+                        }),
+                    };
+                    let row = match experimental {
+                        Some(_) => row.action(
+                            Tag::new(eid("feed-experimental", &feed.id), text("settings.feed.experimental"))
+                                .variant(TagVariant::Warning)
+                                .size(ControlSize::Sm),
+                        ),
+                        None => row,
                     };
                     let menu = {
                         let (settings, feed) = (self.settings.clone(), feed.id.clone());

@@ -118,18 +118,21 @@ impl SourceKind for FakeKind {
                 label: "Notifications",
                 board: false,
                 event: true,
+                experimental: None,
             },
             FeedKind {
                 id: "search",
                 label: "A search",
                 board: false,
                 event: false,
+                experimental: None,
             },
             FeedKind {
                 id: "board",
                 label: "A board",
                 board: true,
                 event: false,
+                experimental: None,
             },
         ]
     }

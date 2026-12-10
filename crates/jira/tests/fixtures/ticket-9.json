@@ -1,0 +1,9 @@
+{ "key": "OCPBUGS-9", "fields": {
+  "summary": "Dark mode toggle",
+  "status": { "name": "In Progress", "statusCategory": { "key": "indeterminate" } },
+  "issuetype": { "name": "Story" },
+  "reporter": { "displayName": "Sam" },
+  "created": "2026-11-20T09:00:00.000+0000",
+  "updated": "2026-12-09T09:00:00.000+0000",
+  "labels": []
+} }

@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use gargouille_engine::{NewFeed, SourcesFile};
 use gargouille_source::{ConnectionConfig, FeedKind, SourceKind};
-use gargouille_ui::tokens::Space;
+use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     Dialog, Field, IndexPath, Input, InputState, SearchableListItem, SearchableVec, Select, SelectEvent, SelectState,
-    Toggle, ToggleGroup, close_dialog, open_dialog,
+    Tag, TagVariant, Toggle, ToggleGroup, close_dialog, open_dialog,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, WeakEntity, Window};
+use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, WeakEntity, Window, div};
 
 use super::layout::{column, field_row};
 use super::{Check, Settings, host};
@@ -22,6 +22,8 @@ use crate::{Setup, text};
 pub(super) struct Choice {
     value: SharedString,
     title: SharedString,
+    /// Marked experimental: it rests on what its source does not promise to keep.
+    experimental: bool,
 }
 
 impl SearchableListItem for Choice {
@@ -33,6 +35,22 @@ impl SearchableListItem for Choice {
 
     fn value(&self) -> &SharedString {
         &self.value
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(Space::Sm)
+            .child(self.title.clone())
+            .children(self.experimental.then(|| {
+                Tag::new(
+                    format!("feed-kind-experimental-{}", self.value),
+                    text("settings.feed.experimental"),
+                )
+                .variant(TagVariant::Warning)
+                .size(ControlSize::Sm)
+            }))
     }
 }
 
@@ -111,9 +129,8 @@ impl FeedForm {
 
     /// The connection's kinds of feed that go where `events` says.
     fn kinds(&self, events: bool) -> Vec<&'static FeedKind> {
-        self.source_kind()
-            .map_or(&[][..], |kind| kind.feed_kinds())
-            .iter()
+        offered(self.source_kind(), &self.connection)
+            .into_iter()
             .filter(|kind| kind.event == events)
             .collect()
     }
@@ -134,6 +151,16 @@ impl FeedForm {
 
     fn selected_kind(&self, cx: &App) -> Option<SharedString> {
         self.kind.read(cx).selected_value().cloned()
+    }
+
+    /// Why the chosen feed kind is experimental, when it is.
+    fn experimental(&self, cx: &App) -> Option<&'static str> {
+        let feed = self.selected_kind(cx)?;
+        self.source_kind()?
+            .feed_kinds()
+            .iter()
+            .find(|kind| kind.id == feed.as_ref())?
+            .experimental
     }
 
     /// One field per setting of the chosen feed kind.
@@ -212,10 +239,11 @@ pub fn add_feed(settings: &Entity<Settings>, id: &str, window: &mut Window, cx: 
         (Arc::clone(settings.setup()), settings.connection(id).cloned(), login)
     };
     let Some(connection) = connection else { return };
-    let all = setup.kind(&connection.kind).map_or(&[][..], |kind| kind.feed_kinds());
-    // The notifications first, when the kind has some.
-    let events = all.iter().any(|kind| kind.event);
-    let kinds: Vec<&FeedKind> = all.iter().filter(|kind| kind.event == events).collect();
+    let all = offered(setup.kind(&connection.kind), &connection);
+    // The notifications first, when the kind has some documented ones (an experimental kind is
+    // never what the dialog opens on).
+    let events = all.iter().any(|kind| kind.event && kind.experimental.is_none()) || all.iter().all(|kind| kind.event);
+    let kinds: Vec<&FeedKind> = all.into_iter().filter(|kind| kind.event == events).collect();
     let kind = cx.new(|cx| SelectState::new(SearchableVec::new(choices(&kinds)), Some(IndexPath::new(0)), window, cx));
     let name = cx.new(|cx| InputState::new(window, cx));
     let host = host(&connection.url);
@@ -277,6 +305,18 @@ fn choices(kinds: &[&FeedKind]) -> Vec<Choice> {
         .map(|feed| Choice {
             value: feed.id.into(),
             title: feed.label.into(),
+            experimental: feed.experimental.is_some(),
+        })
+        .collect()
+}
+
+/// The kinds of feed `connection` can read (Jira's notifications need Jira Cloud and an account).
+fn offered(kind: Option<&Arc<dyn SourceKind>>, connection: &ConnectionConfig) -> Vec<&'static FeedKind> {
+    kind.into_iter()
+        .flat_map(|kind| {
+            kind.feed_kinds()
+                .iter()
+                .filter(|feed| kind.offers_feed(feed.id, connection))
         })
         .collect()
 }
@@ -357,13 +397,17 @@ fn render_form(form: &Entity<FeedForm>, cx: &App) -> AnyElement {
                 .description(goes)
                 .control(goes_toggles(form, state)),
         )
-        .child(
-            Field::new("feed-kind-field", text("settings.feed.kind")).control(Select::new(
+        .child({
+            let field = Field::new("feed-kind-field", text("settings.feed.kind")).control(Select::new(
                 "feed-kind",
                 &state.kind,
                 text("settings.feed.kind"),
-            )),
-        )
+            ));
+            match state.experimental(cx) {
+                Some(why) => field.description(why),
+                None => field,
+            }
+        })
         .child(
             Field::new("feed-name-field", text("settings.feed.name"))
                 .error(state.name_error.clone().or_else(|| state.error.clone()))

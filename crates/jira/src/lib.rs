@@ -1,6 +1,6 @@
-//! Jira, Cloud or Server and Data Center, as a source kind: JQL and saved-filter feeds, ticket
-//! details as sections, a comment posted with an account. Public projects work without an account
-//! (`auth = "none"`).
+//! Jira, Cloud or Server and Data Center, as a source kind: JQL, saved-filter and board feeds, the
+//! notifications (the bell, Jira Cloud with an account, experimental), ticket details as sections,
+//! a comment posted with an account. Public projects work without an account (`auth = "none"`).
 //!
 //! Cloud (`*.atlassian.net`) speaks REST v3 and authenticates with an email and an API token
 //! (`email` on the connection); Server and Data Center speak v2 and take a personal access token.
@@ -8,6 +8,7 @@
 mod api;
 mod details;
 mod feeds;
+mod notifications;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -84,18 +85,29 @@ impl SourceKind for Jira {
                 label: "A JQL query",
                 board: false,
                 event: false,
+                experimental: None,
             },
             FeedKind {
                 id: feeds::FILTER,
                 label: "A saved filter",
                 board: false,
                 event: false,
+                experimental: None,
             },
             FeedKind {
                 id: feeds::BOARD,
                 label: "A board",
                 board: true,
                 event: false,
+                experimental: None,
+            },
+            // Last: the settings choose the first, and this one may stop working.
+            FeedKind {
+                id: notifications::FEED,
+                label: "Notifications",
+                board: false,
+                event: true,
+                experimental: Some(notifications::EXPERIMENTAL),
             },
         ]
     }
@@ -108,6 +120,12 @@ impl SourceKind for Jira {
     fn connection_options(&self) -> &'static [&'static str] {
         // The Atlassian account a Jira Cloud token belongs to.
         &["email"]
+    }
+
+    /// The notifications feed is Jira Cloud's, and the account's: not a public connection's.
+    fn offers_feed(&self, feed: &str, connection: &ConnectionConfig) -> bool {
+        feed != notifications::FEED
+            || (connection.auth == Auth::Token && site(&connection.url).is_some_and(|site| api(&site) == Api::Cloud))
     }
 
     fn feed_options(&self, feed: &str) -> &'static [&'static str] {
@@ -126,15 +144,7 @@ impl SourceKind for Jira {
                 connection.url
             ))
         })?;
-        let api = if site
-            .split('/')
-            .next()
-            .is_some_and(|host| host.ends_with(".atlassian.net"))
-        {
-            Api::Cloud
-        } else {
-            Api::Server
-        };
+        let api = api(&site);
         let email = connection.options.get("email").and_then(serde_json::Value::as_str);
         let token = |usage| -> Result<Option<Authorization>> {
             if connection.auth == Auth::None {
@@ -193,6 +203,8 @@ pub struct JiraConnector {
     write: Arc<dyn Transport>,
     /// The account's id (Cloud) or name (Server), asked once.
     me: Mutex<Option<String>>,
+    /// The site's cloud id, for the notifications feed: asked once.
+    cloud_id: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for JiraConnector {
@@ -227,6 +239,7 @@ impl JiraConnector {
             read,
             write,
             me: Mutex::default(),
+            cloud_id: Mutex::default(),
         }
     }
 
@@ -412,6 +425,19 @@ fn is_key(text: &str) -> bool {
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
         && !number.is_empty()
         && number.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The API a site speaks: Jira Cloud's sites are `*.atlassian.net`.
+fn api(site: &str) -> Api {
+    if site
+        .split('/')
+        .next()
+        .is_some_and(|host| host.ends_with(".atlassian.net"))
+    {
+        Api::Cloud
+    } else {
+        Api::Server
+    }
 }
 
 /// The host, and the path Jira is served under, of an `https://` connection URL, the host in

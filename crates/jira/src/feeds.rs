@@ -25,6 +25,9 @@ pub(crate) async fn poll(
     state: &FeedState,
     report: &dyn PollReport,
 ) -> Result<Poll> {
+    if feed.kind == crate::notifications::FEED {
+        return crate::notifications::poll(connector, state, report).await;
+    }
     let me = connector.me().await?;
     let board = feed.kind == BOARD;
     let entry = |position: usize, issue: api::Issue| entry(connector, me.as_deref(), board, position, issue);
@@ -210,15 +213,20 @@ async fn board_cards(
 
 /// Ticket `key` (`OCPBUGS-7`), read with the fields a feed reads; `None` when it is not there.
 pub(crate) async fn ticket(connector: &JiraConnector, key: &str) -> Result<Option<Item>> {
+    Ok(issue(connector, key).await?.map(|issue| item(connector, issue)))
+}
+
+/// Ticket `key` as Jira gives it, with the fields a feed reads; `None` when it is not there.
+pub(crate) async fn issue(connector: &JiraConnector, key: &str) -> Result<Option<api::Issue>> {
     let request = Request::get(format!("/issue/{key}")).query("fields", FIELDS);
     match connector.read.send(request).await {
-        Ok(response) => Ok(Some(item(connector, response.json()?))),
+        Ok(response) => Ok(Some(response.json()?)),
         Err(Error::NotFound) => Ok(None),
         Err(error) => Err(error),
     }
 }
 
-fn item(connector: &JiraConnector, issue: api::Issue) -> Item {
+pub(crate) fn item(connector: &JiraConnector, issue: api::Issue) -> Item {
     let fields = issue.fields;
     let state = match fields
         .status

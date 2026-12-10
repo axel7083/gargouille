@@ -850,6 +850,8 @@ settings.feed.goes.list.description:
   en: "Shown in Views, never in the inbox."
 settings.feed.kind:
   en: What to read
+settings.feed.experimental:
+  en: Experimental
 settings.feed.name:
   en: Name
 settings.feed.about.days:

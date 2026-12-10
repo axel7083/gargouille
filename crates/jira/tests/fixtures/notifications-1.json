@@ -1,0 +1,29 @@
+{ "data": { "notifications": { "notificationFeed": {
+  "nodes": [
+    { "groupSize": 2, "headNotification": {
+      "notificationId": "n-1", "category": "direct", "readState": "unread",
+      "timestamp": "2026-12-09T10:00:00.000Z",
+      "content": { "type": "mentioned", "message": "Rae mentioned you",
+        "url": "https://acme.atlassian.net/browse/OCPBUGS-12?focusedCommentId=10001",
+        "actor": { "displayName": "Rae" }, "entity": { "title": "Console crashes on login" } } } },
+    { "groupSize": 1, "headNotification": {
+      "notificationId": "n-2", "category": "watching", "readState": "read",
+      "timestamp": "2026-12-09T09:00:00.000Z",
+      "content": { "type": "updated", "message": "Sam updated a story",
+        "url": "https://acme.atlassian.net/browse/OCPBUGS-9",
+        "actor": { "displayName": "Sam" }, "entity": { "title": "Dark mode toggle" } } } },
+    { "groupSize": 1, "headNotification": {
+      "notificationId": "n-3", "category": "direct", "readState": "unread",
+      "timestamp": "2026-12-09T08:30:00.000Z",
+      "content": { "type": "mentioned", "message": "Rae mentioned you",
+        "url": "https://other.atlassian.net/browse/WEB-4",
+        "actor": { "displayName": "Rae" }, "entity": { "title": "Another site" } } } },
+    { "groupSize": 1, "headNotification": {
+      "notificationId": "n-4", "category": "direct", "readState": "unread",
+      "timestamp": "2026-12-09T08:00:00.000Z",
+      "content": { "type": "mentioned", "message": "Rae mentioned you on a page",
+        "url": "https://acme.atlassian.net/wiki/spaces/DOCS/pages/1",
+        "actor": { "displayName": "Rae" }, "entity": { "title": "A wiki page" } } } }
+  ],
+  "pageInfo": { "hasNextPage": true, "endCursor": "cursor-2" }
+} } } }

@@ -14,6 +14,23 @@ use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 /// Follows [shadcn-svelte's select](https://www.shadcn-svelte.com/docs/components/select). Its
 /// items and choice live in a [`SelectState`]; every choice in a menu of the app is this one, so
 /// they all look and behave the same.
+///
+/// Grouped, its items are a [`SearchableVec`](crate::SearchableVec) of
+/// [`SelectGroup`](crate::SelectGroup)s: each group's title heads its items and is never chosen,
+/// the keyboard steps over it, and a search hides the groups with no match.
+///
+/// ```ignore
+/// SelectState::new(
+///     SearchableVec::new(vec![
+///         SelectGroup::new("Acme LiteLLM").items(["claude-haiku-5-5", "gpt-5.4-mini"]),
+///         SelectGroup::new("Ollama").items(["qwen3"]),
+///     ]),
+///     None,
+///     window,
+///     cx,
+/// )
+/// .searchable(true)
+/// ```
 #[derive(IntoElement)]
 pub struct Select<D: SearchableListDelegate + 'static> {
     style: StyleRefinement,

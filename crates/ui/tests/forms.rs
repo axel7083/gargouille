@@ -199,3 +199,51 @@ fn a_radio_says_its_description(cx: &mut TestAppContext) {
         assert!(painted.iter().any(|text| text == "Without git."), "{painted:?}");
     });
 }
+
+/// Models grouped by provider, with only `gargouille_ui`'s types.
+struct Models {
+    state: gpui_kit::Entity<
+        gargouille_ui::SelectState<gargouille_ui::SearchableVec<gargouille_ui::SelectGroup<&'static str>>>,
+    >,
+}
+
+impl Render for Models {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(Width::ListPane)
+            .child(gargouille_ui::Select::new("models", &self.state, "Model"))
+    }
+}
+
+#[gpui_kit::test]
+fn a_grouped_select_chooses_across_groups(cx: &mut TestAppContext) {
+    use gargouille_ui::{IndexPath, SearchableVec, SelectGroup, SelectState};
+    init(cx);
+    let (models, cx) = cx.add_window_view(|window, cx| Models {
+        state: cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(vec![
+                    SelectGroup::new("Acme LiteLLM").items(["claude-haiku-5-5", "gpt-5.4-mini"]),
+                    SelectGroup::new("Ollama").items(["qwen3", "llama4"]),
+                ]),
+                Some(IndexPath::default().section(1)),
+                window,
+                cx,
+            )
+            .searchable(true)
+        }),
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let select = window.find("models");
+        assert_eq!(select.label(), Some("Model"));
+        let state = models.read(cx).state.clone();
+        assert_eq!(
+            state.read(cx).selected_value(),
+            Some(&"qwen3"),
+            "the second group's first"
+        );
+        state.update(cx, |state, cx| state.set_selected_value(&"llama4", window, cx));
+        assert_eq!(state.read(cx).selected_index(cx), Some(IndexPath::new(1).section(1)));
+    });
+}

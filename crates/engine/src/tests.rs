@@ -693,6 +693,32 @@ fn last_poll(engine: &Engine) -> u64 {
     engine.status().borrow().feeds.get("inbox").map_or(0, |feed| feed.polls)
 }
 
+/// A restart reads no feed before its next read is due (a change in the settings restarts the
+/// engine: it must not read every feed again at once); asked, it reads at once.
+#[test]
+fn a_restart_waits_for_each_feeds_next_read_and_a_sync_asked_reads_at_once() {
+    let dir = TempDir::new();
+    let first = Arc::new(Script::default());
+    let engine = start(&dir, &first);
+    polled_after(&engine, 0);
+    drop(engine);
+
+    let second = Arc::new(Script::default());
+    let engine = start(&dir, &second);
+    std::thread::sleep(Duration::from_millis(300));
+    let status = engine.status().borrow().feeds.get("inbox").cloned().unwrap_or_default();
+    assert_eq!(status.polls, 0, "not read again: its next read is an hour away");
+    assert!(
+        status
+            .next_poll_at
+            .is_some_and(|at| at.0 > Timestamp::now().0 + 3_000_000),
+        "it says when it is read next"
+    );
+
+    engine.sync_now();
+    polled_after(&engine, 0);
+}
+
 #[test]
 fn a_new_needs_me_item_is_notified_once() {
     let dir = TempDir::new();

@@ -159,9 +159,10 @@ fn each_list_feed_is_a_view_of_its_own() {
     put(
         &engine,
         "mine",
+        // The older first: the view orders them.
         &[
-            entry(2, Reason::Watching, Timestamp(20)),
             entry(1, Reason::Watching, Timestamp(10)),
+            entry(2, Reason::Watching, Timestamp(20)),
         ],
     );
     put(&engine, "inbox", &[entry(9, Reason::Mention, Timestamp(90))]);

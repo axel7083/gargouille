@@ -686,6 +686,9 @@ fn chat_completion(content: &str) -> String {
     )
 }
 
+/// `providers.toml` with the local model (no key), giving it nothing to do.
+const LOCAL_PROVIDER: &str = "version = 1\n\n[[provider]]\nid = \"local\"\nname = \"Local\"\nurl = \"http://localhost:11434\"\nforms = [\"openai\"]\n";
+
 /// `providers.toml` giving briefs to the local model (no key).
 const BRIEF_PROVIDERS: &str = "version = 1\n\n[[provider]]\nid = \"local\"\nname = \"Local\"\nurl = \"http://localhost:11434\"\nforms = [\"openai\"]\n\n[models]\nbrief = { provider = \"local\", model = \"small\" }\n";
 
@@ -6770,8 +6773,131 @@ fn without_a_provider_the_tab_says_so_and_offers_to_add_one(cx: &mut TestAppCont
             Some("No AI provider. Agents use their own sign-in; briefs and suggestions are off.")
         );
         assert!(window.try_find("add-provider").is_some());
+        // No model to choose: the briefs' section says what one would do.
+        assert_eq!(window.find("brief-model-select").label(), Some("Model"));
+        assert_eq!(window.find("brief-model-select").value(), Some("No provider"));
+        assert_eq!(window.find("brief-model-select").disabled(), Some(true));
+        let text = painted(window);
+        assert!(text.contains("Briefs and suggestions"), "{text}");
     })
     .unwrap();
+}
+
+/// Opens select `id`, moves `by` options from the one chosen (down, or up when negative) and
+/// confirms it, as the keyboard does.
+fn choose_option(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, by: isize) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.within(id.to_owned()).click("input", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.find(id.to_owned()).expanded() == Some(true)
+    });
+    cx.update_window(window, |_, window, cx| {
+        for _ in 0..by.unsigned_abs() {
+            window.press(if by < 0 { "up" } else { "down" }, cx);
+        }
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_model_chosen_for_the_briefs_is_written_and_its_provider_says_so(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let path = write_providers(&dir, &setup.vault);
+    let (window, _) = open_settings(cx, setup);
+    open_providers(cx, window);
+    wait_until(cx, window, |window, _| {
+        provider_about(window, "acme").contains("models") && provider_about(window, "local").contains("model")
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("brief-model-select").label(), Some("Model"));
+        assert_eq!(said(window, "provider-used-local").as_deref(), Some("Not used"));
+    })
+    .unwrap();
+
+    // The models each provider lists, by provider, in the forms' order: None, Acme gateway's
+    // claude-a, claude-b (Anthropic), a, b, c (OpenAI), then Local models' small.
+    choose_option(cx, window, "brief-model-select", 6);
+    wait_until(cx, window, |window, _| {
+        said(window, "provider-used-local").as_deref() == Some("Briefs")
+    });
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.starts_with("# Mine.\nversion = 1\n"),
+        "the file is changed in place: {text}"
+    );
+    assert!(
+        text.ends_with("[models]\ndefault = { provider = \"local\", model = \"small\", form = \"openai\" }\n"),
+        "{text}"
+    );
+    assert!(!text.contains(FAKE_KEY), "never a key");
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(said(window, "provider-used-acme").as_deref(), Some("Not used"));
+    })
+    .unwrap();
+
+    // Another one, then none.
+    choose_option(cx, window, "brief-model-select", -4);
+    wait_until(cx, window, |window, _| {
+        said(window, "provider-used-acme").as_deref() == Some("Briefs")
+            && said(window, "provider-used-local").as_deref() == Some("Not used")
+    });
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.ends_with("[models]\ndefault = { provider = \"acme\", model = \"claude-b\", form = \"anthropic\" }\n"),
+        "{text}"
+    );
+    choose_option(cx, window, "brief-model-select", -2);
+    wait_until(cx, window, |window, _| {
+        said(window, "provider-used-acme").as_deref() == Some("Not used")
+    });
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("[models]"), "{text}");
+}
+
+#[gpui_kit::test]
+fn a_model_chosen_sorts_the_inbox_by_the_agent_without_a_restart(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), LOCAL_PROVIDER).unwrap();
+    *fake.entries.lock().unwrap() = vec![
+        entry(1, Reason::ReviewRequested),
+        entry(2, Reason::Mention),
+        entry(3, Reason::Subscribed),
+        entry(4, Reason::Author),
+    ];
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    let handled = child("inbox-group-handled", "header");
+    assert!(!shown(cx, window, handled.clone()), "the rules sort it");
+    let started = engine_of(cx, &workspace);
+
+    let engine = engine(cx, &workspace);
+    let local = gargouille_engine::ModelChoice {
+        provider: "local".into(),
+        model: "small".into(),
+        form: None,
+        max_tokens: None,
+    };
+    futures::executor::block_on(engine.set_model(None, Some(local))).unwrap();
+    let mut sorted = false;
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if shown(cx, window, handled.clone()) && groups_named(cx, window, &["handled"])[0].2 == "2" {
+            sorted = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(sorted, "the agent never sorted the inbox");
+    assert_eq!(engine_of(cx, &workspace), started, "the same engine");
+
+    futures::executor::block_on(engine.set_model(None, None)).unwrap();
+    wait_until(cx, window, |window, _| window.try_find(handled.clone()).is_none());
 }
 
 #[gpui_kit::test]

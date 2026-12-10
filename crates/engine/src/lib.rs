@@ -1014,6 +1014,20 @@ impl Engine {
         self.spawn(move |shared| Box::pin(providers::test_new(shared, url, key)))
     }
 
+    /// The models of Gargouille's own calls, as `providers.toml`'s `[models]` says. Read anew at
+    /// each call.
+    pub fn models(&self) -> Handle<Models> {
+        self.spawn(move |shared| Box::pin(async move { Ok(providers::config(&shared).await?.models) }))
+    }
+
+    /// Sets the model of `role`'s calls (none: the default, which every role without its own
+    /// takes) in `providers.toml`'s `[models]` to `choice`, or removes it (none); the rest of the
+    /// file stays. Briefs follow at once: a round runs, and a [`Changed::Models`] change is
+    /// published. [`Error::UnknownProvider`] when `choice`'s provider is not in the file.
+    pub fn set_model(&self, role: Option<Role>, choice: Option<ModelChoice>) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(providers::set_model(shared, role, choice)))
+    }
+
     /// The model `role`'s calls go to (its own, or the default of `providers.toml`'s `[models]`);
     /// none when they are off. Read anew at each call.
     pub fn model(&self, role: Role) -> Handle<Option<ModelChoice>> {

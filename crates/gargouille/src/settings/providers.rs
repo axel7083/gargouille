@@ -3,16 +3,18 @@
 //! with how many models); adding and editing one in a dialog, testing it before; removing one.
 //! Every change goes through the engine, which keeps the file and the keychain together.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gargouille_engine::{
-    ApiForm, ApiKey, ConfiguredProvider, Engine, FormTest, KeyChange, NewProvider, ProviderTest, normalize_url,
+    ApiForm, ApiKey, ConfiguredProvider, Engine, FormTest, KeyChange, ModelChoice, NewProvider, ProviderTest, Role,
+    normalize_url,
 };
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
     AlertDialog, AlertVariant, Button, Checkbox, Dialog, Field, IconName, Input, InputEvent, InputState, Label,
-    Notification, close_dialog, open_alert_dialog, open_dialog, push_notification,
+    Notification, SearchableListItem, close_dialog, open_alert_dialog, open_dialog, push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -102,6 +104,87 @@ pub(super) fn endpoint(url: &str) -> String {
     rest.trim_end_matches('/').to_owned()
 }
 
+/// A model the briefs' select offers: "Acme gateway · claude-b"; or none, "None".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ModelOption {
+    title: SharedString,
+    choice: Option<ModelChoice>,
+}
+
+impl SearchableListItem for ModelOption {
+    type Value = Option<ModelChoice>;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.choice
+    }
+}
+
+/// Whether `a` and `b` are the same model of the same provider (the form and the tokens aside).
+pub(super) fn same_model(a: Option<&ModelChoice>, b: Option<&ModelChoice>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.provider == b.provider && a.model == b.model,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// What the briefs' select offers: none first, then each provider's models, in the providers'
+/// order, as its last test listed them form by form (a model listed in two forms once, in the
+/// first); `chosen` among them even when no test lists it. Also the option to show as chosen.
+pub(super) fn model_options(
+    providers: &[ConfiguredProvider],
+    checks: &HashMap<String, ProviderCheck>,
+    chosen: Option<&ModelChoice>,
+) -> (Vec<ModelOption>, Option<ModelChoice>) {
+    if providers.is_empty() {
+        // Nothing to choose from: the select says so.
+        return (Vec::new(), None);
+    }
+    let mut options = vec![ModelOption {
+        title: text("settings.providers.model.none"),
+        choice: None,
+    }];
+    let mut shown = None;
+    for configured in providers {
+        let provider = &configured.provider;
+        let mut listed: Vec<ModelChoice> = Vec::new();
+        if let Some(ProviderCheck::Tested(test)) = checks.get(&provider.id) {
+            for form in SHOWN_FORMS {
+                let FormTest::Speaks { models: found } = test.form(form) else {
+                    continue;
+                };
+                for model in found {
+                    if !listed.iter().any(|listed| listed.model == *model) {
+                        listed.push(ModelChoice {
+                            provider: provider.id.clone(),
+                            model: model.clone(),
+                            form: Some(form),
+                            max_tokens: None,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(chosen) = chosen.filter(|chosen| chosen.provider == provider.id) {
+            match listed.iter().position(|listed| same_model(Some(listed), Some(chosen))) {
+                // As written: choosing it again writes nothing.
+                Some(at) => listed[at] = chosen.clone(),
+                None => listed.push(chosen.clone()),
+            }
+            shown = Some(chosen.clone());
+        }
+        options.extend(listed.into_iter().map(|choice| ModelOption {
+            title: format!("{} · {}", provider.name, choice.model).into(),
+            choice: Some(choice),
+        }));
+    }
+    (options, shown)
+}
+
 impl Settings {
     /// The AI providers as the running engine read them, or why they could not be; `None` until
     /// it answered.
@@ -128,10 +211,16 @@ impl Settings {
     /// is tested once they are listed.
     fn list_providers(&mut self, cx: &mut Context<Self>) {
         let Some((engine, _)) = &self.engine else { return };
-        let call = engine.providers();
+        let (call, models) = (engine.providers(), engine.models());
         self.listing_providers = Some(cx.spawn(async move |settings, cx| {
             let listed = call.await.map_err(|error| SharedString::from(error.to_string()));
+            let models = models.await;
             let _ = settings.update(cx, |settings, cx| {
+                match models {
+                    Ok(models) => settings.models = models,
+                    // The providers say why the file cannot be read.
+                    Err(error) => tracing::warn!("cannot read the models of providers.toml: {error}"),
+                }
                 let untested: Vec<String> = listed.as_ref().map_or_else(
                     |_| Vec::new(),
                     |providers| {
@@ -162,6 +251,66 @@ impl Settings {
         if shows && self.providers.is_none() && self.listing_providers.is_none() {
             self.list_providers(cx);
         }
+    }
+
+    /// The model writing the briefs, the suggested actions and the next prompts: the default of
+    /// `providers.toml`'s `[models]`, or the one being written.
+    pub(super) fn own_model(&self) -> Option<&ModelChoice> {
+        match &self.choosing_model {
+            Some((choice, _)) => choice.as_ref(),
+            None => self.models.default.as_ref(),
+        }
+    }
+
+    /// What uses provider `id`: the briefs, when their model is one of its; the agents reaching
+    /// their model through it.
+    pub(super) fn provider_users(&self, id: &str) -> Vec<String> {
+        // The briefs take the default being written, unless they have a model of their own.
+        let brief = match &self.choosing_model {
+            Some((choice, _))
+                if !self.models.roles.contains_key(&Role::Brief) && !self.models.off.contains(&Role::Brief) =>
+            {
+                choice.as_ref()
+            }
+            _ => self.models.for_role(Role::Brief),
+        };
+        let briefs = brief
+            .filter(|choice| choice.provider == id)
+            .map(|_| text("settings.provider.used.briefs").to_string());
+        briefs
+            .into_iter()
+            .chain(
+                self.agents()
+                    .iter()
+                    .filter(|agent| agent.provider.as_deref() == Some(id))
+                    .map(|agent| agent.name.clone()),
+            )
+            .collect()
+    }
+
+    /// Sets the model of Gargouille's own calls (`[models]`'s default, which the briefs, the
+    /// suggested actions and the next prompts take) to `choice`, or removes it (none), through
+    /// the engine: the briefs follow at once.
+    pub(super) fn choose_model(&mut self, choice: Option<ModelChoice>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((engine, _)) = &self.engine else { return };
+        let call = engine.set_model(None, choice.clone());
+        let task = cx.spawn_in(window, async move |settings, cx| {
+            let written = call.await;
+            let _ = settings.update_in(cx, |settings, window, cx| {
+                settings.choosing_model = None;
+                if let Err(error) = written {
+                    push_notification(
+                        window,
+                        cx,
+                        Notification::new(AlertVariant::Destructive, error.to_string()),
+                    );
+                }
+                settings.list_providers(cx);
+                cx.notify();
+            });
+        });
+        self.choosing_model = Some((choice, task));
+        cx.notify();
     }
 
     /// Tests provider `id` with its stored key: the "Test connection". The forms it found are

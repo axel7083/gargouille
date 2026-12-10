@@ -30,6 +30,8 @@ pub struct SettingsPageView {
     _settings: Subscription,
     /// The Notifications page follows what runs: its settings, what the desktop allows.
     _background: Option<Subscription>,
+    /// The AI providers' page: the select of the briefs' model, made at its first frame.
+    pub(super) model_select: Option<super::providers_page::ModelSelect>,
 }
 
 impl std::fmt::Debug for SettingsPageView {
@@ -54,6 +56,7 @@ impl SettingsPageView {
             open,
             _settings: observe,
             _background: background,
+            model_select: None,
         }
     }
 }
@@ -589,7 +592,10 @@ impl SettingsPageView {
 }
 
 impl Render for SettingsPageView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.page == SettingsPage::Section(Section::Providers) {
+            self.follow_models(window, cx);
+        }
         let settings = self.settings.clone();
         let settings = settings.read(cx);
         let content = match &self.page {

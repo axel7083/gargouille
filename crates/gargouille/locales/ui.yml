@@ -1048,6 +1048,18 @@ settings.provider.no_key:
   en: no key
 settings.provider.not_used:
   en: Not used
+settings.provider.used.briefs:
+  en: Briefs
+settings.providers.own:
+  en: Briefs and suggestions
+settings.providers.model:
+  en: Model
+settings.providers.model.description:
+  en: Writes the briefs, the suggested actions and the next prompts. Without one, only the rules sort the inbox.
+settings.providers.model.none:
+  en: None
+settings.providers.model.no_provider:
+  en: No provider
 settings.provider.testing:
   en: testing…
 settings.provider.more:

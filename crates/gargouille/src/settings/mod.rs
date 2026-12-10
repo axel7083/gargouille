@@ -23,7 +23,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gargouille_engine::{
-    AgentsConfig, ConfiguredProvider, ConnectionCheck, ConnectionStatus, Engine, SourcesConfig, SourcesFile, account,
+    AgentsConfig, ConfiguredProvider, ConnectionCheck, ConnectionStatus, Engine, ModelChoice, Models, SourcesConfig,
+    SourcesFile, account,
 };
 use gargouille_model::Timestamp;
 use gargouille_source::{Auth, ConnectionConfig, FeedConfig, TokenUse};
@@ -186,6 +187,11 @@ pub struct Settings {
     provider_testing: HashMap<String, Task<()>>,
     /// Removing a provider.
     removing_provider: Option<Task<()>>,
+    /// The models of Gargouille's own calls (`providers.toml`'s `[models]`), as the running
+    /// engine read them with the providers.
+    models: Models,
+    /// The model of the briefs being written, and its writing.
+    choosing_model: Option<(Option<ModelChoice>, Task<()>)>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -220,6 +226,8 @@ impl Settings {
             provider_checks: HashMap::new(),
             provider_testing: HashMap::new(),
             removing_provider: None,
+            models: Models::default(),
+            choosing_model: None,
         };
         settings.reload(cx);
         settings
@@ -241,6 +249,8 @@ impl Settings {
         self.provider_testing.clear();
         // A removal the old engine did not finish says nothing: it stopped with it.
         self.removing_provider = None;
+        self.models = Models::default();
+        self.choosing_model = None;
         cx.notify();
     }
 

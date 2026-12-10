@@ -79,7 +79,7 @@ async fn run_details(shared: Arc<Shared>) {
         }
         details::round(&shared, Instant::now()).await;
         // Briefed in their own task: a model's answer never holds the next round of details.
-        shared.briefs_wake.notify_one();
+        briefs::inbox_changed(&shared);
     }
 }
 

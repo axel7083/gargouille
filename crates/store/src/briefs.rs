@@ -1,4 +1,4 @@
-//! Briefs and their outcomes (migration 10, `sql/user/0010.sql`). A new brief of an item is added
+//! Briefs and their outcomes (migration 10, `sql/user/0010.sql`; failed calls in a row, 13). A new brief of an item is added
 //! when what it is asked from changes; the latest is the item's brief. A brief replaced with no
 //! outcome is recorded as ignored. [`Writer::prune_briefs`] removes the earlier ones the eval sets
 //! will not need.
@@ -33,6 +33,8 @@ pub struct NewBrief {
     pub failure: Option<String>,
     /// What the guard or the call said.
     pub rejected: Option<String>,
+    /// How many calls failed in a row (`failure` is `call`), asked from the same fingerprint.
+    pub call_failures: u32,
     /// When it was written.
     pub at: Timestamp,
 }
@@ -79,6 +81,8 @@ pub struct BriefRow {
     pub failure: Option<String>,
     /// What the guard or the call said.
     pub rejected: Option<String>,
+    /// How many calls failed in a row (`failure` is `call`), asked from the same fingerprint.
+    pub call_failures: u32,
     /// When it was written.
     pub at: Timestamp,
 }
@@ -99,7 +103,7 @@ pub struct OutcomeRow {
 }
 
 const COLUMNS: &str = "id, item, version, fingerprint, rule, grp, actions, title, body, why, prompt_version, provider,
-  model, call, failure, rejected, at";
+  model, call, failure, rejected, at, call_failures";
 
 fn brief_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BriefRow> {
     let title: Option<String> = row.get(7)?;
@@ -131,6 +135,7 @@ fn brief_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BriefRow> {
         failure: row.get(14)?,
         rejected: row.get(15)?,
         at: Timestamp(row.get(16)?),
+        call_failures: row.get(17)?,
     })
 }
 
@@ -162,8 +167,8 @@ impl Writer<'_> {
         let written = brief.written.as_ref();
         self.transaction.execute(
             "INSERT INTO briefs (item, version, fingerprint, rule, grp, actions, title, body, why, prompt_version,
-               provider, model, call, failure, rejected, at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+               provider, model, call, failure, rejected, at, call_failures)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 item,
                 brief.version.0,
@@ -181,6 +186,7 @@ impl Writer<'_> {
                 brief.failure,
                 brief.rejected,
                 brief.at.0,
+                brief.call_failures,
             ],
         )?;
         let id = self.transaction.last_insert_rowid();

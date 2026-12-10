@@ -932,8 +932,14 @@ status.briefs.failed.one:
   en: 1 brief failed
 status.briefs.failed.other:
   en: "%{count} briefs failed"
+status.briefs.failed_spent:
+  en: "%{failed} · no brief calls left today"
+status.briefs.spent:
+  en: No brief calls left today
 status.briefs.retry:
-  en: Retry
+  en: Retry briefs
+status.briefs.retry_tooltip:
+  en: Ask the model again for the briefs that failed
 settings.section.connections:
   en: Connections
 settings.section.providers:

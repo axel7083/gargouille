@@ -410,6 +410,10 @@ pub(crate) struct Shared {
     briefs_first: std::sync::Mutex<Option<ItemKey>>,
     /// The items whose brief failed, asked again by the next round ([`Engine::retry_briefs`]).
     briefs_retry: std::sync::Mutex<std::collections::HashSet<ItemKey>>,
+    /// Wakes the round of briefs running: an item was opened, or new ones may be due.
+    briefs_nudge: tokio::sync::Notify,
+    /// A round of details ended since the round of briefs running looked at the inbox.
+    briefs_stale: std::sync::atomic::AtomicBool,
     /// Items updated before this were known before the engine started: no notification for them.
     /// A few minutes before the start: forges stamp to the second, and their clock and ours differ.
     started_at: Timestamp,
@@ -591,6 +595,8 @@ impl Engine {
             briefs_wake: tokio::sync::Notify::new(),
             briefs_first: std::sync::Mutex::new(None),
             briefs_retry: std::sync::Mutex::new(std::collections::HashSet::new()),
+            briefs_nudge: tokio::sync::Notify::new(),
+            briefs_stale: std::sync::atomic::AtomicBool::new(false),
             started_at: Timestamp(Timestamp::now().0 - NOTIFY_GRACE_MS),
             connection_locks: std::sync::Mutex::default(),
             fetches: fetch::Fetches::default(),
@@ -744,18 +750,12 @@ impl Engine {
         self.spawn(move |shared| {
             Box::pin(async move {
                 refresh_details(&shared, key.clone()).await?;
-                // What the details say may change its brief: briefed first, in the background.
+                // What the details say may change its brief: briefed next, from them, in the
+                // background (by the round running, when one runs).
                 briefs::opened(&shared, key);
                 Ok(())
             })
         })
-    }
-
-    /// Item `key`'s brief is written next: by the round running, when it has it to write, or by
-    /// the next one, which is woken. [`refresh_details`](Self::refresh_details) does it for the
-    /// item it read.
-    pub fn brief_first(&self, key: ItemKey) {
-        briefs::opened(&self.shared, key);
     }
 
     /// Writes again the briefs the model failed to write ([`BriefsStatus::failed`]), in a round

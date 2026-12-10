@@ -237,7 +237,7 @@ fn an_answer_off_the_schema_is_no_brief_and_is_tried_again_later() {
 }
 
 #[test]
-fn a_round_calls_the_model_a_few_items_at_a_time_until_every_brief_is_written() {
+fn a_round_writes_every_brief_due_and_none_waits_while_calls_are_left() {
     let dir = TempDir::new();
     providers(&dir, MODELS);
     let provider = Arc::new(Provider::default());
@@ -252,13 +252,12 @@ fn a_round_calls_the_model_a_few_items_at_a_time_until_every_brief_is_written() 
     let engine = start(&dir, &script(&numbers, failed()), &provider);
     sync(&engine);
 
-    let written = rows(&engine)
-        .iter()
-        .filter(|row| row.brief.as_ref().is_some_and(|brief| brief.written.is_some()))
-        .count();
-    assert!(numbers.len() > crate::briefs::MAX_CALLS_PER_ROUND, "more than a batch");
-    assert_eq!(provider.anthropic.sent().len(), 6, "one round, batch after batch");
-    assert_eq!(written, 6);
+    assert_eq!(provider.anthropic.sent().len(), 6, "one round");
+    for number in numbers {
+        let stored = engine.shared.store.read(|r| r.brief(&key(number))).unwrap().unwrap();
+        assert!(stored.written.is_some(), "{number} written");
+        assert!(stored.id <= 6, "one brief row per item: none written as waiting first");
+    }
     assert_eq!(
         engine.status().borrow().briefs,
         BriefsStatus::default(),
@@ -266,8 +265,18 @@ fn a_round_calls_the_model_a_few_items_at_a_time_until_every_brief_is_written() 
     );
 }
 
-/// Six items to brief whose answers each wait for a permit; the round runs in a thread.
-fn held_round(numbers: &[u64]) -> (TempDir, Arc<Provider>, Arc<tokio::sync::Semaphore>, Arc<Engine>) {
+/// The items `numbers` to brief, whose answers each wait for a permit, `sent` brief calls already
+/// made today; the round runs in a thread.
+fn held_round(
+    numbers: &[u64],
+    sent: u64,
+) -> (
+    TempDir,
+    Arc<Provider>,
+    Arc<tokio::sync::Semaphore>,
+    Arc<Engine>,
+    Arc<Script>,
+) {
     let dir = TempDir::new();
     providers(&dir, MODELS);
     let provider = Arc::new(Provider::default());
@@ -280,10 +289,29 @@ fn held_round(numbers: &[u64]) -> (TempDir, Arc<Provider>, Arc<tokio::sync::Sema
     }
     let permits = Arc::new(tokio::sync::Semaphore::new(0));
     *provider.permits.lock().unwrap() = Some(Arc::clone(&permits));
-    let engine = Arc::new(start(&dir, &script(numbers, failed()), &provider));
+    let script = script(numbers, failed());
+    let engine = Arc::new(start(&dir, &script, &provider));
+    let calls: Vec<gargouille_store::NewLlmCall> = (0..sent)
+        .map(|_| gargouille_store::NewLlmCall {
+            at: Timestamp::now(),
+            role: "brief".into(),
+            provider: "company".into(),
+            form: "anthropic".into(),
+            model: "claude-haiku-5-5".into(),
+            mode: "schema".into(),
+            input_tokens: None,
+            output_tokens: None,
+            duration_ms: 1,
+            outcome: "ok".into(),
+            error: None,
+        })
+        .collect();
+    for call in calls {
+        engine.shared.store.write(|w| w.record_llm_call(&[call])).unwrap();
+    }
     let syncing = Arc::clone(&engine);
     std::thread::spawn(move || sync(&syncing));
-    (dir, provider, permits, engine)
+    (dir, provider, permits, engine, script)
 }
 
 /// The briefs' status once `check` holds (5 s at most).
@@ -292,44 +320,104 @@ fn briefs_when(engine: &Engine, check: impl Fn(&BriefsStatus) -> bool) -> Briefs
     engine.status().borrow().briefs.clone()
 }
 
-#[test]
-fn the_briefs_progress_is_published_as_they_are_written() {
-    let numbers: Vec<u64> = (1..=6).collect();
-    let (_dir, _provider, permits, engine) = held_round(&numbers);
+fn sorted(mut keys: Vec<gargouille_model::ItemKey>) -> Vec<gargouille_model::ItemKey> {
+    keys.sort();
+    keys
+}
 
-    let status = briefs_when(&engine, |status| status.writing.is_some());
-    assert_eq!(status.writing, Some(key(6)), "the newest first");
-    assert_eq!(status.queued, [key(5), key(4), key(3), key(2), key(1)]);
+#[test]
+fn the_briefs_progress_is_published_as_they_are_written_a_few_at_once() {
+    let numbers: Vec<u64> = (1..=6).collect();
+    let (_dir, _provider, permits, engine, _script) = held_round(&numbers, 0);
+
+    let status = briefs_when(&engine, |status| {
+        status.writing.len() == crate::briefs::CONCURRENT_CALLS
+    });
+    assert_eq!(
+        sorted(status.writing.clone()),
+        sorted(vec![key(3), key(4), key(5), key(6)]),
+        "the newest first"
+    );
+    assert_eq!(status.queued, [key(2), key(1)]);
     assert_eq!((status.written, status.total()), (0, 6));
 
     permits.add_permits(1);
-    let status = briefs_when(&engine, |status| status.written == 1);
-    assert_eq!(status.writing, Some(key(5)));
-    assert_eq!(status.total(), 6);
+    let status = briefs_when(&engine, |status| status.written == 1 && status.writing.len() == 4);
+    assert!(status.writing.contains(&key(2)), "the next one taken");
+    assert_eq!((status.queued.clone(), status.total()), (vec![key(1)], 6));
 
-    // The next batch counts on.
-    permits.add_permits(4);
-    let status = briefs_when(&engine, |status| status.written == 5);
-    assert_eq!((status.writing.clone(), status.total()), (Some(key(1)), 6));
-
-    permits.add_permits(1);
+    permits.add_permits(5);
     briefs_when(&engine, |status| *status == BriefsStatus::default());
     assert!(row(&engine, 1).brief.unwrap().written.is_some());
 }
 
 #[test]
-fn an_item_asked_first_is_briefed_next_in_the_round_running() {
+fn the_total_is_what_the_days_calls_allow_and_the_rest_wait() {
     let numbers: Vec<u64> = (1..=6).collect();
-    let (_dir, _provider, permits, engine) = held_round(&numbers);
-    briefs_when(&engine, |status| status.writing == Some(key(6)));
+    let left = 3;
+    let (_dir, provider, permits, engine, _script) = held_round(&numbers, crate::briefs::MAX_CALLS_PER_DAY - left);
 
-    engine.brief_first(key(1));
+    let status = briefs_when(&engine, |status| status.writing.len() == 3);
+    assert_eq!(
+        (status.queued.clone(), status.total()),
+        (Vec::new(), 3),
+        "no more than the day allows"
+    );
     permits.add_permits(1);
     let status = briefs_when(&engine, |status| status.written == 1);
-    assert_eq!(status.writing, Some(key(1)), "taken next");
-    assert_eq!(status.queued, [key(5), key(4), key(3), key(2)]);
+    assert_eq!(status.total(), 3, "the total does not move");
+
+    permits.add_permits(2);
+    let status = briefs_when(&engine, |status| !status.running() && status.budget_spent);
+    assert_eq!(
+        status,
+        BriefsStatus {
+            budget_spent: true,
+            ..BriefsStatus::default()
+        }
+    );
+    assert_eq!(provider.anthropic.sent().len(), 3);
+    let waiting = engine.shared.store.read(|r| r.brief(&key(1))).unwrap().unwrap();
+    assert_eq!(
+        waiting.failure.as_deref(),
+        Some("budget"),
+        "the oldest wait for tomorrow"
+    );
+    assert!(row(&engine, 1).brief.unwrap().rule.is_some(), "with the rules' brief");
+}
+
+#[test]
+fn an_item_opened_while_a_round_runs_is_briefed_next_from_what_was_just_read() {
+    let numbers: Vec<u64> = (1..=6).collect();
+    let (_dir, provider, permits, engine, script) = held_round(&numbers, 0);
+    briefs_when(&engine, |status| {
+        status.writing.len() == crate::briefs::CONCURRENT_CALLS
+    });
+
+    // Opened: its details read again, changed since the round began.
+    let mut fresh = failed();
+    fresh.push(Section::Description("A fresh comment asks for a rebase.".into()));
+    *script.details_always.lock().unwrap() = Some(fresh);
+    block_on(engine.refresh_details(key(1))).unwrap();
+    permits.add_permits(1);
+    let status = briefs_when(&engine, |status| status.written == 1 && status.writing.len() == 4);
+    assert!(status.writing.contains(&key(1)), "taken next: {status:?}");
+    assert_eq!(status.queued, [key(2)]);
+
     permits.add_permits(5);
     briefs_when(&engine, |status| *status == BriefsStatus::default());
+    let asked: Vec<String> = provider
+        .anthropic
+        .sent()
+        .iter()
+        .map(|request| request.body.as_ref().map_or_else(String::new, ToString::to_string))
+        .filter(|body| body.contains("Change 1"))
+        .collect();
+    assert_eq!(asked.len(), 1, "asked once");
+    assert!(
+        asked[0].contains("A fresh comment asks for a rebase."),
+        "from the details just read"
+    );
 }
 
 #[test]
@@ -337,32 +425,26 @@ fn failed_briefs_are_told_and_written_again_on_retry() {
     let dir = TempDir::new();
     providers(&dir, MODELS);
     let provider = Arc::new(Provider::default());
-    // The newest first: 2's answer is refused, 1's is written.
+    let refused = answer(&written("  \n ", "handled", &json!([])));
     provider
         .anthropic
-        .on(
-            Method::Post,
-            "/v1/messages",
-            answer(&written("  \n ", "handled", &json!([]))),
-        )
-        .on(
+        .on(Method::Post, "/v1/messages", refused.clone())
+        .on(Method::Post, "/v1/messages", refused);
+    let engine = start(&dir, &script(&[1, 2], failed()), &provider);
+    sync(&engine);
+    assert_eq!(sorted(engine.status().borrow().briefs.failed.clone()), [key(1), key(2)]);
+    assert_eq!(engine.status().borrow().briefs.total(), 0, "none being written");
+
+    for _ in 0..2 {
+        provider.anthropic.on(
             Method::Post,
             "/v1/messages",
             answer(&written("Checks failed", "needs_you", &json!([]))),
         );
-    let engine = start(&dir, &script(&[1, 2], failed()), &provider);
-    sync(&engine);
-    assert_eq!(engine.status().borrow().briefs.failed, [key(2)]);
-    assert_eq!(engine.status().borrow().briefs.total(), 0, "none being written");
-
-    provider.anthropic.on(
-        Method::Post,
-        "/v1/messages",
-        answer(&written("Checks failed", "needs_you", &json!([]))),
-    );
+    }
     block_on(engine.retry_briefs()).unwrap();
-    assert!(row(&engine, 2).brief.unwrap().written.is_some(), "written this time");
-    assert_eq!(provider.anthropic.sent().len(), 3, "1's brief holds: not asked again");
+    assert!(row(&engine, 1).brief.unwrap().written.is_some(), "written this time");
+    assert!(row(&engine, 2).brief.unwrap().written.is_some());
     assert_eq!(engine.status().borrow().briefs, BriefsStatus::default());
 }
 
@@ -751,6 +833,7 @@ fn a_round_that_writes_a_brief_prunes_the_earlier_ones_no_eval_set_needs() {
         call: None,
         failure: None,
         rejected: None,
+        call_failures: 0,
         at: Timestamp(at),
     };
     let put = |brief| engine.shared.store.write(|w| w.put_brief(&brief)).unwrap().0;
@@ -809,4 +892,110 @@ fn an_approval_a_push_made_out_of_date_is_briefed() {
     let brief = row.brief.expect("briefed: it needs me");
     assert_eq!(brief.rule, Some(BriefRule::ApprovalReset));
     assert_eq!(brief.group, Some(BriefGroup::NeedsYou));
+}
+
+#[test]
+fn a_call_that_failed_waits_longer_each_time_in_a_row() {
+    use crate::briefs::{call_due, retry_after};
+    use std::time::Duration;
+
+    assert_eq!(retry_after(1), Duration::from_mins(30));
+    assert_eq!(retry_after(2), Duration::from_hours(2));
+    assert_eq!(retry_after(3), Duration::from_hours(24));
+    assert_eq!(retry_after(9), Duration::from_hours(24), "a day at most");
+    let at = Timestamp(1_000_000_000);
+    let after = |minutes: i64| Timestamp(at.0 + minutes * 60_000);
+    assert!(!call_due(1, at, after(29)));
+    assert!(call_due(1, at, after(30)));
+    assert!(!call_due(2, at, after(119)), "the 2nd waits 2 h");
+    assert!(call_due(2, at, after(120)));
+    assert!(!call_due(3, at, after(24 * 60 - 1)), "the 3rd a day");
+    assert!(call_due(3, at, after(24 * 60)));
+    assert!(!call_due(1, at, Timestamp(at.0 - 60_000)), "a clock gone back waits");
+}
+
+#[test]
+fn failed_calls_in_a_row_are_counted_reset_by_an_answer_and_retry_skips_the_wait() {
+    let dir = TempDir::new();
+    providers(&dir, MODELS);
+    let provider = Arc::new(Provider::default());
+    let engine = start(&dir, &script(&[1], failed()), &provider);
+    let stored = |engine: &Engine| engine.shared.store.read(|r| r.brief(&key(1))).unwrap().unwrap();
+    let down = |provider: &Provider| {
+        // The key refused: no answer, and not tried again within the call.
+        provider
+            .anthropic
+            .on(Method::Post, "/v1/messages", gargouille_source::replay::status(401));
+    };
+
+    down(&provider);
+    sync(&engine);
+    assert_eq!(
+        (stored(&engine).failure.as_deref(), stored(&engine).call_failures),
+        (Some("call"), 1)
+    );
+    let sent = provider.anthropic.sent().len();
+    sync(&engine);
+    assert_eq!(provider.anthropic.sent().len(), sent, "waits before asking again");
+
+    // The user's Retry asks at once, whatever the wait.
+    down(&provider);
+    block_on(engine.retry_briefs()).unwrap();
+    assert_eq!(stored(&engine).call_failures, 2);
+    down(&provider);
+    block_on(engine.retry_briefs()).unwrap();
+    assert_eq!(stored(&engine).call_failures, 3);
+    assert_eq!(
+        engine.status().borrow().briefs.failed,
+        [key(1)],
+        "still counted as failed"
+    );
+
+    provider.anthropic.on(
+        Method::Post,
+        "/v1/messages",
+        answer(&written("Checks failed", "needs_you", &json!([]))),
+    );
+    block_on(engine.retry_briefs()).unwrap();
+    let brief = stored(&engine);
+    assert!(brief.written.is_some());
+    assert_eq!(
+        (brief.failure, brief.call_failures),
+        (None, 0),
+        "an answer resets the count"
+    );
+}
+
+#[test]
+fn failed_calls_count_again_from_one_once_what_is_asked_changes() {
+    use crate::briefs::failures_in_a_row;
+
+    let latest = |fingerprint: &str, failure: Option<&str>, call_failures: u32| gargouille_store::BriefRow {
+        id: 1,
+        item: key(1),
+        version: Timestamp(1),
+        fingerprint: fingerprint.into(),
+        rule: None,
+        group: None,
+        actions: "[]".into(),
+        written: None,
+        call: None,
+        failure: failure.map(str::to_owned),
+        rejected: None,
+        call_failures,
+        at: Timestamp(1),
+    };
+    assert_eq!(failures_in_a_row(None, "a"), 1);
+    assert_eq!(failures_in_a_row(Some(&latest("a", Some("call"), 2)), "a"), 3);
+    assert_eq!(
+        failures_in_a_row(Some(&latest("b", Some("call"), 2)), "a"),
+        1,
+        "asked from something else"
+    );
+    assert_eq!(
+        failures_in_a_row(Some(&latest("a", Some("guard"), 0)), "a"),
+        1,
+        "an answer came"
+    );
+    assert_eq!(failures_in_a_row(Some(&latest("a", None, 0)), "a"), 1);
 }

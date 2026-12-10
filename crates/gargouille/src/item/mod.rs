@@ -129,8 +129,12 @@ pub struct ItemPanel {
     source: SourceIdentity,
     /// The item, in the words its components take; redone when the model changes.
     shown: Option<Shown>,
-    /// "Work on this with an agent".
+    /// Starts a session about the item: a preview's "Start a session"; in its head, "Work on
+    /// this with an agent" while `work_offered`.
     on_work: Option<WorkHandler>,
+    /// Whether its head offers "Work on this with an agent": only where no conversation about
+    /// the item starts beside it.
+    work_offered: bool,
     /// What a click on its reference does: open it in a tab of its own.
     on_reference: Option<WorkHandler>,
     /// Opens the item's review, offered when its source reviews it.
@@ -502,6 +506,7 @@ impl ItemPanel {
             source: source.unwrap_or(NO_SOURCE),
             shown: None,
             on_work: None,
+            work_offered: false,
             on_review: None,
             on_reference: None,
             links_on_top: false,
@@ -580,8 +585,8 @@ impl ItemPanel {
         self.people = people;
     }
 
-    /// Offers "Work on this with an agent", which `handler` does (it starts a session about the
-    /// item).
+    /// Starts a session about the item with `handler`: a preview's "Start a session"; in its
+    /// head, "Work on this with an agent" once [offered](Self::offer_work).
     #[must_use]
     pub fn on_work_with_agent(
         mut self,
@@ -589,6 +594,15 @@ impl ItemPanel {
     ) -> Self {
         self.on_work = Some(std::rc::Rc::new(handler));
         self
+    }
+
+    /// Whether its head offers "Work on this with an agent": not where the item's conversation
+    /// starts beside it (its tab's column), offered where none does (its tab showing a session).
+    pub fn offer_work(&mut self, offered: bool, cx: &mut Context<Self>) {
+        if self.work_offered != offered {
+            self.work_offered = offered;
+            cx.notify();
+        }
     }
 
     /// Opens the item in a tab of its own on a click on its reference, which `handler` does.
@@ -1373,7 +1387,7 @@ impl ItemPanel {
         for action in actions {
             header = header.action(action);
         }
-        if let Some(handler) = self.on_work.clone() {
+        if let Some(handler) = self.on_work.clone().filter(|_| self.work_offered) {
             let key = self.model.read(cx).key().clone();
             header = header.action(
                 Button::new("item-work", text("item.work"))

@@ -25,7 +25,7 @@ panel.collapse:
 agents.empty.title:
   en: No sessions yet
 agents.empty.description:
-  en: Start one with New session, or from an item with Work on this with an agent.
+  en: Start one with New session, or by writing to an agent in an item's tab.
 agents.loading:
   en: Loading…
 agents.list:

@@ -292,9 +292,10 @@ a clone of the user's is never removed. There is no setting for where they go: t
 directory is the app's, like its database, and no configuration file is about Gargouille's own
 files (`sources.toml` is the connections, `agents.toml` the agents).
 
-A session about an item starts in git from the item ("Work on this with an agent") when
-Gargouille's git reaches its repository: in a worktree at a pull or merge request's head, at the
-default branch, or in the clone itself; the folder given is the user's clone. A session started
+A session about an item starts in git from the item (its first message in its tab, a view's
+"Start a session") when Gargouille's git reaches its repository: in a worktree at a pull or
+merge request's head, at the default branch, or in the clone itself; the folder given is the
+user's clone. A session started
 from the Agents place works in its folder, without git. Its changes, its push and the pull or
 merge requests it opened are in its tab and its details.
 

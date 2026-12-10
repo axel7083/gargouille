@@ -151,13 +151,21 @@ struct ItemTab {
 }
 
 impl ItemTab {
-    /// Shows `conversation` in the column, the item's brief leading it.
+    /// Shows `conversation` in the column, the item's brief leading it: no conversation starts
+    /// there, another session about the item starts from its head.
     fn show(&mut self, conversation: Conversation, cx: &mut App) {
         let item = self.panel.clone();
         conversation
             .panel
             .update(cx, |panel, cx| panel.lead_with_brief(item, cx));
+        self.panel.update(cx, |panel, cx| panel.offer_work(true, cx));
         self.conversation = Some(conversation);
+    }
+
+    /// Its session is gone: its conversation starts in the column again.
+    fn start_again(&mut self, cx: &mut App) {
+        self.panel.update(cx, |panel, cx| panel.offer_work(false, cx));
+        self.conversation = None;
     }
 }
 
@@ -755,12 +763,13 @@ impl Shell {
         }
     }
 
-    /// An item's panel, for the margin: its links listed above it (`links_on_top`, for the
-    /// tab's own item); a click on its reference opens it in its tab.
+    /// An item's panel, for the margin; a click on its reference opens it in its tab. The tab's
+    /// `own` item lists its links above it and starts a session about it from its head while its
+    /// tab shows a session ([`ItemTab::show`]): elsewhere its conversation starts in its tab.
     fn item_panel(
         &self,
         model: Entity<ItemModel>,
-        links_on_top: bool,
+        own: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ItemPanel> {
@@ -772,11 +781,15 @@ impl Shell {
             cx.entity().downgrade(),
         );
         cx.new(|cx| {
-            ItemPanel::new(bridge, model, source, window, cx)
-                .links_on_top(links_on_top)
-                .on_work_with_agent(move |key, window, cx| {
+            let panel = ItemPanel::new(bridge, model, source, window, cx).links_on_top(own);
+            let panel = if own {
+                panel.on_work_with_agent(move |key, window, cx| {
                     let _ = work.update(cx, |shell, cx| shell.new_session(Some(key), window, cx));
                 })
+            } else {
+                panel
+            };
+            panel
                 .on_reference(move |key, window, cx| {
                     let _ = open.update(cx, |shell, cx| shell.open_item(key.clone(), window, cx));
                 })
@@ -1123,7 +1136,7 @@ impl Shell {
                     .as_ref()
                     .is_some_and(|conversation| conversation.key == key)
             {
-                tab.conversation = None;
+                tab.start_again(cx);
             }
         }
         let session_tab = self
@@ -1196,9 +1209,7 @@ impl Shell {
     /// Opens the form starting a session (about `about`); the session opens in a tab once it
     /// started: the item's, when it is open.
     pub fn new_session(&mut self, about: Option<&ItemKey>, window: &mut Window, cx: &mut Context<Self>) {
-        // The agent chosen where its conversation starts, when its tab is open.
-        let agent = about.and_then(|key| self.item_tab(key).and_then(|tab| tab.start.agent.clone()));
-        self.start_session(about, None, agent, window, cx);
+        self.start_session(about, None, None, window, cx);
     }
 
     /// Opens the form starting a session (about `about`, with `agent` chosen in it: the default

@@ -4996,16 +4996,11 @@ fn a_click_on_what_a_session_about_an_item_asks_opens_the_items_tab(cx: &mut Tes
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
         .unwrap();
-    wait_until(cx, window, |window, _| window.try_find("item-work").is_some());
     wait_until(cx, window, |_, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
-    cx.update_window(window, |_, window, cx| window.click("item-work", cx))
-        .unwrap();
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_some()
-    });
+    write_first_message(cx, window, "hello");
     cx.update_window(window, |_, window, cx| {
         window.click("new-session-folder-input", cx);
         window.press(&format!("{SECONDARY}-a"), cx);
@@ -9413,17 +9408,14 @@ fn an_item_starts_a_session_about_it(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
         .unwrap();
-    wait_until(cx, window, |window, _| window.try_find("item-work").is_some());
     // The agents are known.
     wait_until(cx, window, |_, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
         !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
-    cx.update_window(window, |_, window, cx| window.click("item-work", cx))
-        .unwrap();
+    write_first_message(cx, window, "hello");
     wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_some()
-            && painted(window).contains("Work on acme/widget#1 with an agent")
+        painted(window).contains("Work on acme/widget#1 with an agent")
     });
     cx.update_window(window, |_, window, cx| {
         window.click("new-session-folder-input", cx);
@@ -10807,10 +10799,10 @@ fn a_session_from_a_pull_request_works_in_a_worktree_at_its_head(cx: &mut TestAp
         .unwrap();
     wait_until(cx, window, |window, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
-        window.try_find("item-work").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+        window.try_find("start-composer").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
-    cx.update_window(window, |_, window, cx| window.click("item-work", cx))
-        .unwrap();
+    // Its first message, sent once it started, asks where it runs.
+    write_first_message(cx, window, "run git rev-parse --show-toplevel");
     wait_until(cx, window, |window, _| window.try_find("new-session-where").is_some());
     // Where it works: at the pull request's head, unless the user says otherwise.
     cx.update_window(window, |_, window, _| {
@@ -10871,8 +10863,15 @@ fn a_session_from_a_pull_request_works_in_a_worktree_at_its_head(cx: &mut TestAp
     .unwrap();
 
     // The agent runs there.
-    turn(cx, window, &workspace, key, "run git rev-parse --show-toplevel", 0);
     let model = session_model(cx, &workspace, key);
+    wait_until(cx, window, |_, cx| {
+        let model = model.read(cx);
+        model
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry.entry, gargouille_model::agent::Entry::ToolCall(_)))
+            && matches!(model.state(), Some(gargouille_model::agent::SessionState::Idle { .. }))
+    });
     let (seq, ()) = find_entry(cx, &model, |entry| match entry {
         gargouille_model::agent::Entry::ToolCall(_) => Some(()),
         _ => None,
@@ -11313,14 +11312,14 @@ fn a_link_the_agent_suggests_is_linked_or_dismissed_from_the_details(cx: &mut Te
     assert_eq!(tabs(cx, window).last(), Some(&("acme/widget#12".to_owned(), true)));
 }
 
-/// The form about pull request 1 on `forge`, with the agents `open` wrote, opened from its row.
+/// The form about pull request 1 on `forge`, with the agents `open` wrote, opened from its row:
+/// a first message written where its conversation starts.
 fn open_work_form(cx: &mut TestAppContext, window: AnyWindowHandle) {
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
         .unwrap();
-    wait_until(cx, window, |window, _| window.try_find("item-work").is_some());
-    cx.update_window(window, |_, window, cx| window.click("item-work", cx))
-        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("start-composer").is_some());
+    write_first_message(cx, window, "hello");
     wait_until(cx, window, |window, _| {
         window.try_find("new-session-repository").is_some()
     });
@@ -11451,10 +11450,15 @@ fn a_clone_started_while_looking_for_it_is_not_said_missing(cx: &mut TestAppCont
     });
     cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
         .unwrap();
-    wait_until(cx, window, |window, _| window.try_find("item-work").is_some());
+    wait_until(cx, window, |window, _| window.try_find("start-composer").is_some());
+    tab_to(cx, window, &"start-composer".into());
     // The form opens, its clone looked for; at once, the folder emptied and Start: it clones.
     cx.update_window(window, |_, window, cx| {
-        window.click("item-work", cx);
+        window.input("hello", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click("new-session-folder-input", cx);
         window.press(&format!("{SECONDARY}-a"), cx);
@@ -11523,20 +11527,16 @@ fn a_new_session_clones_its_repository_on_demand(cx: &mut TestAppContext) {
     let (dir, fake, window, workspace) = open_on_forge(cx, &forge, vec![entry(1, Reason::ReviewRequested)], &[]);
     *fake.repositories.lock().unwrap() = vec!["acme/api".into(), "acme/widget".into()];
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
-    let open_form = |cx: &mut TestAppContext| {
-        cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
-            .unwrap();
-        wait_until(cx, window, |window, cx| {
-            let shell = workspace.read(cx).shell().unwrap().read(cx);
-            window.try_find("item-work").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
-        });
-        cx.update_window(window, |_, window, cx| window.click("item-work", cx))
-            .unwrap();
-        wait_until(cx, window, |window, _| {
-            window.try_find("new-session-repository").is_some()
-        });
-    };
-    open_form(cx);
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("start-composer").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    write_first_message(cx, window, "hello");
+    wait_until(cx, window, |window, _| {
+        window.try_find("new-session-repository").is_some()
+    });
     wait_until(cx, window, |window, _| window.try_find("new-session-clone").is_some());
     cx.update_window(window, |_, window, _| {
         let text = painted(window);
@@ -11577,8 +11577,13 @@ fn a_new_session_clones_its_repository_on_demand(cx: &mut TestAppContext) {
         forge.run(&forge.bare(), &["rev-parse", "refs/pull/1/head"])
     );
 
-    // Next time: found.
-    open_form(cx);
+    // Next time, from its head (its tab shows the session): found.
+    wait_until(cx, window, |window, _| window.try_find("item-work").is_some());
+    cx.update_window(window, |_, window, cx| window.click("item-work", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("new-session-repository").is_some()
+    });
     wait_until(cx, window, |window, _| painted(window).contains("Cloned in"));
     cx.update_window(window, |_, window, _| {
         let shown = value_in(window, "new-session-folder-input");
@@ -12177,9 +12182,13 @@ fn an_item_tab_is_a_page_its_conversation_in_the_column_the_item_in_the_margin(c
             Some("acme/widget#2, fixes, Change 2"),
             "what it links, with how"
         );
-        for id in ["item-header", "item-done", "item-open", "item-work"] {
+        for id in ["item-header", "item-done", "item-open"] {
             assert!(in_margin(window, &id.into()), "{id} is in the margin");
         }
+        assert!(
+            window.try_find("item-work").is_none(),
+            "its conversation starts in the column: no session started from its head"
+        );
         assert!(window.try_find_by_label("Facts").is_some(), "its sections under it");
         assert!(
             window.try_find_by_label("Links").is_none(),
@@ -12192,6 +12201,69 @@ fn an_item_tab_is_a_page_its_conversation_in_the_column_the_item_in_the_margin(c
             start.bounds().right() <= margin.bounds().left(),
             "the column, then the margin"
         );
+    })
+    .unwrap();
+}
+
+/// An item's head offers a session about it only where none starts beside it: not while its
+/// tab's column is where its conversation starts, nor for a linked item chosen in the margin (its
+/// reference opens its tab), nor in a session's tab; in its tab showing a session, it starts
+/// another.
+#[gpui_kit::test]
+fn an_items_head_starts_a_session_only_where_none_starts_beside_it(cx: &mut TestAppContext) {
+    let (dir, window, workspace) = open_items(&[1])(cx);
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find(link_of(2)).is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("start").is_some());
+        assert!(window.try_find("item-work").is_none(), "it starts in the column");
+    })
+    .unwrap();
+    // A linked item chosen in the margin: its tab is where its conversation starts.
+    cx.update_window(window, |_, window, cx| window.click(link_of(2), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("item-header")
+            .is_some_and(|header| header.label() == Some("Change 2"))
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("item-work").is_none(), "not for a linked item");
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| window.click(link_of(1), cx))
+        .unwrap();
+    // Its tab shows a session: another starts from its head.
+    write_first_message(cx, window, "what does it fix?");
+    start_in_form(cx, window, &dir.0);
+    let session = cx
+        .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("item-work").is_some());
+    cx.update_window(window, |_, window, cx| {
+        assert!(in_margin(window, &"item-work".into()));
+        window.click("item-work", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("new-session-folder-input").is_some()
+    });
+    cancel_form(cx, window);
+    // The session in a tab of its own, the item in its margin: it is a session already.
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    cx.update_window(window, |_, window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().clone();
+        shell.update(cx, |shell, cx| shell.open_session(session, window, cx));
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-panel").is_some() && in_margin(window, &"item-header".into())
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("item-work").is_none(), "not in a session's tab");
     })
     .unwrap();
 }
@@ -12562,30 +12634,6 @@ fn the_agent_chosen_where_a_conversation_starts_starts_it(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn the_margins_work_with_an_agent_starts_with_the_agent_chosen_in_the_start(cx: &mut TestAppContext) {
-    let (dir, window, workspace) = open_items(&[1])(cx);
-    assert_eq!(start_agent_once_read(cx, window, &workspace), "Fake");
-    let items = menu_items(cx, window, "start-agent");
-    choose_in_menu(cx, window, &items, "Plain");
-    wait_until(cx, window, |window, _| {
-        window.find("start-agent").label() == Some("Plain")
-    });
-    cx.update_window(window, |_, window, cx| window.click("item-work", cx))
-        .unwrap();
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_some()
-    });
-    start_in_form(cx, window, &dir.0);
-    let key = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
-    let agent = futures::executor::block_on(engine(cx, &workspace).sessions())
-        .unwrap()
-        .into_iter()
-        .find(|summary| Some(summary.key) == key)
-        .map(|summary| summary.agent);
-    assert_eq!(agent.as_deref(), Some("plain"));
-}
-
-#[gpui_kit::test]
 fn with_no_agent_installed_the_start_says_so_and_leads_to_the_agents_settings(cx: &mut TestAppContext) {
     // Gargouille's own agents, each replaced by one whose program is nowhere.
     let (_dir, window, workspace) = open_items_with(&[1], |dir| {
@@ -12904,8 +12952,11 @@ fn a_cancelled_start_is_not_sent_by_a_later_one(cx: &mut TestAppContext) {
     });
     write_first_message(cx, window, "never sent");
     cancel_form(cx, window);
-    cx.update_window(window, |_, window, cx| window.click("item-work", cx))
-        .unwrap();
+    // Started again by a thing to ask, which is its first message.
+    cx.update_window(window, |_, window, cx| {
+        window.click(gpui_kit::ElementId::from(("start-suggestion", 0usize)), cx);
+    })
+    .unwrap();
     wait_until(cx, window, |window, _| {
         window.try_find("new-session-folder-input").is_some()
     });
@@ -12919,48 +12970,13 @@ fn a_cancelled_start_is_not_sent_by_a_later_one(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(10));
     }
     send(cx, window, &workspace, session, "afterwards");
-    wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
     let model = session_model(cx, &workspace, session);
+    wait_until(cx, window, |_, cx| {
+        format!("{:?}", model.read(cx).entries()).contains("afterwards")
+    });
     let said = cx.update(|cx| format!("{:?}", model.read(cx).entries()));
     assert!(said.contains("afterwards"), "{said}");
     assert!(!said.contains("never sent"), "{said}");
-}
-
-#[gpui_kit::test]
-fn a_linked_item_chosen_in_the_margin_starts_its_session_in_git(cx: &mut TestAppContext) {
-    let forge = Forge::new();
-    let (_dir, fake, window, workspace) = open_on_forge(
-        cx,
-        &forge,
-        vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Author)],
-        &[],
-    );
-    *fake.details.lock().unwrap() = Some(linked_details());
-    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
-    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
-        .unwrap();
-    wait_until(cx, window, |window, _| window.try_find(link_of(2)).is_some());
-    cx.update_window(window, |_, window, cx| window.click(link_of(2), cx))
-        .unwrap();
-    wait_until(cx, window, |window, cx| {
-        let shell = workspace.read(cx).shell().unwrap().read(cx);
-        window
-            .try_find("item-header")
-            .is_some_and(|header| header.label() == Some("Change 2"))
-            && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
-    });
-    cx.update_window(window, |_, window, cx| window.click("item-work", cx))
-        .unwrap();
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_some()
-    });
-    cx.update_window(window, |_, window, _| {
-        assert!(
-            window.try_find("new-session-where").is_some(),
-            "where it works in git, as from its own tab"
-        );
-    })
-    .unwrap();
 }
 
 #[gpui_kit::test]

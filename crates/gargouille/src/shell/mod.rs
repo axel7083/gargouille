@@ -1586,6 +1586,14 @@ impl Shell {
         let page = tab.page.read(cx);
         let (board, as_list) = (page.is_board(), !page.shows_board());
         let (page, shell) = (tab.page.clone(), cx.entity().downgrade());
+        // A connection's default view may be hidden.
+        let hide = info
+            .feed
+            .as_ref()
+            .map(|feed| feed.connection.clone())
+            .zip(info.default_view);
+        let settings = self.settings.clone();
+
         head.trailing(DropdownMenu::new(
             Button::icon("view-menu", IconName::Ellipsis, text("views.menu"))
                 .variant(ButtonVariant::Ghost)
@@ -1636,6 +1644,18 @@ impl Shell {
                                 let _ = shell.update(cx, |shell, cx| shell.delete_view(id, name, window, cx));
                             }),
                     );
+                }
+                if let Some((connection, view)) = hide.clone() {
+                    let (settings, shell) = (settings.clone(), shell.clone());
+                    menu = menu.item(MenuItem::new(text("views.hide")).icon(IconName::EyeOff).on_click(
+                        move |_, window, cx| {
+                            // Its tab goes with it.
+                            let _ = shell.update(cx, |shell, cx| shell.close_active(cx));
+                            settings.update(cx, |settings, cx| {
+                                settings.set_view_hidden(&connection, view, true, window, cx);
+                            });
+                        },
+                    ));
                 }
                 menu
             },

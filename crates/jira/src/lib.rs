@@ -21,8 +21,8 @@ use futures::future::BoxFuture;
 use gargouille_model::{Action, Item, ItemKey, ItemRef, Section, Timestamp};
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
-    Account, Auth, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState, Fetched, Poll, PollReport,
-    Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
+    Account, Auth, ConnectionConfig, Connector, DefaultView, Error, FeedConfig, FeedKind, FeedState, Fetched, Poll,
+    PollReport, Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -126,6 +126,27 @@ impl SourceKind for Jira {
     fn offers_feed(&self, feed: &str, connection: &ConnectionConfig) -> bool {
         feed != notifications::FEED
             || (connection.auth == Auth::Token && site(&connection.url).is_some_and(|site| api(&site) == Api::Cloud))
+    }
+
+    /// JQL queries of the user's open issues and those they reported (#420).
+    fn default_views(&self) -> &'static [DefaultView] {
+        &[
+            DefaultView {
+                id: "assigned_open",
+                name: "Assigned to me (open)",
+                feed: feeds::JQL,
+                options: &[(
+                    "query",
+                    "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC",
+                )],
+            },
+            DefaultView {
+                id: "reported",
+                name: "Reported by me",
+                feed: feeds::JQL,
+                options: &[("query", "reporter = currentUser() ORDER BY updated DESC")],
+            },
+        ]
     }
 
     fn feed_options(&self, feed: &str) -> &'static [&'static str] {

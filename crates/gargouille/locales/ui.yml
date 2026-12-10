@@ -50,6 +50,8 @@ views.query.by_state:
   en: By state
 views.menu:
   en: View
+views.hide:
+  en: Hide this view
 views.show_as_list:
   en: Show as a list
 views.show_as_board:
@@ -994,6 +996,10 @@ settings.tested.minutes:
   en: "tested %{minutes} min ago"
 settings.tested.hours:
   en: "tested %{hours} h ago"
+settings.default_views:
+  en: Views
+settings.default_views.description:
+  en: "The views this connection gives with no setup, under it in the Views place: each read every ten minutes while shown."
 settings.feeds:
   en: Feeds
 settings.feeds.none:

@@ -22,9 +22,9 @@ use futures::future::BoxFuture;
 use gargouille_model::{Action, Care, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, Reason, Section};
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
-    Account, Auth, CHECKS_EVERY, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedState,
-    Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets, SourceKind,
-    Target, TokenUse, Validator,
+    Account, Auth, CHECKS_EVERY, ChangeRequest, ConnectionConfig, Connector, DefaultView, Error, FeedConfig, FeedKind,
+    FeedState, Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets,
+    SourceKind, Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -132,6 +132,30 @@ impl SourceKind for GitLab {
                 board: false,
                 event: false,
                 experimental: None,
+            },
+        ]
+    }
+
+    /// The user's own lists: the merge requests they opened, those to review, their issues (#420).
+    fn default_views(&self) -> &'static [DefaultView] {
+        &[
+            DefaultView {
+                id: "my_merge_requests",
+                name: "My merge requests",
+                feed: feeds::AUTHORED_MERGE_REQUESTS,
+                options: &[],
+            },
+            DefaultView {
+                id: "to_review",
+                name: "To review",
+                feed: feeds::REVIEW_REQUESTS,
+                options: &[],
+            },
+            DefaultView {
+                id: "assigned_issues",
+                name: "Assigned issues",
+                feed: feeds::ASSIGNED_ISSUES,
+                options: &[],
             },
         ]
     }

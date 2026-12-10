@@ -135,6 +135,34 @@ impl SourcesConfig {
         warnings
     }
 
+    /// With each connection's default views ([`SourceKind::default_views`], #420): for each
+    /// connection with an account, the list feed of each view it did not hide (`hidden_views`),
+    /// id `<connection>/<view>`, before the feeds configured. A view whose id a configured feed
+    /// takes is left out; a connection without an account has none (no one is "me").
+    #[must_use]
+    pub fn with_default_views(mut self, kinds: &[Arc<dyn SourceKind>]) -> Self {
+        let taken: HashSet<String> = self.feeds.iter().map(|feed| feed.id.clone()).collect();
+        let mut defaults: Vec<FeedConfig> = Vec::new();
+        for connection in &self.connections {
+            if connection.auth == gargouille_source::Auth::None {
+                continue;
+            }
+            let Some(kind) = kinds.iter().find(|kind| kind.id() == connection.kind) else {
+                continue;
+            };
+            defaults.extend(
+                kind.default_views()
+                    .iter()
+                    .filter(|view| !connection.hidden_views.iter().any(|hidden| hidden == view.id))
+                    .map(|view| view.feed_config(&connection.id))
+                    .filter(|feed| !taken.contains(&feed.id)),
+            );
+        }
+        defaults.append(&mut self.feeds);
+        self.feeds = defaults;
+        self
+    }
+
     /// Reads `sources.toml` at `path`; a missing file is an empty configuration.
     ///
     /// # Errors

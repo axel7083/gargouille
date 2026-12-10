@@ -1061,3 +1061,43 @@ fn a_mention_wins_over_newer_changes() {
     let poll = block_on(connector.poll(&notifications(), &FeedState::default(), &Unreported)).unwrap();
     assert_eq!(poll.entries[0].reason, Some(Reason::Mention));
 }
+
+#[test]
+fn a_connections_default_views_query_the_users_open_and_reported_issues() {
+    use gargouille_source::SourceKind as _;
+    let views = Jira.default_views();
+    assert_eq!(
+        views.iter().map(|view| view.name).collect::<Vec<_>>(),
+        ["Assigned to me (open)", "Reported by me"]
+    );
+    let mut asked = Vec::new();
+    for view in views {
+        let (connector, read) = connector(Api::Cloud, true);
+        read.on(
+            Method::Get,
+            "/myself",
+            ok(r#"{"accountId": "me-1", "displayName": "Me"}"#, &[]),
+        )
+        .on(Method::Get, "/search/jql", ok(fixture!("cloud-search-1.json"), &[]))
+        .on(Method::Get, "/search/jql", ok(fixture!("cloud-search-2.json"), &[]));
+        let feed = view.feed_config("jira");
+        assert_eq!(feed.id, format!("jira/{}", view.id));
+
+        let poll = block_on(connector.poll(&feed, &FeedState::default(), &Unreported)).unwrap();
+
+        assert!(poll.complete && !poll.entries.is_empty(), "{}", view.id);
+        let sent = read.sent();
+        let search = sent
+            .iter()
+            .find(|request| request.path.ends_with("/search/jql"))
+            .unwrap();
+        asked.push(search.query.iter().find(|(name, _)| name == "jql").unwrap().1.clone());
+    }
+    assert_eq!(
+        asked,
+        [
+            "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC",
+            "reporter = currentUser() ORDER BY updated DESC",
+        ]
+    );
+}

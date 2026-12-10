@@ -13507,3 +13507,125 @@ fn a_view_row_of_an_item_no_event_brings_offers_no_inbox_move(cx: &mut TestAppCo
         "only on the board: in no inbox group"
     );
 }
+
+// ----- default views per connection (#420) -----
+
+/// The fake kind with a search feed and two default views read through it.
+struct WithDefaultViews(FakeKind);
+
+impl SourceKind for WithDefaultViews {
+    fn identity(&self) -> gargouille_model::SourceIdentity {
+        self.0.identity()
+    }
+
+    fn id(&self) -> &'static str {
+        "fake"
+    }
+
+    fn feed_kinds(&self) -> &'static [FeedKind] {
+        &[
+            FeedKind {
+                id: "notifications",
+                label: "Notifications",
+                board: false,
+                event: true,
+                experimental: None,
+            },
+            FeedKind {
+                id: "search",
+                label: "A search",
+                board: false,
+                event: false,
+                experimental: None,
+            },
+        ]
+    }
+
+    fn default_views(&self) -> &'static [gargouille_source::DefaultView] {
+        &[
+            gargouille_source::DefaultView {
+                id: "mine",
+                name: "My changes",
+                feed: "search",
+                options: &[],
+            },
+            gargouille_source::DefaultView {
+                id: "reviews",
+                name: "To review",
+                feed: "search",
+                options: &[],
+            },
+        ]
+    }
+
+    fn connect(
+        &self,
+        connection: &ConnectionConfig,
+        secrets: &dyn Secrets,
+    ) -> gargouille_source::Result<Arc<dyn Connector>> {
+        self.0.connect(connection, secrets)
+    }
+}
+
+/// The names of the views listed under the connection, in order.
+fn connection_views(window: &Window) -> Vec<String> {
+    window
+        .find_all_by_role(Role::Link)
+        .into_iter()
+        .filter(|entry| entry.path().iter().any(|id| id.to_string().contains("views-group-1")))
+        .filter_map(|entry| entry.label().map(str::to_owned))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_connections_default_views_are_listed_hidden_from_their_menu_and_shown_again_in_settings(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    fake.boards
+        .lock()
+        .unwrap()
+        .insert("fake/reviews".into(), vec![entry(5, Reason::ReviewRequested)]);
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, &SOURCES.replace("auth = \"none\"\n", "")))
+        .ok()
+        .unwrap();
+    setup.kinds = vec![Arc::new(WithDefaultViews(FakeKind(Arc::clone(&fake))))];
+    let sources = setup.sources.clone();
+    let (window, _) = open_workspace(cx, Arc::new(setup));
+    click(cx, window, "place-views");
+    wait_until(cx, window, |window, _| {
+        connection_views(window) == ["My changes", "To review"]
+    });
+    wait_until(cx, window, |window, _| {
+        said_label(window, (view_entry("list-fake/reviews"), "count")) == Some("1".into())
+    });
+
+    // Hidden from its own menu.
+    click(cx, window, view_entry("list-fake/reviews"));
+    click(cx, window, "view-menu");
+    click_labelled(cx, window, "Hide this view");
+    wait_until(cx, window, |_, _| {
+        std::fs::read_to_string(&sources)
+            .unwrap()
+            .contains("hidden_views = [\"reviews\"]")
+    });
+    wait_until(cx, window, |window, _| window.try_find("place-views").is_some());
+    click(cx, window, "place-views");
+    wait_until(cx, window, |window, _| connection_views(window) == ["My changes"]);
+
+    // Shown again from the connection's settings.
+    click(cx, window, "place-settings");
+    open_connection(cx, window, "fake");
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("default-view-mine").checked(), Some(true));
+        assert_eq!(window.find("default-view-reviews").checked(), Some(false));
+        assert_eq!(window.find("default-view-reviews").label(), Some("To review"));
+    })
+    .unwrap();
+    click(cx, window, "default-view-reviews");
+    wait_until(cx, window, |_, _| {
+        !std::fs::read_to_string(&sources).unwrap().contains("hidden_views")
+    });
+    click(cx, window, "place-views");
+    wait_until(cx, window, |window, _| {
+        connection_views(window) == ["My changes", "To review"]
+    });
+}

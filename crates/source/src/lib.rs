@@ -59,6 +59,12 @@ pub trait SourceKind: Send + Sync {
         true
     }
 
+    /// The views a connection of this kind gives with no setup ([`DefaultView`]), in their order:
+    /// each read through a list feed created with the connection.
+    fn default_views(&self) -> &'static [DefaultView] {
+        &[]
+    }
+
     /// The settings a feed of kind `feed` may have besides `id`, `connection`, `kind` and `name`.
     fn feed_options(&self, _feed: &str) -> &'static [&'static str] {
         &[]
@@ -251,6 +257,39 @@ pub struct FeedKind {
     /// Why it may stop working, when it rests on what its source does not promise to keep (an
     /// undocumented API): the settings mark it experimental, with this.
     pub experimental: Option<&'static str>,
+}
+
+/// A view a connection gives with no setup ("My pull requests"): read through a list feed of
+/// the kind's own, created with the connection, which the user may hide
+/// ([`ConnectionConfig::hidden_views`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefaultView {
+    /// Its id, among its kind's: what `hidden_views` names.
+    pub id: &'static str,
+    /// Its name, as the Views place shows it.
+    pub name: &'static str,
+    /// The kind of list feed it reads ([`FeedKind::id`]).
+    pub feed: &'static str,
+    /// That feed's settings, as `sources.toml` would give them.
+    pub options: &'static [(&'static str, &'static str)],
+}
+
+impl DefaultView {
+    /// The list feed it reads through `connection`: id `<connection>/<view>`, named as the view.
+    #[must_use]
+    pub fn feed_config(&self, connection: &str) -> FeedConfig {
+        FeedConfig {
+            id: format!("{connection}/{}", self.id),
+            connection: connection.to_owned(),
+            kind: self.feed.to_owned(),
+            name: Some(self.name.to_owned()),
+            options: self
+                .options
+                .iter()
+                .map(|(option, value)| ((*option).to_owned(), serde_json::Value::String((*value).to_owned())))
+                .collect(),
+        }
+    }
 }
 
 /// What a feed's previous poll left for the next one.

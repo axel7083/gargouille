@@ -2435,6 +2435,7 @@ fn cancelling_a_turn_through_the_engine_publishes_its_unfinished_tool_calls_canc
 mod background;
 mod briefs;
 mod context;
+mod default_views;
 mod details;
 mod feeds;
 mod git;

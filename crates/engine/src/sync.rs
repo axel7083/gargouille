@@ -184,7 +184,13 @@ pub(crate) async fn poll_once(
                 elapsed_ms,
                 "feed read"
             );
-            let wait = pace(shared.poll_interval, poll.next_poll_after, poll.quota);
+            // A connection's default view is read politely: not sooner than every ten minutes.
+            let interval = if shared.default_view(feed).is_some() {
+                shared.poll_interval.max(DEFAULT_VIEWS_EVERY)
+            } else {
+                shared.poll_interval
+            };
+            let wait = pace(interval, poll.next_poll_after, poll.quota);
             if let Err(error) = store_poll(shared, feed, &previous, poll, now, wait).await {
                 tracing::error!(feed = feed.id, "cannot store a poll: {error}");
             }
@@ -406,6 +412,10 @@ async fn record_failure(
         connection_status.offline_since = offline_since;
     });
 }
+
+/// How often a connection's default view (#420) is read, at most: what it lists changes
+/// slowly, and nobody asked for it.
+pub(crate) const DEFAULT_VIEWS_EVERY: Duration = Duration::from_mins(10);
 
 /// Tells the user once about each new "needs me" item of the inbox (an event feed's, updated
 /// after the engine started).

@@ -34,6 +34,7 @@ impl NewConnection {
             kind: self.kind.clone(),
             url: self.url.clone(),
             auth: self.auth,
+            hidden_views: Vec::new(),
             options: self
                 .options
                 .iter()
@@ -160,6 +161,41 @@ impl SourcesFile {
         } else {
             Err(Error::Config(format!("no feed {id:?}")))
         }
+    }
+
+    /// Hides connection `connection`'s default view `view` ([`gargouille_source::DefaultView`]),
+    /// or shows it again: its `hidden_views` lists it, once, or no longer.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such connection, or its `hidden_views` is not a list.
+    pub fn set_view_hidden(&mut self, connection: &str, view: &str, hidden: bool) -> Result<()> {
+        let Some(Item::ArrayOfTables(tables)) = self.document.get_mut("connection") else {
+            return Err(Error::Config(format!("no connection {connection:?}")));
+        };
+        let Some(table) = tables
+            .iter_mut()
+            .find(|table| table.get("id").and_then(Item::as_str) == Some(connection))
+        else {
+            return Err(Error::Config(format!("no connection {connection:?}")));
+        };
+        let list = table
+            .entry("hidden_views")
+            .or_insert_with(|| value(toml_edit::Array::new()))
+            .as_array_mut()
+            .ok_or_else(|| Error::Config(format!("connection {connection:?}: `hidden_views` is not a list")))?;
+        let at = list.iter().position(|hidden| hidden.as_str() == Some(view));
+        match (hidden, at) {
+            (true, None) => list.push(view),
+            (false, Some(at)) => {
+                list.remove(at);
+            }
+            _ => {}
+        }
+        if list.is_empty() {
+            table.remove("hidden_views");
+        }
+        Ok(())
     }
 
     /// Writes the file: checked first, then replaced in one step (a crash leaves the old one).
@@ -346,5 +382,28 @@ mod tests {
         let path = dir.0.join("sources.toml");
         std::fs::write(&path, "[[connection]]\nid = \"x\"\n").unwrap();
         assert!(SourcesFile::open(&path).is_err());
+    }
+
+    #[test]
+    fn a_default_view_is_hidden_and_shown_again() {
+        let dir = TempDir::new();
+        let path = dir.0.join("sources.toml");
+        let mut file = SourcesFile::open(&path).unwrap();
+        file.add_connection(&github()).unwrap();
+        file.set_view_hidden("github", "review_requested", true).unwrap();
+        file.set_view_hidden("github", "review_requested", true).unwrap();
+        file.set_view_hidden("github", "assigned_issues", true).unwrap();
+        file.save().unwrap();
+        let hidden = || SourcesConfig::load(&path).unwrap().connections[0].hidden_views.clone();
+        assert_eq!(hidden(), ["review_requested", "assigned_issues"], "once each");
+
+        let mut file = SourcesFile::open(&path).unwrap();
+        file.set_view_hidden("github", "review_requested", false).unwrap();
+        file.save().unwrap();
+        assert_eq!(hidden(), ["assigned_issues"]);
+        assert!(
+            file.set_view_hidden("nope", "mine", true).is_err(),
+            "no such connection"
+        );
     }
 }

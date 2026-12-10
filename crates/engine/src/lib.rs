@@ -462,6 +462,21 @@ impl Shared {
         kind.feed_kinds().iter().find(|known| known.id == feed.kind)
     }
 
+    /// The default view `feed` reads, when it is one of its connection's
+    /// ([`SourcesConfig::with_default_views`]).
+    fn default_view(&self, feed: &gargouille_source::FeedConfig) -> Option<&'static gargouille_source::DefaultView> {
+        let view = feed.id.strip_prefix(&format!("{}/", feed.connection))?;
+        let connection = self
+            .sources
+            .connections
+            .iter()
+            .find(|connection| connection.id == feed.connection)?;
+        let kind = self.kinds.iter().find(|kind| kind.id() == connection.kind)?;
+        kind.default_views()
+            .iter()
+            .find(|default| default.id == view && default.feed == feed.kind)
+    }
+
     /// The ids of the event feeds ([`FeedKind::event`](gargouille_source::FeedKind::event)):
     /// those whose items reach the inbox, the tray, notifications and briefs.
     fn event_feeds(&self) -> std::collections::HashSet<String> {
@@ -549,7 +564,7 @@ impl Engine {
         }
         let shared = Arc::new(Shared {
             store,
-            sources: options.sources,
+            sources: options.sources.with_default_views(&options.kinds),
             agents: options.agents,
             providers: options.providers,
             llm: options.llm,

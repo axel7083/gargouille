@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
@@ -13,7 +14,7 @@ use gpui_kit::component::menu::ShowContextMenu;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
 use crate::keyboard::{self, Move};
-use crate::tokens::Radius;
+use crate::tokens::{Radius, Space};
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool>;
@@ -200,13 +201,14 @@ impl ListScroll {
     /// frame: the list was not laid out yet.
     fn prepare(&self, count: usize, keys: Option<&Rc<[u64]>>, height: Option<Pixels>, selected: Option<usize>) -> bool {
         self.follow(count, keys);
-        let measure = self.estimate(count, height);
+        // Before the estimate, which drops the measures `bring` reads.
         let reveal = self.bring(count, height, selected);
+        let measure = self.estimate(count, height);
         measure || reveal
     }
 
-    /// Holds `count` rows. With their `keys`, the rows that came or went are spliced in or out:
-    /// the others keep their place on screen and their measures. Without, they are all measured
+    /// Holds `count` rows. With their `keys`, the rows that came or went are spliced in or out
+    /// where they did: the others keep their place on screen and their measures. Without, they are all measured
     /// again and the list keeps its place by number.
     fn follow(&self, count: usize, keys: Option<&Rc<[u64]>>) {
         let keys = keys.filter(|keys| keys.len() == count);
@@ -214,8 +216,12 @@ impl ListScroll {
         let held = self.rows.item_count();
         match (old, keys) {
             (Some(old), Some(new)) if old.len() == held => {
-                if let Some((range, rows)) = change(&old, new) {
-                    self.rows.splice(range, rows);
+                let changes = changes(&old, new);
+                // From the last, so that the places of those before still hold.
+                for (range, rows) in changes.iter().rev() {
+                    self.rows.splice(range.clone(), *rows);
+                }
+                if !changes.is_empty() {
                     self.estimate.set(Estimate::Unset);
                 }
             }
@@ -243,7 +249,8 @@ impl ListScroll {
         };
         match height.or_else(|| self.average(count)) {
             Some(height) => {
-                // Only the rows with no measure nor estimate yet take it.
+                // The rows with neither a measure nor an estimate take it; those measured keep
+                // their height as an estimate, measured again as they show.
                 let _ = self.rows.clone().with_uniform_item_height(height);
                 self.estimate.set(Estimate::Set);
                 false
@@ -330,18 +337,37 @@ impl ListScroll {
     }
 }
 
-/// What changed from the rows keyed `old` to those keyed `new`: the rows of `old` in a range
-/// replaced by so many rows, those before and after the same. `None` when nothing changed.
-fn change(old: &[u64], new: &[u64]) -> Option<(std::ops::Range<usize>, usize)> {
-    let before = old.iter().zip(new).take_while(|(old, new)| old == new).count();
-    let after = old[before..]
-        .iter()
-        .rev()
-        .zip(new[before..].iter().rev())
-        .take_while(|(old, new)| old == new)
-        .count();
-    let (removed, added) = (old.len() - before - after, new.len() - before - after);
-    (removed > 0 || added > 0).then_some((before..before + removed, added))
+/// What changed from the rows keyed `old` to those keyed `new`: the ranges of `old` each
+/// replaced by so many rows, in order, between the rows found in both (in the same order). A row
+/// whose key is found further on in `new` stays, the rows before it in `new` inserted; one not
+/// found goes. Keys found twice in `new` count as not found. Empty when nothing changed.
+fn changes(old: &[u64], new: &[u64]) -> Vec<(std::ops::Range<usize>, usize)> {
+    if old == new {
+        return Vec::new();
+    }
+    let mut places: HashMap<u64, Option<usize>> = HashMap::with_capacity(new.len());
+    for (at, key) in new.iter().enumerate() {
+        places.entry(*key).and_modify(|place| *place = None).or_insert(Some(at));
+    }
+    let mut changes = Vec::new();
+    // The next row of `new` not matched yet, and the first of `old` since the last match.
+    let (mut next, mut from) = (0, 0);
+    for (at, key) in old.iter().enumerate() {
+        let Some(&Some(place)) = places.get(key) else {
+            continue;
+        };
+        if place < next {
+            continue;
+        }
+        if at > from || place > next {
+            changes.push((from..at, place - next));
+        }
+        (next, from) = (place + 1, at + 1);
+    }
+    if old.len() > from || new.len() > next {
+        changes.push((from..old.len(), new.len() - next));
+    }
+    changes
 }
 
 /// Where a list of rows of one `height`, at `top` in a `viewport` that tall, scrolls to show the
@@ -629,10 +655,12 @@ impl RenderOnce for ListBox {
                             build(row, window, cx)
                         })
                         .size_full()
-                        .min_h_0(),
+                        .min_h_0()
+                        // The scrollbar's room: it hides nothing at the end of the rows.
+                        .pr(Space::Md),
                     )
-                    // Over the rows, at their right, in the theme's colours: as the kit's scroll
-                    // areas show theirs.
+                    // At the rows' right, in the theme's colours: as the kit's scroll areas show
+                    // theirs.
                     .child(
                         Scrollbar::vertical(&scroll.rows)
                             .id("scrollbar")
@@ -696,15 +724,26 @@ mod tests {
     }
 
     #[test]
-    fn rows_that_come_or_go_are_one_splice_between_those_that_stay() {
-        assert_eq!(change(&[1, 2, 3], &[1, 2, 3]), None, "nothing changed");
-        assert_eq!(change(&[1, 2, 3, 4], &[1, 4]), Some((1..3, 0)), "a group folded");
-        assert_eq!(change(&[1, 4], &[1, 2, 3, 4]), Some((1..1, 2)), "and opened");
-        assert_eq!(change(&[1, 2], &[1, 2, 3]), Some((2..2, 1)), "a row at the end");
-        assert_eq!(change(&[1, 2, 3], &[0, 1, 2, 3]), Some((0..0, 1)), "a row at the start");
-        assert_eq!(change(&[1, 2, 3], &[4, 5]), Some((0..3, 2)), "all of them");
-        assert_eq!(change(&[1, 1, 1], &[1, 1]), Some((2..3, 0)), "the same keys");
-        assert_eq!(change(&[], &[1]), Some((0..0, 1)));
+    fn rows_that_come_or_go_are_spliced_where_they_do() {
+        assert_eq!(changes(&[1, 2, 3], &[1, 2, 3]), [], "nothing changed");
+        assert_eq!(changes(&[1, 2, 3, 4], &[1, 4]), [(1..3, 0)], "a group folded");
+        assert_eq!(changes(&[1, 4], &[1, 2, 3, 4]), [(1..1, 2)], "and opened");
+        assert_eq!(changes(&[1, 2], &[1, 2, 3]), [(2..2, 1)], "a row at the end");
+        assert_eq!(changes(&[1, 2, 3], &[0, 1, 2, 3]), [(0..0, 1)], "a row at the start");
+        assert_eq!(changes(&[1, 2, 3], &[4, 5]), [(0..3, 2)], "all of them");
+        assert_eq!(changes(&[], &[1]), [(0..0, 1)]);
+        // A group of two rows gains one, the next group (title 10) loses its last.
+        assert_eq!(
+            changes(&[0, 1, 2, 10, 11, 12, 13, 20], &[0, 1, 2, 3, 10, 11, 12, 20]),
+            [(3..3, 1), (6..7, 0)],
+            "two groups, two splices"
+        );
+        assert_eq!(changes(&[1, 1, 2], &[1, 2]), [(1..2, 0)], "a key twice in the old rows");
+        assert_eq!(
+            changes(&[1, 2], &[1, 1, 2]),
+            [(0..1, 2)],
+            "a key twice in the new: not found"
+        );
     }
 
     #[test]

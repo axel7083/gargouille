@@ -633,8 +633,6 @@ fn document_head_empty(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// A grouped list with the keyboard's focus: the selected row, the one its keys are on, shows the
-/// focus ring.
 /// A long virtual list, its scrollbar always shown (as it is while the list scrolls): as long as
 /// the whole list, measured or not.
 fn list_box_scrollbar(_: &mut Window, _: &mut App) -> AnyElement {
@@ -660,6 +658,8 @@ fn list_box_scrollbar(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// A grouped list with the keyboard's focus: the selected row, the one its keys are on, shows the
+/// focus ring.
 fn list_box_keyboard(_: &mut Window, _: &mut App) -> AnyElement {
     let row = |id: &'static str, item_type, title: &'static str, reference: &'static str, meta: &'static str| {
         ItemRow::new(id, item_type, ItemState::Open, title)

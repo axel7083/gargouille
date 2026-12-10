@@ -586,6 +586,8 @@ fn a_click_at_the_bottom_of_the_scrollbar_shows_the_last_rows(cx: &mut TestAppCo
 /// A group of a few rows, open or folded by its owner, above a large one.
 struct Folding {
     open: bool,
+    /// How many rows the group above holds; the large one holds `ROWS` less as many.
+    above: usize,
 }
 
 impl Render for Folding {
@@ -609,9 +611,13 @@ impl Render for Folding {
                             folding.open = *open;
                             cx.notify();
                         }))
-                        .rows(40, row(0)),
+                        .rows(self.above, row(0)),
                 )
-                .group(ListGroup::new("below", "Below").open(true).rows(ROWS, row(1))),
+                .group(
+                    ListGroup::new("below", "Below")
+                        .open(true)
+                        .rows(ROWS + 40 - self.above, row(1)),
+                ),
         )
     }
 }
@@ -632,7 +638,7 @@ fn row_across(cx: &mut VisualTestContext, list: &'static str, y: f32) -> Option<
 #[gpui_kit::test]
 fn folding_a_group_above_what_shows_keeps_the_rows_in_view_in_place(cx: &mut TestAppContext) {
     init(cx);
-    let (folding, cx) = cx.add_window_view(|_, _| Folding { open: true });
+    let (folding, cx) = cx.add_window_view(|_, _| Folding { open: true, above: 40 });
     timed_frame(cx);
     let list = cx.update(|window, _| window.find("folding").bounds());
     cx.simulate_event(gpui_kit::ScrollEvent {
@@ -654,5 +660,30 @@ fn folding_a_group_above_what_shows_keeps_the_rows_in_view_in_place(cx: &mut Tes
         });
         timed_frame(cx);
         assert_eq!(row_across(cx, "folding", 100.), Some(before.clone()), "open: {open}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_row_moved_between_groups_above_what_shows_keeps_the_rows_in_view_in_place(cx: &mut TestAppContext) {
+    init(cx);
+    let (folding, cx) = cx.add_window_view(|_, _| Folding { open: true, above: 40 });
+    timed_frame(cx);
+    let list = cx.update(|window, _| window.find("folding").bounds());
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: list.center(),
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(pixels(0.), pixels(-6000.))),
+        ..Default::default()
+    });
+    timed_frame(cx);
+    let before = row_across(cx, "folding", 100.).expect("a row at 100 px");
+    assert!(before.0.starts_with("folding-1-"), "scrolled into the large group");
+    // A row of the large group moves to the one above, as an item sorted again does.
+    for above in [41, 40] {
+        folding.update(cx, |folding, cx| {
+            folding.above = above;
+            cx.notify();
+        });
+        timed_frame(cx);
+        assert_eq!(row_across(cx, "folding", 100.), Some(before.clone()), "above: {above}");
     }
 }

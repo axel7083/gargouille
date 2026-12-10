@@ -637,6 +637,12 @@ fn the_review_components_speak_their_owners_language(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         window.render_frame(cx);
         assert!(window.try_find_by_label("Tout replier").is_some());
+        let switch = window.find(part("files", "mode"));
+        assert_eq!(
+            (switch.role(), switch.label()),
+            (Some(gpui_kit::Role::TabList), Some("Afficher les fichiers en")),
+            "the list-or-tree switch is named in the owner's words"
+        );
         assert!(window.try_find_by_label("Fichiers vus").is_some());
         assert!(
             window

@@ -416,3 +416,99 @@ fn folding_a_group_takes_its_rows_out_of_the_list(cx: &mut TestAppContext) {
     assert_eq!(drawn(cx), ["large-1-0", "large-1-1"], "only the open group's rows");
     assert!(in_view(cx, "large-1-1"));
 }
+
+/// The inbox, then another list, drawn after it and never focused.
+struct TwoLists {
+    inbox: Entity<Inbox>,
+}
+
+impl Render for TwoLists {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(self.inbox.clone()))
+            .child(
+                div().h_20().child(
+                    ListBox::new("other", "Other")
+                        .size_full()
+                        .rows(1, |_, _, _| div().child("another row")),
+                ),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn shift_f10_opens_the_selected_rows_menu_with_another_list_drawn_after(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, cx| TwoLists {
+        inbox: cx.new(|cx| Inbox {
+            focus: cx.focus_handle(),
+            selected: None,
+        }),
+    });
+    focus(cx, "list");
+    cx.simulate_keystrokes("down down");
+    cx.simulate_keystrokes("shift-f10");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find_by_label("Open 0-1").is_some(),
+            "the selected row's menu, the other list drawn after this one"
+        );
+    });
+}
+
+/// Rows of two heights, the list's scroll kept by its owner.
+struct Uneven {
+    scroll: gargouille_ui::ListScroll,
+}
+
+impl Render for Uneven {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            ListBox::new("uneven", "Uneven")
+                .size_full()
+                .track_scroll(&self.scroll)
+                .rows(ROWS, |at, _, _| {
+                    let row = ItemRow::new(format!("uneven-{at}"), ItemType::Issue, ItemState::Open, "An issue");
+                    // Every third row taller: its height is known only once drawn.
+                    div()
+                        .pb(if at % 3 == 0 {
+                            gargouille_ui::tokens::Space::Xl
+                        } else {
+                            gargouille_ui::tokens::Space::Xxs
+                        })
+                        .child(row)
+                }),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_row_far_away_of_unknown_height_is_brought_into_view(cx: &mut TestAppContext) {
+    init(cx);
+    let scroll = gargouille_ui::ListScroll::new();
+    let (_, cx) = cx.add_window_view({
+        let scroll = scroll.clone();
+        move |_, _| Uneven { scroll }
+    });
+    timed_frame(cx);
+    for row in [7_000, 6_990, 120, 9_999] {
+        scroll.reveal(row);
+        for _ in 0..6 {
+            timed_frame(cx);
+        }
+        let id = gpui_kit::ElementId::Name(format!("uneven-{row}").into());
+        let shown = cx.update(|window, _| {
+            let list = window.find("uneven").bounds();
+            window.try_find(id).is_some_and(|row| {
+                let row = row.bounds();
+                row.top() >= list.top() && row.bottom() <= list.bottom()
+            })
+        });
+        assert!(shown, "row {row} in view");
+    }
+}

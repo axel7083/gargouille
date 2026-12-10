@@ -19,8 +19,7 @@ type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool>;
 type RowBuilder = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
 
 /// How far past what shows a virtual list measures its rows, before and after: about a screen,
-/// so that the rows the keys go to next, and those before a row brought into view from afar,
-/// are measured.
+/// so that the rows the keys go to next are measured.
 #[expect(
     clippy::disallowed_methods,
     reason = "how far the engine measures ahead, not a size drawn: no token for it"
@@ -124,13 +123,16 @@ enum Reveal {
     Row(usize),
 }
 
-/// A row to bring into view, and whether the list already went to it once, its height and those
-/// before it unknown.
+/// A row to bring into view, and how many frames the list has tried already: one far from
+/// what was measured takes a few, each placing it better.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Pending {
     reveal: Reveal,
-    went: bool,
+    tries: u8,
 }
+
+/// How many frames a list tries to bring a row into view.
+const TRIES: u8 = 4;
 
 impl Default for ListScroll {
     fn default() -> Self {
@@ -163,12 +165,13 @@ impl ListScroll {
     }
 
     fn ask(&self, reveal: Reveal) {
-        self.reveal.set(Some(Pending { reveal, went: false }));
+        self.reveal.set(Some(Pending { reveal, tries: 0 }));
     }
 
     /// Before the list draws its `count` rows, `selected` the one selected: holds as many rows,
     /// keeping its place if their number changed, and brings into view what was asked. Whether
-    /// it needs another frame for that: a row is brought into view once it is measured.
+    /// it needs another frame for that: where a row is shows once it is laid out, and the list
+    /// moves to it until it shows.
     fn prepare(&self, count: usize, height: Option<Pixels>, selected: Option<usize>) -> bool {
         if self.rows.item_count() != count {
             // Their heights are measured again; the list stays where it was.
@@ -188,38 +191,50 @@ impl ListScroll {
         let Some(row) = row.filter(|row| *row < count) else {
             return false;
         };
-        let top = self.rows.logical_scroll_top().item_ix;
-        if pending.went {
-            // It went to the top, the rows above it measured as they lie ahead of the list's top
-            // (its overdraw): now at the bottom, as close as it is from above.
-            self.rows.scroll_to(ListOffset::default());
-            self.rows.scroll_to_reveal_item(row);
-            return false;
-        }
-        let viewport = self.rows.viewport_bounds().size.height;
-        let laid_out = viewport > Pixels::ZERO;
-        if let Some(height) = height.filter(|_| laid_out) {
-            // All of one height: where it is needs no measure.
-            if let Some(to) = nearest(self.rows.logical_scroll_top(), row, height, viewport) {
-                self.rows.scroll_to(to);
+        let viewport = self.rows.viewport_bounds();
+        if viewport.size.height > Pixels::ZERO {
+            let top = self.rows.logical_scroll_top();
+            if let Some(height) = height {
+                // All of one height: where it is needs no measure.
+                if let Some(to) = nearest(top, row, height, viewport.size.height) {
+                    self.rows.scroll_to(to);
+                }
+                return false;
             }
+            let above = row < top.item_ix || (row == top.item_ix && top.offset_in_item > Pixels::ZERO);
+            match self.rows.bounds_for_item(row) {
+                // Above what shows: at the top.
+                _ if above => self.rows.scroll_to(ListOffset {
+                    item_ix: row,
+                    offset_in_item: Pixels::ZERO,
+                }),
+                // Shown whole, or its top at the list's when it is taller.
+                Some(bounds)
+                    if bounds.top() >= viewport.top()
+                        && (bounds.bottom() <= viewport.bottom() || bounds.top() <= viewport.top()) =>
+                {
+                    return false;
+                }
+                // Laid out below: just enough to show it (as measured; checked next frame).
+                Some(bounds) => self.rows.scroll_by(if bounds.size.height > viewport.size.height {
+                    bounds.top() - viewport.top()
+                } else {
+                    bounds.bottom() - viewport.bottom()
+                }),
+                // Not measured, far below: at the top (the last row goes to the bottom, the
+                // list not scrolling past its end).
+                None => self.rows.scroll_to(ListOffset {
+                    item_ix: row,
+                    offset_in_item: Pixels::ZERO,
+                }),
+            }
+        }
+        // Not laid out yet, or moved: the next frame says whether it shows.
+        if pending.tries >= TRIES {
             return false;
         }
-        if row <= top || self.rows.bounds_for_item(row).is_some() {
-            // Measured, with the rows up to it: just enough to show it.
-            self.rows.scroll_to_reveal_item(row);
-            return false;
-        }
-        if laid_out {
-            // Past what was measured, its height and theirs unknown: at the top first.
-            self.rows.scroll_to(ListOffset {
-                item_ix: row,
-                offset_in_item: Pixels::ZERO,
-            });
-        }
-        // Not laid out yet: once it is, the row may show already.
         self.reveal.set(Some(Pending {
-            went: laid_out,
+            tries: pending.tries + 1,
             ..pending
         }));
         true
@@ -414,7 +429,7 @@ impl RenderOnce for ListBox {
         if let Some(list) = &focused {
             menus.take(list);
         }
-        menus.drawing = focused;
+        menus.drawing.clone_from(&focused);
         // A virtual list: its rows' scroll, which brings the one selected into view.
         let rows = self.rows.map(|(rows, build)| {
             let scroll = self.scroll.take().unwrap_or_else(|| {
@@ -480,9 +495,14 @@ impl RenderOnce for ListBox {
                     // The room its owner gives it. Not as tall as its rows (gpui's inferred size):
                     // that measures rows outside of the frame's layout, and in gpui 0.3.16 each
                     // frame then takes longer than the one before.
-                    gpui_kit::list(scroll.rows, move |row, window, cx| build(row, window, cx))
-                        .size_full()
-                        .min_h_0(),
+                    gpui_kit::list(scroll.rows, move |row, window, cx| {
+                        // Its rows draw after every list's render: each offers its menu to its own
+                        // list ([`offer_menu`]), not to the last one rendered.
+                        cx.default_global::<OptionMenus>().drawing.clone_from(&focused);
+                        build(row, window, cx)
+                    })
+                    .size_full()
+                    .min_h_0(),
                 ),
                 None => list.children(self.children),
             }))

@@ -30,7 +30,7 @@ pub(super) fn stories() -> Vec<Story> {
             commit_picker("cp-since", CommitSelection::SinceLastReview, window, cx)
         }),
         story("CommitPicker", "commit-picker-some", 40., 20., |window, cx| {
-            commit_picker("cp-some", CommitSelection::Some([0, 1, 3].into()), window, cx)
+            commit_picker("cp-some", CommitSelection::Range { first: 1, last: 2 }, window, cx)
         }),
         story("PointPicker", "point-picker", 44., 14., point_picker),
     ]

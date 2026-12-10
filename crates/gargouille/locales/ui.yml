@@ -706,6 +706,8 @@ check.menu.unavailable:
   en: "%{action} (%{why})"
 check.menu.why.running:
   en: "still running"
+check.menu.why.run_running:
+  en: "its run is still running"
 check.menu.why.no_access:
   en: "no write access"
 check.menu.why.source:

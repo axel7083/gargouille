@@ -236,7 +236,7 @@ enum SuggestedShown {
     /// The item's own Done.
     Done,
     /// An action of its source, as the panel offers it.
-    Action(ActionShown),
+    Action(Box<ActionShown>),
 }
 
 impl SuggestedShown {
@@ -273,7 +273,7 @@ impl BriefShown {
                         .iter()
                         .find(|shown| shown.actions == suggested.actions && !shown.disabled)
                         .cloned()
-                        .map(SuggestedShown::Action)
+                        .map(|shown| SuggestedShown::Action(Box::new(shown)))
                 }?;
                 Some((shown, suggested.primary))
             })
@@ -359,7 +359,7 @@ fn menus(parts: &mut [Part], offered: &[Action], sections: &[Section], reference
     });
     if let (Some(checks), Some(shown)) = (checks, shown) {
         for (check, shown) in checks.iter().zip(shown) {
-            shown.menu = Some(actions::check_menu(check, offered, merge, reference));
+            shown.menu = actions::check_menu(check, checks, offered, merge, reference);
         }
     }
 }
@@ -1055,7 +1055,12 @@ impl ItemPanel {
     /// The button of `action`: a tool with an icon in a section's title, a button elsewhere.
     fn action_button(&self, action: &ActionShown, cx: &mut Context<Self>) -> Button {
         let button = if action.place == Place::Checks {
-            Button::icon(action.id.clone(), IconName::Repeat, action.label.clone()).variant(ButtonVariant::Ghost)
+            let button =
+                Button::icon(action.id.clone(), IconName::Repeat, action.label.clone()).variant(ButtonVariant::Ghost);
+            match &action.why {
+                Some(why) => button.tooltip(why.clone()),
+                None => button,
+            }
         } else if action.place == Place::Reviews {
             Button::icon(action.id.clone(), IconName::Plus, action.label.clone()).variant(ButtonVariant::Ghost)
         } else if action.primary {

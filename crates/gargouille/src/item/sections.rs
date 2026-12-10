@@ -727,9 +727,12 @@ fn check_row(index: usize, check: &CheckShown, act: Option<&ActHandler>, writing
     } else {
         row.steps(check.steps.clone())
     };
-    let row = match check_menu(check, act, writing) {
-        Some(menu) => row.context_menu(move |_, _| menu.clone()),
-        None => row,
+    // Built when it opens, not on every frame (a running check redraws every second).
+    let row = if check.url.is_some() || (check.menu.is_some() && act.is_some()) {
+        let (check, act) = (std::rc::Rc::new(check.clone()), act.cloned());
+        row.context_menu(move |_, _| check_menu(&check, act.as_ref(), writing).unwrap_or_default())
+    } else {
+        row
     };
     match check.url.clone() {
         Some(url) => row.on_click(move |_, _, cx| cx.open_url(&url)),

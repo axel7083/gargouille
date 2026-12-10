@@ -233,12 +233,12 @@ fn review_diff(key: &'static str, split: bool, window: &mut Window, cx: &mut App
 /// The pull request's change, its last file opened from the file tree: its header at the top,
 /// the change focused.
 fn review_diff_file_opened(window: &mut Window, cx: &mut App) -> AnyElement {
-    let state = tokio_diff("rd-opened", window, cx);
-    let opened = window.use_keyed_state((ElementId::from("rd-opened"), "opened"), cx, |_, _| false);
-    if !*opened.read(cx) {
-        opened.update(cx, |opened, _| *opened = true);
-        state.update(cx, |state, cx| state.scroll_to_file(TEST, window, cx));
-    }
+    let state = window.use_keyed_state("rd-opened", cx, |window, cx| {
+        let mut state = ReviewDiffState::new(files(PATCH), cx);
+        state.fold_viewed([MOD], cx);
+        state.scroll_to_file(TEST, window, cx);
+        state
+    });
     div()
         .size_full()
         .child(tokio_review_diff("rd-opened", &state, false))

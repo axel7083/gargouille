@@ -1469,6 +1469,14 @@ fn a_file_opened_brings_its_header_to_the_top_and_the_focus_to_it(cx: &mut TestA
         );
     });
     let state = cx.read(|cx| view.read(cx).state.clone());
+    let missing = cx.update(|window, cx| state.update(cx, |state, cx| state.scroll_to_file("nowhere.rs", window, cx)));
+    assert!(!missing, "a file the change lacks is not there to scroll to");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.focused(cx).is_none(), "nor does the focus move");
+        assert!(window.try_find(comment.clone()).is_none(), "nothing moves");
+    });
     let found = cx.update(|window, cx| state.update(cx, |state, cx| state.scroll_to_file(TASK_LOCAL_SET, window, cx)));
     assert!(found, "the change has the file");
     cx.run_until_parked();
@@ -1482,7 +1490,7 @@ fn a_file_opened_brings_its_header_to_the_top_and_the_focus_to_it(cx: &mut TestA
         );
         let focus = gpui_kit::Focusable::focus_handle(state.read(cx), cx);
         assert!(focus.is_focused(window), "the change has the focus");
-        // Tab goes on to the header's own controls: its fold, then its comment button.
+        // Tab goes on to the header's controls, the comment button among the first.
         for _ in 0..3 {
             if window.find(comment.clone()).focused() == Some(true) {
                 break;
@@ -1496,6 +1504,4 @@ fn a_file_opened_brings_its_header_to_the_top_and_the_focus_to_it(cx: &mut TestA
             "Tab reaches its header"
         );
     });
-    let missing = cx.update(|window, cx| state.update(cx, |state, cx| state.scroll_to_file("nowhere.rs", window, cx)));
-    assert!(!missing, "a file the change lacks is not there to scroll to");
 }

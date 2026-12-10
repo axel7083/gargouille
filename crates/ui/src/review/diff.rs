@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use gargouille_model::{FileStatus, Side};
 use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::component::diff::{
     Diff as KitDiff, DiffAnnotation, DiffFile, DiffHoverHighlight, DiffLinePosition, DiffLineRange, DiffMode, DiffSide,
     DiffState,
@@ -285,10 +286,11 @@ impl ReviewDiffState {
         }
     }
 
-    /// Brings the header of the file at `path` to the top and gives the change the focus, as a
-    /// file is opened from the [`FileTree`](super::FileTree): the arrows scroll on from that
-    /// file, and Tab reaches its header's controls (its fold, comment and Viewed). Whether the
-    /// change has the file; without it, nothing moves.
+    /// Scrolls the header of the file at `path` towards the top (to the top, unless the files
+    /// after it are too short to fill the rest) and gives the change the focus, as a file is
+    /// opened from the [`FileTree`](super::FileTree): the arrows scroll on from that file, and
+    /// Tab reaches its header's controls (its fold, comment and Viewed). Whether the change has
+    /// the file; without it, nothing moves and the focus stays where it is.
     pub fn scroll_to_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.diff.read(cx).files().iter().any(|file| file.path() == path) {
             return false;
@@ -438,9 +440,12 @@ impl std::fmt::Debug for ReviewDiff {
 }
 
 impl RenderOnce for ReviewDiff {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let review = self.state.clone();
         let state = review.read(cx).diff.clone();
+        // gpui-kit's diff draws no focus: the ring is drawn around it, when the keyboard (Tab,
+        // or a file opened from the tree) gave it the focus.
+        let ring = state.read(cx).focus_handle(cx).is_focused(window) && window.last_input_was_keyboard();
         let mode = if self.split { DiffMode::Split } else { DiffMode::Unified };
         if state.read(cx).mode() != mode {
             state.update(cx, |state, cx| state.set_mode(mode, cx));
@@ -534,6 +539,7 @@ impl RenderOnce for ReviewDiff {
             })
             .size_full()
             .child(diff)
+            .when(ring, |wrapper| wrapper.focus_ring_style(window, cx))
             .refine_style(&self.style)
     }
 }

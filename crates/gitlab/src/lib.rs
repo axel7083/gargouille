@@ -161,33 +161,7 @@ impl SourceKind for GitLab {
     }
 
     fn connect(&self, connection: &ConnectionConfig, secrets: &dyn Secrets) -> Result<Arc<dyn Connector>> {
-        let site = site(&connection.url).ok_or_else(|| {
-            Error::Other(format!(
-                "not an https:// GitLab URL: {:?} (tokens are only sent over HTTPS)",
-                connection.url
-            ))
-        })?;
-        let base = format!("https://{site}/api/v4");
-        let token = |usage| match connection.auth {
-            Auth::None => Ok(None),
-            Auth::Token => secrets
-                .token(&connection.id, usage)
-                .map(|token| {
-                    Some(Authorization::Header {
-                        name: "PRIVATE-TOKEN".to_owned(),
-                        value: token,
-                    })
-                })
-                .ok_or_else(|| Error::Unauthorized(format!("no token stored for {:?}", connection.id))),
-        };
-        let read = Http::new(&base, token(TokenUse::Read)?)?;
-        let write = Http::new(&base, token(TokenUse::Write)?)?;
-        let host = site.split('/').next().unwrap_or(&site).to_owned();
-        let connector = GitLabConnector::new(&connection.id, &host, Arc::new(read), Arc::new(write));
-        Ok(Arc::new(match connection.auth {
-            Auth::Token => connector,
-            Auth::None => connector.without_account(),
-        }))
+        Ok(Arc::new(connector(connection, secrets)?))
     }
 
     fn writes(&self) -> bool {
@@ -245,6 +219,8 @@ pub struct GitLabConnector {
     signed_in: bool,
     /// The token's user, asked once (the review requests feed needs it).
     username: Mutex<Option<String>>,
+    /// It writes with a token other than the one it reads with.
+    write_apart: bool,
 }
 
 impl std::fmt::Debug for GitLabConnector {
@@ -290,6 +266,17 @@ impl GitLabConnector {
             write,
             signed_in: true,
             username: Mutex::default(),
+            write_apart: false,
+        }
+    }
+
+    /// The same, writing with a token of its own: it may be another account's, so what the
+    /// read token's account may do (run pipelines) is read again with the write token.
+    #[must_use]
+    pub fn write_token_apart(self) -> Self {
+        Self {
+            write_apart: true,
+            ..self
         }
     }
 
@@ -441,7 +428,8 @@ impl Connector for GitLabConnector {
                     } else {
                         None
                     };
-                    details::merge_request(self.read.as_ref(), key.path(), *iid, me.as_deref()).await?
+                    let write = (self.write_apart && self.signed_in).then_some(self.write.as_ref());
+                    details::merge_request(self.read.as_ref(), write, key.path(), *iid, me.as_deref()).await?
                 }
                 ItemRef::Issue(iid) => details::issue(self.read.as_ref(), &self.host, key.path(), *iid).await?,
                 ItemRef::Ticket(_) => return Err(Error::Unsupported),
@@ -558,6 +546,45 @@ impl Connector for GitLabConnector {
     fn perform<'a>(&'a self, target: &'a Target, action: &'a Action) -> BoxFuture<'a, Result<Receipt>> {
         Box::pin(writes::perform(self, target, action))
     }
+}
+
+/// The connector of `connection`, its tokens from `secrets`: a write token of its own is read
+/// apart.
+fn connector(connection: &ConnectionConfig, secrets: &dyn Secrets) -> Result<GitLabConnector> {
+    let site = site(&connection.url).ok_or_else(|| {
+        Error::Other(format!(
+            "not an https:// GitLab URL: {:?} (tokens are only sent over HTTPS)",
+            connection.url
+        ))
+    })?;
+    let base = format!("https://{site}/api/v4");
+    let token = |usage| match connection.auth {
+        Auth::None => Ok(None),
+        Auth::Token => secrets
+            .token(&connection.id, usage)
+            .map(|token| {
+                Some(Authorization::Header {
+                    name: "PRIVATE-TOKEN".to_owned(),
+                    value: token,
+                })
+            })
+            .ok_or_else(|| Error::Unauthorized(format!("no token stored for {:?}", connection.id))),
+    };
+    let (read_token, write_token) = (token(TokenUse::Read)?, token(TokenUse::Write)?);
+    let apart = read_token != write_token;
+    let read = Http::new(&base, read_token)?;
+    let write = Http::new(&base, write_token)?;
+    let host = site.split('/').next().unwrap_or(&site).to_owned();
+    let connector = GitLabConnector::new(&connection.id, &host, Arc::new(read), Arc::new(write));
+    let connector = if apart {
+        connector.write_token_apart()
+    } else {
+        connector
+    };
+    Ok(match connection.auth {
+        Auth::Token => connector,
+        Auth::None => connector.without_account(),
+    })
 }
 
 /// The host, and the path GitLab is served under, of an `https://` connection URL, in lower

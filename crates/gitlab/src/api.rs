@@ -92,6 +92,22 @@ pub(crate) struct MergeRequest {
     pub user: Option<Permissions>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub changes_count: String,
+    /// The project of the source branch: another one for a fork's merge request.
+    pub source_project_id: Option<u64>,
+    pub target_project_id: Option<u64>,
+}
+
+/// A branch, as `GET /projects/:id/repository/branches/:branch` says it to the token's account.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Branch {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub protected: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub developers_can_merge: bool,
+    /// Whether the account may push to it: its role, the groups the project is shared with, the
+    /// branch's protection all counted.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub can_push: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,6 +142,22 @@ pub(crate) struct ProjectSettings {
     /// Said only where merge trains exist (Premium).
     #[serde(default, deserialize_with = "null_as_default")]
     pub merge_trains_enabled: bool,
+    /// The token's account's access to the project; not said without an account.
+    pub permissions: Option<ProjectPermissions>,
+}
+
+/// An account's access to a project: as a member of it, as a member of its group.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ProjectPermissions {
+    pub project_access: Option<Access>,
+    pub group_access: Option<Access>,
+}
+
+/// A membership's role: 10 Guest, 20 Reporter, 30 Developer, 40 Maintainer, 50 Owner.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Access {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub access_level: u32,
 }
 
 /// A merge request's approvals.

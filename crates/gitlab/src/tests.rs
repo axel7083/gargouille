@@ -1814,6 +1814,17 @@ fn a_running_pipelines_jobs_are_its_steps_read_again() {
 /// settings `project`, and the routes `more` records.
 fn merge_box_of(changes: serde_json::Value, project: &str, more: impl Fn(&Replay)) -> gargouille_model::Mergeability {
     let (connector, read, _) = connector();
+    merge_box_read(&connector, &read, changes, project, more)
+}
+
+/// [`merge_box_of`], read by `connector` through `read`.
+fn merge_box_read(
+    connector: &GitLabConnector,
+    read: &Replay,
+    changes: serde_json::Value,
+    project: &str,
+    more: impl Fn(&Replay),
+) -> gargouille_model::Mergeability {
     let base = "/projects/acme%2Ftools%2Fcli";
     let mut answer: serde_json::Value = serde_json::from_str(fixture!("merge-request-12.json")).unwrap();
     let serde_json::Value::Object(changes) = changes else {
@@ -1840,7 +1851,7 @@ fn merge_box_of(changes: serde_json::Value, project: &str, more: impl Fn(&Replay
         &format!("{base}/merge_requests/12/approval_state"),
         ok(r#"{"rules": []}"#, &[]),
     );
-    more(&read);
+    more(read);
     let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
         panic!("details are always read");
     };
@@ -1878,6 +1889,266 @@ fn who_may_not_merge_may_still_run_the_pipeline_again() {
         connector.actions(&open, &sections).contains(&rerun("700", None)),
         "who may not merge still runs the pipeline again"
     );
+}
+
+/// The project's settings, the user's access to it as `permissions` says.
+fn project_with(permissions: &str) -> String {
+    format!(r#"{{"squash_option": "default_off", "permissions": {permissions}}}"#)
+}
+
+/// `permissions` with the project's and the group's access, each a level or none (`null`).
+fn levels(project: Option<u32>, group: Option<u32>) -> String {
+    let access = |level: Option<u32>| {
+        level.map_or_else(
+            || "null".to_owned(),
+            |level| format!(r#"{{"access_level": {level}, "notification_level": 3}}"#),
+        )
+    };
+    format!(
+        r#"{{"project_access": {}, "group_access": {}}}"#,
+        access(project),
+        access(group)
+    )
+}
+
+/// The merge request's source branch `retry`: protected or not, whether the token's account may
+/// push to it.
+fn branch(protected: bool, can_push: bool) -> Response {
+    ok(
+        &format!(
+            r#"{{"name": "retry", "protected": {protected}, "developers_can_push": false,
+                "developers_can_merge": false, "can_push": {can_push}}}"#
+        ),
+        &[],
+    )
+}
+
+const SOURCE_BRANCH: &str = "/projects/acme%2Ftools%2Fcli/repository/branches/retry";
+
+/// Merge request 12's `can_push`, the project answering `permissions` and its source branch
+/// `branch` (not asked when `None`), read with one token.
+fn can_push_of(permissions: &str, branch: Option<Response>) -> (Option<bool>, bool) {
+    let (connector, read, _) = connector();
+    if let Some(branch) = branch {
+        read.on(Method::Get, SOURCE_BRANCH, branch);
+    }
+    let merge = merge_box_read(&connector, &read, mergeable(), &project_with(permissions), |_| {});
+    let asked = read.sent().iter().any(|sent| sent.path == SOURCE_BRANCH);
+    (merge.can_push, asked)
+}
+
+fn mergeable() -> serde_json::Value {
+    serde_json::json!({"detailed_merge_status": "mergeable"})
+}
+
+#[test]
+fn a_maintainer_may_run_the_pipeline_again_without_more_asked() {
+    assert_eq!(can_push_of(&levels(Some(40), None), None), (Some(true), false));
+    assert_eq!(
+        can_push_of(&levels(None, Some(50)), None),
+        (Some(true), false),
+        "an owner of its group"
+    );
+}
+
+#[test]
+fn a_developer_may_run_the_pipeline_again_where_the_branch_takes_their_pushes() {
+    assert_eq!(
+        can_push_of(&levels(Some(30), None), Some(branch(false, true))),
+        (Some(true), true)
+    );
+    assert_eq!(
+        can_push_of(&levels(Some(20), Some(30)), Some(branch(false, true))),
+        (Some(true), true),
+        "the higher of the two counts"
+    );
+}
+
+#[test]
+fn a_protected_source_branch_refuses_a_developer() {
+    assert_eq!(
+        can_push_of(&levels(Some(30), None), Some(branch(true, false))),
+        (Some(false), true),
+        "pipelines of a protected branch are for who may push to it"
+    );
+}
+
+#[test]
+fn a_source_branch_is_one_segment_of_the_path() {
+    let (connector, read, _) = connector();
+    let mut changes = mergeable();
+    changes["source_branch"] = serde_json::json!("release/1.x");
+    let merge = merge_box_read(
+        &connector,
+        &read,
+        changes,
+        &project_with(&levels(Some(30), None)),
+        |read| {
+            read.on(
+                Method::Get,
+                "/projects/acme%2Ftools%2Fcli/repository/branches/release%2F1.x",
+                branch(true, false),
+            );
+        },
+    );
+    assert_eq!(merge.can_push, Some(false));
+}
+
+#[test]
+fn a_reporter_may_not_run_the_pipeline_again() {
+    assert_eq!(
+        can_push_of(&levels(Some(20), None), Some(branch(false, false))),
+        (Some(false), true)
+    );
+}
+
+#[test]
+fn access_through_a_shared_group_is_said_by_the_branch() {
+    // A group invited to the project counts in neither `project_access` nor `group_access`.
+    assert_eq!(
+        can_push_of(&levels(None, None), Some(branch(false, true))),
+        (Some(true), true)
+    );
+    assert_eq!(
+        can_push_of(&levels(None, None), Some(status(404))),
+        (None, true),
+        "the branch unread: unknown, never refused"
+    );
+    assert_eq!(
+        can_push_of(&levels(Some(20), None), Some(status(500))),
+        (None, true),
+        "a reporter may still be a developer through a shared group"
+    );
+    assert_eq!(
+        can_push_of(&levels(Some(30), None), Some(status(404))),
+        (Some(true), true),
+        "a developer, the branch unread"
+    );
+}
+
+#[test]
+fn without_permissions_said_it_is_unknown_and_nothing_more_is_asked() {
+    let (connector, read, _) = connector();
+    let merge = merge_box_read(
+        &connector,
+        &read,
+        mergeable(),
+        r#"{"squash_option": "default_off"}"#,
+        |_| {},
+    );
+    assert_eq!(merge.can_push, None);
+}
+
+#[test]
+fn a_fork_merge_requests_branch_is_not_asked_of_the_target_project() {
+    let (connector, read, _) = connector();
+    let mut changes = mergeable();
+    changes["source_project_id"] = serde_json::json!(8);
+    changes["target_project_id"] = serde_json::json!(7);
+    let merge = merge_box_read(
+        &connector,
+        &read,
+        changes,
+        &project_with(&levels(Some(30), None)),
+        |_| {},
+    );
+    assert_eq!(merge.can_push, Some(true));
+}
+
+#[test]
+fn a_reporter_is_offered_no_run_again() {
+    let (merge_can_push, _) = can_push_of(&levels(Some(20), None), Some(branch(false, false)));
+    let mut merge = merge_box_of(mergeable(), r#"{"squash_option": "default_off"}"#, |_| {});
+    merge.can_push = merge_can_push;
+    let (connector, _, _) = connector();
+    let open = an_item(request(12), ItemType::MergeRequest, ItemState::Open);
+    let mut sections = merge_box(MergeStatus::Behind, false, false);
+    sections[0] = Section::Merge(merge);
+    assert!(!connector.actions(&open, &sections).contains(&rerun("700", None)));
+}
+
+#[test]
+fn the_write_tokens_access_is_read_when_it_is_apart() {
+    let (apart, read, write) = connector();
+    let apart = apart.write_token_apart();
+    write
+        .on(
+            Method::Get,
+            "/projects/acme%2Ftools%2Fcli",
+            ok(&project_with(&levels(Some(30), None)), &[]),
+        )
+        .on(Method::Get, SOURCE_BRANCH, branch(true, false));
+    let merge = merge_box_read(
+        &apart,
+        &read,
+        mergeable(),
+        &project_with(&levels(Some(40), None)),
+        |_| {},
+    );
+    assert_eq!(
+        merge.can_push,
+        Some(false),
+        "the write token's account may not push to the branch"
+    );
+    assert_eq!(
+        write.sent().len(),
+        2,
+        "the project and its branch, with the write token"
+    );
+    assert!(read.sent().iter().all(|sent| sent.path != SOURCE_BRANCH));
+
+    let (connector, read, write) = connector();
+    let merge = merge_box_read(
+        &connector,
+        &read,
+        mergeable(),
+        &project_with(&levels(Some(40), None)),
+        |_| {},
+    );
+    assert_eq!(merge.can_push, Some(true));
+    assert!(write.sent().is_empty(), "one token: the read answer says it");
+}
+
+#[test]
+fn the_write_tokens_access_unread_is_unknown() {
+    let (connector, read, write) = connector();
+    let connector = connector.write_token_apart();
+    write.on(Method::Get, "/projects/acme%2Ftools%2Fcli", status(500));
+    let merge = merge_box_read(
+        &connector,
+        &read,
+        mergeable(),
+        &project_with(&levels(Some(40), None)),
+        |_| {},
+    );
+    assert_eq!(
+        merge.can_push, None,
+        "the read token's access says nothing of the write token's"
+    );
+}
+
+/// Tokens by use: the write one its own when `apart`.
+struct Tokens {
+    apart: bool,
+}
+
+impl Secrets for Tokens {
+    fn token(&self, _connection: &str, usage: TokenUse) -> Option<String> {
+        Some(match usage {
+            TokenUse::Write if self.apart => "write-token".to_owned(),
+            _ => "read-token".to_owned(),
+        })
+    }
+}
+
+#[test]
+fn a_write_token_of_its_own_is_read_apart() {
+    let connection: ConnectionConfig =
+        serde_json::from_value(serde_json::json!({"id": "work", "kind": "gitlab", "url": "https://gitlab.com"}))
+            .unwrap();
+    let apart = |apart| crate::connector(&connection, &Tokens { apart }).unwrap().write_apart;
+    assert!(apart(true), "two tokens");
+    assert!(!apart(false), "the write token falls back to the read one");
 }
 
 #[test]

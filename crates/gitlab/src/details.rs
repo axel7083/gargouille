@@ -15,9 +15,11 @@ const COMMENTS: usize = 50;
 /// Description, facts, merge box (while open), reviewers and the approval rules still to meet,
 /// the head pipeline and the latest comments of merge request `iid` in `project`. With `me` (the
 /// user's username), the user's reviews are marked: theirs, or asked of them as a reviewer or an
-/// approver.
+/// approver. With `write` (a write token apart from the read one), whether the user may run its
+/// pipelines is that token's account's, read with it.
 pub(crate) async fn merge_request(
     transport: &dyn Transport,
+    write: Option<&dyn Transport>,
     project: &str,
     iid: u64,
     me: Option<&str>,
@@ -47,11 +49,19 @@ pub(crate) async fn merge_request(
         .is_some_and(|author| me.is_some_and(|me| me.eq_ignore_ascii_case(&author.username)));
     let shown_reviews = reviews(reviewers, rules, &notes, me, by_me);
     if request.state == "opened" {
-        let (approvals, in_train) = futures::try_join!(
+        let (approvals, in_train, can_push) = futures::try_join!(
             approvals(transport, &base, &request),
             in_train(transport, &project, iid, &settings),
+            async { Ok(can_push(transport, write, &project, &settings, &request).await) },
         )?;
-        let merge = mergeability(&request, &settings, approvals.as_ref(), in_train, &shown_reviews);
+        let merge = mergeability(
+            &request,
+            &settings,
+            approvals.as_ref(),
+            in_train,
+            &shown_reviews,
+            can_push,
+        );
         sections.push(Section::Merge(merge));
     }
     sections.push(Section::Reviews(shown_reviews));
@@ -60,6 +70,85 @@ pub(crate) async fn merge_request(
     ));
     sections.push(Section::Discussion(comments(notes)));
     Ok(sections)
+}
+
+/// The least role that may retry jobs and run pipelines on a branch it may push to.
+const DEVELOPER: u32 = 30;
+
+/// The least role that pushes to a protected branch as GitLab protects it by default.
+const MAINTAINER: u32 = 40;
+
+/// Whether the user may run merge request `request`'s pipelines again: its project's `settings`
+/// read through `read`, asked again through `write` when the write token is apart (its account is
+/// the one that writes).
+///
+/// A Maintainer or more of the project or its group may. Below, the source branch says whether
+/// its pipelines are the account's to run: a protected branch's are for who may push or merge to
+/// it, and the account's access through a group the project is shared with counts there only.
+/// Unknown when nothing positively says so: no account, the branch unread.
+async fn can_push(
+    read: &dyn Transport,
+    write: Option<&dyn Transport>,
+    project: &str,
+    settings: &api::ProjectSettings,
+    request: &api::MergeRequest,
+) -> Option<bool> {
+    let asker = write.unwrap_or(read);
+    let own;
+    let permissions = match write {
+        None => settings.permissions.as_ref()?,
+        Some(write) => match get::<api::ProjectSettings>(write, Request::get(project.to_owned())).await {
+            Ok(settings) => {
+                own = settings.permissions?;
+                &own
+            }
+            Err(error) => {
+                tracing::debug!("the write token's access to a project is not read: {error}");
+                return None;
+            }
+        },
+    };
+    let level = [&permissions.project_access, &permissions.group_access]
+        .into_iter()
+        .flatten()
+        .map(|access| access.access_level)
+        .max();
+    if level.is_some_and(|level| level >= MAINTAINER) {
+        return Some(true);
+    }
+    let developer = level.is_some_and(|level| level >= DEVELOPER);
+    // A fork's branch is not the target project's to say.
+    let fork = matches!(
+        (request.source_project_id, request.target_project_id),
+        (Some(source), Some(target)) if source != target
+    );
+    let branch = if fork {
+        None
+    } else {
+        let path = format!("{project}/repository/branches/{}", segment(&request.source_branch));
+        get::<api::Branch>(asker, Request::get(path))
+            .await
+            .inspect_err(|error| tracing::debug!("a merge request's source branch is not read: {error}"))
+            .ok()
+    };
+    match branch {
+        Some(branch) => Some(branch.can_push || (branch.protected && branch.developers_can_merge && developer)),
+        None => developer.then_some(true),
+    }
+}
+
+/// `text` as one segment of a path: what is not a letter, a digit or `-._~` percent-encoded.
+fn segment(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
 }
 
 /// The approval rules of a merge request; none where GitLab has none to say (an edition
@@ -349,6 +438,7 @@ fn mergeability(
     approvals: Option<&api::MergeApprovals>,
     in_train: Option<bool>,
     reviews: &[Review],
+    can_push: Option<bool>,
 ) -> Mergeability {
     let base = request.target_branch.clone();
     let (status, mut requirements) = status_and_rules(request, approvals, reviews, &base);
@@ -388,9 +478,9 @@ fn mergeability(
         // GitLab writes its template's message when none is given; the API does not show it.
         messages: Vec::new(),
         delete_branch: Some(delete_branch),
-        // `user.can_merge` is the target branch's merge right, not running its pipelines: a
-        // developer who may not merge into a protected branch still runs them. Not said here.
-        can_push: None,
+        // Not `user.can_merge`: that is the target branch's merge right, not running the
+        // pipelines; a developer who may not merge into a protected branch still runs them.
+        can_push,
     }
 }
 

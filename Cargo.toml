@@ -79,7 +79,7 @@ toml_edit = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "fmt", "std"] }
 # Windows: the user's Run key (starting at login), through a safe API; the version gpui uses.
-windows-registry = "0.6"
+windows-registry = "0.101"
 # Windows: an agent's processes in a job object that kills them when closed, through a safe API.
 win32job = "2"
 

@@ -1468,9 +1468,8 @@ impl Shell {
 
     /// The open tabs, each with its mark or icon and its close button.
     fn render_tabs(&self, cx: &mut Context<Self>) -> TabBar {
-        let mut bar = TabBar::new("tabs")
+        let mut bar = TabBar::new("tabs", text("tabs.label"))
             .variant(TabVariant::Editor)
-            .label(text("tabs.label"))
             .selected(self.tabs.active_index().unwrap_or_default())
             .on_select(cx.listener(|shell, index: &usize, _, cx| shell.activate(*index, cx)));
         for (index, tab) in self.tabs.iter().enumerate() {

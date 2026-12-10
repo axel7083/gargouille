@@ -119,7 +119,7 @@ impl std::fmt::Debug for Tab {
 pub struct TabBar {
     style: StyleRefinement,
     id: ElementId,
-    label: Option<SharedString>,
+    label: SharedString,
     tabs: Vec<Tab>,
     variant: TabVariant,
     selected: usize,
@@ -128,12 +128,13 @@ pub struct TabBar {
 }
 
 impl TabBar {
-    /// A bar without tabs.
-    pub fn new(id: impl Into<ElementId>) -> Self {
+    /// A bar without tabs, named `label` for assistive technology ("Open items"): every tab list
+    /// has a name.
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             style: StyleRefinement::default(),
             id: id.into(),
-            label: None,
+            label: label.into(),
             tabs: Vec::new(),
             variant: TabVariant::default(),
             selected: 0,
@@ -160,13 +161,6 @@ impl TabBar {
     #[must_use]
     pub fn selected(mut self, index: usize) -> Self {
         self.selected = index;
-        self
-    }
-
-    /// What the tabs are, for assistive technology ("Open items").
-    #[must_use]
-    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
-        self.label = Some(label.into());
         self
     }
 
@@ -324,7 +318,7 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
         .id(bar.id)
         .test_support()
         .role(Role::TabList)
-        .when_some(bar.label, StatefulInteractiveElement::aria_label)
+        .aria_label(bar.label)
         .flex_shrink_0()
         .min_w_0()
         .overflow_hidden()

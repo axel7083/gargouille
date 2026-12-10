@@ -334,7 +334,7 @@ fn inbox_frame(window: &mut Window, cx: &mut App) -> AnyElement {
 /// The open tabs: the same in every place, whatever the rail shows. An item, a task, a session,
 /// a view: anything opened is a tab.
 pub(super) fn open_tabs(selected: usize) -> TabBar {
-    TabBar::new("tabs")
+    TabBar::new("tabs", "Open items")
         .variant(TabVariant::Editor)
         .selected(selected)
         .tab(

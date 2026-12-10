@@ -45,7 +45,7 @@ pub(super) fn stories() -> Vec<Story> {
 /// The open tabs: the pull request, its review (open), the issue it fixes.
 fn tabs() -> TabBar {
     let pr = || ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB).into_any_element();
-    let bar = TabBar::new("tabs").variant(TabVariant::Editor).label("Open items").tab(
+    let bar = TabBar::new("tabs", "Open items").variant(TabVariant::Editor).tab(
         Tab::new(REFERENCE)
             .leading(move |_, _| pr())
             .on_close("Close tokio-rs/tokio#8870", |_, _, _| {}),

@@ -677,7 +677,7 @@ fn issue_start_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     .suggestion(suggestion("start-why", "Find why the files are missing"))
     .suggestion(suggestion("start-draft", "Draft the release files"))
     .suggestion(suggestion("start-sum", "Sum up the discussion"));
-    let tabs = crate::TabBar::new("tabs")
+    let tabs = crate::TabBar::new("tabs", "Open items")
         .variant(crate::TabVariant::Editor)
         .selected(1)
         .tab(

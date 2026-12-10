@@ -544,6 +544,31 @@ fn a_model_chosen_briefs_at_once_and_none_stops_it() {
 }
 
 #[test]
+fn removing_a_provider_tells_the_models_changed_only_when_it_had_one() {
+    let dir = TempDir::new();
+    providers(
+        &dir,
+        "[[provider]]\nid = \"other\"\nname = \"Other\"\nurl = \"http://localhost:11434\"\n\n[models]\nbrief = { provider = \"company\", model = \"claude-haiku-5-5\" }\n",
+    );
+    let engine = start(&dir, &script(&[1], failed()), &Arc::new(Provider::default()));
+    let mut changes = engine.changes();
+    let models_told = |changes: &mut tokio::sync::broadcast::Receiver<crate::Commit>| {
+        std::iter::from_fn(|| changes.try_recv().ok()).any(|commit| {
+            commit
+                .changes
+                .iter()
+                .any(|change| change.entity == crate::Changed::Models)
+        })
+    };
+
+    block_on(engine.remove_provider("other".into())).unwrap();
+    assert!(!models_told(&mut changes), "no model named it: nothing to brief again");
+    block_on(engine.remove_provider("company".into())).unwrap();
+    assert!(models_told(&mut changes), "its model went with it");
+    assert!(!block_on(engine.briefs_on()).unwrap());
+}
+
+#[test]
 fn moving_an_item_elsewhere_than_its_brief_says_corrects_it_and_holds() {
     let dir = TempDir::new();
     providers(&dir, MODELS);

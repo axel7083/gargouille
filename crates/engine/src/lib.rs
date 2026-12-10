@@ -482,26 +482,32 @@ impl Shared {
             .collect()
     }
 
-    /// Tells the frontends what a commit changed (nobody listening is fine).
     /// `connection`'s read token belongs to `login`: the user's own items are known by it. A new
     /// one is told as a change of the connection, so that lists apply the rules again.
     async fn learned_login(&self, connection: &str, login: &str) {
-        if !self.logins.learn(connection, login) {
-            return;
+        if self.logins.learn(connection, login) {
+            self.publish_unrecorded(Changed::Connection, connection.to_owned())
+                .await;
         }
-        let Ok(revision) = self.store(|store| store.read(|r| r.revision())).await else {
-            return;
-        };
-        self.publish(Commit {
-            revision,
-            changes: vec![Change {
-                entity: Changed::Connection,
-                key: connection.to_owned(),
-                from_seq: None,
-            }],
-        });
     }
 
+    /// Tells the frontends `entity` `key` changed with nothing written to the store (a file, a
+    /// git ref, a login learned): a change at the store's current revision.
+    async fn publish_unrecorded(&self, entity: Changed, key: String) {
+        match self.store(|store| store.read(|r| r.revision())).await {
+            Ok(revision) => self.publish(Commit {
+                revision,
+                changes: vec![Change {
+                    entity,
+                    key,
+                    from_seq: None,
+                }],
+            }),
+            Err(error) => tracing::warn!("cannot read the store's revision: {error}"),
+        }
+    }
+
+    /// Tells the frontends what a commit changed (nobody listening is fine).
     fn publish(&self, commit: Commit) {
         if !commit.changes.is_empty() {
             let _ = self.changes.send(commit);

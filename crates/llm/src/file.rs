@@ -124,12 +124,12 @@ impl ProvidersFile {
         self.change(id, |table| set(table, "forms", forms(found).into()))
     }
 
-    /// Removes provider `id`.
+    /// Removes provider `id`, and the models of `[models]` naming it; whether there were any.
     ///
     /// # Errors
     ///
     /// When there is no such provider.
-    pub fn remove_provider(&mut self, id: &str) -> Result<()> {
+    pub fn remove_provider(&mut self, id: &str) -> Result<bool> {
         let mut changed = self.document.clone();
         let Some(Item::ArrayOfTables(tables)) = changed.get_mut("provider") else {
             return Err(Error::Config(format!("providers.toml has no provider {id:?}")));
@@ -142,6 +142,7 @@ impl ProvidersFile {
         };
         tables.remove(index);
         // Its models go with it: a provider added later under its id does not take them on.
+        let mut models_named = false;
         if let Some(models) = changed.get_mut("models").and_then(Item::as_table_like_mut) {
             let named: Vec<String> = models
                 .iter()
@@ -154,6 +155,7 @@ impl ProvidersFile {
                 })
                 .map(|(name, _)| name.to_owned())
                 .collect();
+            models_named = !named.is_empty();
             for name in named {
                 models.remove(&name);
             }
@@ -161,7 +163,8 @@ impl ProvidersFile {
                 changed.remove("models");
             }
         }
-        self.replace(changed)
+        self.replace(changed)?;
+        Ok(models_named)
     }
 
     /// Sets the model of `role` (none: the default) in `[models]` to `choice`, or removes it
@@ -170,7 +173,8 @@ impl ProvidersFile {
     ///
     /// # Errors
     ///
-    /// When `choice` names no provider of the file or no model, or `[models]` is not a table.
+    /// When `choice` names no model, or `[models]` is not a table. A provider the file does not
+    /// have is the caller's to refuse (the file would load, that model's calls off).
     pub fn set_model(&mut self, role: Option<Role>, choice: Option<&ModelChoice>) -> Result<()> {
         let name = role.map_or("default", Role::as_str);
         let not_a_table = || Error::Config("providers.toml: `models` is a table: [models]".to_owned());
@@ -187,12 +191,6 @@ impl ProvidersFile {
         };
         if choice.model.trim().is_empty() {
             return Err(Error::Config(format!("providers.toml: models.{name}: no model")));
-        }
-        if self.config()?.provider(&choice.provider).is_none() {
-            return Err(Error::Config(format!(
-                "providers.toml has no provider {:?}",
-                choice.provider
-            )));
         }
         let mut entry = InlineTable::new();
         entry.insert("provider", choice.provider.as_str().into());
@@ -401,7 +399,7 @@ mod tests {
         file.add_provider(&company()).unwrap();
         file.set_forms("company", &[ApiForm::Anthropic]).unwrap();
         assert_eq!(file.config().unwrap().providers[0].forms, [ApiForm::Anthropic]);
-        file.remove_provider("company").unwrap();
+        assert!(!file.remove_provider("company").unwrap(), "no model named it");
         assert_eq!(file.config().unwrap().providers, []);
         assert!(file.remove_provider("company").is_err());
         assert!(file.set_forms("company", &[]).is_err());
@@ -479,11 +477,10 @@ mod tests {
     }
 
     #[test]
-    fn a_model_of_no_provider_is_refused() {
+    fn a_model_without_a_name_is_refused() {
         let dir = TempDir::new();
         let mut file = ProvidersFile::open(&dir.0.join("providers.toml")).unwrap();
         file.add_provider(&company()).unwrap();
-        assert!(file.set_model(None, Some(&chosen("gone", "m"))).is_err());
         assert!(
             file.set_model(
                 None,
@@ -512,7 +509,7 @@ mod tests {
         file.set_model(None, Some(&chosen("company", "gpt-5-mini"))).unwrap();
         file.set_model(Some(Role::Brief), Some(&chosen("ollama", "small")))
             .unwrap();
-        file.remove_provider("company").unwrap();
+        assert!(file.remove_provider("company").unwrap(), "it had a model");
         let models = file.config().unwrap().models;
         assert_eq!(
             models.default, None,

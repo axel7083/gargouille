@@ -65,11 +65,19 @@ async fn changed(
     shared: &Shared,
     change: impl FnOnce(&mut ProvidersFile, &ProvidersConfig) -> Result<()> + Send + 'static,
 ) -> Result<ProvidersFile> {
+    Ok(changed_saying(shared, change).await?.0)
+}
+
+/// [`changed`], with what `change` says.
+async fn changed_saying<T: Send + 'static>(
+    shared: &Shared,
+    change: impl FnOnce(&mut ProvidersFile, &ProvidersConfig) -> Result<T> + Send + 'static,
+) -> Result<(ProvidersFile, T)> {
     file(shared, move |path| {
         let mut file = ProvidersFile::open(&path)?;
         let before = file.config()?;
-        change(&mut file, &before)?;
-        Ok(file)
+        let said = change(&mut file, &before)?;
+        Ok((file, said))
     })
     .await
 }
@@ -169,15 +177,17 @@ pub(crate) async fn remove(shared: Arc<Shared>, id: String) -> Result<()> {
     }
     let _changing = shared.providers_lock.lock().await;
     let removed = id.clone();
-    let changed = changed(&shared, move |file, before| {
+    let (changed, models_named) = changed_saying(&shared, move |file, before| {
         known(before, &removed)?;
         Ok(file.remove_provider(&removed)?)
     })
     .await?;
     bump(&shared, &id);
     save(&shared, changed).await?;
-    // Its models went with it: the briefs follow.
-    models_changed(&shared).await;
+    if models_named {
+        // Its models went with it: the briefs follow.
+        models_changed(&shared).await;
+    }
     // Nothing is left in the keychain for a provider that is gone.
     shared.tokens.remove(&account(&id)).await
 }
@@ -197,27 +207,15 @@ pub(crate) async fn set_model(shared: Arc<Shared>, role: Option<Role>, choice: O
 }
 
 /// `[models]` changed: the briefs are written again with the model now chosen (or by the rules
-/// alone), and the frontends told ([`crate::Changed::Models`]), at the store's current revision
-/// (nothing is recorded: it is a file).
+/// alone), and the frontends told ([`crate::Changed::Models`]; nothing is recorded: it is a
+/// file).
 async fn models_changed(shared: &Arc<Shared>) {
     // A round of its own, whether the feeds are read in the background or not.
     let briefing = Arc::clone(shared);
     tokio::spawn(async move { crate::briefs::round(&briefing).await });
-    let revision = match shared.store(|store| store.read(|r| r.revision())).await {
-        Ok(revision) => revision,
-        Err(error) => {
-            tracing::warn!("cannot read the store's revision: {error}");
-            return;
-        }
-    };
-    shared.publish(gargouille_store::Commit {
-        revision,
-        changes: vec![gargouille_store::Change {
-            entity: gargouille_store::Entity::Models,
-            key: String::new(),
-            from_seq: None,
-        }],
-    });
+    shared
+        .publish_unrecorded(gargouille_store::Entity::Models, String::new())
+        .await;
 }
 
 pub(crate) async fn test(shared: Arc<Shared>, id: String) -> Result<ProviderTest> {

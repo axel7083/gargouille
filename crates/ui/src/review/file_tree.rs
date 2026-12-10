@@ -198,6 +198,8 @@ struct Model {
     closed: HashSet<SharedString>,
     /// The rows shown: indices into `nodes`.
     visible: Vec<usize>,
+    /// The rows shown, as the list's keys.
+    keys: Rc<[u64]>,
     /// The row selected, as an index into `nodes`.
     selected: Option<usize>,
 }
@@ -264,6 +266,7 @@ impl Model {
                 _ => at + 1,
             };
         }
+        self.keys = self.visible.iter().map(|node| *node as u64).collect();
         // A selection folded away goes to its folder, which is shown.
         if let Some(selected) = self.selected
             && !self.visible.contains(&selected)
@@ -937,6 +940,7 @@ impl RenderOnce for FileTree {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state.read(cx);
         let (count, viewed, rows) = (state.model.files.len(), state.viewed_count(), state.model.visible.len());
+        let row_keys = state.model.keys.clone();
         let (focus, scroll) = (state.focus.clone(), state.scroll.clone());
         let focused = focus.is_focused(window) && window.last_input_was_keyboard();
         let selected = state.model.selected_row();
@@ -976,6 +980,7 @@ impl RenderOnce for FileTree {
                         |node| row(&rows_id, &rows_state, node, focused, &rows_labels, window, cx),
                     )
                 })
+                .row_keys(row_keys)
                 .track_scroll(&scroll)
                 .row_height(cx.density().row_height(Row::OneLine).to_pixels(window.rem_size()))
                 .flex_1()
@@ -1158,6 +1163,8 @@ mod tests {
         let top = model.node_of("tokio").expect("a folder");
         model.set_open(top, false);
         assert!(!model.any_shown_open(), "its subfolders are open but not shown");
+        let keys: Vec<u64> = model.visible.iter().map(|node| *node as u64).collect();
+        assert_eq!(*model.keys, *keys, "the list's keys follow the rows shown");
     }
 
     #[test]

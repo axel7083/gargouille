@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use gpui_kit::component::menu::ShowContextMenu;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
 use crate::keyboard::{self, Move};
 use crate::tokens::Radius;
@@ -100,9 +101,11 @@ pub struct ListBox {
     on_key: Option<KeyHandler>,
     children: Vec<AnyElement>,
     rows: Option<(usize, RowBuilder)>,
+    keys: Option<Rc<[u64]>>,
     options: Option<Rc<[usize]>>,
     scroll: Option<ListScroll>,
     row_height: Option<Pixels>,
+    scrollbar: Option<ScrollbarMode>,
     tree: bool,
 }
 
@@ -112,6 +115,11 @@ pub struct ListBox {
 pub struct ListScroll {
     rows: ListState,
     reveal: Rc<Cell<Option<Pending>>>,
+    /// The rows' keys as they last drew ([`ListBox::row_keys`]), if they have some.
+    keys: Rc<RefCell<Option<Rc<[u64]>>>>,
+    /// Whether the rows not measured yet count as tall as those that are, for the scrollbar, and
+    /// how many frames it waited for some to be measured.
+    estimate: Rc<Cell<Estimate>>,
 }
 
 /// What a virtual list brings into view as it next draws.
@@ -123,22 +131,39 @@ enum Reveal {
     Row(usize),
 }
 
-/// A row to bring into view, and how many frames the list has tried already: one far from
-/// what was measured takes a few, each placing it better.
+/// A row to bring into view, and how many frames the list has waited to be laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Pending {
     reveal: Reveal,
     tries: u8,
 }
 
-/// How many frames a list tries to bring a row into view.
+/// The height the rows not measured yet count for: until it is set, the scrollbar knows only
+/// the rows measured, about a screen of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Estimate {
+    /// Not set since the rows changed.
+    #[default]
+    Unset,
+    /// Not set, after so many frames waiting for some rows to be measured.
+    Waited(u8),
+    /// Set.
+    Set,
+}
+
+/// How many frames a list waits to be laid out, to bring a row into view or to measure some.
 const TRIES: u8 = 4;
+
+/// How many rows in view a list measures to guess the height of those it has not drawn.
+const SAMPLE: usize = 64;
 
 impl Default for ListScroll {
     fn default() -> Self {
         Self {
             rows: ListState::new(0, ListAlignment::Top, OVERDRAW),
             reveal: Rc::default(),
+            keys: Rc::default(),
+            estimate: Rc::default(),
         }
     }
 }
@@ -148,7 +173,8 @@ impl std::fmt::Debug for ListScroll {
         f.debug_struct("ListScroll")
             .field("rows", &self.rows.item_count())
             .field("reveal", &self.reveal.get())
-            .finish()
+            .field("estimate", &self.estimate.get())
+            .finish_non_exhaustive()
     }
 }
 
@@ -168,19 +194,86 @@ impl ListScroll {
         self.reveal.set(Some(Pending { reveal, tries: 0 }));
     }
 
-    /// Before the list draws its `count` rows, `selected` the one selected: holds as many rows,
-    /// keeping its place if their number changed, and brings into view what was asked. Whether
-    /// it needs another frame for that: where a row is shows once it is laid out, and the list
-    /// moves to it until it shows.
-    fn prepare(&self, count: usize, height: Option<Pixels>, selected: Option<usize>) -> bool {
-        if self.rows.item_count() != count {
-            // Their heights are measured again; the list stays where it was.
-            let top = self.rows.logical_scroll_top();
-            self.rows.reset(count);
-            if top.item_ix > 0 || top.offset_in_item > Pixels::ZERO {
-                self.rows.scroll_to(top);
+    /// Before the list draws its `count` rows (`keys` what each is, if known; `height` theirs
+    /// if they share one), `selected` the one selected: holds as many rows, those in view
+    /// staying where they are, and brings into view what was asked. Whether it needs another
+    /// frame: the list was not laid out yet.
+    fn prepare(&self, count: usize, keys: Option<&Rc<[u64]>>, height: Option<Pixels>, selected: Option<usize>) -> bool {
+        self.follow(count, keys);
+        let measure = self.estimate(count, height);
+        let reveal = self.bring(count, height, selected);
+        measure || reveal
+    }
+
+    /// Holds `count` rows. With their `keys`, the rows that came or went are spliced in or out:
+    /// the others keep their place on screen and their measures. Without, they are all measured
+    /// again and the list keeps its place by number.
+    fn follow(&self, count: usize, keys: Option<&Rc<[u64]>>) {
+        let keys = keys.filter(|keys| keys.len() == count);
+        let old = self.keys.replace(keys.cloned());
+        let held = self.rows.item_count();
+        match (old, keys) {
+            (Some(old), Some(new)) if old.len() == held => {
+                if let Some((range, rows)) = change(&old, new) {
+                    self.rows.splice(range, rows);
+                    self.estimate.set(Estimate::Unset);
+                }
             }
+            _ if held != count => {
+                let top = self.rows.logical_scroll_top();
+                self.rows.reset(count);
+                self.estimate.set(Estimate::Unset);
+                if top.item_ix > 0 || top.offset_in_item > Pixels::ZERO {
+                    self.rows.scroll_to(top);
+                }
+            }
+            _ => {}
         }
+    }
+
+    /// Makes the rows not measured count as tall as `height`, or as those measured in view on
+    /// average, so that the scrollbar is as long as the whole list. Whether it needs another
+    /// frame to measure some.
+    fn estimate(&self, count: usize, height: Option<Pixels>) -> bool {
+        let waited = match self.estimate.get() {
+            Estimate::Set => return false,
+            _ if count == 0 => return false,
+            Estimate::Unset => 0,
+            Estimate::Waited(frames) => frames,
+        };
+        match height.or_else(|| self.average(count)) {
+            Some(height) => {
+                // Only the rows with no measure nor estimate yet take it.
+                let _ = self.rows.clone().with_uniform_item_height(height);
+                self.estimate.set(Estimate::Set);
+                false
+            }
+            None if waited < TRIES => {
+                self.estimate.set(Estimate::Waited(waited + 1));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The average height of the rows measured from the top of what shows, if any are.
+    fn average(&self, count: usize) -> Option<Pixels> {
+        if self.rows.viewport_bounds().size.height <= Pixels::ZERO {
+            return None;
+        }
+        let top = self.rows.logical_scroll_top().item_ix;
+        let heights: Vec<Pixels> = (top..count.min(top + SAMPLE))
+            .map_while(|row| self.rows.bounds_for_item(row).map(|bounds| bounds.size.height))
+            .collect();
+        #[expect(clippy::cast_precision_loss, reason = "at most SAMPLE rows")]
+        let rows = heights.len() as f32;
+        (!heights.is_empty()).then(|| heights.into_iter().fold(Pixels::ZERO, |sum, height| sum + height) / rows)
+    }
+
+    /// Brings into view the row asked for, if any. Once the list is laid out, where a row goes
+    /// is known as it is asked: at the top when it is above or not measured yet, just enough
+    /// when it is measured below. Whether it needs another frame: the list is not laid out yet.
+    fn bring(&self, count: usize, height: Option<Pixels>, selected: Option<usize>) -> bool {
         let Some(pending) = self.reveal.take() else {
             return false;
         };
@@ -192,53 +285,63 @@ impl ListScroll {
             return false;
         };
         let viewport = self.rows.viewport_bounds();
-        if viewport.size.height > Pixels::ZERO {
-            let top = self.rows.logical_scroll_top();
-            if let Some(height) = height {
-                // All of one height: where it is needs no measure.
-                if let Some(to) = nearest(top, row, height, viewport.size.height) {
-                    self.rows.scroll_to(to);
-                }
+        if viewport.size.height <= Pixels::ZERO {
+            // Not laid out yet: the next frame knows where it is.
+            if pending.tries >= TRIES {
                 return false;
             }
-            let above = row < top.item_ix || (row == top.item_ix && top.offset_in_item > Pixels::ZERO);
-            match self.rows.bounds_for_item(row) {
-                // Above what shows: at the top.
-                _ if above => self.rows.scroll_to(ListOffset {
-                    item_ix: row,
-                    offset_in_item: Pixels::ZERO,
-                }),
-                // Shown whole, or its top at the list's when it is taller.
-                Some(bounds)
-                    if bounds.top() >= viewport.top()
-                        && (bounds.bottom() <= viewport.bottom() || bounds.top() <= viewport.top()) =>
-                {
-                    return false;
-                }
-                // Laid out below: just enough to show it (as measured; checked next frame).
-                Some(bounds) => self.rows.scroll_by(if bounds.size.height > viewport.size.height {
-                    bounds.top() - viewport.top()
-                } else {
-                    bounds.bottom() - viewport.bottom()
-                }),
-                // Not measured, far below: at the top (the last row goes to the bottom, the
-                // list not scrolling past its end).
-                None => self.rows.scroll_to(ListOffset {
-                    item_ix: row,
-                    offset_in_item: Pixels::ZERO,
-                }),
-            }
+            self.reveal.set(Some(Pending {
+                tries: pending.tries + 1,
+                ..pending
+            }));
+            return true;
         }
-        // Not laid out yet, or moved: the next frame says whether it shows.
-        if pending.tries >= TRIES {
+        let top = self.rows.logical_scroll_top();
+        if let Some(height) = height {
+            // All of one height: where it is needs no measure.
+            if let Some(to) = nearest(top, row, height, viewport.size.height) {
+                self.rows.scroll_to(to);
+            }
             return false;
         }
-        self.reveal.set(Some(Pending {
-            tries: pending.tries + 1,
-            ..pending
-        }));
-        true
+        let at_top = ListOffset {
+            item_ix: row,
+            offset_in_item: Pixels::ZERO,
+        };
+        let above = row < top.item_ix || (row == top.item_ix && top.offset_in_item > Pixels::ZERO);
+        match self.rows.bounds_for_item(row) {
+            // Above what shows: at the top.
+            _ if above => self.rows.scroll_to(at_top),
+            // Shown whole, or its top at the list's when it is taller.
+            Some(bounds)
+                if bounds.top() >= viewport.top()
+                    && (bounds.bottom() <= viewport.bottom() || bounds.top() <= viewport.top()) => {}
+            // Measured below, with the rows before it: just enough to show it.
+            Some(bounds) => self.rows.scroll_by(if bounds.size.height > viewport.size.height {
+                bounds.top() - viewport.top()
+            } else {
+                bounds.bottom() - viewport.bottom()
+            }),
+            // Not measured, far below: at the top (the last row goes to the bottom, the list not
+            // scrolling past its end).
+            None => self.rows.scroll_to(at_top),
+        }
+        false
     }
+}
+
+/// What changed from the rows keyed `old` to those keyed `new`: the rows of `old` in a range
+/// replaced by so many rows, those before and after the same. `None` when nothing changed.
+fn change(old: &[u64], new: &[u64]) -> Option<(std::ops::Range<usize>, usize)> {
+    let before = old.iter().zip(new).take_while(|(old, new)| old == new).count();
+    let after = old[before..]
+        .iter()
+        .rev()
+        .zip(new[before..].iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count();
+    let (removed, added) = (old.len() - before - after, new.len() - before - after);
+    (removed > 0 || added > 0).then_some((before..before + removed, added))
 }
 
 /// Where a list of rows of one `height`, at `top` in a `viewport` that tall, scrolls to show the
@@ -285,9 +388,11 @@ impl ListBox {
             on_key: None,
             children: Vec::new(),
             rows: None,
+            keys: None,
             options: None,
             scroll: None,
             row_height: None,
+            scrollbar: None,
             tree: false,
         }
     }
@@ -345,11 +450,29 @@ impl ListBox {
         self
     }
 
+    /// What each of its [`rows`](ListBox::rows) is, by place: a key per row, the same for the
+    /// same row from one frame to the next. When rows come or go (a group folds), the rows in
+    /// view then stay where they are, and the others keep their measures. Keys of another
+    /// number than the rows' are left out.
+    #[must_use]
+    pub fn row_keys(mut self, keys: impl Into<Rc<[u64]>>) -> Self {
+        self.keys = Some(keys.into());
+        self
+    }
+
     /// The height its [`rows`](ListBox::rows) share, if they do: a row far from what shows is
     /// brought into view at once, and the list need not measure them.
     #[must_use]
     pub fn row_height(mut self, height: impl Into<Pixels>) -> Self {
         self.row_height = Some(height.into());
+        self
+    }
+
+    /// When the scrollbar of its [`rows`](ListBox::rows) shows: by default as the theme says
+    /// (as they scroll), as every scroll area of the kit.
+    #[must_use]
+    pub fn scrollbar_mode(mut self, mode: ScrollbarMode) -> Self {
+        self.scrollbar = Some(mode);
         self
     }
 
@@ -417,6 +540,7 @@ impl RenderOnce for ListBox {
             (None, None) => self.count,
         };
         let (selected, on_select, on_key) = (self.selected, self.on_select, self.on_key);
+        let scrollbar = self.scrollbar;
         let focused = self
             .focus
             .as_ref()
@@ -442,7 +566,7 @@ impl RenderOnce for ListBox {
                 Some(options) => options.get(at.min(options.len().checked_sub(1)?)).copied(),
                 None => Some(at.min(rows.checked_sub(1)?)),
             });
-            if scroll.prepare(rows, self.row_height, row) {
+            if scroll.prepare(rows, self.keys.as_ref(), self.row_height, row) {
                 window.request_animation_frame();
             }
             (scroll, build)
@@ -491,19 +615,29 @@ impl RenderOnce for ListBox {
                 list.rounded(Radius::Md.get(cx)).focus_ring_style(window, cx)
             })
             .map(|list| match rows {
-                Some((scroll, build)) => list.min_h_0().child(
-                    // The room its owner gives it. Not as tall as its rows (gpui's inferred size):
-                    // that measures rows outside of the frame's layout, and in gpui 0.3.16 each
-                    // frame then takes longer than the one before.
-                    gpui_kit::list(scroll.rows, move |row, window, cx| {
-                        // Its rows draw after every list's render: each offers its menu to its own
-                        // list ([`offer_menu`]), not to the last one rendered.
-                        cx.default_global::<OptionMenus>().drawing.clone_from(&focused);
-                        build(row, window, cx)
-                    })
-                    .size_full()
-                    .min_h_0(),
-                ),
+                Some((scroll, build)) => list
+                    .relative()
+                    .min_h_0()
+                    .child(
+                        // The room its owner gives it. Not as tall as its rows (gpui's inferred
+                        // size): that measures rows outside of the frame's layout, and in gpui
+                        // 0.3.16 each frame then takes longer than the one before.
+                        gpui_kit::list(scroll.rows.clone(), move |row, window, cx| {
+                            // Its rows draw after every list's render: each offers its menu to its
+                            // own list ([`offer_menu`]), not to the last one rendered.
+                            cx.default_global::<OptionMenus>().drawing.clone_from(&focused);
+                            build(row, window, cx)
+                        })
+                        .size_full()
+                        .min_h_0(),
+                    )
+                    // Over the rows, at their right, in the theme's colours: as the kit's scroll
+                    // areas show theirs.
+                    .child(
+                        Scrollbar::vertical(&scroll.rows)
+                            .id("scrollbar")
+                            .when_some(scrollbar, Scrollbar::mode),
+                    ),
                 None => list.children(self.children),
             }))
         .refine_style(&style)
@@ -559,6 +693,18 @@ mod tests {
             "a selection past the end is the last"
         );
         assert_eq!(target(&key("enter"), 3, Some(7)), Some(2));
+    }
+
+    #[test]
+    fn rows_that_come_or_go_are_one_splice_between_those_that_stay() {
+        assert_eq!(change(&[1, 2, 3], &[1, 2, 3]), None, "nothing changed");
+        assert_eq!(change(&[1, 2, 3, 4], &[1, 4]), Some((1..3, 0)), "a group folded");
+        assert_eq!(change(&[1, 4], &[1, 2, 3, 4]), Some((1..1, 2)), "and opened");
+        assert_eq!(change(&[1, 2], &[1, 2, 3]), Some((2..2, 1)), "a row at the end");
+        assert_eq!(change(&[1, 2, 3], &[0, 1, 2, 3]), Some((0..0, 1)), "a row at the start");
+        assert_eq!(change(&[1, 2, 3], &[4, 5]), Some((0..3, 2)), "all of them");
+        assert_eq!(change(&[1, 1, 1], &[1, 1]), Some((2..3, 0)), "the same keys");
+        assert_eq!(change(&[], &[1]), Some((0..0, 1)));
     }
 
     #[test]

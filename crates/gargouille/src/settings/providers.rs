@@ -258,8 +258,8 @@ impl Settings {
         }
     }
 
-    /// The model writing the briefs, the suggested actions and the next prompts: the default of
-    /// `providers.toml`'s `[models]`, or the one chosen and not written yet.
+    /// What the select shows: the choice being written or waiting to be, else `[models]`'s
+    /// default as written.
     pub(super) fn own_model(&self) -> Option<&ModelChoice> {
         match (&self.queued_model, &self.choosing_model) {
             (Some(Queued(choice)), _) | (None, Some((choice, _))) => choice.as_ref(),
@@ -267,13 +267,11 @@ impl Settings {
         }
     }
 
-    /// The model the briefs take: their own, when `[models]` gives them one; else the default
-    /// ([`Self::own_model`]); none when they are off.
+    /// The model the briefs take as `providers.toml` is written: their own, when `[models]` gives
+    /// them one; else the default; none when they are off. A choice not written yet is not
+    /// theirs: what says what uses a provider follows the file, not the select.
     fn brief_model(&self) -> Option<&ModelChoice> {
-        if self.models.off.contains(&Role::Brief) {
-            return None;
-        }
-        self.models.roles.get(&Role::Brief).or_else(|| self.own_model())
+        self.models.for_role(Role::Brief)
     }
 
     /// Why the briefs do not take the model of the select, when they do not: a model of their
@@ -296,14 +294,21 @@ impl Settings {
         )
     }
 
-    /// Whether removing provider `id` turns the briefs off: they are on, and every model they
-    /// could take names it (its models go with it).
+    /// Whether removing provider `id` turns the briefs off. A prediction: a choice being written,
+    /// or waiting to be, lands first (the engine makes one change of `providers.toml` at a time,
+    /// in order), so it counts, as [`Self::own_model`] says. The briefs are on, and every model
+    /// they could take then names it (its models go with it).
     pub(super) fn briefs_off_without(&self, id: &str) -> bool {
-        if self.brief_model().is_none() {
+        if self.models.off.contains(&Role::Brief) {
+            return false;
+        }
+        let own = self.models.roles.get(&Role::Brief);
+        let default = self.own_model();
+        if own.or(default).is_none() {
             return false;
         }
         let elsewhere = |choice: Option<&ModelChoice>| choice.is_some_and(|choice| choice.provider != id);
-        !elsewhere(self.models.roles.get(&Role::Brief)) && !elsewhere(self.own_model())
+        !elsewhere(own) && !elsewhere(default)
     }
 
     /// What uses provider `id`: the briefs, when their model is one of its; the agents reaching

@@ -7124,6 +7124,37 @@ fn select_value(window: &Window, id: &str) -> Option<String> {
     window.find(id.to_owned()).value().map(str::to_owned)
 }
 
+/// Waits until the row of `provider` says `label` and `providers.toml` (at `path`) is `written`;
+/// the row never says it before the file is written: it follows what is written, not what was
+/// chosen.
+fn wait_written(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    path: &Path,
+    provider: &str,
+    label: &str,
+    written: impl Fn(&str) -> bool,
+) {
+    let row = format!("provider-used-{provider}");
+    let check = |window: &mut Window| {
+        // The row first: it does not change while this runs, the file may.
+        let says = said(window, row.clone()).as_deref() == Some(label);
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(
+            !says || written(&text),
+            "{provider} says {label} before the file: {text}"
+        );
+        says && written(&text)
+    };
+    // At once, as the choice is made, then until it is written.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        check(window);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| check(window));
+}
+
 #[gpui_kit::test]
 fn a_model_chosen_for_the_briefs_is_written_and_its_provider_says_so(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -7143,14 +7174,16 @@ fn a_model_chosen_for_the_briefs_is_written_and_its_provider_says_so(cx: &mut Te
 
     // Found by typing: a gateway lists hundreds.
     search_option(cx, window, "brief-model-select", "small");
-    wait_until(cx, window, |window, _| {
-        // Never back to what it was while the choice is written and read again.
+    wait_written(cx, window, &path, "local", "Briefs", |text| {
+        text.contains("provider = \"local\", model = \"small\"")
+    });
+    cx.update_window(window, |_, window, _| {
         assert_eq!(
             select_value(window, "brief-model-select").as_deref(),
             Some("Local models · small")
         );
-        said(window, "provider-used-local").as_deref() == Some("Briefs")
-    });
+    })
+    .unwrap();
     for _ in 0..20 {
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
@@ -7184,11 +7217,17 @@ fn a_model_chosen_for_the_briefs_is_written_and_its_provider_says_so(cx: &mut Te
     // in a row: the last one is written, after the first.
     choose_option(cx, window, "brief-model-select", -5);
     choose_option(cx, window, "brief-model-select", 1);
-    wait_until(cx, window, |window, _| {
-        said(window, "provider-used-acme").as_deref() == Some("Briefs")
-            && said(window, "provider-used-local").as_deref() == Some("Not used")
-            && std::fs::read_to_string(&path).unwrap().contains("claude-b")
+    // The first one written makes acme's row say so; the last one follows it.
+    wait_written(cx, window, &path, "acme", "Briefs", |text| {
+        text.contains("provider = \"acme\"")
     });
+    wait_until(cx, window, |_, _| {
+        std::fs::read_to_string(&path).unwrap().contains("claude-b")
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(said(window, "provider-used-local").as_deref(), Some("Not used"));
+    })
+    .unwrap();
     for _ in 0..20 {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(5));
@@ -7206,11 +7245,7 @@ fn a_model_chosen_for_the_briefs_is_written_and_its_provider_says_so(cx: &mut Te
     })
     .unwrap();
     choose_option(cx, window, "brief-model-select", -2);
-    wait_until(cx, window, |window, _| {
-        said(window, "provider-used-acme").as_deref() == Some("Not used")
-    });
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(!text.contains("[models]"), "{text}");
+    wait_written(cx, window, &path, "acme", "Not used", |text| !text.contains("[models]"));
 }
 
 #[gpui_kit::test]
@@ -7280,6 +7315,53 @@ fn removing_the_provider_of_the_briefs_says_they_will_be_off(cx: &mut TestAppCon
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn removing_a_provider_counts_the_model_still_being_written(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let vault = Arc::new(FakeVault::default());
+    let (release, held) = futures::channel::oneshot::channel::<()>();
+    *vault.1.lock().unwrap() = Some(held);
+    setup.vault = Arc::clone(&vault) as Arc<dyn Vault>;
+    let path = write_providers(&dir, &setup.vault);
+    let (window, workspace) = open_settings(cx, Arc::new(setup));
+    open_providers(cx, window);
+    wait_tested(cx, window);
+
+    // Another change holds providers.toml (its key's removal waits): the model chosen waits
+    // behind it, and is written before a removal asked now.
+    let edit = engine(cx, &workspace).edit_provider(
+        gargouille_engine::NewProvider {
+            id: "acme".into(),
+            name: "Acme gateway".into(),
+            url: "https://llm.example.com".into(),
+            forms: vec![gargouille_engine::ApiForm::OpenAi],
+        },
+        gargouille_engine::KeyChange::Remove,
+    );
+    search_option(cx, window, "brief-model-select", "claude-b");
+    cx.run_until_parked();
+    assert!(
+        !std::fs::read_to_string(&path).unwrap().contains("[models]"),
+        "not written yet"
+    );
+
+    let items = menu_items(cx, window, "provider-more-acme");
+    click(cx, window, items[3].1.clone());
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    cx.update_window(window, |_, window, _| {
+        let text = painted(window);
+        assert!(text.contains("Briefs and suggestions will be off."), "{text}");
+    })
+    .unwrap();
+    click(cx, window, "cancel");
+    drop(release);
+    futures::executor::block_on(edit).unwrap();
+    wait_until(cx, window, |_, _| {
+        std::fs::read_to_string(&path).unwrap().contains("claude-b")
+    });
 }
 
 #[gpui_kit::test]

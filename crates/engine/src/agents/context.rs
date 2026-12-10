@@ -190,8 +190,11 @@ pub(crate) fn render(reference: &str, item: &Item, sections: Option<&[Section]>,
                 .map(|fact| format!("{}: {}", fact.label, fact.value))
                 .collect(),
             Section::Changes(size) => vec![format!(
-                "changes: +{} −{} in {} files",
-                size.added, size.removed, size.files
+                "changes: +{} −{} in {} {}",
+                size.added,
+                size.removed,
+                size.files,
+                if size.files == 1 { "file" } else { "files" }
             )],
             _ => Vec::new(),
         })

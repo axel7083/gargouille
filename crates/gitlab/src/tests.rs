@@ -311,7 +311,12 @@ fn a_merge_request_has_its_merge_box_reviewers_pipeline_and_comments() {
         panic!("unexpected sections: {sections:#?}");
     };
     assert_eq!(description, "Retries twice.");
-    assert_eq!((facts[0].value.as_str(), facts[2].value.as_str()), ("main", "3"));
+    assert_eq!(facts[0].value, "main");
+    assert_eq!(
+        (facts[2].label.as_str(), facts[2].value.as_str()),
+        ("files", "3"),
+        "a count of files, not of lines"
+    );
     assert_eq!(merge.status, MergeStatus::Blocked("it needs approval".into()));
     assert!(!merge.can_merge, "not while it is blocked");
     assert_eq!(

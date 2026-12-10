@@ -1403,6 +1403,7 @@ fn checks_and_merge(status: MergeStatus, auto_merge: bool, can_update_branch: bo
             requirements: Vec::new(),
             messages: Vec::new(),
             delete_branch: None,
+            can_push: None,
         }),
         Section::Checks(vec![
             check("test", "900", CheckConclusion::Failure),
@@ -1459,8 +1460,11 @@ fn a_pull_requests_actions_follow_its_merge_box_and_checks() {
             review(Verdict::RequestChanges),
             Action::RerunFailed { run_id: "900".into() },
             Action::RerunFailed { run_id: "902".into() },
+            rerun("900", None),
+            rerun("901", None),
+            rerun("902", None),
         ],
-        "one rerun per failed run"
+        "one rerun per failed run, and each ended run again"
     );
 
     let draft = checks_and_merge(MergeStatus::Draft, true, false);
@@ -1481,6 +1485,125 @@ fn a_pull_requests_actions_follow_its_merge_box_and_checks() {
         connector.actions(&merged, &blocked),
         [Action::MarkDone, comment],
         "a merged pull request is only commented on"
+    );
+}
+
+/// Running check `job` of `run` again (its whole run without a job).
+fn rerun(run: &str, job: Option<&str>) -> Action {
+    Action::Rerun {
+        run_id: run.into(),
+        job_id: job.map(Into::into),
+    }
+}
+
+#[test]
+fn an_ended_actions_check_is_offered_to_run_again_by_who_may_push() {
+    use gargouille_model::{Check, CheckConclusion};
+    let (connector, read, _) = connector();
+    first_round(&read);
+    let poll = block_on(connector.poll(&feed(), &FeedState::default(), &Unreported)).unwrap();
+    let item = &poll.entries[0].item;
+    let check = |run: Option<&str>, job: Option<&str>, status, conclusion| Check {
+        name: "check".into(),
+        status,
+        conclusion,
+        url: None,
+        run_id: run.map(Into::into),
+        job_id: job.map(Into::into),
+        started_at: None,
+        completed_at: None,
+        steps: Vec::new(),
+    };
+    let checks = Section::Checks(vec![
+        check(
+            Some("900"),
+            Some("31"),
+            CheckStatus::Completed,
+            Some(CheckConclusion::Failure),
+        ),
+        check(
+            Some("900"),
+            Some("32"),
+            CheckStatus::Completed,
+            Some(CheckConclusion::Success),
+        ),
+        check(
+            Some("901"),
+            None,
+            CheckStatus::Completed,
+            Some(CheckConclusion::Success),
+        ),
+        check(Some("900"), Some("33"), CheckStatus::InProgress, None),
+        check(None, None, CheckStatus::Completed, Some(CheckConclusion::Success)),
+    ]);
+    let reruns = |sections: &[Section]| -> Vec<Action> {
+        connector
+            .actions(item, sections)
+            .into_iter()
+            .filter(|action| matches!(action, Action::Rerun { .. }))
+            .collect()
+    };
+    assert_eq!(
+        reruns(std::slice::from_ref(&checks)),
+        [rerun("901", None)],
+        "a job, else its run; nothing of a run still running (GitHub refuses), not a commit status"
+    );
+    assert!(
+        !connector
+            .actions(item, std::slice::from_ref(&checks))
+            .contains(&Action::RerunFailed { run_id: "900".into() }),
+        "nor its failed jobs"
+    );
+    let mut sections = checks_and_merge(MergeStatus::Clean, false, false);
+    if let Section::Merge(merge) = &mut sections[0] {
+        merge.can_push = Some(false);
+    }
+    sections[1] = checks;
+    assert_eq!(reruns(&sections), [], "who may not push runs nothing again");
+}
+
+#[test]
+fn a_check_runs_again_its_job_or_its_whole_run() {
+    let (connector, _, write) = connector();
+    write
+        .on(Method::Post, "/repos/acme/widget/actions/jobs/31/rerun", status(201))
+        .on(Method::Post, "/repos/acme/widget/actions/runs/901/rerun", status(201));
+    block_on(connector.perform(&on_pull(pull(12)), &rerun("900", Some("31")))).unwrap();
+    block_on(connector.perform(&on_pull(pull(12)), &rerun("901", None))).unwrap();
+    let sent: Vec<_> = write.sent().iter().map(|request| request.path.clone()).collect();
+    assert_eq!(
+        sent,
+        [
+            "/repos/acme/widget/actions/jobs/31/rerun",
+            "/repos/acme/widget/actions/runs/901/rerun"
+        ]
+    );
+    for malformed in [rerun("900", Some("../x")), rerun("9/0", None), rerun("", None)] {
+        assert!(
+            block_on(connector.perform(&on_pull(pull(12)), &malformed)).is_err(),
+            "ids are numbers"
+        );
+    }
+    assert_eq!(write.sent().len(), 2);
+}
+
+#[test]
+fn the_merge_box_says_whether_the_user_may_push() {
+    let graphql = graphql_with("CLEAN", "APPROVED", &[true], 1);
+    assert_eq!(merge_box_of(serde_json::json!({}), "[]", &graphql).can_push, None);
+    let base = |push: bool| {
+        serde_json::json!({"base": {"ref": "main", "sha": "def456",
+            "repo": {"permissions": {"admin": false, "push": push, "pull": true}}}})
+    };
+    assert_eq!(merge_box_of(base(false), "[]", &graphql).can_push, Some(false));
+    assert_eq!(merge_box_of(base(true), "[]", &graphql).can_push, Some(true));
+
+    // A write token of its own may be another account's: what the read one may do says nothing.
+    let (connector, read, _) = connector();
+    let connector = connector.write_token_apart();
+    assert_eq!(
+        merge_box_read(&connector, &read, base(false), "[]", &graphql).can_push,
+        None
     );
 }
 
@@ -2752,6 +2875,17 @@ fn a_review_is_asked_of_a_person_or_a_team() {
 /// Pull request 12's merge box with `changes` to its recorded fields, `reviews` and `graphql`.
 fn merge_box_of(changes: serde_json::Value, reviews: &str, graphql: &str) -> gargouille_model::Mergeability {
     let (connector, read, _) = connector();
+    merge_box_read(&connector, &read, changes, reviews, graphql)
+}
+
+/// [`merge_box_of`], read by `connector` through `read`.
+fn merge_box_read(
+    connector: &GitHubConnector,
+    read: &Replay,
+    changes: serde_json::Value,
+    reviews: &str,
+    graphql: &str,
+) -> gargouille_model::Mergeability {
     let mut answer: serde_json::Value = serde_json::from_str(fixture!("pull-12.json")).unwrap();
     let serde_json::Value::Object(changes) = changes else {
         panic!("the changed fields, as an object");
@@ -2759,7 +2893,7 @@ fn merge_box_of(changes: serde_json::Value, reviews: &str, graphql: &str) -> gar
     for (field, value) in changes {
         answer[field] = value;
     }
-    pull_request_routes_of(&read, &answer.to_string(), reviews, graphql);
+    pull_request_routes_of(read, &answer.to_string(), reviews, graphql);
     let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
         panic!("details are always read");
     };

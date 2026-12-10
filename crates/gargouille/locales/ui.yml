@@ -514,6 +514,12 @@ action.done.update:
   en: "Branch updated"
 action.done.rerun:
   en: "The failed checks run again"
+action.done.rerun_check:
+  en: "The check runs again"
+action.ask.rerun:
+  en: "Run %{check} of %{reference} again?"
+action.ask.rerun_why:
+  en: "Its source runs it again with your account; it shows here as it runs."
 action.done.ready:
   en: "Ready for review"
 action.done.delete_branch:
@@ -692,6 +698,20 @@ checks.passed:
   en: "%{count} passed"
 checks.skipped:
   en: "%{count} skipped"
+check.menu.rerun:
+  en: "Re-run"
+check.menu.rerun_failed:
+  en: "Re-run failed jobs"
+check.menu.unavailable:
+  en: "%{action} (%{why})"
+check.menu.why.running:
+  en: "still running"
+check.menu.why.run_running:
+  en: "its run is still running"
+check.menu.why.no_access:
+  en: "no write access"
+check.menu.why.source:
+  en: "not offered by its source"
 checks.passed_title:
   en: Passed
 merge.requirement.checks_failed:

@@ -80,6 +80,8 @@ pub(crate) struct ActionShown {
     pub(crate) primary: bool,
     /// Offered, but the item cannot take it now (merging while blocked).
     pub(crate) disabled: bool,
+    /// Why it cannot be done, when it says so: its tooltip.
+    pub(crate) why: Option<SharedString>,
     pub(crate) confirm: Option<Confirm>,
     /// What the user writes first, in the dialog asking.
     pub(crate) input: Option<Input>,
@@ -146,7 +148,7 @@ fn offer(action: &Action, context: &Context<'_>) -> Option<Offer> {
     let reference = context.reference;
     let change = matches!(context.item_type, ItemType::PullRequest | ItemType::MergeRequest);
     Some(match action {
-        Action::MarkDone | Action::Review { .. } | Action::Reply { .. } => return None,
+        Action::MarkDone | Action::Review { .. } | Action::Reply { .. } | Action::Rerun { .. } => return None,
         Action::Comment { .. } => Offer::new(Place::Editor, "action.comment", "action.done.comment"),
         Action::Merge { .. } | Action::AutoMerge { .. } | Action::MergeQueue { .. } | Action::UpdateBranch { .. } => {
             return merge_offer(action, reference);
@@ -346,6 +348,7 @@ pub(crate) fn shown(actions: &[Action], sections: &[Section], context: &Context<
             label: offer.label,
             primary,
             disabled: merging && can_merge == Some(false) && bypass.is_none(),
+            why: None,
             confirm: offer.ask.map(|(title, description, destructive)| Confirm {
                 title,
                 description,
@@ -357,7 +360,167 @@ pub(crate) fn shown(actions: &[Action], sections: &[Section], context: &Context<
             done: offer.done,
         });
     }
+    failed_rerun_why(&mut shown, sections);
     shown
+}
+
+/// Running the failed checks again, said disabled with why: where the user may not push, while
+/// a failed check's run still runs, or where its source does not offer it though a check of a
+/// run failed.
+fn failed_rerun_why(shown: &mut Vec<ActionShown>, sections: &[Section]) {
+    let why = |reason: &str| -> SharedString {
+        rust_i18n::t!(
+            "check.menu.unavailable",
+            action = text("action.rerun"),
+            why = text(reason)
+        )
+        .into_owned()
+        .into()
+    };
+    let no_access = sections
+        .iter()
+        .any(|section| matches!(section, Section::Merge(merge) if merge.can_push == Some(false)));
+    if let Some(rerun) = shown
+        .iter_mut()
+        .find(|shown| matches!(shown.actions.first(), Some(Action::RerunFailed { .. })))
+    {
+        if no_access {
+            rerun.disabled = true;
+            rerun.why = Some(why("check.menu.why.no_access"));
+        }
+        return;
+    }
+    let checks = sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Checks(checks) => Some(checks.as_slice()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let failed: Vec<&str> = checks
+        .iter()
+        .filter(|check| check.failed())
+        .filter_map(|check| check.run_id.as_deref())
+        .collect();
+    if failed.is_empty() {
+        return;
+    }
+    let reason = if no_access {
+        "check.menu.why.no_access"
+    } else if failed.iter().any(|run| !gargouille_model::run_ended(checks, run)) {
+        "check.menu.why.run_running"
+    } else {
+        "check.menu.why.source"
+    };
+    shown.push(ActionShown {
+        actions: Vec::new(),
+        place: Place::Checks,
+        id: "item-action-rerun_failed".into(),
+        label: text("action.rerun"),
+        primary: false,
+        disabled: true,
+        why: Some(why(reason)),
+        confirm: None,
+        input: None,
+        proposed: None,
+        delete_branch: None,
+        done: text("action.done.rerun"),
+    });
+}
+
+/// An entry of a check's menu: what it does, or why it cannot be chosen (its label saying so).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Entry {
+    /// What choosing it performs.
+    Offered(ActionShown),
+    /// Shown, but not chosen: its label says why.
+    Unavailable(SharedString),
+}
+
+/// What a check's menu offers: running it again, and its run's failed jobs when it has some.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CheckMenu {
+    pub(crate) rerun: Entry,
+    pub(crate) rerun_failed: Option<Entry>,
+}
+
+/// The menu of `check`, one of `checks`, of the item written `reference`, with what its source
+/// offers (`offered`) and its merge box: `None` when it has no run its source knows (a commit
+/// status), nothing to run again. An entry the source does not offer for it, while it or its run
+/// runs, or where the user may not push, is shown, saying why it cannot be chosen.
+pub(crate) fn check_menu(
+    check: &gargouille_model::Check,
+    checks: &[gargouille_model::Check],
+    offered: &[Action],
+    merge: Option<&gargouille_model::Mergeability>,
+    reference: &str,
+) -> Option<CheckMenu> {
+    use gargouille_model::CheckStatus;
+    let run = check.run_id.as_deref()?;
+    let unavailable = |label: &str, why: &str| {
+        Entry::Unavailable(
+            rust_i18n::t!("check.menu.unavailable", action = text(label), why = text(why))
+                .into_owned()
+                .into(),
+        )
+    };
+    // Why it cannot be done now, whichever action.
+    let waits = if !gargouille_model::run_ended(checks, run) {
+        Some("check.menu.why.run_running")
+    } else if merge.and_then(|merge| merge.can_push) == Some(false) {
+        Some("check.menu.why.no_access")
+    } else {
+        None
+    };
+    let rerun = check.rerun().filter(|action| offered.contains(action));
+    let rerun = match (check.status, waits, rerun) {
+        (CheckStatus::Queued | CheckStatus::InProgress, _, _) => {
+            unavailable("check.menu.rerun", "check.menu.why.running")
+        }
+        (_, Some(why), _) => unavailable("check.menu.rerun", why),
+        (_, None, Some(action)) => Entry::Offered(ActionShown {
+            confirm: Some(Confirm {
+                title: rust_i18n::t!("action.ask.rerun", check = check.name.as_str(), reference = reference)
+                    .into_owned()
+                    .into(),
+                description: text("action.ask.rerun_why"),
+                destructive: false,
+            }),
+            ..in_menu(action, text("check.menu.rerun"), text("action.done.rerun_check"))
+        }),
+        (_, None, None) => unavailable("check.menu.rerun", "check.menu.why.source"),
+    };
+    let rerun_failed = check.rerun_failed().filter(|action| offered.contains(action));
+    let rerun_failed = match (waits, rerun_failed) {
+        (_, None) if !check.failed() => None,
+        (Some(why), _) => Some(unavailable("check.menu.rerun_failed", why)),
+        // As the checks' own button: without asking.
+        (None, Some(action)) => Some(Entry::Offered(in_menu(
+            action,
+            text("check.menu.rerun_failed"),
+            text("action.done.rerun"),
+        ))),
+        (None, None) => Some(unavailable("check.menu.rerun_failed", "check.menu.why.source")),
+    };
+    Some(CheckMenu { rerun, rerun_failed })
+}
+
+/// `action` as a menu entry offers it: `label`, saying `done` once it is done, without asking.
+fn in_menu(action: Action, label: SharedString, done: SharedString) -> ActionShown {
+    ActionShown {
+        id: format!("check-action-{}", action.name()).into(),
+        actions: vec![action],
+        place: Place::Checks,
+        label,
+        primary: false,
+        disabled: false,
+        why: None,
+        confirm: None,
+        input: None,
+        proposed: None,
+        delete_branch: None,
+        done,
+    }
 }
 
 #[cfg(test)]
@@ -535,6 +698,7 @@ mod tests {
             requirements: Vec::new(),
             messages: Vec::new(),
             delete_branch: None,
+            can_push: None,
         })
     }
 
@@ -587,6 +751,74 @@ mod tests {
             shown[1].confirm.as_ref().unwrap().title,
             "Merge acme/widget#1?",
             "it names what it merges"
+        );
+    }
+
+    #[test]
+    fn running_the_failed_checks_again_says_why_it_cannot() {
+        use gargouille_model::{Check, CheckConclusion, CheckStatus};
+        let failed = Section::Checks(vec![Check {
+            name: "test".into(),
+            status: CheckStatus::Completed,
+            conclusion: Some(CheckConclusion::Failure),
+            url: None,
+            run_id: Some("1".into()),
+            job_id: None,
+            started_at: None,
+            completed_at: None,
+            steps: Vec::new(),
+        }]);
+        let rerun = [Action::RerunFailed { run_id: "1".into() }];
+        let pr = context("x", ItemType::PullRequest);
+        let offered = shown(&rerun, &[merge_box(true), failed.clone()], &pr);
+        assert!(!offered[0].disabled);
+        assert_eq!(offered[0].why, None);
+
+        let mut no_push = merge_box(true);
+        if let Section::Merge(merge) = &mut no_push {
+            merge.can_push = Some(false);
+        }
+        let refused = shown(&rerun, &[no_push, failed.clone()], &pr);
+        assert!(refused[0].disabled);
+        assert_eq!(
+            refused[0].why.as_deref(),
+            Some("Run the failed ones again (no write access)")
+        );
+
+        let cannot = shown(&[], &[merge_box(true), failed.clone()], &pr);
+        assert_eq!(cannot.len(), 1, "shown, though its source does not offer it");
+        assert_eq!(cannot[0].id, "item-action-rerun_failed");
+        assert!(cannot[0].disabled);
+        assert!(cannot[0].actions.is_empty(), "it does nothing");
+        assert_eq!(
+            cannot[0].why.as_deref(),
+            Some("Run the failed ones again (not offered by its source)")
+        );
+        assert!(
+            shown(&[], &[merge_box(true)], &pr).is_empty(),
+            "nothing failed: nothing to run again"
+        );
+
+        let mut running = failed.clone();
+        if let Section::Checks(checks) = &mut running {
+            let mut sibling = checks[0].clone();
+            sibling.status = CheckStatus::InProgress;
+            sibling.conclusion = None;
+            checks.push(sibling);
+        }
+        let waits = shown(&[], &[merge_box(true), running], &pr);
+        assert_eq!(
+            waits[0].why.as_deref(),
+            Some("Run the failed ones again (its run is still running)")
+        );
+
+        let mut status = failed;
+        if let Section::Checks(checks) = &mut status {
+            checks[0].run_id = None;
+        }
+        assert!(
+            shown(&[], &[merge_box(true), status], &pr).is_empty(),
+            "a failed commit status has no run to run again"
         );
     }
 

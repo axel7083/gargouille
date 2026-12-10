@@ -43,7 +43,9 @@ pub fn offered(actions: &[Action], sections: &[gargouille_model::Section]) -> Ve
             | Action::Review { .. }
             | Action::Reply { .. }
             | Action::RequestReview { .. }
-            | Action::Transition { .. } => continue,
+            | Action::Transition { .. }
+            // One check run again is the user's pick from its menu; the failed ones are offered.
+            | Action::Rerun { .. } => continue,
             Action::AssignToMe => ("assign_to_me".into(), "assign it to the user"),
             Action::Close { with: None } => ("close".into(), "close the issue as completed"),
             Action::Close { with: Some(_) } => (
@@ -308,6 +310,7 @@ mod tests {
             requirements: Vec::new(),
             messages: Vec::new(),
             delete_branch: None,
+            can_push: None,
         })
     }
 

@@ -428,6 +428,12 @@ fn mergeability(
         requirements,
         messages,
         delete_branch: None,
+        can_push: pull
+            .base
+            .repo
+            .as_ref()
+            .and_then(|repo| repo.permissions.as_ref())
+            .map(|permissions| permissions.push),
     }
 }
 
@@ -708,7 +714,7 @@ pub(crate) async fn live_checks(
         .enumerate()
         .filter(|(_, check)| check.status != CheckStatus::Completed)
         .filter_map(|(at, check)| check.job_id.as_deref().map(|job| (at, job)))
-        .filter(|(_, job)| !job.is_empty() && job.chars().all(|c| c.is_ascii_digit()))
+        .filter(|(_, job)| gargouille_source::is_number(job))
         .collect();
     let answers = futures::future::try_join_all(running.iter().map(|(_, job)| {
         let request = Request::get(format!("/repos/{repository}/actions/jobs/{job}"))

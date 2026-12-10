@@ -70,6 +70,14 @@ pub enum Action {
         /// The run.
         run_id: String,
     },
+    /// Run one check again: its job when it has one, else its whole run.
+    Rerun {
+        /// The run it belongs to.
+        run_id: String,
+        /// Its job, when the source runs one job again on its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job_id: Option<String>,
+    },
     /// Bring the change's branch up to date with its base.
     UpdateBranch {
         /// Rebase instead of merging the base in.
@@ -189,6 +197,7 @@ impl Action {
             Self::AutoMerge { .. } => "auto_merge",
             Self::MergeQueue { .. } => "merge_queue",
             Self::RerunFailed { .. } => "rerun_failed",
+            Self::Rerun { .. } => "rerun",
             Self::UpdateBranch { .. } => "update_branch",
             Self::ReadyForReview => "ready_for_review",
             Self::DeleteBranch => "delete_branch",
@@ -232,6 +241,10 @@ mod tests {
                 delete_branch: None,
             },
             Action::RerunFailed { run_id: "1".into() },
+            Action::Rerun {
+                run_id: "1".into(),
+                job_id: Some("2".into()),
+            },
             Action::AssignToMe,
             Action::Close { with: None },
             Action::Transition {

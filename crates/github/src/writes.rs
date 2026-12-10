@@ -2,8 +2,7 @@
 //! where it can, GraphQL for what REST cannot (ready for review, auto-merge).
 
 use gargouille_model::{
-    Action, CheckConclusion, CheckStatus, Item, ItemKey, ItemRef, ItemState, LineComment, MergeMethod, MergeStatus,
-    Relation, Section, Side, Verdict,
+    Action, Item, ItemKey, ItemRef, ItemState, LineComment, MergeMethod, MergeStatus, Relation, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Request, Response};
 use gargouille_source::{Error, Receipt, Result, Target};
@@ -16,7 +15,8 @@ use crate::GitHubConnector;
 /// (merge with each allowed method for the head commit shown, or join the merge queue where
 /// the base branch has one; merge when ready where the
 /// repository allows it, update the branch, ready for review), asking for a review (whom is the
-/// user's choice: offered with an empty reviewer) and a rerun per failed Actions run.
+/// user's choice: offered with an empty reviewer), a rerun per failed Actions run and, for who
+/// may push, each ended Actions check run again.
 pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
     let state = item.state;
     let mut actions = vec![Action::MarkDone, Action::Comment { body: String::new() }];
@@ -84,24 +84,11 @@ pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
             head: None,
         }),
     );
-    let mut runs: Vec<&str> = Vec::new();
-    for section in sections {
-        let Section::Checks(checks) = section else { continue };
-        for check in checks {
-            let failed = check.status == CheckStatus::Completed
-                && matches!(
-                    check.conclusion,
-                    Some(CheckConclusion::Failure | CheckConclusion::TimedOut | CheckConclusion::Cancelled)
-                );
-            if let Some(run) = check.run_id.as_deref().filter(|run| failed && !runs.contains(run)) {
-                runs.push(run);
-            }
-        }
+    let (failed, each) = gargouille_model::reruns(sections);
+    actions.extend(failed);
+    if merge.and_then(|merge| merge.can_push) != Some(false) {
+        actions.extend(each);
     }
-    actions.extend(
-        runs.into_iter()
-            .map(|run| Action::RerunFailed { run_id: run.to_owned() }),
-    );
     actions
 }
 
@@ -173,7 +160,7 @@ pub(crate) async fn perform(connector: &GitHubConnector, target: &Target, action
             .await?
         }
         Action::RerunFailed { run_id } => {
-            if run_id.is_empty() || !run_id.chars().all(|c| c.is_ascii_digit()) {
+            if !gargouille_source::is_number(run_id) {
                 return Err(Error::Other(format!("not an Actions run: {run_id:?}")));
             }
             send(
@@ -181,6 +168,14 @@ pub(crate) async fn perform(connector: &GitHubConnector, target: &Target, action
                 Request::new(Method::Post, format!("{repo}/actions/runs/{run_id}/rerun-failed-jobs")),
             )
             .await?
+        }
+        Action::Rerun { run_id, job_id } => {
+            let path = match job_id {
+                Some(job) if gargouille_source::is_number(job) => format!("{repo}/actions/jobs/{job}/rerun"),
+                None if gargouille_source::is_number(run_id) => format!("{repo}/actions/runs/{run_id}/rerun"),
+                _ => return Err(Error::Other(format!("not an Actions job or run: {run_id:?}"))),
+            };
+            send(connector, Request::new(Method::Post, path)).await?
         }
         Action::UpdateBranch { rebase: false } => {
             send(

@@ -126,9 +126,16 @@ impl SourceKind for GitHub {
                 .map(|token| Some(Authorization::Bearer(token)))
                 .ok_or_else(|| Error::Unauthorized(format!("no token stored for {:?}", connection.id))),
         };
-        let read = Http::new(&base, token(TokenUse::Read)?)?;
-        let write = Http::new(&base, token(TokenUse::Write)?)?;
+        let (read_token, write_token) = (token(TokenUse::Read)?, token(TokenUse::Write)?);
+        let apart = read_token != write_token;
+        let read = Http::new(&base, read_token)?;
+        let write = Http::new(&base, write_token)?;
         let connector = GitHubConnector::new(&connection.id, &host, Arc::new(read), Arc::new(write));
+        let connector = if apart {
+            connector.write_token_apart()
+        } else {
+            connector
+        };
         Ok(Arc::new(match connection.auth {
             Auth::Token => connector,
             Auth::None => connector.without_account(),
@@ -234,6 +241,8 @@ pub struct GitHubConnector {
     signed_in: bool,
     /// Who the user is, and their teams.
     me: me::Whoami,
+    /// It writes with a token other than the one it reads with.
+    write_apart: bool,
 }
 
 impl std::fmt::Debug for GitHubConnector {
@@ -257,6 +266,17 @@ impl GitHubConnector {
             write,
             signed_in: true,
             me: me::Whoami::default(),
+            write_apart: false,
+        }
+    }
+
+    /// The same, writing with a token of its own: it may be another account's, so what the
+    /// read token's account may do (push) says nothing of the writes.
+    #[must_use]
+    pub fn write_token_apart(self) -> Self {
+        Self {
+            write_apart: true,
+            ..self
         }
     }
 
@@ -346,7 +366,19 @@ impl Connector for GitHubConnector {
     ) -> BoxFuture<'a, Result<Fetched<Vec<Section>>>> {
         Box::pin(async move {
             match key.item() {
-                ItemRef::Change(number) => details::pull_request(self, key.path(), *number, cached).await,
+                ItemRef::Change(number) => {
+                    let mut read = details::pull_request(self, key.path(), *number, cached).await?;
+                    if self.write_apart
+                        && let Fetched::Fresh { value, .. } = &mut read
+                    {
+                        for section in value {
+                            if let Section::Merge(merge) = section {
+                                merge.can_push = None;
+                            }
+                        }
+                    }
+                    Ok(read)
+                }
                 ItemRef::Issue(number) => details::issue(self, key.path(), *number, cached).await,
                 ItemRef::Ticket(_) => Err(Error::Unsupported),
             }

@@ -123,6 +123,22 @@ pub(crate) struct Branch {
     #[serde(rename = "ref")]
     pub name: String,
     pub sha: String,
+    /// Its repository, with what the user may do in it.
+    #[serde(default)]
+    pub repo: Option<BranchRepo>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct BranchRepo {
+    /// Said to an account that reads it.
+    #[serde(default)]
+    pub permissions: Option<RepoPermissions>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RepoPermissions {
+    #[serde(default)]
+    pub push: bool,
 }
 
 #[derive(Debug, Deserialize)]

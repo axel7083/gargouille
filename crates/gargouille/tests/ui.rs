@@ -1233,6 +1233,7 @@ fn pull_request_details() -> Vec<Section> {
             requirements: Vec::new(),
             messages: Vec::new(),
             delete_branch: None,
+            can_push: None,
         }),
         Section::Reviews(vec![
             Review {
@@ -1605,6 +1606,192 @@ fn the_failed_checks_run_again_without_asking(cx: &mut TestAppContext) {
     wait_until(cx, window, |_, _| {
         performed(&fake) == [Action::RerunFailed { run_id: "900".into() }]
     });
+}
+
+/// Opens pull request 1 with [`actionable_details`] changed by `details` and `actions`; its checks
+/// are drawn.
+fn open_checks(
+    cx: &mut TestAppContext,
+    dir: &TempDir,
+    fake: &Arc<Fake>,
+    details: impl Fn(&mut Vec<Section>),
+    actions: Vec<Action>,
+) -> AnyWindowHandle {
+    let mut sections = actionable_details();
+    details(&mut sections);
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(sections);
+    *fake.actions.lock().unwrap() = Some(actions);
+    let window = open(cx, setup(dir, fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find("check-0").is_some());
+    window
+}
+
+/// The entries of the menu open: what each says, and whether it can be chosen.
+fn menu_entries(window: &Window) -> Vec<(String, bool)> {
+    window
+        .find_all_by_role(Role::MenuItem)
+        .iter()
+        .filter_map(|item| Some((item.label()?.to_owned(), item.disabled() != Some(true))))
+        .collect()
+}
+
+/// Right-clicks the check `id`: the entries of its menu.
+fn check_menu(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> Vec<(String, bool)> {
+    // The menu open, if any, closed first: a click on it would be taken by it.
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| menu_entries(window).is_empty());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(id.to_owned(), cx);
+    })
+    .unwrap();
+    let mut entries = Vec::new();
+    wait_until(cx, window, |window, _| {
+        entries = menu_entries(window);
+        !entries.is_empty()
+    });
+    entries
+}
+
+/// Chooses the entry of the menu open that says `label`.
+fn choose(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
+    cx.update_window(window, |_, window, cx| {
+        let id = window.find_by_label(label).path().last().unwrap().clone();
+        window.click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn entries(said: &[(&str, bool)]) -> Vec<(String, bool)> {
+    said.iter().map(|(label, can)| ((*label).to_owned(), *can)).collect()
+}
+
+/// A check's menu (a right click, or Shift+F10 on it) runs it again, after asking, or its run's
+/// failed jobs, through the engine; and opens its page.
+#[gpui_kit::test]
+fn a_checks_menu_runs_it_again_or_its_failed_jobs(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let rerun = Action::Rerun {
+        run_id: "900".into(),
+        job_id: None,
+    };
+    let window = open_checks(
+        cx,
+        &dir,
+        &fake,
+        |_| {},
+        forge_actions().into_iter().chain([rerun.clone()]).collect(),
+    );
+    assert_eq!(
+        check_menu(cx, window, "check-0"),
+        entries(&[
+            ("Re-run", true),
+            ("Re-run failed jobs", true),
+            ("Open in the browser", true)
+        ])
+    );
+    choose(cx, window, "Re-run");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    assert_eq!(performed(&fake), [], "asked first");
+    confirm(cx, window);
+    wait_until(cx, window, |_, _| performed(&fake) == [rerun.clone()]);
+    wait_until(cx, window, |window, _| {
+        said_by(window, "item-action-result").as_deref() == Some("The check runs again")
+    });
+
+    // The keyboard: Shift+F10 on the check gives the same menu.
+    tab_to(cx, window, &"check-0".into());
+    cx.simulate_keystrokes(window, "shift-f10");
+    wait_until(cx, window, |window, _| !menu_entries(window).is_empty());
+    choose(cx, window, "Re-run failed jobs");
+    wait_until(cx, window, |_, _| {
+        performed(&fake) == [rerun.clone(), Action::RerunFailed { run_id: "900".into() }]
+    });
+
+    // A check with no run its source knows (a commit status) is only opened.
+    cx.run_until_parked();
+    assert_eq!(
+        check_menu(cx, window, "check-1"),
+        entries(&[("Open in the browser", true)])
+    );
+}
+
+#[gpui_kit::test]
+fn a_checks_menu_says_why_it_cannot_run_it_again(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    // The forge offers neither running it again nor its failed jobs.
+    let offered = forge_actions()
+        .into_iter()
+        .filter(|action| !matches!(action, Action::RerunFailed { .. }))
+        .collect();
+    let window = open_checks(cx, &dir, &fake, |_| {}, offered);
+    assert_eq!(
+        check_menu(cx, window, "check-0")[0],
+        ("Re-run (not offered by its source)".to_owned(), false)
+    );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("item-action-rerun_failed").disabled(), Some(true));
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+
+    // While its run still runs, neither: the source refuses until the run ends.
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let running = |sections: &mut Vec<Section>| {
+        for section in sections {
+            if let Section::Checks(checks) = section {
+                checks[1].run_id = Some("900".into());
+            }
+        }
+    };
+    let window = open_checks(cx, &dir, &fake, running, forge_actions());
+    assert_eq!(
+        check_menu(cx, window, "check-0"),
+        entries(&[
+            ("Re-run (its run is still running)", false),
+            ("Re-run failed jobs (its run is still running)", false),
+            ("Open in the browser", true)
+        ])
+    );
+    assert_eq!(
+        check_menu(cx, window, "check-1")[0],
+        ("Re-run (still running)".to_owned(), false)
+    );
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+
+    // Who may not push to the repository: neither.
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let no_push = |sections: &mut Vec<Section>| {
+        for section in sections {
+            if let Section::Merge(merge) = section {
+                merge.can_push = Some(false);
+            }
+        }
+    };
+    let window = open_checks(cx, &dir, &fake, no_push, forge_actions());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("item-action-rerun_failed").disabled(),
+            Some(true),
+            "the checks' own button too"
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        check_menu(cx, window, "check-0"),
+        entries(&[
+            ("Re-run (no write access)", false),
+            ("Re-run failed jobs (no write access)", false),
+            ("Open in the browser", true)
+        ])
+    );
 }
 
 /// [`actionable_details`], the user's review asked: it needs them.

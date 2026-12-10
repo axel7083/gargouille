@@ -127,8 +127,8 @@ in the view that owns the form; `gargouille-ui` re-exports those types.
 | `FormSection` | A titled part of a form or a settings page: a quiet label with a rule to its right, then its body | [Field set](https://www.shadcn-svelte.com/docs/components/field) and its legend | a group named by its label |
 | `FieldRow` | Fields side by side on one row of a form: a board's owner and number | [Field](https://www.shadcn-svelte.com/docs/components/field) | equal shares or one per field; wraps when narrow |
 | `Form` | Fields one under the other, and the actions that submit them (the primary one last) | [Field](https://www.shadcn-svelte.com/docs/components/field) | |
-| `Input` | One line of text; an icon before, an element after | [Input](https://www.shadcn-svelte.com/docs/components/input), [Input Group](https://www.shadcn-svelte.com/docs/components/input-group) | placeholder, filled, disabled, cleanable; `Sm`, `Md`, `Lg`. Focused, as every text field: its border takes the ring's colour and a soft ring shows outside it (`tokens::focus_ring()`), never a second border; its container leaves `Space::Xs` around it for the ring |
-| `Textarea` | Several lines of text | [Textarea](https://www.shadcn-svelte.com/docs/components/textarea) | disabled; focused as an `Input` |
+| `Input` | One line of text; an icon before, an element after | [Input](https://www.shadcn-svelte.com/docs/components/input), [Input Group](https://www.shadcn-svelte.com/docs/components/input-group) | placeholder, filled, disabled, cleanable; `Sm`, `Md`, `Lg` |
+| `Textarea` | Several lines of text | [Textarea](https://www.shadcn-svelte.com/docs/components/textarea) | disabled |
 | `Select` | One choice among many, in a menu: every such choice in the app | [Select](https://www.shadcn-svelte.com/docs/components/select) | placeholder, chosen, disabled |
 | `Combobox` | One or several choices found by typing | [Combobox](https://www.shadcn-svelte.com/docs/components/combobox) | single, multiple |
 | `Checkbox` | Options that can all be on | [Checkbox](https://www.shadcn-svelte.com/docs/components/checkbox) | checked, indeterminate, disabled |

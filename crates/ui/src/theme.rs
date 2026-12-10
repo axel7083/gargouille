@@ -210,7 +210,10 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
         c.muted_foreground = pick(0x9F_A2_A8, 0x5F_62_69);
         c.border = pick(0x2F_31_35, 0xE4_E5_E9);
         c.input = pick(0x40_43_4A, 0xD1_D3_D9);
-        c.ring = accent;
+        // The focus: a soft accent, as shadcn's ring is a soft neutral. gpui-kit draws it as the
+        // focused control's border and, at half strength, a band outside it: in the full accent
+        // that read as a thick double border (#500); softer, the edge reads as one line.
+        c.ring = pick(0x3D_5E_9E, 0x8F_AE_EE);
         c.primary = accent;
         c.primary_hover = pick(0x4A_80_EB, 0x4A_80_EB);
         c.primary_active = pick(0x2E_63_CC, 0x2E_63_CC);

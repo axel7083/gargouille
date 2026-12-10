@@ -26,7 +26,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             component: "Textarea",
             name: "textarea-focused",
-            size: size(rems(28.), rems(9.)),
+            size: size(rems(32.), rems(9.)),
             render: textarea_focused,
         },
         Story {

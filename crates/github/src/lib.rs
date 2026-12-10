@@ -92,18 +92,21 @@ impl SourceKind for GitHub {
                 label: "Notifications",
                 board: false,
                 event: true,
+                experimental: None,
             },
             FeedKind {
                 id: projects::FEED,
                 label: "A project's board",
                 board: true,
                 event: false,
+                experimental: None,
             },
             FeedKind {
                 id: search::FEED,
                 label: "An issue search",
                 board: false,
                 event: false,
+                experimental: None,
             },
         ]
     }

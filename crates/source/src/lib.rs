@@ -53,6 +53,12 @@ pub trait SourceKind: Send + Sync {
         &[]
     }
 
+    /// Whether `connection` can read a feed of kind `feed`: the settings offer only those. All of
+    /// them by default; a feed that needs an account, or one kind of site, says so here.
+    fn offers_feed(&self, _feed: &str, _connection: &ConnectionConfig) -> bool {
+        true
+    }
+
     /// The settings a feed of kind `feed` may have besides `id`, `connection`, `kind` and `name`.
     fn feed_options(&self, _feed: &str) -> &'static [&'static str] {
         &[]
@@ -242,6 +248,9 @@ pub struct FeedKind {
     /// to-do item). Its items reach the inbox, the tray, notifications and briefs. A list feed
     /// (what matches a query now: a search, a board, an assigned list) feeds views only.
     pub event: bool,
+    /// Why it may stop working, when it rests on what its source does not promise to keep (an
+    /// undocumented API): the settings mark it experimental, with this.
+    pub experimental: Option<&'static str>,
 }
 
 /// What a feed's previous poll left for the next one.

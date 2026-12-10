@@ -1,6 +1,6 @@
-//! Jira, Cloud or Server and Data Center, as a source kind: JQL and saved-filter feeds, ticket
-//! details as sections, a comment posted with an account. Public projects work without an account
-//! (`auth = "none"`).
+//! Jira, Cloud or Server and Data Center, as a source kind: JQL, saved-filter and board feeds, the
+//! notifications (the bell, Jira Cloud with an account, experimental), ticket details as sections,
+//! a comment posted with an account. Public projects work without an account (`auth = "none"`).
 //!
 //! Cloud (`*.atlassian.net`) speaks REST v3 and authenticates with an email and an API token
 //! (`email` on the connection); Server and Data Center speak v2 and take a personal access token.
@@ -8,6 +8,7 @@
 mod api;
 mod details;
 mod feeds;
+mod notifications;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -80,22 +81,32 @@ impl SourceKind for Jira {
     fn feed_kinds(&self) -> &'static [FeedKind] {
         &[
             FeedKind {
+                id: notifications::FEED,
+                label: "Notifications",
+                board: false,
+                event: true,
+                experimental: Some(notifications::EXPERIMENTAL),
+            },
+            FeedKind {
                 id: feeds::JQL,
                 label: "A JQL query",
                 board: false,
                 event: false,
+                experimental: None,
             },
             FeedKind {
                 id: feeds::FILTER,
                 label: "A saved filter",
                 board: false,
                 event: false,
+                experimental: None,
             },
             FeedKind {
                 id: feeds::BOARD,
                 label: "A board",
                 board: true,
                 event: false,
+                experimental: None,
             },
         ]
     }
@@ -108,6 +119,17 @@ impl SourceKind for Jira {
     fn connection_options(&self) -> &'static [&'static str] {
         // The Atlassian account a Jira Cloud token belongs to.
         &["email"]
+    }
+
+    /// The notifications feed is Jira Cloud's, and the account's: not a public connection's.
+    fn offers_feed(&self, feed: &str, connection: &ConnectionConfig) -> bool {
+        feed != notifications::FEED
+            || (connection.auth == Auth::Token
+                && site(&connection.url).is_some_and(|site| {
+                    site.split('/')
+                        .next()
+                        .is_some_and(|host| host.ends_with(".atlassian.net"))
+                }))
     }
 
     fn feed_options(&self, feed: &str) -> &'static [&'static str] {
@@ -193,6 +215,8 @@ pub struct JiraConnector {
     write: Arc<dyn Transport>,
     /// The account's id (Cloud) or name (Server), asked once.
     me: Mutex<Option<String>>,
+    /// The site's cloud id, for the notifications feed: asked once.
+    cloud_id: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for JiraConnector {
@@ -227,6 +251,7 @@ impl JiraConnector {
             read,
             write,
             me: Mutex::default(),
+            cloud_id: Mutex::default(),
         }
     }
 

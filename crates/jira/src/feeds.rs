@@ -25,6 +25,9 @@ pub(crate) async fn poll(
     state: &FeedState,
     report: &dyn PollReport,
 ) -> Result<Poll> {
+    if feed.kind == crate::notifications::FEED {
+        return crate::notifications::poll(connector, state).await;
+    }
     let me = connector.me().await?;
     let board = feed.kind == BOARD;
     let entry = |position: usize, issue: api::Issue| entry(connector, me.as_deref(), board, position, issue);

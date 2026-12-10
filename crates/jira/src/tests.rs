@@ -638,3 +638,219 @@ fn a_comment_posted_links_to_itself_on_the_tickets_page() {
         Some("https://acme.atlassian.net/browse/KEY-1288?focusedCommentId=10001")
     );
 }
+
+// ----- the notifications feed (the bell), on Atlassian's GraphQL gateway -----
+
+const TENANT: &str = "https://acme.atlassian.net/_edge/tenant_info";
+const GATEWAY: &str = "https://acme.atlassian.net/gateway/api/graphql";
+/// What the recorded responses are found by: the path.
+const TENANT_PATH: &str = "/_edge/tenant_info";
+const GATEWAY_PATH: &str = "/gateway/api/graphql";
+
+fn notifications() -> FeedConfig {
+    feed(&serde_json::json!({"kind": "notifications"}))
+}
+
+/// The bell's feed of this site, one entry per ticket: direct notifications need the user,
+/// watched ones can wait; the ticket is read like other feeds read it, unless the stored one is
+/// current.
+#[test]
+fn the_notifications_feed_brings_this_sites_tickets_with_why() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]))
+        .on(Method::Post, GATEWAY_PATH, ok(fixture!("notifications-1.json"), &[]))
+        .on(Method::Post, GATEWAY_PATH, ok(fixture!("notifications-2.json"), &[]))
+        .on(Method::Get, "/issue/OCPBUGS-9", ok(fixture!("ticket-9.json"), &[]))
+        .on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]))
+        .on(Method::Get, "/issue/OCPBUGS-30", status(404));
+    let mut state = FeedState::default();
+    state
+        .known
+        .insert(ticket("OCPBUGS-12"), Timestamp::parse("2026-12-09T10:00:00Z").unwrap());
+
+    let poll = block_on(connector.poll(&notifications(), &state, &Unreported)).unwrap();
+
+    let summary: Vec<_> = poll
+        .entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.item.key.to_string(),
+                entry.reason,
+                entry.unread,
+                entry.keep_stored_item,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "jira:acme.atlassian.net/OCPBUGS-12".to_owned(),
+                Some(Reason::Mention),
+                true,
+                true
+            ),
+            (
+                "jira:acme.atlassian.net/OCPBUGS-9".to_owned(),
+                Some(Reason::Mention),
+                false,
+                false
+            ),
+            (
+                "jira:acme.atlassian.net/OCPBUGS-7".to_owned(),
+                Some(Reason::Assigned),
+                false,
+                false
+            ),
+            (
+                "jira:acme.atlassian.net/OCPBUGS-30".to_owned(),
+                Some(Reason::Mention),
+                false,
+                false
+            ),
+        ],
+        "newest first; another site's and the wiki's left out; a direct one wins over watching"
+    );
+    let nine = &poll.entries[1].item;
+    assert_eq!(
+        (nine.title.as_str(), nine.state, nine.url.as_str()),
+        (
+            "Dark mode toggle",
+            ItemState::Open,
+            "https://acme.atlassian.net/browse/OCPBUGS-9"
+        ),
+        "the same item as a JQL feed brings"
+    );
+    let gone = &poll.entries[3].item;
+    assert_eq!(
+        (gone.title.as_str(), gone.state, gone.updated_at),
+        (
+            "Login page is blank",
+            ItemState::Unknown,
+            Timestamp::parse("2026-12-08T14:00:00Z").unwrap()
+        ),
+        "a ticket that cannot be read stands in from its notification"
+    );
+    assert_eq!(poll.next_poll_after, Some(crate::notifications::EVERY), "paced");
+
+    let sent = read.sent();
+    let paths: Vec<_> = sent.iter().map(|request| request.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            TENANT,
+            GATEWAY,
+            GATEWAY,
+            "/issue/OCPBUGS-9",
+            "/issue/OCPBUGS-7",
+            "/issue/OCPBUGS-30"
+        ],
+        "a ticket whose stored copy is current is not read again"
+    );
+    let first = sent[1].body.clone().unwrap();
+    assert_eq!(first["operationName"], "Feed");
+    assert_eq!(first["variables"]["ari"], "ari:cloud:jira::site/0000-cloud");
+    assert_eq!(first["variables"]["after"], serde_json::Value::Null);
+    assert!(
+        first["query"]
+            .as_str()
+            .unwrap()
+            .contains("collabContextRoutingAri: $ari")
+    );
+    assert_eq!(sent[2].body.clone().unwrap()["variables"]["after"], "cursor-2");
+}
+
+#[test]
+fn the_cloud_id_is_asked_once_per_connection() {
+    let (connector, read) = connector(Api::Cloud, true);
+    let empty =
+        r#"{"data": {"notifications": {"notificationFeed": {"nodes": [], "pageInfo": {"hasNextPage": false}}}}}"#;
+    read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]))
+        .on(Method::Post, GATEWAY_PATH, ok(empty, &[]))
+        .on(Method::Post, GATEWAY_PATH, ok(empty, &[]));
+
+    for _ in 0..2 {
+        let poll = block_on(connector.poll(&notifications(), &FeedState::default(), &Unreported)).unwrap();
+        assert_eq!(poll.entries, Vec::new());
+    }
+
+    let tenants = read.sent().iter().filter(|request| request.path == TENANT).count();
+    assert_eq!(tenants, 1);
+}
+
+#[test]
+fn the_notifications_feed_reads_a_bounded_number_of_pages() {
+    let (connector, read) = connector(Api::Cloud, true);
+    let endless = r#"{"data": {"notifications": {"notificationFeed": {"nodes": [],
+        "pageInfo": {"hasNextPage": true, "endCursor": "more"}}}}}"#;
+    read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]));
+    for _ in 0..=crate::notifications::MAX_PAGES {
+        read.on(Method::Post, GATEWAY_PATH, ok(endless, &[]));
+    }
+
+    block_on(connector.poll(&notifications(), &FeedState::default(), &Unreported)).unwrap();
+
+    let pages = read.sent().iter().filter(|request| request.path == GATEWAY).count();
+    assert_eq!(pages, crate::notifications::MAX_PAGES);
+}
+
+#[test]
+fn a_graphql_error_fails_the_poll() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]))
+        .on(
+            Method::Post,
+            GATEWAY_PATH,
+            ok(
+                r#"{"data": null, "errors": [{"message": "Field 'notificationFeed' is gone"}]}"#,
+                &[],
+            ),
+        );
+
+    let outcome = block_on(connector.poll(&notifications(), &FeedState::default(), &Unreported));
+
+    assert!(matches!(outcome, Err(Error::Other(message)) if message.contains("notificationFeed")));
+}
+
+#[test]
+fn notifications_need_an_account_on_jira_cloud() {
+    for (api, signed_in) in [(Api::Cloud, false), (Api::Server, true)] {
+        let (connector, read) = connector(api, signed_in);
+        let outcome = block_on(connector.poll(&notifications(), &FeedState::default(), &Unreported));
+        assert!(outcome.is_err(), "{api:?}, signed in: {signed_in}");
+        assert_eq!(read.sent().len(), 0, "nothing sent");
+    }
+
+    let connection = |value: serde_json::Value| -> ConnectionConfig { serde_json::from_value(value).unwrap() };
+    let cloud = connection(serde_json::json!({
+        "id": "jira", "kind": "jira", "url": "https://acme.atlassian.net", "email": "me@example.com"
+    }));
+    assert!(Jira.offers_feed("notifications", &cloud));
+    assert!(Jira.offers_feed("jql", &cloud));
+    let mut public = cloud.clone();
+    public.auth = Auth::None;
+    assert!(!Jira.offers_feed("notifications", &public), "public: no bell");
+    assert!(Jira.offers_feed("jql", &public));
+    let server = connection(serde_json::json!({"id": "jira", "kind": "jira", "url": "https://issues.example.com"}));
+    assert!(!Jira.offers_feed("notifications", &server), "no gateway on Server");
+}
+
+#[test]
+fn the_notifications_feed_is_marked_experimental() {
+    let kind = Jira
+        .feed_kinds()
+        .iter()
+        .find(|kind| kind.id == "notifications")
+        .expect("a notifications feed");
+    assert_eq!(kind.label, "Notifications");
+    assert!(!kind.board);
+    assert!(kind.experimental.is_some_and(|why| why.contains("undocumented")));
+    assert_eq!(Jira.feed_options("notifications"), [] as [&str; 0]);
+    assert!(
+        Jira.feed_kinds()
+            .iter()
+            .filter(|kind| kind.id != "notifications")
+            .all(|kind| kind.experimental.is_none())
+    );
+}

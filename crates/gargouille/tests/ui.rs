@@ -106,12 +106,14 @@ impl SourceKind for FakeKind {
                 label: "Notifications",
                 board: false,
                 event: true,
+                experimental: None,
             },
             FeedKind {
                 id: "board",
                 label: "A board",
                 board: true,
                 event: false,
+                experimental: None,
             },
         ]
     }
@@ -6037,6 +6039,122 @@ fn an_issue_search_is_added_with_its_query_and_says_what_it_reads(cx: &mut TestA
             Some("Issues matching is:open assignee:@me · In Views"),
             "where it goes"
         );
+    })
+    .unwrap();
+}
+
+/// The fake source with Jira's feeds: its notifications are experimental, and Jira Cloud's with
+/// an account only.
+struct LikeJira(FakeKind);
+
+impl SourceKind for LikeJira {
+    fn identity(&self) -> gargouille_model::SourceIdentity {
+        self.0.identity()
+    }
+
+    fn id(&self) -> &'static str {
+        "fake"
+    }
+
+    fn feed_kinds(&self) -> &'static [FeedKind] {
+        gargouille_jira::Jira.feed_kinds()
+    }
+
+    fn offers_feed(&self, feed: &str, connection: &ConnectionConfig) -> bool {
+        gargouille_jira::Jira.offers_feed(feed, connection)
+    }
+
+    fn feed_options(&self, feed: &str) -> &'static [&'static str] {
+        gargouille_jira::Jira.feed_options(feed)
+    }
+
+    fn reads_without_account(&self) -> bool {
+        true
+    }
+
+    fn connect(
+        &self,
+        connection: &ConnectionConfig,
+        secrets: &dyn Secrets,
+    ) -> gargouille_source::Result<Arc<dyn Connector>> {
+        self.0.connect(connection, secrets)
+    }
+}
+
+const EXPERIMENTAL: &str = "Uses an undocumented Atlassian API; it may stop working.";
+
+/// A Jira Cloud connection with an account, and its notifications feed.
+const JIRA_CLOUD: &str = "version = 1\n\n[[connection]]\nid = \"fake\"\nkind = \"fake\"\nurl = \"https://acme.atlassian.net\"\n\n[[feed]]\nid = \"bell\"\nconnection = \"fake\"\nkind = \"notifications\"\nname = \"Bell\"\n";
+
+fn like_jira(dir: &TempDir, fake: &Arc<Fake>, sources: &str) -> Arc<Setup> {
+    let mut setup = Arc::try_unwrap(setup(dir, fake, sources)).ok().unwrap();
+    setup.kinds = vec![Arc::new(LikeJira(FakeKind(Arc::clone(fake))))];
+    let vault = Arc::clone(&setup.vault);
+    futures::executor::block_on(vault.set("fake".into(), "t".into())).unwrap();
+    Arc::new(setup)
+}
+
+#[gpui_kit::test]
+fn jira_notifications_are_offered_as_experimental(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, _) = open_settings(cx, like_jira(&dir, &fake, JIRA_CLOUD));
+    open_connection(cx, window, "fake");
+
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said_by(window, "feed-experimental-bell").as_deref(),
+            Some("Experimental"),
+            "the feed's row is marked"
+        );
+        assert_eq!(
+            said(window, child_of("feed-bell", "description")).as_deref(),
+            Some(format!("Notifications · {EXPERIMENTAL}").as_str())
+        );
+    })
+    .unwrap();
+
+    click(cx, window, "add-feed");
+    wait_until(cx, window, |window, _| window.try_find("feed-name").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said(window, child_of("feed-kind-field", "description")).as_deref(),
+            Some(EXPERIMENTAL),
+            "the first kind, the notifications, says why it is experimental"
+        );
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("feed-kind", cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("feed-kind-experimental-notifications").is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find("feed-kind-experimental-jql").is_none(),
+            "a JQL query is not experimental"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_public_jira_offers_no_notifications(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let sources = "version = 1\n\n[[connection]]\nid = \"fake\"\nkind = \"fake\"\nurl = \"https://acme.atlassian.net\"\nauth = \"none\"\n";
+    let (window, _) = open_settings(cx, like_jira(&dir, &fake, sources));
+    open_connection(cx, window, "fake");
+
+    click(cx, window, "add-feed");
+    wait_until(cx, window, |window, _| window.try_find("feed-name").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find("feed-option-query").is_some(),
+            "the first kind offered is a JQL query"
+        );
+        assert_eq!(said(window, child_of("feed-kind-field", "description")), None);
     })
     .unwrap();
 }

@@ -232,6 +232,37 @@ model declining are not. Every attempt is recorded in the database with its toke
 and its cost, computed once from the model's price known then (none known: no cost); the key is
 never in an error nor in the database.
 
+## `sources.toml`
+
+The connections and their feeds, written by Settings › Connections (Add a feed offers the feeds a
+connection can read).
+
+### Jira notifications (experimental)
+
+```toml
+[[feed]]
+id = "bell"
+connection = "jira"         # a Jira Cloud connection (*.atlassian.net) with an account
+kind = "notifications"
+```
+
+The bell's notifications of a Jira Cloud site. Jira's REST API has none: they are read from
+Atlassian's GraphQL gateway (`https://<site>/gateway/api/graphql`, `notifications.notificationFeed`),
+with the connection's email and API token, routed to the site by its cloud id (read once per
+connection from `https://<site>/_edge/tenant_info`). The query is in the gateway's public schema
+but not in its documentation: the feed is **experimental**, and marked so in Add a feed and in the
+feed's row ("Uses an undocumented Atlassian API; it may stop working."). It can stop working with
+no notice; a JQL feed on the tickets that involve you is the fallback, without the mentions made
+elsewhere.
+
+The gateway's feed covers every site of the account: only the connection's site is kept, and only
+tickets (a link to `/browse/<key>`). Each ticket is one entry, the same item other Jira feeds
+bring, read again only when its notification is newer than the stored copy (one that cannot be
+read shows what its notification said). A direct notification needs you (a mention, an assignment,
+anything else addressed to you), a watched one can wait; unread is the notifications' `readState`.
+It reads the newest 100 notifications (5 pages of 20), at most every two minutes. A public
+connection (`auth = "none"`) and Jira Server or Data Center do not offer it.
+
 ## Clones and worktrees
 
 A session can work in git ([architecture](architecture.md)): in a worktree of a clone of its

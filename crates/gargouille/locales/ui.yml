@@ -840,6 +840,12 @@ settings.feed.goes.events.description:
   en: "In the inbox: the tray and notifications tell you."
 settings.feed.goes.list:
   en: A list for views
+settings.feed.goes.events.short:
+  en: In the inbox
+settings.feed.goes.list.short:
+  en: In Views
+settings.feed.about.goes:
+  en: "%{about} · %{goes}"
 settings.feed.goes.list.description:
   en: "Shown in Views, never in the inbox."
 settings.feed.kind:

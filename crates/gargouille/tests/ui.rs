@@ -72,6 +72,10 @@ struct Fake {
     changes: Mutex<Option<gargouille_model::Changes>>,
     /// The ranges the changes were read over, in order.
     changes_read: Mutex<Vec<gargouille_model::ChangeRange>>,
+    /// While set, reading changes fails.
+    refuse_changes: std::sync::atomic::AtomicBool,
+    /// When set, the next write other than done waits for it.
+    held_write: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -273,6 +277,9 @@ impl Connector for FakeConnector {
         range: &'a gargouille_model::ChangeRange,
     ) -> BoxFuture<'a, gargouille_source::Result<gargouille_model::Changes>> {
         self.0.changes_read.lock().unwrap().push(range.clone());
+        if self.0.refuse_changes.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(gargouille_source::Error::Other("the forge is down".into())) });
+        }
         let changes = self.0.changes.lock().unwrap().clone();
         Box::pin(async move { changes.ok_or(gargouille_source::Error::Unsupported) })
     }
@@ -298,7 +305,11 @@ impl Connector for FakeConnector {
             return Box::pin(async { Err(gargouille_source::Error::Other(refused)) });
         }
         let link = self.0.receipt_link.lock().unwrap().clone();
+        let held = self.0.held_write.lock().unwrap().take();
         Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.await;
+            }
             Ok(Receipt {
                 link,
                 ..Receipt::default()
@@ -12104,4 +12115,67 @@ fn a_draft_is_deleted_from_under_its_lines(cx: &mut TestAppContext) {
     click(cx, window, review_part("review-draft-1", "delete"));
     wait_until(cx, window, |window, _| window.try_find("review-draft-1").is_none());
     assert_eq!(performed(&fake), [], "a draft is the user's: nothing sent");
+}
+
+#[gpui_kit::test]
+fn a_review_being_sent_is_not_dropped_by_a_file_marked_viewed_meanwhile(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_review_in(cx, &dir, &fake);
+    comment_on_lines(cx, window, &workspace, 4, 4);
+    type_in_textarea(cx, window, "Your comment", "Is `c` used?");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("review-draft-1").is_some());
+    let (release, held) = futures::channel::oneshot::channel();
+    *fake.held_write.lock().unwrap() = Some(held);
+    click(cx, window, review_part("review-finish", "trigger"));
+    type_in_textarea(cx, window, "Summary", "Thanks!");
+    click(cx, window, review_part("review-finish", "submit"));
+    wait_until(cx, window, |_, _| !performed(&fake).is_empty());
+    // A local write while the review is on its way: it must not drop the review's end.
+    click(cx, window, review_part("review-files", "src/lib.rs/viewed"));
+    wait_until(cx, window, |window, _| {
+        said(window, review_part("review-files", "viewed")).as_deref() == Some("1 of 2 viewed")
+    });
+    release.send(()).unwrap();
+    // Sent: the form closes, its summary is emptied, the draft is gone.
+    wait_until(cx, window, |window, _| {
+        window.try_find(review_part("review-finish", "form")).is_none() && window.try_find("review-draft-1").is_none()
+    });
+    click(cx, window, review_part("review-finish", "trigger"));
+    let mut summary = None;
+    wait_until(cx, window, |window, _| {
+        summary = window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|element| element.label() == Some("Summary"))
+            .map(|element| element.value().unwrap_or_default().to_owned());
+        summary.is_some()
+    });
+    assert_eq!(summary.as_deref(), Some(""));
+    assert_eq!(performed(&fake).len(), 1, "sent once");
+}
+
+#[gpui_kit::test]
+fn changes_that_cannot_be_read_keep_the_commits_and_offer_a_retry(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_review(cx, &dir, &fake);
+    fake.refuse_changes.store(true, Ordering::SeqCst);
+    click(cx, window, review_part("review-commits", "trigger"));
+    wait_until(cx, window, |window, _| {
+        window.try_find(review_part("review-commits", "menu")).is_some()
+    });
+    click(cx, window, review_part("review-commits", "commit-1"));
+    wait_until(cx, window, |window, _| window.try_find("review-failed").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find(review_part("review-commits", "trigger")).is_some(),
+            "the commits can still be picked"
+        );
+    })
+    .unwrap();
+    fake.refuse_changes.store(false, Ordering::SeqCst);
+    let reads = fake.changes_read.lock().unwrap().len();
+    click(cx, window, "review-retry");
+    wait_until(cx, window, |window, _| window.try_find("review-changes").is_some());
+    assert_eq!(fake.changes_read.lock().unwrap().len(), reads + 1);
 }

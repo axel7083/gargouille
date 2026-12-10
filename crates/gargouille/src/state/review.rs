@@ -3,11 +3,10 @@
 //! user's drafts and viewed files, read again when the engine says they changed.
 
 use std::collections::HashMap;
-use std::hash::{Hash as _, Hasher as _};
 use std::sync::Arc;
 
 use gargouille_engine::Engine;
-use gargouille_model::{ChangeRange, Changes, ItemKey, ReviewDraft};
+use gargouille_model::{ChangeCommit, ChangeRange, Changes, ItemKey, ReviewDraft};
 use gpui_kit::{AppContext as _, Context, SharedString, Task};
 
 /// A change's changes, with what each file shows.
@@ -35,11 +34,19 @@ impl ReviewFiles {
             .files
             .iter()
             .map(|file| {
-                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                file.path.hash(&mut hasher);
-                file.patch.hash(&mut hasher);
-                (file.added, file.removed).hash(&mut hasher);
-                format!("{:016x}", hasher.finish())
+                let patch = file.patch.as_deref().map_or_else(Vec::new, |patch| {
+                    let mut marked = vec![1];
+                    marked.extend_from_slice(patch.as_bytes());
+                    marked
+                });
+                let (added, removed) = (file.added.to_string(), file.removed.to_string());
+                let parts: [&[u8]; 4] = [
+                    file.path.as_bytes(),
+                    if patch.is_empty() { &[0] } else { &patch },
+                    added.as_bytes(),
+                    removed.as_bytes(),
+                ];
+                format!("{:016x}", fnv1a(&parts))
             })
             .collect();
         Self {
@@ -48,6 +55,22 @@ impl ReviewFiles {
             versions,
         }
     }
+}
+
+/// FNV-1a (64 bits) of `parts`, a zero byte between them: what identifies a file's change in
+/// the store, the same whatever the toolchain (Rust's own hasher may change between releases).
+fn fnv1a(parts: &[&[u8]]) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    for (at, part) in parts.iter().enumerate() {
+        let separator: &[u8] = if at == 0 { &[] } else { &[0] };
+        for byte in separator.iter().chain(part.iter()) {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    }
+    hash
 }
 
 /// The changes of a review, as read.
@@ -67,6 +90,8 @@ pub struct ReviewModel {
     key: ItemKey,
     range: ChangeRange,
     changes: ChangesRead,
+    /// The change's commits, as last read: still offered when a read fails.
+    commits: Vec<ChangeCommit>,
     drafts: Vec<ReviewDraft>,
     /// Viewed files, by path: the version seen.
     viewed: HashMap<String, String>,
@@ -93,6 +118,7 @@ impl ReviewModel {
             key,
             range: ChangeRange::All,
             changes: ChangesRead::Reading,
+            commits: Vec::new(),
             drafts: Vec::new(),
             viewed: HashMap::new(),
             reading: None,
@@ -114,6 +140,12 @@ impl ReviewModel {
     #[must_use]
     pub fn range(&self) -> &ChangeRange {
         &self.range
+    }
+
+    /// The change's commits, oldest first, as last read: kept while a read fails.
+    #[must_use]
+    pub fn commits(&self) -> &[ChangeCommit] {
+        &self.commits
     }
 
     /// Its changes, as read.
@@ -157,6 +189,9 @@ impl ReviewModel {
                 Err(error) => ChangesRead::Failed(error.to_string().into()),
             };
             let _ = model.update(cx, |model, cx| {
+                if let ChangesRead::Read(files) = &read {
+                    model.commits.clone_from(&files.changes.commits);
+                }
                 model.changes = read;
                 model.reading = None;
                 cx.notify();
@@ -236,5 +271,19 @@ mod tests {
         assert_eq!(first.versions, read(Some("@@ -1 +1,2 @@\n a\n+b\n")).versions);
         assert_ne!(first.versions, read(Some("@@ -1 +1,2 @@\n a\n+c\n")).versions);
         assert_eq!(read(None).patches, [None]);
+    }
+
+    #[test]
+    fn a_files_version_is_the_same_whatever_the_toolchain() {
+        // Kept in the store: FNV-1a of the path, the patch and the counts, not Rust's hasher,
+        // whose algorithm may change between releases.
+        let read = |patch| {
+            ReviewFiles::new(Changes {
+                files: vec![file(patch)],
+                ..Changes::default()
+            })
+        };
+        assert_eq!(read(Some("@@ -1 +1,2 @@\n a\n+b\n")).versions, ["f5f559e2edf425dc"]);
+        assert_eq!(read(None).versions, ["9641bbc2d1e3f655"]);
     }
 }

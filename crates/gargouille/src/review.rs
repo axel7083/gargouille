@@ -15,12 +15,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gargouille_engine::{Engine, Origin};
-use gargouille_model::{Action, ChangeRange, ItemKey, NewReviewDraft, ReviewDraft, ReviewThread, Side, Timestamp};
+use gargouille_model::{
+    Action, ChangeCommit, ChangeRange, ItemKey, NewReviewDraft, ReviewDraft, ReviewThread, Side, Timestamp,
+};
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use gargouille_ui::{
-    Alert, AlertVariant, Comment, Commit, CommitPicker, CommitSelection, Dialog, Empty, FileTree, FileTreeEvent,
-    FileTreeState, FinishReview, IconName, Label, PendingComment, ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine,
-    ReviewLines, ReviewOptions, Separator, Textarea, TextareaState, ThreadVisibility, ViewSwitch, open_dialog,
+    Alert, AlertVariant, Button, Comment, Commit, CommitPicker, CommitSelection, Dialog, Empty, FileTree,
+    FileTreeEvent, FileTreeState, FinishReview, IconName, Label, PendingComment, ReviewDiff, ReviewDiffState,
+    ReviewFile, ReviewLine, ReviewLines, ReviewOptions, Separator, Textarea, TextareaState, ThreadVisibility,
+    ViewSwitch, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -60,8 +63,13 @@ pub struct ReviewPage {
     /// The review was sent: its summary is emptied when next drawn (emptying a text wants
     /// its window).
     sent: bool,
-    /// The write under way (a draft, a review, a reply): one at a time.
-    writing: Option<Task<()>>,
+    /// The review on its way to its source, while it is.
+    submitting: Option<Task<()>>,
+    /// The other writes under way (a draft, a file viewed, a reply), each ending on its own:
+    /// one never cancels another's end. By the number each was given.
+    writes: HashMap<u64, Task<()>>,
+    /// The number the next write gets.
+    next_write: u64,
     /// How the last write went, when it failed.
     said: Option<SharedString>,
     _model: Subscription,
@@ -106,7 +114,9 @@ impl ReviewPage {
             verdict: gargouille_ui::Verdict::Comment,
             finishing: false,
             sent: false,
-            writing: None,
+            submitting: None,
+            writes: HashMap::new(),
+            next_write: 0,
             said: None,
             _model: observe,
             _tree: heard,
@@ -202,17 +212,20 @@ impl ReviewPage {
         cx: &mut Context<Self>,
     ) {
         self.said = None;
-        self.writing = Some(cx.spawn(async move |page, cx| {
+        let number = self.next_write;
+        self.next_write += 1;
+        let task = cx.spawn(async move |page, cx| {
             let outcome = write.await;
             let _ = page.update(cx, |page, cx| {
-                page.writing = None;
+                page.writes.remove(&number);
                 match outcome {
                     Ok(value) => then(page, value, cx),
                     Err(error) => page.said = Some(error.to_string().into()),
                 }
                 cx.notify();
             });
-        }));
+        });
+        self.writes.insert(number, task);
         cx.notify();
     }
 
@@ -341,6 +354,9 @@ impl ReviewPage {
         let ChangesRead::Read(files) = self.model.read(cx).changes() else {
             return;
         };
+        if self.submitting.is_some() {
+            return;
+        }
         let head = Some(files.changes.head.clone()).filter(|head| !head.is_empty());
         let verdict = match verdict {
             gargouille_ui::Verdict::Comment => gargouille_model::Verdict::Comment,
@@ -350,16 +366,25 @@ impl ReviewPage {
         let body = self.summary.read(cx).value().trim().to_owned();
         let submit = self.engine.submit_review(self.key(cx), verdict, body, head);
         let model = self.model.clone();
-        self.write(
-            submit,
-            move |page, _, cx| {
-                page.finishing = false;
-                page.verdict = gargouille_ui::Verdict::Comment;
-                page.sent = true;
-                model.update(cx, ReviewModel::read_changes);
-            },
-            cx,
-        );
+        self.said = None;
+        self.submitting = Some(cx.spawn(async move |page, cx| {
+            let sent = submit.await;
+            let _ = page.update(cx, |page, cx| {
+                // Sent or refused: its form may be used again.
+                page.submitting = None;
+                match sent {
+                    Ok(_) => {
+                        page.finishing = false;
+                        page.verdict = gargouille_ui::Verdict::Comment;
+                        page.sent = true;
+                        model.update(cx, ReviewModel::read_changes);
+                    }
+                    Err(error) => page.said = Some(error.to_string().into()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     /// Forgets the review being written: its drafts and its summary.
@@ -395,8 +420,9 @@ impl ReviewPage {
         let this = page.read(cx);
         let model = this.model.read(cx);
         let mut trailing = Vec::new();
-        if let ChangesRead::Read(files) = model.changes() {
-            trailing.push(commit_picker(page, files, model.range()).into_any_element());
+        // The commits last read: still offered when a read fails, to pick others.
+        if !model.commits().is_empty() {
+            trailing.push(commit_picker(page, model.commits(), model.range()).into_any_element());
         }
         let mode = page.downgrade();
         trailing.push(
@@ -429,7 +455,7 @@ impl ReviewPage {
             FinishReview::new("review-finish", &this.summary)
                 .pending(pending)
                 .verdict(this.verdict)
-                .submitting(this.finishing && this.writing.is_some())
+                .submitting(this.submitting.is_some())
                 .open(this.finishing)
                 .on_open_change(move |shown, _, cx| {
                     let _ = open.update(cx, |page, cx| {
@@ -609,9 +635,8 @@ fn review_files(files: &ReviewFiles) -> Vec<ReviewFile> {
 
 /// The commits the review covers, picked under its button: all of them, or a run of them (the
 /// source reads a range: from the first picked to the last).
-fn commit_picker(page: &Entity<ReviewPage>, files: &ReviewFiles, range: &ChangeRange) -> CommitPicker {
+fn commit_picker(page: &Entity<ReviewPage>, commits: &[ChangeCommit], range: &ChangeRange) -> CommitPicker {
     let now = Timestamp::now();
-    let commits = &files.changes.commits;
     let index = |sha: &str| commits.iter().position(|commit| commit.sha == sha);
     let selection = match range {
         ChangeRange::All => CommitSelection::All,
@@ -685,14 +710,30 @@ impl Render for ReviewPage {
         }
         let changes = self.model.read(cx).changes().clone();
         let body = match (changes, self.changes.clone()) {
-            (ChangesRead::Failed(why), _) => div()
-                .id("review-failed")
-                .test_support()
-                .role(Role::Alert)
-                .aria_label(why.clone())
-                .p(Space::Md)
-                .child(Alert::new("review-failed-alert", AlertVariant::Destructive, why))
-                .into_any_element(),
+            (ChangesRead::Failed(why), _) => {
+                let model = self.model.clone();
+                div()
+                    .p(Space::Md)
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(Space::Sm)
+                    .child(
+                        div()
+                            .id("review-failed")
+                            .test_support()
+                            .role(Role::Alert)
+                            .aria_label(why.clone())
+                            .w_full()
+                            .child(Alert::new("review-failed-alert", AlertVariant::Destructive, why)),
+                    )
+                    .child(
+                        Button::new("review-retry", text("review.retry"))
+                            .size(ControlSize::Sm)
+                            .on_click(move |_, _, cx| model.update(cx, ReviewModel::read_changes)),
+                    )
+                    .into_any_element()
+            }
             (ChangesRead::Read(files), _) if files.changes.files.is_empty() => {
                 Empty::new("review-none", IconName::FileDiff, text("review.none")).into_any_element()
             }

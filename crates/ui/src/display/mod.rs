@@ -33,5 +33,4 @@ pub use progress::Progress;
 pub use separator::Separator;
 pub use skeleton::Skeleton;
 pub use spinner::Spinner;
-pub(crate) use spinner::running;
 pub use tag::{Tag, TagVariant};

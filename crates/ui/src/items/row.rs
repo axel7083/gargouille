@@ -153,8 +153,8 @@ impl ItemRow {
     }
 
     /// A quiet marker at the end of its second line that work on it is running (a brief being
-    /// written): a small spinner, a still dot with reduced motion; `label` names it ("Writing
-    /// the brief").
+    /// written): a small spinner, still with reduced motion. `label` names it ("Writing the
+    /// brief") and joins the row's accessible name.
     #[must_use]
     pub fn pending(mut self, label: impl Into<SharedString>) -> Self {
         self.pending = Some(label.into());
@@ -208,20 +208,23 @@ impl ItemRow {
 
 impl RenderOnce for ItemRow {
     fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pending = self
-            .pending
-            .take()
-            .map(|label| crate::display::running((self.id.clone(), "pending").into(), label, cx));
+        let pending = self.pending.take();
         let style = std::mem::take(&mut self.style);
 
         let height = cx.density().row_height(Row::TwoLines);
         let theme = cx.theme();
         let (fg, muted) = (theme.foreground, theme.muted_foreground);
         let id = self.id.clone();
-        let name = match &self.state_label {
-            Some(state) => SharedString::from(format!("{}, {state}", self.title)),
-            None => self.title.clone(),
-        };
+        // Its title, then its state and the work running on it in words: what the list says.
+        let name = [Some(&self.title), self.state_label.as_ref(), pending.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(SharedString::as_ref)
+            .collect::<Vec<&str>>()
+            .join(", ");
+        let name = SharedString::from(name);
+        let pending = pending
+            .map(|label| crate::Spinner::new((self.id.clone(), "pending"), label).size(crate::tokens::ControlSize::Sm));
         let reason = if self.brief.is_some() { None } else { self.meta };
         let second = [self.reference, reason]
             .into_iter()

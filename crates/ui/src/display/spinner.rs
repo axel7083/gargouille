@@ -1,12 +1,12 @@
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::spinner::Spinner as KitSpinner;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
-use crate::tokens::{ActiveDensity as _, ControlSize, Space};
+use crate::tokens::{ActiveDensity as _, ControlSize};
 
-/// Something running, for an unknown time.
+/// Something running, for an unknown time. With reduced motion it holds still: the same arc,
+/// not turning.
 ///
 /// Follows [shadcn-svelte's spinner](https://www.shadcn-svelte.com/docs/components/spinner).
 #[derive(Debug, IntoElement)]
@@ -44,30 +44,5 @@ impl RenderOnce for Spinner {
             .aria_label(self.label)
             .flex()
             .child(KitSpinner::new().with_size(size))
-    }
-}
-
-/// Work running on something, quietly: a small [`Spinner`], or a still dot when the user asked
-/// for less motion. Named `label` either way, `{id}-spinner` or `{id}-dot` inside it.
-pub(crate) fn running(id: ElementId, label: SharedString, cx: &App) -> AnyElement {
-    if cx.reduce_motion() {
-        let muted = cx.theme().muted_foreground;
-        let dot = ElementId::Name(format!("{id}-dot").into());
-        div()
-            .id(id)
-            .test_support()
-            .role(Role::ProgressIndicator)
-            .aria_label(label)
-            .flex()
-            .items_center()
-            .child(div().id(dot).test_support().size(Space::Sm).rounded_full().bg(muted))
-            .into_any_element()
-    } else {
-        let spinner = ElementId::Name(format!("{id}-spinner").into());
-        div()
-            .id(id)
-            .flex()
-            .child(Spinner::new(spinner, label).size(ControlSize::Sm))
-            .into_any_element()
     }
 }

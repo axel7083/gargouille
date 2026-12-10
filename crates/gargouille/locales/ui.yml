@@ -336,10 +336,6 @@ details.linked.done:
   en: Merged or closed
 margin.label:
   en: "Linked to %{item}"
-margin.hide:
-  en: Hide the margin
-margin.show:
-  en: Show the margin
 start.label:
   en: "Start a conversation about %{item}"
 start.reads:

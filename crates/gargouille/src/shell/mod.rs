@@ -3,9 +3,9 @@
 //! switching places changes only the list.
 //!
 //! What is open is a page ([`Document`]): the conversation in the reading column (or, for an item
-//! with none yet, where it starts: [`ConversationStart`]), and a margin beside it, which each tab
-//! shows or hides: the items it links on top, so that choosing one moves nothing, and the chosen
-//! one under them (the tab's own item at first). A settings page takes the width, no margin.
+//! with none yet, where it starts: [`ConversationStart`]), and a margin beside it, always shown:
+//! the items it links on top, so that choosing one moves nothing, and the chosen one under them
+//! (the tab's own item at first). A settings page takes the width, no margin.
 //!
 //! The list has one width for every place ([`SidePanelWidth`], stored in `ui.toml` by the
 //! workspace), and the tabs are the same whatever the place: anything opened is a tab, a settings
@@ -93,11 +93,9 @@ impl Place {
     }
 }
 
-/// What a tab keeps of its page: whether its margin shows, and the linked item chosen in it.
+/// What a tab keeps of its page: the linked item chosen in its margin.
 #[derive(Default)]
 struct Page {
-    /// The margin is hidden.
-    hidden: bool,
     /// The linked item shown under the margin's list, when it is not the tab's own.
     chosen: Option<Chosen>,
 }
@@ -1259,15 +1257,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// Shows or hides the active tab's margin.
-    fn toggle_margin(&mut self, cx: &mut Context<Self>) {
-        if let Some(page) = self.tabs.active_mut().and_then(OpenTab::page_mut) {
-            page.hidden = !page.hidden;
-            self.show_panels(cx);
-            cx.notify();
-        }
-    }
-
     /// Makes the tab at `index` the active one.
     pub fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.tabs.activate(index) {
@@ -1309,8 +1298,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// Tells each item panel whether it is shown: the active tab's margin, unless hidden (its
-    /// linked item chosen, else its own). A panel shown has its running checks read again.
+    /// Tells each item panel whether it is shown: the active tab's margin (its linked item
+    /// chosen, else its own). A panel shown has its running checks read again.
     fn show_panels(&self, cx: &mut Context<Self>) {
         let active = self.tabs.active_index();
         let mut panels: Vec<(Entity<ItemPanel>, bool)> = Vec::new();
@@ -1320,7 +1309,7 @@ impl Shell {
                 OpenTab::Session(tab) => (tab.home.as_ref().map(|(_, panel)| panel), &tab.page),
                 OpenTab::View(_) | OpenTab::Review(_) | OpenTab::Settings(_) => continue,
             };
-            let margin = active == Some(index) && !page.hidden;
+            let margin = active == Some(index);
             let chosen = page.chosen.as_ref().map(|chosen| &chosen.panel);
             if let Some(chosen) = chosen {
                 panels.push((chosen.clone(), margin));
@@ -1928,23 +1917,9 @@ impl Shell {
         }
     }
 
-    /// `document` with its margin (unless the tab hides it) and the button showing or hiding it:
-    /// the linked items on top, the chosen one under them, a session's details after it.
+    /// `document` with its margin, always shown: the linked items on top, the chosen one under
+    /// them, a session's details after it.
     fn with_margin(&self, document: Document, shown: &Shown<'_>, cx: &mut Context<Self>) -> Document {
-        let toggle = |hidden: bool| {
-            Button::icon(
-                "margin-toggle",
-                IconName::PanelRight,
-                text(if hidden { "margin.show" } else { "margin.hide" }),
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm)
-            .on_click(cx.listener(|shell, _: &ClickEvent, _, cx| shell.toggle_margin(cx)))
-        };
-        if shown.page.hidden {
-            return document.margin_toggle(toggle(true));
-        }
-        let toggle = toggle(false);
         let (choose, open): (OpenHandler, OpenHandler) = {
             let (choosing, opening) = (cx.entity().downgrade(), cx.entity().downgrade());
             (
@@ -1990,9 +1965,7 @@ impl Shell {
             .gap(Space::Lg)
             .children(panel)
             .children(shown.conversation.map(|conversation| conversation.details.clone()));
-        document
-            .margin(rust_i18n::t!("margin.label", item = shown.name).into_owned(), top, item)
-            .margin_toggle(toggle)
+        document.margin(rust_i18n::t!("margin.label", item = shown.name).into_owned(), top, item)
     }
 }
 

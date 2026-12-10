@@ -1872,9 +1872,9 @@ inbox.group.dismissed:
   en: Dismissed
 inbox.group.fyi:
   en: For your information
-inbox.by_rules_one:
+inbox.by_rules.one:
   en: "1 of these was ruled out automatically by Gargouille's rules (subscribed threads, bots, closed items), no model asked"
-inbox.by_rules_other:
+inbox.by_rules.other:
   en: "%{count} of these were ruled out automatically by Gargouille's rules (subscribed threads, bots, closed items), no model asked"
 review.tab:
   en: "Review · %{item}"

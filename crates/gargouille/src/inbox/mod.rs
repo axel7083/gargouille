@@ -13,10 +13,10 @@ use std::sync::Arc;
 
 use gargouille_engine::{BriefGroup, Engine, Origin, Search};
 use gargouille_model::{Care, ItemKey, SourceIdentity};
-use gargouille_ui::tokens::{ControlSize, Space};
+use gargouille_ui::tokens::{ControlSize, Space, Width};
 use gargouille_ui::{
     AlertVariant, Button, ButtonVariant, Empty, GroupedList, IconName, Input, InputEvent, InputState, ItemRow, Label,
-    ListBox, ListGroup, Menu, MenuItem, Notification, push_notification,
+    ListBox, ListGroup, Menu, MenuItem, Notification, Popover, push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -47,8 +47,10 @@ use crate::text;
 pub enum Group {
     /// What needs the user, not done.
     NeedsMe,
-    /// Sorted by the agent, "Dismissed": what needs nothing of the user (its brief says so, or
-    /// the rules ruled it out), not done.
+    /// Sorted by the agent, "Dismissed", not done: what a brief says needs nothing of the user
+    /// ([`Care::NeedsMe`] and [`BriefGroup::Handled`]), and what the rules ruled out
+    /// ([`Care::Dismissed`]). A group, not that care: by care, what the rules ruled out is in
+    /// Done, and an item moved to Dismissed by hand would be [`Care::Later`].
     Dismissed,
     /// What can wait, not done; sorted by the agent, what is for the user's information.
     Later,
@@ -171,9 +173,9 @@ fn muted(row: &Row, group: Group) -> bool {
 /// What the (i) icon on Dismissed says: how many of its items the rules ruled out, and how.
 fn by_rules_text(count: usize) -> String {
     if count == 1 {
-        text("inbox.by_rules_one").to_string()
+        text("inbox.by_rules.one").to_string()
     } else {
-        rust_i18n::t!("inbox.by_rules_other", count = count).into_owned()
+        rust_i18n::t!("inbox.by_rules.other", count = count).into_owned()
     }
 }
 
@@ -615,21 +617,36 @@ impl InboxView {
         .rows(rows.len(), move |at, _, cx| {
             view.update(cx, |view, cx| view.render_row(&rows[at], keyboard, cx))
         });
-        match (more, trailing) {
-            (Some(more), _) => part.trailing(more),
-            (None, Some(trailing)) => part.trailing(move |_, _| {
-                // The kit's icon button: the keyboard reaches it, its name is the text, its
-                // tooltip shows it on hover.
-                Button::icon(
-                    ElementId::Name(format!("inbox-group-{}-rules-info", group.id()).into()),
+        if more.is_none() && trailing.is_none() {
+            return part;
+        }
+        part.trailing(move |window, cx| {
+            // The kit's icon button: the keyboard reaches it, its name is the text, its tooltip
+            // shows it on hover; a click or Enter opens it in a popover (#480 brings the kit's
+            // info tip).
+            let info = trailing.clone().map(|said| {
+                let id = format!("inbox-group-{}-rules", group.id());
+                let button = Button::icon(
+                    ElementId::Name(format!("{id}-info").into()),
                     IconName::Info,
-                    trailing.clone(),
+                    said.clone(),
                 )
                 .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
-            }),
-            (None, None) => part,
-        }
+                .size(ControlSize::Sm);
+                Popover::new(ElementId::Name(id.clone().into()), button, move |_, _| {
+                    div()
+                        .max_w(Width::Sidebar)
+                        .child(Label::new(said.clone()).id(ElementId::Name(format!("{id}-text").into())))
+                        .into_any_element()
+                })
+            });
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Xxs)
+                .children(info)
+                .children(more.as_ref().map(|more| more(window, cx)))
+        })
     }
 }
 
@@ -864,6 +881,20 @@ mod tests {
         assert_eq!(
             crate::text(Group::Later.label_key(true)).as_ref(),
             "For your information"
+        );
+    }
+
+    #[test]
+    fn the_rules_count_says_one_or_several() {
+        assert_eq!(
+            by_rules_text(1),
+            "1 of these was ruled out automatically by Gargouille's rules (subscribed threads, bots, \
+             closed items), no model asked"
+        );
+        assert_eq!(
+            by_rules_text(3),
+            "3 of these were ruled out automatically by Gargouille's rules (subscribed threads, \
+             bots, closed items), no model asked"
         );
     }
 

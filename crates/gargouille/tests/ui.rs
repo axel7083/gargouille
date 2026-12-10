@@ -1998,6 +1998,53 @@ fn with_briefs_the_inbox_is_sorted_by_the_agent(cx: &mut TestAppContext) {
         groups_named(cx, window, &["dismissed"])[0].1,
         "a click on the icon leaves the group open"
     );
+    // The click shows the text too, for whom no tooltip shows: the keyboard, a touch.
+    wait_until(cx, window, |window, _| {
+        window.try_find("inbox-group-dismissed-rules-text").is_some()
+            && painted(window).contains("ruled out automatically by Gargouille's rules")
+    });
+}
+
+/// The (i) on Dismissed stays beside "Show more" once the group holds more than a page.
+#[gpui_kit::test]
+fn the_rules_icon_stays_beside_show_more(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    let ruled_out = u64::try_from(gargouille::inbox::PAGE).unwrap() + 3;
+    let mut entries = vec![entry(1, Reason::ReviewRequested)];
+    entries.extend((100..100 + ruled_out).map(|number| entry(number, Reason::Subscribed)));
+    *fake.entries.lock().unwrap() = entries;
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    let count = ruled_out.to_string();
+    wait_until(cx, window, |window, _| {
+        window.try_find(child_of("inbox-group-dismissed", "header")).is_some()
+    });
+    for _ in 0..500 {
+        if groups_named(cx, window, &["dismissed"])[0].2 == count {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    toggle_group(cx, window, "dismissed");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("inbox-group-dismissed-more").is_some(),
+            "more than a page"
+        );
+        assert_eq!(
+            window.find("inbox-group-dismissed-rules-info").label(),
+            Some(
+                format!(
+                    "{ruled_out} of these were ruled out automatically by Gargouille's rules \
+                     (subscribed threads, bots, closed items), no model asked"
+                )
+                .as_str()
+            ),
+            "the (i) stays"
+        );
+    })
+    .unwrap();
 }
 
 /// Sorted by the agent, a row's menu moves it to the groups by their names: Needs you and For

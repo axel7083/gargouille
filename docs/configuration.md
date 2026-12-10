@@ -211,8 +211,10 @@ yours, the actions worth a click (only what the item's source offers: never a co
 in your name), and where it belongs. The item's text goes to that model, with what its users wrote
 marked as data rather than instructions. An item is briefed again only when it changes, at most 4
 a round and 200 a day; without a `brief` model (nor `default`), the rules alone say why an item is
-there, and nothing is sent. With briefs, the inbox is sorted by the agent: Needs you, Handled by
-the agent, For your information, Done; an item you move by hand stays where you put it.
+there, and nothing is sent. With briefs, the inbox is sorted by the agent: Needs you, For your
+information, Dismissed (what a brief says needs nothing of you, and what Gargouille's rules ruled
+out: subscribed threads, bots, closed items; an (i) beside the group says how many the rules put
+there), Done; an item you move by hand stays where you put it.
 
 An entry names its `provider` (an id above) and its `model` (as the provider lists it in that
 form). `form` (`"openai"` or `"anthropic"`) says which of the provider's forms to ask in; without

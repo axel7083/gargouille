@@ -1920,14 +1920,14 @@ fn open_sorted(cx: &mut TestAppContext, dir: &TempDir, fake: &Arc<Fake>) -> AnyW
     let window = open(cx, setup(dir, fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     for _ in 0..500 {
-        if groups_named(cx, window, &["handled"])[0].2 == "2" {
+        if groups_named(cx, window, &["dismissed"])[0].2 == "2" {
             return window;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!(
         "the agent never sorted the inbox: {:?}",
-        groups_named(cx, window, &["needs-me", "handled", "later", "done"])
+        groups_named(cx, window, &["needs-me", "later", "dismissed", "done"])
     );
 }
 
@@ -1935,17 +1935,30 @@ fn open_sorted(cx: &mut TestAppContext, dir: &TempDir, fake: &Arc<Fake>) -> AnyW
 fn with_briefs_the_inbox_is_sorted_by_the_agent(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open_sorted(cx, &dir, &fake);
-    let names = ["needs-me", "handled", "later", "done"];
-    // What needs you open; what the agent handled and what is for your information folded.
+    let names = ["needs-me", "later", "dismissed", "done"];
+    // What needs you open; what is for your information and what was dismissed folded.
     assert_eq!(
         groups_named(cx, window, &names),
         [
             ("Needs you".to_owned(), true, "1".to_owned(), vec![1]),
-            ("Handled by the agent".to_owned(), false, "2".to_owned(), vec![]),
             ("For your information".to_owned(), false, "1".to_owned(), vec![]),
+            ("Dismissed".to_owned(), false, "2".to_owned(), vec![]),
             ("Done".to_owned(), false, "0".to_owned(), vec![]),
         ]
     );
+    cx.update_window(window, |_, window, _| {
+        let tops: Vec<_> = names
+            .iter()
+            .map(|name| {
+                window
+                    .find(child_of(&format!("inbox-group-{name}"), "header"))
+                    .bounds()
+                    .top()
+            })
+            .collect();
+        assert!(tops.is_sorted(), "in this order, top to bottom: {tops:?}");
+    })
+    .unwrap();
     cx.update_window(window, |_, window, _| {
         assert_eq!(
             said_label(window, child("inbox-header", "count")).as_deref(),
@@ -1954,16 +1967,25 @@ fn with_briefs_the_inbox_is_sorted_by_the_agent(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
-    toggle_group(cx, window, "handled");
+    toggle_group(cx, window, "dismissed");
     toggle_group(cx, window, "later");
     let sorted = groups_named(cx, window, &names);
-    assert_eq!(sorted[1].3, [3, 2], "the brief's say, and what the rules dismissed");
-    assert_eq!(sorted[2].3, [4]);
+    assert_eq!(sorted[2].3, [3, 2], "the brief's say, and what the rules ruled out");
+    assert_eq!(sorted[1].3, [4]);
     cx.update_window(window, |_, window, _| {
+        assert!(
+            written_by(window, "inbox-group-dismissed-rules").is_none(),
+            "no \"rules: N\""
+        );
+        let info = window.find("inbox-group-dismissed-rules-info");
+        assert_eq!(info.role(), Some(Role::Button), "an info icon the keyboard reaches");
         assert_eq!(
-            written_by(window, "inbox-group-handled-rules").as_deref(),
-            Some("rules: 1"),
-            "how many the rules put there"
+            info.label(),
+            Some(
+                "1 of these was ruled out automatically by Gargouille's rules (subscribed threads, bots, \
+                 closed items), no model asked"
+            ),
+            "how many the rules put there, and why"
         );
         assert_eq!(
             written_by(window, (row_id(2), "brief")).as_deref(),
@@ -1971,6 +1993,11 @@ fn with_briefs_the_inbox_is_sorted_by_the_agent(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+    click(cx, window, "inbox-group-dismissed-rules-info");
+    assert!(
+        groups_named(cx, window, &["dismissed"])[0].1,
+        "a click on the icon leaves the group open"
+    );
 }
 
 /// Sorted by the agent, a row's menu moves it to the groups by their names: Needs you and For
@@ -1981,8 +2008,11 @@ fn sorted_by_the_agent_the_row_menu_names_the_agents_groups(cx: &mut TestAppCont
     let window = open_sorted(cx, &dir, &fake);
     toggle_group(cx, window, "later");
     let menu_of = |cx: &mut TestAppContext, number: u64| {
+        // The last menu closed first: it may lie over the row.
+        cx.update_window(window, |_, window, cx| window.press("escape", cx))
+            .unwrap();
+        cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
-            window.press("escape", cx);
             window.render_frame(cx);
             window.right_click(row_id(number), cx);
         })
@@ -2014,12 +2044,12 @@ fn sorted_by_the_agent_an_item_is_in_the_same_group_wherever_it_is_shown(cx: &mu
     });
     // Where a live item's menu, a linked item's and a view's row say it is.
     wait_until(cx, window, |_, _| {
-        live.place(&key(2)).map(|(group, _)| group) == Some(gargouille::inbox::Group::Handled)
+        live.place(&key(2)).map(|(group, _)| group) == Some(gargouille::inbox::Group::Dismissed)
     });
     assert_eq!(
         live.place(&key(3)).map(|(group, _)| group),
-        Some(gargouille::inbox::Group::Handled),
-        "dismissed by the rules: handled"
+        Some(gargouille::inbox::Group::Dismissed),
+        "ruled out by the rules: dismissed"
     );
 }
 
@@ -2027,11 +2057,11 @@ fn sorted_by_the_agent_an_item_is_in_the_same_group_wherever_it_is_shown(cx: &mu
 fn a_move_by_hand_wins_over_the_brief(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open_sorted(cx, &dir, &fake);
-    toggle_group(cx, window, "handled");
+    toggle_group(cx, window, "dismissed");
     click(cx, window, row_id(2));
     tab_to(cx, window, &"inbox-rows".into());
     cx.simulate_keystrokes(window, "n");
-    let names = ["needs-me", "handled", "later", "done"];
+    let names = ["needs-me", "later", "dismissed", "done"];
     for _ in 0..500 {
         if groups_named(cx, window, &names)[0].3 == [2, 1] {
             return;
@@ -3646,13 +3676,13 @@ fn sorted_by_the_agent_the_tray_says_what_the_agent_says_needs_you(cx: &mut Test
     let window = open(cx, setup_on(&dir, &fake, Arc::clone(&desktop)));
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
     for _ in 0..500 {
-        if groups_named(cx, window, &["handled"])[0].2 == "2" {
+        if groups_named(cx, window, &["dismissed"])[0].2 == "2" {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(
-        groups_named(cx, window, &["needs-me", "handled"])
+        groups_named(cx, window, &["needs-me", "dismissed"])
             .iter()
             .map(|group| group.2.clone())
             .collect::<Vec<_>>(),
@@ -7294,7 +7324,7 @@ fn a_model_chosen_sorts_the_inbox_by_the_agent_without_a_restart(cx: &mut TestAp
     ];
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
-    let handled = child("inbox-group-handled", "header");
+    let handled = child("inbox-group-dismissed", "header");
     assert!(!shown(cx, window, handled.clone()), "the rules sort it");
     let started = engine_of(cx, &workspace);
 
@@ -7309,7 +7339,7 @@ fn a_model_chosen_sorts_the_inbox_by_the_agent_without_a_restart(cx: &mut TestAp
     let mut sorted = false;
     for _ in 0..500 {
         cx.run_until_parked();
-        if shown(cx, window, handled.clone()) && groups_named(cx, window, &["handled"])[0].2 == "2" {
+        if shown(cx, window, handled.clone()) && groups_named(cx, window, &["dismissed"])[0].2 == "2" {
             sorted = true;
             break;
         }

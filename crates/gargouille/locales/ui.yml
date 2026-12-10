@@ -1868,12 +1868,14 @@ brief.rated:
   en: Rating kept.
 inbox.group.needs-you:
   en: Needs you
-inbox.group.handled:
-  en: Handled by the agent
+inbox.group.dismissed:
+  en: Dismissed
 inbox.group.fyi:
   en: For your information
-inbox.by_rules:
-  en: "rules: %{count}"
+inbox.by_rules_one:
+  en: "1 of these was ruled out automatically by Gargouille's rules (subscribed threads, bots, closed items), no model asked"
+inbox.by_rules_other:
+  en: "%{count} of these were ruled out automatically by Gargouille's rules (subscribed threads, bots, closed items), no model asked"
 review.tab:
   en: "Review · %{item}"
 review.label:

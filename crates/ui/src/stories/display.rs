@@ -79,6 +79,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: markdown_dependabot,
         },
         Story {
+            component: "Markdown",
+            name: "markdown-html-comment",
+            size: size(rems(56.), rems(64.)),
+            render: markdown_html_comment,
+        },
+        Story {
             component: "Label",
             name: "labels",
             size: size(rems(24.), rems(9.)),
@@ -469,6 +475,19 @@ fn markdown_dependabot(_: &mut Window, cx: &mut App) -> AnyElement {
         .child(Markdown::new("dependabot-closed", DEPENDABOT))
         .child(Separator::horizontal())
         .child(Markdown::new("dependabot-open", open))
+        .into_any_element()
+}
+
+/// tokio-rs/tokio#8871's description: the pull request template's note to its author, an HTML
+/// comment, first.
+const TOKIO_8871: &str = include_str!("data/tokio-8871.md");
+
+/// A description that starts with its template's HTML comment: the comment is not shown.
+fn markdown_html_comment(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    div()
+        .w(Width::Reading)
+        .child(Markdown::new("html-comment", TOKIO_8871))
         .into_any_element()
 }
 

@@ -450,3 +450,109 @@ fn change_counts_are_called_what_their_owner_says(cx: &mut TestAppContext) {
         assert!(window.within("linked").try_find("linked-files").is_some());
     });
 }
+
+/// A text drawn as `Markdown`, alone.
+struct Text(&'static str);
+
+impl Render for Text {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gargouille_ui::Markdown::new("text", self.0)
+    }
+}
+
+/// The texts `source` draws as `Markdown`, in a window under gpui-kit's `Root`, which keeps
+/// only the last frame's.
+fn markdown_drawn(source: &'static str, cx: &mut TestAppContext) -> Vec<String> {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let window = cx.add_window(|window, cx| {
+        let view = cx.new(|_| Text(source));
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    let cx = &mut gpui_kit::VisualTestContext::from_window(window.into(), cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        painted(window)
+    })
+}
+
+/// `source` draws `shown`, and no comment's mark.
+fn hides_its_comments(source: &'static str, shown: &[&str], cx: &mut TestAppContext) {
+    let drawn = markdown_drawn(source, cx);
+    for mark in ["<!--", "-->"] {
+        assert!(
+            !drawn.iter().any(|text| text.contains(mark)),
+            "{mark} is shown: {drawn:?}"
+        );
+    }
+    assert_eq!(drawn, shown, "{source:?}");
+}
+
+#[gpui_kit::test]
+fn a_pull_request_templates_comment_is_not_shown(cx: &mut TestAppContext) {
+    // tokio-rs/tokio#8871: its template's note to its author, an HTML comment, first.
+    let drawn = markdown_drawn(include_str!("../src/stories/data/tokio-8871.md"), cx);
+    let all = drawn.join("\n");
+    assert!(all.starts_with("Currently the Sender"), "{all}");
+    for hidden in ["<!--", "-->", "Thank you for your Pull Request"] {
+        assert!(!all.contains(hidden), "{hidden:?} is not shown: {all}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_comment_alone_is_not_shown(cx: &mut TestAppContext) {
+    hides_its_comments("<!-- alone -->\n\nText", &["Text"], cx);
+}
+
+#[gpui_kit::test]
+fn an_inline_comment_is_not_shown(cx: &mut TestAppContext) {
+    hides_its_comments("x <!-- c --> x", &["x x"], cx);
+}
+
+#[gpui_kit::test]
+fn a_comment_over_lines_is_not_shown(cx: &mut TestAppContext) {
+    hides_its_comments("Before<!--\nover\nlines\n-->\nAfter", &["Before After"], cx);
+}
+
+#[gpui_kit::test]
+fn a_comment_over_a_blank_line_is_not_shown(cx: &mut TestAppContext) {
+    hides_its_comments(
+        "Text\n\n<!--\nover lines\n\nand a blank one\n-->\n\nAfter",
+        &["Text", "After"],
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn a_comment_never_closed_hides_the_rest(cx: &mut TestAppContext) {
+    hides_its_comments("<!-- never closed\n\nhidden", &[], cx);
+}
+
+#[gpui_kit::test]
+fn a_comment_in_details_is_not_shown(cx: &mut TestAppContext) {
+    hides_its_comments(
+        "<details open>\n<summary>Logs <!-- summary --></summary>\n<!-- block -->\n\nBody <!-- body -->\n</details>",
+        &["Logs", "Body"],
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn a_comment_in_nested_details_is_not_shown(cx: &mut TestAppContext) {
+    hides_its_comments(
+        "<details open><summary>S</summary>\n\n<details open><summary>T</summary>\n\n<!-- deep -->\n\nDeep\n</details>\n</details>",
+        &["S", "T", "Deep"],
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn a_comment_in_a_table_or_a_list_is_not_shown(cx: &mut TestAppContext) {
+    hides_its_comments(
+        "| a |\n|---|\n| x <!-- cell --> |\n\n- item <!-- list -->",
+        &["a", "x", "item"],
+        cx,
+    );
+}

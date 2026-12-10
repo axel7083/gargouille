@@ -548,11 +548,15 @@ impl ViewPage {
         let selected = self.selected() == Some(&key);
         let primary = cx.colors().primary;
         let labels = item.labels.iter().enumerate().map(|(at, (name, color))| {
+            // A label longer than the card is cut at its edge (#452). Stopgap: remove once
+            // `LabelTag` ellipsizes its name itself (#461).
             LabelTag::new(
                 ElementId::Name(format!("{id}-label-{at}").into()),
                 name.clone(),
                 crate::item::label_color(color.as_deref()),
             )
+            .max_w_full()
+            .overflow_hidden()
         });
         let card = Card::new(ElementId::Name(format!("{id}-card").into()))
             .label(item.row.title.clone())

@@ -1761,6 +1761,14 @@ fn with_briefs_the_inbox_is_sorted_by_the_agent(cx: &mut TestAppContext) {
             ("Done".to_owned(), false, "0".to_owned(), vec![]),
         ]
     );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said_label(window, child("inbox-header", "count")).as_deref(),
+            Some("1"),
+            "the place counts what needs you alone"
+        );
+    })
+    .unwrap();
     toggle_group(cx, window, "handled");
     toggle_group(cx, window, "later");
     let sorted = groups_named(cx, window, &names);
@@ -1778,6 +1786,29 @@ fn with_briefs_the_inbox_is_sorted_by_the_agent(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+}
+
+/// Sorted by the agent, a row's menu moves it to the groups by their names: Needs you and For
+/// your information.
+#[gpui_kit::test]
+fn sorted_by_the_agent_the_row_menu_names_the_agents_groups(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_sorted(cx, &dir, &fake);
+    toggle_group(cx, window, "later");
+    let menu_of = |cx: &mut TestAppContext, number: u64| {
+        cx.update_window(window, |_, window, cx| {
+            window.press("escape", cx);
+            window.render_frame(cx);
+            window.right_click(row_id(number), cx);
+        })
+        .unwrap();
+        wait_until(cx, window, |window, _| {
+            open_menu(window).iter().any(|item| item == "Mark done")
+        });
+        cx.update_window(window, |_, window, _| open_menu(window)).unwrap()
+    };
+    assert_eq!(menu_of(cx, 1), ["Open", "Move to For your information", "Mark done"]);
+    assert_eq!(menu_of(cx, 4), ["Open", "Move to Needs you", "Mark done"]);
 }
 
 #[gpui_kit::test]
@@ -3412,6 +3443,86 @@ fn the_tray_says_what_needs_me_and_its_menu_acts(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!engine_runs(cx));
     assert!(desktop.menu().is_none(), "the icon went");
+}
+
+/// Sorted by the agent, the tray says what the inbox does: its Needs you is the agent's, not the
+/// rules' (change 2 needs you by the rules, but its brief says it is handled).
+#[gpui_kit::test]
+fn sorted_by_the_agent_the_tray_says_what_the_agent_says_needs_you(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![
+        entry(1, Reason::ReviewRequested),
+        entry(2, Reason::Mention),
+        entry(3, Reason::Subscribed),
+        entry(4, Reason::Author),
+    ];
+    let desktop = Arc::new(FakeDesktop::default());
+    let window = open(cx, setup_on(&dir, &fake, Arc::clone(&desktop)));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    for _ in 0..500 {
+        if groups_named(cx, window, &["handled"])[0].2 == "2" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        groups_named(cx, window, &["needs-me", "handled"])
+            .iter()
+            .map(|group| group.2.clone())
+            .collect::<Vec<_>>(),
+        ["1", "2"],
+        "the agent sorted the inbox"
+    );
+    let menu = wait_tray(cx, &desktop, |menu| {
+        menu.entries[0] == TrayEntry::Header("1 needs you".to_owned())
+    });
+    assert_eq!(menu.status, "1 needs you");
+    assert!(menu.needs_you);
+    let TrayEntry::Submenu { text, entries: needs } = &menu.entries[1] else {
+        panic!()
+    };
+    assert_eq!(text, "Needs you (1)");
+    assert_eq!(entry_texts(needs), ["acme/widget#1  Change 1 ›", "—", "Open the inbox"]);
+}
+
+/// Sorted by the agent, an item's submenu in the tray names the group Later is: For your
+/// information, as the row menu does.
+#[gpui_kit::test]
+fn sorted_by_the_agent_the_tray_names_the_agents_groups(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Mention)];
+    let desktop = Arc::new(FakeDesktop::default());
+    let window = open(cx, setup_on(&dir, &fake, Arc::clone(&desktop)));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    let item = |menu: &TrayMenu| {
+        let TrayEntry::Submenu { entries: needs, .. } = &menu.entries[1] else {
+            return Vec::new();
+        };
+        needs
+            .iter()
+            .find_map(|entry| match entry {
+                TrayEntry::Submenu { text, entries } if text.starts_with("acme/widget#1") => Some(entry_texts(entries)),
+                _ => None,
+            })
+            .unwrap_or_default()
+    };
+    let menu = wait_tray(cx, &desktop, |menu| {
+        item(menu)
+            .iter()
+            .any(|text| text.starts_with("Move to") && text != "Move to Later")
+    });
+    assert_eq!(
+        item(&menu),
+        [
+            "Open",
+            "Mark done",
+            "Move to For your information",
+            "—",
+            "Open in the browser"
+        ]
+    );
 }
 
 #[gpui_kit::test]

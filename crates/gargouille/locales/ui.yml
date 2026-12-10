@@ -188,10 +188,8 @@ inbox.done:
   en: Mark done
 inbox.not_done:
   en: Mark not done
-inbox.move.needs-me:
-  en: Move to Needs me
-inbox.move.later:
-  en: Move to Later
+inbox.move:
+  en: "Move to %{group}"
 inbox.list:
   en: Items
 inbox.loading:
@@ -646,8 +644,6 @@ tray.item.open:
   en: Open
 tray.item.done:
   en: Mark done
-tray.item.later:
-  en: Move to Later
 tray.item.browser:
   en: Open in the browser
 tray.pause:

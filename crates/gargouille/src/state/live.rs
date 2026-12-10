@@ -83,6 +83,8 @@ pub struct LiveItems {
     wants: RefCell<Option<mpsc::UnboundedSender<ItemKey>>>,
     /// The items not held asked for, and when.
     asked: RefCell<HashMap<ItemKey, Instant>>,
+    /// The inbox is sorted by the agent: the groups are named as it names them.
+    agent: Cell<bool>,
 }
 
 impl std::fmt::Debug for LiveItems {
@@ -108,6 +110,7 @@ impl LiveItems {
             revision: Cell::new(next_revision()),
             wants: RefCell::default(),
             asked: RefCell::default(),
+            agent: Cell::new(false),
         }
     }
 
@@ -158,6 +161,12 @@ impl LiveItems {
             .get(key)
             .filter(|known| known.in_inbox)
             .map(|known| (known.group, known.done))
+    }
+
+    /// Whether the inbox's groups are the agent's ([`Group::sorted`]), as of the rows last taken.
+    #[must_use]
+    pub fn agent_sorted(&self) -> bool {
+        self.agent.get()
     }
 
     /// The items held that the inbox does not: read by their key.
@@ -235,6 +244,7 @@ impl LiveItems {
     /// in its group, sorted by the agent when `agent` ([`Group::sorted`]).
     /// `true` when items were learned or forgotten.
     pub(super) fn set_rows(&self, rows: &[Row], agent: bool, cx: &mut App) -> bool {
+        self.agent.set(agent);
         let mut changed = Vec::new();
         let (learned, forgotten) = {
             let mut items = self.items.borrow_mut();

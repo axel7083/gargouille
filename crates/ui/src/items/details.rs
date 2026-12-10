@@ -33,6 +33,7 @@ pub struct ItemHeader {
     title: SharedString,
     state: Option<AnyElement>,
     byline: Option<AnyElement>,
+    author: Option<(SharedString, Option<std::sync::Arc<std::path::Path>>)>,
     labels: Vec<AnyElement>,
     tools: Vec<AnyElement>,
     actions: Vec<AnyElement>,
@@ -56,6 +57,7 @@ impl ItemHeader {
             title: title.into(),
             state: None,
             byline: None,
+            author: None,
             labels: Vec::new(),
             tools: Vec::new(),
             actions: Vec::new(),
@@ -77,6 +79,16 @@ impl ItemHeader {
     #[must_use]
     pub fn byline(mut self, byline: impl IntoElement) -> Self {
         self.byline = Some(byline.into_any_element());
+        self
+    }
+
+    /// Who opened it, `name`, and their `picture` (a file on this computer, see
+    /// [`Avatar::src`]): their small avatar at the start of the [byline](ItemHeader::byline),
+    /// their initials until the picture is loaded. Only for the eye: the byline names them.
+    /// Without a byline, nothing shows.
+    #[must_use]
+    pub fn author(mut self, name: impl Into<SharedString>, picture: Option<std::sync::Arc<std::path::Path>>) -> Self {
+        self.author = Some((name.into(), picture));
         self
     }
 
@@ -170,13 +182,31 @@ impl RenderOnce for ItemHeader {
             )
             .child(title)
             .children(self.byline.map(|byline| {
+                // The author's avatar, as small as a reviewer's, before what they did.
+                let avatar = self.author.map(|(name, picture)| {
+                    let avatar = Avatar::new((id.clone(), "author-avatar"), name)
+                        .size(ControlSize::Sm)
+                        .decorative();
+                    match picture {
+                        Some(file) => avatar.src(file),
+                        None => avatar,
+                    }
+                });
+                // On the byline's first line, when it wraps.
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_x(Space::Xs)
+                    .items_start()
+                    .gap(Space::Sm)
                     .typography(Typography::Sm)
-                    .child(byline)
+                    .children(avatar.map(|avatar| {
+                        div()
+                            .flex_shrink_0()
+                            .h(Typography::Sm.line_height())
+                            .flex()
+                            .items_center()
+                            .child(avatar)
+                    }))
+                    .child(div().flex_1().min_w_0().child(byline))
             }))
             .when(!self.labels.is_empty(), |header| {
                 header.child(
@@ -577,7 +607,7 @@ pub struct Reviewer {
     name: SharedString,
     state: ReviewState,
     state_label: SharedString,
-    avatar: Option<SharedString>,
+    avatar: Option<std::sync::Arc<std::path::Path>>,
     note: Option<SharedString>,
     actions: Vec<AnyElement>,
     on_click: Option<ClickHandler>,
@@ -606,10 +636,10 @@ impl Reviewer {
         }
     }
 
-    /// Their picture's URL.
+    /// Their picture, a file on this computer: see [`Avatar::src`].
     #[must_use]
-    pub fn avatar(mut self, src: impl Into<SharedString>) -> Self {
-        self.avatar = Some(src.into());
+    pub fn avatar(mut self, file: impl Into<std::sync::Arc<std::path::Path>>) -> Self {
+        self.avatar = Some(file.into());
         self
     }
 

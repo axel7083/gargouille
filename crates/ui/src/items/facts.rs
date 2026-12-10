@@ -349,7 +349,7 @@ pub struct Comment {
     style: StyleRefinement,
     id: ElementId,
     author: SharedString,
-    avatar: Option<SharedString>,
+    avatar: Option<std::sync::Arc<std::path::Path>>,
     role: Option<SharedString>,
     time: Option<AnyElement>,
     body: Option<AnyElement>,
@@ -438,10 +438,10 @@ impl Comment {
         self
     }
 
-    /// The author's picture's URL.
+    /// The author's picture, a file on this computer: see [`Avatar::src`](crate::Avatar::src).
     #[must_use]
-    pub fn avatar(mut self, src: impl Into<SharedString>) -> Self {
-        self.avatar = Some(src.into());
+    pub fn avatar(mut self, file: impl Into<std::sync::Arc<std::path::Path>>) -> Self {
+        self.avatar = Some(file.into());
         self
     }
 

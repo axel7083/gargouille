@@ -386,7 +386,7 @@ fn participants(author: Option<&str>, sections: &[Section]) -> Vec<String> {
                 .iter()
                 .filter(|comment| !comment.author_is_bot)
                 .for_each(|comment| add(&comment.author)),
-            Section::Reviews(reviews) => reviews.iter().for_each(|review| add(&review.reviewer)),
+            Section::Reviews(reviews) => reviews.reviewers.iter().for_each(|review| add(&review.reviewer)),
             _ => {}
         }
     }

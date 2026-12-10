@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use gargouille_model::{
-    Action, Care, CheckStatus, ItemKey, ItemState, ItemType, LineComment, Link, MergeMethod, MergeStatus, Reason,
-    Relation, ReviewState, Section, Side, Verdict,
+    Action, ApprovalRule, ApprovalRuleKind, Care, CheckStatus, ItemKey, ItemState, ItemType, LineComment, Link,
+    MergeMethod, MergeStatus, Reason, Relation, ReviewState, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Response, Transport};
 use gargouille_source::replay::{Recorded, Replay, ok, status};
@@ -183,10 +183,22 @@ fn reviews_in(sections: &[Section]) -> Vec<(String, ReviewState, bool, bool)> {
         .find_map(|section| match section {
             Section::Reviews(reviews) => Some(
                 reviews
+                    .reviewers
                     .iter()
                     .map(|review| (review.reviewer.clone(), review.state, review.mine, review.outdated))
                     .collect(),
             ),
+            _ => None,
+        })
+        .expect("a reviews section")
+}
+
+/// The approval rules of `sections`.
+fn rules_in(sections: &[Section]) -> Vec<ApprovalRule> {
+    sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Reviews(reviews) => Some(reviews.rules.clone()),
             _ => None,
         })
         .expect("a reviews section")
@@ -208,11 +220,34 @@ fn reviews_asked_of_me_directly_or_through_an_approval_rule_are_mine() {
             ("me".to_owned(), ReviewState::Requested, true, false),
             // A commit was added after carol asked for changes.
             ("carol".to_owned(), ReviewState::ChangesRequested, false, true),
-            // GitLab lists a rule's approvers with its groups' members: me among them.
-            ("@Backend".to_owned(), ReviewState::Requested, true, false),
-            ("@Docs".to_owned(), ReviewState::Requested, false, false),
         ],
-        "approved rules are left out"
+        "the people only"
+    );
+    let asked: Vec<_> = rules_in(&sections)
+        .into_iter()
+        .map(|rule| (rule.kind, rule.asked_of_me))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            // GitLab lists a rule's approvers with its groups' members: me among them.
+            (ApprovalRuleKind::Named { name: "Backend".into() }, true),
+            (
+                ApprovalRuleKind::CodeOwners {
+                    paths: "Docs".into(),
+                    section: None
+                },
+                false
+            ),
+            // Met: asked of nobody.
+            (
+                ApprovalRuleKind::Named {
+                    name: "Security".into()
+                },
+                false
+            ),
+        ],
+        "a rule that needs no approval is left out"
     );
 
     // Asked once per connection.
@@ -243,13 +278,71 @@ fn an_approval_rule_on_my_own_merge_request_is_not_pending_on_me() {
         panic!("details are always read");
     };
 
-    let backend = reviews_in(&sections)
-        .into_iter()
-        .find(|(reviewer, ..)| reviewer == "@Backend");
-    assert_eq!(
-        backend,
-        Some(("@Backend".to_owned(), ReviewState::Requested, false, false)),
+    assert!(
+        rules_in(&sections).iter().all(|rule| !rule.asked_of_me),
         "the author is eligible, never asked"
+    );
+}
+
+#[test]
+fn approval_rules_are_rules_not_people() {
+    let (connector, read, _) = connector();
+    // GitLab's `approval_state` as its documentation shows it, names made up.
+    merge_request_routes(&read, Ok(fixture!("approval-state-rules.json")));
+
+    let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
+        panic!("details are always read");
+    };
+
+    let people: Vec<_> = reviews_in(&sections).into_iter().map(|(who, ..)| who).collect();
+    assert_eq!(
+        people,
+        ["bob", "me", "carol"],
+        "the reviewers are as they were, no rule among them"
+    );
+    let rule = |kind, required, approved, met, asked_of_me| ApprovalRule {
+        kind,
+        required,
+        approved,
+        met,
+        asked_of_me,
+    };
+    assert_eq!(
+        rules_in(&sections),
+        [
+            rule(ApprovalRuleKind::AnyApprover, 1, 0, false, false),
+            // The code owners file's default section is no section.
+            rule(
+                ApprovalRuleKind::CodeOwners {
+                    paths: "*".into(),
+                    section: None
+                },
+                1,
+                0,
+                false,
+                false
+            ),
+            rule(
+                ApprovalRuleKind::CodeOwners {
+                    paths: "/docs/".into(),
+                    section: Some("Documentation".into())
+                },
+                2,
+                2,
+                true,
+                false
+            ),
+            rule(
+                ApprovalRuleKind::Named {
+                    name: "Security".into()
+                },
+                2,
+                1,
+                false,
+                true
+            ),
+        ],
+        "an optional section's rule, needing no approval, is left out"
     );
 }
 
@@ -326,6 +419,7 @@ fn a_merge_request_has_its_merge_box_reviewers_pipeline_and_comments() {
     );
     assert_eq!(merge.head_sha, "c0ffee");
     let reviews: Vec<_> = reviews
+        .reviewers
         .iter()
         .map(|review| (review.reviewer.as_str(), review.state))
         .collect();

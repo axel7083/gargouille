@@ -184,10 +184,19 @@ pub(crate) struct ApprovalState {
     pub rules: Vec<ApprovalRule>,
 }
 
-/// An approval rule: who may approve (its groups' members listed), whether it is met.
+/// An approval rule: who may approve (its groups' members listed), how many approvals it needs,
+/// whether it is met. A code owners' rule is named after the paths it covers.
 #[derive(Debug, Deserialize)]
 pub(crate) struct ApprovalRule {
     pub name: String,
+    /// `regular`, `code_owner`, `any_approver` (any eligible user), `report_approver`.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub rule_type: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub approvals_required: u32,
+    /// A code owners' rule's section of the code owners file.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub section: String,
     #[serde(default, deserialize_with = "null_as_default")]
     pub approved: bool,
     #[serde(default, deserialize_with = "null_as_default")]

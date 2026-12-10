@@ -1,8 +1,9 @@
 //! A merge request's or an issue's details, as sections.
 
 use gargouille_model::{
-    Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, ItemKey, Link, MergeMethod, MergeRequirement,
-    MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, RuleState, Section, Timestamp,
+    ApprovalRule, ApprovalRuleKind, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, ItemKey, Link,
+    MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, Reviews,
+    RuleState, Section, Timestamp,
 };
 use gargouille_source::http::{Request, Transport};
 use gargouille_source::{Error, Fetched, Result};
@@ -12,7 +13,7 @@ use crate::{KIND, api, project_id};
 /// The latest comments shown.
 const COMMENTS: usize = 50;
 
-/// Description, facts, merge box (while open), reviewers and the approval rules still to meet,
+/// Description, facts, merge box (while open), reviewers and the approval rules needing approvals,
 /// the head pipeline and the latest comments of merge request `iid` in `project`. With `me` (the
 /// user's username), the user's reviews are marked: theirs, or asked of them as a reviewer or an
 /// approver. With `write` (a write token apart from the read one), whether the user may run its
@@ -59,7 +60,7 @@ pub(crate) async fn merge_request(
             &settings,
             approvals.as_ref(),
             in_train,
-            &shown_reviews,
+            &shown_reviews.reviewers,
             can_push,
         );
         sections.push(Section::Merge(merge));
@@ -161,19 +162,19 @@ async fn approval_rules(transport: &dyn Transport, base: &str) -> Result<Vec<api
     }
 }
 
-/// The reviewers, then each approval rule still to meet as `@rule`. With `me` (and `by_me` when
-/// the change is the user's), the user's are marked: their own review, or asked of them as a reviewer or an approver of a rule they did not
-/// approve yet. A request for changes followed by a push (GitLab's "added a commit" event) is out
-/// of date.
+/// The reviewers, and each approval rule that needs approvals, met or not. With `me` (and
+/// `by_me` when the change is the user's), the user's are marked: their own review, asked of
+/// them as a reviewer, or a rule they may approve for and did not yet. A request for changes
+/// followed by a push (GitLab's "added a commit" event) is out of date.
 fn reviews(
     reviewers: Vec<api::Reviewer>,
     rules: Vec<api::ApprovalRule>,
     notes: &[api::Note],
     me: Option<&str>,
     by_me: bool,
-) -> Vec<Review> {
+) -> Reviews {
     let is_me = |username: &str| me.is_some_and(|me| me.eq_ignore_ascii_case(username));
-    let mut reviews: Vec<Review> = reviewers
+    let reviewers = reviewers
         .into_iter()
         .filter_map(review)
         .map(|mut review| {
@@ -183,20 +184,39 @@ fn reviews(
             review
         })
         .collect();
-    for rule in rules.into_iter().filter(|rule| !rule.approved) {
-        let eligible = rule.eligible_approvers.iter().any(|user| is_me(&user.username));
-        let approved = rule.approved_by.iter().any(|user| is_me(&user.username));
-        reviews.push(Review {
-            reviewer: format!("@{}", rule.name),
-            state: ReviewState::Requested,
-            body: None,
-            at: None,
-            // The author may be eligible: never asked to approve their own change.
-            mine: eligible && !approved && !by_me,
-            outdated: false,
-        });
+    // A rule needing no approval (an optional code owners' section, the optional "All eligible
+    // users") asks nothing.
+    let rules = rules
+        .into_iter()
+        .filter(|rule| rule.approvals_required > 0)
+        .map(|rule| {
+            let eligible = rule.eligible_approvers.iter().any(|user| is_me(&user.username));
+            let approved = rule.approved_by.iter().any(|user| is_me(&user.username));
+            ApprovalRule {
+                required: rule.approvals_required,
+                approved: u32::try_from(rule.approved_by.len()).unwrap_or(u32::MAX),
+                met: rule.approved,
+                // The author may be eligible: never asked to approve their own change.
+                asked_of_me: !rule.approved && eligible && !approved && !by_me,
+                kind: rule_kind(rule.rule_type.as_str(), rule.name, rule.section),
+            }
+        })
+        .collect();
+    Reviews { reviewers, rules }
+}
+
+/// Who may approve for a rule of `rule_type` named `name`: GitLab names a code owners' rule
+/// after the paths it covers, in the code owners file's `section` (`codeowners` when the file
+/// has none).
+fn rule_kind(rule_type: &str, name: String, section: String) -> ApprovalRuleKind {
+    match rule_type {
+        "any_approver" => ApprovalRuleKind::AnyApprover,
+        "code_owner" => ApprovalRuleKind::CodeOwners {
+            paths: name,
+            section: (!section.is_empty() && section != "codeowners").then_some(section),
+        },
+        _ => ApprovalRuleKind::Named { name },
     }
-    reviews
 }
 
 /// Whether a commit was added after `reviewer` last asked for changes, by GitLab's own events

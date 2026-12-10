@@ -526,6 +526,7 @@ fn reviews_in(sections: &[Section]) -> Vec<(String, ReviewState, bool, bool)> {
         .find_map(|section| match section {
             Section::Reviews(reviews) => Some(
                 reviews
+                    .reviewers
                     .iter()
                     .map(|review| (review.reviewer.clone(), review.state, review.mine, review.outdated))
                     .collect(),
@@ -860,6 +861,7 @@ fn a_pull_request_has_facts_merge_box_reviews_checks_and_comments() {
     assert_eq!(merge.methods, [MergeMethod::Rebase, MergeMethod::Squash]);
     assert_eq!(merge.head_sha, "abc123");
     let reviews: Vec<_> = reviews
+        .reviewers
         .iter()
         .map(|review| (review.reviewer.as_str(), review.state))
         .collect();

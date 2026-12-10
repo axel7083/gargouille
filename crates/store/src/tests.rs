@@ -618,7 +618,7 @@ fn reviews_are_read_with_the_version_they_were_read_at() {
     };
     let sections = vec![
         Section::Description("Why".into()),
-        Section::Reviews(vec![review.clone()]),
+        Section::Reviews(vec![review.clone()].into()),
     ];
     store
         .write(|w| w.put_details(&key(1), &sections, None, Timestamp(100), Timestamp(5)))
@@ -637,7 +637,7 @@ fn reviews_are_read_with_the_version_they_were_read_at() {
 
     let reviews = store.read(|r| r.reviews()).unwrap();
     assert_eq!(reviews.len(), 1, "only what has reviews");
-    assert_eq!(reviews[&key(1)], (Timestamp(100), vec![review.clone()]));
+    assert_eq!(reviews[&key(1)], (Timestamp(100), vec![review.clone()].into()));
 
     // The item changed; its details, read again, did not: they are current still.
     let ((), confirmed) = store

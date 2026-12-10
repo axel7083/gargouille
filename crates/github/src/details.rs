@@ -129,7 +129,7 @@ pub(crate) async fn pull_request(
         let merge = mergeability(&pull, &settings, rules.as_ref(), &reviews, &checks);
         sections.push(Section::Merge(merge));
     }
-    sections.push(Section::Reviews(reviews));
+    sections.push(Section::Reviews(reviews.into()));
     sections.push(Section::Checks(checks));
     sections.push(Section::Discussion(comments));
     let validator = match (pull_etag, runs_etag, status_etag) {

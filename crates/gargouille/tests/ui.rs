@@ -1247,24 +1247,27 @@ fn pull_request_details() -> Vec<Section> {
             delete_branch: None,
             can_push: None,
         }),
-        Section::Reviews(vec![
-            Review {
-                reviewer: "grace".into(),
-                state: ReviewState::Approved,
-                body: None,
-                at: None,
-                mine: false,
-                outdated: false,
-            },
-            Review {
-                reviewer: "alan".into(),
-                state: ReviewState::Requested,
-                body: None,
-                at: None,
-                mine: false,
-                outdated: false,
-            },
-        ]),
+        Section::Reviews(
+            vec![
+                Review {
+                    reviewer: "grace".into(),
+                    state: ReviewState::Approved,
+                    body: None,
+                    at: None,
+                    mine: false,
+                    outdated: false,
+                },
+                Review {
+                    reviewer: "alan".into(),
+                    state: ReviewState::Requested,
+                    body: None,
+                    at: None,
+                    mine: false,
+                    outdated: false,
+                },
+            ]
+            .into(),
+        ),
         Section::Discussion(vec![
             Comment {
                 author: "grace".into(),
@@ -2022,7 +2025,7 @@ fn asked_details() -> Vec<Section> {
         .into_iter()
         .map(|section| match section {
             Section::Reviews(mut reviews) => {
-                reviews.push(gargouille_model::Review {
+                reviews.reviewers.push(gargouille_model::Review {
                     reviewer: "me".into(),
                     state: gargouille_model::ReviewState::Requested,
                     body: None,
@@ -3240,7 +3243,7 @@ fn an_items_empty_sections_are_left_out(cx: &mut TestAppContext) {
         }]),
         Section::Description(" \n\n".into()),
         Section::Checks(Vec::new()),
-        Section::Reviews(Vec::new()),
+        Section::Reviews(gargouille_model::Reviews::default()),
         Section::Discussion(Vec::new()),
         Section::Links(Vec::new()),
     ]);

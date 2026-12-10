@@ -11,8 +11,8 @@ use gpui_kit::{AnyElement, App, Div, FontWeight, Window, div, rems, size};
 use super::Story;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Button, DescriptionList, Empty, Icon, IconName, IconSize,
-    IconTone, Label, Markdown, Progress, Separator, Skeleton, Spinner, Tag, TagVariant,
+    Alert, AlertVariant, Avatar, AvatarGroup, Badge, Button, ChangeCounts, DescriptionList, Empty, Icon, IconName,
+    IconSize, IconTone, Label, Markdown, Progress, Separator, Skeleton, Spinner, Tag, TagVariant,
 };
 
 #[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
@@ -35,6 +35,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "diff-stats",
             size: size(rems(48.), rems(20.)),
             render: diff_stats,
+        },
+        Story {
+            component: "ChangeCounts",
+            name: "change-counts",
+            size: size(rems(24.), rems(11.5)),
+            render: change_counts,
         },
         Story {
             component: "Markdown",
@@ -571,6 +577,26 @@ fn icons(_: &mut Window, _: &mut App) -> AnyElement {
                 .child(Icon::new(IconName::Inbox).tone(IconTone::Muted))
                 .child(Label::new("GitHub notifications").id("icons-feed"))
                 .child(Label::secondary("every 2 min").id("icons-feed-meta")),
+        )
+        .into_any_element()
+}
+
+/// Counts of lines added and removed: both, one, none, with where they are, and small.
+fn change_counts(_: &mut Window, _: &mut App) -> AnyElement {
+    column()
+        .child(
+            ChangeCounts::new("counts-files", 145, 26)
+                .label("145 additions, 26 deletions, in 5 files")
+                .files("in 5 files"),
+        )
+        .child(ChangeCounts::new("counts-added", 3, 0).label("3 additions"))
+        .child(ChangeCounts::new("counts-removed", 0, 8).label("8 deletions"))
+        .child(ChangeCounts::new("counts-none", 0, 0).label("No changes"))
+        .child(
+            ChangeCounts::new("counts-small", 1204, 377)
+                .label("1204 additions, 377 deletions, in 31 files")
+                .files("in 31 files")
+                .typography(Typography::Sm),
         )
         .into_any_element()
 }

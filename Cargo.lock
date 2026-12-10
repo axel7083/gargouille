@@ -2675,6 +2675,7 @@ dependencies = [
  "markdown",
  "serde_json",
  "similar 3.2.1",
+ "tracing",
 ]
 
 [[package]]

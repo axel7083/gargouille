@@ -22,6 +22,7 @@ image = { workspace = true, optional = true }
 markdown.workspace = true
 serde_json.workspace = true
 similar.workspace = true
+tracing.workspace = true
 
 [[bin]]
 name = "gallery"

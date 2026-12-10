@@ -32,25 +32,65 @@ pub const MONO_FAMILY: &str = "JetBrains Mono";
 /// and renamed, under the SIL Open Font License (`assets/fonts/NotoColorEmoji-LICENSE.txt`). Its
 /// colour bitmaps draw the same everywhere, the golden images too. It maps `m` to an empty glyph:
 /// gpui takes as a family only a font that has one.
+///
+/// On macOS, the interface font: Core Text refuses a font of colour bitmaps only (`CBDT`), and
+/// draws every emoji the interface font lacks in the system's Apple Color Emoji.
+#[cfg(not(target_os = "macos"))]
 pub const EMOJI_FAMILY: &str = "Gargouille Emoji";
 
+/// The family of the emoji drawn by the interface (reactions): on macOS, the interface font.
+/// Core Text refuses the bundled emoji font, colour bitmaps only (`CBDT`), and draws every emoji
+/// the interface font lacks in the system's Apple Color Emoji.
+#[cfg(target_os = "macos")]
+pub const EMOJI_FAMILY: &str = FAMILY;
+
+/// A bundled font file: its name, for the log, and its bytes.
+type Bundled = (&'static str, &'static [u8]);
+
 /// Every bundled font file: the weights the type scale uses, so no system font changes how the
-/// interface looks.
-const FONTS: [&[u8]; 5] = [
-    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
-    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
-    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
-    include_bytes!("../assets/fonts/GargouilleEmoji.ttf"),
+/// interface looks, and the emoji where the text system takes them.
+const FONTS: &[Bundled] = &[
+    ("Inter-Regular.ttf", include_bytes!("../assets/fonts/Inter-Regular.ttf")),
+    ("Inter-Medium.ttf", include_bytes!("../assets/fonts/Inter-Medium.ttf")),
+    (
+        "Inter-SemiBold.ttf",
+        include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    ),
+    (
+        "JetBrainsMono-Regular.ttf",
+        include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
+    ),
+    #[cfg(not(target_os = "macos"))]
+    (
+        "GargouilleEmoji.ttf",
+        include_bytes!("../assets/fonts/GargouilleEmoji.ttf"),
+    ),
 ];
 
 /// Registers the bundled fonts. Call once, before the first window.
 ///
+/// A font the text system rejects is skipped and logged, never the end of the app: its text
+/// falls back to a system font.
+///
 /// # Errors
 ///
-/// When the text system rejects a font file.
+/// None today: kept so a font the app cannot do without may stop it one day.
 pub fn register_fonts(cx: &mut App) -> gpui_kit::Result<()> {
-    cx.text_system().add_fonts(FONTS.map(Cow::Borrowed).to_vec())
+    add_fonts(FONTS, |font| cx.text_system().add_fonts(vec![Cow::Borrowed(font)]));
+    Ok(())
+}
+
+/// Adds each font of `fonts` on its own with `add`, so one rejected skips only itself; returns
+/// how many were added.
+fn add_fonts<E: std::fmt::Display>(fonts: &[Bundled], mut add: impl FnMut(&'static [u8]) -> Result<(), E>) -> usize {
+    let mut added = 0;
+    for &(name, bytes) in fonts {
+        match add(bytes) {
+            Ok(()) => added += 1,
+            Err(error) => tracing::warn!("the bundled font {name} is skipped: {error}"),
+        }
+    }
+    added
 }
 
 /// The surfaces of the Islands look that gpui-kit's theme has no role for.
@@ -234,4 +274,77 @@ pub fn source_color(source: &gargouille_model::SourceIdentity, cx: &App) -> Hsla
         source.color_light
     };
     Hsla::from(rgb(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::{FontRun, PlatformTextSystem, font, px};
+
+    use super::*;
+
+    fn text_system() -> Arc<dyn PlatformTextSystem> {
+        gpui_kit::platform::current_platform(true).text_system()
+    }
+
+    #[test]
+    fn every_bundled_font_loads_on_this_platforms_text_system() {
+        let text_system = text_system();
+        for &(name, bytes) in FONTS {
+            assert!(
+                text_system.add_fonts(vec![Cow::Borrowed(bytes)]).is_ok(),
+                "{name} is rejected by the text system"
+            );
+        }
+        for family in [FAMILY, MONO_FAMILY, EMOJI_FAMILY] {
+            assert!(text_system.font_id(&font(family)).is_ok(), "{family} has no font");
+        }
+    }
+
+    #[test]
+    fn the_emoji_family_draws_a_reaction() {
+        let text_system = text_system();
+        assert_eq!(
+            add_fonts(FONTS, |bytes| text_system.add_fonts(vec![Cow::Borrowed(bytes)])),
+            FONTS.len()
+        );
+        let font_id = text_system
+            .font_id(&font(EMOJI_FAMILY))
+            .expect("the emoji family has a font");
+        let emoji = "\u{1f44d}";
+        let line = text_system.layout_line(
+            emoji,
+            px(16.),
+            &[FontRun {
+                len: emoji.len(),
+                font_id,
+            }],
+        );
+        let glyphs: Vec<_> = line.runs.iter().flat_map(|run| run.glyphs.iter()).collect();
+        assert!(!glyphs.is_empty(), "the thumbs up is shaped");
+        assert!(
+            glyphs.iter().all(|glyph| glyph.id.0 != 0),
+            "the thumbs up has a glyph, not the missing one"
+        );
+    }
+
+    #[test]
+    fn a_rejected_font_is_skipped_and_the_others_still_added() {
+        let fonts: &[Bundled] = &[("broken.ttf", b"not a font"), FONTS[0]];
+        let text_system = text_system();
+        let added = add_fonts(fonts, |bytes| {
+            if bytes == b"not a font" {
+                return Err("Could not load an embedded font.".to_owned());
+            }
+            text_system
+                .add_fonts(vec![Cow::Borrowed(bytes)])
+                .map_err(|error| error.to_string())
+        });
+        assert_eq!(added, 1);
+        assert!(
+            text_system.font_id(&font(FAMILY)).is_ok(),
+            "the interface font is still added"
+        );
+    }
 }

@@ -631,9 +631,11 @@ impl Render for Workspace {
             .key_context(WORKSPACE)
             .track_focus(&self.focus)
             .on_action(cx.listener(|workspace, _: &OpenSettings, window, cx| {
-                // Going to a place shows its list, a narrow window's too.
-                SidePanelCollapsed::set(false, cx);
-                workspace.with_shell(cx, |shell, cx| shell.show_list(window, cx));
+                // Going to a place shows its list: the running shell's, or the stopped frame's.
+                match &workspace.content {
+                    Content::Running(shell) => shell.update(cx, |shell, cx| shell.show_list(window, cx)),
+                    Content::Failed(_) | Content::Starting => SidePanelCollapsed::set(false, cx),
+                }
                 workspace.open_settings(window, cx);
             }))
             .on_action(cx.listener(|workspace, _: &ShowInbox, window, cx| {

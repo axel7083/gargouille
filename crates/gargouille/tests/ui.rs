@@ -5427,6 +5427,9 @@ fn every_places_side_panel_collapses_from_its_header_and_the_rail_brings_it_back
     }
 }
 
+/// No place selected in the rail (`assert!(….is_empty())` is clippy's `assert_is_empty`).
+const NO_PLACE: [&str; 0] = [];
+
 /// The place selected in the rail, Settings included, as drawn.
 fn rail_selected(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
     cx.update_window(window, |_, window, cx| {
@@ -5454,7 +5457,7 @@ fn no_place_is_selected_while_the_side_panel_is_collapsed(cx: &mut TestAppContex
         click(cx, window, place_id);
         click(cx, window, child(header, "collapse"));
         assert!(!panel_shown(cx, window, panel), "{panel} collapsed");
-        assert_eq!(rail_selected(cx, window), [""; 0], "{place_id}: nothing selected");
+        assert_eq!(rail_selected(cx, window), NO_PLACE, "{place_id}: nothing selected");
         // The shortcut shows it again, and the place it shows is selected.
         cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
         assert!(panel_shown(cx, window, panel), "{panel} shown");
@@ -5462,7 +5465,7 @@ fn no_place_is_selected_while_the_side_panel_is_collapsed(cx: &mut TestAppContex
     }
     // Collapsed, another place clicked shows its list and is selected.
     click(cx, window, child("settings-header", "collapse"));
-    assert_eq!(rail_selected(cx, window), [""; 0]);
+    assert_eq!(rail_selected(cx, window), NO_PLACE);
     click(cx, window, "place-views");
     assert!(panel_shown(cx, window, "views-panel"));
     assert_eq!(rail_selected(cx, window), ["place-views"]);
@@ -12568,37 +12571,96 @@ fn a_narrow_window_keeps_the_reading_column_beside_the_margin(cx: &mut TestAppCo
     }
 }
 
-/// Left out because the window is too narrow, the list is not selected in the rail; a place
-/// clicked shows its list all the same, the reading column giving way, until it is hidden again.
+/// The reading column at its least width or wider, and the margin inside the window: the page
+/// as [`a_narrow_window_keeps_the_reading_column_beside_the_margin`] wants it.
+fn assert_page_intact(cx: &mut TestAppContext, window: AnyWindowHandle, what: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let least = gargouille_ui::tokens::Width::Dock.rems().to_pixels(window.rem_size());
+        let column = window.find("start").bounds().size.width;
+        assert!(
+            column >= least,
+            "{what}: the reading column is {column:?}, less than {least:?}"
+        );
+        let margin = window.find(margin()).bounds();
+        let width = window.viewport_size().width;
+        assert!(
+            margin.size.width > Pixels::ZERO && margin.right() <= width,
+            "{what}: the margin {margin:?} is not inside the window, {width:?} wide"
+        );
+    })
+    .unwrap();
+}
+
+/// Whether the status bar says the list is hidden for want of room.
+fn says_widen(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find("status-list-hidden").is_some()
+    })
+    .unwrap()
+}
+
+/// Left out because the window is too narrow, the list's place is not selected in the rail. A
+/// place clicked is selected, its list still left out (the page keeps its room), and the status
+/// bar says why; the shortcut does the same and hides it again; widened, the list shows.
 #[gpui_kit::test]
-fn a_place_clicked_in_a_narrow_window_shows_its_list(cx: &mut TestAppContext) {
+fn a_place_clicked_in_a_narrow_window_is_selected_and_the_page_keeps_its_room(cx: &mut TestAppContext) {
     let (_dir, window, _) = open_items(&[1])(cx);
     cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(1000.0), Pixels::from(900.0)));
     assert!(!panel_shown(cx, window, "inbox-panel"), "too narrow for the list");
     assert_eq!(
         rail_selected(cx, window),
-        [""; 0],
+        NO_PLACE,
         "nothing selected while it is left out"
     );
+    assert!(!says_widen(cx, window), "nothing asked, nothing said");
 
     click(cx, window, "place-agents");
-    assert!(
-        panel_shown(cx, window, "agents-panel"),
-        "the place clicked shows its list"
-    );
-    assert_eq!(rail_selected(cx, window), ["place-agents"]);
-    cx.update_window(window, |_, window, _| {
-        assert!(window.try_find(margin()).is_some(), "the margin stays");
-    })
-    .unwrap();
+    assert!(!panel_shown(cx, window, "agents-panel"), "still no room for the list");
+    assert_eq!(rail_selected(cx, window), ["place-agents"], "the place clicked");
+    assert!(says_widen(cx, window), "the status bar says why the list is hidden");
+    assert_page_intact(cx, window, "a place clicked");
 
-    // Hidden by its shortcut, and back by it.
+    // The shortcut leaves it, and asks for it again.
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
-    assert!(!panel_shown(cx, window, "agents-panel"), "the shortcut hides it");
-    assert_eq!(rail_selected(cx, window), [""; 0]);
+    assert_eq!(rail_selected(cx, window), NO_PLACE, "the shortcut hides it");
+    assert!(!says_widen(cx, window));
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
-    assert!(panel_shown(cx, window, "agents-panel"), "the shortcut shows it again");
     assert_eq!(rail_selected(cx, window), ["place-agents"]);
+    assert!(says_widen(cx, window));
+    assert_page_intact(cx, window, "the shortcut");
+
+    cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(1500.0), Pixels::from(900.0)));
+    assert!(panel_shown(cx, window, "agents-panel"), "widened, the list shows");
+    assert_eq!(rail_selected(cx, window), ["place-agents"]);
+    assert!(!says_widen(cx, window), "nothing to say once it shows");
+}
+
+/// In a narrow window with no page open, the list shows; going through places and opening an
+/// item from the list leaves the list out for the page, as before anything was clicked.
+#[gpui_kit::test]
+fn places_clicked_in_a_narrow_window_leave_the_list_out_for_an_item(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(linked_details());
+    write_agents(&dir, &[]);
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(1000.0), Pixels::from(900.0)));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, "place-agents");
+    assert!(panel_shown(cx, window, "agents-panel"), "no page: room for the list");
+    click(cx, window, "place-inbox");
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find(margin()).is_some());
+    assert!(
+        !panel_shown(cx, window, "inbox-panel"),
+        "the list gives way to the page"
+    );
+    assert_eq!(rail_selected(cx, window), NO_PLACE);
+    assert!(!says_widen(cx, window), "nothing was asked while it showed");
+    assert_page_intact(cx, window, "an item opened");
 }
 
 #[gpui_kit::test]

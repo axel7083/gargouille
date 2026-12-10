@@ -898,6 +898,8 @@ window.restore:
   en: Restore
 window.close:
   en: Close
+status.list_hidden:
+  en: Widen the window to show the list
 status.connecting:
   en: Connecting…
 status.no_sources:

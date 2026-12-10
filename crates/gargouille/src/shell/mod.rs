@@ -1476,8 +1476,6 @@ impl Shell {
         }
     }
 
-    /// Where an item's conversation starts: the composer in the middle of the column, what the
-    /// agent reads above it (each removable), things to ask under it.
     /// An item tab's column: its conversation, or where one starts. Its brief, when the model
     /// wrote one, leads the timeline: the conversation's first row, or above where it starts,
     /// scrolling with it.
@@ -1498,6 +1496,8 @@ impl Shell {
         }
     }
 
+    /// Where an item's conversation starts: the composer in the middle of the column, what the
+    /// agent reads above it (each removable), things to ask under it.
     fn render_start(&self, tab: &ItemTab, cx: &mut Context<Self>) -> ConversationStart {
         let engine = Arc::clone(self.bridge.read(cx).engine());
         let name = engine.reference(&tab.key);

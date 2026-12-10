@@ -388,7 +388,9 @@ fn mergeability(
         // GitLab writes its template's message when none is given; the API does not show it.
         messages: Vec::new(),
         delete_branch: Some(delete_branch),
-        can_push: request.user.as_ref().map(|user| user.can_merge),
+        // `user.can_merge` is the target branch's merge right, not running its pipelines: a
+        // developer who may not merge into a protected branch still runs them. Not said here.
+        can_push: None,
     }
 }
 
@@ -424,11 +426,7 @@ pub(crate) async fn live_checks(
     let mut checks = checks.to_vec();
     let mut read = false;
     for check in &mut checks {
-        let Some(id) = check
-            .run_id
-            .as_deref()
-            .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
-        else {
+        let Some(id) = check.run_id.as_deref().filter(|id| gargouille_source::is_number(id)) else {
             continue;
         };
         if check.status == CheckStatus::Completed {

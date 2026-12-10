@@ -2,8 +2,7 @@
 //! where it can, GraphQL for what REST cannot (ready for review, auto-merge).
 
 use gargouille_model::{
-    Action, CheckConclusion, CheckStatus, Item, ItemKey, ItemRef, ItemState, LineComment, MergeMethod, MergeStatus,
-    Relation, Section, Side, Verdict,
+    Action, Item, ItemKey, ItemRef, ItemState, LineComment, MergeMethod, MergeStatus, Relation, Section, Side, Verdict,
 };
 use gargouille_source::http::{Method, Request, Response};
 use gargouille_source::{Error, Receipt, Result, Target};
@@ -85,55 +84,12 @@ pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
             head: None,
         }),
     );
-    let mut runs: Vec<&str> = Vec::new();
-    for section in sections {
-        let Section::Checks(checks) = section else { continue };
-        for check in checks {
-            let failed = check.status == CheckStatus::Completed
-                && matches!(
-                    check.conclusion,
-                    Some(CheckConclusion::Failure | CheckConclusion::TimedOut | CheckConclusion::Cancelled)
-                );
-            if let Some(run) = check.run_id.as_deref().filter(|run| failed && !runs.contains(run)) {
-                runs.push(run);
-            }
-        }
-    }
-    actions.extend(
-        runs.into_iter()
-            .map(|run| Action::RerunFailed { run_id: run.to_owned() }),
-    );
+    let (failed, each) = gargouille_model::reruns(sections);
+    actions.extend(failed);
     if merge.and_then(|merge| merge.can_push) != Some(false) {
-        for rerun in reruns(sections) {
-            if !actions.contains(&rerun) {
-                actions.push(rerun);
-            }
-        }
+        actions.extend(each);
     }
     actions
-}
-
-/// Each ended Actions check of `sections` run again: its job, else its whole run.
-fn reruns(sections: &[Section]) -> impl Iterator<Item = Action> + '_ {
-    sections
-        .iter()
-        .filter_map(|section| match section {
-            Section::Checks(checks) => Some(checks),
-            _ => None,
-        })
-        .flatten()
-        .filter(|check| check.status == CheckStatus::Completed)
-        .filter_map(|check| {
-            Some(Action::Rerun {
-                run_id: check.run_id.clone()?,
-                job_id: check.job_id.clone(),
-            })
-        })
-}
-
-/// Whether `id` is an Actions run's or job's: a number.
-fn is_id(id: &str) -> bool {
-    !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())
 }
 
 /// The changes `sections` link as closing the item.
@@ -204,7 +160,7 @@ pub(crate) async fn perform(connector: &GitHubConnector, target: &Target, action
             .await?
         }
         Action::RerunFailed { run_id } => {
-            if !is_id(run_id) {
+            if !gargouille_source::is_number(run_id) {
                 return Err(Error::Other(format!("not an Actions run: {run_id:?}")));
             }
             send(
@@ -215,8 +171,8 @@ pub(crate) async fn perform(connector: &GitHubConnector, target: &Target, action
         }
         Action::Rerun { run_id, job_id } => {
             let path = match job_id {
-                Some(job) if is_id(job) => format!("{repo}/actions/jobs/{job}/rerun"),
-                None if is_id(run_id) => format!("{repo}/actions/runs/{run_id}/rerun"),
+                Some(job) if gargouille_source::is_number(job) => format!("{repo}/actions/jobs/{job}/rerun"),
+                None if gargouille_source::is_number(run_id) => format!("{repo}/actions/runs/{run_id}/rerun"),
                 _ => return Err(Error::Other(format!("not an Actions job or run: {run_id:?}"))),
             };
             send(connector, Request::new(Method::Post, path)).await?

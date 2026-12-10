@@ -542,6 +542,13 @@ pub struct Receipt {
     pub quota: Option<Quota>,
 }
 
+/// Whether `id` (a run's, a job's, a pipeline's), taken from what a source said, may go into an
+/// endpoint's path: digits only, at least one.
+#[must_use]
+pub fn is_number(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())
+}
+
 /// Whether `path` (`acme/widget`, `group/sub/project`), taken from untrusted text, may go into
 /// an endpoint's path: `segments` segments, each of letters, digits, `-`, `_` and `.`, none empty
 /// nor `.` or `..` (no escape either: `%` is no such character).

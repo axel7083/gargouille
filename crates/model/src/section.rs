@@ -364,9 +364,110 @@ pub struct Fact {
     pub value: String,
 }
 
+impl Check {
+    /// Whether it ended failing: failed, timed out or cancelled.
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        self.status == CheckStatus::Completed
+            && matches!(
+                self.conclusion,
+                Some(CheckConclusion::Failure | CheckConclusion::TimedOut | CheckConclusion::Cancelled)
+            )
+    }
+
+    /// Running it again: its job, else its whole run; `None` without a run (a commit status).
+    #[must_use]
+    pub fn rerun(&self) -> Option<crate::Action> {
+        Some(crate::Action::Rerun {
+            run_id: self.run_id.clone()?,
+            job_id: self.job_id.clone(),
+        })
+    }
+
+    /// Running its run's failed jobs again; `None` without a run.
+    #[must_use]
+    pub fn rerun_failed(&self) -> Option<crate::Action> {
+        Some(crate::Action::RerunFailed {
+            run_id: self.run_id.clone()?,
+        })
+    }
+}
+
+/// Whether every check of `checks` in run `run` has ended: a run's jobs run again once it has.
+#[must_use]
+pub fn run_ended(checks: &[Check], run: &str) -> bool {
+    checks
+        .iter()
+        .filter(|check| check.run_id.as_deref() == Some(run))
+        .all(|check| check.status == CheckStatus::Completed)
+}
+
+/// What a source may offer to run again among `sections`' checks, once each, nothing of a run
+/// still running: each failed run's failed jobs, then each check (its job, else its run).
+#[must_use]
+pub fn reruns(sections: &[Section]) -> (Vec<crate::Action>, Vec<crate::Action>) {
+    let (mut failed, mut each) = (Vec::new(), Vec::new());
+    for section in sections {
+        let Section::Checks(checks) = section else { continue };
+        let ended = |check: &&Check| check.run_id.as_deref().is_some_and(|run| run_ended(checks, run));
+        for check in checks.iter().filter(ended) {
+            if let Some(action) = check
+                .rerun_failed()
+                .filter(|action| check.failed() && !failed.contains(action))
+            {
+                failed.push(action);
+            }
+            if let Some(action) = check.rerun().filter(|action| !each.contains(action)) {
+                each.push(action);
+            }
+        }
+    }
+    (failed, each)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_is_run_again_once_it_ended_each_once() {
+        let check = |run: Option<&str>, job: Option<&str>, status, conclusion| Check {
+            name: "c".into(),
+            status,
+            conclusion,
+            url: None,
+            run_id: run.map(Into::into),
+            job_id: job.map(Into::into),
+            started_at: None,
+            completed_at: None,
+            steps: Vec::new(),
+        };
+        let done = CheckStatus::Completed;
+        let sections = [Section::Checks(vec![
+            check(Some("1"), Some("11"), done, Some(CheckConclusion::Failure)),
+            check(Some("1"), Some("12"), CheckStatus::InProgress, None),
+            check(Some("2"), None, done, Some(CheckConclusion::TimedOut)),
+            check(Some("2"), None, done, Some(CheckConclusion::Failure)),
+            check(Some("3"), Some("31"), done, Some(CheckConclusion::Success)),
+            check(None, None, done, Some(CheckConclusion::Failure)),
+        ])];
+        let (failed, each) = reruns(&sections);
+        assert_eq!(failed, [crate::Action::RerunFailed { run_id: "2".into() }]);
+        assert_eq!(
+            each,
+            [
+                crate::Action::Rerun {
+                    run_id: "2".into(),
+                    job_id: None
+                },
+                crate::Action::Rerun {
+                    run_id: "3".into(),
+                    job_id: Some("31".into())
+                },
+            ],
+            "run 1 still runs; a commit status has no run"
+        );
+    }
 
     #[test]
     fn sections_serialize_with_their_name() {

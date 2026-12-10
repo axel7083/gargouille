@@ -1545,8 +1545,14 @@ fn an_ended_actions_check_is_offered_to_run_again_by_who_may_push() {
     };
     assert_eq!(
         reruns(std::slice::from_ref(&checks)),
-        [rerun("900", Some("31")), rerun("900", Some("32")), rerun("901", None)],
-        "a job, else its run; not while it runs, not a commit status"
+        [rerun("901", None)],
+        "a job, else its run; nothing of a run still running (GitHub refuses), not a commit status"
+    );
+    assert!(
+        !connector
+            .actions(item, std::slice::from_ref(&checks))
+            .contains(&Action::RerunFailed { run_id: "900".into() }),
+        "nor its failed jobs"
     );
     let mut sections = checks_and_merge(MergeStatus::Clean, false, false);
     if let Section::Merge(merge) = &mut sections[0] {
@@ -1591,6 +1597,14 @@ fn the_merge_box_says_whether_the_user_may_push() {
     };
     assert_eq!(merge_box_of(base(false), "[]", &graphql).can_push, Some(false));
     assert_eq!(merge_box_of(base(true), "[]", &graphql).can_push, Some(true));
+
+    // A write token of its own may be another account's: what the read one may do says nothing.
+    let (connector, read, _) = connector();
+    let connector = connector.write_token_apart();
+    assert_eq!(
+        merge_box_read(&connector, &read, base(false), "[]", &graphql).can_push,
+        None
+    );
 }
 
 fn on_pull(key: ItemKey) -> Target {
@@ -2861,6 +2875,17 @@ fn a_review_is_asked_of_a_person_or_a_team() {
 /// Pull request 12's merge box with `changes` to its recorded fields, `reviews` and `graphql`.
 fn merge_box_of(changes: serde_json::Value, reviews: &str, graphql: &str) -> gargouille_model::Mergeability {
     let (connector, read, _) = connector();
+    merge_box_read(&connector, &read, changes, reviews, graphql)
+}
+
+/// [`merge_box_of`], read by `connector` through `read`.
+fn merge_box_read(
+    connector: &GitHubConnector,
+    read: &Replay,
+    changes: serde_json::Value,
+    reviews: &str,
+    graphql: &str,
+) -> gargouille_model::Mergeability {
     let mut answer: serde_json::Value = serde_json::from_str(fixture!("pull-12.json")).unwrap();
     let serde_json::Value::Object(changes) = changes else {
         panic!("the changed fields, as an object");
@@ -2868,7 +2893,7 @@ fn merge_box_of(changes: serde_json::Value, reviews: &str, graphql: &str) -> gar
     for (field, value) in changes {
         answer[field] = value;
     }
-    pull_request_routes_of(&read, &answer.to_string(), reviews, graphql);
+    pull_request_routes_of(read, &answer.to_string(), reviews, graphql);
     let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&pull(12), None)).unwrap() else {
         panic!("details are always read");
     };

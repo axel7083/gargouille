@@ -1854,7 +1854,7 @@ fn merge_box_of(changes: serde_json::Value, project: &str, more: impl Fn(&Replay
 }
 
 #[test]
-fn the_merge_box_says_whether_the_user_may_push() {
+fn who_may_not_merge_may_still_run_the_pipeline_again() {
     let project = r#"{"squash_option": "default_off"}"#;
     let approvals = |read: &Replay| {
         read.on(
@@ -1866,10 +1866,18 @@ fn the_merge_box_says_whether_the_user_may_push() {
             ),
         );
     };
-    let may = |user: serde_json::Value| merge_box_of(serde_json::json!({ "user": user }), project, approvals).can_push;
-    assert_eq!(may(serde_json::json!({"can_merge": true})), Some(true));
-    assert_eq!(may(serde_json::json!({"can_merge": false})), Some(false));
-    assert_eq!(may(serde_json::Value::Null), None, "not said");
+    // Merging the target branch is another right than running pipelines: a developer may not
+    // merge into a protected main, yet runs its pipelines. GitLab's merge request does not say.
+    let merge = merge_box_of(serde_json::json!({ "user": {"can_merge": false} }), project, approvals);
+    assert_eq!(merge.can_push, None);
+    let (connector, _, _) = connector();
+    let open = an_item(request(12), ItemType::MergeRequest, ItemState::Open);
+    let mut sections = merge_box(MergeStatus::Behind, false, false);
+    sections[0] = Section::Merge(merge);
+    assert!(
+        connector.actions(&open, &sections).contains(&rerun("700", None)),
+        "who may not merge still runs the pipeline again"
+    );
 }
 
 #[test]

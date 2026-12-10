@@ -1,8 +1,7 @@
 //! What a click may do on a merge request or an issue, and doing it with the write token.
 
 use gargouille_model::{
-    Action, CheckConclusion, CheckStatus, Item, ItemKey, ItemRef, ItemState, ItemType, MergeMethod, MergeStatus,
-    Relation, Section, Verdict,
+    Action, Item, ItemKey, ItemRef, ItemState, ItemType, MergeMethod, MergeStatus, Relation, Section, Verdict,
 };
 use gargouille_source::http::{Method, Request};
 use gargouille_source::{Error, Receipt, Result, Target};
@@ -86,55 +85,12 @@ pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
         comments: Vec::new(),
         head: None,
     }));
-    let mut runs: Vec<&str> = Vec::new();
-    for section in sections {
-        let Section::Checks(checks) = section else { continue };
-        for check in checks {
-            let failed = check.status == CheckStatus::Completed
-                && matches!(
-                    check.conclusion,
-                    Some(CheckConclusion::Failure | CheckConclusion::TimedOut | CheckConclusion::Cancelled)
-                );
-            if let Some(run) = check.run_id.as_deref().filter(|run| failed && !runs.contains(run)) {
-                runs.push(run);
-            }
-        }
-    }
-    actions.extend(
-        runs.into_iter()
-            .map(|run| Action::RerunFailed { run_id: run.to_owned() }),
-    );
+    let (failed, each) = gargouille_model::reruns(sections);
+    actions.extend(failed);
     if merge.and_then(|merge| merge.can_push) != Some(false) {
-        for rerun in reruns(sections) {
-            if !actions.contains(&rerun) {
-                actions.push(rerun);
-            }
-        }
+        actions.extend(each);
     }
     actions
-}
-
-/// Each ended pipeline (or job) of `sections` run again.
-fn reruns(sections: &[Section]) -> impl Iterator<Item = Action> + '_ {
-    sections
-        .iter()
-        .filter_map(|section| match section {
-            Section::Checks(checks) => Some(checks),
-            _ => None,
-        })
-        .flatten()
-        .filter(|check| check.status == CheckStatus::Completed)
-        .filter_map(|check| {
-            Some(Action::Rerun {
-                run_id: check.run_id.clone()?,
-                job_id: check.job_id.clone(),
-            })
-        })
-}
-
-/// Whether `id` is a pipeline's or a job's: a number.
-fn is_id(id: &str) -> bool {
-    !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())
 }
 
 /// The request running pipeline `run` of merge request `item` (its API path) of `project` again
@@ -232,16 +188,21 @@ pub(crate) async fn perform(connector: &GitLabConnector, target: &Target, action
         }
         Action::UpdateBranch { rebase: true } => Request::new(Method::Put, change("rebase")?),
         Action::RerunFailed { run_id } => {
-            if !is_id(run_id) {
+            if !gargouille_source::is_number(run_id) {
                 return Err(Error::Other(format!("not a pipeline: {run_id:?}")));
             }
             Request::new(Method::Post, format!("{project}/pipelines/{run_id}/retry"))
         }
         Action::Rerun { run_id, job_id } => match job_id {
-            Some(job) if is_id(job) => Request::new(Method::Post, format!("{project}/jobs/{job}/retry")),
-            None if is_id(run_id) && noun == "merge_requests" => run_again(connector, &project, &item, run_id).await?,
-            None if is_id(run_id) => return Err(Error::Unsupported),
-            _ => return Err(Error::Other(format!("not a pipeline or a job: {run_id:?}"))),
+            Some(job) if gargouille_source::is_number(job) => {
+                Request::new(Method::Post, format!("{project}/jobs/{job}/retry"))
+            }
+            None if gargouille_source::is_number(run_id) && noun == "merge_requests" => {
+                run_again(connector, &project, &item, run_id).await?
+            }
+            None if gargouille_source::is_number(run_id) => return Err(Error::Unsupported),
+            Some(job) => return Err(Error::Other(format!("not a job: {job:?}"))),
+            None => return Err(Error::Other(format!("not a pipeline: {run_id:?}"))),
         },
         Action::AssignToMe => assign_me(connector, &item).await?,
         Action::Close { with } => {

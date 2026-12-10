@@ -1,4 +1,5 @@
-//! Details read in the background (#298): the open items that need the user have their details
+//! Details read in the background (#298): the open items of the inbox that need the user (an
+//! event feed's, #418) have their details
 //! (state, changes, mergeability, reviews, checks) read on each sync round they changed, and
 //! again as often as their kind asks ([`Connector::refresh_every`]: a pull request's checks every
 //! ten minutes), so that the inbox, the attention rules and briefs see them as they are.
@@ -212,7 +213,7 @@ pub(crate) async fn round(shared: &Shared, now: Instant) {
 
 /// The items to read, by connection, the newest first, [`MAX_PER_ROUND`] at most each.
 async fn due(shared: &Shared, now: Instant) -> Result<Vec<(Arc<dyn Connector>, Vec<Item>)>> {
-    let (entries, known) = inbox::entries(shared).await?;
+    let (entries, known) = inbox::event_entries(shared).await?;
     let mut open: Vec<Item> = inbox::merge(entries, &known)
         .into_iter()
         .filter(|row| {

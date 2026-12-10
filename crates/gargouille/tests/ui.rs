@@ -105,11 +105,13 @@ impl SourceKind for FakeKind {
                 id: "notifications",
                 label: "Notifications",
                 board: false,
+                event: true,
             },
             FeedKind {
                 id: "board",
                 label: "A board",
                 board: true,
+                event: false,
             },
         ]
     }
@@ -5917,6 +5919,14 @@ fn a_feed_added_in_the_settings_is_saved_with_its_settings(cx: &mut TestAppConte
     assert!(written.contains("id = \"team-inbox\""), "{written}");
     assert!(written.contains("name = \"Team inbox\""), "{written}");
     assert!(written.contains("days = 7"), "a number: {written}");
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            said(window, child_of("feed-team-inbox", "description"))
+                .is_some_and(|said| said.ends_with(" · In the inbox")),
+            "where it goes"
+        );
+    })
+    .unwrap();
     cx.run_until_parked();
     assert_ne!(engine_of(cx, &workspace), before, "the main window reads the new feed");
 }
@@ -5966,14 +5976,35 @@ fn an_issue_search_is_added_with_its_query_and_says_what_it_reads(cx: &mut TestA
 
     click(cx, window, "add-feed");
     wait_until(cx, window, |window, _| window.try_find("feed-name").is_some());
-    // The third of GitHub's feeds: the search.
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said(window, child_of("feed-goes-field", "description")).as_deref(),
+            Some("In the inbox: the tray and notifications tell you."),
+            "the notifications first"
+        );
+    })
+    .unwrap();
+    // A list for views: GitHub's board and search.
+    click(cx, window, gpui_kit::ElementId::from(("feed-goes", 1usize)));
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said(window, child_of("feed-goes-field", "description")).as_deref(),
+            Some("Shown in Views, never in the inbox.")
+        );
+        assert!(
+            window.try_find("feed-option-days").is_none(),
+            "the notifications' setting goes"
+        );
+    })
+    .unwrap();
+    // The second of the lists: the search.
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click("feed-kind", cx);
     })
     .unwrap();
     cx.run_until_parked();
-    for key in ["down", "down", "enter"] {
+    for key in ["down", "enter"] {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             window.press(key, cx);
@@ -5986,10 +6017,6 @@ fn an_issue_search_is_added_with_its_query_and_says_what_it_reads(cx: &mut TestA
         assert_eq!(
             said(window, child_of("feed-option-search-field", "label")).as_deref(),
             Some("Search")
-        );
-        assert!(
-            window.try_find("feed-option-days").is_none(),
-            "the notifications' setting goes"
         );
     })
     .unwrap();
@@ -6004,7 +6031,8 @@ fn an_issue_search_is_added_with_its_query_and_says_what_it_reads(cx: &mut TestA
     cx.update_window(window, |_, window, _| {
         assert_eq!(
             said(window, child_of("feed-mine", "description")).as_deref(),
-            Some("Issues matching is:open assignee:@me")
+            Some("Issues matching is:open assignee:@me · In Views"),
+            "where it goes"
         );
     })
     .unwrap();
@@ -12560,4 +12588,42 @@ fn finish_review_offers_only_the_verdicts_its_source_does(cx: &mut TestAppContex
     });
     // The fake source offers an approval only.
     assert_eq!(verdicts, ["Approve"]);
+}
+
+/// What a view row's menu offers: the inbox's moves only for an item the inbox holds (#418).
+#[gpui_kit::test]
+fn a_view_row_of_an_item_no_event_brings_offers_no_inbox_move(cx: &mut TestAppContext) {
+    let dir = TempDir::new();
+    let (window, _) = open_workspace(cx, setup(&dir, &views_fake(), SOURCES_WITH_BOARD));
+    // The inbox holds what the notifications brought.
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, "place-views");
+    let menu_of = |cx: &mut TestAppContext, number: u64| {
+        cx.update_window(window, |_, window, cx| {
+            window.press("escape", cx);
+            window.render_frame(cx);
+            window.right_click(view_row(number), cx);
+        })
+        .unwrap();
+        wait_until(cx, window, |window, _| {
+            open_menu(window).iter().any(|item| item == "Mark done")
+        });
+        cx.update_window(window, |_, window, _| open_menu(window)).unwrap()
+    };
+    click(cx, window, view_entry("review_requests"));
+    wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
+    assert_eq!(
+        menu_of(cx, 1),
+        ["Open", "Move to Later", "Mark done"],
+        "in the inbox through its notification"
+    );
+
+    click(cx, window, view_entry("board-roadmap"));
+    show_as_list(cx, window);
+    wait_until(cx, window, |window, _| window.try_find(view_row(10)).is_some());
+    assert_eq!(
+        menu_of(cx, 10),
+        ["Open", "Mark done"],
+        "only on the board: in no inbox group"
+    );
 }

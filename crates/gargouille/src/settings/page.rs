@@ -531,10 +531,23 @@ impl SettingsPageView {
             let rows = feeds
                 .into_iter()
                 .fold(ItemGroup::new("feeds", text("settings.feeds")), |group, feed| {
-                    let label = kinds
-                        .iter()
-                        .find(|kind| kind.id == feed.kind)
-                        .map_or(feed.kind.as_str(), |kind| kind.label);
+                    let known = kinds.iter().find(|kind| kind.id == feed.kind);
+                    let label = known.map_or(feed.kind.as_str(), |kind| kind.label);
+                    // Where it goes: the inbox, or views only (#418).
+                    let about = match known {
+                        Some(kind) => rust_i18n::t!(
+                            "settings.feed.about.goes",
+                            about = feed_about(feed, label),
+                            goes = text(if kind.event {
+                                "settings.feed.goes.events.short"
+                            } else {
+                                "settings.feed.goes.list.short"
+                            })
+                        )
+                        .into_owned()
+                        .into(),
+                        None => feed_about(feed, label),
+                    };
                     let name = feed_name(feed);
                     let row = Item::new(eid("feed", &feed.id)).size(ItemSize::Sm).title(name.clone());
                     let row = match errors.get(&feed.id) {
@@ -543,7 +556,7 @@ impl SettingsPageView {
                             error.clone().into(),
                             cx,
                         )),
-                        None => row.description(feed_about(feed, label)),
+                        None => row.description(about),
                     };
                     let menu = {
                         let (settings, feed) = (self.settings.clone(), feed.id.clone());

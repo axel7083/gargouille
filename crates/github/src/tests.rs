@@ -3303,3 +3303,15 @@ mod review {
         ));
     }
 }
+
+#[test]
+fn only_the_notifications_are_an_event_feed() {
+    use gargouille_source::SourceKind as _;
+    let events: Vec<&str> = GitHub
+        .feed_kinds()
+        .iter()
+        .filter(|kind| kind.event)
+        .map(|kind| kind.id)
+        .collect();
+    assert_eq!(events, ["notifications"], "searches and boards feed views only");
+}

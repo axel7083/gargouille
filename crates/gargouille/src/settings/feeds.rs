@@ -1,14 +1,14 @@
-//! Adding a feed to a connection, in a dialog: what to read, its name, and the kind's own
-//! settings.
+//! Adding a feed to a connection, in a dialog: where it goes (the notifications, for the inbox,
+//! or a list for views, #418), what to read, its name, and the kind's own settings.
 
 use std::sync::Arc;
 
 use gargouille_engine::{NewFeed, SourcesFile};
-use gargouille_source::{ConnectionConfig, SourceKind};
+use gargouille_source::{ConnectionConfig, FeedKind, SourceKind};
 use gargouille_ui::tokens::Space;
 use gargouille_ui::{
     Dialog, Field, IndexPath, Input, InputState, SearchableListItem, SearchableVec, Select, SelectEvent, SelectState,
-    close_dialog, open_dialog,
+    Toggle, ToggleGroup, close_dialog, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, WeakEntity, Window};
@@ -92,6 +92,8 @@ struct FeedForm {
     settings: WeakEntity<Settings>,
     setup: Arc<Setup>,
     connection: ConnectionConfig,
+    /// Where the feed goes: the inbox (an event feed) or views (a list feed).
+    events: bool,
     kind: Entity<SelectState<SearchableVec<Choice>>>,
     name: Entity<InputState>,
     /// The kind's settings, in the order it declares them.
@@ -105,6 +107,29 @@ struct FeedForm {
 impl FeedForm {
     fn source_kind(&self) -> Option<&Arc<dyn SourceKind>> {
         self.setup.kind(&self.connection.kind)
+    }
+
+    /// The connection's kinds of feed that go where `events` says.
+    fn kinds(&self, events: bool) -> Vec<&'static FeedKind> {
+        self.source_kind()
+            .map_or(&[][..], |kind| kind.feed_kinds())
+            .iter()
+            .filter(|kind| kind.event == events)
+            .collect()
+    }
+
+    /// The feed goes to the inbox (`events`) or to views: what to read is chosen among those.
+    fn set_events(&mut self, events: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if events == self.events {
+            return;
+        }
+        self.events = events;
+        let choices = choices(&self.kinds(events));
+        self.kind.update(cx, |kind, cx| {
+            kind.set_items(SearchableVec::new(choices), window, cx);
+            kind.set_selected_index(Some(IndexPath::new(0)), window, cx);
+        });
+        self.kind_changed(window, cx);
     }
 
     fn selected_kind(&self, cx: &App) -> Option<SharedString> {
@@ -187,16 +212,11 @@ pub fn add_feed(settings: &Entity<Settings>, id: &str, window: &mut Window, cx: 
         (Arc::clone(settings.setup()), settings.connection(id).cloned(), login)
     };
     let Some(connection) = connection else { return };
-    let kinds: Vec<Choice> = setup
-        .kind(&connection.kind)
-        .map_or(&[][..], |kind| kind.feed_kinds())
-        .iter()
-        .map(|feed| Choice {
-            value: feed.id.into(),
-            title: feed.label.into(),
-        })
-        .collect();
-    let kind = cx.new(|cx| SelectState::new(SearchableVec::new(kinds), Some(IndexPath::new(0)), window, cx));
+    let all = setup.kind(&connection.kind).map_or(&[][..], |kind| kind.feed_kinds());
+    // The notifications first, when the kind has some.
+    let events = all.iter().any(|kind| kind.event);
+    let kinds: Vec<&FeedKind> = all.iter().filter(|kind| kind.event == events).collect();
+    let kind = cx.new(|cx| SelectState::new(SearchableVec::new(choices(&kinds)), Some(IndexPath::new(0)), window, cx));
     let name = cx.new(|cx| InputState::new(window, cx));
     let host = host(&connection.url);
     let form = cx.new(|cx| {
@@ -213,6 +233,7 @@ pub fn add_feed(settings: &Entity<Settings>, id: &str, window: &mut Window, cx: 
             settings: settings.downgrade(),
             setup,
             connection,
+            events,
             kind: kind.clone(),
             name,
             options: Vec::new(),
@@ -249,6 +270,47 @@ pub fn add_feed(settings: &Entity<Settings>, id: &str, window: &mut Window, cx: 
     kind.update(cx, |kind, cx| kind.focus(window, cx));
 }
 
+/// The choices of what to read among `kinds`: each one's label, by its id.
+fn choices(kinds: &[&FeedKind]) -> Vec<Choice> {
+    kinds
+        .iter()
+        .map(|feed| Choice {
+            value: feed.id.into(),
+            title: feed.label.into(),
+        })
+        .collect()
+}
+
+/// Where the feed goes, side by side: the notifications (the inbox) or a list for views; one
+/// the connection's kind has no feed of cannot be chosen.
+fn goes_toggles(form: &Entity<FeedForm>, state: &FeedForm) -> ToggleGroup {
+    [(true, "settings.feed.goes.events"), (false, "settings.feed.goes.list")]
+        .into_iter()
+        .enumerate()
+        .fold(
+            ToggleGroup::new("feed-goes", text("settings.feed.goes"))
+                .single(true)
+                .segmented(true)
+                .outline(true)
+                .on_click({
+                    let form = form.clone();
+                    move |pressed: &Vec<bool>, window, cx| {
+                        if let Some(at) = pressed.iter().position(|pressed| *pressed) {
+                            form.update(cx, |form, cx| form.set_events(at == 0, window, cx));
+                        }
+                        window.refresh();
+                    }
+                }),
+            |group, (index, (events, label))| {
+                group.child(
+                    Toggle::new(("feed-goes", index), text(label))
+                        .checked(state.events == events)
+                        .disabled(state.kinds(events).is_empty()),
+                )
+            },
+        )
+}
+
 /// The dialog's fields.
 fn render_form(form: &Entity<FeedForm>, cx: &App) -> AnyElement {
     let state = form.read(cx);
@@ -283,8 +345,18 @@ fn render_form(form: &Entity<FeedForm>, cx: &App) -> AnyElement {
         .filter(|(option, _)| !side_by_side || !SIDE_BY_SIDE.contains(option))
         .map(|(option, input)| option_field(option, input))
         .collect();
+    let goes = text(if state.events {
+        "settings.feed.goes.events.description"
+    } else {
+        "settings.feed.goes.list.description"
+    });
     column()
         .gap(Space::Lg)
+        .child(
+            Field::new("feed-goes-field", text("settings.feed.goes"))
+                .description(goes)
+                .control(goes_toggles(form, state)),
+        )
         .child(
             Field::new("feed-kind-field", text("settings.feed.kind")).control(Select::new(
                 "feed-kind",

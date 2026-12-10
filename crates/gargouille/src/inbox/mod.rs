@@ -485,21 +485,22 @@ impl InboxView {
             .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
             .context_menu(move |_, _| {
                 let (view, open) = (weak.clone(), menu_key.clone());
-                item_menu(&engine, menu_key.clone(), group, done, agent, move |_, cx| {
+                item_menu(&engine, menu_key.clone(), Some(group), done, agent, move |_, cx| {
                     let _ = view.update(cx, |view, cx| view.select(open.clone(), cx));
                 })
             })
     }
 }
 
-/// What can be done with `key`, in `group` and marked done or not (`done`), wherever it is
-/// shown: the inbox's row, and the item in a text ([`crate::live`]). Open does `open`; the moves
-/// to the other groups, named as the inbox names them (sorted by the agent: `agent`), Mark done
+/// What can be done with `key`, in inbox group `group` (`None`: the inbox does not hold it, a
+/// list's item in a view) and marked done or not (`done`), wherever it is shown: the inbox's row,
+/// a view's, and the item in a text ([`crate::live`]). Open does `open`; the moves to the other
+/// groups, only for an item the inbox holds, named as the inbox names them (sorted by the agent: `agent`), Mark done
 /// and Mark not done go through the engine, their result shown through the bridge.
 pub fn item_menu(
     engine: &Arc<Engine>,
     key: ItemKey,
-    group: Group,
+    group: Option<Group>,
     done: bool,
     agent: bool,
     open: impl Fn(&mut Window, &mut App) + 'static,
@@ -512,7 +513,7 @@ pub fn item_menu(
         )
         .separator();
     for (to, icon) in [(Group::NeedsMe, IconName::Bell), (Group::Later, IconName::Clock)] {
-        if moves(group, to, done) {
+        if group.is_some_and(|group| moves(group, to, done)) {
             let (engine, key) = (Arc::clone(engine), key.clone());
             let label = to.move_label(agent);
             menu = menu.item(MenuItem::new(label).icon(icon).on_click(move |_, window, cx| {

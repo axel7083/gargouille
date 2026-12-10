@@ -445,6 +445,29 @@ impl Shared {
             .map_err(Error::from)
     }
 
+    /// What kind of feed `feed` is, as its connection's kind declares it; `None` when its
+    /// connection or the kind is not known.
+    fn feed_kind(&self, feed: &gargouille_source::FeedConfig) -> Option<&'static gargouille_source::FeedKind> {
+        let connection = self
+            .sources
+            .connections
+            .iter()
+            .find(|connection| connection.id == feed.connection)?;
+        let kind = self.kinds.iter().find(|kind| kind.id() == connection.kind)?;
+        kind.feed_kinds().iter().find(|known| known.id == feed.kind)
+    }
+
+    /// The ids of the event feeds ([`FeedKind::event`](gargouille_source::FeedKind::event)):
+    /// those whose items reach the inbox, the tray, notifications and briefs.
+    fn event_feeds(&self) -> std::collections::HashSet<String> {
+        self.sources
+            .feeds
+            .iter()
+            .filter(|feed| self.feed_kind(feed).is_some_and(|kind| kind.event))
+            .map(|feed| feed.id.clone())
+            .collect()
+    }
+
     /// The configured connections' hosts, by kind: where a text's references may point.
     fn source_hosts(&self) -> Vec<SourceHost> {
         self.sources
@@ -602,18 +625,19 @@ impl Engine {
         })
     }
 
-    /// The inbox: every feed's entries merged per item, with the care the rules give them.
+    /// The inbox: the event feeds' entries merged per item, with the care the rules give them. A
+    /// list feed's items are in views only ([`FeedKind::event`](gargouille_source::FeedKind::event)).
     pub fn inbox(&self, query: InboxQuery) -> Handle<Vec<InboxRow>> {
         self.spawn(move |shared| Box::pin(async move { inbox::query(&shared, query).await }))
     }
 
-    /// The views, with how many items each keeps: the built-in ones, then each board feed's
-    /// ([`ViewId`]).
+    /// The views, with how many items each keeps: the built-in ones, then each list feed's, a
+    /// board's too ([`ViewId`]).
     pub fn views(&self) -> Handle<Vec<ViewInfo>> {
         self.spawn(move |shared| Box::pin(async move { views::list(&shared).await }))
     }
 
-    /// What view `id` keeps, in its order; a board's cards with their columns.
+    /// What view `id` keeps, in its order; a list's items, a board's cards with their columns.
     pub fn view(&self, id: ViewId) -> Handle<Vec<ViewRow>> {
         self.spawn(move |shared| Box::pin(async move { views::rows(&shared, id).await }))
     }

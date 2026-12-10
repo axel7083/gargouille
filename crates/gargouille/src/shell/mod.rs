@@ -1388,7 +1388,7 @@ impl Shell {
     /// lives; a board's menu at its end, showing it as a list or as its board.
     fn view_head(&self, head: DocumentHead, tab: &ViewTab, cx: &mut Context<Self>) -> DocumentHead {
         let parts: Vec<(AnyElement, SharedString)> = match &tab.id {
-            ViewId::Board(_) => {
+            ViewId::List(_) | ViewId::Board(_) => {
                 let feed = self
                     .bridge
                     .read(cx)
@@ -1412,7 +1412,7 @@ impl Shell {
                         SharedString::from(feed.connection.clone()),
                     ));
                 }
-                parts.push((IconName::LayoutDashboard.into_any_element(), about));
+                parts.push((crate::views::icon(&tab.id).into_any_element(), about));
                 parts
             }
             id => vec![
@@ -1685,6 +1685,7 @@ fn view_slug(id: &ViewId) -> &'static str {
         ViewId::ReviewRequests => "review_requests",
         ViewId::Authored => "authored",
         ViewId::Assigned => "assigned",
+        ViewId::List(_) => "list",
         ViewId::Board(_) => "board",
     }
 }

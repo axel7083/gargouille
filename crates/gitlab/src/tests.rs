@@ -2406,3 +2406,15 @@ mod review {
         );
     }
 }
+
+#[test]
+fn only_the_to_do_items_are_an_event_feed() {
+    use gargouille_source::SourceKind as _;
+    let events: Vec<&str> = GitLab
+        .feed_kinds()
+        .iter()
+        .filter(|kind| kind.event)
+        .map(|kind| kind.id)
+        .collect();
+    assert_eq!(events, ["todos"], "the assigned and created lists feed views only");
+}

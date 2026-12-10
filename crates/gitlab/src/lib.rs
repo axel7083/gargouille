@@ -102,26 +102,31 @@ impl SourceKind for GitLab {
                 id: feeds::TODOS,
                 label: "To-do items",
                 board: false,
+                event: true,
             },
             FeedKind {
                 id: feeds::REVIEW_REQUESTS,
                 label: "Merge requests to review",
                 board: false,
+                event: false,
             },
             FeedKind {
                 id: feeds::ASSIGNED_ISSUES,
                 label: "Issues assigned to you",
                 board: false,
+                event: false,
             },
             FeedKind {
                 id: feeds::ASSIGNED_MERGE_REQUESTS,
                 label: "Merge requests assigned to you",
                 board: false,
+                event: false,
             },
             FeedKind {
                 id: feeds::AUTHORED_MERGE_REQUESTS,
                 label: "Merge requests you opened",
                 board: false,
+                event: false,
             },
         ]
     }

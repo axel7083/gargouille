@@ -47,7 +47,7 @@ pub use gpui_kit::component::combobox::{ComboboxEvent, ComboboxState};
 pub use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 pub use gpui_kit::component::message_scroller::MessageScrollerState;
 pub use gpui_kit::component::searchable_list::{SearchableListDelegate, SearchableListItem, SearchableVec};
-pub use gpui_kit::component::select::{SelectEvent, SelectState};
+pub use gpui_kit::component::select::{SelectEvent, SelectGroup, SelectState};
 pub use island::{ISLAND_GROUP, Island};
 pub use items::{
     AgentState, AgentStatus, Author, BackgroundTask, BackgroundTasks, Brief, CheckRow, CheckState, Comment,

@@ -12,7 +12,7 @@ use super::Story;
 use crate::tokens::{ControlSize, Space, Width};
 use crate::{
     Button, ButtonVariant, Checkbox, Combobox, ComboboxState, Field, FieldRow, Form, FormSection, IconName, IndexPath,
-    Input, InputState, RadioGroup, SearchableVec, Select, SelectState, Switch, Textarea, TextareaState,
+    Input, InputState, RadioGroup, SearchableVec, Select, SelectGroup, SelectState, Switch, Textarea, TextareaState,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -70,6 +70,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "selects",
             size: size(rems(32.), rems(9.)),
             render: selects,
+        },
+        Story {
+            component: "Select",
+            name: "select-grouped",
+            size: size(rems(32.), rems(6.5)),
+            render: select_grouped,
         },
         Story {
             component: "Combobox",
@@ -220,6 +226,27 @@ fn selects(window: &mut Window, cx: &mut App) -> AnyElement {
         .child(Select::new("kind", &empty, "Kind").placeholder("Choose a kind"))
         .child(Select::new("kind-chosen", &chosen, "Kind"))
         .child(Select::new("kind-disabled", &chosen, "Kind").disabled(true))
+        .into_any_element()
+}
+
+/// Models grouped by their provider: nothing chosen, and a model of the second provider chosen.
+fn select_grouped(window: &mut Window, cx: &mut App) -> AnyElement {
+    let models = || {
+        SearchableVec::new(vec![
+            SelectGroup::new("Acme LiteLLM").items(["claude-haiku-5-5", "gpt-5.4-mini"]),
+            SelectGroup::new("Ollama").items(["qwen3", "llama4"]),
+        ])
+    };
+    let empty = window.use_keyed_state("models-empty", cx, |window, cx| {
+        SelectState::new(models(), None, window, cx).searchable(true)
+    });
+    let chosen = window.use_keyed_state("models-chosen", cx, |window, cx| {
+        SelectState::new(models(), Some(IndexPath::default().section(1)), window, cx).searchable(true)
+    });
+    column()
+        .w(Width::ListPane)
+        .child(Select::new("models", &empty, "Model").placeholder("Choose a model"))
+        .child(Select::new("models-chosen", &chosen, "Model"))
         .into_any_element()
 }
 

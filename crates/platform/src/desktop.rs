@@ -68,7 +68,8 @@ async fn tray_shown() -> bool {
     dbus.name_has_owner(name).await.unwrap_or(false)
 }
 
+/// macOS and Windows always show tray icons: nothing to ask.
 #[cfg(not(target_os = "linux"))]
-async fn tray_shown() -> bool {
-    true
+fn tray_shown() -> std::future::Ready<bool> {
+    std::future::ready(true)
 }

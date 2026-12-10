@@ -15,9 +15,11 @@ const COMMENTS: usize = 50;
 /// Description, facts, merge box (while open), reviewers and the approval rules still to meet,
 /// the head pipeline and the latest comments of merge request `iid` in `project`. With `me` (the
 /// user's username), the user's reviews are marked: theirs, or asked of them as a reviewer or an
-/// approver.
+/// approver. With `write` (a write token apart from the read one), whether the user may run its
+/// pipelines is that token's account's access, read with it.
 pub(crate) async fn merge_request(
     transport: &dyn Transport,
+    write: Option<&dyn Transport>,
     project: &str,
     iid: u64,
     me: Option<&str>,
@@ -47,11 +49,18 @@ pub(crate) async fn merge_request(
         .is_some_and(|author| me.is_some_and(|me| me.eq_ignore_ascii_case(&author.username)));
     let shown_reviews = reviews(reviewers, rules, &notes, me, by_me);
     if request.state == "opened" {
-        let (approvals, in_train) = futures::try_join!(
+        let (approvals, in_train, can_push) = futures::try_join!(
             approvals(transport, &base, &request),
             in_train(transport, &project, iid, &settings),
+            async {
+                Ok(match write {
+                    None => can_push(settings.permissions.as_ref()),
+                    Some(write) => write_access(write, &project).await,
+                })
+            },
         )?;
-        let merge = mergeability(&request, &settings, approvals.as_ref(), in_train, &shown_reviews);
+        let mut merge = mergeability(&request, &settings, approvals.as_ref(), in_train, &shown_reviews);
+        merge.can_push = can_push;
         sections.push(Section::Merge(merge));
     }
     sections.push(Section::Reviews(shown_reviews));
@@ -60,6 +69,34 @@ pub(crate) async fn merge_request(
     ));
     sections.push(Section::Discussion(comments(notes)));
     Ok(sections)
+}
+
+/// The least role that may retry jobs and run pipelines: Developer.
+const DEVELOPER: u32 = 30;
+
+/// Whether the account `permissions` are of may run a project's pipelines: a Developer or more,
+/// of the project or of its group; unknown when GitLab does not say (no account).
+fn can_push(permissions: Option<&api::ProjectPermissions>) -> Option<bool> {
+    let permissions = permissions?;
+    let level = [&permissions.project_access, &permissions.group_access]
+        .into_iter()
+        .flatten()
+        .map(|access| access.access_level)
+        .max()
+        .unwrap_or(0);
+    Some(level >= DEVELOPER)
+}
+
+/// [`can_push`] for the account of the write token `write`, its own read of `project`; unknown
+/// when it cannot be read (the merge request reads without it).
+async fn write_access(write: &dyn Transport, project: &str) -> Option<bool> {
+    match get::<api::ProjectSettings>(write, Request::get(project.to_owned())).await {
+        Ok(settings) => can_push(settings.permissions.as_ref()),
+        Err(error) => {
+            tracing::debug!("the write token's access to a project is not read: {error}");
+            None
+        }
+    }
 }
 
 /// The approval rules of a merge request; none where GitLab has none to say (an edition
@@ -389,7 +426,8 @@ fn mergeability(
         messages: Vec::new(),
         delete_branch: Some(delete_branch),
         // `user.can_merge` is the target branch's merge right, not running its pipelines: a
-        // developer who may not merge into a protected branch still runs them. Not said here.
+        // developer who may not merge into a protected branch still runs them. The project's
+        // access says it, set by the caller.
         can_push: None,
     }
 }

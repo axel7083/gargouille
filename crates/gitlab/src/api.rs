@@ -126,6 +126,22 @@ pub(crate) struct ProjectSettings {
     /// Said only where merge trains exist (Premium).
     #[serde(default, deserialize_with = "null_as_default")]
     pub merge_trains_enabled: bool,
+    /// The token's account's access to the project; not said without an account.
+    pub permissions: Option<ProjectPermissions>,
+}
+
+/// An account's access to a project: as a member of it, as a member of its group.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ProjectPermissions {
+    pub project_access: Option<Access>,
+    pub group_access: Option<Access>,
+}
+
+/// A membership's role: 10 Guest, 20 Reporter, 30 Developer, 40 Maintainer, 50 Owner.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Access {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub access_level: u32,
 }
 
 /// A merge request's approvals.

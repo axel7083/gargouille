@@ -180,10 +180,17 @@ impl SourceKind for GitLab {
                 })
                 .ok_or_else(|| Error::Unauthorized(format!("no token stored for {:?}", connection.id))),
         };
-        let read = Http::new(&base, token(TokenUse::Read)?)?;
-        let write = Http::new(&base, token(TokenUse::Write)?)?;
+        let (read_token, write_token) = (token(TokenUse::Read)?, token(TokenUse::Write)?);
+        let apart = read_token != write_token;
+        let read = Http::new(&base, read_token)?;
+        let write = Http::new(&base, write_token)?;
         let host = site.split('/').next().unwrap_or(&site).to_owned();
         let connector = GitLabConnector::new(&connection.id, &host, Arc::new(read), Arc::new(write));
+        let connector = if apart {
+            connector.write_token_apart()
+        } else {
+            connector
+        };
         Ok(Arc::new(match connection.auth {
             Auth::Token => connector,
             Auth::None => connector.without_account(),
@@ -245,6 +252,8 @@ pub struct GitLabConnector {
     signed_in: bool,
     /// The token's user, asked once (the review requests feed needs it).
     username: Mutex<Option<String>>,
+    /// It writes with a token other than the one it reads with.
+    write_apart: bool,
 }
 
 impl std::fmt::Debug for GitLabConnector {
@@ -290,6 +299,17 @@ impl GitLabConnector {
             write,
             signed_in: true,
             username: Mutex::default(),
+            write_apart: false,
+        }
+    }
+
+    /// The same, writing with a token of its own: it may be another account's, so what the
+    /// read token's account may do (run pipelines) is read again with the write token.
+    #[must_use]
+    pub fn write_token_apart(self) -> Self {
+        Self {
+            write_apart: true,
+            ..self
         }
     }
 
@@ -441,7 +461,8 @@ impl Connector for GitLabConnector {
                     } else {
                         None
                     };
-                    details::merge_request(self.read.as_ref(), key.path(), *iid, me.as_deref()).await?
+                    let write = (self.write_apart && self.signed_in).then_some(self.write.as_ref());
+                    details::merge_request(self.read.as_ref(), write, key.path(), *iid, me.as_deref()).await?
                 }
                 ItemRef::Issue(iid) => details::issue(self.read.as_ref(), &self.host, key.path(), *iid).await?,
                 ItemRef::Ticket(_) => return Err(Error::Unsupported),

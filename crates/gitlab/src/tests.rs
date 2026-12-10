@@ -1814,6 +1814,17 @@ fn a_running_pipelines_jobs_are_its_steps_read_again() {
 /// settings `project`, and the routes `more` records.
 fn merge_box_of(changes: serde_json::Value, project: &str, more: impl Fn(&Replay)) -> gargouille_model::Mergeability {
     let (connector, read, _) = connector();
+    merge_box_read(&connector, &read, changes, project, more)
+}
+
+/// [`merge_box_of`], read by `connector` through `read`.
+fn merge_box_read(
+    connector: &GitLabConnector,
+    read: &Replay,
+    changes: serde_json::Value,
+    project: &str,
+    more: impl Fn(&Replay),
+) -> gargouille_model::Mergeability {
     let base = "/projects/acme%2Ftools%2Fcli";
     let mut answer: serde_json::Value = serde_json::from_str(fixture!("merge-request-12.json")).unwrap();
     let serde_json::Value::Object(changes) = changes else {
@@ -1840,7 +1851,7 @@ fn merge_box_of(changes: serde_json::Value, project: &str, more: impl Fn(&Replay
         &format!("{base}/merge_requests/12/approval_state"),
         ok(r#"{"rules": []}"#, &[]),
     );
-    more(&read);
+    more(read);
     let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
         panic!("details are always read");
     };
@@ -1877,6 +1888,133 @@ fn who_may_not_merge_may_still_run_the_pipeline_again() {
     assert!(
         connector.actions(&open, &sections).contains(&rerun("700", None)),
         "who may not merge still runs the pipeline again"
+    );
+}
+
+/// The project's settings, the user's access to it as `permissions` says.
+fn project_with(permissions: &str) -> String {
+    format!(r#"{{"squash_option": "default_off", "permissions": {permissions}}}"#)
+}
+
+/// The access a level gives, as GitLab says it (`notification_level` beside it).
+fn access(level: u32) -> String {
+    format!(r#"{{"access_level": {level}, "notification_level": 3}}"#)
+}
+
+#[test]
+fn a_developer_may_run_the_pipeline_again_a_reporter_may_not() {
+    let can_push = |permissions: String| {
+        merge_box_of(
+            serde_json::json!({"detailed_merge_status": "mergeable"}),
+            &project_with(&permissions),
+            |_| {},
+        )
+        .can_push
+    };
+    let (developer, reporter, maintainer) = (access(30), access(20), access(40));
+    assert_eq!(
+        can_push(format!(r#"{{"project_access": {developer}, "group_access": null}}"#)),
+        Some(true),
+        "a project's developer"
+    );
+    assert_eq!(
+        can_push(format!(r#"{{"project_access": {reporter}, "group_access": null}}"#)),
+        Some(false),
+        "a reporter, and no group access"
+    );
+    assert_eq!(
+        can_push(format!(r#"{{"project_access": null, "group_access": {maintainer}}}"#)),
+        Some(true),
+        "a maintainer of its group"
+    );
+    assert_eq!(
+        can_push(format!(
+            r#"{{"project_access": {reporter}, "group_access": {developer}}}"#
+        )),
+        Some(true),
+        "the higher of the two counts"
+    );
+    assert_eq!(
+        can_push(r#"{"project_access": null, "group_access": null}"#.to_owned()),
+        Some(false),
+        "no member at all"
+    );
+    assert_eq!(
+        merge_box_of(
+            serde_json::json!({"detailed_merge_status": "mergeable"}),
+            r#"{"squash_option": "default_off"}"#,
+            |_| {}
+        )
+        .can_push,
+        None,
+        "no permissions said (no account): unknown"
+    );
+}
+
+#[test]
+fn a_reporter_is_offered_no_run_again() {
+    let reporter = format!(r#"{{"project_access": {}, "group_access": null}}"#, access(20));
+    let merge = merge_box_of(
+        serde_json::json!({"detailed_merge_status": "mergeable"}),
+        &project_with(&reporter),
+        |_| {},
+    );
+    let (connector, _, _) = connector();
+    let open = an_item(request(12), ItemType::MergeRequest, ItemState::Open);
+    let mut sections = merge_box(MergeStatus::Behind, false, false);
+    sections[0] = Section::Merge(merge);
+    assert!(!connector.actions(&open, &sections).contains(&rerun("700", None)));
+}
+
+#[test]
+fn the_write_tokens_access_is_read_when_it_is_apart() {
+    let (apart, read, write) = connector();
+    let apart = apart.write_token_apart();
+    let developer = format!(r#"{{"project_access": {}, "group_access": null}}"#, access(30));
+    let reporter = format!(r#"{{"project_access": {}, "group_access": null}}"#, access(20));
+    write.on(
+        Method::Get,
+        "/projects/acme%2Ftools%2Fcli",
+        ok(&project_with(&reporter), &[]),
+    );
+    let merge = merge_box_read(
+        &apart,
+        &read,
+        serde_json::json!({"detailed_merge_status": "mergeable"}),
+        &project_with(&developer),
+        |_| {},
+    );
+    assert_eq!(merge.can_push, Some(false), "the write token's account is a reporter");
+    assert_eq!(write.sent().len(), 1, "one more request, the project's");
+
+    let (connector, read, write) = connector();
+    let merge = merge_box_read(
+        &connector,
+        &read,
+        serde_json::json!({"detailed_merge_status": "mergeable"}),
+        &project_with(&developer),
+        |_| {},
+    );
+    assert_eq!(merge.can_push, Some(true));
+    assert!(write.sent().is_empty(), "one token: the read answer says it");
+}
+
+#[test]
+fn the_write_tokens_access_unread_is_unknown() {
+    let (connector, read, write) = connector();
+    let connector = connector.write_token_apart();
+    let developer = format!(r#"{{"project_access": {}, "group_access": null}}"#, access(30));
+    write.on(Method::Get, "/projects/acme%2Ftools%2Fcli", status(500));
+    let merge = merge_box_read(
+        &connector,
+        &read,
+        serde_json::json!({"detailed_merge_status": "mergeable"}),
+        &project_with(&developer),
+        |_| {},
+    );
+    assert_eq!(
+        merge.can_push, None,
+        "the read token's access says nothing of the write token's"
     );
 }
 

@@ -145,6 +145,7 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
         name: text("app.name"),
         items: vec![
             MenuItem::action(text("menu.settings"), OpenSettings),
+            MenuItem::action(text("menu.side_panel"), ToggleSidePanel),
             MenuItem::separator(),
             MenuItem::action(text("menu.quit"), Quit),
         ],
@@ -307,8 +308,8 @@ pub struct Workspace {
     carry: Option<SettingsCarry>,
     /// Starting the engine again, once the old one is let go of.
     starting: Option<Task<()>>,
-    /// What `ui.toml` is to say once the resizing stops (or the side panel was collapsed or shown); saved when the workspace goes, if it has
-    /// not been yet.
+    /// What `ui.toml` is to say once the resizing stops, or the side panel was collapsed or
+    /// shown; saved when the workspace goes, if it has not been yet.
     pending: Option<UiState>,
     /// Saving `ui.toml` once the resizing stops; replaced (so cancelled) by each new change.
     saving: Option<Task<()>>,
@@ -637,8 +638,16 @@ impl Render for Workspace {
             .on_action(cx.listener(|workspace, _: &ShowViews, _, cx| {
                 workspace.with_shell(cx, |shell, cx| shell.go_to(Place::Views, cx));
             }))
-            .on_action(cx.listener(|_, _: &ToggleSidePanel, _, cx| {
-                SidePanelCollapsed::set(!SidePanelCollapsed::get(cx), cx);
+            .on_action(cx.listener(|workspace, _: &ToggleSidePanel, _, cx| {
+                // Only where a side panel is to show: the stopped frame's only with its settings.
+                let panel = match &workspace.content {
+                    Content::Running(_) => true,
+                    Content::Failed(stopped) => stopped.read(cx).showing(),
+                    Content::Starting => false,
+                };
+                if panel {
+                    SidePanelCollapsed::set(!SidePanelCollapsed::get(cx), cx);
+                }
             }))
             .on_action(cx.listener(|workspace, _: &NextTab, _, cx| {
                 workspace.with_shell(cx, |shell, cx| shell.step(true, cx));

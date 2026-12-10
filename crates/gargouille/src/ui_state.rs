@@ -1,7 +1,7 @@
 //! `ui.toml`, in the state directory: how the user left the window (the side panels' width, the
-//! side panel collapsed), read
-//! at start and written when it changes. It is the app's, not the user's to edit; like every file
-//! of Gargouille's, it has a required `version` (docs/configuration.md).
+//! side panel collapsed), read at start and written when it changes. It is the app's, not the
+//! user's to edit; like every file of Gargouille's, it has a required `version`
+//! (docs/configuration.md).
 
 use std::path::{Path, PathBuf};
 

@@ -6,6 +6,8 @@ menu.quit:
   en: Quit Gargouille
 menu.settings:
   en: Settings…
+menu.side_panel:
+  en: Hide or Show the Side Panel
 engine.failed:
   en: Gargouille could not start
 rail.label:

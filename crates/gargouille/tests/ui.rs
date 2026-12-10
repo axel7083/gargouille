@@ -4905,13 +4905,12 @@ fn the_list_width_is_stored_and_read_at_start(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|cx| SidePanelWidth::get(cx)), Rems(25.0));
 }
 
-/// Whether the side panel `panel` is shown.
+/// Whether the side panel `panel` is shown, as last drawn: no frame is forced, so what changed
+/// shows only if it asked for a redraw.
 fn panel_shown(cx: &mut TestAppContext, window: AnyWindowHandle, panel: &'static str) -> bool {
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        window.try_find(panel).is_some()
-    })
-    .unwrap()
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, _| window.try_find(panel).is_some())
+        .unwrap()
 }
 
 #[gpui_kit::test]
@@ -4951,10 +4950,22 @@ fn a_shortcut_collapses_and_shows_the_side_panel_and_a_place_shows_it(cx: &mut T
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let window = open(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
-    cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
-    assert!(!panel_shown(cx, window, "inbox-panel"), "collapsed");
-    cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
-    assert!(panel_shown(cx, window, "inbox-panel"), "shown again");
+    // Keys alone, nothing else to redraw the window: each toggle shows.
+    for shown in [false, true, false, true] {
+        cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
+        assert_eq!(panel_shown(cx, window, "inbox-panel"), shown);
+    }
+    // The header's button, by the keyboard: Tab to it, Enter.
+    let hide = child("inbox-header", "collapse");
+    tab_to(cx, window, &hide);
+    press(cx, window, "enter");
+    assert!(
+        !panel_shown(cx, window, "inbox-panel"),
+        "Enter on its button collapses it"
+    );
+    // The active place's shortcut shows it again.
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-1"));
+    assert!(panel_shown(cx, window, "inbox-panel"), "the place's shortcut shows it");
 
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-2"));

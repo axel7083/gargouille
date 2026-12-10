@@ -48,7 +48,7 @@ use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, ad
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
 use crate::status::StatusBarView;
 use crate::views::{FormDone, FormOpening, ItemHandler, OpenView, ViewPage, ViewsPanel, open_view_form};
-use crate::{OpenSettings, Setup, text};
+use crate::{OpenSettings, Setup, ToggleSidePanel, text};
 
 #[cfg(doc)]
 use gargouille_ui::SidePanelWidth;
@@ -2016,9 +2016,13 @@ impl SidePanelCollapsed {
         cx.try_global::<Self>().is_some_and(|collapsed| collapsed.0)
     }
 
-    /// Collapses the side panel, or shows it.
+    /// Collapses the side panel, or shows it; the windows are drawn again when it changes.
     pub fn set(collapsed: bool, cx: &mut App) {
+        if cx.has_global::<Self>() && Self::get(cx) == collapsed {
+            return;
+        }
         cx.set_global(Self(collapsed));
+        cx.refresh_windows();
     }
 }
 
@@ -2029,9 +2033,10 @@ pub(crate) fn collapse_label(place: Place) -> SharedString {
         .into()
 }
 
-/// What the side panel's collapse button does.
-pub(crate) fn collapse_side_panel(_: &ClickEvent, _: &mut Window, cx: &mut App) {
-    SidePanelCollapsed::set(true, cx);
+/// What the side panel's collapse button does: what its shortcut does (shown, the panel
+/// collapses).
+pub(crate) fn collapse_side_panel(_: &ClickEvent, window: &mut Window, cx: &mut App) {
+    window.dispatch_action(Box::new(ToggleSidePanel), cx);
 }
 
 /// The rail, without its places.

@@ -84,6 +84,12 @@ impl Stopped {
         cx.notify();
     }
 
+    /// Whether the Settings place is shown: its sections in the side panel.
+    #[must_use]
+    pub fn showing(&self) -> bool {
+        self.showing
+    }
+
     /// Shows the Settings place; the Connections open in a tab when no settings page is.
     pub fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.showing = true;

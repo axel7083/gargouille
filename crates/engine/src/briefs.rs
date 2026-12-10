@@ -9,6 +9,8 @@
 //! prompt, the model, the actions offered with what they carry, the prompt's version); a brief
 //! asked from the same still holds for the
 //! item's newer versions. A round reads the inbox once and queues what is due (the newest first),
+//! writing the rules' brief of each at once (the model's replaces it: an item opened while it waits
+//! is not empty),
 //! then asks the model about [`CONCURRENT_CALLS`] items at a time until the queue is empty or
 //! [`MAX_CALLS_PER_DAY`] calls were sent in the last day; those left then keep the rules' brief and
 //! wait. Each item is read again just before its call, so what changed since the round began is in
@@ -349,8 +351,10 @@ async fn put(shared: &Shared, brief: NewBrief) -> Result<()> {
 }
 
 /// The open items that need the user whose brief is due and asks the model, newest first, but
-/// those in `known` (queued, written or being written): written at once when no model is asked,
-/// or when no call is left (then waiting for one).
+/// those in `known` (queued, written or being written). The rules' brief of each is written at
+/// once, in one transaction: as the brief when no model is asked; else as waiting for its call
+/// (`budget`), which the model's replaces, so that an item opened while it waits is not empty. One
+/// asked from the same already shows (a call that failed, asked again) and is left as it is.
 async fn scan(
     shared: &Shared,
     asking: &Asking<'_>,
@@ -358,27 +362,39 @@ async fn scan(
     known: &std::collections::HashSet<ItemKey>,
 ) -> Result<(Vec<inbox::InboxRow>, bool)> {
     let (open, stored) = open_needing(shared).await?;
-    let (mut due, mut wrote) = (Vec::new(), false);
+    let (mut due, mut writes) = (Vec::new(), Vec::new());
     for row in open.into_iter().filter(|row| !known.contains(&row.item.key)) {
-        let Some(Due { mut brief, .. }) =
-            prepare(shared, &row, stored.briefs.get(&row.item.key), asking, can_call).await?
-        else {
+        let latest = stored.briefs.get(&row.item.key);
+        let Some(Due { mut brief, .. }) = prepare(shared, &row, latest, asking, can_call).await? else {
             continue;
         };
-        match asking.choice {
-            Some(_) if can_call => due.push(row),
-            Some(_) => {
-                brief.failure = Some("budget".to_owned());
-                put(shared, brief).await?;
-                wrote = true;
+        if asking.choice.is_some() {
+            let shown = latest.is_some_and(|latest| latest.fingerprint == brief.fingerprint);
+            if can_call {
+                due.push(row);
             }
-            None => {
-                put(shared, brief).await?;
-                wrote = true;
+            if shown {
+                continue;
             }
+            brief.failure = Some("budget".to_owned());
         }
+        writes.push(brief);
     }
-    Ok((due, wrote))
+    if writes.is_empty() {
+        return Ok((due, false));
+    }
+    let ((), commit) = shared
+        .store(move |store| {
+            store.write(|w| {
+                for brief in &writes {
+                    w.put_brief(brief)?;
+                }
+                Ok(())
+            })
+        })
+        .await?;
+    shared.publish(commit);
+    Ok((due, true))
 }
 
 /// The item asked first, when the round has it to brief: to the front of `queue`, or from the

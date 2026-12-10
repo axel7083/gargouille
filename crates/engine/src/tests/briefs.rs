@@ -237,7 +237,7 @@ fn an_answer_off_the_schema_is_no_brief_and_is_tried_again_later() {
 }
 
 #[test]
-fn a_round_writes_every_brief_due_and_none_waits_while_calls_are_left() {
+fn a_round_writes_every_brief_due_while_calls_are_left() {
     let dir = TempDir::new();
     providers(&dir, MODELS);
     let provider = Arc::new(Provider::default());
@@ -256,7 +256,6 @@ fn a_round_writes_every_brief_due_and_none_waits_while_calls_are_left() {
     for number in numbers {
         let stored = engine.shared.store.read(|r| r.brief(&key(number))).unwrap().unwrap();
         assert!(stored.written.is_some(), "{number} written");
-        assert!(stored.id <= 6, "one brief row per item: none written as waiting first");
     }
     assert_eq!(
         engine.status().borrow().briefs,
@@ -349,6 +348,22 @@ fn the_briefs_progress_is_published_as_they_are_written_a_few_at_once() {
     permits.add_permits(5);
     briefs_when(&engine, |status| *status == BriefsStatus::default());
     assert!(row(&engine, 1).brief.unwrap().written.is_some());
+}
+
+#[test]
+fn an_item_queued_shows_the_rules_brief_before_its_call() {
+    let numbers: Vec<u64> = (1..=6).collect();
+    let (_dir, _provider, permits, engine, _script) = held_round(&numbers, 0);
+    briefs_when(&engine, |status| {
+        status.writing.len() == crate::briefs::CONCURRENT_CALLS
+    });
+
+    // Behind 4 others: not asked yet, but not empty either.
+    let brief = row(&engine, 1).brief.expect("the rules' brief at once");
+    assert!(brief.rule.is_some() && brief.written.is_none());
+    permits.add_permits(6);
+    briefs_when(&engine, |status| *status == BriefsStatus::default());
+    assert!(row(&engine, 1).brief.unwrap().written.is_some(), "then the model's");
 }
 
 #[test]

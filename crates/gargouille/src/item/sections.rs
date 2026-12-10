@@ -15,11 +15,12 @@ use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
     Button, ButtonVariant, CheckRow, CheckState, Collapsible, DescriptionList, IconName, Item, ItemGroup, ItemIcon,
-    ItemSize, Label, Markdown, MergeBox, RelativeTime, ReviewState, Reviewer, Segment, TextLink,
+    ItemSize, Label, Markdown, Menu, MenuItem, MergeBox, RelativeTime, ReviewState, Reviewer, Segment, TextLink,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, div};
 
+use super::actions::{ActionShown, CheckMenu, Entry};
 use crate::text;
 
 /// The description lines shown (blank ones aside); the rest is in the browser.
@@ -99,6 +100,8 @@ pub(crate) struct CheckShown {
     pub(crate) steps: Vec<Segment>,
     /// Whether its row moves with time: it says how long it has run.
     pub(crate) ticks: bool,
+    /// What its menu offers to do with it, once its source's actions are known.
+    pub(crate) menu: Option<CheckMenu>,
 }
 
 /// A merge box: its state, title and why, and what it waits on.
@@ -268,6 +271,7 @@ fn check_shown(check: &Check, now: Timestamp) -> CheckShown {
         url: check.url.as_deref().and_then(web_url),
         steps: check.steps.iter().map(segment).collect(),
         ticks,
+        menu: None,
     }
 }
 
@@ -633,7 +637,14 @@ pub(crate) struct Extras {
     pub(crate) reply: Option<ReplyHandler>,
     /// Opens the change's review, where it can be reviewed: its files count is a link to it.
     pub(crate) review: Option<ReviewHandler>,
+    /// What choosing an entry of a check's menu does, where the item can be acted on.
+    pub(crate) check_act: Option<ActHandler>,
+    /// Whether a write is in flight: one at a time, the menus' writes wait.
+    pub(crate) writing: bool,
 }
+
+/// Performs an action as the panel offers it.
+pub(crate) type ActHandler = std::rc::Rc<dyn Fn(&ActionShown, &mut gpui_kit::Window, &mut App)>;
 
 /// Opens the item's review.
 pub(crate) type ReviewHandler = std::rc::Rc<dyn Fn(&mut gpui_kit::Window, &mut App)>;
@@ -641,7 +652,7 @@ pub(crate) type ReviewHandler = std::rc::Rc<dyn Fn(&mut gpui_kit::Window, &mut A
 /// `part`, the `index`th section, drawn with its component and what `extras` it takes.
 pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras, cx: &App) -> AnyElement {
     match part {
-        Part::Checks(checks) => render_checks(checks, extras.checks.take()),
+        Part::Checks(checks) => render_checks(checks, extras.checks.take(), extras.check_act.as_ref(), extras.writing),
         Part::Merge(merge) => render_merge(merge, std::mem::take(&mut extras.merge)),
         Part::Reviews(reviews) => render_reviews(reviews, extras.reviews.take()),
         Part::Discussion(comments) => render_discussion(comments, extras.editor.take(), extras.reply.as_ref()),
@@ -665,7 +676,45 @@ fn column(gap: Space) -> gpui_kit::Div {
     div().flex().flex_col().gap(gap)
 }
 
-fn check_row(index: usize, check: &CheckShown) -> CheckRow {
+/// The entry of a check's menu saying `entry`, with `icon`; choosing it does `act`, unless a
+/// write is in flight (`writing`).
+fn menu_entry(entry: &Entry, icon: IconName, act: &ActHandler, writing: bool) -> MenuItem {
+    match entry {
+        Entry::Offered(action) => {
+            let (act, action) = (std::rc::Rc::clone(act), action.clone());
+            MenuItem::new(action.label.clone())
+                .icon(icon)
+                .disabled(writing)
+                .on_click(move |_, window, cx| act(&action, window, cx))
+        }
+        Entry::Unavailable(label) => MenuItem::new(label.clone()).icon(icon).disabled(true),
+    }
+}
+
+/// The menu of `check`: running it again, its run's failed jobs (where `act` can do them), then
+/// opening its page.
+fn check_menu(check: &CheckShown, act: Option<&ActHandler>, writing: bool) -> Option<Menu> {
+    let mut menu = Menu::new();
+    if let (Some(entries), Some(act)) = (&check.menu, act) {
+        menu = menu.item(menu_entry(&entries.rerun, IconName::RefreshCw, act, writing));
+        if let Some(failed) = &entries.rerun_failed {
+            menu = menu.item(menu_entry(failed, IconName::Repeat, act, writing));
+        }
+    }
+    if let Some(url) = check.url.clone() {
+        if !menu.is_empty() {
+            menu = menu.separator();
+        }
+        menu = menu.item(
+            MenuItem::new(text("item.open"))
+                .icon(IconName::ExternalLink)
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+        );
+    }
+    (!menu.is_empty()).then_some(menu)
+}
+
+fn check_row(index: usize, check: &CheckShown, act: Option<&ActHandler>, writing: bool) -> CheckRow {
     let row = CheckRow::new(
         ElementId::Name(format!("check-{index}").into()),
         check.state,
@@ -678,6 +727,10 @@ fn check_row(index: usize, check: &CheckShown) -> CheckRow {
     } else {
         row.steps(check.steps.clone())
     };
+    let row = match check_menu(check, act, writing) {
+        Some(menu) => row.context_menu(move |_, _| menu.clone()),
+        None => row,
+    };
     match check.url.clone() {
         Some(url) => row.on_click(move |_, _, cx| cx.open_url(&url)),
         None => row,
@@ -685,8 +738,13 @@ fn check_row(index: usize, check: &CheckShown) -> CheckRow {
 }
 
 /// The checks: the ones to look at first, the passed ones folded under them; `tool` at the end
-/// of their title.
-fn render_checks(checks: &[CheckShown], tool: Option<AnyElement>) -> AnyElement {
+/// of their title. Each one's menu does its writes with `act`, waiting while one is `writing`.
+fn render_checks(
+    checks: &[CheckShown],
+    tool: Option<AnyElement>,
+    act: Option<&ActHandler>,
+    writing: bool,
+) -> AnyElement {
     let count = |state: CheckState| checks.iter().filter(|check| check.state == state).count();
     let summary: Vec<String> = [
         (CheckState::Failure, "checks.failed"),
@@ -705,7 +763,7 @@ fn render_checks(checks: &[CheckShown], tool: Option<AnyElement>) -> AnyElement 
             .iter()
             .enumerate()
             .filter(move |(_, check)| (check.state == CheckState::Success) == passed)
-            .map(|(index, check)| check_row(index, check))
+            .map(|(index, check)| check_row(index, check, act, writing))
             .collect::<Vec<_>>()
     };
     let passed = rows(true);
@@ -953,6 +1011,7 @@ mod tests {
             requirements: Vec::new(),
             messages: Vec::new(),
             delete_branch: None,
+            can_push: None,
         }
     }
 

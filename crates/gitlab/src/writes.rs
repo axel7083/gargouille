@@ -13,8 +13,8 @@ use crate::{GitLabConnector, project_id};
 /// The actions of `item` with `sections`: done, a comment; while open, assigning it to me; on an
 /// issue, closing it (with each merge request closing it); on a merge request, its merge box's
 /// (merge with each allowed method for the head commit shown, merge when the pipeline succeeds,
-/// rebase), asking for a review (whom is the user's choice: offered with an empty reviewer) and a
-/// retry of its failed pipeline.
+/// rebase), asking for a review (whom is the user's choice: offered with an empty reviewer), a
+/// retry of its failed pipeline and, for who may push, each ended pipeline run again.
 pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
     let mut actions = vec![Action::MarkDone, Action::Comment { body: String::new() }];
     if !matches!(item.state, ItemState::Open | ItemState::Draft | ItemState::Unknown) {
@@ -39,10 +39,11 @@ pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
     if item.item_type != ItemType::MergeRequest {
         return actions;
     }
-    if let Some(merge) = sections.iter().find_map(|section| match section {
+    let merge = sections.iter().find_map(|section| match section {
         Section::Merge(merge) => Some(merge),
         _ => None,
-    }) {
+    });
+    if let Some(merge) = merge {
         // With a merge train, the train merges: joining it is merging when ready.
         let train = merge.queue.filter(|_| merge.status != MergeStatus::Draft);
         if let Some(on_train) = train {
@@ -103,7 +104,62 @@ pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
         runs.into_iter()
             .map(|run| Action::RerunFailed { run_id: run.to_owned() }),
     );
+    if merge.and_then(|merge| merge.can_push) != Some(false) {
+        for rerun in reruns(sections) {
+            if !actions.contains(&rerun) {
+                actions.push(rerun);
+            }
+        }
+    }
     actions
+}
+
+/// Each ended pipeline (or job) of `sections` run again.
+fn reruns(sections: &[Section]) -> impl Iterator<Item = Action> + '_ {
+    sections
+        .iter()
+        .filter_map(|section| match section {
+            Section::Checks(checks) => Some(checks),
+            _ => None,
+        })
+        .flatten()
+        .filter(|check| check.status == CheckStatus::Completed)
+        .filter_map(|check| {
+            Some(Action::Rerun {
+                run_id: check.run_id.clone()?,
+                job_id: check.job_id.clone(),
+            })
+        })
+}
+
+/// Whether `id` is a pipeline's or a job's: a number.
+fn is_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The request running pipeline `run` of merge request `item` (its API path) of `project` again
+/// as it ran: a merge request pipeline made again for the merge request, another one for its
+/// branch.
+async fn run_again(connector: &GitLabConnector, project: &str, item: &str, run: &str) -> Result<Request> {
+    #[derive(Deserialize)]
+    struct Ran {
+        #[serde(default)]
+        source: String,
+        #[serde(rename = "ref", default)]
+        branch: String,
+    }
+    let ran: Ran = connector
+        .write
+        .send(Request::get(format!("{project}/pipelines/{run}")))
+        .await?
+        .json()?;
+    Ok(if ran.source == "merge_request_event" {
+        Request::new(Method::Post, format!("{item}/pipelines"))
+    } else if ran.branch.is_empty() {
+        return Err(Error::Unsupported);
+    } else {
+        Request::new(Method::Post, format!("{project}/pipeline")).query("ref", ran.branch)
+    })
 }
 
 /// Performs `action` on `target`, the write token's.
@@ -176,11 +232,17 @@ pub(crate) async fn perform(connector: &GitLabConnector, target: &Target, action
         }
         Action::UpdateBranch { rebase: true } => Request::new(Method::Put, change("rebase")?),
         Action::RerunFailed { run_id } => {
-            if run_id.is_empty() || !run_id.chars().all(|c| c.is_ascii_digit()) {
+            if !is_id(run_id) {
                 return Err(Error::Other(format!("not a pipeline: {run_id:?}")));
             }
             Request::new(Method::Post, format!("{project}/pipelines/{run_id}/retry"))
         }
+        Action::Rerun { run_id, job_id } => match job_id {
+            Some(job) if is_id(job) => Request::new(Method::Post, format!("{project}/jobs/{job}/retry")),
+            None if is_id(run_id) && noun == "merge_requests" => run_again(connector, &project, &item, run_id).await?,
+            None if is_id(run_id) => return Err(Error::Unsupported),
+            _ => return Err(Error::Other(format!("not a pipeline or a job: {run_id:?}"))),
+        },
         Action::AssignToMe => assign_me(connector, &item).await?,
         Action::Close { with } => {
             if noun != "issues" {

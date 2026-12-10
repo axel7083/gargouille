@@ -346,6 +346,7 @@ fn mergeable_at(head: &str) -> Vec<Section> {
         requirements: Vec::new(),
         messages: Vec::new(),
         delete_branch: None,
+        can_push: None,
     }));
     sections
 }

@@ -138,6 +138,10 @@ pub struct Mergeability {
     /// Whether merging deletes the source branch by default, when the user may choose.
     #[serde(default)]
     pub delete_branch: Option<bool>,
+    /// Whether the user may push to its repository (run its checks again); `None` when the
+    /// source does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_push: Option<bool>,
 }
 
 fn allowed() -> bool {

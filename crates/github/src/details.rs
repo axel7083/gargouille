@@ -428,6 +428,12 @@ fn mergeability(
         requirements,
         messages,
         delete_branch: None,
+        can_push: pull
+            .base
+            .repo
+            .as_ref()
+            .and_then(|repo| repo.permissions.as_ref())
+            .map(|permissions| permissions.push),
     }
 }
 

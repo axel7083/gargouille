@@ -388,6 +388,7 @@ fn mergeability(
         // GitLab writes its template's message when none is given; the API does not show it.
         messages: Vec::new(),
         delete_branch: Some(delete_branch),
+        can_push: request.user.as_ref().map(|user| user.can_merge),
     }
 }
 

@@ -686,6 +686,7 @@ fn merge_box(status: MergeStatus, auto_merge: bool, can_update_branch: bool) -> 
             requirements: Vec::new(),
             messages: Vec::new(),
             delete_branch: None,
+            can_push: None,
         }),
         Section::Checks(vec![Check {
             name: "pipeline".into(),
@@ -699,6 +700,86 @@ fn merge_box(status: MergeStatus, auto_merge: bool, can_update_branch: bool) -> 
             steps: Vec::new(),
         }]),
     ]
+}
+
+/// Running job `job` of pipeline `run` again (the whole pipeline without a job).
+fn rerun(run: &str, job: Option<&str>) -> Action {
+    Action::Rerun {
+        run_id: run.into(),
+        job_id: job.map(Into::into),
+    }
+}
+
+#[test]
+fn a_pipeline_runs_again_as_it_ran_and_a_job_is_retried() {
+    let (connector, _, write) = connector();
+    let base = "/projects/acme%2Ftools%2Fcli";
+    write
+        .on(
+            Method::Get,
+            &format!("{base}/pipelines/700"),
+            ok(r#"{"id": 700, "status": "failed", "source": "merge_request_event", "ref": "refs/merge-requests/12/head"}"#, &[]),
+        )
+        .on(
+            Method::Post,
+            &format!("{base}/merge_requests/12/pipelines"),
+            ok(r#"{"id": 702, "status": "created"}"#, &[]),
+        )
+        .on(
+            Method::Get,
+            &format!("{base}/pipelines/701"),
+            ok(r#"{"id": 701, "status": "success", "source": "push", "ref": "fix/parser"}"#, &[]),
+        )
+        .on(
+            Method::Post,
+            &format!("{base}/pipeline"),
+            ok(r#"{"id": 703, "status": "created"}"#, &[]),
+        )
+        .on(
+            Method::Post,
+            &format!("{base}/jobs/31/retry"),
+            ok(r#"{"id": 32, "status": "pending"}"#, &[]),
+        );
+    let on = Target {
+        key: request(12),
+        thread: None,
+    };
+    let perform = |action: Action| block_on(connector.perform(&on, &action));
+    perform(rerun("700", None)).unwrap();
+    perform(rerun("701", None)).unwrap();
+    perform(rerun("700", Some("31"))).unwrap();
+    let sent: Vec<_> = write
+        .sent()
+        .iter()
+        .map(|request| (request.method, request.path.clone(), request.query.clone()))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            (Method::Get, format!("{base}/pipelines/700"), Vec::new()),
+            (Method::Post, format!("{base}/merge_requests/12/pipelines"), Vec::new()),
+            (Method::Get, format!("{base}/pipelines/701"), Vec::new()),
+            (
+                Method::Post,
+                format!("{base}/pipeline"),
+                vec![("ref".to_owned(), "fix/parser".to_owned())]
+            ),
+            (Method::Post, format!("{base}/jobs/31/retry"), Vec::new()),
+        ],
+        "a merge request's pipeline is made again for it, a branch's for its branch"
+    );
+    for malformed in [rerun("7/x", None), rerun("700", Some("../31")), rerun("", None)] {
+        assert!(perform(malformed).is_err(), "ids are numbers");
+    }
+    let issue = Target {
+        key: ItemKey::issue("gitlab", "gitlab.example.com", "acme/tools/cli", 4),
+        thread: None,
+    };
+    assert!(
+        block_on(connector.perform(&issue, &rerun("700", None))).is_err(),
+        "an issue has no pipeline"
+    );
+    assert_eq!(write.sent().len(), 5);
 }
 
 /// A review with `verdict`, as an offer: no text, no comment yet.
@@ -736,7 +817,32 @@ fn a_merge_requests_actions_follow_its_merge_box_and_pipeline() {
             review(Verdict::Comment),
             review(Verdict::Approve),
             Action::RerunFailed { run_id: "700".into() },
-        ]
+            rerun("700", None),
+        ],
+        "its failed pipeline retried, or run again"
+    );
+    let mut no_push = merge_box(MergeStatus::Behind, false, true);
+    if let Section::Merge(merge) = &mut no_push[0] {
+        merge.can_push = Some(false);
+    }
+    assert!(
+        !connector
+            .actions(&open, &no_push)
+            .iter()
+            .any(|action| matches!(action, Action::Rerun { .. })),
+        "who may not push runs nothing again"
+    );
+    let mut running = merge_box(MergeStatus::Behind, false, true);
+    if let Section::Checks(checks) = &mut running[1] {
+        checks[0].status = CheckStatus::InProgress;
+        checks[0].conclusion = None;
+    }
+    assert!(
+        !connector
+            .actions(&open, &running)
+            .iter()
+            .any(|action| matches!(action, Action::Rerun { .. })),
+        "not while it runs"
     );
     let blocked = connector.actions(&open, &merge_box(MergeStatus::Blocked("ci".into()), false, false));
     assert!(blocked.contains(&Action::AutoMerge {
@@ -1745,6 +1851,25 @@ fn merge_box_of(changes: serde_json::Value, project: &str, more: impl Fn(&Replay
             _ => None,
         })
         .expect("an open merge request has a merge box")
+}
+
+#[test]
+fn the_merge_box_says_whether_the_user_may_push() {
+    let project = r#"{"squash_option": "default_off"}"#;
+    let approvals = |read: &Replay| {
+        read.on(
+            Method::Get,
+            "/projects/acme%2Ftools%2Fcli/merge_requests/12/approvals",
+            ok(
+                r#"{"approvals_required": 0, "approvals_left": 0, "approved_by": []}"#,
+                &[],
+            ),
+        );
+    };
+    let may = |user: serde_json::Value| merge_box_of(serde_json::json!({ "user": user }), project, approvals).can_push;
+    assert_eq!(may(serde_json::json!({"can_merge": true})), Some(true));
+    assert_eq!(may(serde_json::json!({"can_merge": false})), Some(false));
+    assert_eq!(may(serde_json::Value::Null), None, "not said");
 }
 
 #[test]

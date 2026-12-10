@@ -146,7 +146,7 @@ fn offer(action: &Action, context: &Context<'_>) -> Option<Offer> {
     let reference = context.reference;
     let change = matches!(context.item_type, ItemType::PullRequest | ItemType::MergeRequest);
     Some(match action {
-        Action::MarkDone | Action::Review { .. } | Action::Reply { .. } => return None,
+        Action::MarkDone | Action::Review { .. } | Action::Reply { .. } | Action::Rerun { .. } => return None,
         Action::Comment { .. } => Offer::new(Place::Editor, "action.comment", "action.done.comment"),
         Action::Merge { .. } | Action::AutoMerge { .. } | Action::MergeQueue { .. } | Action::UpdateBranch { .. } => {
             return merge_offer(action, reference);
@@ -360,6 +360,110 @@ pub(crate) fn shown(actions: &[Action], sections: &[Section], context: &Context<
     shown
 }
 
+/// An entry of a check's menu: what it does, or why it cannot be chosen (its label saying so).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Entry {
+    /// What choosing it performs.
+    Offered(ActionShown),
+    /// Shown, but not chosen: its label says why.
+    Unavailable(SharedString),
+}
+
+/// What a check's menu offers: running it again, and its run's failed jobs when it has some.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CheckMenu {
+    pub(crate) rerun: Entry,
+    pub(crate) rerun_failed: Option<Entry>,
+}
+
+/// The menu of `check`, of the item written `reference`, with what its source offers
+/// (`offered`) and its merge box: an entry the source does not offer for it, while it runs or
+/// where the user may not push, is shown, saying why it cannot be chosen.
+pub(crate) fn check_menu(
+    check: &gargouille_model::Check,
+    offered: &[Action],
+    merge: Option<&gargouille_model::Mergeability>,
+    reference: &str,
+) -> CheckMenu {
+    use gargouille_model::{CheckConclusion, CheckStatus};
+    let unavailable = |label: &str, why: &str| {
+        Entry::Unavailable(
+            rust_i18n::t!("check.menu.unavailable", action = text(label), why = text(why))
+                .into_owned()
+                .into(),
+        )
+    };
+    let no_access = merge.and_then(|merge| merge.can_push) == Some(false);
+    let rerun = check
+        .run_id
+        .clone()
+        .map(|run_id| Action::Rerun {
+            run_id,
+            job_id: check.job_id.clone(),
+        })
+        .filter(|action| offered.contains(action));
+    let rerun = if check.status != CheckStatus::Completed {
+        unavailable("check.menu.rerun", "check.menu.why.running")
+    } else if no_access {
+        unavailable("check.menu.rerun", "check.menu.why.no_access")
+    } else if let Some(action) = rerun {
+        let label = text("check.menu.rerun");
+        Entry::Offered(ActionShown {
+            confirm: Some(Confirm {
+                title: rust_i18n::t!("action.ask.rerun", check = check.name.as_str(), reference = reference)
+                    .into_owned()
+                    .into(),
+                description: text("action.ask.rerun_why"),
+                destructive: false,
+            }),
+            ..in_menu(action, label, text("action.done.rerun_check"))
+        })
+    } else {
+        unavailable("check.menu.rerun", "check.menu.why.source")
+    };
+    let failed = check.status == CheckStatus::Completed
+        && matches!(
+            check.conclusion,
+            Some(CheckConclusion::Failure | CheckConclusion::TimedOut | CheckConclusion::Cancelled)
+        );
+    let rerun_failed = check
+        .run_id
+        .clone()
+        .map(|run_id| Action::RerunFailed { run_id })
+        .filter(|action| offered.contains(action));
+    let rerun_failed = match rerun_failed {
+        _ if no_access && (failed || rerun_failed.is_some()) => {
+            Some(unavailable("check.menu.rerun_failed", "check.menu.why.no_access"))
+        }
+        // As the checks' own button: without asking.
+        Some(action) => Some(Entry::Offered(in_menu(
+            action,
+            text("check.menu.rerun_failed"),
+            text("action.done.rerun"),
+        ))),
+        None if failed => Some(unavailable("check.menu.rerun_failed", "check.menu.why.source")),
+        None => None,
+    };
+    CheckMenu { rerun, rerun_failed }
+}
+
+/// `action` as a menu entry offers it: `label`, saying `done` once it is done, without asking.
+fn in_menu(action: Action, label: SharedString, done: SharedString) -> ActionShown {
+    ActionShown {
+        id: format!("check-action-{}", action.name()).into(),
+        actions: vec![action],
+        place: Place::Checks,
+        label,
+        primary: false,
+        disabled: false,
+        confirm: None,
+        input: None,
+        proposed: None,
+        delete_branch: None,
+        done,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gargouille_model::{MergeStatus, Mergeability};
@@ -535,6 +639,7 @@ mod tests {
             requirements: Vec::new(),
             messages: Vec::new(),
             delete_branch: None,
+            can_push: None,
         })
     }
 

@@ -16,7 +16,8 @@ use crate::GitHubConnector;
 /// (merge with each allowed method for the head commit shown, or join the merge queue where
 /// the base branch has one; merge when ready where the
 /// repository allows it, update the branch, ready for review), asking for a review (whom is the
-/// user's choice: offered with an empty reviewer) and a rerun per failed Actions run.
+/// user's choice: offered with an empty reviewer), a rerun per failed Actions run and, for who
+/// may push, each ended Actions check run again.
 pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
     let state = item.state;
     let mut actions = vec![Action::MarkDone, Action::Comment { body: String::new() }];
@@ -102,7 +103,37 @@ pub(crate) fn actions(item: &Item, sections: &[Section]) -> Vec<Action> {
         runs.into_iter()
             .map(|run| Action::RerunFailed { run_id: run.to_owned() }),
     );
+    if merge.and_then(|merge| merge.can_push) != Some(false) {
+        for rerun in reruns(sections) {
+            if !actions.contains(&rerun) {
+                actions.push(rerun);
+            }
+        }
+    }
     actions
+}
+
+/// Each ended Actions check of `sections` run again: its job, else its whole run.
+fn reruns(sections: &[Section]) -> impl Iterator<Item = Action> + '_ {
+    sections
+        .iter()
+        .filter_map(|section| match section {
+            Section::Checks(checks) => Some(checks),
+            _ => None,
+        })
+        .flatten()
+        .filter(|check| check.status == CheckStatus::Completed)
+        .filter_map(|check| {
+            Some(Action::Rerun {
+                run_id: check.run_id.clone()?,
+                job_id: check.job_id.clone(),
+            })
+        })
+}
+
+/// Whether `id` is an Actions run's or job's: a number.
+fn is_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())
 }
 
 /// The changes `sections` link as closing the item.
@@ -173,7 +204,7 @@ pub(crate) async fn perform(connector: &GitHubConnector, target: &Target, action
             .await?
         }
         Action::RerunFailed { run_id } => {
-            if run_id.is_empty() || !run_id.chars().all(|c| c.is_ascii_digit()) {
+            if !is_id(run_id) {
                 return Err(Error::Other(format!("not an Actions run: {run_id:?}")));
             }
             send(
@@ -181,6 +212,14 @@ pub(crate) async fn perform(connector: &GitHubConnector, target: &Target, action
                 Request::new(Method::Post, format!("{repo}/actions/runs/{run_id}/rerun-failed-jobs")),
             )
             .await?
+        }
+        Action::Rerun { run_id, job_id } => {
+            let path = match job_id {
+                Some(job) if is_id(job) => format!("{repo}/actions/jobs/{job}/rerun"),
+                None if is_id(run_id) => format!("{repo}/actions/runs/{run_id}/rerun"),
+                _ => return Err(Error::Other(format!("not an Actions job or run: {run_id:?}"))),
+            };
+            send(connector, Request::new(Method::Post, path)).await?
         }
         Action::UpdateBranch { rebase: false } => {
             send(

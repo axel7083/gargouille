@@ -306,6 +306,8 @@ impl Shown {
             name: &name,
         };
         let actions = actions::shown(&view.actions, sections, &context);
+        let mut parts = sections::parts(sections, &item.key, engine, now);
+        menus(&mut parts, &view.actions, sections, &reference);
         Self {
             brief: BriefShown::new(view, &actions, now),
             item_type: item.item_type,
@@ -335,7 +337,29 @@ impl Shown {
                 })
                 .collect(),
             done: view.row.done,
-            parts: sections::parts(sections, &item.key, engine, now),
+            parts,
+        }
+    }
+}
+
+/// Each check of `parts` given its menu: what `offered` (its source's actions) lets it do, with
+/// `sections` (its merge box), on the item written `reference`.
+fn menus(parts: &mut [Part], offered: &[Action], sections: &[Section], reference: &str) {
+    let merge = sections.iter().find_map(|section| match section {
+        Section::Merge(merge) => Some(merge),
+        _ => None,
+    });
+    let checks = sections.iter().find_map(|section| match section {
+        Section::Checks(checks) => Some(checks),
+        _ => None,
+    });
+    let shown = parts.iter_mut().find_map(|part| match part {
+        Part::Checks(shown) => Some(shown),
+        _ => None,
+    });
+    if let (Some(checks), Some(shown)) = (checks, shown) {
+        for (check, shown) in checks.iter().zip(shown) {
+            shown.menu = Some(actions::check_menu(check, offered, merge, reference));
         }
     }
 }
@@ -1064,8 +1088,15 @@ impl ItemPanel {
         let mut header = Vec::new();
         let mut more = Vec::new();
         let mut moves = Vec::new();
+        let panel = cx.entity().downgrade();
         let mut extras = Extras {
             review,
+            check_act: Some(std::rc::Rc::new(
+                move |action: &ActionShown, window: &mut Window, cx: &mut App| {
+                    let _ = panel.update(cx, |panel, cx| panel.act(action, None, window, cx));
+                },
+            )),
+            writing: self.writing.is_some(),
             ..Extras::default()
         };
         for action in &shown.actions {

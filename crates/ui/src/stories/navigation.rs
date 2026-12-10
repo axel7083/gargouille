@@ -36,6 +36,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: tabs_many,
         },
         Story {
+            component: "TabBar",
+            name: "tabs-menu",
+            size: size(rems(54.), rems(13.)),
+            render: tabs_menu,
+        },
+        Story {
             component: "ViewSwitch",
             name: "view-switch",
             size: size(rems(28.), rems(6.5)),
@@ -274,6 +280,44 @@ fn tabs_many(_: &mut Window, _: &mut App) -> AnyElement {
             Button::icon("many-new-tab", IconName::Plus, "New tab")
                 .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Sm),
+        )
+        .into_any_element()
+}
+
+/// A tab's menu, open on the second tab, as a right click shows it.
+fn tabs_menu(window: &mut Window, cx: &mut App) -> AnyElement {
+    let menu = || {
+        crate::Menu::new()
+            .item(crate::MenuItem::new("Close"))
+            .item(crate::MenuItem::new("Close other tabs"))
+            .item(crate::MenuItem::new("Close tabs to the right"))
+            .separator()
+            .item(crate::MenuItem::new("Hide the margin"))
+    };
+    let tab = |reference: &'static str, kind: ItemType| {
+        Tab::new(reference)
+            .leading(move |_, _| crate::ItemMark::new(kind, ItemState::Open, samples::GITHUB).into_any_element())
+            .on_close("Close this tab", |_, _, _| {})
+            .context_menu(move |_, _| menu())
+    };
+    div()
+        .relative()
+        .size_full()
+        .child(
+            TabBar::new("menu-tabs")
+                .label("Open items")
+                .selected(0)
+                .tab(tab("axel7083/gargouille#289", ItemType::Issue))
+                .tab(tab("axel7083/gargouille#430", ItemType::PullRequest))
+                .tab(tab("axel7083/gargouille#434", ItemType::Issue)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(rems(2.5))
+                .left(rems(16.))
+                .w(rems(15.))
+                .child(menu().preview(window, cx)),
         )
         .into_any_element()
 }

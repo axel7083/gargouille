@@ -12,10 +12,11 @@ use gpui_kit::{
     TestSupportExt as _, Window, div,
 };
 
-use crate::Label;
 use crate::keyboard;
+use crate::overlays::{MenuBuilder, opens_menu};
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, Typography, TypographyExt as _};
+use crate::{Label, Menu};
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 type CloseHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -40,6 +41,7 @@ pub struct Tab {
     leading: Option<SuffixBuilder>,
     suffix: Option<SuffixBuilder>,
     on_close: Option<(SharedString, CloseHandler)>,
+    menu: Option<MenuBuilder>,
 }
 
 impl Tab {
@@ -51,6 +53,7 @@ impl Tab {
             leading: None,
             suffix: None,
             on_close: None,
+            menu: None,
         }
     }
 
@@ -85,6 +88,17 @@ impl Tab {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_close = Some((label.into(), Rc::new(handler)));
+        self
+    }
+}
+
+impl Tab {
+    /// Its menu ("Close", "Close other tabs"): opened by a right click on the tab, at the
+    /// pointer, or by Shift+F10 (and the Menu key) while it has the focus, under it. Escape
+    /// closes it and gives the focus back to the tab; a right click does not choose the tab.
+    #[must_use]
+    pub fn context_menu(mut self, menu: impl Fn(&mut Window, &mut App) -> Menu + 'static) -> Self {
+        self.menu = Some(Rc::new(menu));
         self
     }
 }
@@ -200,6 +214,10 @@ impl Styled for TabBar {
 /// the choice following the focus: the chosen tab is the bar's one tab stop; Left, Right, Home
 /// and End choose the previous, next, first or last tab and focus it; Delete closes the tab
 /// focused, if it can be closed.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a tab's element, built attribute by attribute, read top to bottom"
+)]
 fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let size: ControlSize = cx.density().size();
     let variant = bar.variant;
@@ -226,6 +244,7 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
     let strip_state = Strip::follow(&bar_id, chosen, focused, window, cx);
     let scroll = strip_state.read(cx).scroll.clone();
     let widest = crate::tokens::Width::Sidebar.rems().to_pixels(window.rem_size());
+    let open_fill = cx.theme().list_hover;
     let tabs: Vec<_> = bar
         .tabs
         .into_iter()
@@ -233,6 +252,9 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
         .enumerate()
         .map(|(index, (tab, (focus, ring)))| {
             let selected = index == chosen;
+            let menu = tab.menu;
+            let id = tab_id(&bar_id, "tab", index);
+            let (open, opened) = menu_state(&id, menu.is_some(), window, cx);
             let delete = tab.on_close.as_ref().map(|(_, handler)| handler.clone());
             // The chosen tab shows its close button; the others while hovered or focused.
             let group: SharedString = format!("{bar_id}-tab-{index}").into();
@@ -249,19 +271,13 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
             });
             let on_select = on_select.clone();
             let keys = (on_select.clone(), handles.clone());
-            div()
-                .id(tab_id(&bar_id, "tab", index))
+            let drawn = div()
+                .id(id)
                 .test_support()
                 .role(Role::Tab)
                 .group(group)
                 .aria_label(tab.label.clone())
-                // Its whole title, when the tab cuts it (as wide as a tab gets, last frame).
-                .when(
-                    scroll
-                        .bounds_for_item(index)
-                        .is_some_and(|tab| tab.size.width >= widest * 0.99),
-                    |tab_element| tab_element.tooltip(title_tooltip(tab.label.clone())),
-                )
+                .map(|drawn| title_tooltip(drawn, &scroll, index, widest, tab.label.clone()))
                 .aria_selected(selected)
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(count)
@@ -293,6 +309,15 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
                 ))
                 .children(tab.suffix.map(SuffixSlot))
                 .children(close)
+                // A tab with a menu says so, with the keys that open it, and when it is open.
+                .when(menu.is_some(), |tab| {
+                    tab.aria_keyshortcuts("Shift+F10").aria_expanded(opened)
+                })
+                .when(opened, |tab| tab.bg(open_fill));
+            match menu.zip(open) {
+                Some((menu, open)) => opens_menu(drawn, menu, &open).into_any_element(),
+                None => drawn.into_any_element(),
+            }
         })
         .collect();
     div()
@@ -311,6 +336,14 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
         .refine_style(style)
 }
 
+/// Whether the menu of the tab `id` is open, kept with it, if it `has` one: while it is, the
+/// tab it acts on shows it.
+fn menu_state(id: &ElementId, has: bool, window: &mut Window, cx: &mut App) -> (Option<Entity<bool>>, bool) {
+    let open = has.then(|| window.use_keyed_state((id.clone(), "menu-open"), cx, |_, _| false));
+    let opened = open.as_ref().is_some_and(|open| *open.read(cx));
+    (open, opened)
+}
+
 /// What goes before a tab's label: its `leading` element, if any, instead of its `icon`, in
 /// `color`.
 fn leading(leading: Option<SuffixBuilder>, icon: Option<IconName>, color: gpui_kit::Hsla) -> Option<AnyElement> {
@@ -321,9 +354,23 @@ fn leading(leading: Option<SuffixBuilder>, icon: Option<IconName>, color: gpui_k
     }
 }
 
-/// A tab's tooltip: its whole `title`, which the tab cuts.
-fn title_tooltip(title: SharedString) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static {
-    move |window, cx| Tooltip::new(title.clone()).build(window, cx)
+/// The tab `index` of the strip `scroll`, `tab`, with its whole `title` in a tooltip when it
+/// cuts it: when it was as wide as a tab gets (`widest`) last frame.
+fn title_tooltip<E: StatefulInteractiveElement>(
+    tab: E,
+    scroll: &ScrollHandle,
+    index: usize,
+    widest: gpui_kit::Pixels,
+    title: SharedString,
+) -> E {
+    let cut = scroll
+        .bounds_for_item(index)
+        .is_some_and(|bounds| bounds.size.width >= widest * 0.99);
+    if cut {
+        tab.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+    } else {
+        tab
+    }
 }
 
 /// The `tabs` of the bar `bar`, in a strip that scrolls past the bar's width (`state`); a fade

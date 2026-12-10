@@ -15,7 +15,8 @@ use crate::{Button, Label};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type SwitchHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
-type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
+/// What builds a menu, each time it opens.
+pub(crate) type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 /// One entry of a [`Menu`].
 #[derive(Clone)]
@@ -372,4 +373,34 @@ impl std::fmt::Debug for ContextMenu {
             .field("label", &self.label)
             .finish_non_exhaustive()
     }
+}
+
+/// `trigger`, an element with a role of its own (a tab), opening the menu `menu` builds on a
+/// right click at the pointer, and on Shift+F10 under it while the focus is on it: without the
+/// named group [`ContextMenu`] puts around what it wraps, which a tab list may not hold. `open`
+/// says whether the menu is open, for the trigger to show it.
+pub(crate) fn opens_menu<E>(trigger: E, menu: MenuBuilder, open: &Entity<bool>) -> impl IntoElement
+where
+    E: ParentElement + Styled + InteractiveElement + IntoElement + 'static,
+{
+    let open = open.clone();
+    trigger.context_menu(move |popup, window, cx| {
+        set_open(&open, true, cx);
+        // Dismissed (Escape, a click outside, an item chosen) or gone, it is closed.
+        let closed = open.clone();
+        cx.subscribe_self(move |_, _: &gpui_kit::DismissEvent, cx| set_open(&closed, false, cx))
+            .detach();
+        let closed = open.clone();
+        cx.on_release(move |_, cx| set_open(&closed, false, cx)).detach();
+        menu(window, cx).fill(popup, window, cx)
+    })
+}
+
+fn set_open(open: &Entity<bool>, value: bool, cx: &mut App) {
+    open.update(cx, |open, cx| {
+        if *open != value {
+            *open = value;
+            cx.notify();
+        }
+    });
 }

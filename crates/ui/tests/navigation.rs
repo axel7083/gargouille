@@ -691,3 +691,112 @@ fn a_few_tabs_keep_their_titles_width_without_fades(cx: &mut TestAppContext) {
 fn pixels(value: f32) -> gpui_kit::Pixels {
     gpui_kit::px(value)
 }
+
+/// Three tabs, each with a menu naming it.
+struct Menus {
+    chosen: usize,
+}
+
+impl Render for Menus {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = ["Inbox", "acme/widget#42", "acme/widget#7"].map(|name| {
+            Tab::new(name).context_menu(move |_, _| {
+                gargouille_ui::Menu::new()
+                    .item(gargouille_ui::MenuItem::new(format!("Close {name}")))
+                    .item(gargouille_ui::MenuItem::new("Close other tabs"))
+            })
+        });
+        div().size_full().child(
+            tabs.into_iter()
+                .fold(TabBar::new("menus").label("Open"), TabBar::tab)
+                .selected(self.chosen)
+                .on_select(cx.listener(|menus, index: &usize, _, cx| {
+                    menus.chosen = *index;
+                    cx.notify();
+                })),
+        )
+    }
+}
+
+/// Whether the menu item `label` is drawn.
+fn menu_shows(cx: &mut VisualTestContext, label: &str) -> bool {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        gpui_kit::test::TestQueryExt::try_find_by_label(window, label).is_some()
+    })
+}
+
+#[gpui_kit::test]
+fn a_tab_opens_its_menu_by_right_click_and_shift_f10(cx: &mut TestAppContext) {
+    init(cx);
+    let (menus, cx) = cx.add_window_view(|_, _| Menus { chosen: 0 });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.right_click("menus-tab-1", cx);
+    });
+    assert!(menu_shows(cx, "Close acme/widget#42"), "the right-clicked tab's menu");
+    assert!(!menu_shows(cx, "Close Inbox"), "not another tab's");
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find("menus-tab-1").expanded(),
+            Some(true),
+            "the tab shows its menu is open"
+        );
+        assert_eq!(window.find("menus-tab-0").expanded(), Some(false));
+        // The tab list holds its tabs only: no group around a tab with a menu.
+        let groups: Vec<_> = gpui_kit::base::test_support::snapshots(window)
+            .into_iter()
+            .filter(|element| {
+                element.role() == Some(Role::Group) && element.path().contains(&gpui_kit::ElementId::from("menus"))
+            })
+            .map(|element| element.path().to_vec())
+            .collect();
+        assert!(groups.is_empty(), "groups in the tab list: {groups:?}");
+    });
+    assert_eq!(
+        cx.read_entity(&menus, |menus, _| menus.chosen),
+        0,
+        "a right click does not choose the tab"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(!menu_shows(cx, "Close acme/widget#42"), "Escape closes it");
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find("menus-tab-1").expanded(),
+            Some(false),
+            "closed, the tab says so"
+        );
+    });
+
+    // From the keyboard: the chosen tab has the focus, Shift+F10 opens its menu, Escape gives
+    // the focus back to it.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..4 {
+            if window.find("menus-tab-0").focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+        assert_eq!(
+            window.find("menus-tab-0").focused(),
+            Some(true),
+            "the keyboard is on the chosen tab"
+        );
+    });
+    cx.simulate_keystrokes("right");
+    cx.simulate_keystrokes("shift-f10");
+    assert!(menu_shows(cx, "Close acme/widget#42"), "the focused tab's menu");
+    cx.simulate_keystrokes("escape");
+    assert!(!menu_shows(cx, "Close acme/widget#42"));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("menus-tab-1").focused(),
+            Some(true),
+            "the focus is back on the tab"
+        );
+    });
+}

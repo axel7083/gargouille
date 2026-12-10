@@ -18,8 +18,8 @@ pub use diff::{ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines}
 pub use file_tree::{ChangedFile, FileTree, FileTreeEvent, FileTreeLabels, FileTreeMode, FileTreeState};
 pub use finish::{FinishReview, FinishReviewLabels, PendingComment, Verdict};
 pub use gargouille_model::Reaction;
-pub use options::{ReviewOptions, ThreadVisibility};
-pub use reactions::{ReactionCount, Reactions};
+pub use options::{ReviewOptions, ReviewOptionsLabels, ThreadVisibility};
+pub use reactions::{ReactionCount, Reactions, ReactionsLabels};
 pub use thread::ReviewThread;
 
 /// The part `part` of the element `id`: "files-tokio/src/lib.rs" for a test to find.

@@ -10,7 +10,7 @@ use gpui_kit::{App, ElementId, FontWeight, Role, SharedString, StyleRefinement, 
 use super::child;
 use gargouille_model::Reaction;
 
-use super::reactions::{ReactionCount, Reactions};
+use super::reactions::{ReactionCount, Reactions, ReactionsLabels};
 use crate::keyboard;
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _};
@@ -43,7 +43,7 @@ pub struct ReviewThread {
     collapsed: bool,
     excerpt: Option<SharedString>,
     comments: Vec<(Comment, Vec<ReactionCount>)>,
-    reactions: &'static [Reaction],
+    reactions: Option<(&'static [Reaction], ReactionsLabels)>,
     picker_open: Option<usize>,
     hidden: usize,
     on_show: Option<Handler>,
@@ -67,7 +67,7 @@ impl ReviewThread {
             collapsed: false,
             excerpt: None,
             comments: Vec::new(),
-            reactions: &[],
+            reactions: None,
             picker_open: None,
             hidden: 0,
             on_show: None,
@@ -104,10 +104,10 @@ impl ReviewThread {
     }
 
     /// The reactions its source offers ([`SourceIdentity::reactions`](gargouille_model::SourceIdentity)):
-    /// GitHub's eight, GitLab's own. A source with none shows none.
+    /// GitHub's eight, GitLab's own, in the words of `labels`. A source with none shows none.
     #[must_use]
-    pub fn reactions(mut self, choices: &'static [Reaction]) -> Self {
-        self.reactions = choices;
+    pub fn reactions(mut self, choices: &'static [Reaction], labels: ReactionsLabels) -> Self {
+        self.reactions = Some((choices, labels));
         self
     }
 
@@ -393,20 +393,22 @@ impl RenderOnce for ReviewThread {
         };
         let has_actions = actions.iter().any(Option::is_some);
         // Reactions on what was posted, where the forge has them.
-        let reacts = !self.reactions.is_empty() && !self.is_pending();
-        let choices = self.reactions;
+        let reactions = self
+            .reactions
+            .take()
+            .filter(|(choices, _)| !choices.is_empty() && !self.is_pending());
         let (picker_open, on_react) = (self.picker_open, self.on_react.clone());
         let comments: Vec<_> = std::mem::take(&mut self.comments)
             .into_iter()
             .enumerate()
             .map(|(at, (comment, counts))| {
                 let comment = comment.size(ControlSize::Sm);
-                if !reacts {
+                let Some((choices, labels)) = &reactions else {
                     return comment;
-                }
+                };
                 let handler = on_react.clone();
                 comment.footer(
-                    Reactions::new(child(&id, format!("reactions-{at}")), choices)
+                    Reactions::new(child(&id, format!("reactions-{at}")), choices, labels.clone())
                         .counts(counts)
                         .default_open(picker_open == Some(at))
                         .on_react(move |reaction, window, cx| {

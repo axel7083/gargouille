@@ -22,8 +22,8 @@ use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _, 
 use gargouille_ui::{
     Alert, AlertVariant, Button, Comment, Commit, CommitPicker, CommitPickerLabels, CommitSelection, Dialog, Empty,
     FileTree, FileTreeEvent, FileTreeLabels, FileTreeState, FinishReview, FinishReviewLabels, IconName, Label,
-    PendingComment, ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions, Separator,
-    Textarea, TextareaState, ThreadVisibility, ViewSwitch, open_dialog,
+    PendingComment, ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions,
+    ReviewOptionsLabels, Separator, Textarea, TextareaState, ThreadVisibility, ViewSwitch, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -504,7 +504,7 @@ impl ReviewPage {
                 .into_any_element(),
         );
         trailing.push(
-            ReviewOptions::new("review-options")
+            ReviewOptions::new("review-options", review_options_labels())
                 .threads(this.visibility)
                 .on_threads(move |visibility, _, cx| {
                     let _ = threads.update(cx, |page, cx| {
@@ -726,6 +726,17 @@ fn file_tree_labels() -> FileTreeLabels {
                 .into_owned()
                 .into()
         }),
+    }
+}
+
+/// The review menu's words, in the user's language.
+fn review_options_labels() -> ReviewOptionsLabels {
+    ReviewOptionsLabels {
+        button: text("review.options"),
+        threads: text("review.options.threads"),
+        show_all: text("review.options.show_all"),
+        hide_all: text("review.options.hide_all"),
+        hide_resolved: text("review.options.hide_resolved"),
     }
 }
 

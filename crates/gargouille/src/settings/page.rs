@@ -561,7 +561,7 @@ impl SettingsPageView {
                                 .checked(shown)
                                 .on_change(move |on, window, cx| {
                                     settings.update(cx, |settings, cx| {
-                                        settings.set_view_hidden(&id, name, !*on, window, cx);
+                                        settings.set_view_hidden(&id, name, !*on, window, cx)
                                     });
                                 }),
                         ),

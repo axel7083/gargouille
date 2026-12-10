@@ -13629,3 +13629,41 @@ fn a_connections_default_views_are_listed_hidden_from_their_menu_and_shown_again
         connection_views(window) == ["My changes", "To review"]
     });
 }
+
+/// Hiding a view whose setting cannot be written keeps its tab, and says why.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_view_that_cannot_be_hidden_keeps_its_tab(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, &SOURCES.replace("auth = \"none\"\n", "")))
+        .ok()
+        .unwrap();
+    setup.kinds = vec![Arc::new(WithDefaultViews(FakeKind(Arc::clone(&fake))))];
+    let sources = setup.sources.clone();
+    let folder = sources.parent().unwrap().to_owned();
+    let (window, _) = open_workspace(cx, Arc::new(setup));
+    click(cx, window, "place-views");
+    wait_until(cx, window, |window, _| {
+        connection_views(window) == ["My changes", "To review"]
+    });
+    click(cx, window, view_entry("list-fake/reviews"));
+    assert_eq!(tabs(cx, window), [("To review".to_owned(), true)]);
+
+    // `sources.toml` cannot be replaced: its folder is read-only.
+    let before = std::fs::read_to_string(&sources).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let writable = std::fs::write(folder.join("probe"), "").is_ok();
+    if !writable {
+        click(cx, window, "view-menu");
+        click_labelled(cx, window, "Hide this view");
+        cx.run_until_parked();
+    }
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if writable {
+        // Run as root: nothing is read-only.
+        return;
+    }
+    assert_eq!(std::fs::read_to_string(&sources).unwrap(), before, "nothing written");
+    assert_eq!(tabs(cx, window), [("To review".to_owned(), true)], "its tab stays");
+}

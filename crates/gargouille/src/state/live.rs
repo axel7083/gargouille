@@ -460,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn sorted_by_the_agent_an_at_suggests_what_needs_you_then_what_is_worth_knowing_then_what_is_handled() {
+    fn sorted_by_the_agent_an_at_suggests_what_needs_you_then_what_is_worth_knowing_then_what_is_dismissed() {
         let (one, two, three, four) = (
             key("acme/widget", 1),
             key("acme/widget", 2),
@@ -468,7 +468,7 @@ mod tests {
             key("acme/widget", 4),
         );
         let items = [
-            (&one, "acme/widget#1 handled", Group::Handled),
+            (&one, "acme/widget#1 dismissed", Group::Dismissed),
             (&two, "acme/widget#2 for your information", Group::Later),
             (&three, "acme/widget#3 done", Group::Done),
             (&four, "acme/widget#4 needs you", Group::NeedsMe),

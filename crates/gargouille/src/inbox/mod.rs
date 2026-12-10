@@ -13,10 +13,10 @@ use std::sync::Arc;
 
 use gargouille_engine::{BriefGroup, Engine, Origin, Search};
 use gargouille_model::{Care, ItemKey, SourceIdentity};
-use gargouille_ui::tokens::{ControlSize, Space};
+use gargouille_ui::tokens::{ControlSize, Space, Width};
 use gargouille_ui::{
     AlertVariant, Button, ButtonVariant, Empty, GroupedList, IconName, Input, InputEvent, InputState, ItemRow, Label,
-    ListBox, ListGroup, Menu, MenuItem, Notification, push_notification,
+    ListBox, ListGroup, Menu, MenuItem, Notification, Popover, push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -47,9 +47,11 @@ use crate::text;
 pub enum Group {
     /// What needs the user, not done.
     NeedsMe,
-    /// Sorted by the agent: what needs nothing of the user (its brief says so, or the rules
-    /// dismissed it), not done.
-    Handled,
+    /// Sorted by the agent, "Dismissed", not done: what a brief says needs nothing of the user
+    /// ([`Care::NeedsMe`] and [`BriefGroup::Handled`]), and what the rules ruled out
+    /// ([`Care::Dismissed`]). A group, not that care: by care, what the rules ruled out is in
+    /// Done, and an item moved to Dismissed by hand would be [`Care::Later`].
+    Dismissed,
     /// What can wait, not done; sorted by the agent, what is for the user's information.
     Later,
     /// What is done; without a model, what is not for the user too.
@@ -64,7 +66,7 @@ impl Group {
     #[must_use]
     pub fn order(agent: bool) -> &'static [Self] {
         if agent {
-            &[Self::NeedsMe, Self::Handled, Self::Later, Self::Done]
+            &[Self::NeedsMe, Self::Later, Self::Dismissed, Self::Done]
         } else {
             &[Self::NeedsMe, Self::Later, Self::Done]
         }
@@ -84,7 +86,7 @@ impl Group {
 
     /// The group `row` is in: sorted by the agent (`agent`: a model briefs the items) or by care.
     /// Sorted by the agent, what needs the user goes where its brief says, unless the user moved
-    /// it by hand; what the rules dismissed is handled.
+    /// it by hand; what the rules ruled out is dismissed.
     #[must_use]
     pub fn sorted(row: &Row, agent: bool) -> Self {
         if !agent || row.done {
@@ -93,33 +95,33 @@ impl Group {
         match row.care {
             Care::NeedsMe if row.moved => Self::NeedsMe,
             Care::NeedsMe => match row.group {
-                Some(BriefGroup::Handled) => Self::Handled,
+                Some(BriefGroup::Handled) => Self::Dismissed,
                 Some(BriefGroup::Fyi) => Self::Later,
                 Some(BriefGroup::NeedsYou) | None => Self::NeedsMe,
             },
             Care::Later => Self::Later,
-            Care::Dismissed => Self::Handled,
+            Care::Dismissed => Self::Dismissed,
         }
     }
 
     /// Where its items come in what `@` suggests: what needs the user, what is worth knowing,
-    /// what the agent handled, what is done.
+    /// what was dismissed, what is done: the list's order.
     #[must_use]
     pub fn suggestion_rank(self) -> usize {
         match self {
             Self::NeedsMe => 0,
             Self::Later => 1,
-            Self::Handled => 2,
+            Self::Dismissed => 2,
             Self::Done => 3,
         }
     }
 
     /// The care that puts an item not done in it; none for Done (done is marked, not a care).
-    /// Handled is what needs nothing now: later.
+    /// Dismissed is what needs nothing now: later.
     fn care(self) -> Option<Care> {
         match self {
             Self::NeedsMe => Some(Care::NeedsMe),
-            Self::Later | Self::Handled => Some(Care::Later),
+            Self::Later | Self::Dismissed => Some(Care::Later),
             Self::Done => None,
         }
     }
@@ -127,7 +129,7 @@ impl Group {
     fn id(self) -> &'static str {
         match self {
             Self::NeedsMe => "needs-me",
-            Self::Handled => "handled",
+            Self::Dismissed => "dismissed",
             Self::Later => "later",
             Self::Done => "done",
         }
@@ -138,7 +140,7 @@ impl Group {
         match (self, agent) {
             (Self::NeedsMe, false) => "inbox.group.needs-me",
             (Self::NeedsMe, true) => "inbox.group.needs-you",
-            (Self::Handled, _) => "inbox.group.handled",
+            (Self::Dismissed, _) => "inbox.group.dismissed",
             (Self::Later, false) => "inbox.group.later",
             (Self::Later, true) => "inbox.group.fyi",
             (Self::Done, _) => "inbox.group.done",
@@ -156,16 +158,25 @@ impl Group {
         match self {
             Self::NeedsMe => true,
             Self::Later => !agent,
-            Self::Handled | Self::Done => false,
+            Self::Dismissed | Self::Done => false,
         }
     }
 }
 
-/// Whether `row`, in `group`, is drawn quieter: what is marked done, and what the agent handled.
+/// Whether `row`, in `group`, is drawn quieter: what is marked done, and what was dismissed.
 /// What is not for the user ([`Care::Dismissed`]) is in Done too, by care, but keeps its colour,
 /// so the two stay apart.
 fn muted(row: &Row, group: Group) -> bool {
-    row.done || group == Group::Handled
+    row.done || group == Group::Dismissed
+}
+
+/// What the (i) icon on Dismissed says: how many of its items the rules ruled out, and how.
+fn by_rules_text(count: usize) -> String {
+    if count == 1 {
+        text("inbox.by_rules.one").to_string()
+    } else {
+        rust_i18n::t!("inbox.by_rules.other", count = count).into_owned()
+    }
 }
 
 /// How many rows of a group are drawn at first, and how many more each "Show more" draws: the
@@ -262,7 +273,7 @@ impl InboxView {
             totals: [0; GROUPS],
             sources,
             groups: Default::default(),
-            open: [Group::NeedsMe, Group::Handled, Group::Later, Group::Done].map(|group| group.opens(false)),
+            open: [Group::NeedsMe, Group::Dismissed, Group::Later, Group::Done].map(|group| group.opens(false)),
             shown: [PAGE; GROUPS],
             agent: false,
             selected: None,
@@ -566,13 +577,13 @@ fn run(call: gargouille_engine::Handle<()>, window: &mut Window, cx: &mut App) {
 }
 
 impl InboxView {
-    /// `group`, its `rows` drawn (none when folded), "Show more" when some are not, or the label
-    /// `trailing` (with its id) at the end of its title.
+    /// `group`, its `rows` drawn (none when folded), "Show more" when some are not, or an (i)
+    /// icon at the end of its title whose tooltip and name are `trailing`.
     fn render_group(
         &self,
         group: Group,
         rows: Vec<Row>,
-        trailing: Option<(&'static str, String)>,
+        trailing: Option<String>,
         keyboard: bool,
         cx: &mut Context<Self>,
     ) -> ListGroup {
@@ -606,11 +617,36 @@ impl InboxView {
         .rows(rows.len(), move |at, _, cx| {
             view.update(cx, |view, cx| view.render_row(&rows[at], keyboard, cx))
         });
-        match (more, trailing) {
-            (Some(more), _) => part.trailing(more),
-            (None, Some((id, trailing))) => part.trailing(move |_, _| Label::secondary(trailing.clone()).id(id)),
-            (None, None) => part,
+        if more.is_none() && trailing.is_none() {
+            return part;
         }
+        part.trailing(move |window, cx| {
+            // The kit's icon button: the keyboard reaches it, its name is the text, its tooltip
+            // shows it on hover; a click or Enter opens it in a popover (#480 brings the kit's
+            // info tip).
+            let info = trailing.clone().map(|said| {
+                let id = format!("inbox-group-{}-rules", group.id());
+                let button = Button::icon(
+                    ElementId::Name(format!("{id}-info").into()),
+                    IconName::Info,
+                    said.clone(),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm);
+                Popover::new(ElementId::Name(id.clone().into()), button, move |_, _| {
+                    div()
+                        .max_w(Width::Sidebar)
+                        .child(Label::new(said.clone()).id(ElementId::Name(format!("{id}-text").into())))
+                        .into_any_element()
+                })
+            });
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Xxs)
+                .children(info)
+                .children(more.as_ref().map(|more| more(window, cx)))
+        })
     }
 }
 
@@ -720,19 +756,14 @@ impl InboxView {
                 }
             })
             .collect();
-        // What the rules put in Handled, apart from what briefs did.
-        let by_rules = self.groups[Group::Handled as usize]
+        // What the rules put in Dismissed, apart from what briefs did.
+        let by_rules = self.groups[Group::Dismissed as usize]
             .iter()
             .filter(|&&at| inbox.rows().get(at).is_some_and(|row| row.care == Care::Dismissed))
             .count();
         let mut grouped = GroupedList::new("inbox-rows", text("inbox.list"));
         for (&group, rows) in order.iter().zip(drawn) {
-            let trailing = (group == Group::Handled && by_rules > 0).then(|| {
-                (
-                    "inbox-group-handled-rules",
-                    rust_i18n::t!("inbox.by_rules", count = by_rules).into_owned(),
-                )
-            });
+            let trailing = (group == Group::Dismissed && by_rules > 0).then(|| by_rules_text(by_rules));
             grouped = grouped.group(self.render_group(group, rows, trailing, keyboard, cx));
         }
         div()
@@ -801,7 +832,7 @@ mod tests {
         );
         assert_eq!(
             sorted(&briefed(Care::NeedsMe, Some(BriefGroup::Handled), false)),
-            Group::Handled
+            Group::Dismissed
         );
         assert_eq!(
             sorted(&briefed(Care::NeedsMe, Some(BriefGroup::Fyi), false)),
@@ -816,11 +847,11 @@ mod tests {
         assert_eq!(sorted(&briefed(Care::Later, None, false)), Group::Later);
         assert_eq!(
             sorted(&briefed(Care::Dismissed, None, false)),
-            Group::Handled,
-            "dismissed by the rules: handled"
+            Group::Dismissed,
+            "ruled out by the rules: dismissed"
         );
         assert_eq!(sorted(&row(Care::NeedsMe, true)), Group::Done);
-        assert!(muted(&briefed(Care::Dismissed, None, false), Group::Handled));
+        assert!(muted(&briefed(Care::Dismissed, None, false), Group::Dismissed));
     }
 
     #[test]
@@ -837,7 +868,7 @@ mod tests {
         );
         assert_eq!(
             Group::order(true),
-            [Group::NeedsMe, Group::Handled, Group::Later, Group::Done].as_slice()
+            [Group::NeedsMe, Group::Later, Group::Dismissed, Group::Done].as_slice()
         );
         for agent in [false, true] {
             for group in Group::order(agent) {
@@ -846,13 +877,24 @@ mod tests {
             }
         }
         assert_eq!(crate::text(Group::NeedsMe.label_key(true)).as_ref(), "Needs you");
-        assert_eq!(
-            crate::text(Group::Handled.label_key(true)).as_ref(),
-            "Handled by the agent"
-        );
+        assert_eq!(crate::text(Group::Dismissed.label_key(true)).as_ref(), "Dismissed");
         assert_eq!(
             crate::text(Group::Later.label_key(true)).as_ref(),
             "For your information"
+        );
+    }
+
+    #[test]
+    fn the_rules_count_says_one_or_several() {
+        assert_eq!(
+            by_rules_text(1),
+            "1 of these was ruled out automatically by Gargouille's rules (subscribed threads, bots, \
+             closed items), no model asked"
+        );
+        assert_eq!(
+            by_rules_text(3),
+            "3 of these were ruled out automatically by Gargouille's rules (subscribed threads, \
+             bots, closed items), no model asked"
         );
     }
 

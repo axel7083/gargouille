@@ -341,9 +341,10 @@ impl ViewPage {
         let id = format!("view-row-{key}");
         let selected = self.selected() == Some(&key);
         let source = self.source_of(&key);
+        let agent = self.bridge.read(cx).inbox().read(cx).agent_sorted();
         let (engine, group, done, menu_key) = (
             Arc::clone(&self.engine),
-            crate::inbox::Group::sorted(&item.row, self.bridge.read(cx).inbox().read(cx).agent_sorted()),
+            crate::inbox::Group::sorted(&item.row, agent),
             item.row.done,
             key.clone(),
         );
@@ -368,7 +369,7 @@ impl ViewPage {
         .context_menu(move |_, _| {
             let (on_open, open) = (Rc::clone(&on_open), menu_key.clone());
             // Open opens its tab, as the inbox's does.
-            item_menu(&engine, menu_key.clone(), group, done, move |window, cx| {
+            item_menu(&engine, menu_key.clone(), group, done, agent, move |window, cx| {
                 on_open(&open, window, cx);
             })
         })

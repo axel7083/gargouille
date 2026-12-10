@@ -63,7 +63,8 @@ impl ItemDirectory for AppDirectory {
             return Menu::new();
         };
         let (shell, open) = (self.shell.clone(), key.clone());
-        item_menu(&self.engine, key.clone(), group, done, move |window, cx| {
+        let agent = self.live.agent_sorted();
+        item_menu(&self.engine, key.clone(), group, done, agent, move |window, cx| {
             open_in(&shell, &open, window, cx);
         })
     }

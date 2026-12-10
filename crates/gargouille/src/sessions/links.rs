@@ -98,9 +98,10 @@ impl Margin<'_> {
             return row;
         };
         let (engine, open, menu_key) = (Arc::clone(self.engine), Rc::clone(self.open), key.clone());
+        let agent = self.live.agent_sorted();
         row.context_menu(move |_, _| {
             let (open, opened) = (Rc::clone(&open), menu_key.clone());
-            item_menu(&engine, menu_key.clone(), group, done, move |window, cx| {
+            item_menu(&engine, menu_key.clone(), group, done, agent, move |window, cx| {
                 open(&opened, window, cx);
             })
         })

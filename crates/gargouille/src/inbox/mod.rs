@@ -372,11 +372,15 @@ impl InboxView {
         cx.notify();
     }
 
-    /// How many items are not done: those that need the user, and those that can wait. The
-    /// whole inbox's, whatever is searched.
+    /// What the place counts, in the whole inbox whatever is searched: sorted by the agent, what
+    /// needs the user alone; by care, what is not done (what needs the user, and what can wait).
     #[must_use]
     pub fn count(&self) -> usize {
-        self.totals[Group::NeedsMe as usize] + self.totals[Group::Later as usize]
+        if self.agent {
+            self.totals[Group::NeedsMe as usize]
+        } else {
+            self.totals[Group::NeedsMe as usize] + self.totals[Group::Later as usize]
+        }
     }
 
     /// How many items need the user, in the whole inbox.
@@ -455,7 +459,12 @@ impl InboxView {
         let selected = self.selected.as_ref() == Some(&row.key);
         let source = self.sources.iter().find(|source| source.id == row.key.kind()).copied();
         let weak = cx.entity().downgrade();
-        let (engine, group, done) = (Arc::clone(&self.engine), Group::sorted(row, self.agent), row.done);
+        let (engine, group, done, agent) = (
+            Arc::clone(&self.engine),
+            Group::sorted(row, self.agent),
+            row.done,
+            self.agent,
+        );
         let menu_key = key.clone();
         ItemRow::new(ElementId::Name(id), row.item_type, row.state, row.title.clone())
             .when_some(source, ItemRow::source)
@@ -470,7 +479,7 @@ impl InboxView {
             .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
             .context_menu(move |_, _| {
                 let (view, open) = (weak.clone(), menu_key.clone());
-                item_menu(&engine, menu_key.clone(), group, done, move |_, cx| {
+                item_menu(&engine, menu_key.clone(), group, done, agent, move |_, cx| {
                     let _ = view.update(cx, |view, cx| view.select(open.clone(), cx));
                 })
             })
@@ -479,13 +488,14 @@ impl InboxView {
 
 /// What can be done with `key`, in `group` and marked done or not (`done`), wherever it is
 /// shown: the inbox's row, and the item in a text ([`crate::live`]). Open does `open`; the moves
-/// to the other groups, Mark done and Mark not done go through the engine, their result shown
-/// through the bridge.
+/// to the other groups, named as the inbox names them (sorted by the agent: `agent`), Mark done
+/// and Mark not done go through the engine, their result shown through the bridge.
 pub fn item_menu(
     engine: &Arc<Engine>,
     key: ItemKey,
     group: Group,
     done: bool,
+    agent: bool,
     open: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Menu {
     let mut menu = Menu::new()
@@ -495,13 +505,11 @@ pub fn item_menu(
                 .on_click(move |_, window, cx| open(window, cx)),
         )
         .separator();
-    for (to, label, icon) in [
-        (Group::NeedsMe, "inbox.move.needs-me", IconName::Bell),
-        (Group::Later, "inbox.move.later", IconName::Clock),
-    ] {
+    for (to, icon) in [(Group::NeedsMe, IconName::Bell), (Group::Later, IconName::Clock)] {
         if moves(group, to, done) {
             let (engine, key) = (Arc::clone(engine), key.clone());
-            menu = menu.item(MenuItem::new(text(label)).icon(icon).on_click(move |_, window, cx| {
+            let label = rust_i18n::t!("inbox.move", group = text(to.label_key(agent))).into_owned();
+            menu = menu.item(MenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
                 run(move_to(&engine, key.clone(), to, done), window, cx);
             }));
         }

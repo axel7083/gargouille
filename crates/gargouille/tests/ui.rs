@@ -1761,6 +1761,14 @@ fn with_briefs_the_inbox_is_sorted_by_the_agent(cx: &mut TestAppContext) {
             ("Done".to_owned(), false, "0".to_owned(), vec![]),
         ]
     );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            said_label(window, child("inbox-header", "count")).as_deref(),
+            Some("1"),
+            "the place counts what needs you alone"
+        );
+    })
+    .unwrap();
     toggle_group(cx, window, "handled");
     toggle_group(cx, window, "later");
     let sorted = groups_named(cx, window, &names);
@@ -1778,6 +1786,29 @@ fn with_briefs_the_inbox_is_sorted_by_the_agent(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+}
+
+/// Sorted by the agent, a row's menu moves it to the groups by their names: Needs you and For
+/// your information.
+#[gpui_kit::test]
+fn sorted_by_the_agent_the_row_menu_names_the_agents_groups(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_sorted(cx, &dir, &fake);
+    toggle_group(cx, window, "later");
+    let menu_of = |cx: &mut TestAppContext, number: u64| {
+        cx.update_window(window, |_, window, cx| {
+            window.press("escape", cx);
+            window.render_frame(cx);
+            window.right_click(row_id(number), cx);
+        })
+        .unwrap();
+        wait_until(cx, window, |window, _| {
+            open_menu(window).iter().any(|item| item == "Mark done")
+        });
+        cx.update_window(window, |_, window, _| open_menu(window)).unwrap()
+    };
+    assert_eq!(menu_of(cx, 1), ["Open", "Move to For your information", "Mark done"]);
+    assert_eq!(menu_of(cx, 4), ["Open", "Move to Needs you", "Mark done"]);
 }
 
 #[gpui_kit::test]

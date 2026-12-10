@@ -14,13 +14,13 @@ use std::sync::Arc;
 use gpui_kit::{ElementId, SharedString};
 
 pub use commits::{Commit, CommitPicker, CommitPickerLabels, CommitSelection, PointPicker};
-pub use diff::{ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines};
+pub use diff::{ReviewDiff, ReviewDiffLabels, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines};
 pub use file_tree::{ChangedFile, FileTree, FileTreeEvent, FileTreeLabels, FileTreeMode, FileTreeState};
 pub use finish::{FinishReview, FinishReviewLabels, PendingComment, Verdict};
 pub use gargouille_model::Reaction;
 pub use options::{ReviewOptions, ReviewOptionsLabels, ThreadVisibility};
 pub use reactions::{ReactionCount, Reactions, ReactionsLabels};
-pub use thread::ReviewThread;
+pub use thread::{ReviewThread, ReviewThreadLabels};
 
 /// The part `part` of the element `id`: "files-tokio/src/lib.rs" for a test to find.
 pub(crate) fn child(id: &ElementId, part: impl Into<SharedString>) -> ElementId {

@@ -27,6 +27,34 @@ type ThreadBuilder = Rc<dyn Fn(&mut Window, &mut App) -> ReviewThread>;
 type ViewedHandler = Rc<dyn Fn(&SharedString, bool, &mut Window, &mut App)>;
 type CommentHandler = Rc<dyn Fn(&ReviewLines, &mut Window, &mut App)>;
 type FileHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+/// Words about a file, given its path.
+type PathLabel = Rc<dyn Fn(&str) -> SharedString>;
+
+/// The words of a [`ReviewDiff`], translated by its owner: those about a file are functions of
+/// its path, so each language says them its own way. gpui-kit's own words in the diff (a file's
+/// fold, its status) come from gpui-kit's locale.
+#[derive(Clone)]
+pub struct ReviewDiffLabels {
+    /// The change's name: "Changes".
+    pub changes: SharedString,
+    /// A file's box marking it viewed: "Viewed".
+    pub viewed: SharedString,
+    /// The box read with its file, given its path: "Viewed tokio/src/lib.rs".
+    pub viewed_file: PathLabel,
+    /// A file's button commenting on it, read, given its path: "Comment on tokio/src/lib.rs".
+    pub comment_file: PathLabel,
+    /// The button's tooltip: "Comment on this file".
+    pub comment_file_tooltip: SharedString,
+}
+
+impl std::fmt::Debug for ReviewDiffLabels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReviewDiffLabels")
+            .field("changes", &self.changes)
+            .field("viewed", &self.viewed)
+            .finish_non_exhaustive()
+    }
+}
 
 /// Where a thread is: under a line, or under a file's header, on the whole file.
 enum Place {
@@ -395,6 +423,7 @@ impl std::fmt::Debug for ReviewDiffState {
 pub struct ReviewDiff {
     id: ElementId,
     state: Entity<ReviewDiffState>,
+    labels: ReviewDiffLabels,
     split: bool,
     threads: Vec<(Place, ThreadBuilder)>,
     viewed: Rc<HashSet<SharedString>>,
@@ -405,11 +434,12 @@ pub struct ReviewDiff {
 }
 
 impl ReviewDiff {
-    /// The change `state` holds, in one column.
-    pub fn new(id: impl Into<ElementId>, state: &Entity<ReviewDiffState>) -> Self {
+    /// The change `state` holds, in one column, in the words of `labels`.
+    pub fn new(id: impl Into<ElementId>, state: &Entity<ReviewDiffState>, labels: ReviewDiffLabels) -> Self {
         Self {
             id: id.into(),
             state: state.clone(),
+            labels,
             split: false,
             threads: Vec::new(),
             viewed: Rc::default(),
@@ -529,7 +559,7 @@ impl RenderOnce for ReviewDiff {
             });
         if self.on_viewed.is_some() || self.on_comment_file.is_some() {
             let (on_viewed, on_file) = (self.on_viewed, self.on_comment_file);
-            let (viewed, state, id) = (self.viewed, state.clone(), id.clone());
+            let (viewed, state, id, labels) = (self.viewed, state.clone(), id.clone(), self.labels.clone());
             diff = diff.header_suffix(move |file, _, _| {
                 let path = file.path().clone();
                 // A comment on the whole file, then the box marking it viewed.
@@ -538,17 +568,17 @@ impl RenderOnce for ReviewDiff {
                     Button::icon(
                         child(&id, format!("comment-{path}")),
                         IconName::MessageSquarePlus,
-                        format!("Comment on {path}"),
+                        (labels.comment_file)(&path),
                     )
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Sm)
-                    .tooltip("Comment on this file")
+                    .tooltip(labels.comment_file_tooltip.clone())
                     .on_click(move |_, window, cx| handler(&path, window, cx))
                 });
                 let viewed = on_viewed.clone().map(|on_viewed| {
                     let (state, path) = (state.clone(), path.clone());
-                    Checkbox::new(child(&id, format!("viewed-{path}")), "Viewed")
-                        .accessible_label(format!("Viewed {path}"))
+                    Checkbox::new(child(&id, format!("viewed-{path}")), labels.viewed.clone())
+                        .accessible_label((labels.viewed_file)(&path))
                         .size(ControlSize::Sm)
                         .checked(viewed.contains(&path))
                         .on_change(move |viewed, window, cx| {
@@ -574,7 +604,7 @@ impl RenderOnce for ReviewDiff {
             .id(id)
             .test_support()
             .role(Role::Group)
-            .aria_label("Changes")
+            .aria_label(self.labels.changes.clone())
             .when_some(keys, |wrapper, (handler, state)| {
                 wrapper.aria_keyshortcuts("C").on_key_down(move |event, window, cx| {
                     let keystroke = &event.keystroke;

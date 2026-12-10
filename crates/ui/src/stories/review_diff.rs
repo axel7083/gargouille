@@ -21,8 +21,8 @@ use crate::samples;
 use crate::tokens::Space;
 use crate::{
     Comment, FinishReview, Markdown, PendingComment, Reaction, ReactionCount, Reactions, ReactionsLabels, RelativeTime,
-    ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions, ReviewOptionsLabels, ReviewThread,
-    TextareaState, ThreadVisibility,
+    ReviewDiff, ReviewDiffLabels, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions,
+    ReviewOptionsLabels, ReviewThread, ReviewThreadLabels, TextareaState, ThreadVisibility,
 };
 
 pub(super) const PATCH: &str = include_str!("data/tokio-8870.patch");
@@ -54,6 +54,43 @@ pub(super) fn reactions_labels() -> ReactionsLabels {
                 format!("{name}, {count}").into()
             }
         }),
+    }
+}
+
+/// A review thread's words, in English, as the app's locale file has them.
+pub(super) fn review_thread_labels() -> ReviewThreadLabels {
+    ReviewThreadLabels {
+        pending: "Pending".into(),
+        resolved: "Resolved".into(),
+        reply: "Reply".into(),
+        resolve: "Resolve".into(),
+        unresolve: "Unresolve".into(),
+        edit: "Edit".into(),
+        delete: "Delete".into(),
+        comments: Rc::new(|count| match count {
+            1 => "1 comment".into(),
+            count => format!("{count} comments").into(),
+        }),
+        replies: Rc::new(|count| match count {
+            1 => "1 reply".into(),
+            count => format!("{count} replies").into(),
+        }),
+        more_replies: Rc::new(|count| match count {
+            1 => "1 more reply".into(),
+            count => format!("{count} more replies").into(),
+        }),
+        folded: Rc::new(|label, replies| format!("{label}, folded: {replies}").into()),
+    }
+}
+
+/// A change's words, in English, as the app's locale file has them.
+pub(super) fn review_diff_labels() -> ReviewDiffLabels {
+    ReviewDiffLabels {
+        changes: "Changes".into(),
+        viewed: "Viewed".into(),
+        viewed_file: Rc::new(|path| format!("Viewed {path}").into()),
+        comment_file: Rc::new(|path| format!("Comment on {path}").into()),
+        comment_file_tooltip: "Comment on this file".into(),
     }
 }
 
@@ -117,7 +154,7 @@ fn part(id: &'static str, part: &'static str) -> ElementId {
 /// The one thread of tokio-rs/tokio#8870, on `local.rs` line 1113: two of its five comments
 /// shown. It has no reaction: only the button to add one.
 pub(super) fn tokio_thread(id: &'static str) -> ReviewThread {
-    ReviewThread::new(id, "Thread on local.rs line 1113")
+    ReviewThread::new(id, "Thread on local.rs line 1113", review_thread_labels())
         .comment(
             Comment::new(part(id, "add-sp"), "ADD-SP")
                 .role("Member")
@@ -156,6 +193,7 @@ pub(super) fn tokio_pending(id: &'static str) -> ReviewThread {
             part(id, "body"),
             "Could `DropRef` live beside `RawTask`, so that `wake_by_ref` can use the same guard?",
         )),
+        review_thread_labels(),
     )
     .excerpt("Could DropRef live beside RawTask, so that wake_by_ref can use the same guard?")
     .on_toggle(|_, _, _| {})
@@ -199,7 +237,7 @@ pub(super) fn tokio_diff(key: &'static str, window: &mut Window, cx: &mut App) -
 /// viewed (folded), a button to comment on each file, and in one column the "+" at the end of
 /// lines selected.
 pub(super) fn tokio_review_diff(id: &'static str, state: &Entity<ReviewDiffState>, split: bool) -> ReviewDiff {
-    ReviewDiff::new(id, state)
+    ReviewDiff::new(id, state, review_diff_labels())
         .split(split)
         .thread(ReviewLine::new(HARNESS, Side::New, 87), |_, _| {
             tokio_pending("pending-87")
@@ -265,7 +303,7 @@ fn review_diff_not_shown(window: &mut Window, cx: &mut App) -> AnyElement {
     div()
         .size_full()
         .child(
-            ReviewDiff::new("rd-not-shown", &state)
+            ReviewDiff::new("rd-not-shown", &state, review_diff_labels())
                 .viewed([SharedString::from(MOD), SharedString::from(LOCAL)])
                 .on_viewed(|_, _, _, _| {})
                 .on_comment(|_, _, _| {})
@@ -276,7 +314,7 @@ fn review_diff_not_shown(window: &mut Window, cx: &mut App) -> AnyElement {
 
 /// tokio-rs/tokio#8755's thread on the whole of `time_alt.rs`.
 fn file_thread(id: &'static str) -> ReviewThread {
-    ReviewThread::new(id, "Thread on time_alt.rs")
+    ReviewThread::new(id, "Thread on time_alt.rs", review_thread_labels())
         .comment(
             Comment::new(part(id, "darksonn"), "Darksonn")
                 .role("Member")
@@ -310,7 +348,7 @@ fn file_thread(id: &'static str) -> ReviewThread {
 
 /// tokio-rs/tokio#8755's resolved thread on `sleep.rs`: folded, as Hide resolved folds it.
 fn resolved_thread(id: &'static str) -> ReviewThread {
-    ReviewThread::new(id, "Thread on sleep.rs line 138")
+    ReviewThread::new(id, "Thread on sleep.rs line 138", review_thread_labels())
         .comment(
             Comment::new(part(id, "vilgotf"), "vilgotf")
                 .role("Member")
@@ -343,7 +381,7 @@ fn review_file_comment(window: &mut Window, cx: &mut App) -> AnyElement {
     div()
         .size_full()
         .child(
-            ReviewDiff::new("rd-file", &state)
+            ReviewDiff::new("rd-file", &state, review_diff_labels())
                 .thread(ReviewLine::new(SLEEP, Side::New, 138), |_, _| {
                     resolved_thread("thread-sleep")
                 })
@@ -379,7 +417,7 @@ fn review_threads_collapsed(_: &mut Window, _: &mut App) -> AnyElement {
 /// tokio-rs/tokio#8757, as mattiapitossi sees it: Daksh14's comment has two thumbs up, one of
 /// them theirs; ADD-SP's has a thumbs up and a heart, someone else's. The choice is open on it.
 fn review_reactions(_: &mut Window, _: &mut App) -> AnyElement {
-    let daksh = ReviewThread::new("thread-driver", "Thread on driver.rs")
+    let daksh = ReviewThread::new("thread-driver", "Thread on driver.rs", review_thread_labels())
         .comment_reactions(
             Comment::new("daksh14", "Daksh14")
                 .role("Contributor")
@@ -393,7 +431,7 @@ fn review_reactions(_: &mut Window, _: &mut App) -> AnyElement {
         )
         .reactions(samples::GITHUB.reactions, reactions_labels())
         .on_react(|_, _, _, _| {});
-    let add_sp = ReviewThread::new("thread-op", "Thread on op.rs line 96")
+    let add_sp = ReviewThread::new("thread-op", "Thread on op.rs line 96", review_thread_labels())
         .comment_reactions(
             Comment::new("add-sp", "ADD-SP")
                 .role("Member")

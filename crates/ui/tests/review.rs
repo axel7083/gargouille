@@ -9,8 +9,8 @@ use gargouille_ui::samples::GITHUB_REACTIONS;
 use gargouille_ui::{
     ChangedFile, Comment, Commit, CommitPicker, CommitPickerLabels, CommitSelection, FileTree, FileTreeEvent,
     FileTreeLabels, FileTreeState, FinishReview, FinishReviewLabels, Label, PendingComment, Reaction, ReactionCount,
-    Reactions, ReactionsLabels, ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions,
-    ReviewOptionsLabels, ReviewThread, TextareaState, ThreadVisibility, Verdict,
+    Reactions, ReactionsLabels, ReviewDiff, ReviewDiffLabels, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines,
+    ReviewOptions, ReviewOptionsLabels, ReviewThread, ReviewThreadLabels, TextareaState, ThreadVisibility, Verdict,
 };
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
@@ -124,6 +124,43 @@ fn reactions_labels() -> ReactionsLabels {
                 format!("{name}, {count}").into()
             }
         }),
+    }
+}
+
+/// A review thread's words, in English.
+fn thread_labels() -> ReviewThreadLabels {
+    ReviewThreadLabels {
+        pending: "Pending".into(),
+        resolved: "Resolved".into(),
+        reply: "Reply".into(),
+        resolve: "Resolve".into(),
+        unresolve: "Unresolve".into(),
+        edit: "Edit".into(),
+        delete: "Delete".into(),
+        comments: Rc::new(|count| match count {
+            1 => "1 comment".into(),
+            count => format!("{count} comments").into(),
+        }),
+        replies: Rc::new(|count| match count {
+            1 => "1 reply".into(),
+            count => format!("{count} replies").into(),
+        }),
+        more_replies: Rc::new(|count| match count {
+            1 => "1 more reply".into(),
+            count => format!("{count} more replies").into(),
+        }),
+        folded: Rc::new(|label, replies| format!("{label}, folded: {replies}").into()),
+    }
+}
+
+/// A change's words, in English.
+fn diff_labels() -> ReviewDiffLabels {
+    ReviewDiffLabels {
+        changes: "Changes".into(),
+        viewed: "Viewed".into(),
+        viewed_file: Rc::new(|path| format!("Viewed {path}").into()),
+        comment_file: Rc::new(|path| format!("Comment on {path}").into()),
+        comment_file_tooltip: "Comment on this file".into(),
     }
 }
 
@@ -745,7 +782,7 @@ impl Render for Thread {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let reacted = self.reacted.clone();
         div().size_full().child(
-            ReviewThread::new("thread", "Thread on local.rs line 1113")
+            ReviewThread::new("thread", "Thread on local.rs line 1113", thread_labels())
                 .comment_reactions(
                     Comment::new("c-0", "ADD-SP").body(Label::new("Since this change discards the panic…").id("b-0")),
                     [
@@ -962,9 +999,9 @@ impl Render for FileComment {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let asked = self.asked.clone();
         div().size_full().child(
-            ReviewDiff::new("diff", &self.state)
+            ReviewDiff::new("diff", &self.state, diff_labels())
                 .file_thread(TIME_ALT, |_, _| {
-                    ReviewThread::new("file-thread", "Thread on time_alt.rs").comment(
+                    ReviewThread::new("file-thread", "Thread on time_alt.rs", thread_labels()).comment(
                         Comment::new("fc-0", "Darksonn").body(Label::new("These tests are pretty complex.").id("fb-0")),
                     )
                 })
@@ -1103,9 +1140,9 @@ impl Render for Selected {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let asked = self.asked.clone();
         div().size_full().child(
-            ReviewDiff::new("diff", &self.state)
+            ReviewDiff::new("diff", &self.state, diff_labels())
                 .thread(ReviewLine::new(HARNESS, Side::New, 87), |_, _| {
-                    ReviewThread::new("in-diff", "Thread on harness.rs line 87")
+                    ReviewThread::new("in-diff", "Thread on harness.rs line 87", thread_labels())
                         .comment(Comment::new("d-0", "ADD-SP").body(Label::new("A comment.").id("db-0")))
                         .on_toggle(|_, _, _| {})
                 })
@@ -1165,7 +1202,7 @@ impl Render for FromForge {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .child(ReviewDiff::new("forge", &self.state).on_comment_file(|_, _, _| {}))
+            .child(ReviewDiff::new("forge", &self.state, diff_labels()).on_comment_file(|_, _, _| {}))
     }
 }
 
@@ -1444,7 +1481,7 @@ impl Render for ShortPane {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(
             div().h(gpui_kit::px(320.)).child(
-                ReviewDiff::new("diff", &self.state)
+                ReviewDiff::new("diff", &self.state, diff_labels())
                     .on_comment_file(|_, _, _| {})
                     .on_viewed(|_, _, _, _| {}),
             ),
@@ -1514,7 +1551,7 @@ struct WithoutPatch {
 impl Render for WithoutPatch {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(
-            ReviewDiff::new("diff", &self.state)
+            ReviewDiff::new("diff", &self.state, diff_labels())
                 .viewed([SharedString::from("assets/logo.png")])
                 .on_viewed(|_, _, _, _| {})
                 .on_comment_file(|_, _, _| {}),
@@ -1556,4 +1593,142 @@ fn a_file_without_a_patch_keeps_its_header_and_says_why(cx: &mut TestAppContext)
         );
     });
     // The reason, in place of the lines, is gpui-kit's text: its golden and the unit tests show it.
+}
+
+/// A review thread's words, in French.
+fn thread_labels_fr() -> ReviewThreadLabels {
+    ReviewThreadLabels {
+        pending: "En attente".into(),
+        resolved: "Résolue".into(),
+        reply: "Répondre".into(),
+        resolve: "Résoudre".into(),
+        unresolve: "Rouvrir".into(),
+        edit: "Modifier".into(),
+        delete: "Supprimer".into(),
+        comments: Rc::new(|count| format!("{count} commentaire(s)").into()),
+        replies: Rc::new(|count| format!("{count} réponse(s)").into()),
+        more_replies: Rc::new(|count| format!("{count} autre(s) réponse(s)").into()),
+        folded: Rc::new(|label, replies| format!("{label}, repliée : {replies}").into()),
+    }
+}
+
+/// A change's words, in French.
+fn diff_labels_fr() -> ReviewDiffLabels {
+    ReviewDiffLabels {
+        changes: "Modifications".into(),
+        viewed: "Vu".into(),
+        viewed_file: Rc::new(|path| format!("{path} vu").into()),
+        comment_file: Rc::new(|path| format!("Commenter {path}").into()),
+        comment_file_tooltip: "Commenter ce fichier".into(),
+    }
+}
+
+/// tokio-rs/tokio#8870's change in French: a thread posted (resolved, a reply hidden), yours
+/// not sent yet, another thread folded.
+struct ReviewInFrench {
+    state: Entity<ReviewDiffState>,
+}
+
+impl Render for ReviewInFrench {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            ReviewDiff::new("diff", &self.state, diff_labels_fr())
+                .thread(ReviewLine::new(HARNESS, Side::New, 87), |_, _| {
+                    ReviewThread::new("posted", "Discussion de harness.rs ligne 87", thread_labels_fr())
+                        .comment(Comment::new("p-0", "ADD-SP").body(Label::new("Un commentaire.").id("pb-0")))
+                        .hidden_replies(1, |_, _| {})
+                        .resolved(true)
+                        .on_toggle(|_, _, _| {})
+                        .on_reply(|_, _| {})
+                        .on_resolve(|_, _| {})
+                })
+                .thread(ReviewLine::new(HARNESS, Side::New, 88), |_, _| {
+                    ReviewThread::pending(
+                        "yours",
+                        "Votre commentaire, harness.rs ligne 88",
+                        Comment::new("y-0", "Vous").body(Label::new("Le vôtre.").id("yb-0")),
+                        thread_labels_fr(),
+                    )
+                    .on_toggle(|_, _, _| {})
+                    .on_edit(|_, _| {})
+                    .on_delete(|_, _| {})
+                })
+                .thread(ReviewLine::new(HARNESS, Side::New, 89), |_, _| {
+                    ReviewThread::new("folded", "Discussion de harness.rs ligne 89", thread_labels_fr())
+                        .comment(Comment::new("f-0", "Darksonn").body(Label::new("Plié.").id("fb-0")))
+                        .comment(Comment::new("f-1", "ADD-SP").body(Label::new("Oui.").id("fb-1")))
+                        .collapsed(true)
+                        .on_toggle(|_, _, _| {})
+                })
+                .viewed([SharedString::from(HARNESS)])
+                .on_viewed(|_, _, _, _| {})
+                .on_comment_file(|_, _, _| {}),
+        )
+    }
+}
+
+/// The English a review thread and the change said before their owner gave them words.
+const THREAD_ENGLISH: &[&str] = &[
+    "Pending",
+    "Resolved",
+    "Reply",
+    "Resolve",
+    "Unresolve",
+    "Edit",
+    "Delete",
+    "1 comment",
+    "2 comments",
+    "1 reply",
+    "1 more reply",
+    "Changes",
+    "Viewed",
+    "Comment on this file",
+];
+
+#[gpui_kit::test]
+fn a_thread_and_the_change_speak_their_owners_language(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, cx| ReviewInFrench {
+        state: cx.new(|cx| ReviewDiffState::new(patch_files(include_str!("../src/stories/data/tokio-8870.patch")), cx)),
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("diff").label(), Some("Modifications"));
+        assert_eq!(
+            window.find(part("diff", format!("comment-{HARNESS}"))).label(),
+            Some(format!("Commenter {HARNESS}").as_str())
+        );
+        assert_eq!(
+            window.find(part("diff", format!("viewed-{HARNESS}"))).label(),
+            Some(format!("{HARNESS} vu").as_str())
+        );
+        assert_eq!(
+            window.find(part("folded", "head")).label(),
+            Some("Discussion de harness.rs ligne 89, repliée : 1 réponse(s)")
+        );
+        assert_eq!(window.find(part("posted", "reply")).label(), Some("Répondre"));
+        assert_eq!(window.find(part("posted", "resolve")).label(), Some("Rouvrir"));
+        assert_eq!(
+            window.find(part("posted", "more")).label(),
+            Some("1 autre(s) réponse(s)")
+        );
+        assert_eq!(window.find(part("yours", "edit")).label(), Some("Modifier"));
+        assert_eq!(window.find(part("yours", "delete")).label(), Some("Supprimer"));
+    });
+    let shown = painted(cx);
+    for said in [
+        "Résolue",
+        "2 commentaire(s)",
+        "1 commentaire(s)",
+        "1 réponse(s)",
+        "En attente",
+    ] {
+        assert!(shown.iter().any(|text| text == said), "{said} is said: {shown:?}");
+    }
+    let english: Vec<_> = shown
+        .iter()
+        .filter(|text| THREAD_ENGLISH.contains(&text.as_str()))
+        .collect();
+    assert!(english.is_empty(), "no English: {english:?}");
 }

@@ -97,6 +97,16 @@ impl StatusBarView {
     }
 }
 
+/// "Widen the window to show the list": the list asked for is left out of a window too narrow
+/// for it beside a page and its margin.
+pub(crate) fn list_hidden(cx: &App) -> impl IntoElement + use<> {
+    label_line(
+        "status-list-hidden",
+        text("status.list_hidden"),
+        cx.theme().muted_foreground,
+    )
+}
+
 fn label_line(id: impl Into<ElementId>, line: SharedString, color: Hsla) -> impl IntoElement {
     div().child(Label::new(line).id(id).typography(Typography::Sm).text_color(color))
 }

@@ -288,6 +288,10 @@ pub struct Shell {
     tabs: Tabs<OpenTab>,
     /// A view just stored, to open once the list has it.
     pending_view: Option<ViewId>,
+    /// The list was asked for (a place clicked, the shortcut) while it was left out of a window
+    /// too narrow for it: its place is selected in the rail and the status bar says why the list
+    /// is hidden. The page keeps its room.
+    list_wanted: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -377,6 +381,7 @@ impl Shell {
             status,
             tabs,
             pending_view: None,
+            list_wanted: false,
             _subscriptions: subscriptions,
         }
     }
@@ -697,9 +702,49 @@ impl Shell {
     }
 
     /// Goes to `place`, as the rail or a shortcut does: its list, shown if it was collapsed.
-    pub fn go_to(&mut self, place: Place, cx: &mut Context<Self>) {
-        SidePanelCollapsed::set(false, cx);
+    pub fn go_to(&mut self, place: Place, window: &Window, cx: &mut Context<Self>) {
+        self.show_list(window, cx);
         self.show(place, cx);
+    }
+
+    /// Shows the place's list if it was collapsed. Left out of a window too narrow for it beside
+    /// a page and its margin, it stays so, the page keeping its room; its place is selected and
+    /// the status bar says why it is hidden.
+    pub fn show_list(&mut self, window: &Window, cx: &mut Context<Self>) {
+        SidePanelCollapsed::set(false, cx);
+        let wanted = self.list(window, cx) == List::LeftOut;
+        if self.list_wanted != wanted {
+            self.list_wanted = wanted;
+            cx.notify();
+        }
+    }
+
+    /// Hides the place's list if it is shown (or wanted in a narrow window), shows it if not.
+    pub fn toggle_list(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let list = self.list(window, cx);
+        if list == List::Shown || (list == List::LeftOut && self.list_wanted) {
+            self.list_wanted = false;
+            SidePanelCollapsed::set(true, cx);
+            cx.notify();
+        } else {
+            self.show_list(window, cx);
+        }
+    }
+
+    /// Where the place's list is: shown, collapsed, or left out of a window too narrow for it
+    /// beside a page and its margin.
+    fn list(&self, window: &Window, cx: &App) -> List {
+        let margin = self
+            .tabs
+            .active()
+            .is_some_and(|tab| matches!(tab, OpenTab::Item(_) | OpenTab::Session(_)));
+        if SidePanelCollapsed::get(cx) {
+            List::Collapsed
+        } else if margin && !list_fits(window, cx) {
+            List::LeftOut
+        } else {
+            List::Shown
+        }
     }
 
     /// Shows `place`: its list (collapsed, it stays so); the tabs stay.
@@ -1339,7 +1384,8 @@ impl Shell {
         (item_type, state, self.source(&tab.key))
     }
 
-    fn render_rail(&self, cx: &mut Context<Self>) -> Rail {
+    /// The rail; the place shown is selected while its list is, or is wanted (`selected`).
+    fn render_rail(&self, selected: bool, cx: &mut Context<Self>) -> Rail {
         let needs_me = self.inbox.read(cx).needs_me() > 0;
         let agents_need_me = self.sessions.read(cx).needs_me(cx) > 0;
         Place::ALL
@@ -1347,12 +1393,12 @@ impl Shell {
             .fold(rail(), |rail, place| {
                 rail.item(
                     RailItem::new(format!("place-{}", place.id()), place.icon(), place.name())
-                        .active(place == self.place)
+                        .active(selected && place == self.place)
                         .dot((place == Place::Inbox && needs_me) || (place == Place::Agents && agents_need_me))
-                        .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| shell.go_to(place, cx))),
+                        .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| shell.go_to(place, window, cx))),
                 )
             })
-            .bottom(settings_entry(self.place == Place::Settings))
+            .bottom(settings_entry(selected && self.place == Place::Settings))
     }
 
     fn render_list(&self, window: &Window, cx: &mut Context<Self>) -> SidePanel {
@@ -1984,25 +2030,26 @@ struct Shown<'a> {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let frame = AppFrame::new("window")
-            .label(text("app.name"))
-            .rail(self.render_rail(cx));
         // Collapsed, the list is left out: the centre takes its room. So it is while the window
         // is too narrow for it beside a page and its margin: the reading column keeps its room.
-        let margin = self
-            .tabs
-            .active()
-            .is_some_and(|tab| matches!(tab, OpenTab::Item(_) | OpenTab::Session(_)));
-        let fits = !margin || list_fits(window, cx);
-        let frame = if SidePanelCollapsed::get(cx) || !fits {
-            frame
-        } else {
+        // Left out, its place is selected only if it was asked for, the status bar saying why.
+        let list = self.list(window, cx);
+        let wanted = list == List::LeftOut && self.list_wanted;
+        let frame = AppFrame::new("window")
+            .label(text("app.name"))
+            .rail(self.render_rail(list == List::Shown || wanted, cx));
+        let frame = if list == List::Shown {
             frame.left(self.render_list(window, cx))
-        };
-        let frame =
+        } else {
             frame
-                .center(self.render_center(cx))
-                .status(self.status.read(cx).bar("status", text("status.label"), cx));
+        };
+        let status = self.status.read(cx).bar("status", text("status.label"), cx);
+        let status = if wanted {
+            status.start(crate::status::list_hidden(cx))
+        } else {
+            status
+        };
+        let frame = frame.center(self.render_center(cx)).status(status);
         match crate::title_bar(window, cx) {
             Some(bar) => frame.title_bar(bar),
             None => frame,
@@ -2078,6 +2125,16 @@ pub(crate) fn page_least_width(rem: Pixels) -> Pixels {
         .into_iter()
         .chain(spaces)
         .fold(Pixels::ZERO, |sum, width| sum + width)
+}
+
+/// Where the place's list is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum List {
+    Shown,
+    /// Collapsed by the user (the shortcut, the header's button, the menu).
+    Collapsed,
+    /// Left out of a window too narrow for it beside a page and its margin.
+    LeftOut,
 }
 
 /// Whether the window holds the list beside a page with its margin, the reading column at its

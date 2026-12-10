@@ -219,6 +219,7 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
         c.info_foreground = on_status;
         c.blue = accent;
         c.scrollbar_thumb = pick_alpha(0xFF_FF_FF_29, 0x00_00_00_29);
+        c.scrollbar_thumb_hover = pick_alpha(0xFF_FF_FF_47, 0x00_00_00_47);
         c.skeleton = surfaces.inline;
     });
 }

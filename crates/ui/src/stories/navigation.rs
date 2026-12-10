@@ -5,6 +5,7 @@
     reason = "a story's canvas is a fixed size, not part of the interface"
 )]
 
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Window, div, rems, size};
 
@@ -15,8 +16,8 @@ use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
     AppFrame, Breadcrumb, Button, ButtonVariant, Collapsible, DocumentHead, GroupedList, IconName, Island, ItemRow,
-    Label, ListGroup, PanelHeader, Rail, RailItem, Resizable, SidePanel, Sidebar, SidebarGroup, SidebarItem, StatusBar,
-    Tab, TabBar, TabVariant, TitleBar, Toolbar, ViewSwitch, WindowControlLabels,
+    Label, ListBox, ListGroup, PanelHeader, Rail, RailItem, Resizable, SidePanel, Sidebar, SidebarGroup, SidebarItem,
+    StatusBar, Tab, TabBar, TabVariant, TitleBar, Toolbar, ViewSwitch, WindowControlLabels,
 };
 
 #[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
@@ -81,6 +82,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "grouped-list-large",
             size: size(rems(30.), rems(20.)),
             render: grouped_list_large,
+        },
+        Story {
+            component: "ListBox",
+            name: "list-box-scrollbar",
+            size: size(rems(30.), rems(20.)),
+            render: list_box_scrollbar,
         },
         Story {
             component: "ListBox",
@@ -623,6 +630,31 @@ fn document_head_empty(_: &mut Window, _: &mut App) -> AnyElement {
     Island::new("empty-head-island", "Open")
         .size_full()
         .child(DocumentHead::new("empty-head", tabs))
+        .into_any_element()
+}
+
+/// A long virtual list, its scrollbar always shown (as it is while the list scrolls): as long as
+/// the whole list, measured or not.
+fn list_box_scrollbar(_: &mut Window, _: &mut App) -> AnyElement {
+    const ROWS: usize = 400;
+    ListBox::new("scrollbar-list", "Inbox")
+        .size_full()
+        .scrollbar_mode(ScrollbarMode::Always)
+        .rows(ROWS, |at, _, _| {
+            let number = 900 - at;
+            div().px(Space::Xs).when(at > 0, |row| row.pt(Space::Xxs)).child(
+                ItemRow::new(
+                    ("scrollbar", at),
+                    ItemType::Issue,
+                    ItemState::Open,
+                    format!("Flaky test in the notifications reader, run {number}"),
+                )
+                .source(samples::GITHUB)
+                .reference(format!("acme/widget#{number}"))
+                .meta("mentioned")
+                .selected(at == 1),
+            )
+        })
         .into_any_element()
 }
 

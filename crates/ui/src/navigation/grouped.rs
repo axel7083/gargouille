@@ -213,6 +213,18 @@ fn lines(groups: &[(bool, usize)]) -> Vec<Line> {
     lines
 }
 
+/// A key per line, the same for the same line from one frame to the next: a group's title by
+/// its place, a row by its group's and its own.
+fn keys(lines: &[Line]) -> Rc<[u64]> {
+    lines
+        .iter()
+        .map(|line| match *line {
+            Line::Title(group) => (group as u64) << 32,
+            Line::Row { group, at, .. } => ((group as u64) << 32) | (at as u64 + 1),
+        })
+        .collect()
+}
+
 /// The rows the keyboard goes through, in order (those of the open groups): their places in the
 /// list, and in their groups.
 fn options(lines: &[Line]) -> (Vec<usize>, Vec<(usize, usize)>) {
@@ -286,6 +298,7 @@ impl RenderOnce for GroupedList {
             .flex()
             .flex_col()
             .rows(lines.len(), draw)
+            .row_keys(keys(&lines))
             .options(rows);
         if let Some(keys) = self.keys {
             let on_select = keys.on_select;
@@ -356,6 +369,12 @@ mod tests {
         );
         let (rows, places) = options(&lines);
         assert_eq!(rows, [1, 2, 5], "the titles are not options");
+        let keys = keys(&lines);
+        assert_eq!(keys.len(), lines.len());
+        let mut unique = keys.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), keys.len(), "a key per line");
         assert_eq!(places, [(0, 0), (0, 1), (2, 0)]);
     }
 }

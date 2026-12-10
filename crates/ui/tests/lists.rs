@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use gargouille_model::{ItemState, ItemType};
 use gargouille_ui::{GroupedList, ItemRow, ListBox, ListGroup, Menu, MenuItem};
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -472,6 +473,7 @@ impl Render for Uneven {
             ListBox::new("uneven", "Uneven")
                 .size_full()
                 .track_scroll(&self.scroll)
+                .scrollbar_mode(ScrollbarMode::Always)
                 .rows(ROWS, |at, _, _| {
                     let row = ItemRow::new(format!("uneven-{at}"), ItemType::Issue, ItemState::Open, "An issue");
                     // Every third row taller: its height is known only once drawn.
@@ -510,5 +512,178 @@ fn a_row_far_away_of_unknown_height_is_brought_into_view(cx: &mut TestAppContext
             })
         });
         assert!(shown, "row {row} in view");
+    }
+}
+
+#[gpui_kit::test]
+fn a_row_far_away_of_unknown_height_shows_in_the_frame_it_is_asked(cx: &mut TestAppContext) {
+    init(cx);
+    let scroll = gargouille_ui::ListScroll::new();
+    let (_, cx) = cx.add_window_view({
+        let scroll = scroll.clone();
+        move |_, _| Uneven { scroll }
+    });
+    timed_frame(cx);
+    for row in [7_000, 6_990, 7_020, 120, 9_999] {
+        scroll.reveal(row);
+        timed_frame(cx);
+        assert!(uneven_in_view(cx, row), "row {row} in view in one frame");
+    }
+    // Settled: a scroll right after is not pulled back to the row.
+    scroll.reveal(7_000);
+    timed_frame(cx);
+    let list = cx.update(|window, _| window.find("uneven").bounds());
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: list.center(),
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(pixels(0.), pixels(-3000.))),
+        ..Default::default()
+    });
+    timed_frame(cx);
+    timed_frame(cx);
+    assert!(!uneven_in_view(cx, 7_000), "the scroll stays");
+}
+
+/// A distance on screen, in a test: where to click, how far to scroll.
+#[expect(clippy::disallowed_methods, reason = "a test's positions, not sizes drawn")]
+fn pixels(value: f32) -> gpui_kit::Pixels {
+    gpui_kit::px(value)
+}
+
+/// Whether the row `row` of [`Uneven`] is drawn whole inside the list.
+fn uneven_in_view(cx: &mut VisualTestContext, row: usize) -> bool {
+    let id = gpui_kit::ElementId::Name(format!("uneven-{row}").into());
+    cx.update(|window, _| {
+        let list = window.find("uneven").bounds();
+        window.try_find(id).is_some_and(|row| {
+            let row = row.bounds();
+            row.top() >= list.top() && row.bottom() <= list.bottom()
+        })
+    })
+}
+
+#[gpui_kit::test]
+fn a_click_at_the_bottom_of_the_scrollbar_shows_the_last_rows(cx: &mut TestAppContext) {
+    init(cx);
+    let scroll = gargouille_ui::ListScroll::new();
+    let (_, cx) = cx.add_window_view({
+        let scroll = scroll.clone();
+        move |_, _| Uneven { scroll }
+    });
+    // The rows not drawn yet count as tall as those drawn, on average: the bar is as long as
+    // the whole list, not as the rows measured.
+    timed_frame(cx);
+    timed_frame(cx);
+    let list = cx.update(|window, _| window.find("uneven").bounds());
+    let bottom = gpui_kit::point(list.right() - pixels(4.), list.bottom() - pixels(2.));
+    cx.simulate_click(bottom, gpui_kit::Modifiers::none());
+    timed_frame(cx);
+    timed_frame(cx);
+    let shown = (ROWS - 20..ROWS).any(|row| uneven_in_view(cx, row));
+    assert!(shown, "the last rows show");
+    assert!(!uneven_in_view(cx, 0));
+}
+
+/// A group of a few rows, open or folded by its owner, above a large one.
+struct Folding {
+    open: bool,
+    /// How many rows the group above holds; the large one holds `ROWS` less as many.
+    above: usize,
+}
+
+impl Render for Folding {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let row = |group: usize| {
+            move |at: usize, _: &mut Window, _: &mut gpui_kit::App| {
+                ItemRow::new(
+                    format!("folding-{group}-{at}"),
+                    ItemType::Issue,
+                    ItemState::Open,
+                    format!("Issue {at}"),
+                )
+            }
+        };
+        div().size_full().child(
+            GroupedList::new("folding", "Inbox")
+                .group(
+                    ListGroup::new("above", "Above")
+                        .open(self.open)
+                        .on_toggle(cx.listener(|folding, open, _, cx| {
+                            folding.open = *open;
+                            cx.notify();
+                        }))
+                        .rows(self.above, row(0)),
+                )
+                .group(
+                    ListGroup::new("below", "Below")
+                        .open(true)
+                        .rows(ROWS + 40 - self.above, row(1)),
+                ),
+        )
+    }
+}
+
+/// The row drawn across `y` below the top of the list `list`: its id and its top.
+fn row_across(cx: &mut VisualTestContext, list: &'static str, y: f32) -> Option<(String, gpui_kit::Pixels)> {
+    cx.update(|window, _| {
+        let bounds = window.find(list).bounds();
+        let y = bounds.top() + pixels(y);
+        window
+            .find_all_by_role(gpui_kit::Role::ListBoxOption)
+            .iter()
+            .find(|row| row.bounds().top() <= y && row.bounds().bottom() > y)
+            .and_then(|row| Some((row.path().last()?.to_string(), row.bounds().top())))
+    })
+}
+
+#[gpui_kit::test]
+fn folding_a_group_above_what_shows_keeps_the_rows_in_view_in_place(cx: &mut TestAppContext) {
+    init(cx);
+    let (folding, cx) = cx.add_window_view(|_, _| Folding { open: true, above: 40 });
+    timed_frame(cx);
+    let list = cx.update(|window, _| window.find("folding").bounds());
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: list.center(),
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(pixels(0.), pixels(-6000.))),
+        ..Default::default()
+    });
+    timed_frame(cx);
+    let before = row_across(cx, "folding", 100.).expect("a row at 100 px");
+    assert!(
+        before.0.starts_with("folding-1-"),
+        "scrolled into the large group: {}",
+        before.0
+    );
+    for open in [false, true] {
+        folding.update(cx, |folding, cx| {
+            folding.open = open;
+            cx.notify();
+        });
+        timed_frame(cx);
+        assert_eq!(row_across(cx, "folding", 100.), Some(before.clone()), "open: {open}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_row_moved_between_groups_above_what_shows_keeps_the_rows_in_view_in_place(cx: &mut TestAppContext) {
+    init(cx);
+    let (folding, cx) = cx.add_window_view(|_, _| Folding { open: true, above: 40 });
+    timed_frame(cx);
+    let list = cx.update(|window, _| window.find("folding").bounds());
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: list.center(),
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(pixels(0.), pixels(-6000.))),
+        ..Default::default()
+    });
+    timed_frame(cx);
+    let before = row_across(cx, "folding", 100.).expect("a row at 100 px");
+    assert!(before.0.starts_with("folding-1-"), "scrolled into the large group");
+    // A row of the large group moves to the one above, as an item sorted again does.
+    for above in [41, 40] {
+        folding.update(cx, |folding, cx| {
+            folding.above = above;
+            cx.notify();
+        });
+        timed_frame(cx);
+        assert_eq!(row_across(cx, "folding", 100.), Some(before.clone()), "above: {above}");
     }
 }

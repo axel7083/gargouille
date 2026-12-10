@@ -239,13 +239,13 @@ fn quoted(prefix: &str, path: &str) -> String {
     quoted
 }
 
-/// The files of `files` gpui-kit's diff can read: one whose patch it refuses is left out, not
-/// the whole change with it.
+/// The files of `files` gpui-kit's diff can read, each on its own: a hunk miscounted by its
+/// header is recounted (`display::parse_patch`, #380), and a patch still refused is left out,
+/// not the whole change with it.
 fn parse(files: impl IntoIterator<Item = ReviewFile>) -> Vec<DiffFile> {
     files
         .into_iter()
-        .filter_map(|file| DiffFile::parse(&file.git_patch()).ok())
-        .flatten()
+        .flat_map(|file| crate::display::parse_patch(&file.git_patch()))
         .collect()
 }
 
@@ -566,5 +566,12 @@ mod tests {
                 .contains("\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n")
         );
         assert_eq!(status(hunks), Some(DiffFileStatus::Modified));
+    }
+
+    #[test]
+    fn a_hunk_miscounted_by_its_header_still_shows() {
+        // The header says 1 old and 1 new line; the hunk has 2 of each (#380).
+        let file = ReviewFile::new("lib.rs", FileStatus::Modified, "@@ -1 +1 @@\n a\n-b\n+c\n");
+        assert_eq!(status(file), Some(DiffFileStatus::Modified));
     }
 }

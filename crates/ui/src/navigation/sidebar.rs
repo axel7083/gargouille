@@ -27,6 +27,7 @@ pub struct SidebarItem {
     active: bool,
     on_click: Option<ClickHandler>,
     roving: Option<Roving>,
+    position: Option<(usize, usize)>,
 }
 
 impl SidebarItem {
@@ -42,6 +43,7 @@ impl SidebarItem {
             active: false,
             on_click: None,
             roving: None,
+            position: None,
         }
     }
 
@@ -105,6 +107,9 @@ impl RenderOnce for SidebarItem {
             .role(Role::Link)
             .aria_label(item.label.clone())
             .aria_selected(item.active)
+            .when_some(item.position, |row, (position, count)| {
+                row.aria_position_in_set(position).aria_size_of_set(count)
+            })
             .h(height)
             .w_full()
             .flex()
@@ -146,6 +151,13 @@ impl RenderOnce for SidebarItem {
                     .muted(true)
             })))
         .refine_style(&style)
+    }
+}
+
+impl crate::ListOption for SidebarItem {
+    fn position(mut self, position: usize, count: usize) -> Self {
+        self.position = Some((position, count));
+        self
     }
 }
 

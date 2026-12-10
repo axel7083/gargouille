@@ -10,7 +10,7 @@ use gargouille_model::SourceIdentity;
 
 use super::{ItemIcon, ItemMark};
 use crate::tokens::{ActiveDensity as _, Row, Space, Typography, TypographyExt as _};
-use crate::{Item, ItemSize, Label, Menu};
+use crate::{Item, ItemSize, Label, ListOption, Menu};
 
 /// Whether a row is selected, and the keys of its list on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +68,7 @@ pub struct ItemRow {
     muted: bool,
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
+    position: Option<(usize, usize)>,
 }
 
 impl ItemRow {
@@ -96,6 +97,7 @@ impl ItemRow {
             muted: false,
             on_click: None,
             menu: None,
+            position: None,
         }
     }
 
@@ -271,6 +273,9 @@ impl RenderOnce for ItemRow {
             .when_some(self.menu, |row, menu| {
                 row.context_menu(move |window, cx| menu(window, cx))
             })
+            .when_some(self.position, |row, (position, count)| {
+                ListOption::position(row, position, count)
+            })
             .h(height)
             .w_full();
         row.style().refine(&style);
@@ -301,5 +306,12 @@ impl std::fmt::Debug for ItemRow {
             .field("id", &self.id)
             .field("title", &self.title)
             .finish_non_exhaustive()
+    }
+}
+
+impl ListOption for ItemRow {
+    fn position(mut self, position: usize, count: usize) -> Self {
+        self.position = Some((position, count));
+        self
     }
 }

@@ -2803,7 +2803,7 @@ fn an_engine_that_cannot_start_is_shown(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn ten_thousand_rows_draw_a_page_at_a_time(cx: &mut TestAppContext) {
+fn ten_thousand_rows_draw_only_those_in_view_a_page_at_a_time(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
@@ -2830,8 +2830,9 @@ fn ten_thousand_rows_draw_a_page_at_a_time(cx: &mut TestAppContext) {
     let started = std::time::Instant::now();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
+        // A page of 100 rows, of which the list draws only those in view.
         let drawn = window.find_all_by_role(Role::ListBoxOption).len();
-        assert_eq!(drawn, 100, "{drawn} rows drawn for 10 000");
+        assert!(drawn > 0 && drawn < 100, "{drawn} rows drawn for 10 000");
         assert_eq!(window.find("inbox-group-needs-me-more").label(), Some("Show 100 more"));
     })
     .unwrap();
@@ -2848,7 +2849,9 @@ fn ten_thousand_rows_draw_a_page_at_a_time(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find_all_by_role(Role::ListBoxOption).len(), 200);
+        assert_eq!(window.find("inbox-group-needs-me-more").label(), Some("Show 100 more"));
+        let drawn = window.find_all_by_role(Role::ListBoxOption).len();
+        assert!(drawn > 0 && drawn < 100, "{drawn} rows drawn of the 200 shown");
     })
     .unwrap();
 }
@@ -11706,12 +11709,23 @@ fn a_board_and_its_list_each_draw_their_own_page(cx: &mut TestAppContext) {
     assert_eq!(drawn(cx), 10, "a column draws its first cards");
     click_labelled(cx, window, "15 more");
     assert_eq!(drawn(cx), 20);
-    // As a list, a group draws its own page: all 25.
+    // As a list, a group has its own page, all 25, of which the list draws those in view.
     show_as_list(cx, window);
     wait_until(cx, window, |window, _| window.try_find(view_row(20)).is_some());
     let groups = view_groups(cx, window);
     assert_eq!(groups.len(), 1);
-    assert_eq!(groups[0].1.len(), 25, "{groups:?}");
+    let shown = &groups[0].1;
+    assert!(!shown.is_empty() && shown.len() <= 25, "{groups:?}");
+    assert_eq!(*shown, (20..20 + shown.len() as u64).collect::<Vec<_>>(), "{groups:?}");
+    let more = cx
+        .update_window(window, |_, window, _| {
+            window
+                .find_all_by_role(Role::Button)
+                .iter()
+                .any(|button| button.label().is_some_and(|label| label.ends_with("more")))
+        })
+        .unwrap();
+    assert!(!more, "no page left to show");
 }
 
 #[gpui_kit::test]

@@ -156,22 +156,21 @@ impl Render for ViewsPanel {
         });
         let mut grouped = GroupedList::new("views-list", text("views.list"));
         for (at, (title, members)) in groups.iter().enumerate() {
-            let rows: Vec<_> = members
-                .iter()
-                .map(|view| {
-                    let id = view.id.clone();
-                    let active = self.selected.as_ref() == Some(&view.id);
-                    SidebarItem::new(entry_id(&view.id), name(view))
-                        .icon(icon(&view.id))
-                        .count(view.count)
-                        .active(active)
-                        .on_click(cx.listener(move |panel, _, _, cx| panel.select(id.clone(), cx)))
-                })
-                .collect();
+            let members: Vec<_> = members.iter().map(|&view| view.clone()).collect();
+            let (count, selected, panel) = (members.len(), self.selected.clone(), cx.entity());
+            let row = move |at: usize, _: &mut Window, _: &mut App| {
+                let view = &members[at];
+                let (id, panel) = (view.id.clone(), panel.clone());
+                SidebarItem::new(entry_id(&view.id), name(view))
+                    .icon(icon(&view.id))
+                    .count(view.count)
+                    .active(selected.as_ref() == Some(&view.id))
+                    .on_click(move |_, _, cx| panel.update(cx, |panel, cx| panel.select(id.clone(), cx)))
+            };
             grouped = grouped.group(
                 ListGroup::new(ElementId::Name(format!("views-group-{at}").into()), title.clone())
                     .open(true)
-                    .rows(rows),
+                    .rows(count, row),
             );
         }
         div().id("views").size_full().child(grouped.keys(

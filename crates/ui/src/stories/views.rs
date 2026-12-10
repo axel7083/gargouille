@@ -417,25 +417,33 @@ const ROADMAP: [(&str, usize, [Roadmap; 3]); 4] = [
 // Rows, lists and the frame.
 
 /// The rows of `items`, `selected` (by reference) highlighted, bots' muted when `muted`.
-fn rows(prefix: &'static str, items: &[Real], selected: Option<&str>, muted: bool) -> Vec<AnyElement> {
-    items
-        .iter()
-        .map(|item| {
-            ItemRow::new(eid(prefix, item.reference), item.item_type, item.state, item.title)
-                .source(item.source)
-                .reference(item.reference)
-                .meta(item.meta)
-                .time(RelativeTime::new(
-                    eid(prefix, &format!("{}-time", item.reference)),
-                    item.time,
-                    "8 December 2026",
-                ))
-                .selected(selected == Some(item.reference))
-                .muted(muted)
-                .context_menu(item_menu)
-                .into_any_element()
-        })
-        .collect()
+fn rows(prefix: &'static str, items: &[Real], selected: Option<&'static str>, muted: bool) -> (usize, RowsOf) {
+    let items = items.to_vec();
+    let count = items.len();
+    let build = move |at: usize, _: &mut Window, _: &mut App| {
+        let item = items[at];
+        ItemRow::new(eid(prefix, item.reference), item.item_type, item.state, item.title)
+            .source(item.source)
+            .reference(item.reference)
+            .meta(item.meta)
+            .time(RelativeTime::new(
+                eid(prefix, &format!("{}-time", item.reference)),
+                item.time,
+                "8 December 2026",
+            ))
+            .selected(selected == Some(item.reference))
+            .muted(muted)
+            .context_menu(item_menu)
+    };
+    (count, Box::new(build))
+}
+
+/// What draws a group's rows of real items, by place.
+type RowsOf = Box<dyn Fn(usize, &mut Window, &mut App) -> ItemRow>;
+
+/// `part` with its rows: how many, and what draws one.
+fn with_rows(part: ListGroup, (count, build): (usize, RowsOf)) -> ListGroup {
+    part.rows(count, build)
 }
 
 /// A view in the Views place's list: its icon or source mark, name and count.
@@ -477,23 +485,25 @@ fn view_groups() -> [(&'static str, Vec<ViewEntry>); 3] {
 
 /// The Views place's side panel: the views in their groups, `selected` highlighted.
 fn views_panel(selected: &str) -> SidePanel {
-    let item = |entry: ViewEntry| {
-        let row = SidebarItem::new(entry.id, entry.name)
-            .icon(entry.icon)
-            .active(entry.id == selected)
-            .on_click(|_, _, _| {});
-        match entry.count {
-            Some(count) => row.count(count),
-            None => row,
-        }
-    };
+    let selected: SharedString = selected.to_owned().into();
     let list = view_groups()
         .into_iter()
         .fold(GroupedList::new("views", "Views"), |list, (group, entries)| {
+            let selected = selected.clone();
             list.group(
                 ListGroup::new(eid("g", group), group)
                     .open(true)
-                    .rows(entries.into_iter().map(item)),
+                    .rows(entries.len(), move |at, _, _| {
+                        let entry = &entries[at];
+                        let row = SidebarItem::new(entry.id, entry.name)
+                            .icon(entry.icon)
+                            .active(entry.id == selected.as_ref())
+                            .on_click(|_, _, _| {});
+                        match entry.count {
+                            Some(count) => row.count(count),
+                            None => row,
+                        }
+                    }),
             )
         });
     SidePanel::new("views", "Views")
@@ -725,27 +735,30 @@ fn view_page(
         .margin("Preview", preview.0, preview.1)
 }
 
-/// A list's column: the filter field over the list, both at reading width.
+/// A list's column: the filter field over the list, both at reading width; the list has the
+/// rest of the page's height, and draws what shows of it.
 fn list_column(filter: impl IntoElement, list: GroupedList) -> Div {
-    column().w_full().p(Space::Md).gap(Space::Md).child(filter).child(list)
+    column()
+        .w_full()
+        .flex_1()
+        .p(Space::Md)
+        .gap(Space::Md)
+        .child(filter)
+        .child(list)
 }
 
 // A: each view in its tab.
 
 fn gargouille_list() -> GroupedList {
     GroupedList::new("gargouille-list", "gargouille")
-        .group(ListGroup::new("g-yours", "Yours").count(4).open(true).rows(rows(
-            "mine",
-            &GARGOUILLE_MINE,
-            Some("axel7083/gargouille#266"),
-            false,
-        )))
-        .group(
-            ListGroup::new("g-bots", "Bots")
-                .count(3)
-                .open(true)
-                .rows(rows("bots", &GARGOUILLE_BOTS, None, true)),
-        )
+        .group(with_rows(
+            ListGroup::new("g-yours", "Yours").count(4).open(true),
+            rows("mine", &GARGOUILLE_MINE, Some("axel7083/gargouille#266"), false),
+        ))
+        .group(with_rows(
+            ListGroup::new("g-bots", "Bots").count(3).open(true),
+            rows("bots", &GARGOUILLE_BOTS, None, true),
+        ))
 }
 
 fn gargouille_head() -> DocumentHead {
@@ -796,12 +809,10 @@ fn a_query(window: &mut Window, cx: &mut App) -> AnyElement {
         ],
         false,
     );
-    let list = GroupedList::new("kafka-list", "Kafka Streams").group(
-        ListGroup::new("g-kafka", "In the query's order")
-            .count(665)
-            .open(true)
-            .rows(rows("kafka", &KAFKA_STREAMS, Some("KAFKA-21188"), false)),
-    );
+    let list = GroupedList::new("kafka-list", "Kafka Streams").group(with_rows(
+        ListGroup::new("g-kafka", "In the query's order").count(665).open(true),
+        rows("kafka", &KAFKA_STREAMS, Some("KAFKA-21188"), false),
+    ));
     let page = view_page(
         "Kafka Streams",
         head,
@@ -827,18 +838,14 @@ fn a_reviews(window: &mut Window, cx: &mut App) -> AnyElement {
         false,
     );
     let list = GroupedList::new("glab-list", "glab reviews")
-        .group(
-            ListGroup::new("g-ready", "Ready for review")
-                .count(4)
-                .open(true)
-                .rows(rows("ready", &GLAB_REVIEWS[..4], Some("gitlab-org/cli!4676"), false)),
-        )
-        .group(ListGroup::new("g-drafts", "Drafts").count(2).open(true).rows(rows(
-            "drafts",
-            &GLAB_REVIEWS[4..],
-            None,
-            true,
-        )));
+        .group(with_rows(
+            ListGroup::new("g-ready", "Ready for review").count(4).open(true),
+            rows("ready", &GLAB_REVIEWS[..4], Some("gitlab-org/cli!4676"), false),
+        ))
+        .group(with_rows(
+            ListGroup::new("g-drafts", "Drafts").count(2).open(true),
+            rows("drafts", &GLAB_REVIEWS[4..], None, true),
+        ));
     let page = view_page(
         "glab reviews",
         head,

@@ -1783,6 +1783,57 @@ fn the_brief_is_the_first_row_of_the_items_conversation(cx: &mut TestAppContext)
     assert_eq!(outcomes(cx, &workspace, 1), [("up".to_owned(), None)]);
 }
 
+#[gpui_kit::test]
+fn a_brief_written_while_the_conversation_is_open_leads_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(asked_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    // The model cannot be reached at first: no brief is written.
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let offline = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    setup.llm = Arc::new(FakeLlm {
+        offline: Arc::clone(&offline),
+    });
+    let (window, workspace) = open_workspace(cx, Arc::new(setup));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("item-action-rerun_failed").is_some()
+            && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    write_first_message(cx, window, "what does it fix?");
+    start_in_form(cx, window, &dir.0);
+    wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
+    cx.update_window(window, |_, window, _| assert!(window.try_find("brief").is_none()))
+        .unwrap();
+    // The model is back and the item changed: its brief is written, the conversation open.
+    offline.store(false, Ordering::SeqCst);
+    let mut changed = asked_details();
+    changed.push(Section::Description("The lint job calls a renamed task.".into()));
+    *fake.details.lock().unwrap() = Some(changed);
+    click(cx, window, "item-action-rerun_failed");
+    wait_until(cx, window, |window, _| window.try_find("brief").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            inside(window, "brief", "session-conversation"),
+            "the brief is a row of the conversation"
+        );
+        let first = (0..10)
+            .find_map(|seq| window.try_find(format!("session-message-{seq}")))
+            .expect("the first message is drawn");
+        assert!(
+            window.find("brief").bounds().bottom() <= first.bounds().top(),
+            "the brief comes before the turns"
+        );
+    })
+    .unwrap();
+}
+
 /// Items 1 to 4, sorted by the agent: change 2's brief says it is handled.
 fn open_sorted(cx: &mut TestAppContext, dir: &TempDir, fake: &Arc<Fake>) -> AnyWindowHandle {
     std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();

@@ -1,6 +1,7 @@
-//! Briefs and their outcomes (migration 10, `sql/user/0010.sql`). Append-only: a new brief of an
-//! item is added when what it is asked from changes; the latest is the item's brief. A brief
-//! replaced with no outcome is recorded as ignored.
+//! Briefs and their outcomes (migration 10, `sql/user/0010.sql`). A new brief of an item is added
+//! when what it is asked from changes; the latest is the item's brief. A brief replaced with no
+//! outcome is recorded as ignored. [`Writer::prune_briefs`] removes the earlier ones the eval sets
+//! will not need.
 
 use std::collections::HashMap;
 
@@ -208,6 +209,31 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Removes the briefs the improvement loop's eval sets will not need, with their outcomes:
+    /// a brief is kept when the user did something with it (any outcome but `ignored`: accepted,
+    /// edited, corrected, rated) or when it is one of its item's `keep` latest (the latest is the
+    /// item's brief; those before it, what the user let be most recently). Returns how many
+    /// went. Nothing the user is told changes: no item is touched.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn prune_briefs(&mut self, keep: usize) -> Result<usize> {
+        let keep = i64::try_from(keep).unwrap_or(i64::MAX);
+        let pruned = "SELECT ranked.id FROM (
+               SELECT id, ROW_NUMBER() OVER (PARTITION BY item ORDER BY id DESC) AS newer FROM briefs
+             ) AS ranked
+             WHERE ranked.newer > ?1
+               AND NOT EXISTS (SELECT 1 FROM outcomes AS done WHERE done.brief = ranked.id AND done.kind <> 'ignored')";
+        // Only `ignored` outcomes go: the others keep their brief.
+        self.transaction
+            .execute(&format!("DELETE FROM outcomes WHERE brief IN ({pruned})"), [keep])?;
+        let removed = self
+            .transaction
+            .execute(&format!("DELETE FROM briefs WHERE id IN ({pruned})"), [keep])?;
+        Ok(removed)
+    }
+
     /// Records what the user did with brief `brief`; its item is touched.
     ///
     /// # Errors
@@ -266,6 +292,19 @@ impl Reader<'_> {
             .query_row([key.to_string()], brief_row)
             .optional()?;
         Ok(row)
+    }
+
+    /// `key`'s briefs, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails, or a stored key is not one.
+    pub fn item_briefs(&self, key: &ItemKey) -> Result<Vec<BriefRow>> {
+        let mut statement = self
+            .connection
+            .prepare_cached(&format!("SELECT {COLUMNS} FROM briefs WHERE item = ?1 ORDER BY id"))?;
+        let rows = statement.query_map([key.to_string()], brief_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// What the user did with brief `brief`, in order.

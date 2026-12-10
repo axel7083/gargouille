@@ -1660,6 +1660,7 @@ mod tests {
             Why::ReviewRequested,
             Why::ReviewNoLongerPending,
             Why::WaitingOnReviewers,
+            Why::ApprovalReset,
         ] {
             for key in [
                 format!("reason.{}", why.as_str()),

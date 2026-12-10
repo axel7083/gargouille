@@ -553,3 +553,81 @@ fn a_brief_the_item_changed_since_is_not_corrected() {
     block_on(engine.move_to(key(1), crate::Care::Later)).unwrap();
     assert_eq!(engine.shared.store.read(|r| r.outcomes(brief.id)).unwrap(), []);
 }
+
+#[test]
+fn a_round_that_writes_a_brief_prunes_the_earlier_ones_no_eval_set_needs() {
+    let dir = TempDir::new();
+    providers(&dir, "");
+    let provider = Arc::new(Provider::default());
+    let engine = start(&dir, &script(&[1], failed()), &provider);
+    // Item 1's earlier briefs, asked from what it was: one rated, the others let be.
+    let earlier = |fingerprint: &str, at: i64| gargouille_store::NewBrief {
+        item: key(1),
+        version: Timestamp(1),
+        fingerprint: fingerprint.into(),
+        rule: Some("review_requested".into()),
+        group: Some("needs_you".into()),
+        actions: "[]".into(),
+        written: None,
+        call: None,
+        failure: None,
+        rejected: None,
+        at: Timestamp(at),
+    };
+    let put = |brief| engine.shared.store.write(|w| w.put_brief(&brief)).unwrap().0;
+    let rated = put(earlier("a", 1));
+    engine
+        .shared
+        .store
+        .write(|w| w.record_outcome(rated, "down", None, Timestamp(2)))
+        .unwrap();
+    for (at, fingerprint) in ["b", "c", "d", "e"].into_iter().enumerate() {
+        put(earlier(fingerprint, 3 + i64::try_from(at).unwrap()));
+    }
+    let ids = || -> Vec<i64> {
+        engine
+            .shared
+            .store
+            .read(|r| r.item_briefs(&key(1)))
+            .unwrap()
+            .into_iter()
+            .map(|brief| brief.id)
+            .collect()
+    };
+    assert_eq!(ids().len(), 5);
+
+    sync(&engine);
+    let latest = row(&engine, 1).brief.expect("briefed again").id;
+    let kept = ids();
+    assert_eq!(
+        kept.len(),
+        1 + crate::briefs::KEPT_PER_ITEM,
+        "the rated one and the latest few"
+    );
+    assert_eq!(kept[0], rated);
+    assert_eq!(kept.last(), Some(&latest));
+}
+
+#[test]
+fn an_approval_a_push_made_out_of_date_is_briefed() {
+    let dir = TempDir::new();
+    providers(&dir, "");
+    let provider = Arc::new(Provider::default());
+    // My approval, on an earlier commit; no review asked of me.
+    let reviews = vec![Section::Reviews(vec![Review {
+        reviewer: "me".into(),
+        state: ReviewState::Approved,
+        body: None,
+        at: None,
+        mine: true,
+        outdated: true,
+    }])];
+    let engine = start(&dir, &script(&[1], reviews), &provider);
+    sync(&engine);
+
+    let row = row(&engine, 1);
+    assert_eq!(row.care, gargouille_model::Care::NeedsMe);
+    let brief = row.brief.expect("briefed: it needs me");
+    assert_eq!(brief.rule, Some(BriefRule::ApprovalReset));
+    assert_eq!(brief.group, Some(BriefGroup::NeedsYou));
+}

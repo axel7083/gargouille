@@ -4,7 +4,9 @@
 //! The feed's reason decides first; an item's reviews, when they were read since it last changed,
 //! correct it (#301): a review asked of the user (directly or through a team of theirs) needs
 //! them; a review request they answered (or that was withdrawn) no longer does; their own change,
-//! pushed past a review asking for changes, waits on its reviewers.
+//! pushed past a review asking for changes, waits on its reviewers; their approval of someone
+//! else's change, made out of date by a push, needs them again until they approve again (or mark
+//! it done, or move it).
 
 use gargouille_model::{Care, ItemState, Reason, Review, ReviewState};
 
@@ -28,6 +30,7 @@ pub struct Facts {
 
 /// What an item's reviews say of the user.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "independent facts, each one a rule reads")]
 pub struct ReviewFacts {
     /// A review is asked of the user, directly or through a team of theirs, and not given yet.
     pub pending_on_me: bool,
@@ -36,6 +39,8 @@ pub struct ReviewFacts {
     /// Another reviewer's review was made out of date by a push or asked again: a review that
     /// asked for changes, pushed past, or a reviewer asked again.
     pub pushed_past: bool,
+    /// The user approved, and a push since made their approval out of date.
+    pub approval_reset: bool,
 }
 
 impl ReviewFacts {
@@ -51,6 +56,9 @@ impl ReviewFacts {
             pushed_past: others().any(|review| {
                 review.outdated && matches!(review.state, ReviewState::ChangesRequested | ReviewState::Requested)
             }),
+            approval_reset: reviews
+                .iter()
+                .any(|review| review.mine && review.state == ReviewState::Approved && review.outdated),
         }
     }
 }
@@ -65,6 +73,8 @@ pub enum Why {
     ReviewNoLongerPending,
     /// The user's change was pushed past the reviews asking for changes: the reviewers' move.
     WaitingOnReviewers,
+    /// The user approved someone else's change; a push since made their approval out of date.
+    ApprovalReset,
 }
 
 impl Why {
@@ -76,6 +86,7 @@ impl Why {
             Self::ReviewRequested => "review_requested",
             Self::ReviewNoLongerPending => "review_no_longer_pending",
             Self::WaitingOnReviewers => "waiting_on_reviewers",
+            Self::ApprovalReset => "approval_reset",
         }
     }
 }
@@ -115,6 +126,11 @@ pub fn attention(facts: Facts) -> Attention {
     if reviews.pending_on_me && !facts.by_me {
         // As direct as a review request a feed reports: a bot's change asks it too.
         return decided(Care::NeedsMe, Why::ReviewRequested);
+    }
+    // What the user approved is no longer what would be merged: theirs to look at again (and to
+    // be briefed). Approving again, marking it done or moving it ends it.
+    if reviews.approval_reset && !facts.by_me {
+        return decided(Care::NeedsMe, Why::ApprovalReset);
     }
     // Failing checks and security alerts are the author's move, whoever reviews.
     let reviewers_move = !matches!(facts.reason, Some(Reason::CiFailed | Reason::SecurityAlert));
@@ -208,18 +224,21 @@ mod tests {
         pending_on_me: true,
         changes_requested: false,
         pushed_past: false,
+        approval_reset: false,
     };
 
     const NOT_PENDING: ReviewFacts = ReviewFacts {
         pending_on_me: false,
         changes_requested: false,
         pushed_past: false,
+        approval_reset: false,
     };
 
     const PUSHED_PAST_CHANGES: ReviewFacts = ReviewFacts {
         pending_on_me: false,
         changes_requested: false,
         pushed_past: true,
+        approval_reset: false,
     };
 
     fn review(reviewer: &str, state: ReviewState, mine: bool, outdated: bool) -> Review {
@@ -261,6 +280,58 @@ mod tests {
         assert!(still.changes_requested, "carol asks for changes on the head");
         let approved_only = ReviewFacts::of(&[review("alice", ReviewState::Approved, false, true)]);
         assert!(!approved_only.pushed_past, "nothing asked changes");
+        assert!(!approved_only.approval_reset, "alice's approval, not mine");
+
+        let reset = ReviewFacts::of(&[review("me", ReviewState::Approved, true, true)]);
+        assert!(reset.approval_reset, "my approval, pushed past");
+        let again = ReviewFacts::of(&[review("me", ReviewState::Approved, true, false)]);
+        assert!(!again.approval_reset, "approved again on the head");
+    }
+
+    #[test]
+    fn my_approval_pushed_past_needs_me_until_i_approve_again() {
+        let reset = ReviewFacts {
+            approval_reset: true,
+            ..NOT_PENDING
+        };
+        let needs_me = Attention {
+            care: Care::NeedsMe,
+            why: Some(Why::ApprovalReset),
+        };
+        // Whatever the feed says: the review request it came with was answered.
+        for reason in [Reason::ReviewRequested, Reason::Subscribed, Reason::Comment] {
+            assert_eq!(attention(reviewed(reason, reset)), needs_me, "{reason:?}");
+        }
+        // Approved again: no longer pending.
+        assert_eq!(
+            attention(reviewed(Reason::ReviewRequested, NOT_PENDING)).why,
+            Some(Why::ReviewNoLongerPending)
+        );
+        // Asked again outright: the request says it.
+        let asked = ReviewFacts {
+            pending_on_me: true,
+            ..reset
+        };
+        assert_eq!(
+            attention(reviewed(Reason::ReviewRequested, asked)).why,
+            Some(Why::ReviewRequested)
+        );
+        // My verdict wins; a finished change needs nothing; my own change is never mine to approve.
+        let moved = Facts {
+            user_care: Some(Care::Later),
+            ..reviewed(Reason::ReviewRequested, reset)
+        };
+        assert_eq!(care(moved), Care::Later);
+        let merged = Facts {
+            state: ItemState::Merged,
+            ..reviewed(Reason::ReviewRequested, reset)
+        };
+        assert_eq!(care(merged), Care::Dismissed);
+        let mine = Facts {
+            by_me: true,
+            ..reviewed(Reason::Author, reset)
+        };
+        assert_eq!(attention(mine).why, None);
     }
 
     #[test]

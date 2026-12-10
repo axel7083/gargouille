@@ -130,6 +130,8 @@ views.reason.review_no_longer_pending:
   en: Your review is no longer pending
 views.reason.waiting_on_reviewers:
   en: Waiting on its reviewers
+views.reason.approval_reset:
+  en: Your approval is out of date
 tabs.label:
   en: Open tabs
 tabs.close:
@@ -414,6 +416,8 @@ reason.review_no_longer_pending:
   en: review no longer pending
 reason.waiting_on_reviewers:
   en: waiting on reviewers
+reason.approval_reset:
+  en: your approval is out of date
 section.description:
   en: Description
 section.facts:

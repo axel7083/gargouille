@@ -2418,3 +2418,47 @@ fn only_the_to_do_items_are_an_event_feed() {
         .collect();
     assert_eq!(events, ["todos"], "the assigned and created lists feed views only");
 }
+
+#[test]
+fn a_connections_default_views_read_the_users_own_lists() {
+    use gargouille_source::SourceKind as _;
+    let views = GitLab.default_views();
+    assert_eq!(
+        views.iter().map(|view| view.name).collect::<Vec<_>>(),
+        [
+            "Open MRs I wrote",
+            "Open MRs I'm asked to review",
+            "Open issues assigned to me"
+        ]
+    );
+    for (view, path, fixture, reason) in [
+        (
+            &views[0],
+            "/merge_requests",
+            fixture!("mine-merge-requests.json"),
+            Reason::Author,
+        ),
+        (
+            &views[1],
+            "/merge_requests",
+            fixture!("review-requests.json"),
+            Reason::ReviewRequested,
+        ),
+        (&views[2], "/issues", fixture!("assigned-issues.json"), Reason::Assigned),
+    ] {
+        let (connector, read, _) = connector();
+        read.on(Method::Get, "/user", ok(r#"{"username": "me"}"#, &[]))
+            .on(Method::Get, path, ok(fixture, &[]));
+        let feed = view.feed_config("work");
+        assert_eq!(feed.id, format!("work/{}", view.id));
+
+        let poll = block_on(connector.poll(&feed, &FeedState::default(), &Unreported)).unwrap();
+
+        assert!(poll.complete && !poll.entries.is_empty(), "{}", view.id);
+        assert!(
+            poll.entries.iter().all(|entry| entry.reason == Some(reason)),
+            "{}",
+            view.id
+        );
+    }
+}

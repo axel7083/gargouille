@@ -1586,6 +1586,14 @@ impl Shell {
         let page = tab.page.read(cx);
         let (board, as_list) = (page.is_board(), !page.shows_board());
         let (page, shell) = (tab.page.clone(), cx.entity().downgrade());
+        // A connection's default view may be hidden.
+        let hide = info
+            .feed
+            .as_ref()
+            .map(|feed| feed.connection.clone())
+            .zip(info.default_view);
+        let settings = self.settings.clone();
+
         head.trailing(DropdownMenu::new(
             Button::icon("view-menu", IconName::Ellipsis, text("views.menu"))
                 .variant(ButtonVariant::Ghost)
@@ -1636,6 +1644,9 @@ impl Shell {
                                 let _ = shell.update(cx, |shell, cx| shell.delete_view(id, name, window, cx));
                             }),
                     );
+                }
+                if let Some((connection, view)) = hide.clone() {
+                    menu = menu.item(hide_view(&settings, &shell, connection, view));
                 }
                 menu
             },
@@ -1933,6 +1944,27 @@ fn session_tab_name(engine: &gargouille_engine::Engine, model: &Entity<SessionMo
             .into_owned()
             .into(),
     }
+}
+
+/// "Hide this view", for connection `connection`'s default view `view` (#420): its tab closes
+/// once it is hidden.
+fn hide_view(
+    settings: &Entity<Settings>,
+    shell: &gpui_kit::WeakEntity<Shell>,
+    connection: String,
+    view: &'static str,
+) -> MenuItem {
+    let (settings, shell) = (settings.clone(), shell.clone());
+    MenuItem::new(text("views.hide"))
+        .icon(IconName::EyeOff)
+        .on_click(move |_, window, cx| {
+            let hidden = settings.update(cx, |settings, cx| {
+                settings.set_view_hidden(&connection, view, true, window, cx)
+            });
+            if hidden {
+                let _ = shell.update(cx, |shell, cx| shell.close_active(cx));
+            }
+        })
 }
 
 /// A name for built-in view `id` in translation keys.

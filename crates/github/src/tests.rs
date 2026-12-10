@@ -1278,6 +1278,7 @@ fn gargouilles_git_reaches_repositories_on_the_connections_host() {
         kind: "github".into(),
         url: url.into(),
         auth: Auth::Token,
+        hidden_views: Vec::new(),
         options: serde_json::Map::new(),
     };
     let access = GitHub.git_access(&connection("https://GitHub.com/")).unwrap();
@@ -3314,4 +3315,43 @@ fn only_the_notifications_are_an_event_feed() {
         .map(|kind| kind.id)
         .collect();
     assert_eq!(events, ["notifications"], "searches and boards feed views only");
+}
+
+#[test]
+fn a_connections_default_views_search_the_users_open_pull_requests_and_issues() {
+    use gargouille_source::SourceKind as _;
+    let views = GitHub.default_views();
+    assert_eq!(
+        views.iter().map(|view| view.name).collect::<Vec<_>>(),
+        [
+            "Open PRs I wrote",
+            "Open PRs I'm asked to review",
+            "Open issues assigned to me"
+        ]
+    );
+    let mut asked = Vec::new();
+    for view in views {
+        let (connector, read, _) = connector();
+        read.on(Method::Get, "/search/issues", ok(fixture!("search-2.json"), &[]));
+        me_routes(&read);
+        let feed = view.feed_config("github");
+        assert_eq!(feed.id, format!("github/{}", view.id));
+        let poll = block_on(connector.poll(&feed, &FeedState::default(), &Recorded::default())).unwrap();
+        assert!(poll.complete && !poll.entries.is_empty(), "{}", view.id);
+        assert_eq!(poll.next_poll_after, Some(crate::search::EVERY), "paced");
+        let sent = read.sent();
+        let search = sent
+            .iter()
+            .find(|request| request.path.starts_with("/search/issues"))
+            .unwrap();
+        asked.push(search.query.iter().find(|(name, _)| name == "q").unwrap().1.clone());
+    }
+    assert_eq!(
+        asked,
+        [
+            "is:open is:pr author:@me archived:false",
+            "is:open is:pr review-requested:@me archived:false",
+            "is:open is:issue assignee:@me archived:false",
+        ]
+    );
 }

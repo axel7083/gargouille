@@ -114,6 +114,15 @@ async fn run_feed(shared: Arc<Shared>, feed: FeedConfig) {
     };
     let mut failures = 0u32;
     let mut wake = shared.wake.subscribe();
+    wake.mark_unchanged();
+    // A restart (a change in the settings) reads no feed before its next read is due; a sync
+    // asked for reads it at once.
+    if let Some(wait) = not_due(&shared, &feed).await {
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            _ = wake.changed() => {}
+        }
+    }
     loop {
         // What arrives from now on wakes the next wait; an earlier request is served by this poll.
         wake.mark_unchanged();
@@ -123,6 +132,28 @@ async fn run_feed(shared: Arc<Shared>, feed: FeedConfig) {
             _ = wake.changed() => {}
         }
     }
+}
+
+/// How long until `feed`'s next read is due, as its last read left it stored; `None` when it is
+/// due now (or was never read). The status says when.
+async fn not_due(shared: &Shared, feed: &FeedConfig) -> Option<Duration> {
+    let id = feed.id.clone();
+    let next = shared
+        .store(move |store| store.read(|r| r.feed_cursor(&id)))
+        .await
+        .ok()
+        .flatten()?
+        .next_poll_at?;
+    let wait = Duration::from_millis(u64::try_from(next.0.checked_sub(Timestamp::now().0)?).ok()?);
+    if wait.is_zero() {
+        return None;
+    }
+    shared.status.send_modify(|status| {
+        let entry = status.feeds.entry(feed.id.clone()).or_default();
+        entry.name = feed.name.clone().unwrap_or_else(|| feed.id.clone());
+        entry.next_poll_at = Some(next);
+    });
+    Some(wait)
 }
 
 /// Reads `feed` once and stores the outcome; returns how long to wait before the next read.
@@ -184,7 +215,13 @@ pub(crate) async fn poll_once(
                 elapsed_ms,
                 "feed read"
             );
-            let wait = pace(shared.poll_interval, poll.next_poll_after, poll.quota);
+            // A connection's default view is read politely: not sooner than every ten minutes.
+            let interval = if shared.default_view(feed).is_some() {
+                shared.poll_interval.max(DEFAULT_VIEWS_EVERY)
+            } else {
+                shared.poll_interval
+            };
+            let wait = pace(interval, poll.next_poll_after, poll.quota);
             if let Err(error) = store_poll(shared, feed, &previous, poll, now, wait).await {
                 tracing::error!(feed = feed.id, "cannot store a poll: {error}");
             }
@@ -406,6 +443,10 @@ async fn record_failure(
         connection_status.offline_since = offline_since;
     });
 }
+
+/// How often a connection's default view (#420) is read, at most: what it lists changes
+/// slowly, and nobody asked for it.
+pub(crate) const DEFAULT_VIEWS_EVERY: Duration = Duration::from_mins(10);
 
 /// Tells the user once about each new "needs me" item of the inbox (an event feed's, updated
 /// after the engine started).

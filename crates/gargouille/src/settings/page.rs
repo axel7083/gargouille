@@ -11,7 +11,7 @@ use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
     Button, ButtonVariant, DropdownMenu, Empty, IconName, Item, ItemGroup, ItemSize, Label, Menu, MenuItem, SourceMark,
-    Tag, TagVariant,
+    Switch, Tag, TagVariant,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, Window, div};
@@ -350,17 +350,27 @@ impl SettingsPageView {
             None => account,
         };
         let feeds = self.feed_rows(settings, connection, cx);
+        let views = self.default_view_rows(settings, connection, cx).map(|rows| {
+            form_section(
+                "views-section",
+                text("settings.default_views"),
+                column()
+                    .gap(Space::Md)
+                    .child(Label::secondary(text("settings.default_views.description")))
+                    .child(rows),
+            )
+        });
         let (entity, key) = (self.settings.clone(), id.to_owned());
         page(
             "connection-page",
             host,
             [
-                form_section(
+                Some(form_section(
                     "account-section",
                     text("settings.account"),
                     surface("account", text("settings.account"), account, cx),
-                ),
-                form_section(
+                )),
+                Some(form_section(
                     "feeds-section",
                     text("settings.feeds"),
                     column().gap(Space::Md).child(feeds).child(
@@ -370,8 +380,11 @@ impl SettingsPageView {
                                 .on_click(move |_, window, cx| add_feed(&entity, &key, window, cx)),
                         ),
                     ),
-                ),
-            ],
+                )),
+                views,
+            ]
+            .into_iter()
+            .flatten(),
         )
         .into_any_element()
     }
@@ -524,6 +537,38 @@ impl SettingsPageView {
             ))
             .context_menu(menu),
         )
+    }
+
+    /// A connection's default views (#420), each with its switch: shown, or hidden. `None` when
+    /// it has none: its kind gives none, or it has no account.
+    fn default_view_rows(&self, settings: &Settings, connection: &ConnectionConfig, cx: &App) -> Option<AnyElement> {
+        let views = settings.setup.kind(&connection.kind)?.default_views();
+        if views.is_empty() || connection.auth == Auth::None {
+            return None;
+        }
+        let rows = views.iter().fold(
+            ItemGroup::new("default-views", text("settings.default_views")),
+            |group, view| {
+                let shown = !connection.hidden_views.iter().any(|hidden| hidden == view.id);
+                let (settings, id, name) = (self.settings.clone(), connection.id.clone(), view.id);
+                group.item(
+                    Item::new(eid("default-view-row", view.id))
+                        .size(ItemSize::Sm)
+                        .title(view.name)
+                        .action(
+                            Switch::new(eid("default-view", view.id), view.name)
+                                .label_hidden(true)
+                                .checked(shown)
+                                .on_change(move |on, window, cx| {
+                                    settings.update(cx, |settings, cx| {
+                                        settings.set_view_hidden(&id, name, !*on, window, cx)
+                                    });
+                                }),
+                        ),
+                )
+            },
+        );
+        Some(surface("default-views", text("settings.default_views"), rows, cx))
     }
 
     /// A connection's feeds: what each reads, or what went wrong reading it; its menu.

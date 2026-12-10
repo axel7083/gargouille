@@ -6,7 +6,8 @@
 //! [`FeedKind::event`](gargouille_source::FeedKind::event): a search, an assigned list, a board)
 //! is a view of its own: its items, the newest first; a board's
 //! ([`FeedKind::board`](gargouille_source::FeedKind::board)) its cards in the board's order, each
-//! with its column. A list feed's items are in views only, never in the inbox (#418).
+//! with its column. A list feed's items are in views only, never in the inbox (#418). A
+//! connection's default views (#420) are lists too, read through the feeds created with it.
 //!
 //! The user makes views of their own ([`ViewDefinition`]): the feeds one reads, the filters it
 //! keeps what passes with ([`ViewQuery`]), how it groups ([`GroupBy`]) and shows ([`Display`])
@@ -79,6 +80,9 @@ pub struct ViewInfo {
     pub missing_feeds: Vec<String>,
     /// How many items it keeps now.
     pub count: usize,
+    /// For a list its connection gives with no setup, that default view's id
+    /// ([`gargouille_source::DefaultView::id`], #420): the user may hide it.
+    pub default_view: Option<&'static str>,
 }
 
 /// Where an item is on a board.
@@ -208,6 +212,7 @@ pub(crate) async fn list(shared: &Shared) -> Result<Vec<ViewInfo>> {
                 saved: None,
                 missing_feeds: Vec::new(),
                 count,
+                default_view: None,
             }
         })
         .collect();
@@ -215,6 +220,7 @@ pub(crate) async fn list(shared: &Shared) -> Result<Vec<ViewInfo>> {
         let count = entries.iter().filter(|entry| entry.feed == feed.id).count();
         views.push(ViewInfo {
             id,
+            default_view: shared.default_view(&feed).map(|view| view.id),
             feed: Some(feed),
             saved: None,
             missing_feeds: Vec::new(),
@@ -230,6 +236,7 @@ pub(crate) async fn list(shared: &Shared) -> Result<Vec<ViewInfo>> {
             missing_feeds: cards.missing(&definition.query),
             saved: Some(definition),
             count,
+            default_view: None,
         });
     }
     Ok(views)

@@ -27,9 +27,9 @@ use gargouille_model::{
 };
 use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
 use gargouille_source::{
-    Account, Auth, CHECKS_EVERY, ChangeRequest, ConnectionConfig, Connector, Error, FeedConfig, FeedKind, FeedLimit,
-    FeedState, Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes, Secrets,
-    SourceKind, Target, TokenUse, Validator,
+    Account, Auth, CHECKS_EVERY, ChangeRequest, ConnectionConfig, Connector, DefaultView, Error, FeedConfig, FeedKind,
+    FeedLimit, FeedState, Fetched, GitAccess, LiveSpec, LoginCli, Lookup, Poll, PollReport, Receipt, Result, Scopes,
+    Secrets, SourceKind, Target, TokenUse, Validator,
 };
 
 /// The kind's id, in `sources.toml` and in item keys.
@@ -158,6 +158,30 @@ impl SourceKind for GitHub {
             username: "x-access-token",
             change_refs: "refs/pull",
         })
+    }
+
+    /// Searches of the user's open pull requests and issues (#420).
+    fn default_views(&self) -> &'static [DefaultView] {
+        &[
+            DefaultView {
+                id: "my_pull_requests",
+                name: "Open PRs I wrote",
+                feed: search::FEED,
+                options: &[(search::QUERY, "is:open is:pr author:@me archived:false")],
+            },
+            DefaultView {
+                id: "review_requested",
+                name: "Open PRs I'm asked to review",
+                feed: search::FEED,
+                options: &[(search::QUERY, "is:open is:pr review-requested:@me archived:false")],
+            },
+            DefaultView {
+                id: "assigned_issues",
+                name: "Open issues assigned to me",
+                feed: search::FEED,
+                options: &[(search::QUERY, "is:open is:issue assignee:@me archived:false")],
+            },
+        ]
     }
 
     fn feed_options(&self, feed: &str) -> &'static [&'static str] {

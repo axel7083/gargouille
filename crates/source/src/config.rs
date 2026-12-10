@@ -12,6 +12,10 @@ pub struct ConnectionConfig {
     /// How it authenticates.
     #[serde(default)]
     pub auth: Auth,
+    /// The default views of its kind the user hid ([`crate::DefaultView::id`]): not shown, not
+    /// read.
+    #[serde(default)]
+    pub hidden_views: Vec<String>,
     /// What only its kind reads (a Jira email, an API path).
     #[serde(flatten)]
     pub options: serde_json::Map<String, serde_json::Value>,

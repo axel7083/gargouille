@@ -535,6 +535,37 @@ impl Settings {
         self.removing.insert(key, task);
     }
 
+    /// Hides connection `connection`'s default view `view` (#420), or shows it again: written to
+    /// `sources.toml`, the engine starts again without it, or with it. Whether it was written;
+    /// what went wrong is told.
+    pub fn set_view_hidden(
+        &mut self,
+        connection: &str,
+        view: &str,
+        hidden: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let written = SourcesFile::open(&self.setup.sources).and_then(|mut file| {
+            file.set_view_hidden(connection, view, hidden)?;
+            file.save()
+        });
+        match written {
+            Ok(()) => {
+                self.changed(cx);
+                true
+            }
+            Err(error) => {
+                push_notification(
+                    window,
+                    cx,
+                    Notification::new(AlertVariant::Destructive, error.to_string()),
+                );
+                false
+            }
+        }
+    }
+
     /// Removes feed `id`; its connection stays.
     fn remove_feed(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let removed = SourcesFile::open(&self.setup.sources).and_then(|mut file| {

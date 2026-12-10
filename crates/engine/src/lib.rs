@@ -359,6 +359,8 @@ pub(crate) struct Shared {
     /// The source kinds this build knows.
     kinds: Vec<Arc<dyn SourceKind>>,
     sources: SourcesConfig,
+    /// The feeds of the connections' default views the engine added to `sources`, by id.
+    default_views: HashMap<String, &'static gargouille_source::DefaultView>,
     agents: AgentsConfig,
     /// `providers.toml`.
     providers: PathBuf,
@@ -462,6 +464,12 @@ impl Shared {
         kind.feed_kinds().iter().find(|known| known.id == feed.kind)
     }
 
+    /// The default view `feed` reads, when the engine created it for its connection
+    /// ([`SourcesConfig::add_default_views`]).
+    fn default_view(&self, feed: &gargouille_source::FeedConfig) -> Option<&'static gargouille_source::DefaultView> {
+        self.default_views.get(&feed.id).copied()
+    }
+
     /// The ids of the event feeds ([`FeedKind::event`](gargouille_source::FeedKind::event)):
     /// those whose items reach the inbox, the tray, notifications and briefs.
     fn event_feeds(&self) -> std::collections::HashSet<String> {
@@ -547,9 +555,12 @@ impl Engine {
         for warning in &config_warnings {
             tracing::warn!("{warning}");
         }
+        let mut sources = options.sources;
+        let default_views = sources.add_default_views(&options.kinds);
         let shared = Arc::new(Shared {
             store,
-            sources: options.sources,
+            sources,
+            default_views,
             agents: options.agents,
             providers: options.providers,
             llm: options.llm,

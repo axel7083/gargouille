@@ -1,7 +1,7 @@
 //! The rail and the editor tabs in a window: the keyboard reaches them, shows where it is, and
 //! does what a click does.
 
-use gargouille_ui::{Rail, RailItem, Sidebar, SidebarGroup, SidebarItem, Tab, TabBar, ViewSwitch};
+use gargouille_ui::{Rail, RailItem, Sidebar, SidebarGroup, SidebarItem, Tab, TabBar, TabVariant, ViewSwitch};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
@@ -450,4 +450,82 @@ fn a_view_switch_is_one_tab_stop_and_the_arrows_choose(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("end left");
     assert_eq!(chosen(cx), 1);
     assert_eq!(focused(cx, "view-1"), Some(true));
+}
+
+/// A tab bar of each look, each named.
+struct Bars {
+    chosen: [usize; 2],
+}
+
+impl Render for Bars {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bar = |at: usize, id: &'static str, variant: TabVariant, label: &'static str, cx: &mut Context<Self>| {
+            TabBar::new(id)
+                .variant(variant)
+                .label(label)
+                .tab(Tab::new("Conversation"))
+                .tab(Tab::new("Commits"))
+                .tab(Tab::new("Files"))
+                .selected(self.chosen[at])
+                .on_select(cx.listener(move |bars, index: &usize, _, cx| {
+                    bars.chosen[at] = *index;
+                    cx.notify();
+                }))
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(bar(0, "editor", TabVariant::Editor, "Open items", cx))
+            .child(bar(1, "underline", TabVariant::Underline, "Pull request views", cx))
+    }
+}
+
+#[gpui_kit::test]
+fn every_tab_bar_is_a_tab_list_named_by_its_label(cx: &mut TestAppContext) {
+    init(cx);
+    let (bars, cx) = cx.add_window_view(|_, _| Bars { chosen: [0, 1] });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for (id, label) in [("editor", "Open items"), ("underline", "Pull request views")] {
+            let list = window.find(id);
+            assert_eq!(
+                (list.role(), list.label()),
+                (Some(Role::TabList), Some(label)),
+                "the {id} bar is a tab list named by its label"
+            );
+        }
+        let tabs: Vec<_> = ["underline-tab-0", "underline-tab-1", "underline-tab-2"]
+            .into_iter()
+            .map(|id| {
+                let tab = window.find(id);
+                (tab.role(), tab.label().map(str::to_owned), tab.selected())
+            })
+            .collect();
+        assert_eq!(
+            tabs,
+            [
+                (Some(Role::Tab), Some("Conversation".to_owned()), Some(false)),
+                (Some(Role::Tab), Some("Commits".to_owned()), Some(true)),
+                (Some(Role::Tab), Some("Files".to_owned()), Some(false)),
+            ],
+            "its tabs are in it, named, the chosen one selected"
+        );
+    });
+    // A click chooses a tab of the underlined bar; the arrows then go from it, as the editor's.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("underline-tab-2", cx);
+    });
+    cx.run_until_parked();
+    let chosen = |cx: &mut VisualTestContext| cx.read_entity(&bars, |bars, _| bars.chosen[1]);
+    assert_eq!(chosen(cx), 2, "a click chooses Files");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("underline-tab-2").focused(), Some(true));
+    });
+    cx.simulate_keystrokes("left");
+    assert_eq!(chosen(cx), 1, "Left chooses the tab before");
+    cx.simulate_keystrokes("home");
+    assert_eq!(chosen(cx), 0, "Home chooses the first");
 }

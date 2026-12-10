@@ -26,7 +26,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             component: "TabBar",
             name: "tab-bars",
-            size: size(rems(44.), rems(10.5)),
+            size: size(rems(44.), rems(7.5)),
             render: tab_bars,
         },
         Story {
@@ -203,6 +203,7 @@ fn tab_bars(_: &mut Window, _: &mut App) -> AnyElement {
         .gap(Space::Md)
         .child(
             TabBar::new("editor")
+                .label("Open items")
                 .selected(1)
                 .tab(Tab::new("Inbox").icon(IconName::Inbox).suffix(count(12)))
                 .tab(
@@ -224,19 +225,11 @@ fn tab_bars(_: &mut Window, _: &mut App) -> AnyElement {
         .child(
             TabBar::new("views")
                 .variant(TabVariant::Underline)
+                .label("Pull request views")
                 .tab(Tab::new("Conversation"))
                 .tab(Tab::new("Commits").suffix(count(2)))
                 .tab(Tab::new("Checks").suffix(count(34)))
                 .tab(Tab::new("Files").suffix(count(7))),
-        )
-        .child(
-            div().flex().child(
-                TabBar::new("segments")
-                    .variant(TabVariant::Segmented)
-                    .tab(Tab::new("List"))
-                    .tab(Tab::new("Board"))
-                    .tab(Tab::new("Table")),
-            ),
         )
         .into_any_element()
 }

@@ -19,10 +19,11 @@ use super::frame::{frame, panel};
 use super::review_diff::{review_options_labels, tokio_diff, tokio_review_diff};
 use super::tokio_8870::{HARNESS, tokio_files};
 use crate::samples;
-use crate::tokens::{Space, Width};
+use crate::tokens::{ControlSize, Space, Width};
 use crate::{
     CommitPicker, Document, DocumentHead, FileTree, FileTreeState, FinishReview, IconName, ItemMark, PendingComment,
     RelativeTime, ReviewOptions, SidePanel, Tab, TabBar, TabVariant, TextareaState, ThreadVisibility, Verdict,
+    ViewSwitch,
 };
 
 const REFERENCE: &str = "tokio-rs/tokio#8870";
@@ -44,7 +45,7 @@ pub(super) fn stories() -> Vec<Story> {
 /// The open tabs: the pull request, its review (open), the issue it fixes.
 fn tabs() -> TabBar {
     let pr = || ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB).into_any_element();
-    let bar = TabBar::new("tabs").variant(TabVariant::Editor).tab(
+    let bar = TabBar::new("tabs").variant(TabVariant::Editor).label("Open items").tab(
         Tab::new(REFERENCE)
             .leading(move |_, _| pr())
             .on_close("Close tokio-rs/tokio#8870", |_, _, _| {}),
@@ -105,10 +106,10 @@ fn review_tab(commits_open: bool, window: &mut Window, cx: &mut App) -> AnyEleme
         .last_reviewed(2, "4 Dec")
         .on_change(|_, _, _| {})
         .default_open(commits_open);
-    let mode = TabBar::new("diff-mode")
-        .variant(TabVariant::Segmented)
-        .tab(Tab::new("Unified"))
-        .tab(Tab::new("Split"))
+    let mode = ViewSwitch::new("diff-mode", "Show the diff as")
+        .view("Unified")
+        .view("Split")
+        .size(ControlSize::Sm)
         .selected(1);
     let center = Document::new("review-b", "Review")
         .wide(true)

@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::tab::{Tab as KitTab, TabBar as KitTabBar, TabVariant as KitVariant};
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -15,8 +15,7 @@ use gpui_kit::{
 use crate::Label;
 use crate::keyboard;
 use crate::theme::ActiveSurfaces as _;
-use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, TypographyExt as _};
-use crate::{Button, ButtonVariant};
+use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, Typography, TypographyExt as _};
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 type CloseHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -28,10 +27,9 @@ pub enum TabVariant {
     /// The open things of a window, like an editor's: each can be closed.
     #[default]
     Editor,
-    /// Views of one thing, inside a panel: a line under the chosen one.
+    /// Views of one thing, inside a panel: a line under the chosen one. A few views side by
+    /// side, joined, are a [`ViewSwitch`](crate::ViewSwitch).
     Underline,
-    /// A few views side by side, joined: a segmented control.
-    Segmented,
 }
 
 /// One tab of a [`TabBar`].
@@ -181,66 +179,7 @@ fn tab_id(bar: &ElementId, part: &str, index: usize) -> ElementId {
 impl RenderOnce for TabBar {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
-
-        if self.variant == TabVariant::Editor {
-            return editor_tabs(self, &style, window, cx).into_any_element();
-        }
-        let size: ControlSize = cx.density().size();
-        let variant = match self.variant {
-            TabVariant::Editor => KitVariant::Tab,
-            TabVariant::Underline => KitVariant::Underline,
-            TabVariant::Segmented => KitVariant::Segmented,
-        };
-        let bar_id = self.id.clone();
-        let tabs = self.tabs.into_iter().enumerate().map(|(index, tab)| {
-            let mut kit = KitTab::new()
-                .label(tab.label.clone())
-                .aria_label(tab.label.clone())
-                .with_variant(variant)
-                .typography(size.typography());
-            // As a prefix: gpui-kit draws a tab given an icon as that icon alone. Its leading
-            // element, if any, instead of its icon.
-            if let Some(leading) = tab.leading {
-                kit = kit.prefix(div().pl(Space::Sm).flex().items_center().child(SuffixSlot(leading)));
-            } else if let Some(icon) = tab.icon {
-                kit = kit.prefix(div().pl(Space::Sm).flex().items_center().child(Icon::new(icon)));
-            }
-            let close = tab.on_close.map(|(label, handler)| {
-                Button::icon(tab_id(&bar_id, "close", index), IconName::Close, label)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .on_click(move |event, window, cx| {
-                        // Closing a tab does not also choose it.
-                        cx.stop_propagation();
-                        handler(event, window, cx);
-                    })
-            });
-            let suffix = tab.suffix;
-            if close.is_some() || suffix.is_some() {
-                kit = kit.suffix(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(Space::Xs)
-                        .pr(Space::Xs)
-                        .children(suffix.map(SuffixSlot))
-                        .children(close),
-                );
-            }
-            kit
-        });
-        let mut bar = KitTabBar::new(self.id)
-            .with_variant(variant)
-            .with_size(size.content())
-            .selected_index(self.selected)
-            .children(tabs);
-        if let Some(trailing) = self.trailing {
-            bar = bar.suffix(trailing);
-        }
-        if let Some(handler) = self.on_select {
-            bar = bar.on_click(move |index, window, cx| handler(index, window, cx));
-        }
-        bar.refine_style(&style).into_any_element()
+        drawn_tabs(self, &style, window, cx).into_any_element()
     }
 }
 
@@ -250,19 +189,29 @@ impl Styled for TabBar {
     }
 }
 
-/// Editor tabs, as the Islands look draws them: rounded, the chosen one outlined on a quiet
-/// fill, the others plain until hovered. Drawn here: gpui-kit's tabs are square.
+/// The tabs, drawn here in every look: a tab list named by the bar's label, each tab named by
+/// its own. gpui-kit's tab bar takes no name, and its tabs are square.
+///
+/// - [`TabVariant::Editor`], as the Islands look draws them: rounded, the chosen one outlined on
+///   a quiet fill, the others plain until hovered.
+/// - [`TabVariant::Underline`]: a line under the bar, the chosen tab's in the accent colour.
 ///
 /// From the keyboard, the WAI-ARIA [tabs](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/) with
 /// the choice following the focus: the chosen tab is the bar's one tab stop; Left, Right, Home
 /// and End choose the previous, next, first or last tab and focus it; Delete closes the tab
 /// focused, if it can be closed.
-fn editor_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mut App) -> impl IntoElement {
+fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let size: ControlSize = cx.density().size();
+    let variant = bar.variant;
     let theme = cx.theme();
-    let (fg, muted, border, hover) = (theme.foreground, theme.muted_foreground, theme.input, theme.list_hover);
-    let fill = cx.surfaces().inline;
-    let radius = Radius::Lg.get(cx);
+    let (fg, muted) = (theme.foreground, theme.muted_foreground);
+    // Views of one thing, inside a panel: a step smaller than the window's tabs, a step
+    // taller for the line under them. Both follow the density.
+    let (text, height) = match (variant, size) {
+        (TabVariant::Editor, size) => (size.typography(), size.height()),
+        (TabVariant::Underline, ControlSize::Sm) => (Typography::Xs, ControlSize::Md.height()),
+        (TabVariant::Underline, ControlSize::Md | ControlSize::Lg) => (Typography::Sm, ControlSize::Lg.height()),
+    };
     let on_select = bar.on_select;
     let bar_id = bar.id.clone();
     let count = bar.tabs.len();
@@ -303,7 +252,10 @@ fn editor_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &m
                 .group(group)
                 .aria_label(tab.label.clone())
                 .aria_selected(selected)
-                .h(size.height())
+                .aria_position_in_set(index + 1)
+                .aria_size_of_set(count)
+                .relative()
+                .h(height)
                 // Tabs share the bar: past its width they shrink, their labels truncated, as an
                 // editor's do.
                 .min_w_0()
@@ -311,17 +263,8 @@ fn editor_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &m
                 .flex()
                 .items_center()
                 .gap(Space::Xs)
-                .pl(Space::Sm)
-                .pr(if close.is_some() { Space::Xs } else { Space::Sm })
-                .rounded(radius)
-                .border_1()
-                .border_color(if selected {
-                    border
-                } else {
-                    gpui_kit::transparent_black()
-                })
-                .when(selected, |tab| tab.bg(fill))
-                .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover)))
+                .text_color(if selected { fg } else { muted })
+                .map(|tab| tab_look(tab, variant, selected, close.is_some(), cx))
                 .when_some(on_select, |tab, handler| {
                     tab.on_click(move |_, window, cx| handler(&index, window, cx))
                 })
@@ -334,14 +277,13 @@ fn editor_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &m
                     (None, Some(icon)) => row.child(Icon::new(icon).text_color(if selected { fg } else { muted })),
                     (None, None) => row,
                 })
-                .child(
-                    Label::new(tab.label)
-                        .id(tab_id(&bar_id, "label", index))
-                        .min_w_0()
-                        .truncate()
-                        .typography(size.typography())
-                        .text_color(if selected { fg } else { muted }),
-                )
+                .child(tab_label(
+                    variant,
+                    tab.label,
+                    tab_id(&bar_id, "label", index),
+                    text,
+                    if selected { fg } else { muted },
+                ))
                 .children(tab.suffix.map(SuffixSlot))
                 .children(close)
         })
@@ -356,13 +298,85 @@ fn editor_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &m
         .overflow_hidden()
         .flex()
         .items_center()
-        .gap(Space::Xs)
-        .px(Space::Sm)
-        .py(Space::Xs)
+        .map(|list| list_look(list, variant, cx))
         .children(tabs)
         .child(div().flex_1())
         .children(bar.trailing)
         .refine_style(style)
+}
+
+/// A tab's `label`, in `text` and `color`. An underlined tab's takes the tab's colour, which a
+/// hover changes.
+fn tab_label(
+    variant: TabVariant,
+    label: SharedString,
+    id: ElementId,
+    text: Typography,
+    color: gpui_kit::Hsla,
+) -> AnyElement {
+    match variant {
+        TabVariant::Editor => Label::new(label)
+            .id(id)
+            .min_w_0()
+            .truncate()
+            .typography(text)
+            .text_color(color)
+            .into_any_element(),
+        TabVariant::Underline => div()
+            .id(id)
+            .min_w_0()
+            .truncate()
+            .typography(text)
+            .child(label.clone())
+            .test_text(label)
+            .into_any_element(),
+    }
+}
+
+/// What a tab looks like in the bar's `variant`: where it is, whether it is `selected`, whether
+/// it has a `close` button.
+fn tab_look<E: Styled + ParentElement + InteractiveElement + IntoElement>(
+    tab: E,
+    variant: TabVariant,
+    selected: bool,
+    close: bool,
+    cx: &App,
+) -> E {
+    let theme = cx.theme();
+    let edge = if selected {
+        theme.input
+    } else {
+        gpui_kit::transparent_black()
+    };
+    match variant {
+        TabVariant::Editor => {
+            let (fill, hover) = (cx.surfaces().inline, theme.list_hover);
+            tab.pl(Space::Sm)
+                .pr(if close { Space::Xs } else { Space::Sm })
+                .rounded(Radius::Lg.get(cx))
+                .border_1()
+                .border_color(edge)
+                .when(selected, |tab| tab.bg(fill))
+                .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover)))
+        }
+        // The chosen one's line, over the bar's.
+        TabVariant::Underline => {
+            let (accent, fg) = (theme.primary, theme.foreground);
+            tab.px(Space::Xs)
+                .when(!selected, |tab| tab.hover(move |tab| tab.text_color(fg)))
+                .when(selected, |tab| {
+                    tab.child(div().absolute().left_0().right_0().bottom_0().h(Space::Xxs).bg(accent))
+                })
+        }
+    }
+}
+
+/// What the bar looks like in its `variant`.
+fn list_look<E: Styled + IntoElement>(list: E, variant: TabVariant, cx: &App) -> E {
+    match variant {
+        TabVariant::Editor => list.gap(Space::Xs).px(Space::Sm).py(Space::Xs),
+        TabVariant::Underline => list.gap(Space::Sm).border_b_1().border_color(cx.theme().border),
+    }
 }
 
 /// An editor tab's close button, named `label`: a small round mark, as an editor's. Not a tab

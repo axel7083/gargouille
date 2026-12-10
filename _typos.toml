@@ -5,4 +5,5 @@ fpr = "fpr"
 
 [files]
 # Armored keys are base64: any word typos finds in them is chance.
-extend-exclude = ["*.asc"]
+# A forge's text kept as it was written, commit hashes in it (`caf6ad8`).
+extend-exclude = ["*.asc", "crates/ui/src/stories/data/dependabot-quadlet-2017.md"]

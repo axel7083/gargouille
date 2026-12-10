@@ -11,6 +11,8 @@ use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
+mod html;
+
 use crate::ItemChip;
 use crate::live;
 use crate::tokens::{Space, Typography};
@@ -27,8 +29,11 @@ use crate::tokens::{Space, Typography};
 /// - a link opens only if it is `http` or `https`; any other (`javascript:`, `file:`, `data:`,
 ///   an app's own scheme) shows as its text, not clickable;
 /// - an image is not fetched: its alt text shows instead, as a link to it when it is `http(s)`;
-/// - raw HTML shows as the text it is written as, but for `<details>` and its `<summary>`,
-///   which fold their Markdown as a forge does;
+/// - `<details>` and its `<summary>` fold their Markdown as a forge does;
+/// - a safe subset of HTML (lists, paragraphs and line breaks, headings, quotes, code, emphasis,
+///   links on the web) draws as the Markdown it means, Dependabot's release notes and commits
+///   among them; any other HTML (images, scripts, styles, event attributes) shows as the text it
+///   is written as;
 /// - headings are no bigger than a section title, so `# !!!` doesn't shout over the page.
 #[derive(Debug, IntoElement)]
 pub struct Markdown {
@@ -87,7 +92,7 @@ impl RenderOnce for Markdown {
             let pieces: Vec<Piece> = parts
                 .into_iter()
                 .map(|part| match part {
-                    Part::Text(text) => Piece::Text(mark_references(&text, |text| {
+                    Part::Text(text) => Piece::Text(mark_references(&html::to_markdown(&text), |text| {
                         live::find_references(text, home.as_ref(), cx)
                     })),
                     Part::Details { summary, open, body } => Piece::Details {
@@ -214,8 +219,9 @@ fn split_details(source: &str) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut end = 0;
     let mut opened: Option<Opened> = None;
+    // Text between folds that draws nothing (whitespace, a `<br>`) is no part, and no gap.
     let push_text = |parts: &mut Vec<Part>, text: &str| {
-        if !text.is_empty() {
+        if !html::to_markdown(text).trim().is_empty() {
             parts.push(Part::Text(text.to_owned()));
         }
     };
@@ -228,48 +234,66 @@ fn split_details(source: &str) -> Vec<Part> {
         else {
             continue;
         };
-        let block = &source[start..stop];
-        match opened.take() {
-            None => {
-                let Some((open, summary, rest)) = opening(block) else {
-                    continue;
-                };
-                let close = closing(rest, 1);
-                if let Ok(close) = close {
-                    push_text(&mut parts, &source[end..start]);
-                    parts.push(Part::Details {
-                        summary,
-                        open,
-                        body: rest[..close].trim_start().to_owned(),
-                    });
-                    end = stop - (rest.len() - close - "</details>".len());
-                } else {
-                    opened = Some(Opened {
-                        start,
-                        body: stop,
-                        prefix: rest.trim_start().to_owned(),
-                        summary,
-                        open,
-                        depth: close.err().unwrap_or(1),
-                    });
+        // One HTML block may hold several folds, one after another (Dependabot writes its
+        // release notes and its commits without a blank line between them): read it to its end.
+        let mut at = start;
+        while at < stop {
+            let block = &source[at..stop];
+            match opened.take() {
+                None => {
+                    // The block's first fold starts it; a later one may follow other HTML.
+                    let found = if at == start {
+                        opening(block).map(|opening| (0, opening))
+                    } else {
+                        next_opening(block)
+                    };
+                    let Some((offset, (open, summary, rest))) = found else {
+                        break;
+                    };
+                    let tag = at + offset;
+                    match closing(rest, 1) {
+                        Ok(close) => {
+                            push_text(&mut parts, &source[end..tag]);
+                            parts.push(Part::Details {
+                                summary,
+                                open,
+                                body: rest[..close].trim_start().to_owned(),
+                            });
+                            end = stop - (rest.len() - close - "</details>".len());
+                            at = end;
+                        }
+                        Err(depth) => {
+                            opened = Some(Opened {
+                                start: tag,
+                                body: stop,
+                                prefix: rest.trim_start().to_owned(),
+                                summary,
+                                open,
+                                depth,
+                            });
+                            break;
+                        }
+                    }
                 }
+                Some(mut details) => match closing(block, details.depth) {
+                    Ok(close) => {
+                        push_text(&mut parts, &source[end..details.start]);
+                        let body = format!("{}{}{}", details.prefix, &source[details.body..at], &block[..close]);
+                        parts.push(Part::Details {
+                            summary: details.summary,
+                            open: details.open,
+                            body: body.trim_start().to_owned(),
+                        });
+                        end = at + close + "</details>".len();
+                        at = end;
+                    }
+                    Err(depth) => {
+                        details.depth = depth;
+                        opened = Some(details);
+                        break;
+                    }
+                },
             }
-            Some(mut details) => match closing(block, details.depth) {
-                Ok(close) => {
-                    push_text(&mut parts, &source[end..details.start]);
-                    let body = format!("{}{}{}", details.prefix, &source[details.body..start], &block[..close]);
-                    parts.push(Part::Details {
-                        summary: details.summary,
-                        open: details.open,
-                        body: body.trim_start().to_owned(),
-                    });
-                    end = start + close + "</details>".len();
-                }
-                Err(depth) => {
-                    details.depth = depth;
-                    opened = Some(details);
-                }
-            },
         }
     }
     // Never closed: its body runs to the end, as a browser shows it.
@@ -320,6 +344,19 @@ fn opening(block: &str) -> Option<(bool, String, &str)> {
         return Some((open, summary, &rest[stop + "</summary>".len()..]));
     }
     Some((open, "Details".to_owned(), rest))
+}
+
+/// The first `<details>` opening in `html`, past its start: where, and what [`opening`] reads.
+fn next_opening(html: &str) -> Option<(usize, (bool, String, &str))> {
+    let mut from = 0;
+    while let Some(found) = find_ascii(&html[from..], "<details") {
+        let at = from + found;
+        if let Some(opening) = opening(&html[at..]) {
+            return Some((at, opening));
+        }
+        from = at + 1;
+    }
+    None
 }
 
 /// Where `needle` (ASCII) is in `haystack`, in any case.
@@ -930,6 +967,97 @@ mod tests {
         assert_eq!(summary, "Outer");
         assert!(body.contains("tail") && body.contains("Inner"), "{body}");
         assert_eq!(parts[1], Part::Text("\n\nafter".into()));
+    }
+
+    /// The body of a Dependabot pull request: two folds in one HTML block, their bodies HTML
+    /// (podman-desktop/extension-podman-quadlet#2017).
+    const DEPENDABOT: &str = include_str!("../stories/data/dependabot-quadlet-2017.md");
+
+    #[test]
+    fn dependabot_folds_its_release_notes_and_its_commits() {
+        let parts = split_details(DEPENDABOT);
+        let [Part::Text(intro), first, second] = parts.as_slice() else {
+            panic!("{parts:#?}")
+        };
+        assert!(intro.starts_with("Bumps [ssh2-sftp-client]"), "{intro}");
+        let Part::Details {
+            summary, open: false, ..
+        } = first
+        else {
+            panic!("{first:?}")
+        };
+        assert_eq!(summary, "Release notes");
+        let Part::Details {
+            summary,
+            open: false,
+            body,
+        } = second
+        else {
+            panic!("{second:?}")
+        };
+        assert_eq!(summary, "Commits");
+        let commits = html::to_markdown(body);
+        let items: Vec<&str> = commits.lines().filter(|line| line.starts_with("- ")).collect();
+        assert_eq!(items.len(), 11, "{commits}");
+        assert_eq!(
+            items[0],
+            "- [`fc33b4b`](<https://github.com/theophilusx/ssh2-sftp-client/commit/fc33b4b07fc312157ca166176c9584970a106537>) Update README. Bump version and remove v12 change details"
+        );
+    }
+
+    /// The text a view reading `markdown` shows: its words and its code.
+    fn shown(markdown: &str) -> String {
+        fn words(node: &Node, out: &mut String) {
+            match node {
+                Node::Text(text) => out.push_str(&text.value),
+                Node::InlineCode(code) => out.push_str(&code.value),
+                Node::Code(code) => out.push_str(&code.value),
+                _ => {}
+            }
+            for child in node.children().into_iter().flatten() {
+                words(child, out);
+            }
+            out.push(' ');
+        }
+        let mut out = String::new();
+        words(
+            &markdown::to_mdast(markdown, &view_options()).expect("Markdown"),
+            &mut out,
+        );
+        out
+    }
+
+    #[test]
+    fn dependabot_shows_no_tag() {
+        let mut texts = Vec::new();
+        for part in split_details(DEPENDABOT) {
+            match part {
+                Part::Text(text) => texts.push(text),
+                Part::Details { summary, body, .. } => {
+                    texts.push(summary);
+                    texts.push(body);
+                }
+            }
+        }
+        for text in texts {
+            let shown = shown(&html::to_markdown(&text));
+            for tag in [
+                "<p",
+                "<em",
+                "<a ",
+                "</a",
+                "<code",
+                "<ul",
+                "<li",
+                "<blockquote",
+                "<h2",
+                "<br",
+                "<details",
+                "<summary",
+            ] {
+                assert!(!shown.contains(tag), "{tag} shows in {shown}");
+            }
+        }
     }
 
     #[test]

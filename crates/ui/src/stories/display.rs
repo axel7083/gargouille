@@ -67,6 +67,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: markdown_hostile,
         },
         Story {
+            component: "Markdown",
+            name: "markdown-dependabot",
+            size: size(rems(56.), rems(40.)),
+            render: markdown_dependabot,
+        },
+        Story {
             component: "Label",
             name: "labels",
             size: size(rems(24.), rems(9.)),
@@ -438,6 +444,25 @@ fn markdown_hostile(_: &mut Window, cx: &mut App) -> AnyElement {
     div()
         .w(Width::Reading)
         .child(Markdown::new("hostile", HOSTILE))
+        .into_any_element()
+}
+
+/// The body of a Dependabot pull request (podman-desktop/extension-podman-quadlet#2017): its
+/// release notes and commits in two folds, written in HTML.
+const DEPENDABOT: &str = include_str!("data/dependabot-quadlet-2017.md");
+
+/// A Dependabot description: both folds closed, then its commits open.
+fn markdown_dependabot(_: &mut Window, cx: &mut App) -> AnyElement {
+    super::live::install(cx);
+    let commits_open = DEPENDABOT.replacen("<details>\n<summary>Commits", "<details open>\n<summary>Commits", 1);
+    div()
+        .w(Width::Reading)
+        .flex()
+        .flex_col()
+        .gap(Space::Lg)
+        .child(Markdown::new("dependabot-closed", DEPENDABOT))
+        .child(Separator::horizontal())
+        .child(Markdown::new("dependabot-commits", commits_open))
         .into_any_element()
 }
 

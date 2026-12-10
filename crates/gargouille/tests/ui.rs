@@ -12136,10 +12136,15 @@ fn a_review_being_sent_is_not_dropped_by_a_file_marked_viewed_meanwhile(cx: &mut
     wait_until(cx, window, |window, _| {
         said(window, review_part("review-files", "viewed")).as_deref() == Some("1 of 2 viewed")
     });
+    let reads = fake.changes_read.lock().unwrap().len();
     release.send(()).unwrap();
-    // Sent: the form closes, its summary is emptied, the draft is gone.
+    // Sent: the review's end ran (it reads the changes again: its threads), so the form is
+    // closed and its summary emptied; and the draft is gone. Both are waited for: the draft
+    // goes with the engine's own news, which may come before the review's end.
     wait_until(cx, window, |window, _| {
-        window.try_find(review_part("review-finish", "form")).is_none() && window.try_find("review-draft-1").is_none()
+        fake.changes_read.lock().unwrap().len() > reads
+            && window.try_find(review_part("review-finish", "form")).is_none()
+            && window.try_find("review-draft-1").is_none()
     });
     click(cx, window, review_part("review-finish", "trigger"));
     let mut summary = None;

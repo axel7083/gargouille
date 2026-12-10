@@ -603,12 +603,22 @@ fn touches_item(change: &Change, name: &str) -> bool {
     change.key == name && change.entity != Changed::Review
 }
 
+/// Whether a change of `entity` may change the views: their list, what the open ones keep.
+fn touches_views(entity: Changed) -> bool {
+    entity == Changed::View || touches_inbox(entity)
+}
+
+/// Whether any of `touched` may change the views.
+fn touches_views_any(touched: &[Change]) -> bool {
+    touched.iter().any(|change| touches_views(change.entity))
+}
+
 /// The entities a change of `entity` touches in the inbox's list.
 fn touches_inbox(entity: Changed) -> bool {
     // Details touch it too: the rules read an item's reviews. Sessions have their own list.
     !matches!(
         entity,
-        Changed::Session | Changed::Transcript | Changed::Snapshot | Changed::Review
+        Changed::Session | Changed::Transcript | Changed::Snapshot | Changed::Review | Changed::View
     )
 }
 
@@ -782,7 +792,7 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             } else {
                 (None, None)
             };
-            let (views, view_rows) = read_views(&engine, open_views, inbox_touched).await;
+            let (views, view_rows) = read_views(&engine, open_views, everything || touches_views_any(&touched)).await;
             let fetched = read_fetched(&engine, &touched, rows.as_ref(), fetched_keys, everything).await;
             let found = read_searches(&engine, searches, inbox_touched).await;
             let context = read_context(&engine, &touched, everything).await;
@@ -1650,6 +1660,14 @@ mod tests {
             &change(Changed::Details),
             "github:github.com/acme/widget!13"
         ));
+    }
+
+    #[test]
+    fn a_view_made_or_edited_reads_the_views_again_not_the_inbox() {
+        assert!(!touches_inbox(Changed::View), "the inbox does not change with a view");
+        assert!(touches_views(Changed::View));
+        assert!(touches_views(Changed::Feed), "the views read what the inbox does");
+        assert!(!touches_views(Changed::Session));
     }
 
     #[test]

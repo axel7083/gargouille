@@ -21,11 +21,12 @@ use gargouille_model::agent::SessionKey;
 use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
 use std::rc::Rc;
 
-use gargouille_engine::ViewId;
+use gargouille_engine::{Display, GroupBy, ViewDefinition, ViewId, ViewInfo, ViewQuery};
 use gargouille_ui::{
-    AppFrame, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ContextChip, ConversationStart, Document,
-    DocumentHead, DropdownMenu, Empty, IconName, ItemIcon, ItemMark, Menu, MenuItem, PanelHeader, Prompt, Rail,
-    RailItem, SidePanel, SourceMark, Tab, TabBar, TabVariant,
+    AlertDialog, AlertVariant, AppFrame, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ContextChip,
+    ConversationStart, Document, DocumentHead, DropdownMenu, Empty, IconName, ItemIcon, ItemMark, Menu, MenuItem,
+    Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Tab, TabBar, TabVariant,
+    open_alert_dialog, push_notification,
     tokens::{ControlSize, Space},
 };
 use gpui_kit::prelude::*;
@@ -46,7 +47,7 @@ use crate::sessions::{
 use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, add_connection, sections_panel};
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
 use crate::status::StatusBarView;
-use crate::views::{ItemHandler, OpenView, ViewPage, ViewsPanel};
+use crate::views::{FormDone, FormOpening, ItemHandler, OpenView, ViewPage, ViewsPanel, open_view_form};
 use crate::{OpenSettings, Setup, text};
 
 #[cfg(doc)]
@@ -285,6 +286,8 @@ pub struct Shell {
     views: Entity<ViewsPanel>,
     status: Entity<StatusBarView>,
     tabs: Tabs<OpenTab>,
+    /// A view just stored, to open once the list has it.
+    pending_view: Option<ViewId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -343,7 +346,10 @@ impl Shell {
             cx.subscribe_in(&views, window, |shell, _, OpenView(id), window, cx| {
                 shell.open_view(id.clone(), window, cx);
             }),
-            cx.observe(&views, |_, _, cx| cx.notify()),
+            cx.observe_in(&views, window, |shell, _, window, cx| {
+                shell.follow_views(window, cx);
+                cx.notify();
+            }),
         ];
         let mut tabs = Tabs::default();
         let active = carry.active;
@@ -370,6 +376,7 @@ impl Shell {
             views,
             status,
             tabs,
+            pending_view: None,
             _subscriptions: subscriptions,
         }
     }
@@ -491,6 +498,142 @@ impl Shell {
             _page: observe,
         }));
         self.follow_active(cx);
+    }
+
+    /// The views listed changed: a view just stored opens; a view of the user's deleted takes
+    /// its tab with it.
+    fn follow_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.bridge.read(cx).views().clone();
+        if !list.read(cx).loaded() {
+            return;
+        }
+        if let Some(id) = self.pending_view.take() {
+            if list.read(cx).get(&id).is_some() {
+                self.open_view(id, window, cx);
+            } else {
+                self.pending_view = Some(id);
+            }
+        }
+        let gone: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tab)| match tab.view() {
+                Some(id @ ViewId::Saved(_)) if list.read(cx).get(id).is_none() => Some(index),
+                _ => None,
+            })
+            .collect();
+        for index in gone.into_iter().rev() {
+            self.close(index, cx);
+        }
+    }
+
+    /// Makes a view in the dialog, filled in as `start` says when given; or edits view
+    /// `editing` of the user's. Once stored, it opens in its tab.
+    pub fn view_form(
+        &mut self,
+        editing: Option<i64>,
+        start: Option<ViewDefinition>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = Arc::clone(self.bridge.read(cx).engine());
+        let places = self.views.read(cx).places(cx);
+        let shell = cx.entity().downgrade();
+        let done: FormDone = Rc::new(move |id, window, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                if shell.bridge.read(cx).views().read(cx).get(&id).is_some() && editing.is_none() {
+                    shell.open_view(id, window, cx);
+                } else if editing.is_none() {
+                    shell.pending_view = Some(id);
+                }
+            });
+        });
+        let opening = FormOpening {
+            places,
+            editing,
+            start,
+            done,
+        };
+        open_view_form(&engine, &self.setup, opening, window, cx);
+    }
+
+    /// A new view filled in as view `info` is, under another name: a view of the user's as it
+    /// is; a built-in one's query; a board's feed, as a board.
+    fn duplicate_view(&mut self, info: &ViewInfo, window: &mut Window, cx: &mut Context<Self>) {
+        let name = rust_i18n::t!("views.copy_name", name = crate::views::name(info)).into_owned();
+        let places = self.views.read(cx).places(cx);
+        let place = places
+            .first()
+            .cloned()
+            .unwrap_or_else(|| text("views.form.default_place").to_string());
+        let start = match (&info.id, &info.saved) {
+            (_, Some(saved)) => ViewDefinition { name, ..saved.clone() },
+            (ViewId::List(feed) | ViewId::Board(feed), None) => ViewDefinition {
+                name,
+                place,
+                query: ViewQuery {
+                    feeds: vec![feed.clone()],
+                    ..ViewQuery::default()
+                },
+                group_by: GroupBy::State,
+                display: if matches!(info.id, ViewId::Board(_)) {
+                    Display::Board
+                } else {
+                    Display::List
+                },
+            },
+            (id, None) => ViewDefinition {
+                name,
+                place,
+                query: ViewQuery {
+                    reasons: id.reason().into_iter().collect(),
+                    // As the built-in views keep: open, draft, or not known yet.
+                    states: vec![ItemState::Open, ItemState::Draft, ItemState::Unknown],
+                    ..ViewQuery::default()
+                },
+                group_by: GroupBy::State,
+                display: Display::List,
+            },
+        };
+        self.view_form(None, Some(start), window, cx);
+    }
+
+    /// Deletes view `id` of the user's, once the user confirms; its tab goes with it.
+    fn delete_view(&mut self, id: i64, name: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let engine = Arc::clone(self.bridge.read(cx).engine());
+        open_alert_dialog(window, cx, move |_, _| {
+            let engine = Arc::clone(&engine);
+            AlertDialog::new(
+                rust_i18n::t!("views.delete.title", name = name.clone()).into_owned(),
+                text("views.delete.description"),
+                text("views.delete.confirm"),
+                text("action.cancel"),
+            )
+            .destructive()
+            .on_confirm(move |window, cx| {
+                let deleting = engine.delete_view(id);
+                // One-shot: the list follows the engine; only a failure is told, where the user is.
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "one-shot engine call; its result shows through the bridge"
+                )]
+                window
+                    .spawn(cx, async move |cx| {
+                        if let Err(error) = deleting.await {
+                            tracing::warn!("cannot delete view {id}: {error}");
+                            let _ = cx.update(|window, cx| {
+                                push_notification(
+                                    window,
+                                    cx,
+                                    Notification::new(AlertVariant::Destructive, text("views.delete.failed")),
+                                );
+                            });
+                        }
+                    })
+                    .detach();
+            })
+        });
     }
 
     /// "Start a session" on item `key` in a view: its tab opens, its composer ready for the
@@ -1221,7 +1364,20 @@ impl Shell {
                 )
                 .child(self.sessions.clone()),
             Place::Views => panel
-                .header(header.count(self.views.read(cx).count(cx)))
+                .header(
+                    header
+                        .count(self.views.read(cx).count(cx))
+                        // The keyboard sees what the pointer does.
+                        .show_actions(self.views.read(cx).has_focus(window, cx))
+                        .action(
+                            Button::icon("new-view", IconName::Plus, text("views.new"))
+                                .variant(ButtonVariant::Ghost)
+                                .size(ControlSize::Sm)
+                                .on_click(cx.listener(|shell, _: &ClickEvent, window, cx| {
+                                    shell.view_form(None, None, window, cx);
+                                })),
+                        ),
+                )
                 .child(self.views.clone()),
             Place::Settings => {
                 let active = self.active_settings_page().map(SettingsPage::section);
@@ -1259,9 +1415,14 @@ impl Shell {
                 OpenTab::View(tab) => {
                     let name = self.view_name(&tab.id, cx);
                     let close = rust_i18n::t!("tabs.close", tab = name).into_owned();
-                    Tab::new(name)
-                        .icon(crate::views::icon(&tab.id))
-                        .on_close(close, on_close)
+                    let icon = self
+                        .bridge
+                        .read(cx)
+                        .views()
+                        .read(cx)
+                        .get(&tab.id)
+                        .map_or(IconName::ListFilter, crate::views::icon);
+                    Tab::new(name).icon(icon).on_close(close, on_close)
                 }
                 OpenTab::Review(tab) => {
                     let name = review_tab_name(self.bridge.read(cx).engine(), &tab.key);
@@ -1385,18 +1546,15 @@ impl Shell {
     }
 
     /// A view's head: what it reads and how it shows it, where an item's tab says where the item
-    /// lives; a board's menu at its end, showing it as a list or as its board.
+    /// lives; the view's menu at its end: editing, showing a board as a list or as its board,
+    /// duplicating, deleting.
     fn view_head(&self, head: DocumentHead, tab: &ViewTab, cx: &mut Context<Self>) -> DocumentHead {
-        let parts: Vec<(AnyElement, SharedString)> = match &tab.id {
-            ViewId::List(_) | ViewId::Board(_) => {
-                let feed = self
-                    .bridge
-                    .read(cx)
-                    .views()
-                    .read(cx)
-                    .get(&tab.id)
-                    .and_then(|info| info.feed.clone());
-                let Some(feed) = feed else { return head };
+        let Some(info) = self.bridge.read(cx).views().read(cx).get(&tab.id).cloned() else {
+            return head;
+        };
+        let parts: Vec<(AnyElement, SharedString)> = match (&tab.id, &info.saved) {
+            (ViewId::List(_) | ViewId::Board(_), _) => {
+                let Some(feed) = info.feed.clone() else { return head };
                 let settings = self.settings.read(cx);
                 let kind = settings
                     .connection(&feed.connection)
@@ -1412,12 +1570,13 @@ impl Shell {
                         SharedString::from(feed.connection.clone()),
                     ));
                 }
-                parts.push((crate::views::icon(&tab.id).into_any_element(), about));
+                parts.push((crate::views::icon(&info).into_any_element(), about));
                 parts
             }
-            id => vec![
+            (_, Some(saved)) => self.saved_view_parts(&info, saved, cx),
+            (id, None) => vec![
                 (
-                    crate::views::icon(id).into_any_element(),
+                    crate::views::icon(&info).into_any_element(),
                     text(&format!("views.query.{}", view_slug(id))),
                 ),
                 (IconName::ListChecks.into_any_element(), text("views.query.by_state")),
@@ -1425,34 +1584,131 @@ impl Shell {
         };
         let head = parts.into_iter().fold(head, |head, (mark, said)| head.part(mark, said));
         let page = tab.page.read(cx);
-        if !page.is_board() {
-            return head;
-        }
-        let as_list = !page.shows_board();
-        let page = tab.page.clone();
+        let (board, as_list) = (page.is_board(), !page.shows_board());
+        let (page, shell) = (tab.page.clone(), cx.entity().downgrade());
         head.trailing(DropdownMenu::new(
             Button::icon("view-menu", IconName::Ellipsis, text("views.menu"))
                 .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Sm),
             move |_, _| {
-                let page = page.clone();
-                Menu::new().item(
-                    MenuItem::new(text(if as_list {
-                        "views.show_as_board"
-                    } else {
-                        "views.show_as_list"
-                    }))
-                    .icon(if as_list {
-                        IconName::LayoutDashboard
-                    } else {
-                        IconName::List
-                    })
-                    .on_click(move |_, _, cx| {
-                        page.update(cx, |page, cx| page.show_as_list(!as_list, cx));
-                    }),
-                )
+                let mut menu = Menu::new();
+                if let ViewId::Saved(id) = info.id {
+                    let (shell, start) = (shell.clone(), info.saved.clone());
+                    menu = menu.item(MenuItem::new(text("views.edit")).icon(IconName::Settings2).on_click(
+                        move |_, window, cx| {
+                            let start = start.clone();
+                            let _ = shell.update(cx, |shell, cx| shell.view_form(Some(id), start, window, cx));
+                        },
+                    ));
+                }
+                if board {
+                    let page = page.clone();
+                    menu = menu.item(
+                        MenuItem::new(text(if as_list {
+                            "views.show_as_board"
+                        } else {
+                            "views.show_as_list"
+                        }))
+                        .icon(if as_list {
+                            IconName::LayoutDashboard
+                        } else {
+                            IconName::List
+                        })
+                        .on_click(move |_, _, cx| {
+                            page.update(cx, |page, cx| page.show_as_list(!as_list, cx));
+                        }),
+                    );
+                }
+                let (duplicate, of) = (shell.clone(), info.clone());
+                menu = menu.item(MenuItem::new(text("views.duplicate")).icon(IconName::Copy).on_click(
+                    move |_, window, cx| {
+                        let _ = duplicate.update(cx, |shell, cx| shell.duplicate_view(&of, window, cx));
+                    },
+                ));
+                if let ViewId::Saved(id) = info.id {
+                    let (shell, name) = (shell.clone(), crate::views::name(&info));
+                    menu = menu.separator().item(
+                        MenuItem::new(text("views.delete"))
+                            .icon(IconName::Trash)
+                            .destructive()
+                            .on_click(move |_, window, cx| {
+                                let name = name.clone();
+                                let _ = shell.update(cx, |shell, cx| shell.delete_view(id, name, window, cx));
+                            }),
+                    );
+                }
+                menu
             },
         ))
+    }
+
+    /// What a view of the user's reads (its feeds, with their source's mark when they share
+    /// one), what it keeps of them, and how it shows them.
+    fn saved_view_parts(&self, info: &ViewInfo, saved: &ViewDefinition, cx: &App) -> Vec<(AnyElement, SharedString)> {
+        let settings = self.settings.read(cx);
+        let query = &saved.query;
+        // Its feeds all removed: it keeps nothing, and says so first.
+        let gone = crate::views::feeds_gone(info);
+        let feeds: Vec<_> = query.feeds.iter().filter_map(|id| settings.feed(id)).collect();
+        let kinds: Vec<&str> = if feeds.is_empty() {
+            query.sources.iter().map(String::as_str).collect()
+        } else {
+            feeds
+                .iter()
+                .filter_map(|feed| settings.connection(&feed.connection))
+                .map(|connection| connection.kind.as_str())
+                .collect()
+        };
+        let one_kind = kinds
+            .first()
+            .filter(|first| kinds.iter().all(|kind| kind == *first))
+            .and_then(|kind| self.setup.kind(kind));
+        let mark = match one_kind {
+            Some(kind) => SourceMark::new("head-source", kind.identity()).into_any_element(),
+            None => IconName::Inbox.into_any_element(),
+        };
+        let reads: SharedString = if feeds.is_empty() {
+            text("views.query.every_feed")
+        } else {
+            feeds
+                .iter()
+                .map(|feed| {
+                    feed.name.clone().unwrap_or_else(|| {
+                        settings
+                            .connection(&feed.connection)
+                            .and_then(|connection| self.setup.kind(&connection.kind))
+                            .and_then(|kind| kind.feed_kinds().iter().find(|known| known.id == feed.kind))
+                            .map_or_else(|| feed.kind.clone(), |known| known.label.to_owned())
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join(&text("views.list_separator"))
+                .into()
+        };
+        let mut parts = if gone {
+            vec![(IconName::CircleAlert.into_any_element(), text("views.query.feeds_gone"))]
+        } else {
+            vec![(mark, reads)]
+        };
+        let filters = crate::views::filter_summary(query, &self.setup);
+        if !filters.is_empty() {
+            let filters: Vec<String> = filters.into_iter().map(|(_, said)| said).collect();
+            parts.push((
+                IconName::ListFilter.into_any_element(),
+                filters.join(&text("views.query.separator")).into(),
+            ));
+        }
+        parts.push(match saved.display {
+            Display::Board => (
+                IconName::LayoutDashboard.into_any_element(),
+                text("views.query.as_board"),
+            ),
+            Display::List => (
+                IconName::ListChecks.into_any_element(),
+                text(&format!("views.query.by_{}", saved.group_by.as_str())),
+            ),
+        });
+        parts
     }
 
     /// A view's page: a list at reading width beside the preview, as an item's tab is; a board
@@ -1687,6 +1943,7 @@ fn view_slug(id: &ViewId) -> &'static str {
         ViewId::Assigned => "assigned",
         ViewId::List(_) => "list",
         ViewId::Board(_) => "board",
+        ViewId::Saved(_) => "saved",
     }
 }
 

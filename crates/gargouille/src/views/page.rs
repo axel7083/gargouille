@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gargouille_engine::{Engine, Search, ViewId, ViewInfo};
-use gargouille_model::{ItemKey, ItemState, SourceIdentity};
+use gargouille_engine::{Engine, GroupBy, InboxRow, Search, ViewId, ViewInfo};
+use gargouille_model::{Care, ItemKey, ItemState, SourceIdentity};
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Radius, Space, Width};
 use gargouille_ui::{
@@ -38,12 +38,12 @@ const CARDS: usize = 10;
 
 /// A group of a list, or a column of a board: its title, the items in it.
 #[derive(Debug, Clone)]
-struct Part {
+pub(super) struct Part {
     /// Names it in ids, and keeps whether it is folded and how much of it is drawn.
-    key: SharedString,
-    title: SharedString,
+    pub(super) key: SharedString,
+    pub(super) title: SharedString,
     /// The items in it, as indices into the view's items.
-    members: Vec<usize>,
+    pub(super) members: Vec<usize>,
     /// Its items are drawn quieter: drafts.
     muted: bool,
     /// A board's cards with no column.
@@ -67,6 +67,10 @@ pub struct ViewPage {
     sources: Vec<SourceIdentity>,
     /// A board feed's view: drawn in columns, unless shown as a list.
     board: bool,
+    /// How a list of it is grouped (a board's list: by its columns).
+    group_by: Option<GroupBy>,
+    /// A view of the user's whose feeds were all removed: it keeps nothing, and says why.
+    feeds_gone: bool,
     /// What the view is called: a board's name, in its cards' details.
     name: SharedString,
     /// A board's view shown as a list, its columns as groups.
@@ -88,9 +92,12 @@ pub struct ViewPage {
     focus: FocusHandle,
     columns: HashMap<SharedString, FocusHandle>,
     selected: Option<Preview>,
+    /// Where the selected item was chosen in the list (its group's key, its row): an item in
+    /// several groups (by label) is selected there only.
+    chosen_at: Option<(SharedString, usize)>,
     on_open: ItemHandler,
     on_start: ItemHandler,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl std::fmt::Debug for ViewPage {
@@ -119,7 +126,15 @@ impl ViewPage {
         let model = bridge.update(cx, |bridge, cx| bridge.open_view(info.id.clone(), cx));
         let engine = Arc::clone(bridge.read(cx).engine());
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(text("views.filter")));
+        let list = bridge.read(cx).views().clone();
         let subscriptions = [
+            // A view of the user's edited: its name, grouping and display follow.
+            cx.observe(&list, |page, list, cx| {
+                let id = page.id(cx);
+                if let Some(info) = list.read(cx).get(&id).cloned() {
+                    page.follow(&info, cx);
+                }
+            }),
             cx.observe(&model, |page, _, cx| {
                 page.regroup(cx);
                 page.refresh_facts(cx);
@@ -138,7 +153,9 @@ impl ViewPage {
             engine,
             model,
             sources,
-            board: matches!(info.id, ViewId::Board(_)),
+            board: super::is_board(info),
+            group_by: super::group_by(info),
+            feeds_gone: super::feeds_gone(info),
             name: super::name(info),
             as_list: false,
             filter,
@@ -150,12 +167,27 @@ impl ViewPage {
             focus: cx.focus_handle(),
             columns: HashMap::new(),
             selected: None,
+            chosen_at: None,
             on_open,
             on_start,
             _subscriptions: subscriptions,
         };
         page.regroup(cx);
         page
+    }
+
+    /// Follows what view `info` is now: its name, grouping and display.
+    fn follow(&mut self, info: &ViewInfo, cx: &mut Context<Self>) {
+        let (board, group_by, name) = (super::is_board(info), super::group_by(info), super::name(info));
+        let feeds_gone = super::feeds_gone(info);
+        if (self.board, self.group_by, &self.name, self.feeds_gone) != (board, group_by, &name, feeds_gone) {
+            self.board = board;
+            self.feeds_gone = feeds_gone;
+            self.group_by = group_by;
+            self.name = name;
+            self.regroup(cx);
+            cx.notify();
+        }
     }
 
     /// Which view it shows.
@@ -211,10 +243,12 @@ impl ViewPage {
         let items = model.items();
         let passing: Vec<usize> = (0..items.len()).filter(|&at| self.passes(&items[at])).collect();
         self.shown = passing.len();
-        let parts = if self.board {
-            columns(items, &passing)
-        } else {
-            by_state(model.id(), items, &passing)
+        let parts = match self.group_by {
+            Some(by) if !self.board => {
+                let rows: Vec<&InboxRow> = items.iter().map(|item| &item.facts).collect();
+                grouped(by, *model.id() == ViewId::ReviewRequests, &rows, &passing)
+            }
+            _ => columns(items, &passing),
         };
         if self.shows_board() {
             for part in &parts {
@@ -336,10 +370,15 @@ impl ViewPage {
         }
     }
 
-    fn render_row(&self, item: &ViewItem, muted: bool, keyboard: bool, cx: &mut Context<Self>) -> ItemRow {
+    fn render_row(
+        &self,
+        item: &ViewItem,
+        (muted, keyboard, selected): (bool, bool, bool),
+        place: (SharedString, usize),
+        cx: &mut Context<Self>,
+    ) -> ItemRow {
         let key = item.row.key.clone();
         let id = format!("view-row-{key}");
-        let selected = self.selected() == Some(&key);
         let source = self.source_of(&key);
         let agent = self.bridge.read(cx).inbox().read(cx).agent_sorted();
         let (engine, done, menu_key) = (Arc::clone(&self.engine), item.row.done, key.clone());
@@ -361,7 +400,11 @@ impl ViewPage {
         .selected(selected)
         .highlighted(selected && keyboard)
         .muted(muted || item.row.done)
-        .on_click(cx.listener(move |page, _, window, cx| page.select(key.clone(), window, cx)))
+        .on_click(cx.listener(move |page, _, window, cx| {
+            page.chosen_at = Some(place.clone());
+            page.select(key.clone(), window, cx);
+            cx.notify();
+        }))
         .context_menu(move |_, _| {
             let (on_open, open) = (Rc::clone(&on_open), menu_key.clone());
             // The inbox's group, when it holds the item: a list's item alone is in none (#418).
@@ -371,6 +414,32 @@ impl ViewPage {
                 on_open(&open, window, cx);
             })
         })
+    }
+
+    /// Where the selected item was chosen, while it is still there.
+    fn chosen_place(&self, cx: &App) -> Option<&(SharedString, usize)> {
+        self.chosen_at.as_ref().filter(|(part, row)| {
+            self.parts
+                .iter()
+                .find(|known| &known.key == part)
+                .and_then(|known| known.members.get(*row))
+                .and_then(|&at| self.key_at(at, cx))
+                .is_some_and(|key| self.selected() == Some(&key))
+        })
+    }
+
+    /// The items the keys go through, by group: the open groups' rows drawn.
+    fn key_places(&self) -> Vec<Vec<usize>> {
+        self.parts
+            .iter()
+            .map(|part| {
+                if self.folded.get(&part.key).copied().unwrap_or(false) {
+                    Vec::new()
+                } else {
+                    part.members.iter().take(self.drawn(&part.key)).copied().collect()
+                }
+            })
+            .collect()
     }
 
     /// The list: its groups that fold, each drawn a page at a time.
@@ -388,7 +457,9 @@ impl ViewPage {
                 .collect()
         };
         let mut drawn = items.iter();
-        let mut selected = None;
+        // Where the selection shows: where it was chosen, else its first copy.
+        let chosen = self.chosen_place(cx);
+        let mut selected: Option<(usize, usize)> = None;
         let mut list = GroupedList::new("view-list", text("views.list_label"));
         for (at, part) in self.parts.iter().enumerate() {
             let open = !self.folded.get(&part.key).copied().unwrap_or(false);
@@ -399,7 +470,11 @@ impl ViewPage {
                     .take(count.min(self.drawn(&part.key)))
                     .enumerate()
                     .map(|(row, item)| {
-                        if self.selected() == Some(&item.row.key) {
+                        let here = match chosen {
+                            Some((chosen_part, chosen_row)) => *chosen_part == part.key && *chosen_row == row,
+                            None => selected.is_none() && self.selected() == Some(&item.row.key),
+                        };
+                        if here {
                             selected = Some((at, row));
                         }
                         item.clone()
@@ -409,10 +484,14 @@ impl ViewPage {
                 Vec::new()
             };
             // Built as they show: only the rows in view.
-            let (page, muted) = (cx.entity(), part.muted);
+            let (page, muted, part_key) = (cx.entity(), part.muted, part.key.clone());
+            let shown = selected.and_then(|(group, row)| (group == at).then_some(row));
             let build_rows = rows.len();
-            let row = move |at: usize, _: &mut Window, cx: &mut App| {
-                page.update(cx, |page, cx| page.render_row(&rows[at], muted, keyboard, cx))
+            let row = move |row: usize, _: &mut Window, cx: &mut App| {
+                let place = (part_key.clone(), row);
+                page.update(cx, |page, cx| {
+                    page.render_row(&rows[row], (muted, keyboard, shown == Some(row)), place, cx)
+                })
             };
             let hidden = count.saturating_sub(self.drawn(&part.key));
             let key = part.key.clone();
@@ -445,24 +524,17 @@ impl ViewPage {
             list = list.group(group);
         }
         // The keys go through the open groups' rows drawn.
-        let places: Vec<Vec<usize>> = self
-            .parts
-            .iter()
-            .map(|part| {
-                if self.folded.get(&part.key).copied().unwrap_or(false) {
-                    Vec::new()
-                } else {
-                    part.members.iter().take(self.drawn(&part.key)).copied().collect()
-                }
-            })
-            .collect();
+        let part_keys: Vec<SharedString> = self.parts.iter().map(|part| part.key.clone()).collect();
+        let places = self.key_places();
         list.keys(
             &self.focus,
             selected,
             cx.listener(move |page, &(group, row): &(usize, usize), window, cx| {
                 let index = places.get(group).and_then(|members| members.get(row)).copied();
                 if let Some(key) = index.and_then(|index| page.key_at(index, cx)) {
+                    page.chosen_at = part_keys.get(group).map(|part| (part.clone(), row));
                     page.select(key, window, cx);
+                    cx.notify();
                 }
             }),
         )
@@ -606,6 +678,16 @@ impl ViewPage {
                 Empty::new("view-error", IconName::CircleAlert, text("views.error")).description(error.clone()),
             );
         }
+        if self.feeds_gone {
+            return Some(
+                Empty::new(
+                    "view-feeds-gone",
+                    IconName::CircleAlert,
+                    text("views.page.feeds_gone.title"),
+                )
+                .description(text("views.page.feeds_gone.description")),
+            );
+        }
         if !model.loaded() {
             return Some(Empty::new(
                 "view-loading",
@@ -631,34 +713,102 @@ fn row() -> Div {
     div().flex().items_center()
 }
 
-/// A list view's groups, of the items `passing` the filter: ready (or open), then drafts.
-fn by_state(id: &ViewId, items: &[ViewItem], passing: &[usize]) -> Vec<Part> {
-    let (drafts, ready): (Vec<usize>, Vec<usize>) =
-        passing.iter().partition(|&&at| items[at].row.state == ItemState::Draft);
-    let first = if *id == ViewId::ReviewRequests {
-        "views.group.ready"
-    } else {
-        "views.group.open"
+/// A list's groups, of the `rows` `passing` the filter, as `by` puts them: in the order each
+/// group is first met, but for an order of their own (state, care, the user's and the bots'
+/// last); `review`: the open ones are ready for review.
+pub(super) fn grouped(by: GroupBy, review: bool, rows: &[&InboxRow], passing: &[usize]) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
+    let mut put = |key: String, title: SharedString, muted: bool, at: usize| {
+        let key: SharedString = key.into();
+        match parts.iter_mut().find(|part| part.key == key) {
+            Some(part) => part.members.push(at),
+            None => parts.push(Part {
+                key,
+                title,
+                members: vec![at],
+                muted,
+                unplaced: false,
+            }),
+        }
     };
-    [
-        Part {
-            key: "ready".into(),
-            title: text(first),
-            members: ready,
-            muted: false,
-            unplaced: false,
-        },
-        Part {
-            key: "drafts".into(),
-            title: text("views.group.drafts"),
-            members: drafts,
-            muted: true,
-            unplaced: false,
-        },
-    ]
-    .into_iter()
-    .filter(|part| !part.members.is_empty())
-    .collect()
+    for &at in passing {
+        let row = rows[at];
+        let item = &row.item;
+        match by {
+            GroupBy::State => {
+                let (key, title) = match item.state {
+                    ItemState::Open | ItemState::Unknown => (
+                        "ready",
+                        text(if review {
+                            "views.group.ready"
+                        } else {
+                            "views.group.open"
+                        }),
+                    ),
+                    ItemState::Draft => ("drafts", text("views.group.drafts")),
+                    state => (state.as_str(), text(&format!("state.{}", state.as_str()))),
+                };
+                put(key.to_owned(), title, item.state == ItemState::Draft, at);
+            }
+            GroupBy::Care => put(
+                row.care.as_str().to_owned(),
+                text(&format!("views.group.care.{}", row.care.as_str())),
+                row.care == Care::Dismissed,
+                at,
+            ),
+            GroupBy::Container => {
+                let path = gargouille_engine::container(&item.key).path;
+                put(format!("container-{path}"), path.into(), false, at);
+            }
+            GroupBy::Author => {
+                if row.by_me {
+                    put("yours".to_owned(), text("views.group.yours"), false, at);
+                } else if item.author_is_bot {
+                    put("bots".to_owned(), text("views.group.bots"), true, at);
+                } else {
+                    match &item.author {
+                        Some(author) => put(format!("author-{author}"), author.clone().into(), false, at),
+                        None => put("no-author".to_owned(), text("views.group.no_author"), false, at),
+                    }
+                }
+            }
+            GroupBy::Label => {
+                if item.labels.is_empty() {
+                    put("no-label".to_owned(), text("views.group.no_label"), false, at);
+                }
+                for label in &item.labels {
+                    put(format!("label-{}", label.name), label.name.clone().into(), false, at);
+                }
+            }
+            GroupBy::Reason => {
+                let why = row.why_name().unwrap_or("other");
+                put(format!("why-{why}"), text(&format!("views.reason.{why}")), false, at);
+            }
+        }
+    }
+    // Some ways have an order of their own.
+    let rank = |key: &str| -> usize {
+        match by {
+            GroupBy::State => ["ready", "drafts", "merged", "closed", "done"]
+                .iter()
+                .position(|known| *known == key)
+                .unwrap_or(usize::MAX),
+            GroupBy::Care => ["needs_me", "later", "dismissed"]
+                .iter()
+                .position(|known| *known == key)
+                .unwrap_or(usize::MAX),
+            GroupBy::Author => match key {
+                "yours" => 0,
+                "bots" => 2,
+                _ => 1,
+            },
+            GroupBy::Label => usize::from(key == "no-label"),
+            GroupBy::Container | GroupBy::Reason => 0,
+        }
+    };
+    // Stable: the others keep the order they were met in.
+    parts.sort_by_key(|part| rank(&part.key));
+    parts
 }
 
 /// A board's columns, of the items `passing` the filter: in the board's order (where each

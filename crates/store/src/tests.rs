@@ -2300,6 +2300,7 @@ mod briefs;
 mod llm_calls;
 mod review;
 mod subagents;
+mod views;
 mod worktrees;
 
 /// A connection's repositories are cached in the order listed, with when they were read; a new

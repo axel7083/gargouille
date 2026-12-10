@@ -1,19 +1,23 @@
-//! Views, in the Views place: its list of views in groups (the built-in ones, then each
-//! connection's lists and boards) with their counts ([`ViewsPanel`]); a view chosen opens in its own tab
-//! ([`OpenView`]), where its page ([`ViewPage`]) shows what it keeps as a list in groups, or as a
-//! board in the columns of the board feed, a filter field as wide as either over it, and the
-//! selected item previewed in the margin.
+//! Views, in the Views place: its list of views in groups (the built-in ones, then the user's in
+//! the groups they chose, then each connection's lists and boards) with their counts ([`ViewsPanel`]); a
+//! view chosen opens in its own tab ([`OpenView`]), where its page ([`ViewPage`]) shows what it
+//! keeps as a list in groups, or as a board in the columns of the board feed, a filter field as
+//! wide as either over it, and the selected item previewed in the margin.
 //!
 //! What a view keeps is the engine's query ([`gargouille_engine::Engine::view`]), kept current
-//! by the bridge as the inbox is; making and editing views is not here yet.
+//! by the bridge as the inbox is. The user makes a view, or edits one, in a dialog of feeds,
+//! filters, grouping and display ([`open_view_form`]).
 
+mod form;
 mod page;
 
-use gargouille_engine::{ViewId, ViewInfo};
+use gargouille_engine::{Display, GroupBy, ViewId, ViewInfo};
+use gargouille_model::ItemType;
 use gargouille_ui::{GroupedList, IconName, ListGroup, SidebarItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, ElementId, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window, div};
 
+pub use self::form::{FormDone, FormOpening, filter_summary, open_view_form};
 pub use self::page::{ItemHandler, ViewPage};
 use crate::state::{Bridge, ViewList};
 use crate::text;
@@ -22,28 +26,77 @@ use crate::text;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenView(pub ViewId);
 
-/// What view `info` is called: a built-in one's name, a list's or a board's feed's.
+/// What view `info` is called: a built-in one's name, a list's or a board's feed's, the one the user gave.
 #[must_use]
 pub fn name(info: &ViewInfo) -> SharedString {
-    match (&info.id, &info.feed) {
-        (ViewId::List(id) | ViewId::Board(id), feed) => feed
+    match (&info.id, &info.feed, &info.saved) {
+        (ViewId::List(id) | ViewId::Board(id), feed, _) => feed
             .as_ref()
             .and_then(|feed| feed.name.clone())
             .unwrap_or_else(|| id.clone())
             .into(),
-        (id, _) => text(&format!("views.built_in.{}", slug(id))),
+        (ViewId::Saved(id), _, saved) => saved
+            .as_ref()
+            .map_or_else(|| id.to_string(), |saved| saved.name.clone())
+            .into(),
+        (id, _, _) => text(&format!("views.built_in.{}", slug(id))),
     }
 }
 
-/// The icon of view `id`, in the list and on its tab.
+/// The icon of view `info`, in the list and on its tab: a user's view's says what it shows (a
+/// board, one type of item, one repository), or that it filters.
 #[must_use]
-pub fn icon(id: &ViewId) -> IconName {
-    match id {
+pub fn icon(info: &ViewInfo) -> IconName {
+    match &info.id {
         ViewId::ReviewRequests => IconName::Eye,
         ViewId::Authored => IconName::GitPullRequest,
         ViewId::Assigned => IconName::ListChecks,
         ViewId::List(_) => IconName::ListFilter,
         ViewId::Board(_) => IconName::LayoutDashboard,
+        ViewId::Saved(_) => {
+            let Some(saved) = &info.saved else {
+                return IconName::ListFilter;
+            };
+            if saved.display == Display::Board {
+                return IconName::LayoutDashboard;
+            }
+            match (saved.query.types.as_slice(), saved.query.containers.len()) {
+                ([ItemType::PullRequest], _) => IconName::GitPullRequest,
+                ([ItemType::MergeRequest], _) => IconName::GitMerge,
+                ([ItemType::Ticket], _) => IconName::Ticket,
+                (_, 1) => IconName::FolderGit2,
+                _ => IconName::ListFilter,
+            }
+        }
+    }
+}
+
+/// How view `info` puts its items in groups: a built-in one by state; a board's by its columns
+/// (`None`); the user's as they chose.
+#[must_use]
+pub fn group_by(info: &ViewInfo) -> Option<GroupBy> {
+    match (&info.id, &info.saved) {
+        (ViewId::Board(_), _) => None,
+        (_, Some(saved)) => Some(saved.group_by),
+        _ => Some(GroupBy::State),
+    }
+}
+
+/// Whether view `info` is the user's and every feed it reads was removed: it keeps nothing.
+#[must_use]
+pub fn feeds_gone(info: &ViewInfo) -> bool {
+    info.saved
+        .as_ref()
+        .is_some_and(|saved| !saved.query.feeds.is_empty() && info.missing_feeds.len() >= saved.query.feeds.len())
+}
+
+/// Whether view `info` shows as a board: a board feed's, or one the user made a board.
+#[must_use]
+pub fn is_board(info: &ViewInfo) -> bool {
+    match (&info.id, &info.saved) {
+        (ViewId::Board(_), _) => true,
+        (_, Some(saved)) => saved.display == Display::Board,
+        _ => false,
     }
 }
 
@@ -55,6 +108,7 @@ fn slug(id: &ViewId) -> String {
         ViewId::Assigned => "assigned".to_owned(),
         ViewId::List(feed) => format!("list-{feed}"),
         ViewId::Board(feed) => format!("board-{feed}"),
+        ViewId::Saved(id) => format!("saved-{id}"),
     }
 }
 
@@ -111,29 +165,56 @@ impl ViewsPanel {
         }
     }
 
+    /// Whether the keyboard is in the list: its panel's actions show.
+    #[must_use]
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
     /// How many views there are.
     #[must_use]
     pub fn count(&self, cx: &App) -> usize {
         self.list.read(cx).views().len()
     }
 
-    /// The views in their groups, in order: the built-in ones, then each connection's lists and
-    /// boards (titled by the connection).
+    /// The views in their groups, in order: the built-in ones, then the user's in the groups
+    /// they chose (in the order each was first used), then each connection's lists and boards (titled by
+    /// the connection).
     fn groups(views: &[ViewInfo]) -> Vec<(SharedString, Vec<&ViewInfo>)> {
-        let mut groups: Vec<(SharedString, Vec<&ViewInfo>)> = vec![(text("views.group.built_in"), Vec::new())];
-        for view in views {
-            match &view.feed {
-                None => groups[0].1.push(view),
-                Some(feed) => {
-                    let title: SharedString = feed.connection.clone().into();
-                    match groups.iter_mut().skip(1).find(|(group, _)| *group == title) {
-                        Some((_, members)) => members.push(view),
-                        None => groups.push((title, vec![view])),
-                    }
-                }
+        fn add<'a>(groups: &mut Vec<(SharedString, Vec<&'a ViewInfo>)>, title: SharedString, view: &'a ViewInfo) {
+            match groups.iter_mut().find(|(group, _)| *group == title) {
+                Some((_, members)) => members.push(view),
+                None => groups.push((title, vec![view])),
             }
         }
+        let mut built_in = Vec::new();
+        let mut places: Vec<(SharedString, Vec<&ViewInfo>)> = Vec::new();
+        let mut connections: Vec<(SharedString, Vec<&ViewInfo>)> = Vec::new();
+        for view in views {
+            match (&view.feed, &view.saved) {
+                (_, Some(saved)) => add(&mut places, saved.place.clone().into(), view),
+                (Some(feed), None) => add(&mut connections, feed.connection.clone().into(), view),
+                (None, None) => built_in.push(view),
+            }
+        }
+        let mut groups = vec![(text("views.group.built_in"), built_in)];
+        groups.extend(places);
+        groups.extend(connections);
         groups
+    }
+
+    /// The groups the user put their views in, in the order of the list.
+    #[must_use]
+    pub fn places(&self, cx: &App) -> Vec<String> {
+        let mut places: Vec<String> = Vec::new();
+        for view in self.list.read(cx).views() {
+            if let Some(saved) = &view.saved
+                && !places.contains(&saved.place)
+            {
+                places.push(saved.place.clone());
+            }
+        }
+        places
     }
 
     /// The view at `place` (its group's, then its own), as the list holds it now.
@@ -164,7 +245,7 @@ impl Render for ViewsPanel {
                 let view = &members[at];
                 let (id, panel) = (view.id.clone(), panel.clone());
                 SidebarItem::new(entry_id(&view.id), name(view))
-                    .icon(icon(&view.id))
+                    .icon(icon(view))
                     .count(view.count)
                     .active(selected.as_ref() == Some(&view.id))
                     .on_click(move |_, _, cx| panel.update(cx, |panel, cx| panel.select(id.clone(), cx)))

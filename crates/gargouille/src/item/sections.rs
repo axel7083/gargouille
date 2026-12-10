@@ -202,7 +202,8 @@ pub(crate) fn parts(sections: &[Section], home: &ItemKey, engine: &Engine, now: 
             Part::Facts(facts) => Some(facts),
             _ => None,
         }) {
-            Some(facts) => facts.push(changes),
+            // The first fact, as the mockup has it.
+            Some(facts) => facts.insert(0, changes),
             None => parts.push(Part::Facts(vec![changes])),
         }
     }
@@ -846,9 +847,26 @@ fn changes(size: ChangeSize, review: Option<&ReviewHandler>, cx: &App) -> impl I
             .into()
     };
     let (added, removed) = (format!("+{}", size.added), format!("−{}", size.removed));
-    let said = format!("{added} {removed} {files}");
+    let said = rust_i18n::t!(
+        if size.added == 1 {
+            "item.changes.said.one"
+        } else {
+            "item.changes.said.other"
+        },
+        added = size.added,
+        removed = size.removed,
+        files = files
+    )
+    .into_owned();
     let files: AnyElement = match review.cloned() {
         Some(review) => TextLink::new("item-changes-files", files)
+            .label(if size.files == 1 {
+                text("item.changes.review.one")
+            } else {
+                rust_i18n::t!("item.changes.review.other", count = size.files)
+                    .into_owned()
+                    .into()
+            })
             .typography(Typography::Sm)
             .on_click(move |_, window, cx| review(window, cx))
             .into_any_element(),

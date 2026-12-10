@@ -408,6 +408,14 @@ item.changes.files.one:
   en: in 1 file
 item.changes.files.other:
   en: in %{count} files
+item.changes.said.one:
+  en: 1 line added, %{removed} removed, %{files}
+item.changes.said.other:
+  en: "%{added} lines added, %{removed} removed, %{files}"
+item.changes.review.one:
+  en: Review the 1 changed file
+item.changes.review.other:
+  en: Review the %{count} changed files
 item.write_failed:
   en: "Done here, but the source said: {}"
 item.reread_failed:

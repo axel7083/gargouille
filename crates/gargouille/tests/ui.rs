@@ -1274,7 +1274,7 @@ fn pull_request_details() -> Vec<Section> {
 }
 
 #[gpui_kit::test]
-fn a_pull_requests_changes_read_in_the_diff_colours_among_its_details(cx: &mut TestAppContext) {
+fn a_pull_requests_changes_read_in_the_diff_colours_first_among_its_details(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
     *fake.details.lock().unwrap() = Some(pull_request_details());
@@ -1284,15 +1284,55 @@ fn a_pull_requests_changes_read_in_the_diff_colours_among_its_details(cx: &mut T
         .unwrap();
     wait_until(cx, window, |window, _| window.try_find("item-changes").is_some());
     cx.update_window(window, |_, window, _| {
-        // One row of the details: lines added (green), removed (red), and in how many files.
-        assert_eq!(window.find("item-changes").label(), Some("+145 −26 in 5 files"));
+        // One row of the details: lines added (green), removed (red), and in how many files,
+        // said in words.
+        let row = window.find("item-changes");
+        assert_eq!(row.role(), Some(Role::Group));
+        assert_eq!(row.label(), Some("145 lines added, 26 removed, in 5 files"));
         let parts = texts_in(window, &"item-changes".into());
         assert_eq!(parts, ["+145", "−26", "in 5 files"]);
         assert!(window.try_find("item-changes-added").is_some());
         assert!(window.try_find("item-changes-removed").is_some());
-        assert!(painted(window).contains("Changes"), "named in the details");
+        // Nothing to review here: the files are words, not a link.
+        assert_ne!(window.find("item-changes-files").role(), Some(Role::Link));
+        // The first fact, as the mockup has it: before the branches.
+        let text = painted(window);
+        let (changes, base) = (text.find("Changes").unwrap(), text.find("Base").unwrap());
+        assert!(changes < base, "{text}");
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_reviewable_changes_files_open_its_review(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.changes.lock().unwrap() = Some(review_changes());
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    let mut details = actionable_details();
+    details.retain(|section| !matches!(section, Section::Changes(_)));
+    details.push(Section::Changes(gargouille_model::ChangeSize {
+        added: 3,
+        removed: 1,
+        files: 1,
+    }));
+    *fake.details.lock().unwrap() = Some(details);
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find("item-changes-files").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("item-changes").label(),
+            Some("3 lines added, 1 removed, in 1 file")
+        );
+        let files = window.find("item-changes-files");
+        assert_eq!(files.role(), Some(Role::Link));
+        assert_eq!(files.label(), Some("Review the 1 changed file"));
+    })
+    .unwrap();
+    click(cx, window, "item-changes-files");
+    wait_until(cx, window, |window, _| window.try_find("review-changes").is_some());
 }
 
 #[gpui_kit::test]

@@ -1013,7 +1013,12 @@ impl ItemPanel {
     /// Where each of `shown`'s actions goes: the header's are returned (its "Move to" menu
     /// among them), then its More menu's; a merge box's, the checks' or the reviews' join the
     /// header (the More menu for the reviews') when the item has no such section.
-    fn extras(&self, shown: &Shown, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<ActionShown>, Extras) {
+    fn extras(
+        &self,
+        shown: &Shown,
+        review: Option<sections::ReviewHandler>,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, Vec<ActionShown>, Extras) {
         let has = |wanted: fn(&Part) -> bool| shown.parts.iter().any(wanted);
         let (merge_box, checks, reviews) = (
             has(|part| matches!(part, Part::Merge(_))),
@@ -1024,7 +1029,7 @@ impl ItemPanel {
         let mut more = Vec::new();
         let mut moves = Vec::new();
         let mut extras = Extras {
-            review: self.review_handler(cx),
+            review,
             ..Extras::default()
         };
         for action in &shown.actions {
@@ -1148,6 +1153,7 @@ impl ItemPanel {
         shown: &Shown,
         actions: Vec<AnyElement>,
         more: Vec<ActionShown>,
+        review: Option<sections::ReviewHandler>,
         cx: &mut Context<Self>,
     ) -> ItemHeader {
         let preview = self.shows == Shows::PreviewHead;
@@ -1219,7 +1225,7 @@ impl ItemPanel {
                     .on_click(cx.listener(|panel, _, _, cx| panel.toggle_done(cx))),
             );
         }
-        if let Some(handler) = self.review_handler(cx) {
+        if let Some(handler) = review {
             header = header.action(
                 Button::new("item-review", text("item.review"))
                     .leading_icon(IconName::FileDiff)
@@ -1337,10 +1343,12 @@ impl Render for ItemPanel {
             }
             Some(shown) if self.shows == Shows::PreviewBody => self.render_preview_body(&shown, cx),
             Some(shown) if self.shows == Shows::PreviewHead => self
-                .render_header(&shown, Vec::new(), Vec::new(), cx)
+                .render_header(&shown, Vec::new(), Vec::new(), self.review_handler(cx), cx)
                 .into_any_element(),
             Some(shown) => {
-                let (actions, more, mut extras) = self.extras(&shown, cx);
+                // Read once: the header's button and the changes' link both open it.
+                let review = self.review_handler(cx);
+                let (actions, more, mut extras) = self.extras(&shown, review.clone(), cx);
                 let parts: Vec<AnyElement> = shown
                     .parts
                     .iter()
@@ -1357,7 +1365,7 @@ impl Render for ItemPanel {
                     .flex()
                     .flex_col()
                     .gap(Space::Lg)
-                    .child(self.render_header(&shown, actions, more, cx))
+                    .child(self.render_header(&shown, actions, more, review, cx))
                     .children(
                         self.error
                             .clone()

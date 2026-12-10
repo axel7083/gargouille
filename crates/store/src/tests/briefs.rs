@@ -134,3 +134,63 @@ fn the_calls_of_a_role_are_counted_since_a_time() {
     }
     assert_eq!(store.read(|r| r.llm_calls_since("brief", Timestamp(10))).unwrap(), 2);
 }
+
+#[test]
+fn pruning_keeps_what_the_user_did_something_with_and_each_items_latest() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    let oldest = put(&store, &brief(1, "a", true, 1));
+    let rated = put(&store, &brief(1, "b", true, 2));
+    store
+        .write(|w| w.record_outcome(rated, "down", None, Timestamp(3)))
+        .unwrap();
+    let accepted = put(&store, &brief(1, "c", true, 4));
+    store
+        .write(|w| w.record_outcome(accepted, "accepted", Some("merge"), Timestamp(5)))
+        .unwrap();
+    let ignored = put(&store, &brief(1, "d", true, 6));
+    let rules = put(&store, &brief(1, "e", false, 7));
+    let before = put(&store, &brief(1, "f", true, 8));
+    let latest = put(&store, &brief(1, "g", true, 9));
+    let other = put(&store, &brief(2, "h", false, 10));
+
+    let (removed, commit) = store.write(|w| w.prune_briefs(2)).unwrap();
+    assert_eq!(removed, 3, "the oldest, the ignored one and the rules' one");
+    assert!(commit.changes.is_empty(), "no item's brief changed");
+    let ids = |table: &str, column: &str| -> Vec<i64> {
+        store
+            .read(|r| {
+                let mut statement = r
+                    .connection
+                    .prepare(&format!("SELECT DISTINCT {column} FROM {table} ORDER BY {column}"))?;
+                let ids = statement.query_map([], |row| row.get(0))?;
+                Ok(ids.collect::<rusqlite::Result<Vec<i64>>>()?)
+            })
+            .unwrap()
+    };
+    let kept = ids("briefs", "id");
+    assert_eq!(kept, [rated, accepted, before, latest, other]);
+    for gone in [oldest, ignored, rules] {
+        assert!(!kept.contains(&gone), "brief {gone} pruned");
+    }
+    // The outcomes of the briefs gone went with them: `before` ignored, the others rated.
+    assert_eq!(ids("outcomes", "brief"), [rated, accepted, before]);
+    assert_eq!(store.read(|r| r.brief(&key(1))).unwrap().unwrap().id, latest);
+    assert_eq!(store.read(|r| r.brief(&key(2))).unwrap().unwrap().id, other);
+    // Still there: an outcome can be recorded for a kept brief, not for a pruned one.
+    store
+        .write(|w| w.record_outcome(rated, "up", None, Timestamp(11)))
+        .unwrap();
+    assert!(
+        store
+            .write(|w| w.record_outcome(oldest, "up", None, Timestamp(11)))
+            .is_err()
+    );
+    assert!(
+        store
+            .write(|w| w.record_outcome(ignored, "up", None, Timestamp(11)))
+            .is_err()
+    );
+    // Again: nothing more to prune.
+    assert_eq!(store.write(|w| w.prune_briefs(2)).unwrap().0, 0);
+}

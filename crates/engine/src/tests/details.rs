@@ -483,6 +483,51 @@ fn a_review_asked_of_my_team_needs_me_until_i_give_it_and_again_when_asked_again
 }
 
 #[test]
+fn my_approval_made_out_of_date_by_a_push_needs_me_until_i_approve_again_or_mark_it_done() {
+    let dir = TempDir::new();
+    let (script, engine) = engine(&dir);
+
+    changed(
+        &engine,
+        &script,
+        entry(1, Reason::ReviewRequested, Timestamp(100)),
+        reviews(&[("me", ReviewState::Approved, true, false)]),
+    );
+    assert_eq!(attention(&engine, 1), (Care::Later, Some(Why::ReviewNoLongerPending)));
+
+    // Pushed: my approval is on an earlier commit, no review asked of me.
+    changed(
+        &engine,
+        &script,
+        entry(1, Reason::ReviewRequested, Timestamp(200)),
+        reviews(&[("me", ReviewState::Approved, true, true)]),
+    );
+    assert_eq!(attention(&engine, 1), (Care::NeedsMe, Some(Why::ApprovalReset)));
+
+    // Approved again on the head: it leaves.
+    changed(
+        &engine,
+        &script,
+        entry(1, Reason::ReviewRequested, Timestamp(300)),
+        reviews(&[("me", ReviewState::Approved, true, false)]),
+    );
+    assert_eq!(attention(&engine, 1), (Care::Later, Some(Why::ReviewNoLongerPending)));
+
+    // Pushed again, then marked done: it leaves, and stays out until the source changes it.
+    changed(
+        &engine,
+        &script,
+        entry(1, Reason::ReviewRequested, Timestamp(400)),
+        reviews(&[("me", ReviewState::Approved, true, true)]),
+    );
+    assert_eq!(attention(&engine, 1), (Care::NeedsMe, Some(Why::ApprovalReset)));
+    block_on(engine.mark_done(key(1), Origin::Click)).unwrap();
+    sync(&engine);
+    let open = block_on(engine.inbox(InboxQuery::default())).unwrap();
+    assert!(open.iter().all(|row| row.item.key != key(1)), "done");
+}
+
+#[test]
 fn my_change_pushed_past_a_request_for_changes_waits_until_a_reviewer_answers() {
     let dir = TempDir::new();
     let (script, engine) = engine(&dir);

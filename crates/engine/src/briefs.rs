@@ -12,6 +12,10 @@
 //! newest first) and for none once [`MAX_CALLS_PER_DAY`] calls were sent in the last day: the
 //! others keep the rules' brief and wait for the next round. A call that gave no answer is tried
 //! again after [`RETRY_AFTER`]; an answer the guard refused, only when the item changes.
+//!
+//! A round that wrote a brief prunes the earlier ones the improvement loop's eval sets will not
+//! need: a brief the user did something with (accepted, edited, corrected, rated) is kept, and so
+//! are each item's [`KEPT_PER_ITEM`] latest; the others go with their `ignored` outcome.
 
 use std::time::Duration;
 
@@ -30,6 +34,10 @@ pub(crate) const MAX_CALLS_PER_DAY: u64 = 200;
 
 /// How long a call that gave no answer waits before it is tried again.
 pub(crate) const RETRY_AFTER: Duration = Duration::from_mins(30);
+
+/// How many of an item's latest briefs pruning keeps ([`gargouille_store::Writer::prune_briefs`]):
+/// its brief and the two before it. Those the user did something with are kept whatever their age.
+pub(crate) const KEPT_PER_ITEM: usize = 3;
 
 /// The most of an item's text a prompt holds (12 KiB): enough for a brief, cheap to send.
 const MAX_ITEM_BYTES: usize = 12 * 1024;
@@ -109,12 +117,25 @@ pub(crate) async fn in_background(shared: std::sync::Arc<Shared>) {
 /// Briefs the open items that need the user whose brief is due.
 pub(crate) async fn round(shared: &Shared) {
     let _round = shared.briefs_round.lock().await;
-    if let Err(error) = run(shared).await {
-        tracing::warn!("cannot brief the items that need the user: {error}");
+    match run(shared).await {
+        // Only a new brief makes one more to prune; nothing the user sees changes.
+        Ok(true) => {
+            match shared
+                .store(|store| store.write(|w| w.prune_briefs(KEPT_PER_ITEM)))
+                .await
+            {
+                Ok((removed, _)) if removed > 0 => tracing::debug!("briefs: pruned {removed} earlier ones"),
+                Ok(_) => {}
+                Err(error) => tracing::warn!("cannot prune the earlier briefs: {error}"),
+            }
+        }
+        Ok(false) => {}
+        Err(error) => tracing::warn!("cannot brief the items that need the user: {error}"),
     }
 }
 
-async fn run(shared: &Shared) -> Result<()> {
+/// Briefs what is due; says whether it wrote a brief.
+async fn run(shared: &Shared) -> Result<bool> {
     let (entries, known) = inbox::entries(shared).await?;
     let mut open: Vec<inbox::InboxRow> = inbox::merge(entries, &known)
         .into_iter()
@@ -151,6 +172,7 @@ async fn run(shared: &Shared) -> Result<()> {
         None => 0,
     };
     let model_name = choice.as_ref().map_or("rules", |choice| choice.model.as_str());
+    let mut wrote = false;
     for row in open {
         let item = row.item;
         let lookup = item.key.clone();
@@ -211,8 +233,9 @@ async fn run(shared: &Shared) -> Result<()> {
         }
         let (_, commit) = shared.store(move |store| store.write(|w| w.put_brief(&brief))).await?;
         shared.publish(commit);
+        wrote = true;
     }
-    Ok(())
+    Ok(wrote)
 }
 
 /// Asks `choice` (the `brief` role's model) `prompt`, `offered` actions to suggest: `brief` takes

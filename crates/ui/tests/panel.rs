@@ -336,3 +336,63 @@ fn an_option_is_one_without_a_click_and_never_a_tab_stop(cx: &mut TestAppContext
         assert_eq!(window.find("button").focused(), Some(true), "Tab passes the option by");
     });
 }
+
+/// A comment with a Reply action, then a button after it.
+struct Thread {
+    replied: usize,
+}
+
+impl Render for Thread {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            // Away from the window's corner, where the pointer rests: not hovered.
+            .pt(gargouille_ui::tokens::Space::Xxl)
+            .child(
+                gargouille_ui::Comment::new("comment", "Ada Lovelace")
+                    .body(Label::new("Could this be shorter?"))
+                    .action(
+                        gargouille_ui::Button::icon("reply", gargouille_ui::IconName::Reply, "Reply to Ada Lovelace")
+                            .on_click(cx.listener(|thread, _, _, cx| {
+                                thread.replied += 1;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(gargouille_ui::Button::new("after", "After"))
+    }
+}
+
+#[gpui_kit::test]
+fn tab_reaches_a_comments_action_and_enter_takes_it(cx: &mut TestAppContext) {
+    init(cx);
+    let (thread, cx) = cx.add_window_view(|_, _| Thread { replied: 0 });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let comment = window.find("comment");
+        assert_eq!(comment.role(), Some(gpui_kit::Role::Comment));
+        assert_eq!(comment.label(), Some("Ada Lovelace"));
+        assert_eq!(window.find("reply").label(), Some("Reply to Ada Lovelace"));
+        // The first tab stop is the comment's action, hidden at rest as it is.
+        window.focus_next(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let reply = window.find("reply");
+        assert_eq!(reply.focused(), Some(true), "Tab reaches the action at rest");
+        assert!(reply.visible(), "the focus shows it, as hover does");
+    });
+    gargouille_ui::test_support::press(cx, "enter");
+    assert_eq!(cx.read_entity(&thread, |thread, _| thread.replied), 1, "Enter replies");
+    cx.update(|window, cx| {
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("after").focused(),
+            Some(true),
+            "then Tab leaves the comment"
+        );
+    });
+}

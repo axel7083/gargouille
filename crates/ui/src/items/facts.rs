@@ -453,8 +453,12 @@ impl RenderOnce for Comment {
                 .flex()
                 .items_center()
                 .gap(Space::Xxs)
+                // Transparent at rest, not hidden: still painted, so still tab stops. Tab
+                // reaches them, and the focus in the comment shows them.
                 .when(!focused, |actions| {
-                    actions.invisible().group_hover(group.clone(), |style| style.visible())
+                    actions
+                        .opacity(0.)
+                        .group_hover(group.clone(), |style| style.opacity(1.))
                 })
                 .children(self.actions)
         });

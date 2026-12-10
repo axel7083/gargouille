@@ -243,7 +243,11 @@ fn a_grouped_select_chooses_across_groups(cx: &mut TestAppContext) {
             Some(&"qwen3"),
             "the second group's first"
         );
-        state.update(cx, |state, cx| state.set_selected_value(&"llama4", window, cx));
-        assert_eq!(state.read(cx).selected_index(cx), Some(IndexPath::new(1).section(1)));
+        state.update(cx, |state, cx| state.set_selected_value(&"gpt-5.4-mini", window, cx));
+        assert_eq!(
+            state.read(cx).selected_index(cx),
+            Some(IndexPath::new(1).section(0)),
+            "a model of the first group"
+        );
     });
 }

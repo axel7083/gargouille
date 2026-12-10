@@ -399,29 +399,29 @@ impl Shell {
     }
 
     /// Opens settings page `page` in a tab, or brings its tab forward when it is open.
-    pub fn open_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+    pub fn open_page(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.tabs.find(|tab| tab.settings() == Some(&page)) {
             self.activate(index, cx);
             return;
         }
         let open = self.opener(cx);
-        let tab = SettingsTab::new(&self.settings, page, open, cx);
+        let tab = SettingsTab::new(&self.settings, page, open, window, cx);
         self.tabs.push(OpenTab::Settings(tab));
         self.follow_active(cx);
     }
 
     /// Shows the Settings place; the Connections open in a tab when no settings page is.
-    pub fn show_settings(&mut self, cx: &mut Context<Self>) {
+    pub fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show(Place::Settings, cx);
         if self.tabs.find(|tab| tab.settings().is_some()).is_none() {
-            self.open_page(SettingsPage::Section(Section::Connections), cx);
+            self.open_page(SettingsPage::Section(Section::Connections), window, cx);
         }
     }
 
     /// Adds a connection: the Settings place, its Connections tab, the dialog over it.
     pub fn add_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show(Place::Settings, cx);
-        self.open_page(SettingsPage::Section(Section::Connections), cx);
+        self.open_page(SettingsPage::Section(Section::Connections), window, cx);
         add_connection(&self.settings, window, cx);
     }
 

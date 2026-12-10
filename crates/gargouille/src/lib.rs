@@ -448,19 +448,19 @@ impl Workspace {
     }
 
     /// Shows the Settings place, the Connections open when no settings page is.
-    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.content {
-            Content::Running(shell) => shell.update(cx, Shell::show_settings),
-            Content::Failed(stopped) => stopped.update(cx, Stopped::show_settings),
+            Content::Running(shell) => shell.update(cx, |shell, cx| shell.show_settings(window, cx)),
+            Content::Failed(stopped) => stopped.update(cx, |stopped, cx| stopped.show_settings(window, cx)),
             Content::Starting => {}
         }
     }
 
     /// Opens settings page `page` in a tab of the frame shown, or brings its tab forward.
-    pub fn open_page(&mut self, page: settings::SettingsPage, cx: &mut Context<Self>) {
+    pub fn open_page(&mut self, page: settings::SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
         match &self.content {
-            Content::Running(shell) => shell.update(cx, |shell, cx| shell.open_page(page, cx)),
-            Content::Failed(stopped) => stopped.update(cx, |stopped, cx| stopped.open_page(page, cx)),
+            Content::Running(shell) => shell.update(cx, |shell, cx| shell.open_page(page, window, cx)),
+            Content::Failed(stopped) => stopped.update(cx, |stopped, cx| stopped.open_page(page, window, cx)),
             Content::Starting => {}
         }
     }
@@ -601,7 +601,7 @@ impl Render for Workspace {
             .id("workspace")
             .key_context(WORKSPACE)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|workspace, _: &OpenSettings, _, cx| workspace.open_settings(cx)))
+            .on_action(cx.listener(|workspace, _: &OpenSettings, window, cx| workspace.open_settings(window, cx)))
             .on_action(cx.listener(|workspace, _: &ShowInbox, _, cx| {
                 workspace.with_shell(cx, |shell, cx| shell.show(Place::Inbox, cx));
             }))

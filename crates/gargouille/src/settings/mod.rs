@@ -192,6 +192,8 @@ pub struct Settings {
     models: Models,
     /// The model of the briefs being written, and its writing.
     choosing_model: Option<(Option<ModelChoice>, Task<()>)>,
+    /// The model chosen while another was written: written next.
+    queued_model: Option<providers::Queued>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -228,6 +230,7 @@ impl Settings {
             removing_provider: None,
             models: Models::default(),
             choosing_model: None,
+            queued_model: None,
         };
         settings.reload(cx);
         settings
@@ -251,6 +254,7 @@ impl Settings {
         self.removing_provider = None;
         self.models = Models::default();
         self.choosing_model = None;
+        self.queued_model = None;
         cx.notify();
     }
 
@@ -258,8 +262,8 @@ impl Settings {
     /// outlives every frame the tabs are carried to.
     pub(crate) fn opener(&self) -> OpenPage {
         let workspace = self.workspace.clone();
-        Rc::new(move |page, _, cx| {
-            let _ = workspace.update(cx, |workspace, cx| workspace.open_page(page, cx));
+        Rc::new(move |page, window, cx| {
+            let _ = workspace.update(cx, |workspace, cx| workspace.open_page(page, window, cx));
         })
     }
 
@@ -610,9 +614,15 @@ pub type OpenPage = Rc<dyn Fn(SettingsPage, &mut Window, &mut App)>;
 
 impl SettingsTab {
     /// A tab showing `page` of `settings`; its page opens others through `open`.
-    pub fn new(settings: &Entity<Settings>, page: SettingsPage, open: OpenPage, cx: &mut App) -> Self {
+    pub fn new(
+        settings: &Entity<Settings>,
+        page: SettingsPage,
+        open: OpenPage,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
         settings.update(cx, |settings, cx| settings.shown(&page, cx));
-        let view = cx.new(|cx| SettingsPageView::new(settings.clone(), page.clone(), open, cx));
+        let view = cx.new(|cx| SettingsPageView::new(settings.clone(), page.clone(), open, window, cx));
         Self { page, view }
     }
 

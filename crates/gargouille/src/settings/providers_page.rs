@@ -56,43 +56,38 @@ pub(crate) struct ModelSelect {
     state: Entity<SelectState<SearchableVec<ModelOption>>>,
     options: Vec<ModelOption>,
     _confirm: Subscription,
+    _follow: Subscription,
 }
 
-impl SettingsPageView {
-    /// Keeps the briefs' select on what the settings say: the models the providers list, the one
-    /// chosen. Made at the page's first frame (it needs the window); a choice is written through
-    /// the settings.
-    pub(super) fn follow_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (options, chosen) = {
-            let settings = self.settings.read(cx);
-            match settings.providers() {
-                Some(Ok(providers)) => model_options(providers, &settings.provider_checks, settings.own_model()),
-                _ => (Vec::new(), None),
-            }
-        };
-        let index = (!options.is_empty())
-            .then(|| options.iter().position(|option| *option.value() == chosen))
-            .flatten()
-            .map(|row| IndexPath::default().row(row));
-        if let Some(select) = &mut self.model_select {
-            let changed = select.options != options;
-            let moved = select.state.read(cx).selected_value() != index.map(|_| &chosen);
-            if changed || moved {
-                select.options.clone_from(&options);
-                select.state.update(cx, |state, cx| {
-                    if changed {
-                        state.set_items(SearchableVec::new(options), window, cx);
-                    }
-                    state.set_selected_index(index, window, cx);
-                });
-            }
-            return;
-        }
-        let state = cx.new(|cx| SelectState::new(SearchableVec::new(options.clone()), index, window, cx));
+/// What the briefs' select offers as `settings` stand, and the row to show as chosen.
+fn options_of(settings: &Settings) -> (Vec<ModelOption>, Option<IndexPath>) {
+    let (options, chosen) = match settings.providers() {
+        Some(Ok(providers)) => model_options(providers, &settings.provider_checks, settings.own_model()),
+        _ => (Vec::new(), None),
+    };
+    let index = options
+        .iter()
+        .position(|option| *option.value() == chosen)
+        .filter(|_| !options.is_empty())
+        .map(|row| IndexPath::default().row(row));
+    (options, index)
+}
+
+impl ModelSelect {
+    /// The select of the AI providers' page, made with its page: it follows the settings (the
+    /// models the providers list, the one chosen) as they change, and writes a choice through
+    /// them.
+    pub(super) fn new(settings: &Entity<Settings>, window: &mut Window, cx: &mut Context<SettingsPageView>) -> Self {
+        let (options, index) = options_of(settings.read(cx));
+        let state = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(options.clone()), index, window, cx)
+                // A gateway lists hundreds of models.
+                .searchable(true)
+        });
         let confirm = cx.subscribe_in(
             &state,
             window,
-            |view: &mut Self, _, event: &SelectEvent<SearchableVec<ModelOption>>, window, cx| {
+            |view: &mut SettingsPageView, _, event: &SelectEvent<SearchableVec<ModelOption>>, window, cx| {
                 let SelectEvent::Confirm(Some(choice)) = event else {
                     return;
                 };
@@ -103,20 +98,54 @@ impl SettingsPageView {
                 });
             },
         );
-        self.model_select = Some(ModelSelect {
+        let follow = cx.observe_in(settings, window, |view: &mut SettingsPageView, settings, window, cx| {
+            if let Some(select) = &mut view.model_select {
+                select.follow(&settings, window, cx);
+            }
+        });
+        Self {
             state,
             options,
             _confirm: confirm,
-        });
+            _follow: follow,
+        }
     }
 
+    /// Takes the options and the choice `settings` say now, when they changed.
+    fn follow(&mut self, settings: &Entity<Settings>, window: &mut Window, cx: &mut App) {
+        let (options, index) = options_of(settings.read(cx));
+        let changed = self.options != options;
+        // The choice confirmed, not the row the keyboard is on.
+        let chosen = index.map(|index| options[index.row].value());
+        let moved = self.state.read(cx).selected_value() != chosen;
+        if !changed && !moved {
+            return;
+        }
+        if changed {
+            self.options.clone_from(&options);
+        }
+        self.state.update(cx, |state, cx| {
+            if changed {
+                state.set_items(SearchableVec::new(options), window, cx);
+            }
+            state.set_selected_index(index, window, cx);
+        });
+    }
+}
+
+impl SettingsPageView {
     /// Gargouille's own calls: the model writing the briefs, the suggested actions and the next
     /// prompts; none to choose without a provider.
-    fn own_calls(&self) -> Option<AnyElement> {
+    fn own_calls(&self, cx: &App) -> Option<AnyElement> {
         let select = self.model_select.as_ref()?;
         let label = text("settings.providers.model");
+        let description = text("settings.providers.model.description");
+        let description: SharedString = match self.settings.read(cx).brief_override() {
+            Some(why) => format!("{description} {why}").into(),
+            None => description,
+        };
         let field = Field::new("brief-model-field", label.clone())
-            .description(text("settings.providers.model.description"))
+            .description(description)
             .control(
                 Select::new("brief-model-select", &select.state, label)
                     .placeholder(text("settings.providers.model.no_provider"))
@@ -178,7 +207,7 @@ impl SettingsPageView {
         page(
             "providers-page",
             text("settings.section.providers"),
-            std::iter::once(providers).chain(self.own_calls()),
+            std::iter::once(providers).chain(self.own_calls(cx)),
         )
         .into_any_element()
     }

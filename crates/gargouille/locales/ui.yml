@@ -1056,6 +1056,10 @@ settings.providers.model:
   en: Model
 settings.providers.model.description:
   en: Writes the briefs, the suggested actions and the next prompts. Without one, only the rules sort the inbox.
+settings.providers.model.brief_own:
+  en: "Briefs use %{model}, set in providers.toml."
+settings.providers.model.brief_off:
+  en: Briefs are off, their model in providers.toml names no provider or form it can reach.
 settings.providers.model.none:
   en: None
 settings.providers.model.no_provider:
@@ -1082,6 +1086,8 @@ settings.provider.remove.title:
   en: "Remove %{provider}?"
 settings.provider.remove.description:
   en: Its key is removed from the system keychain too.
+settings.provider.remove.briefs:
+  en: Briefs and suggestions will be off.
 settings.agent.add.open:
   en: Add an agent…
 settings.agent.add.title:

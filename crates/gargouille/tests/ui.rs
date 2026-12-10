@@ -6786,6 +6786,32 @@ fn without_a_provider_the_tab_says_so_and_offers_to_add_one(cx: &mut TestAppCont
 /// Opens select `id`, moves `by` options from the one chosen (down, or up when negative) and
 /// confirms it, as the keyboard does.
 fn choose_option(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, by: isize) {
+    open_select(cx, window, id);
+    cx.update_window(window, |_, window, cx| {
+        for _ in 0..by.unsigned_abs() {
+            window.press(if by < 0 { "up" } else { "down" }, cx);
+        }
+        window.press("enter", cx);
+    })
+    .unwrap();
+}
+
+/// Opens select `id`, types `search` and confirms the first option it leaves.
+fn search_option(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, search: &str) {
+    open_select(cx, window, id);
+    cx.update_window(window, |_, window, cx| {
+        window.input(search, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+}
+
+fn open_select(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.within(id.to_owned()).click("input", cx);
@@ -6794,14 +6820,11 @@ fn choose_option(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, by:
     wait_until(cx, window, |window, _| {
         window.find(id.to_owned()).expanded() == Some(true)
     });
-    cx.update_window(window, |_, window, cx| {
-        for _ in 0..by.unsigned_abs() {
-            window.press(if by < 0 { "up" } else { "down" }, cx);
-        }
-        window.press("enter", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
+}
+
+/// What select `id` shows.
+fn select_value(window: &Window, id: &str) -> Option<String> {
+    window.find(id.to_owned()).value().map(str::to_owned)
 }
 
 #[gpui_kit::test]
@@ -6816,16 +6839,34 @@ fn a_model_chosen_for_the_briefs_is_written_and_its_provider_says_so(cx: &mut Te
     });
     cx.update_window(window, |_, window, _| {
         assert_eq!(window.find("brief-model-select").label(), Some("Model"));
+        assert_eq!(select_value(window, "brief-model-select").as_deref(), Some("None"));
         assert_eq!(said(window, "provider-used-local").as_deref(), Some("Not used"));
     })
     .unwrap();
 
-    // The models each provider lists, by provider, in the forms' order: None, Acme gateway's
-    // claude-a, claude-b (Anthropic), a, b, c (OpenAI), then Local models' small.
-    choose_option(cx, window, "brief-model-select", 6);
+    // Found by typing: a gateway lists hundreds.
+    search_option(cx, window, "brief-model-select", "small");
     wait_until(cx, window, |window, _| {
+        // Never back to what it was while the choice is written and read again.
+        assert_eq!(
+            select_value(window, "brief-model-select").as_deref(),
+            Some("Local models · small")
+        );
         said(window, "provider-used-local").as_deref() == Some("Briefs")
     });
+    for _ in 0..20 {
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                select_value(window, "brief-model-select").as_deref(),
+                Some("Local models · small")
+            );
+            assert_eq!(said(window, "provider-used-local").as_deref(), Some("Briefs"));
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(
         text.starts_with("# Mine.\nversion = 1\n"),
@@ -6841,23 +6882,107 @@ fn a_model_chosen_for_the_briefs_is_written_and_its_provider_says_so(cx: &mut Te
     })
     .unwrap();
 
-    // Another one, then none.
-    choose_option(cx, window, "brief-model-select", -4);
+    // The models each provider lists, by provider, in the forms' order: None, Acme gateway's
+    // claude-a, claude-b (Anthropic), a, b, c (OpenAI), then Local models' small. Two choices
+    // in a row: the last one is written, after the first.
+    choose_option(cx, window, "brief-model-select", -5);
+    choose_option(cx, window, "brief-model-select", 1);
     wait_until(cx, window, |window, _| {
         said(window, "provider-used-acme").as_deref() == Some("Briefs")
             && said(window, "provider-used-local").as_deref() == Some("Not used")
+            && std::fs::read_to_string(&path).unwrap().contains("claude-b")
     });
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(
         text.ends_with("[models]\ndefault = { provider = \"acme\", model = \"claude-b\", form = \"anthropic\" }\n"),
         "{text}"
     );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            select_value(window, "brief-model-select").as_deref(),
+            Some("Acme gateway · claude-b")
+        );
+    })
+    .unwrap();
     choose_option(cx, window, "brief-model-select", -2);
     wait_until(cx, window, |window, _| {
         said(window, "provider-used-acme").as_deref() == Some("Not used")
     });
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(!text.contains("[models]"), "{text}");
+}
+
+#[gpui_kit::test]
+fn briefs_with_a_model_of_their_own_say_so_under_the_select(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let path = write_providers(&dir, &setup.vault);
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(
+        "\n[models]\ndefault = { provider = \"acme\", model = \"claude-b\" }\nbrief = { provider = \"local\", model = \"small\" }\n",
+    );
+    std::fs::write(&path, text).unwrap();
+    let (window, _) = open_settings(cx, setup);
+    open_providers(cx, window);
+    wait_until(cx, window, |window, _| {
+        said(window, "provider-used-local").as_deref() == Some("Briefs")
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            select_value(window, "brief-model-select").as_deref(),
+            Some("Acme gateway · claude-b")
+        );
+        let text = painted(window);
+        assert!(
+            text.contains("Briefs use Local models · small, set in providers.toml."),
+            "{text}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn removing_the_provider_of_the_briefs_says_they_will_be_off(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let path = write_providers(&dir, &setup.vault);
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("\n[models]\ndefault = { provider = \"local\", model = \"small\" }\n");
+    std::fs::write(&path, text).unwrap();
+    let (window, _) = open_settings(cx, setup);
+    open_providers(cx, window);
+    wait_until(cx, window, |window, _| {
+        said(window, "provider-used-local").as_deref() == Some("Briefs")
+    });
+
+    let items = menu_items(cx, window, "provider-more-acme");
+    click(cx, window, items[3].1.clone());
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            !painted(window).contains("Briefs and suggestions will be off."),
+            "acme writes nothing"
+        );
+    })
+    .unwrap();
+    click(cx, window, "cancel");
+    wait_until(cx, window, |window, _| window.try_find("ok").is_none());
+
+    let items = menu_items(cx, window, "provider-more-local");
+    click(cx, window, items[3].1.clone());
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    cx.update_window(window, |_, window, _| {
+        let text = painted(window);
+        assert!(
+            text.contains("Its key is removed from the system keychain too. Briefs and suggestions will be off."),
+            "{text}"
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

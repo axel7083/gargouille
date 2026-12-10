@@ -12318,6 +12318,7 @@ fn a_previews_head_stays_in_the_margin_in_a_narrow_window_with_many_tabs(cx: &mu
         item.title = "Bump the container engine bindings and every one of their transitive dependencies \
                       to the versions the next release needs"
             .to_owned();
+        item.created_at = Some(Timestamp(Timestamp::now().0 - 86_400));
         item.labels = [
             "domain/containers/inreview",
             "area/dependencies-and-supply-chain-updates",
@@ -12393,10 +12394,48 @@ fn a_previews_head_stays_in_the_margin_in_a_narrow_window_with_many_tabs(cx: &mu
         for id in ["item-byline", "preview-session", "preview-open", "preview-close"] {
             assert!(within(window.find(id).bounds()), "{id} in the margin");
         }
+        // The dot and the time stay together: the dot never starts a line alone.
+        assert_eq!(
+            window.find("item-byline-dot").bounds().top(),
+            window.find("item-created").bounds().top(),
+            "the dot is on the time's line"
+        );
         for at in 0_usize..3 {
             assert!(
                 within(window.find(gpui_kit::ElementId::from(("item-label", at))).bounds()),
                 "label {at} in the margin"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_board_cards_long_label_stays_in_its_card(cx: &mut TestAppContext) {
+    // A label longer than a column is wide (#452).
+    let fake = views_fake();
+    fake.boards.lock().unwrap().get_mut("roadmap").unwrap()[0].item.labels = [
+        "kind/a-very-long-label-name-without-any-space-in-it-at-all-not-even-one",
+        "domain/containers/inreview",
+    ]
+    .into_iter()
+    .map(|name| gargouille_model::Label {
+        name: name.to_owned(),
+        color: Some("0e8a16".to_owned()),
+    })
+    .collect();
+    let (_dir, window, _, _) = open_views_of(cx, fake);
+    cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(1000.0), Pixels::from(700.0)));
+    click(cx, window, view_entry("board-roadmap"));
+    let label = |at: usize| gpui_kit::ElementId::Name(format!("view-card-{}-label-{at}", key(10)).into());
+    wait_until(cx, window, |window, _| window.try_find(label(1)).is_some());
+    cx.update_window(window, |_, window, _| {
+        let card = window.find(view_card(10)).bounds();
+        for at in 0..2 {
+            let chip = window.find(label(at)).bounds();
+            assert!(
+                chip.left() >= card.left() && chip.right() <= card.right(),
+                "label {at} ({chip:?}) in its card ({card:?})"
             );
         }
     })

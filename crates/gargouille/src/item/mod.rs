@@ -386,6 +386,42 @@ fn byline(author: Option<&str>, sections: &[Section]) -> Option<SharedString> {
     Some(line.into_owned().into())
 }
 
+/// An item's byline: who wants what ("ada wants to merge cache into main"), then when it was
+/// opened; nothing when neither is known.
+fn render_byline(shown: &Shown) -> Option<gpui_kit::Div> {
+    if shown.byline.is_none() && shown.created.is_none() {
+        return None;
+    }
+    // Narrower than the line (a long branch, a narrow margin): it wraps, never runs out (#452).
+    // `ItemHeader` does not shrink its byline: `min_w_0` is ours to give (#461).
+    Some(
+        div()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(Space::Xs)
+            .children(
+                shown
+                    .byline
+                    .clone()
+                    .map(|line| Label::secondary(line).id("item-byline").min_w_0()),
+            )
+            // The dot and the time keep together: the dot never starts a line alone.
+            .children(shown.created.as_ref().map(|created| {
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_x(Space::Xs)
+                    .when(shown.byline.is_some(), |time| {
+                        time.child(Label::secondary("·").id("item-byline-dot"))
+                    })
+                    .child(created.element("item-created"))
+            })),
+    )
+}
+
 /// How a write went, said in the margin: announced as `role`, read by its words.
 fn said(id: &'static str, role: Role, variant: AlertVariant, words: SharedString) -> impl IntoElement {
     div()
@@ -1162,30 +1198,12 @@ impl ItemPanel {
         if !preview && (!more.is_empty() || shown.url.is_some()) {
             header = header.tool(self.more_menu(shown.url.clone(), more, cx));
         }
-        if shown.byline.is_some() || shown.created.is_some() {
-            // Narrower than the line (a long branch, a narrow margin): it wraps, never runs out
-            // (#452).
-            header = header.byline(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_x(Space::Xs)
-                    .children(
-                        shown
-                            .byline
-                            .clone()
-                            .map(|line| Label::secondary(line).id("item-byline").min_w_0()),
-                    )
-                    .when(shown.byline.is_some() && shown.created.is_some(), |line| {
-                        line.child(Label::secondary("·").id("item-byline-dot"))
-                    })
-                    .children(shown.created.as_ref().map(|created| created.element("item-created"))),
-            );
+        if let Some(byline) = render_byline(shown) {
+            header = header.byline(byline);
         }
         for (index, (name, color)) in shown.labels.iter().enumerate() {
-            // A label longer than the line is cut at its edge (#452).
+            // A label longer than the line is cut at its edge (#452). Stopgap: remove once
+            // `LabelTag` ellipsizes its name itself (#461).
             header = header.label_tag(
                 LabelTag::new(("item-label", index), name.clone(), *color)
                     .max_w_full()

@@ -1292,6 +1292,8 @@ session.background.summary.ended:
   en: "%{count} ended"
 session.background.stop:
   en: Stop
+session.background.stopping:
+  en: Stopping…
 session.background.show_output:
   en: Output
 session.background.hide_output:

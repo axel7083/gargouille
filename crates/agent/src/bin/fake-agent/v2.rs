@@ -726,9 +726,50 @@ impl Bridge {
     }
 
     /// `tool_call/cancel` or `terminal/cancel`: accepted for a listed item that allows it, then
-    /// confirmed and the list told again; `-32602` otherwise.
+    /// confirmed and the list told again; `-32602` otherwise. A held one waits for its file first
+    /// (a minute at most), and is refused if the file reads `refuse`.
     fn cancel_item(
         self: &Arc<Self>,
+        method: &str,
+        params: &Json,
+        responder: Responder<Json, agent_client_protocol::V2>,
+    ) -> agent_client_protocol::Result<()> {
+        let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
+        let held = {
+            let state = lock(&self.state);
+            let id = params["toolCallId"].as_str().or_else(|| params["terminalId"].as_str());
+            state
+                .background
+                .get(&session)
+                .zip(id)
+                .and_then(|(background, id)| background.held(id))
+        };
+        let Some(file) = held else {
+            return self.answer_cancel(method, params, responder);
+        };
+        let (bridge, method, params) = (Arc::clone(self), method.to_owned(), params.clone());
+        tokio::spawn(async move {
+            for _ in 0..6000 {
+                if file.exists() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let answered = if std::fs::read_to_string(&file).is_ok_and(|text| text.trim() == "refuse") {
+                responder.respond_with_error(invalid("refused, as asked"))
+            } else {
+                bridge.answer_cancel(&method, &params, responder)
+            };
+            if let Err(error) = answered {
+                eprintln!("fake-agent: cannot answer a held cancel: {error}");
+            }
+        });
+        Ok(())
+    }
+
+    /// A cancel of [`Bridge::cancel_item`]'s, answered now.
+    fn answer_cancel(
+        &self,
         method: &str,
         params: &Json,
         responder: Responder<Json, agent_client_protocol::V2>,

@@ -297,7 +297,8 @@ impl SessionBackground {
                         id: id.clone(),
                         ..ToolCall::default()
                     });
-                Self::tool_call(&call, cx)
+                let stopping = self.cancelling.contains_key(&format!("tool:{}", call.id));
+                Self::tool_call(&call, stopping, cx)
             }
             BackgroundWork::Terminal(id) => {
                 let found = entry(&|entry| matches!(entry, Entry::Terminal(terminal) if &terminal.id == id));
@@ -359,7 +360,8 @@ impl SessionBackground {
         }
     }
 
-    fn tool_call(call: &ToolCall, cx: &mut Context<Self>) -> Shown {
+    /// Tool call `call`'s row; `stopping` while its cancel is on its way.
+    fn tool_call(call: &ToolCall, stopping: bool, cx: &mut Context<Self>) -> Shown {
         let id = format!("background-tool-{}", call.id);
         let title: SharedString = call.title.clone().unwrap_or_else(|| call.id.clone()).into();
         let (status, said) = match call.status {
@@ -385,6 +387,9 @@ impl SessionBackground {
                 text("session.background.stop"),
                 cx.listener(move |background, _, _, cx| background.cancel_tool_call(&call_id, cx)),
             );
+            if stopping {
+                task = task.stopping(text("session.background.stopping"));
+            }
         }
         Shown {
             task,
@@ -424,6 +429,9 @@ impl SessionBackground {
                 text("session.background.stop"),
                 cx.listener(move |background, _, _, cx| background.cancel_terminal(&terminal_id, cx)),
             );
+            if self.cancelling.contains_key(&format!("terminal:{}", terminal.id)) {
+                task = task.stopping(text("session.background.stopping"));
+            }
         }
         let output = self.outputs.get(&seq).map(|output| {
             let said = rust_i18n::t!("session.background.output", title = title).into_owned();

@@ -9,6 +9,8 @@
     reason = "a story's canvas is a fixed size, not part of the interface"
 )]
 
+use std::rc::Rc;
+
 use gargouille_model::{FileStatus, Side};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window, div, rems, size};
@@ -18,14 +20,42 @@ use super::tokio_8870::{HARNESS, LOCAL, MOD};
 use crate::samples;
 use crate::tokens::Space;
 use crate::{
-    Comment, FinishReview, Markdown, PendingComment, Reaction, ReactionCount, Reactions, RelativeTime, ReviewDiff,
-    ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions, ReviewThread, TextareaState, ThreadVisibility,
+    Comment, FinishReview, Markdown, PendingComment, Reaction, ReactionCount, Reactions, ReactionsLabels, RelativeTime,
+    ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions, ReviewOptionsLabels, ReviewThread,
+    TextareaState, ThreadVisibility,
 };
 
 pub(super) const PATCH: &str = include_str!("data/tokio-8870.patch");
 const PATCH_8755: &str = include_str!("data/tokio-8755.patch");
 const SLEEP: &str = "tokio/src/time/sleep.rs";
 const TIME_ALT: &str = "tokio/tests/time_alt.rs";
+
+/// The review menu's words, in English, as the app's locale file has them.
+pub(super) fn review_options_labels() -> ReviewOptionsLabels {
+    ReviewOptionsLabels {
+        button: "Review options".into(),
+        threads: "Threads".into(),
+        show_all: "Show all".into(),
+        hide_all: "Hide all".into(),
+        hide_resolved: "Hide resolved".into(),
+    }
+}
+
+/// The reactions' words, in English: a reaction's name is its source's.
+pub(super) fn reactions_labels() -> ReactionsLabels {
+    ReactionsLabels {
+        reactions: "Reactions".into(),
+        add: "Add a reaction".into(),
+        name: Rc::new(|reaction| reaction.name.into()),
+        given: Rc::new(|name, count, mine| {
+            if mine {
+                format!("{name}, {count}, yours").into()
+            } else {
+                format!("{name}, {count}").into()
+            }
+        }),
+    }
+}
 
 pub(super) fn stories() -> Vec<Story> {
     let story = |component, name, width: f32, height: f32, render| Story {
@@ -102,7 +132,7 @@ pub(super) fn tokio_thread(id: &'static str) -> ReviewThread {
         )
         .excerpt("Since this change discards the panic, this future will hang forever silently until a manually poll.")
         .hidden_replies(3, |_, _| {})
-        .reactions(samples::GITHUB.reactions)
+        .reactions(samples::GITHUB.reactions, reactions_labels())
         .on_react(|_, _, _, _| {})
         .on_toggle(|_, _, _| {})
         .on_reply(|_, _| {})
@@ -220,7 +250,7 @@ fn file_thread(id: &'static str) -> ReviewThread {
                 )),
         )
         .excerpt("These tests are pretty complex. I think we can simplify to")
-        .reactions(samples::GITHUB.reactions)
+        .reactions(samples::GITHUB.reactions, reactions_labels())
         .on_react(|_, _, _, _| {})
         .on_toggle(|_, _, _| {})
         .on_reply(|_, _| {})
@@ -246,7 +276,7 @@ fn resolved_thread(id: &'static str) -> ReviewThread {
                 .body(Markdown::new(part(id, "b2"), "Done, I took your wording as is.")),
         )
         .excerpt("I would prefer not to itemize the reasons why Pending may be spuriously returned.")
-        .reactions(samples::GITHUB.reactions)
+        .reactions(samples::GITHUB.reactions, reactions_labels())
         .on_react(|_, _, _, _| {})
         .resolved(true)
         .collapsed(ThreadVisibility::Unresolved.folds(true))
@@ -310,7 +340,7 @@ fn review_reactions(_: &mut Window, _: &mut App) -> AnyElement {
                 )),
             [ReactionCount::new(github("+1"), 2, true)],
         )
-        .reactions(samples::GITHUB.reactions)
+        .reactions(samples::GITHUB.reactions, reactions_labels())
         .on_react(|_, _, _, _| {});
     let add_sp = ReviewThread::new("thread-op", "Thread on op.rs line 96")
         .comment_reactions(
@@ -328,7 +358,7 @@ fn review_reactions(_: &mut Window, _: &mut App) -> AnyElement {
                 ReactionCount::new(github("heart"), 1, false),
             ],
         )
-        .reactions(samples::GITHUB.reactions)
+        .reactions(samples::GITHUB.reactions, reactions_labels())
         .picker_open(0)
         .on_react(|_, _, _, _| {});
     div().flex().flex_col().child(daksh).child(add_sp).into_any_element()
@@ -339,7 +369,7 @@ fn review_reactions(_: &mut Window, _: &mut App) -> AnyElement {
 fn review_reactions_gitlab(_: &mut Window, _: &mut App) -> AnyElement {
     div()
         .child(
-            Reactions::new("reactions-gitlab", samples::GITLAB.reactions)
+            Reactions::new("reactions-gitlab", samples::GITLAB.reactions, reactions_labels())
                 .on_react(|_, _, _| {})
                 .default_open(true),
         )
@@ -364,7 +394,7 @@ fn review_threads_menu(window: &mut Window, cx: &mut App) -> AnyElement {
                 .on_submit(|_, _, _| {}),
         )
         .child(
-            ReviewOptions::new("options")
+            ReviewOptions::new("options", review_options_labels())
                 .threads(ThreadVisibility::Unresolved)
                 .on_threads(|_, _, _| {})
                 .default_open(true),

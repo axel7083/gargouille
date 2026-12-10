@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gargouille_model::Reaction;
 use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Role, TestSupportExt as _, Toggled, Window, div};
+use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Toggled, Window, div};
 
 use super::child;
 use crate::keyboard::{self, Roving};
@@ -16,6 +16,8 @@ use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, 
 use crate::{Button, ButtonVariant, IconName, Label, Popover, PopoverDismiss};
 
 type ReactHandler = Rc<dyn Fn(&Reaction, &mut Window, &mut App)>;
+/// What a reaction given is called, from its name, its count and whether it is yours.
+type GivenLabel = Rc<dyn Fn(&str, usize, bool) -> SharedString>;
 
 /// A reaction's emoji, in the bundled colour emoji font.
 fn emoji(reaction: &Reaction, step: Typography) -> gpui_kit::Div {
@@ -24,6 +26,30 @@ fn emoji(reaction: &Reaction, step: Typography) -> gpui_kit::Div {
         .typography(step)
         .font_family(EMOJI_FAMILY)
         .child(reaction.emoji)
+}
+
+/// The words of [`Reactions`], translated by its owner: a reaction's name and its count too, so
+/// each language says them its own way.
+#[derive(Clone)]
+pub struct ReactionsLabels {
+    /// The reactions' name, and their choice's: "Reactions".
+    pub reactions: SharedString,
+    /// The button opening the choice: "Add a reaction".
+    pub add: SharedString,
+    /// A reaction's name, said for its emoji: "Thumbs up". In English, its source's
+    /// [`Reaction::name`](gargouille_model::Reaction).
+    pub name: Rc<dyn Fn(&Reaction) -> SharedString>,
+    /// A reaction given, from its name (as `name` says it), how many gave it and whether you
+    /// are one: "Thumbs up, 2, yours".
+    pub given: GivenLabel,
+}
+
+impl std::fmt::Debug for ReactionsLabels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReactionsLabels")
+            .field("reactions", &self.reactions)
+            .finish_non_exhaustive()
+    }
 }
 
 /// How many gave a reaction, and whether you are one of them.
@@ -56,6 +82,7 @@ impl ReactionCount {
 pub struct Reactions {
     id: ElementId,
     choices: &'static [Reaction],
+    labels: ReactionsLabels,
     counts: Vec<ReactionCount>,
     default_open: bool,
     on_react: Option<ReactHandler>,
@@ -63,12 +90,13 @@ pub struct Reactions {
 
 impl Reactions {
     /// The reactions of a comment, `choices` those its source offers
-    /// ([`SourceIdentity::reactions`](gargouille_model::SourceIdentity)); none given yet: the
-    /// button alone.
-    pub fn new(id: impl Into<ElementId>, choices: &'static [Reaction]) -> Self {
+    /// ([`SourceIdentity::reactions`](gargouille_model::SourceIdentity)), in the words of
+    /// `labels`; none given yet: the button alone.
+    pub fn new(id: impl Into<ElementId>, choices: &'static [Reaction], labels: ReactionsLabels) -> Self {
         Self {
             id: id.into(),
             choices,
+            labels,
             counts: Vec::new(),
             default_open: false,
             on_react: None,
@@ -110,6 +138,7 @@ impl std::fmt::Debug for Reactions {
 fn pill(
     id: &ElementId,
     count: ReactionCount,
+    labels: &ReactionsLabels,
     handler: Option<ReactHandler>,
     window: &mut Window,
     cx: &mut App,
@@ -119,12 +148,7 @@ fn pill(
     let (focus, ring) = keyboard::tab_stop(&pill_id, window, cx);
     let theme = cx.theme();
     let reaction = count.reaction;
-    let said = format!(
-        "{}, {}{}",
-        reaction.name,
-        count.count,
-        if count.mine { ", yours" } else { "" }
-    );
+    let said = (labels.given)(&(labels.name)(&reaction), count.count, count.mine);
     let (border, fill) = if count.mine {
         (theme.primary, theme.primary.opacity(0.12))
     } else {
@@ -172,7 +196,7 @@ impl RenderOnce for Reactions {
         let pills: Vec<_> = self
             .counts
             .iter()
-            .map(|count| pill(&id, *count, self.on_react.clone(), window, cx).into_any_element())
+            .map(|count| pill(&id, *count, &self.labels, self.on_react.clone(), window, cx).into_any_element())
             .collect();
         let mine: Vec<Reaction> = self
             .counts
@@ -180,7 +204,8 @@ impl RenderOnce for Reactions {
             .filter(|count| count.mine)
             .map(|count| count.reaction)
             .collect();
-        let (menu_id, handler, choices) = (id.clone(), self.on_react.clone(), self.choices);
+        let (menu_id, handler, choices, labels) =
+            (id.clone(), self.on_react.clone(), self.choices, self.labels.clone());
         let menu = move |dismiss: &PopoverDismiss, window: &mut Window, cx: &mut App| {
             let ids: Vec<ElementId> = choices
                 .iter()
@@ -196,7 +221,7 @@ impl RenderOnce for Reactions {
                     .id(ids[at].clone())
                     .test_support()
                     .role(Role::MenuItemCheckBox)
-                    .aria_label(reaction.name)
+                    .aria_label((labels.name)(&reaction))
                     .aria_toggled(if given { Toggled::True } else { Toggled::False })
                     .size(ControlSize::Md.height())
                     .flex()
@@ -219,7 +244,7 @@ impl RenderOnce for Reactions {
                 .id(child(&menu_id, "choices"))
                 .test_support()
                 .role(Role::Menu)
-                .aria_label("Reactions")
+                .aria_label(labels.reactions.clone())
                 // A source with many wraps them in rows.
                 .max_w(Width::Dock)
                 .flex()
@@ -228,15 +253,19 @@ impl RenderOnce for Reactions {
                 .children(buttons)
                 .into_any_element()
         };
-        let add = Button::icon(child(&id, "add"), IconName::FaceSlightlySmilingPlus, "Add a reaction")
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm)
-            .tooltip("Add a reaction");
+        let add = Button::icon(
+            child(&id, "add"),
+            IconName::FaceSlightlySmilingPlus,
+            self.labels.add.clone(),
+        )
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Sm)
+        .tooltip(self.labels.add.clone());
         div()
             .id(id.clone())
             .test_support()
             .role(Role::Group)
-            .aria_label("Reactions")
+            .aria_label(self.labels.reactions.clone())
             .flex()
             .flex_wrap()
             .items_center()

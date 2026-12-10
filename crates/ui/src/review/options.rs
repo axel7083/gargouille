@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Role, TestSupportExt as _, Window, div};
+use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
 use super::child;
 use super::commits::{ChoiceRow, choice, mark};
@@ -26,11 +26,22 @@ pub enum ThreadVisibility {
 }
 
 impl ThreadVisibility {
-    const ALL: [(Self, &'static str, &'static str); 3] = [
-        (Self::All, "show-all", "Show all"),
-        (Self::None, "hide-all", "Hide all"),
-        (Self::Unresolved, "hide-resolved", "Hide resolved"),
+    /// The choices, in the menu's order, each with its part of the menu's id.
+    const ALL: [(Self, &'static str); 3] = [
+        (Self::All, "show-all"),
+        (Self::None, "hide-all"),
+        (Self::Unresolved, "hide-resolved"),
     ];
+
+    /// What the menu calls it, in its owner's words.
+    #[must_use]
+    pub fn label(self, labels: &ReviewOptionsLabels) -> SharedString {
+        match self {
+            Self::All => labels.show_all.clone(),
+            Self::None => labels.hide_all.clone(),
+            Self::Unresolved => labels.hide_resolved.clone(),
+        }
+    }
 
     /// Whether a thread, resolved or not, is folded, until it is opened or folded by hand.
     #[must_use]
@@ -43,6 +54,21 @@ impl ThreadVisibility {
     }
 }
 
+/// The words of a [`ReviewOptions`], translated by its owner.
+#[derive(Debug, Clone)]
+pub struct ReviewOptionsLabels {
+    /// Its button, and the menu's name: "Review options".
+    pub button: SharedString,
+    /// The group of choices of which threads are open: "Threads".
+    pub threads: SharedString,
+    /// [`ThreadVisibility::All`]: "Show all".
+    pub show_all: SharedString,
+    /// [`ThreadVisibility::None`]: "Hide all".
+    pub hide_all: SharedString,
+    /// [`ThreadVisibility::Unresolved`]: "Hide resolved".
+    pub hide_resolved: SharedString,
+}
+
 /// The review's "⋯" menu, opened from its button at the end of the review's head and anchored
 /// at it: its Threads group shows all of them, hides all of them or hides the resolved ones,
 /// the one chosen ticked. A choice closes it.
@@ -51,16 +77,18 @@ impl ThreadVisibility {
 #[derive(IntoElement)]
 pub struct ReviewOptions {
     id: ElementId,
+    labels: ReviewOptionsLabels,
     threads: ThreadVisibility,
     default_open: bool,
     on_threads: Option<VisibilityHandler>,
 }
 
 impl ReviewOptions {
-    /// The menu, every thread shown.
-    pub fn new(id: impl Into<ElementId>) -> Self {
+    /// The menu, every thread shown, in the words of `labels`.
+    pub fn new(id: impl Into<ElementId>, labels: ReviewOptionsLabels) -> Self {
         Self {
             id: id.into(),
+            labels,
             threads: ThreadVisibility::All,
             default_open: false,
             on_threads: None,
@@ -100,72 +128,72 @@ impl std::fmt::Debug for ReviewOptions {
 
 impl RenderOnce for ReviewOptions {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let trigger = Button::icon(child(&self.id, "trigger"), IconName::Ellipsis, "Review options")
+        let labels = self.labels;
+        let trigger = Button::icon(child(&self.id, "trigger"), IconName::Ellipsis, labels.button.clone())
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm)
-            .tooltip("Review options");
+            .tooltip(labels.button.clone());
         let (id, threads, handler) = (self.id.clone(), self.threads, self.on_threads);
-        let menu =
-            move |dismiss: &PopoverDismiss, window: &mut Window, cx: &mut App| {
-                let ids: Vec<ElementId> = ThreadVisibility::ALL
-                    .iter()
-                    .map(|(_, key, _)| child(&id, *key))
-                    .collect();
-                let current = ThreadVisibility::ALL.iter().position(|(choice, ..)| *choice == threads);
-                let roving = Roving::group(&ids, current, window, cx);
-                let rows = ThreadVisibility::ALL.iter().zip(roving).enumerate().map(
-                    |(at, ((visibility, _, label), roving))| {
-                        let (visibility, handler, dismiss) = (*visibility, handler.clone(), dismiss.clone());
-                        choice(
-                            ChoiceRow {
-                                id: ids[at].clone(),
-                                role: Role::MenuItemRadio,
-                                checked: visibility == threads,
-                                label: (*label).into(),
-                            },
-                            roving,
-                            move |window, cx| {
-                                if let Some(handler) = &handler {
-                                    handler(&visibility, window, cx);
-                                }
-                                dismiss.dismiss(window, cx);
-                            },
-                            window,
-                            cx,
-                        )
-                        .child(mark(visibility == threads))
-                        .child(Label::new(*label).id(child(&ids[at], "label")))
-                    },
-                );
-                div()
-                    .id(child(&id, "menu"))
-                    .test_support()
-                    .role(Role::Menu)
-                    .aria_label("Review options")
-                    .w(Width::Field)
-                    .flex()
-                    .flex_col()
-                    .gap(Space::Xxs)
-                    .child(
-                        div()
-                            .id(child(&id, "threads"))
-                            .test_support()
-                            .role(Role::Group)
-                            .aria_label("Threads")
-                            .flex()
-                            .flex_col()
-                            .gap(Space::Xxs)
-                            .child(
-                                Label::secondary("Threads")
-                                    .id(child(&id, "threads-label"))
-                                    .typography(Typography::Xs)
-                                    .px(Space::Sm)
-                                    .pt(Space::Xs),
-                            )
-                            .children(rows),
+        let menu = move |dismiss: &PopoverDismiss, window: &mut Window, cx: &mut App| {
+            let ids: Vec<ElementId> = ThreadVisibility::ALL.iter().map(|(_, key)| child(&id, *key)).collect();
+            let current = ThreadVisibility::ALL.iter().position(|(choice, ..)| *choice == threads);
+            let roving = Roving::group(&ids, current, window, cx);
+            let rows = ThreadVisibility::ALL
+                .iter()
+                .zip(roving)
+                .enumerate()
+                .map(|(at, ((visibility, _), roving))| {
+                    let (visibility, handler, dismiss) = (*visibility, handler.clone(), dismiss.clone());
+                    let label = visibility.label(&labels);
+                    choice(
+                        ChoiceRow {
+                            id: ids[at].clone(),
+                            role: Role::MenuItemRadio,
+                            checked: visibility == threads,
+                            label: label.clone(),
+                        },
+                        roving,
+                        move |window, cx| {
+                            if let Some(handler) = &handler {
+                                handler(&visibility, window, cx);
+                            }
+                            dismiss.dismiss(window, cx);
+                        },
+                        window,
+                        cx,
                     )
-                    .into_any_element()
-            };
+                    .child(mark(visibility == threads))
+                    .child(Label::new(label).id(child(&ids[at], "label")))
+                });
+            div()
+                .id(child(&id, "menu"))
+                .test_support()
+                .role(Role::Menu)
+                .aria_label(labels.button.clone())
+                .w(Width::Field)
+                .flex()
+                .flex_col()
+                .gap(Space::Xxs)
+                .child(
+                    div()
+                        .id(child(&id, "threads"))
+                        .test_support()
+                        .role(Role::Group)
+                        .aria_label(labels.threads.clone())
+                        .flex()
+                        .flex_col()
+                        .gap(Space::Xxs)
+                        .child(
+                            Label::secondary(labels.threads.clone())
+                                .id(child(&id, "threads-label"))
+                                .typography(Typography::Xs)
+                                .px(Space::Sm)
+                                .pt(Space::Xs),
+                        )
+                        .children(rows),
+                )
+                .into_any_element()
+        };
         Popover::dismissable(child(&self.id, "popover"), trigger, menu)
             .side(PopoverSide::BelowEnd)
             .default_open(self.default_open)

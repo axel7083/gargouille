@@ -1754,6 +1754,16 @@ review.reply.title:
   en: Reply in the thread
 review.write.placeholder:
   en: Write here
+review.options:
+  en: Review options
+review.options.threads:
+  en: Threads
+review.options.show_all:
+  en: Show all
+review.options.hide_all:
+  en: Hide all
+review.options.hide_resolved:
+  en: Hide resolved
 review.thread.label:
   en: "Thread on %{file}, %{at}"
 review.draft.label:

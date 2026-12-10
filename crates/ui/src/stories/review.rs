@@ -16,7 +16,7 @@ use super::fake::{column, tool};
 use super::file_tree::file_tree_labels;
 use super::finish_review::finish_review_labels;
 use super::frame::{frame, panel};
-use super::review_diff::{tokio_diff, tokio_review_diff};
+use super::review_diff::{review_options_labels, tokio_diff, tokio_review_diff};
 use super::tokio_8870::{HARNESS, tokio_files};
 use crate::samples;
 use crate::tokens::{Space, Width};
@@ -116,7 +116,7 @@ fn review_tab(commits_open: bool, window: &mut Window, cx: &mut App) -> AnyEleme
             commits.into_any_element(),
             mode.into_any_element(),
             finish(!commits_open, window, cx).into_any_element(),
-            ReviewOptions::new("options")
+            ReviewOptions::new("options", review_options_labels())
                 .threads(ThreadVisibility::All)
                 .on_threads(|_, _, _| {})
                 .into_any_element(),

@@ -9,8 +9,8 @@ use gargouille_ui::samples::GITHUB_REACTIONS;
 use gargouille_ui::{
     ChangedFile, Comment, Commit, CommitPicker, CommitPickerLabels, CommitSelection, FileTree, FileTreeEvent,
     FileTreeLabels, FileTreeState, FinishReview, FinishReviewLabels, Label, PendingComment, Reaction, ReactionCount,
-    ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions, ReviewThread, TextareaState,
-    ThreadVisibility, Verdict,
+    Reactions, ReactionsLabels, ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions,
+    ReviewOptionsLabels, ReviewThread, TextareaState, ThreadVisibility, Verdict,
 };
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
@@ -97,6 +97,33 @@ fn finish_labels() -> FinishReviewLabels {
         submit: "Submit review".into(),
         discard: "Discard".into(),
         own_change: "Your own change: you can comment, not approve it or request changes.".into(),
+    }
+}
+
+/// The review menu's words, in English.
+fn options_labels() -> ReviewOptionsLabels {
+    ReviewOptionsLabels {
+        button: "Review options".into(),
+        threads: "Threads".into(),
+        show_all: "Show all".into(),
+        hide_all: "Hide all".into(),
+        hide_resolved: "Hide resolved".into(),
+    }
+}
+
+/// The reactions' words, in English: a reaction's name is its source's.
+fn reactions_labels() -> ReactionsLabels {
+    ReactionsLabels {
+        reactions: "Reactions".into(),
+        add: "Add a reaction".into(),
+        name: Rc::new(|reaction| reaction.name.into()),
+        given: Rc::new(|name, count, mine| {
+            if mine {
+                format!("{name}, {count}, yours").into()
+            } else {
+                format!("{name}, {count}").into()
+            }
+        }),
     }
 }
 
@@ -726,7 +753,7 @@ impl Render for Thread {
                 .hidden_replies(3, |_, _| {})
                 .excerpt("Since this change discards the panic, this future will hang forever")
                 .collapsed(self.collapsed)
-                .reactions(self.reactions)
+                .reactions(self.reactions, reactions_labels())
                 .on_toggle(cx.listener(|this, collapsed: &bool, _, cx| {
                     this.collapsed = *collapsed;
                     cx.notify();
@@ -866,18 +893,14 @@ struct Options {
 
 impl Render for Options {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .justify_end()
-            .child(
-                ReviewOptions::new("options")
-                    .threads(self.threads)
-                    .on_threads(cx.listener(|this, threads: &ThreadVisibility, _, cx| {
-                        this.threads = *threads;
-                        cx.notify();
-                    })),
-            )
+        div().size_full().flex().justify_end().child(
+            ReviewOptions::new("options", options_labels())
+                .threads(self.threads)
+                .on_threads(cx.listener(|this, threads: &ThreadVisibility, _, cx| {
+                    this.threads = *threads;
+                    cx.notify();
+                })),
+        )
     }
 }
 
@@ -1280,4 +1303,124 @@ fn the_keys_and_a_selection_from_the_diff_scroll_the_row_into_view(cx: &mut Test
         row_in_view(cx, &paths[3]),
         "a file selected from the diff is scrolled to"
     );
+}
+
+/// The review's menu and a comment's reactions in another language: their words are their
+/// owner's.
+struct OptionsInFrench;
+
+impl Render for OptionsInFrench {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let options = ReviewOptionsLabels {
+            button: "Options de la revue".into(),
+            threads: "Discussions".into(),
+            show_all: "Tout afficher".into(),
+            hide_all: "Tout masquer".into(),
+            hide_resolved: "Masquer les résolus".into(),
+        };
+        let reactions = ReactionsLabels {
+            reactions: "Réactions".into(),
+            add: "Ajouter une réaction".into(),
+            name: Rc::new(|reaction| match reaction.key {
+                "+1" => "Pouce levé".into(),
+                "heart" => "Cœur".into(),
+                key => key.to_owned().into(),
+            }),
+            given: Rc::new(|name, count, mine| {
+                if mine {
+                    format!("{name}, {count}, dont vous").into()
+                } else {
+                    format!("{name}, {count}").into()
+                }
+            }),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex().justify_end().child(ReviewOptions::new("options", options)))
+            .child(Reactions::new("reactions", GITHUB_REACTIONS, reactions).counts([
+                ReactionCount::new(THUMBS_UP, 2, true),
+                ReactionCount::new(HEART, 1, false),
+            ]))
+    }
+}
+
+/// The English the review's menu and the reactions said before their owner gave them words.
+const OPTIONS_ENGLISH: &[&str] = &[
+    "Review options",
+    "Threads",
+    "Show all",
+    "Hide all",
+    "Hide resolved",
+    "Reactions",
+    "Add a reaction",
+    "Thumbs up, 2, yours",
+    "Heart, 1",
+    "Thumbs up",
+    "Heart",
+];
+
+#[gpui_kit::test]
+fn the_review_menu_and_the_reactions_speak_their_owners_language(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| OptionsInFrench);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(part("options", "trigger")).label(),
+            Some("Options de la revue")
+        );
+        assert_eq!(window.find("reactions").label(), Some("Réactions"));
+        assert_eq!(
+            window.find(part("reactions", "add")).label(),
+            Some("Ajouter une réaction")
+        );
+        assert_eq!(
+            window.find(part("reactions", "+1")).label(),
+            Some("Pouce levé, 2, dont vous")
+        );
+        assert_eq!(window.find(part("reactions", "heart")).label(), Some("Cœur, 1"));
+    });
+    let shown = painted(cx);
+    let english: Vec<_> = shown
+        .iter()
+        .filter(|text| OPTIONS_ENGLISH.contains(&text.as_str()))
+        .collect();
+    assert!(english.is_empty(), "no English at rest: {english:?}");
+
+    click(cx, part("options", "trigger"));
+    let menu = painted(cx);
+    for said in ["Discussions", "Tout afficher", "Tout masquer", "Masquer les résolus"] {
+        assert!(menu.iter().any(|text| text == said), "{said} is said");
+    }
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(part("options", "menu")).label(),
+            Some("Options de la revue")
+        );
+        assert_eq!(window.find(part("options", "threads")).label(), Some("Discussions"));
+    });
+    let english: Vec<_> = menu
+        .iter()
+        .filter(|text| OPTIONS_ENGLISH.contains(&text.as_str()))
+        .collect();
+    assert!(english.is_empty(), "no English in the review's menu: {english:?}");
+
+    press_escape(cx);
+    click(cx, part("reactions", "add"));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(part("reactions", "choices")).label(), Some("Réactions"));
+        assert_eq!(window.find(part("reactions", "+1-choice")).label(), Some("Pouce levé"));
+        assert_eq!(window.find(part("reactions", "heart-choice")).label(), Some("Cœur"));
+    });
+    let choice = painted(cx);
+    let english: Vec<_> = choice
+        .iter()
+        .filter(|text| OPTIONS_ENGLISH.contains(&text.as_str()))
+        .collect();
+    assert!(english.is_empty(), "no English in the choice of reactions: {english:?}");
 }

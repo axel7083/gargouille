@@ -11,12 +11,16 @@ use gpui_kit::{Context, Entity, Role, TestAppContext, VisualTestContext, Window,
 struct Session {
     stopped: Vec<&'static str>,
     opened: Vec<&'static str>,
+    /// The tasks asked to stop, not stopped yet.
+    stopping: Vec<&'static str>,
 }
 
 impl Render for Session {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stopping = self.stopping.clone();
         let task = |id: &'static str, name: &'static str, status, cx: &mut Context<Self>| {
             BackgroundTask::new(id, name, status)
+                .when(stopping.contains(&id), |task| task.stopping(format!("Stopping {name}")))
                 .on_output(
                     format!("Output of {name}"),
                     cx.listener(move |session, _, _, cx| {
@@ -49,6 +53,7 @@ fn session(cx: &mut TestAppContext) -> (Entity<Session>, &mut VisualTestContext)
     let (session, cx) = cx.add_window_view(|_, _| Session {
         stopped: Vec::new(),
         opened: Vec::new(),
+        stopping: Vec::new(),
     });
     cx.update(|window, cx| window.render_frame(cx));
     (session, cx)
@@ -142,4 +147,45 @@ fn a_running_tasks_spinner_is_named_after_the_task(cx: &mut TestAppContext) {
             .any(|element| element.role() == Some(Role::ProgressIndicator));
         assert!(spinner, "the spinner says which task runs, in the app's words");
     });
+}
+
+#[gpui_kit::test]
+fn a_stop_in_flight_is_a_disabled_button_named_by_the_owner(cx: &mut TestAppContext) {
+    let (session, cx) = session(cx);
+    assert!(tab_to(cx, "Background"));
+    press(cx, "enter");
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.stopping.push("tests");
+            cx.notify();
+        });
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find_by_label("Stop cargo test").is_none(),
+            "Stop gives way to the owner's words"
+        );
+        let stopping = window.find_by_label("Stopping cargo test");
+        assert_eq!(stopping.role(), Some(Role::Button));
+        assert_eq!(stopping.disabled(), Some(true), "a second click does nothing");
+        let row = window
+            .find_all_by_label("cargo test")
+            .into_iter()
+            .find(|element| element.role() == Some(Role::ListItem))
+            .expect("the task's row");
+        assert_eq!(
+            row.description(),
+            Some("Stopping cargo test"),
+            "its row says it is busy stopping"
+        );
+    });
+    let center = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find_by_label("Stopping cargo test").bounds().center()
+    });
+    cx.simulate_click(center, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    let stopped = cx.read_entity(&session, |session, _| session.stopped.clone());
+    assert!(stopped.is_empty(), "a click on it stops nothing twice");
 }

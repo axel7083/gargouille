@@ -283,6 +283,34 @@ pub fn key_may_go_to(url: &str) -> bool {
     })
 }
 
+/// Whether a connection on `host` (`gitlab.example.com`, with its port when not 443) may send
+/// its credentials to `url`: over HTTPS, on that host and port, with no user name or password of
+/// its own. A picture a source names elsewhere (Gravatar, a CDN) is read without them.
+#[must_use]
+pub fn on_host(url: &str, host: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        let authority = match (url.host_str(), url.port()) {
+            (Some(name), Some(port)) => format!("{name}:{port}"),
+            (Some(name), None) => name.to_owned(),
+            (None, _) => return false,
+        };
+        url.scheme() == "https" && !has_userinfo(&url) && authority.eq_ignore_ascii_case(host)
+    })
+}
+
+/// Reads the picture at `url` (a person's avatar a source named) through `transport`, a
+/// connection's on `host`, conditionally on `etag`; `None` when `url` is not on that host
+/// ([`on_host`]): the connection's credentials go nowhere else.
+#[must_use]
+pub fn picture<'a>(
+    transport: &'a dyn Transport,
+    host: &str,
+    url: &str,
+    etag: Option<&str>,
+) -> Option<BoxFuture<'a, Result<Response>>> {
+    on_host(url, host).then(|| transport.send(Request::get(url).etag(etag.map(str::to_owned))))
+}
+
 impl Http {
     /// A client for the API at `base` (`https://api.github.com`), authenticating with
     /// `authorization` when given.
@@ -599,6 +627,61 @@ fn link(header: &str, rel: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_is_on_a_connections_host_only_over_https_at_that_host_and_port() {
+        assert!(on_host(
+            "https://gitlab.example.com/uploads/-/system/user/avatar/2/a.png",
+            "gitlab.example.com"
+        ));
+        assert!(
+            on_host("https://GitLab.Example.com/u.png", "gitlab.example.com"),
+            "hosts ignore case"
+        );
+        assert!(on_host("https://git.example.com:8443/u.png", "git.example.com:8443"));
+        assert!(
+            on_host("https://git.example.com:443/u.png", "git.example.com"),
+            "the default port"
+        );
+        assert!(!on_host("https://git.example.com:8443/u.png", "git.example.com"));
+        assert!(!on_host("https://avatars.githubusercontent.com/u/1", "github.com"));
+        assert!(!on_host("https://github.com.evil.example/u.png", "github.com"));
+        assert!(
+            !on_host("http://gitlab.example.com/u.png", "gitlab.example.com"),
+            "not HTTPS"
+        );
+        assert!(
+            !on_host("https://me@gitlab.example.com/u.png", "gitlab.example.com"),
+            "user info"
+        );
+        assert!(!on_host("/uploads/u.png", "gitlab.example.com"), "not a full URL");
+    }
+
+    #[test]
+    fn a_picture_goes_through_the_connection_only_on_its_host() {
+        let replay = crate::replay::Replay::default();
+        replay.on(Method::Get, "/u/2.png", response(200, &[("etag", "\"p1\"")], "png"));
+        let on = picture(
+            &replay,
+            "gitlab.example.com",
+            "https://gitlab.example.com/u/2.png",
+            Some("\"p0\""),
+        )
+        .expect("on the connection's host");
+        let read = futures::executor::block_on(on).unwrap();
+        assert_eq!(read.etag(), Some("\"p1\""));
+        assert_eq!(replay.sent()[0].etag.as_deref(), Some("\"p0\""), "asked conditionally");
+        assert!(
+            picture(
+                &replay,
+                "gitlab.example.com",
+                "https://secure.gravatar.com/avatar/x",
+                None
+            )
+            .is_none()
+        );
+        assert_eq!(replay.sent().len(), 1, "nothing sent for another host");
+    }
 
     fn response(status: u16, headers: &[(&str, &str)], body: &str) -> Response {
         Response {

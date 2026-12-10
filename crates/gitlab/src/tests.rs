@@ -100,6 +100,10 @@ fn todos_list_merge_requests_and_issues_with_their_reason() {
         (first.author.as_deref(), first.labels[0].name.as_str()),
         (Some("octo"), "bug")
     );
+    assert_eq!(
+        first.author_avatar.as_deref(),
+        Some("https://gitlab.example.com/uploads/-/system/user/avatar/7/avatar.png")
+    );
     assert!(poll.entries[1].item.author_is_bot);
     assert_eq!(
         read.sent()[0].query.iter().find(|(name, _)| name == "state").unwrap().1,
@@ -437,6 +441,32 @@ fn a_merge_request_has_its_merge_box_reviewers_pipeline_and_comments() {
     );
     let ids: Vec<_> = comments.iter().map(|comment| comment.id.as_str()).collect();
     assert_eq!(ids, ["38", "40"], "each known by GitLab's note id");
+    let avatars: Vec<_> = sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Reviews(reviews) => Some(
+                reviews
+                    .reviewers
+                    .iter()
+                    .map(|review| review.avatar.as_deref())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        avatars,
+        [
+            Some("https://gitlab.example.com/uploads/-/system/user/avatar/2/avatar.png"),
+            None,
+            Some("https://secure.gravatar.com/avatar/0c0ffee?s=80&d=identicon"),
+        ],
+        "on the instance or elsewhere, as GitLab says"
+    );
+    assert_eq!(
+        comments[1].avatar.as_deref(),
+        Some("https://gitlab.example.com/uploads/-/system/user/avatar/2/avatar.png")
+    );
     let comments: Vec<_> = comments
         .iter()
         .map(|comment| (comment.author.as_str(), comment.body.as_str()))
@@ -763,6 +793,7 @@ fn an_item(key: ItemKey, item_type: ItemType, state: ItemState) -> gargouille_mo
         updated_at: gargouille_model::Timestamp(0),
         labels: Vec::new(),
         ext: None,
+        author_avatar: None,
     }
 }
 
@@ -1389,6 +1420,7 @@ fn open_merge_requests_that_need_me_have_their_pipeline_read_every_ten_minutes()
         updated_at: gargouille_model::Timestamp(0),
         labels: Vec::new(),
         ext: None,
+        author_avatar: None,
     };
     let every = |item: &gargouille_model::Item, care| connector.refresh_every(item, Some(care));
     let open = item(ItemType::MergeRequest, ItemState::Open);
@@ -2668,6 +2700,10 @@ mod review {
         assert_eq!(authors, [("ada", false), ("renovate-bot", true)]);
         let ids: Vec<_> = open.comments.iter().map(|comment| comment.id.as_str()).collect();
         assert_eq!(ids, ["2", "3"], "each known by GitLab's note id");
+        assert_eq!(
+            open.comments[0].avatar.as_deref(),
+            Some("https://gitlab.example.com/uploads/-/system/user/avatar/9/avatar.png")
+        );
         // Given on an earlier head: outdated.
         assert_eq!((gone.side, gone.line), (Side::Old, Some(2)));
         assert!(gone.outdated && gone.resolved);
@@ -2968,4 +3004,29 @@ fn a_connections_default_views_read_the_users_own_lists() {
             view.id
         );
     }
+}
+
+/// A self-hosted instance's pictures are read with the token; Gravatar's without.
+#[test]
+fn a_picture_goes_through_the_connection_only_on_its_own_host() {
+    let (connector, read, write) = connector();
+    read.on(
+        Method::Get,
+        "/uploads/-/system/user/avatar/2/avatar.png",
+        ok("png", &[]),
+    );
+    let picture = connector
+        .picture(
+            "https://gitlab.example.com/uploads/-/system/user/avatar/2/avatar.png",
+            None,
+        )
+        .expect("its own host");
+    assert_eq!(block_on(picture).unwrap().body, b"png");
+    assert!(
+        connector
+            .picture("https://secure.gravatar.com/avatar/0c0ffee?s=80&d=identicon", None)
+            .is_none()
+    );
+    assert_eq!(read.sent().len(), 1);
+    assert!(write.sent().is_empty(), "read with the read token");
 }

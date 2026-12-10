@@ -101,6 +101,9 @@ pub(crate) struct User {
     pub display_name: String,
     /// What kind of account (Cloud): `atlassian` (a person), `app` (an app's: a bot), `customer`.
     pub account_type: Option<String>,
+    /// Their picture in each size, by `"48x48"`.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub avatar_urls: std::collections::HashMap<String, String>,
 }
 
 impl User {
@@ -113,6 +116,11 @@ impl User {
     /// What identifies the user: their account id (Cloud), or their name (Server).
     pub fn id(&self) -> Option<&str> {
         self.account_id.as_deref().or(self.name.as_deref())
+    }
+
+    /// Their picture, at the size people are shown (48×48).
+    pub fn avatar(&self) -> Option<String> {
+        self.avatar_urls.get("48x48").cloned()
     }
 }
 

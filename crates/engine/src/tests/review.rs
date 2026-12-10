@@ -192,3 +192,82 @@ fn a_draft_changed_while_its_review_was_sent_stays() {
     let left: Vec<_> = left.iter().map(|draft| (draft.id, draft.body.as_str())).collect();
     assert_eq!(left, [(edited, "Why `u8`?")], "the edit was not in the review sent");
 }
+
+/// The pictures of the people in a change's review threads are read once its changes are, kept
+/// on disk, and given by URL (#521); a change of the item's pictures says when they are there.
+#[test]
+fn a_reviews_thread_authors_pictures_are_kept_once_its_changes_are_read() {
+    use gargouille_model::{Comment, ReviewThread};
+    use gargouille_source::http::{Method, Response};
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    script
+        .polls
+        .lock()
+        .unwrap()
+        .push_back(Ok(poll(vec![entry(1, Reason::ReviewRequested, Timestamp(100))], "e1")));
+    let comment = |author: &str, avatar: &str| Comment {
+        id: author.into(),
+        author: author.into(),
+        author_is_bot: false,
+        body: "Why?".into(),
+        at: Timestamp(100),
+        avatar: Some(avatar.into()),
+    };
+    *script.changes.lock().unwrap() = Some(Changes {
+        threads: vec![ReviewThread {
+            id: "t1".into(),
+            path: "src/lib.rs".into(),
+            side: Side::New,
+            line: Some(2),
+            start_line: None,
+            outdated: false,
+            resolved: false,
+            comments: vec![
+                comment("ada", "https://avatars.example.com/u/1"),
+                comment("grace", "https://avatars.example.com/u/2"),
+                comment("ada", "https://avatars.example.com/u/1"),
+            ],
+        }],
+        ..Changes::default()
+    });
+    let png = |tag: &str| Response {
+        status: 200,
+        headers: Vec::new(),
+        body: [b"\x89PNG\r\n\x1a\n".as_slice(), tag.as_bytes()].concat(),
+    };
+    script
+        .pictures
+        .on(Method::Get, "/u/1", png("1"))
+        .on(Method::Get, "/u/2", png("2"));
+    let engine = start(&dir, &script);
+    eventually(|| !inbox(&engine, InboxQuery::default()).is_empty());
+    let urls = vec![
+        "https://avatars.example.com/u/1".to_owned(),
+        "https://avatars.example.com/u/2".to_owned(),
+    ];
+    assert!(
+        block_on(engine.avatars(urls.clone())).unwrap().is_empty(),
+        "nothing read before the review is"
+    );
+
+    let mut changes = engine.changes();
+    block_on(engine.review_changes(key(1), ChangeRange::All)).unwrap();
+    loop {
+        let commit = block_on(changes.recv()).unwrap();
+        if commit
+            .changes
+            .iter()
+            .any(|change| change.entity == crate::Changed::Avatars && change.key == key(1).to_string())
+        {
+            break;
+        }
+    }
+
+    let avatars = block_on(engine.avatars(urls)).unwrap();
+    assert_eq!(avatars.len(), 2, "each person's");
+    let ada = &avatars["https://avatars.example.com/u/1"];
+    assert!(ada.starts_with(dir.0.join("avatars")));
+    assert!(std::fs::read(ada).unwrap().ends_with(b"1"));
+    assert_eq!(script.pictures.sent().len(), 2, "each picture read once");
+}

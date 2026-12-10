@@ -548,16 +548,28 @@ impl Bridge {
     }
 
     /// The open reviews whose drafts or viewed files `touched` changed (all of them when changes
-    /// were `missed`) read them again.
+    /// were `missed`) read them again; those whose item's pictures changed read theirs.
     fn refresh_reviews(&self, touched: &[Change], missed: bool, cx: &mut Context<Self>) {
         for (key, model) in &self.reviews {
             let name = key.to_string();
-            let touched = missed
-                || touched
-                    .iter()
-                    .any(|change| change.entity == Changed::Review && change.key == name);
-            if touched && let Some(model) = model.upgrade() {
-                model.update(cx, |model, cx| model.refresh_own(cx));
+            let changed = |entity: Changed| {
+                missed
+                    || touched
+                        .iter()
+                        .any(|change| change.entity == entity && change.key == name)
+            };
+            let (own, avatars) = (changed(Changed::Review), changed(Changed::Avatars));
+            if (own || avatars)
+                && let Some(model) = model.upgrade()
+            {
+                model.update(cx, |model, cx| {
+                    if own {
+                        model.refresh_own(cx);
+                    }
+                    if avatars {
+                        model.refresh_avatars(cx);
+                    }
+                });
             }
         }
     }
@@ -655,6 +667,7 @@ fn touches_inbox(entity: Changed) -> bool {
             | Changed::Review
             | Changed::Discussion
             | Changed::View
+            | Changed::Avatars
     )
 }
 
@@ -1642,6 +1655,7 @@ mod tests {
                 updated_at: Timestamp(1),
                 labels: Vec::new(),
                 ext: None,
+                author_avatar: None,
             },
             care: Care::NeedsMe,
             reason: Some(Reason::ReviewRequested),
@@ -1705,6 +1719,7 @@ mod tests {
         };
         assert!(touches_item(&change(Changed::Details), key));
         assert!(touches_item(&change(Changed::ItemState), key));
+        assert!(touches_item(&change(Changed::Avatars), key), "its people's pictures");
         assert!(!touches_item(&change(Changed::Review), key), "a draft or a file viewed");
         assert!(
             touches_item(&change(Changed::Discussion), key),
@@ -1719,6 +1734,7 @@ mod tests {
     #[test]
     fn a_view_made_or_edited_reads_the_views_again_not_the_inbox() {
         assert!(!touches_inbox(Changed::View), "the inbox does not change with a view");
+        assert!(!touches_inbox(Changed::Avatars), "the inbox shows no picture");
         assert!(touches_views(Changed::View));
         assert!(touches_views(Changed::Feed), "the views read what the inbox does");
         assert!(!touches_views(Changed::Session));

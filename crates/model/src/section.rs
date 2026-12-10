@@ -276,6 +276,10 @@ pub struct Review {
     /// Out of date: given on an earlier head commit (pushed since), or asked again since.
     #[serde(default)]
     pub outdated: bool,
+    /// The reviewer's picture, where the source keeps it (a URL); `None` for a team, or when the
+    /// source has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
 }
 
 /// Who reviews a change: the people, each with their latest review, and the approval rules it
@@ -385,6 +389,9 @@ pub struct Comment {
     pub body: String,
     /// When.
     pub at: Timestamp,
+    /// Its author's picture, where the source keeps it (a URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
 }
 
 /// A related item.
@@ -508,6 +515,22 @@ pub fn reruns(sections: &[Section]) -> (Vec<crate::Action>, Vec<crate::Action>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn people_stored_before_avatars_still_read_without_one() {
+        let review: Review =
+            serde_json::from_str(r#"{"reviewer":"octocat","state":"approved","body":null,"at":null}"#).unwrap();
+        assert_eq!(review.avatar, None);
+        let comment: Comment =
+            serde_json::from_str(r#"{"author":"octocat","author_is_bot":false,"body":"hi","at":1}"#).unwrap();
+        assert_eq!(comment.avatar, None);
+        let with = Comment {
+            avatar: Some("https://avatars.example/u/1".into()),
+            ..comment
+        };
+        let read: Comment = serde_json::from_value(serde_json::to_value(&with).unwrap()).unwrap();
+        assert_eq!(read, with);
+    }
 
     #[test]
     fn a_run_is_run_again_once_it_ended_each_once() {

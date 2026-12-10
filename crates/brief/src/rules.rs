@@ -225,6 +225,7 @@ mod tests {
             updated_at: Timestamp(100),
             labels: Vec::new(),
             ext: None,
+            author_avatar: None,
         }
     }
 
@@ -236,6 +237,7 @@ mod tests {
             at: None,
             mine,
             outdated,
+            avatar: None,
         }
     }
 

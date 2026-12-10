@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::future::BoxFuture;
 use gargouille_model::{Action, Item, ItemKey, ItemRef, Section, Timestamp};
-use gargouille_source::http::{Authorization, Http, Method, Request, Transport};
+use gargouille_source::http::{Authorization, Http, Method, Request, Response, Transport};
 use gargouille_source::{
     Account, Auth, ConnectionConfig, Connector, DefaultView, Error, FeedConfig, FeedKind, FeedState, Fetched, Poll,
     PollReport, Receipt, Result, Secrets, SourceKind, Target, TokenUse, Validator,
@@ -280,6 +280,10 @@ impl JiraConnector {
 }
 
 impl Connector for JiraConnector {
+    fn picture<'a>(&'a self, url: &'a str, etag: Option<&'a str>) -> Option<BoxFuture<'a, Result<Response>>> {
+        gargouille_source::http::picture(self.read.as_ref(), &self.host, url, etag)
+    }
+
     fn account(&self) -> BoxFuture<'_, Result<Account>> {
         Box::pin(async move {
             if !self.signed_in {

@@ -791,6 +791,12 @@ impl ReviewPage {
         let labels = labels.clone();
         let collapsed = self.folds(&id, thread.resolved);
         let thread = thread.clone();
+        let model = self.model.read(cx);
+        let avatars: Vec<_> = thread
+            .comments
+            .iter()
+            .map(|comment| model.avatar(comment.avatar.as_deref()))
+            .collect();
         let page = cx.entity().downgrade();
         move |_, _| {
             let at = lines_said(thread.side, thread.start_line, thread.line);
@@ -812,6 +818,10 @@ impl ReviewPage {
                             .id(part("body"))
                             .typography(Typography::Sm),
                     );
+                let shown = match avatars.get(index).cloned().flatten() {
+                    Some(avatar) => shown.avatar(avatar),
+                    None => shown,
+                };
                 view = view.comment(if comment.author_is_bot {
                     shown.role(text("comment.bot"))
                 } else {

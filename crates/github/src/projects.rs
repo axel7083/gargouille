@@ -28,10 +28,10 @@ const QUERY: &str = "query($owner: String!, $number: Int!, $status: String!, $af
             }
             content {
               __typename
-              ... on Issue { number title state url createdAt updatedAt author { login __typename }
+              ... on Issue { number title state url createdAt updatedAt author { login avatarUrl __typename }
                 repository { nameWithOwner } labels(first: 20) { nodes { name color } }
                 assignees(first: 10) { nodes { login } } }
-              ... on PullRequest { number title state isDraft url createdAt updatedAt author { login __typename }
+              ... on PullRequest { number title state isDraft url createdAt updatedAt author { login avatarUrl __typename }
                 repository { nameWithOwner } labels(first: 20) { nodes { name color } }
                 assignees(first: 10) { nodes { login } } }
             }
@@ -126,8 +126,11 @@ struct Content {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Author {
     login: String,
+    #[serde(default)]
+    avatar_url: Option<String>,
     #[serde(rename = "__typename")]
     typename: String,
 }
@@ -262,6 +265,7 @@ fn entry(connector: &GitHubConnector, me: &str, card: Card, position: Option<u32
             state,
             url: content.url.unwrap_or_default(),
             author_is_bot: content.author.as_ref().is_some_and(|author| author.typename == "Bot"),
+            author_avatar: content.author.as_ref().and_then(|author| author.avatar_url.clone()),
             author: content.author.map(|author| author.login),
             created_at: content.created_at.as_deref().and_then(Timestamp::parse),
             updated_at: content

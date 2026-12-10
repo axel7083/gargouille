@@ -122,6 +122,8 @@ fn start_with(dir: &TempDir, providers: &Path, provider: &Arc<Provider>, keys: &
         tokens: Arc::clone(keys) as Arc<dyn TokenStore>,
         poll_interval: Duration::from_secs(3600),
         git: crate::GitOptions::new(dir.0.join("data")),
+        avatars: dir.0.join("avatars"),
+        pictures: Arc::new(super::Offline),
     })
     .unwrap()
 }
@@ -302,6 +304,8 @@ fn a_providers_file_is_checked_at_start_and_its_unknown_keys_are_warnings() {
         tokens: keys,
         poll_interval: Duration::from_secs(3600),
         git: crate::GitOptions::new(dir.0.join("data")),
+        avatars: dir.0.join("avatars"),
+        pictures: Arc::new(super::Offline),
     };
     assert!(Engine::start(options).is_err(), "no version, no fallback");
 }

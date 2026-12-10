@@ -58,6 +58,7 @@ fn comment(n: usize, body: &str) -> Comment {
         author_is_bot: false,
         body: body.to_owned(),
         at: Timestamp(1_000 + i64::try_from(n).unwrap()),
+        avatar: None,
     }
 }
 

@@ -120,6 +120,8 @@ fn engine(dir: &TempDir, flags: &[&str], provider: Option<&str>) -> (Engine, Arc
         tokens: keys as Arc<dyn TokenStore>,
         poll_interval: Duration::from_secs(3600),
         git: crate::GitOptions::new(dir.0.join("data")),
+        avatars: dir.0.join("avatars"),
+        pictures: Arc::new(super::Offline),
     })
     .unwrap();
     (engine, listing)

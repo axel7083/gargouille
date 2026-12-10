@@ -17,6 +17,7 @@ CREATE TABLE items (
   url            TEXT NOT NULL,
   author         TEXT,
   author_is_bot  INTEGER NOT NULL DEFAULT 0 CHECK (author_is_bot IN (0,1)),
+  author_avatar  TEXT,                          -- the author's picture (a URL), where the source keeps it
   created_at     INTEGER,
   updated_at     INTEGER NOT NULL,              -- source's update time: re-briefs, "comes back after done"
   ext            TEXT CHECK (ext IS NULL OR json_valid(ext)),  -- what only this kind reads; small

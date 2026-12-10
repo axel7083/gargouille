@@ -49,6 +49,8 @@ fn start(dir: &TempDir, script: &Arc<Script>, provider: &Arc<Provider>) -> Engin
         tokens: keys as Arc<dyn TokenStore>,
         poll_interval: std::time::Duration::from_secs(3600),
         git: crate::GitOptions::new(dir.0.join("data")),
+        avatars: dir.0.join("avatars"),
+        pictures: Arc::new(super::Offline),
     })
     .unwrap()
 }
@@ -484,6 +486,7 @@ fn a_model_brief_can_move_its_item_out_of_needs_you() {
             at: None,
             mine: true,
             outdated: false,
+            avatar: None,
         }]
         .into(),
     )];
@@ -904,6 +907,7 @@ fn an_approval_a_push_made_out_of_date_is_briefed() {
             at: None,
             mine: true,
             outdated: true,
+            avatar: None,
         }]
         .into(),
     )];

@@ -252,6 +252,7 @@ mod tests {
             at: None,
             mine,
             outdated,
+            avatar: None,
         }
     }
 

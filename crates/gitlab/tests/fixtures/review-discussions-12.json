@@ -1,6 +1,6 @@
 [{"id":"d1","individual_note":true,"notes":[{"id":1,"type":null,"system":false,"body":"Looks good overall.","author":{"username":"ada"},"created_at":"2026-12-03T10:00:00Z"}]},
  {"id":"d2","individual_note":false,"notes":[
-   {"id":2,"type":"DiffNote","system":false,"resolvable":true,"resolved":false,"body":"Why `u8`?","author":{"username":"ada"},"created_at":"2026-12-03T13:05:00Z",
+   {"id":2,"type":"DiffNote","system":false,"resolvable":true,"resolved":false,"body":"Why `u8`?","author":{"username":"ada","avatar_url":"https://gitlab.example.com/uploads/-/system/user/avatar/9/avatar.png"},"created_at":"2026-12-03T13:05:00Z",
     "position":{"base_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","start_sha":"cccccccccccccccccccccccccccccccccccccccc","head_sha":"2222222222222222222222222222222222222222","old_path":"src/lib.rs","new_path":"src/lib.rs","position_type":"text","old_line":null,"new_line":3,
                 "line_range":{"start":{"type":"new","old_line":null,"new_line":2},"end":{"type":"new","old_line":null,"new_line":3}}}},
    {"id":3,"type":"DiffNote","system":false,"body":"Because.","author":{"username":"renovate-bot","bot":true},"created_at":"2026-12-03T15:49:00Z"},

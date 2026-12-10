@@ -6,6 +6,9 @@
 //! is never fetched, HTML is the text written, an item it names is a live chip. Nothing in it is
 //! followed or run.
 
+use std::path::Path;
+use std::sync::Arc;
+
 use gargouille_engine::{CommentFold, Engine};
 use gargouille_model::{
     ApprovalRule, ApprovalRuleKind, ChangeSize, Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemRef,
@@ -29,6 +32,15 @@ const DESCRIPTION_LINES: usize = 40;
 
 /// The lines of a comment shown (blank ones aside); the rest is in the browser.
 const COMMENT_LINES: usize = 20;
+
+/// The local files of the pictures kept, by the URL their source names
+/// ([`ItemView::avatars`](gargouille_engine::ItemView::avatars)).
+pub(crate) type Avatars = std::collections::HashMap<String, std::path::PathBuf>;
+
+/// The local file of the picture at `url`, once kept: what an avatar takes.
+pub(crate) fn avatar(url: Option<&str>, avatars: &Avatars) -> Option<Arc<Path>> {
+    avatars.get(url?).map(|path| Arc::from(path.as_path()))
+}
 
 /// A section, in the words and states its components take.
 #[derive(Debug, Clone, PartialEq)]
@@ -121,6 +133,8 @@ pub(crate) struct MergeShown {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ReviewShown {
     pub(crate) name: SharedString,
+    /// Their picture's local file, once kept; their initials until then (none for a rule).
+    pub(crate) avatar: Option<Arc<Path>>,
     /// Said after the name, quieter: how many approvals a rule needs.
     pub(crate) note: Option<SharedString>,
     pub(crate) state: ReviewState,
@@ -133,6 +147,8 @@ pub(crate) struct CommentShown {
     /// Its source's id: what folding or opening it names.
     pub(crate) id: String,
     pub(crate) author: SharedString,
+    /// Its author's picture's local file, once kept; their initials until then.
+    pub(crate) avatar: Option<Arc<Path>>,
     pub(crate) bot: bool,
     /// Drawn folded to one line: as the user left it, else a bot's.
     pub(crate) folded: bool,
@@ -183,6 +199,7 @@ pub(crate) fn parts(
     home: &ItemKey,
     folds: &[CommentFold],
     engine: &Engine,
+    avatars: &Avatars,
     now: Timestamp,
 ) -> Vec<Part> {
     let checks = sections.iter().find_map(|section| match section {
@@ -200,11 +217,11 @@ pub(crate) fn parts(
                 checks.iter().map(|check| check_shown(check, now)).collect(),
             )],
             Section::Merge(merge) => vec![Part::Merge(merge_shown(merge, checks, reviews))],
-            Section::Reviews(reviews) => reviews_parts(reviews).into(),
+            Section::Reviews(reviews) => reviews_parts(reviews, avatars).into(),
             Section::Discussion(comments) => vec![Part::Discussion(
                 comments
                     .iter()
-                    .map(|comment| comment_shown(comment, home, folds, now))
+                    .map(|comment| comment_shown(comment, home, folds, now, avatars))
                     .collect(),
             )],
             Section::Links(links) => vec![Part::Links(links.iter().map(|link| link_shown(link, engine)).collect())],
@@ -350,9 +367,10 @@ fn review_word(state: gargouille_model::ReviewState) -> SharedString {
     })
 }
 
-fn review_shown(review: &Review) -> ReviewShown {
+fn review_shown(review: &Review, avatars: &Avatars) -> ReviewShown {
     ReviewShown {
         name: review.reviewer.clone().into(),
+        avatar: avatar(review.avatar.as_deref(), avatars),
         note: None,
         state: review_state(review.state),
         word: review_word(review.state),
@@ -360,9 +378,15 @@ fn review_shown(review: &Review) -> ReviewShown {
 }
 
 /// `reviews` as two sections: the people, then the approval rules.
-fn reviews_parts(reviews: &Reviews) -> [Part; 2] {
+fn reviews_parts(reviews: &Reviews, avatars: &Avatars) -> [Part; 2] {
     [
-        Part::Reviews(reviews.reviewers.iter().map(review_shown).collect()),
+        Part::Reviews(
+            reviews
+                .reviewers
+                .iter()
+                .map(|review| review_shown(review, avatars))
+                .collect(),
+        ),
         Part::Rules(reviews.rules.iter().map(rule_shown).collect()),
     ]
 }
@@ -401,6 +425,7 @@ fn rule_shown(rule: &ApprovalRule) -> ReviewShown {
     };
     ReviewShown {
         name,
+        avatar: None,
         note: Some(note.into_owned().into()),
         state,
         word,
@@ -582,7 +607,13 @@ pub(crate) fn web_url(url: &str) -> Option<SharedString> {
 }
 
 /// `comment` as drawn: folded or open as the user left it (`folds`), a bot's folded otherwise.
-fn comment_shown(comment: &Comment, home: &ItemKey, folds: &[CommentFold], now: Timestamp) -> CommentShown {
+fn comment_shown(
+    comment: &Comment,
+    home: &ItemKey,
+    folds: &[CommentFold],
+    now: Timestamp,
+    avatars: &Avatars,
+) -> CommentShown {
     let folded = folds
         .iter()
         .find(|fold| fold.comment == comment.id)
@@ -590,6 +621,7 @@ fn comment_shown(comment: &Comment, home: &ItemKey, folds: &[CommentFold], now: 
     CommentShown {
         id: comment.id.clone(),
         author: comment.author.clone().into(),
+        avatar: avatar(comment.avatar.as_deref(), avatars),
         bot: comment.author_is_bot,
         folded,
         excerpt: gargouille_ui::Markdown::excerpt(&comment.body),
@@ -925,6 +957,10 @@ fn reviewer_group(id: &'static str, label: &str, prefix: &str, rows: &[ReviewSho
             row.state,
             row.word.clone(),
         );
+        let reviewer = match &row.avatar {
+            Some(avatar) => reviewer.avatar(avatar.clone()),
+            None => reviewer,
+        };
         match &row.note {
             Some(note) => reviewer.note(note.clone()),
             None => reviewer,
@@ -971,6 +1007,9 @@ pub(crate) fn render_discussion(
                     fold(fold_now, window, cx);
                 },
             );
+            if let Some(avatar) = &comment.avatar {
+                view = view.avatar(avatar.clone());
+            }
         }
         if let Some(reply) = reply.cloned() {
             let (author, body) = (comment.author.clone(), comment.body.clone());
@@ -1141,6 +1180,7 @@ mod tests {
             at: None,
             mine: false,
             outdated: false,
+            avatar: None,
         }
     }
 
@@ -1333,9 +1373,46 @@ mod tests {
         );
     }
 
+    /// A person whose picture is kept is drawn with its local file; the others with their
+    /// initials (#521).
+    #[test]
+    fn a_reviewer_and_a_comment_author_get_their_pictures_local_file() {
+        let kept = std::path::PathBuf::from("/cache/avatars/1.picture");
+        let avatars = std::collections::HashMap::from([("https://avatars.example/u/1".to_owned(), kept.clone())]);
+        let with = Review {
+            avatar: Some("https://avatars.example/u/1".into()),
+            ..review(Verdict::Approved)
+        };
+        let shown = review_shown(&with, &avatars);
+        assert_eq!(shown.avatar.as_deref(), Some(kept.as_path()));
+        let not_kept = Review {
+            avatar: Some("https://avatars.example/u/2".into()),
+            ..review(Verdict::Approved)
+        };
+        assert_eq!(
+            review_shown(&not_kept, &avatars).avatar,
+            None,
+            "initials until it is kept"
+        );
+        assert_eq!(review_shown(&review(Verdict::Approved), &avatars).avatar, None);
+
+        let home = ItemKey::issue("fake", "example.com", "acme/widget", 1);
+        let comment = Comment {
+            id: "1".into(),
+            author: "grace".into(),
+            author_is_bot: false,
+            body: "Looks good.".into(),
+            at: Timestamp(0),
+            avatar: Some("https://avatars.example/u/1".into()),
+        };
+        let shown = comment_shown(&comment, &home, &[], Timestamp(0), &avatars);
+        assert_eq!(shown.avatar.as_deref(), Some(kept.as_path()));
+    }
+
     #[test]
     fn a_bots_comment_starts_folded_until_the_user_says_otherwise() {
         let home = ItemKey::issue("fake", "example.com", "acme/widget", 1);
+        let no_avatars = Avatars::new();
         // Two of the same bot in the same second (two workflows after one push): told apart by
         // their ids.
         let said = |id: &str, author: &str, bot: bool| Comment {
@@ -1344,13 +1421,15 @@ mod tests {
             author_is_bot: bot,
             body: "**Coverage**: 87%\n\nMore below.".into(),
             at: Timestamp(1),
+            avatar: None,
         };
         let fold = |comment: &str, folded: bool| CommentFold {
             comment: comment.into(),
             folded,
         };
-        let folded =
-            |comment: &Comment, folds: &[CommentFold]| comment_shown(comment, &home, folds, Timestamp(9)).folded;
+        let folded = |comment: &Comment, folds: &[CommentFold]| {
+            comment_shown(comment, &home, folds, Timestamp(9), &no_avatars).folded
+        };
         let (bot, other_bot, person) = (
             said("11", "codecov[bot]", true),
             said("12", "codecov[bot]", true),
@@ -1366,12 +1445,12 @@ mod tests {
             "the same author's at the same time is another comment"
         );
         assert_eq!(
-            comment_shown(&bot, &home, &[], Timestamp(9)).id,
+            comment_shown(&bot, &home, &[], Timestamp(9), &no_avatars).id,
             "11",
             "what a fold names"
         );
         assert_eq!(
-            comment_shown(&bot, &home, &[], Timestamp(9)).excerpt,
+            comment_shown(&bot, &home, &[], Timestamp(9), &no_avatars).excerpt,
             "Coverage: 87%",
             "folded, its first line as plain text"
         );
@@ -1388,10 +1467,12 @@ mod tests {
                 author_is_bot: true,
                 body: format!("\n \n**bold** [link](https://example.com)\n{long}"),
                 at: Timestamp(0),
+                avatar: None,
             },
             &home,
             &[],
             Timestamp(2 * 3_600_000),
+            &std::collections::HashMap::new(),
         );
         assert!(comment.bot);
         assert_eq!(comment.time.short, "2h");
@@ -1557,7 +1638,7 @@ mod tests {
             (named.name.as_ref(), named.note.as_deref()),
             ("Security", Some("1 of 2 approved"))
         );
-        let person = review_shown(&review(Verdict::Requested));
+        let person = review_shown(&review(Verdict::Requested), &Avatars::new());
         assert_eq!(
             (person.name.as_ref(), person.note.as_deref(), person.word.as_ref()),
             ("grace", None, "requested"),
@@ -1571,7 +1652,7 @@ mod tests {
             vec![review(Verdict::Approved)],
             vec![rule(ApprovalRuleKind::AnyApprover, 1, 0, false)],
         );
-        let [people, rules] = reviews_parts(&reviews);
+        let [people, rules] = reviews_parts(&reviews, &Avatars::new());
         assert!(
             matches!(&people, Part::Reviews(people) if people.len() == 1),
             "{people:?}"

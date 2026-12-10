@@ -100,6 +100,10 @@ fn a_jql_feed_reads_every_cloud_page_and_knows_what_is_mine() {
     assert_eq!(first.item_type, ItemType::Ticket);
     assert_eq!(first.url, "https://acme.atlassian.net/browse/OCPBUGS-12");
     assert_eq!(
+        first.author_avatar.as_deref(),
+        Some("https://avatar-management--avatars.us-west-2.prod.public.atl-paas.net/r-1/48")
+    );
+    assert_eq!(
         first.updated_at,
         Timestamp::parse("2026-11-30T09:00:00Z").unwrap(),
         "+0100 read as an offset"
@@ -228,6 +232,11 @@ fn a_ticket_has_its_description_facts_links_and_comments() {
     assert_eq!(
         (comments[0].author.as_str(), comments[0].body.as_str()),
         ("Rae", "Seen on 4.18.")
+    );
+    assert_eq!(
+        comments[0].avatar.as_deref(),
+        Some("https://acme.atlassian.net/secure/useravatar?ownerId=r-1"),
+        "the 48×48 picture"
     );
     let comments: Vec<_> = comments
         .iter()
@@ -454,6 +463,7 @@ fn a_ticket_is_commented_on_with_an_account_only() {
         updated_at: Timestamp(0),
         labels: Vec::new(),
         ext: None,
+        author_avatar: None,
     };
     let (signed_in, _) = connector(Api::Cloud, true);
     assert_eq!(
@@ -556,6 +566,7 @@ fn a_ticket_moves_along_the_transitions_its_details_carry() {
         updated_at: Timestamp(0),
         labels: Vec::new(),
         ext: None,
+        author_avatar: None,
     };
     let sections = [Section::Transitions(vec![Transition {
         id: "21".into(),
@@ -1109,4 +1120,24 @@ fn a_connections_default_views_query_the_users_open_and_reported_issues() {
             "reporter = currentUser() ORDER BY updated DESC",
         ]
     );
+}
+
+/// A site's own pictures are read with the token; Atlassian's avatar host's without.
+#[test]
+fn a_picture_goes_through_the_connection_only_on_its_own_host() {
+    let (connector, read) = connector(Api::Server, true);
+    read.on(Method::Get, "/secure/useravatar?ownerId=rae", ok("png", &[]));
+    let picture = connector
+        .picture("https://issues.example.com/secure/useravatar?ownerId=rae", None)
+        .expect("its own host");
+    assert_eq!(block_on(picture).unwrap().body, b"png");
+    assert!(
+        connector
+            .picture(
+                "https://avatar-management--avatars.us-west-2.prod.public.atl-paas.net/r-1/48",
+                None
+            )
+            .is_none()
+    );
+    assert_eq!(read.sent().len(), 1);
 }

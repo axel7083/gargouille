@@ -75,6 +75,45 @@ struct Script {
     changes: Mutex<Option<gargouille_model::Changes>>,
     /// Each read of changes: the item, the range.
     changes_read: Mutex<Vec<(ItemKey, gargouille_model::ChangeRange)>>,
+    /// What the hosts of people's pictures answer (read without credentials).
+    pictures: Arc<gargouille_source::replay::Replay>,
+}
+
+/// Reaches the hosts of people's pictures: their recorded answers, whatever the host; never
+/// with credentials.
+struct Pictures(Arc<gargouille_source::replay::Replay>);
+
+impl gargouille_llm::Connect for Pictures {
+    fn connect(
+        &self,
+        _url: &str,
+        authorization: Option<gargouille_source::http::Authorization>,
+    ) -> gargouille_source::Result<Box<dyn gargouille_source::http::Transport>> {
+        assert!(authorization.is_none(), "a picture is read without credentials");
+        Ok(Box::new(Pictures(Arc::clone(&self.0))))
+    }
+}
+
+impl gargouille_source::http::Transport for Pictures {
+    fn send(
+        &self,
+        request: gargouille_source::http::Request,
+    ) -> BoxFuture<'_, gargouille_source::Result<gargouille_source::http::Response>> {
+        self.0.send(request)
+    }
+}
+
+/// No network: what an engine whose tests show no picture reaches them with.
+struct Offline;
+
+impl gargouille_llm::Connect for Offline {
+    fn connect(
+        &self,
+        _url: &str,
+        _authorization: Option<gargouille_source::http::Authorization>,
+    ) -> gargouille_source::Result<Box<dyn gargouille_source::http::Transport>> {
+        Err(SourceError::Unreachable("no network in tests".to_owned()))
+    }
 }
 
 /// What a poll reports (each part's entries, and whether they are the whole feed), then its
@@ -400,6 +439,7 @@ fn entry(number: u64, reason: Reason, updated_at: Timestamp) -> FeedEntry {
             updated_at,
             labels: Vec::new(),
             ext: None,
+            author_avatar: None,
         },
         thread: Some(format!("thread-{number}")),
         reason: Some(reason),
@@ -504,6 +544,8 @@ fn start_with_tokens(
         tokens: Arc::new(tokens),
         poll_interval: Duration::from_secs(3600),
         git: crate::GitOptions::new(dir.0.join("data")),
+        avatars: dir.0.join("avatars"),
+        pictures: Arc::new(Pictures(Arc::clone(&script.pictures))),
     })
     .unwrap()
 }
@@ -1606,6 +1648,75 @@ fn an_item_view_has_its_row_details_and_actions() {
         Some([gargouille_model::Section::Facts(_)])
     ));
     assert!(futures::executor::block_on(engine.item(key(9))).unwrap().is_none());
+}
+
+/// The pictures of an opened item's people are read in the background, kept on disk, and its
+/// view gives their files (#521); a change says when they are there.
+#[test]
+fn an_opened_items_people_pictures_are_kept_and_given_to_its_view() {
+    use gargouille_model::{Comment, Review, ReviewState, Section};
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let mut first = entry(1, Reason::ReviewRequested, Timestamp(100));
+    first.item.author_avatar = Some("https://avatars.example.com/u/1".into());
+    script.polls.lock().unwrap().push_back(Ok(poll(vec![first], "e1")));
+    *script.details_always.lock().unwrap() = Some(vec![
+        Section::Reviews(gargouille_model::Reviews {
+            reviewers: vec![Review {
+                reviewer: "ada".into(),
+                state: ReviewState::Approved,
+                body: None,
+                at: None,
+                mine: false,
+                outdated: false,
+                avatar: Some("https://avatars.example.com/u/2".into()),
+            }],
+            rules: Vec::new(),
+        }),
+        Section::Discussion(vec![Comment {
+            id: "1".into(),
+            author: "grace".into(),
+            author_is_bot: false,
+            body: "Looks good.".into(),
+            at: Timestamp(100),
+            avatar: Some("https://avatars.example.com/u/1".into()),
+        }]),
+    ]);
+    let png = |tag: &str| gargouille_source::http::Response {
+        status: 200,
+        headers: Vec::new(),
+        body: [b"\x89PNG\r\n\x1a\n".as_slice(), tag.as_bytes()].concat(),
+    };
+    script
+        .pictures
+        .on(gargouille_source::http::Method::Get, "/u/1", png("1"))
+        .on(gargouille_source::http::Method::Get, "/u/2", png("2"));
+    let engine = start_idle(&dir, &script);
+    futures::executor::block_on(engine.sync_once()).unwrap();
+    let view = futures::executor::block_on(engine.item(key(1))).unwrap().unwrap();
+    assert!(view.avatars.is_empty(), "nothing read before the item is opened");
+
+    let mut changes = engine.changes();
+    futures::executor::block_on(engine.refresh_details(key(1))).unwrap();
+    let avatars = loop {
+        let commit = futures::executor::block_on(changes.recv()).unwrap();
+        if commit
+            .changes
+            .iter()
+            .any(|change| change.entity == crate::Changed::Avatars && change.key == key(1).to_string())
+        {
+            break futures::executor::block_on(engine.item(key(1)))
+                .unwrap()
+                .unwrap()
+                .avatars;
+        }
+    };
+
+    assert_eq!(avatars.len(), 2, "each person's once");
+    let author = &avatars["https://avatars.example.com/u/1"];
+    assert!(author.starts_with(dir.0.join("avatars")));
+    assert!(std::fs::read(author).unwrap().ends_with(b"1"));
+    assert_eq!(script.pictures.sent().len(), 2, "each picture read once");
 }
 
 #[test]

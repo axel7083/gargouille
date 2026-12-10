@@ -195,6 +195,8 @@ struct Shown {
     url: Option<SharedString>,
     /// Who opened it, and what it wants.
     byline: Option<SharedString>,
+    /// Who opened it, with their picture's local file once kept: their avatar starts the byline.
+    author: Option<(SharedString, Option<std::sync::Arc<std::path::Path>>)>,
     created: Option<TimeShown>,
     labels: Vec<(SharedString, Hsla)>,
     done: bool,
@@ -328,7 +330,7 @@ impl Shown {
             name: &name,
         };
         let actions = actions::shown(&view.actions, sections, &context);
-        let mut parts = sections::parts(sections, &item.key, &view.folds, engine, now);
+        let mut parts = sections::parts(sections, &item.key, &view.folds, engine, &view.avatars, now);
         menus(&mut parts, &view.actions, sections, &reference);
         Self {
             brief: BriefShown::new(view, &actions, now),
@@ -349,6 +351,12 @@ impl Shown {
             state_word: text(&format!("state.{}", item.state.as_str())),
             url: sections::web_url(&item.url),
             byline: byline(item.author.as_deref(), sections),
+            author: item.author.as_ref().map(|author| {
+                (
+                    SharedString::from(author.clone()),
+                    sections::avatar(item.author_avatar.as_deref(), &view.avatars),
+                )
+            }),
             created: item.created_at.map(|at| TimeShown::new(at, now)),
             labels: item
                 .labels
@@ -1400,6 +1408,9 @@ impl ItemPanel {
         }
         if let Some(byline) = render_byline(shown) {
             header = header.byline(byline);
+        }
+        if let Some((name, picture)) = &shown.author {
+            header = header.author(name.clone(), picture.clone());
         }
         for (index, (name, color)) in shown.labels.iter().enumerate() {
             // A label longer than the line is cut at its edge (#452). Stopgap: remove once

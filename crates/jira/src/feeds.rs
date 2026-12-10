@@ -244,6 +244,7 @@ pub(crate) fn item(connector: &JiraConnector, issue: api::Issue) -> Item {
         item_type: ItemType::Ticket,
         title: fields.summary,
         state,
+        author_avatar: fields.reporter.as_ref().and_then(api::User::avatar),
         author: fields.reporter.map(|reporter| reporter.display_name),
         author_is_bot: false,
         created_at: fields.created.as_deref().and_then(time),

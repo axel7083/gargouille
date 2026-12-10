@@ -272,6 +272,7 @@ fn item(
             updated_at: notified_at,
             labels: Vec::new(),
             ext: None,
+            author_avatar: None,
         };
     };
     subject_item(connector, key, item_type, subject, notified_at)
@@ -304,6 +305,7 @@ pub(crate) fn subject_item(
         url: subject.html_url.clone(),
         author: subject.user.as_ref().map(|user| user.login.clone()),
         author_is_bot: subject.user.as_ref().is_some_and(api::User::is_bot),
+        author_avatar: subject.user.as_ref().and_then(|user| user.avatar_url.clone()),
         created_at: subject.created_at.as_deref().and_then(Timestamp::parse),
         // The later of the two: a new comment moves the notification, an edit the subject.
         updated_at: Timestamp::parse(&subject.updated_at).map_or(notified_at, |at| at.max(notified_at)),

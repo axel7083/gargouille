@@ -242,6 +242,7 @@ pub(crate) fn item(connector: &GitLabConnector, item_type: ItemType, project: &s
         url: target.web_url,
         author: target.author.as_ref().map(|author| author.username.clone()),
         author_is_bot: target.author.as_ref().is_some_and(|author| author.bot),
+        author_avatar: target.author.as_ref().and_then(|author| author.avatar_url.clone()),
         created_at: target.created_at.as_deref().and_then(Timestamp::parse),
         updated_at,
         labels: target

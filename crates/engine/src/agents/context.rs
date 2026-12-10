@@ -490,6 +490,7 @@ mod tests {
                 color: None,
             }],
             ext: None,
+            author_avatar: None,
         }
     }
 
@@ -522,6 +523,7 @@ mod tests {
                     at: None,
                     mine: false,
                     outdated: false,
+                    avatar: None,
                 }]
                 .into(),
             ),
@@ -589,6 +591,7 @@ mod tests {
                 author_is_bot: n == 0,
                 body: "é".repeat(MAX_COMMENT_BYTES),
                 at: Timestamp(n),
+                avatar: None,
             })
             .collect();
         let sections = [

@@ -422,6 +422,7 @@ fn reviews(reviews: &[(&str, ReviewState, bool, bool)]) -> Fetched<Vec<Section>>
                     at: None,
                     mine,
                     outdated,
+                    avatar: None,
                 })
                 .collect::<Vec<_>>()
                 .into(),

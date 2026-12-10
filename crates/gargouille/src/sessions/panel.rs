@@ -29,6 +29,7 @@ use super::details::{context_said, cost_said};
 use super::push::open_push;
 use super::{OpenSession, SessionAction, act, agent_state, explain};
 use crate::inbox::OpenItem;
+use crate::item::ItemPanel;
 use crate::state::{Bridge, SessionModel};
 use crate::text;
 
@@ -92,6 +93,8 @@ pub struct SessionPanel {
     background: Entity<SessionBackground>,
     /// The last push the user asked for, done.
     pushed: Option<gargouille_model::agent::Pushed>,
+    /// In an item's tab: its brief changing, the row leading the conversation changes.
+    brief_changes: Option<Subscription>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -174,6 +177,7 @@ impl SessionPanel {
             panel: cx.entity().downgrade(),
             bodies: HashMap::new(),
             refused: HashMap::new(),
+            brief: None,
         });
         let mut panel = Self {
             engine,
@@ -205,6 +209,7 @@ impl SessionPanel {
             changes,
             background,
             pushed: None,
+            brief_changes: None,
             subscriptions,
         };
         panel.model_changed(window, cx);
@@ -422,7 +427,23 @@ impl SessionPanel {
             panel: self.context.panel.clone(),
             bodies: self.bodies.clone(),
             refused: self.refused.clone(),
+            brief: self.context.brief.clone(),
         }
+    }
+
+    /// In the tab of the item it is about: the brief `item` shows leads the conversation, a row
+    /// before the turns that scrolls with them.
+    pub fn lead_with_brief(&mut self, item: Entity<ItemPanel>, cx: &mut Context<Self>) {
+        self.brief_changes = Some(cx.observe(&item, |panel, item, cx| {
+            if ItemPanel::brief_drawn(&item, cx) != conversation::led_by(&panel.rows) {
+                panel.rebuild_rows(cx);
+            }
+        }));
+        self.context = Rc::new(conversation::Context {
+            brief: Some(item),
+            ..self.context_now()
+        });
+        self.rebuild_rows(cx);
     }
 
     /// A body read or an answer refused: the rows draw it, at their new height.
@@ -441,6 +462,12 @@ impl SessionPanel {
             running,
             &self.forms,
         );
+        let drawn = self
+            .context
+            .brief
+            .as_ref()
+            .and_then(|item| ItemPanel::brief_drawn(item, cx));
+        let rows = conversation::lead(rows, drawn);
         let first_seq = model.entries().first().map(|entry| entry.seq);
         let prepended = matches!((self.first_seq, first_seq), (Some(was), Some(now)) if now < was);
         self.first_seq = first_seq;

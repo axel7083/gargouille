@@ -149,6 +149,17 @@ struct ItemTab {
     _sessions: Subscription,
 }
 
+impl ItemTab {
+    /// Shows `conversation` in the column, the item's brief leading it.
+    fn show(&mut self, conversation: Conversation, cx: &mut App) {
+        let item = self.panel.clone();
+        conversation
+            .panel
+            .update(cx, |panel, cx| panel.lead_with_brief(item, cx));
+        self.conversation = Some(conversation);
+    }
+}
+
 /// An open session: its conversation, the item it is about in the margin.
 struct SessionTab {
     conversation: Conversation,
@@ -706,7 +717,7 @@ impl Shell {
         if free {
             let conversation = self.conversation(latest, None, window, cx);
             if let Some(tab) = self.item_tab(key) {
-                tab.conversation = Some(conversation);
+                tab.show(conversation, cx);
             }
             cx.notify();
         }
@@ -816,7 +827,7 @@ impl Shell {
         if self.item_tab(&item).is_some_and(|tab| tab.conversation.is_none()) {
             let conversation = self.conversation(key, None, window, cx);
             if let Some(tab) = self.item_tab(&item) {
-                tab.conversation = Some(conversation);
+                tab.show(conversation, cx);
             }
             self.follow_active(cx);
         }
@@ -927,7 +938,7 @@ impl Shell {
         {
             let conversation = self.conversation(key, started, window, cx);
             if let Some(tab) = self.item_tab(item) {
-                tab.conversation = Some(conversation);
+                tab.show(conversation, cx);
             }
             if let Some(first) = first {
                 self.send_first(item, first, window, cx);
@@ -1280,21 +1291,7 @@ impl Shell {
                     head = head.part(SourceMark::new("head-source", source), place.to_owned());
                 }
                 let name: SharedString = engine.reference(key).into();
-                let column = match &tab.conversation {
-                    Some(conversation) => conversation.panel.clone().into_any_element(),
-                    None => self.render_start(tab, cx).into_any_element(),
-                };
-                // Its brief, when the model wrote one, on top of the conversation.
-                let column = match ItemPanel::brief(&tab.panel, cx) {
-                    Some(brief) => div()
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .child(div().flex_shrink_0().pt(Space::Md).child(brief))
-                        .child(div().flex_1().min_h_0().child(column))
-                        .into_any_element(),
-                    None => column,
-                };
+                let column = self.render_item_column(tab, cx);
                 let mut first = vec![Listed {
                     key: key.clone(),
                     relation: None,
@@ -1479,9 +1476,29 @@ impl Shell {
         }
     }
 
+    /// An item tab's column: its conversation, or where one starts. Its brief, when the model
+    /// wrote one, leads the timeline: the conversation's first row, or above where it starts,
+    /// scrolling with it.
+    fn render_item_column(&self, tab: &ItemTab, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        match &tab.conversation {
+            Some(conversation) => conversation.panel.clone().into_any_element(),
+            None => div()
+                .id("item-timeline")
+                .size_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .children(
+                    ItemPanel::brief(&tab.panel, cx).map(|brief| div().flex_shrink_0().pt(Space::Md).child(brief)),
+                )
+                .child(self.render_start(tab, cx).h_auto().flex_grow(1.).flex_shrink_0())
+                .into_any_element(),
+        }
+    }
+
     /// Where an item's conversation starts: the composer in the middle of the column, what the
     /// agent reads above it (each removable), things to ask under it.
-    fn render_start(&self, tab: &ItemTab, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_start(&self, tab: &ItemTab, cx: &mut Context<Self>) -> ConversationStart {
         let engine = Arc::clone(self.bridge.read(cx).engine());
         let name = engine.reference(&tab.key);
         let agent = self.default_agent(cx);

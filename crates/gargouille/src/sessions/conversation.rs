@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 
 use super::panel::SessionPanel;
+use crate::item::ItemPanel;
 use crate::text;
 
 /// One row of a conversation.
@@ -74,6 +75,9 @@ pub(crate) enum ConvRow {
     },
     /// The conversation was compacted.
     Compaction { seq: i64, text: SharedString },
+    /// The brief of the item the conversation is about: its id and how many actions it suggests
+    /// (what its height depends on). The card is the item panel's, drawn as it is now.
+    Brief { id: i64, actions: usize },
     /// The agent works.
     Working,
 }
@@ -174,6 +178,24 @@ pub(crate) fn rows(
         }
     }
     rows
+}
+
+/// `rows` led by the brief `drawn` (its id, how many actions it suggests), when there is one:
+/// before the turns, after the marker of earlier ones.
+pub(crate) fn lead(mut rows: Vec<ConvRow>, drawn: Option<(i64, usize)>) -> Vec<ConvRow> {
+    if let Some((id, actions)) = drawn {
+        let at = usize::from(matches!(rows.first(), Some(ConvRow::Earlier { .. })));
+        rows.insert(at, ConvRow::Brief { id, actions });
+    }
+    rows
+}
+
+/// The brief leading `rows`, as [`lead`] put it.
+pub(crate) fn led_by(rows: &[ConvRow]) -> Option<(i64, usize)> {
+    rows.iter().take(2).find_map(|row| match row {
+        ConvRow::Brief { id, actions } => Some((*id, *actions)),
+        _ => None,
+    })
 }
 
 /// The row of `entry`, one that is not a step of a trace.
@@ -338,12 +360,13 @@ pub(crate) fn splice(old: &[ConvRow], new: &[ConvRow]) -> Option<(std::ops::Rang
 }
 
 /// Where the reader at `top` of `old` is in `new`, rows having come before: on the same row, as
-/// far into it (on the first row held when they were on the marker above it). `None` when no
-/// row they saw is in `new`.
+/// far into it (on the first entry held when they were on the marker or the brief above it, which
+/// stay on top). `None` when no row they saw is in `new`.
 pub(crate) fn kept_place(old: &[ConvRow], new: &[ConvRow], top: ListOffset) -> Option<ListOffset> {
-    let on_marker = matches!(old.get(top.item_ix), Some(ConvRow::Earlier { .. }));
-    let (from, offset_in_item) = if on_marker {
-        (top.item_ix + 1, Pixels::ZERO)
+    let on_top = |row: &ConvRow| matches!(row, ConvRow::Earlier { .. } | ConvRow::Brief { .. });
+    let (from, offset_in_item) = if old.get(top.item_ix).is_some_and(on_top) {
+        let held = old.iter().skip(top.item_ix).take_while(|row| on_top(row)).count();
+        (top.item_ix + held, Pixels::ZERO)
     } else {
         (top.item_ix, top.offset_in_item)
     };
@@ -366,6 +389,8 @@ pub(crate) struct Context {
     pub(crate) bodies: HashMap<i64, ToolCallContent>,
     /// What answering a request said went wrong, by request.
     pub(crate) refused: HashMap<RequestId, SharedString>,
+    /// The item panel whose brief leads the conversation, in an item's tab.
+    pub(crate) brief: Option<Entity<ItemPanel>>,
 }
 
 /// Draws `row`.
@@ -448,6 +473,10 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
         ConvRow::Compaction { seq, text: said } => {
             Marker::divider(entry_id("compaction", *seq), said.clone()).into_any_element()
         }
+        ConvRow::Brief { .. } => match context.brief.as_ref().and_then(|panel| ItemPanel::brief(panel, cx)) {
+            Some(card) => card.into_any_element(),
+            None => gpui_kit::div().into_any_element(),
+        },
         ConvRow::Working => Marker::working("session-working", text("session.working")).into_any_element(),
     }
 }
@@ -663,6 +692,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_brief_leads_the_turns_after_the_earlier_marker() {
+        let entries = [
+            message(4, MessageRole::User, "hi"),
+            message(5, MessageRole::Agent, "hello"),
+        ];
+        let led = lead(rows(&entries, false, false, false, &HashMap::new()), Some((7, 2)));
+        assert_eq!(led[0], ConvRow::Brief { id: 7, actions: 2 });
+        assert_eq!(led.len(), 3);
+        assert_eq!(led_by(&led), Some((7, 2)));
+        // Earlier entries to read: the marker stays first, at the top.
+        let led = lead(rows(&entries, true, false, false, &HashMap::new()), Some((7, 0)));
+        assert!(matches!(led[0], ConvRow::Earlier { .. }));
+        assert_eq!(led[1], ConvRow::Brief { id: 7, actions: 0 });
+        // No brief: the rows as they were.
+        let plain = rows(&entries, false, false, false, &HashMap::new());
+        assert_eq!(lead(plain.clone(), None), plain);
+        assert_eq!(led_by(&plain), None);
+        // A new brief replaces only its row.
+        let (old, new) = (lead(plain.clone(), Some((7, 0))), lead(plain, Some((8, 1))));
+        assert_eq!(splice(&old, &new), Some((0..1, 1)));
+    }
+
     fn message(seq: i64, role: MessageRole, said: &str) -> TranscriptEntry {
         entry(
             seq,
@@ -780,6 +832,41 @@ mod tests {
         );
         let same = std::slice::from_ref(&a);
         assert_eq!(splice(same, same), None);
+    }
+
+    #[test]
+    fn earlier_rows_keep_the_readers_place_past_the_brief() {
+        let user = |seq| ConvRow::User {
+            seq,
+            text: "a".into(),
+            links: Vec::new(),
+        };
+        let brief = Some((7, 1));
+        let old = lead(vec![ConvRow::Earlier { loading: false }, user(10), user(11)], brief);
+        let at = |item_ix, offset: f32| ListOffset {
+            item_ix,
+            offset_in_item: Pixels::from(offset),
+        };
+        // More to load still, then none: either way the reader stays on the first message held.
+        let more = lead(
+            vec![
+                ConvRow::Earlier { loading: false },
+                user(1),
+                user(2),
+                user(10),
+                user(11),
+            ],
+            brief,
+        );
+        assert_eq!(kept_place(&old, &more, at(0, 4.)), Some(at(4, 0.)), "from the marker");
+        assert_eq!(kept_place(&old, &more, at(1, 4.)), Some(at(4, 0.)), "from the brief");
+        let all = lead(vec![user(1), user(2), user(10), user(11)], brief);
+        assert_eq!(kept_place(&old, &all, at(0, 4.)), Some(at(3, 0.)));
+        assert_eq!(
+            kept_place(&old, &all, at(2, 7.)),
+            Some(at(3, 7.)),
+            "on a message: as far in"
+        );
     }
 
     #[test]

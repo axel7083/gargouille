@@ -175,3 +175,30 @@ fn a_connection_without_an_account_has_no_default_views() {
     let engine = start(&dir, &Arc::new(Script::default()), &sources, Duration::from_secs(3600));
     assert_eq!(views(&engine).len(), 3, "the built-in views only: no one is \"me\"");
 }
+
+/// A feed of the user's whose id is a default view's (`<connection>/<view>`, written by hand)
+/// stays theirs: the default is left out, and the feed is neither paced nor hideable as one.
+#[test]
+fn a_feed_of_the_users_with_a_default_views_id_stays_theirs() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let sources = format!(
+        "{CONNECTION}\n[[feed]]\nid = \"fake/mine\"\nconnection = \"fake\"\nkind = \"search\"\nname = \"Mine, by hand\"\n"
+    );
+    let engine = start(&dir, &script, &sources, Duration::from_secs(60));
+
+    assert_eq!(
+        views(&engine)[3..],
+        [
+            (
+                ViewId::List("fake/reviews".into()),
+                Some("To review".into()),
+                Some("reviews")
+            ),
+            (ViewId::List("fake/mine".into()), Some("Mine, by hand".into()), None),
+        ]
+    );
+    block_on(engine.sync_once()).unwrap();
+    let next = engine.status().borrow().feeds["fake/mine"].next_poll_at.unwrap();
+    assert!(next.0 < Timestamp::now().0 + 2 * 60_000, "read at the poll interval");
+}

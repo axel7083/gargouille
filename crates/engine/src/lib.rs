@@ -359,6 +359,8 @@ pub(crate) struct Shared {
     /// The source kinds this build knows.
     kinds: Vec<Arc<dyn SourceKind>>,
     sources: SourcesConfig,
+    /// The feeds of the connections' default views the engine added to `sources`, by id.
+    default_views: HashMap<String, &'static gargouille_source::DefaultView>,
     agents: AgentsConfig,
     /// `providers.toml`.
     providers: PathBuf,
@@ -462,19 +464,10 @@ impl Shared {
         kind.feed_kinds().iter().find(|known| known.id == feed.kind)
     }
 
-    /// The default view `feed` reads, when it is one of its connection's
-    /// ([`SourcesConfig::with_default_views`]).
+    /// The default view `feed` reads, when the engine created it for its connection
+    /// ([`SourcesConfig::add_default_views`]).
     fn default_view(&self, feed: &gargouille_source::FeedConfig) -> Option<&'static gargouille_source::DefaultView> {
-        let view = feed.id.strip_prefix(&format!("{}/", feed.connection))?;
-        let connection = self
-            .sources
-            .connections
-            .iter()
-            .find(|connection| connection.id == feed.connection)?;
-        let kind = self.kinds.iter().find(|kind| kind.id() == connection.kind)?;
-        kind.default_views()
-            .iter()
-            .find(|default| default.id == view && default.feed == feed.kind)
+        self.default_views.get(&feed.id).copied()
     }
 
     /// The ids of the event feeds ([`FeedKind::event`](gargouille_source::FeedKind::event)):
@@ -562,9 +555,12 @@ impl Engine {
         for warning in &config_warnings {
             tracing::warn!("{warning}");
         }
+        let mut sources = options.sources;
+        let default_views = sources.add_default_views(&options.kinds);
         let shared = Arc::new(Shared {
             store,
-            sources: options.sources.with_default_views(&options.kinds),
+            sources,
+            default_views,
             agents: options.agents,
             providers: options.providers,
             llm: options.llm,

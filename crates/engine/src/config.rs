@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -135,13 +135,17 @@ impl SourcesConfig {
         warnings
     }
 
-    /// With each connection's default views ([`SourceKind::default_views`], #420): for each
+    /// Adds each connection's default views ([`SourceKind::default_views`], #420): for each
     /// connection with an account, the list feed of each view it did not hide (`hidden_views`),
     /// id `<connection>/<view>`, before the feeds configured. A view whose id a configured feed
-    /// takes is left out; a connection without an account has none (no one is "me").
-    #[must_use]
-    pub fn with_default_views(mut self, kinds: &[Arc<dyn SourceKind>]) -> Self {
+    /// takes is left out (that feed stays the user's); a connection without an account has none
+    /// (no one is "me"). The feeds added, by id, with their view.
+    pub fn add_default_views(
+        &mut self,
+        kinds: &[Arc<dyn SourceKind>],
+    ) -> HashMap<String, &'static gargouille_source::DefaultView> {
         let taken: HashSet<String> = self.feeds.iter().map(|feed| feed.id.clone()).collect();
+        let mut added = HashMap::new();
         let mut defaults: Vec<FeedConfig> = Vec::new();
         for connection in &self.connections {
             if connection.auth == gargouille_source::Auth::None {
@@ -150,17 +154,18 @@ impl SourcesConfig {
             let Some(kind) = kinds.iter().find(|kind| kind.id() == connection.kind) else {
                 continue;
             };
-            defaults.extend(
-                kind.default_views()
-                    .iter()
-                    .filter(|view| !connection.hidden_views.iter().any(|hidden| hidden == view.id))
-                    .map(|view| view.feed_config(&connection.id))
-                    .filter(|feed| !taken.contains(&feed.id)),
-            );
+            for view in kind.default_views() {
+                let feed = view.feed_config(&connection.id);
+                if connection.hidden_views.iter().any(|hidden| hidden == view.id) || taken.contains(&feed.id) {
+                    continue;
+                }
+                added.insert(feed.id.clone(), view);
+                defaults.push(feed);
+            }
         }
         defaults.append(&mut self.feeds);
         self.feeds = defaults;
-        self
+        added
     }
 
     /// Reads `sources.toml` at `path`; a missing file is an empty configuration.

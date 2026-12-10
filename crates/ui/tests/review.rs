@@ -1505,3 +1505,55 @@ fn a_file_opened_brings_its_header_to_the_top_and_the_focus_to_it(cx: &mut TestA
         );
     });
 }
+
+/// A change with files a source sends no patch for: a binary image, a file too large.
+struct WithoutPatch {
+    state: Entity<ReviewDiffState>,
+}
+
+impl Render for WithoutPatch {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            ReviewDiff::new("diff", &self.state)
+                .viewed([SharedString::from("assets/logo.png")])
+                .on_viewed(|_, _, _, _| {})
+                .on_comment_file(|_, _, _| {}),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn a_file_without_a_patch_keeps_its_header_and_says_why(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, cx| WithoutPatch {
+        state: cx.new(|cx| {
+            ReviewDiffState::new(
+                [
+                    ReviewFile::new("src/lib.rs", FileStatus::Modified, "@@ -1 +1 @@\n-a\n+b\n"),
+                    ReviewFile::not_shown("assets/logo.png", FileStatus::Added, "Binary file, not shown"),
+                    ReviewFile::not_shown("Cargo.lock", FileStatus::Modified, "Too large to show"),
+                ],
+                cx,
+            )
+        }),
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for path in ["src/lib.rs", "assets/logo.png", "Cargo.lock"] {
+            assert!(
+                window.try_find(part("diff", format!("comment-{path}"))).is_some(),
+                "{path} has its header"
+            );
+            assert!(
+                window.try_find(part("diff", format!("viewed-{path}"))).is_some(),
+                "{path} has its Viewed box"
+            );
+        }
+        assert_eq!(
+            window.find(part("diff", "viewed-assets/logo.png")).checked(),
+            Some(true)
+        );
+    });
+    // The reason, in place of the lines, is gpui-kit's text: its golden and the unit tests show it.
+}

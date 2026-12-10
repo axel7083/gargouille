@@ -79,6 +79,7 @@ pub(super) fn stories() -> Vec<Story> {
             24.,
             review_diff_file_opened,
         ),
+        story("ReviewDiff", "review-diff-not-shown", 60., 18., review_diff_not_shown),
         story("ReviewThread", "review-thread", 44., 44., review_threads),
         story(
             "ReviewThread",
@@ -242,6 +243,33 @@ fn review_diff_file_opened(window: &mut Window, cx: &mut App) -> AnyElement {
     div()
         .size_full()
         .child(tokio_review_diff("rd-opened", &state, false))
+        .into_any_element()
+}
+
+/// The pull request's change as a forge that sent no patch for its test file (too large): the
+/// file's header, Viewed, and why in place of its lines; `mod.rs` and `local.rs` viewed (folded).
+fn review_diff_not_shown(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = window.use_keyed_state("rd-not-shown", cx, |_, cx| {
+        let files = files(PATCH).into_iter().map(|file| {
+            if file.path.as_ref() == TEST {
+                ReviewFile::not_shown(TEST, FileStatus::Modified, "Too large to show.")
+            } else {
+                file
+            }
+        });
+        let mut state = ReviewDiffState::new(files.skip(1), cx);
+        state.fold_viewed([MOD, LOCAL], cx);
+        state
+    });
+    div()
+        .size_full()
+        .child(
+            ReviewDiff::new("rd-not-shown", &state)
+                .viewed([SharedString::from(MOD), SharedString::from(LOCAL)])
+                .on_viewed(|_, _, _, _| {})
+                .on_comment(|_, _, _| {})
+                .on_comment_file(|_, _, _| {}),
+        )
         .into_any_element()
 }
 

@@ -29,6 +29,7 @@ fn brief(number: u64, fingerprint: &str, written: bool, at: i64) -> NewBrief {
         call: None,
         failure: None,
         rejected: None,
+        call_failures: 0,
         at: Timestamp(at),
     }
 }
@@ -193,4 +194,21 @@ fn pruning_keeps_what_the_user_did_something_with_and_each_items_latest() {
     );
     // Again: nothing more to prune.
     assert_eq!(store.write(|w| w.prune_briefs(2)).unwrap().0, 0);
+}
+
+#[test]
+fn a_brief_keeps_how_many_calls_failed_in_a_row() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    put(
+        &store,
+        &NewBrief {
+            failure: Some("call".into()),
+            call_failures: 2,
+            ..brief(1, "a", false, 1)
+        },
+    );
+    let stored = store.read(|r| r.brief(&key(1))).unwrap().unwrap();
+    assert_eq!((stored.failure.as_deref(), stored.call_failures), (Some("call"), 2));
+    assert_eq!(store.read(|r| r.latest_briefs()).unwrap()[&key(1)].call_failures, 2);
 }

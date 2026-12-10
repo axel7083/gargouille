@@ -1,10 +1,11 @@
 //! What the status bar says: whether the sources are being read (and how far a long read is), when
-//! they last were, what went wrong, and what is left of each quota.
+//! they last were, what went wrong, how far the briefs being written are (and how many failed, to
+//! retry), and what is left of each quota.
 
 use std::time::Duration;
 
-use gargouille_engine::Status;
-use gargouille_model::Timestamp;
+use gargouille_engine::{BriefsStatus, Status};
+use gargouille_model::{Care, ItemKey, Timestamp};
 use gargouille_ui::tokens::{ControlSize, Typography, TypographyExt as _};
 use gargouille_ui::{Button, ButtonVariant, Label, StatusBar};
 use gpui_kit::component::ActiveTheme as _;
@@ -24,6 +25,7 @@ pub struct StatusBarView {
     bridge: Entity<Bridge>,
     status: Entity<SyncStatus>,
     _status: Subscription,
+    _inbox: Subscription,
     _tick: Task<()>,
 }
 
@@ -38,6 +40,9 @@ impl StatusBarView {
     pub fn new(bridge: Entity<Bridge>, cx: &mut Context<Self>) -> Self {
         let status = bridge.read(cx).status().clone();
         let observe = cx.observe(&status, |_, _, cx| cx.notify());
+        // The failed briefs counted are those of items that still need the user.
+        let inbox = bridge.read(cx).inbox().clone();
+        let inbox = cx.observe(&inbox, |_, _, cx| cx.notify());
         let tick = cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
@@ -50,6 +55,7 @@ impl StatusBarView {
             bridge,
             status,
             _status: observe,
+            _inbox: inbox,
             _tick: tick,
         }
     }
@@ -86,6 +92,30 @@ impl StatusBarView {
         let bar = StatusBar::new(id, label).start(label_line("status-sync", sync_line(&status, now), muted));
         let bar = match problem(&status, now) {
             Some(line) => bar.start(label_line("status-problem", line, danger)),
+            None => bar,
+        };
+        // Failed briefs of items that still need the user: one done or moved since is not counted.
+        let inbox = self.bridge.read(cx).inbox().read(cx);
+        let needs_me = |key: &ItemKey| {
+            inbox
+                .rows()
+                .iter()
+                .any(|row| &row.key == key && row.care == Care::NeedsMe && !row.done)
+        };
+        let bar = match briefs_line(&status.briefs, needs_me) {
+            Some((line, _)) if status.briefs.running() => bar.start(label_line("status-briefs", line, muted)),
+            Some((line, false)) => bar.start(label_line("status-briefs", line, warning)),
+            Some((line, true)) => {
+                let engine = std::sync::Arc::clone(&engine);
+                bar.start(label_line("status-briefs", line, warning)).start(
+                    Button::new("status-briefs-retry", text("status.briefs.retry"))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .tooltip(text("status.briefs.retry_tooltip"))
+                        // What it writes shows through the bridge, as the round goes.
+                        .on_click(move |_, _, _| drop(engine.retry_briefs())),
+                )
+            }
             None => bar,
         };
         end.into_iter().fold(bar, StatusBar::end).end(
@@ -136,6 +166,36 @@ fn sync_line(status: &Status, now: Timestamp) -> SharedString {
     match status.feeds.values().filter_map(|feed| feed.last_poll_at).max() {
         Some(at) => ago("status.read", at, now),
         None => text("status.reading"),
+    }
+}
+
+/// What the status bar says of the briefs, and whether it offers Retry: how far the round running
+/// is; else how many failed of the items that still need the user (`needs_me`), with Retry while
+/// the day has calls left; else that it has none. Nothing otherwise.
+fn briefs_line(briefs: &BriefsStatus, needs_me: impl Fn(&ItemKey) -> bool) -> Option<(SharedString, bool)> {
+    if briefs.running() {
+        let line = rust_i18n::t!("status.briefs.writing", done = briefs.written, total = briefs.total());
+        return Some((line.into_owned().into(), false));
+    }
+    let failed = match briefs.failed.iter().filter(|key| needs_me(key)).count() {
+        0 => None,
+        1 => Some(text("status.briefs.failed.one")),
+        count => Some(
+            rust_i18n::t!("status.briefs.failed.other", count = count)
+                .into_owned()
+                .into(),
+        ),
+    };
+    match (failed, briefs.budget_spent) {
+        (Some(failed), false) => Some((failed, true)),
+        (Some(failed), true) => Some((
+            rust_i18n::t!("status.briefs.failed_spent", failed = failed)
+                .into_owned()
+                .into(),
+            false,
+        )),
+        (None, true) => Some((text("status.briefs.spent"), false)),
+        (None, false) => None,
     }
 }
 
@@ -192,6 +252,7 @@ mod tests {
             ready: true,
             connections: [("github".to_owned(), connection)].into(),
             feeds: [("inbox".to_owned(), feed)].into(),
+            ..Status::default()
         }
     }
 
@@ -223,6 +284,51 @@ mod tests {
             "Notifications: 120 of 800",
             "how far a long read is"
         );
+    }
+
+    #[test]
+    fn the_briefs_line_says_how_far_they_are_then_what_failed() {
+        let key = |number: u64| gargouille_model::ItemKey::change("fake", "example.com", "acme/widget", number);
+        let all = |_: &gargouille_model::ItemKey| true;
+        let writing = BriefsStatus {
+            queued: (6..=34).map(key).collect(),
+            writing: (2..=5).map(key).collect(),
+            written: 12,
+            ..BriefsStatus::default()
+        };
+        assert_eq!(
+            briefs_line(&writing, all).unwrap(),
+            ("Writing briefs · 12 of 45".into(), false),
+            "written, being written and queued"
+        );
+        let failed = |count: u64| BriefsStatus {
+            failed: (1..=count).map(key).collect(),
+            ..BriefsStatus::default()
+        };
+        assert_eq!(briefs_line(&failed(1), all).unwrap(), ("1 brief failed".into(), true));
+        assert_eq!(briefs_line(&failed(3), all).unwrap(), ("3 briefs failed".into(), true));
+        assert_eq!(
+            briefs_line(&failed(3), |key| key
+                != &gargouille_model::ItemKey::change("fake", "example.com", "acme/widget", 2))
+            .unwrap(),
+            ("2 briefs failed".into(), true),
+            "an item that no longer needs the user is not counted"
+        );
+        assert_eq!(briefs_line(&failed(3), |_| false), None);
+        let spent = |count: u64| BriefsStatus {
+            budget_spent: true,
+            ..failed(count)
+        };
+        assert_eq!(
+            briefs_line(&spent(0), all).unwrap(),
+            ("No brief calls left today".into(), false),
+            "no Retry: it could not call"
+        );
+        assert_eq!(
+            briefs_line(&spent(2), all).unwrap(),
+            ("2 briefs failed · no brief calls left today".into(), false)
+        );
+        assert_eq!(briefs_line(&BriefsStatus::default(), all), None, "nothing to say");
     }
 
     #[test]

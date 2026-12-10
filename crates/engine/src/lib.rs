@@ -78,7 +78,7 @@ pub use agents::{
     AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, DETAILS_WAIT, MAX_CONTEXT_BYTES, NewAgent, agent_route,
 };
 pub use attention::{Attention, Facts, ReviewFacts, Why, attention, care};
-pub use briefs::{BriefText, ItemBrief};
+pub use briefs::{BriefText, BriefsStatus, ItemBrief};
 pub use config::{SOURCES_VERSION, SourcesConfig};
 pub use gargouille_brief::{Group as BriefGroup, Outcome as BriefOutcome, Rule as BriefRule, Suggested};
 pub use gargouille_llm::{
@@ -302,6 +302,8 @@ pub struct Status {
     pub connections: BTreeMap<String, ConnectionStatus>,
     /// Per feed.
     pub feeds: BTreeMap<String, FeedStatus>,
+    /// The briefs being written by a model, and those it failed.
+    pub briefs: BriefsStatus,
 }
 
 /// A connection's state.
@@ -403,8 +405,15 @@ pub(crate) struct Shared {
     briefs_round: tokio::sync::Mutex<()>,
     /// Wakes the background briefs: a round of details ended, an item was opened.
     briefs_wake: tokio::sync::Notify,
-    /// The item the next round of briefs takes first: the one just opened.
+    /// The item the round of briefs takes next (the one running, or the next one): the one just
+    /// opened.
     briefs_first: std::sync::Mutex<Option<ItemKey>>,
+    /// The items whose brief failed, asked again by the next round ([`Engine::retry_briefs`]).
+    briefs_retry: std::sync::Mutex<std::collections::HashSet<ItemKey>>,
+    /// Wakes the round of briefs running: an item was opened, or new ones may be due.
+    briefs_nudge: tokio::sync::Notify,
+    /// A round of details ended since the round of briefs running looked at the inbox.
+    briefs_stale: std::sync::atomic::AtomicBool,
     /// Items updated before this were known before the engine started: no notification for them.
     /// A few minutes before the start: forges stamp to the second, and their clock and ours differ.
     started_at: Timestamp,
@@ -585,6 +594,9 @@ impl Engine {
             briefs_round: tokio::sync::Mutex::new(()),
             briefs_wake: tokio::sync::Notify::new(),
             briefs_first: std::sync::Mutex::new(None),
+            briefs_retry: std::sync::Mutex::new(std::collections::HashSet::new()),
+            briefs_nudge: tokio::sync::Notify::new(),
+            briefs_stale: std::sync::atomic::AtomicBool::new(false),
             started_at: Timestamp(Timestamp::now().0 - NOTIFY_GRACE_MS),
             connection_locks: std::sync::Mutex::default(),
             fetches: fetch::Fetches::default(),
@@ -738,8 +750,20 @@ impl Engine {
         self.spawn(move |shared| {
             Box::pin(async move {
                 refresh_details(&shared, key.clone()).await?;
-                // What the details say may change its brief: briefed first, in the background.
+                // What the details say may change its brief: briefed next, from them, in the
+                // background (by the round running, when one runs).
                 briefs::opened(&shared, key);
+                Ok(())
+            })
+        })
+    }
+
+    /// Writes again the briefs the model failed to write ([`BriefsStatus::failed`]), in a round
+    /// of their own; resolves once it ended.
+    pub fn retry_briefs(&self) -> Handle<()> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                briefs::retry(&shared).await;
                 Ok(())
             })
         })

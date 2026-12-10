@@ -597,11 +597,14 @@ const FAKE_KEY: &str = "sk-fake-not-a-real-key";
 struct FakeLlm {
     /// While set, nothing is reachable.
     offline: Arc<std::sync::atomic::AtomicBool>,
+    /// When set, the next brief is answered once it is let go.
+    held_brief: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 }
 
 struct FakeProvider {
     url: String,
     authorized: bool,
+    held_brief: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 }
 
 impl Connect for FakeLlm {
@@ -614,6 +617,7 @@ impl Connect for FakeLlm {
             return Ok(Box::new(FakeProvider {
                 url: "offline".to_owned(),
                 authorized: false,
+                held_brief: Arc::clone(&self.held_brief),
             }));
         }
         let authorized = match authorization {
@@ -624,6 +628,7 @@ impl Connect for FakeLlm {
         Ok(Box::new(FakeProvider {
             url: url.to_owned(),
             authorized,
+            held_brief: Arc::clone(&self.held_brief),
         }))
     }
 }
@@ -661,7 +666,14 @@ impl Transport for FakeProvider {
                 } else {
                     BRIEF_ANSWER
                 };
-                answer_ok(&chat_completion(answer), &[])
+                let response = answer_ok(&chat_completion(answer), &[]);
+                let held = self.held_brief.lock().unwrap().take();
+                return Box::pin(async move {
+                    if let Some(held) = held {
+                        let _ = held.await;
+                    }
+                    check(response)
+                });
             }
             "http://localhost:11434" if anthropic => answer_status(404),
             "http://localhost:11434" => answer_ok(r#"{"data":[{"id":"small"}]}"#, &[]),
@@ -2267,6 +2279,7 @@ fn a_brief_written_while_the_conversation_is_open_leads_it(cx: &mut TestAppConte
     let offline = Arc::new(std::sync::atomic::AtomicBool::new(true));
     setup.llm = Arc::new(FakeLlm {
         offline: Arc::clone(&offline),
+        ..FakeLlm::default()
     });
     let (window, workspace) = open_workspace(cx, Arc::new(setup));
     wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
@@ -5037,6 +5050,68 @@ fn the_status_bar_says_when_the_sources_were_read(cx: &mut TestAppContext) {
         assert!(window.try_find("status-read-now").is_some());
     })
     .unwrap();
+}
+
+/// While a model writes the briefs, the status bar says how far it is (#497); then nothing of it.
+#[gpui_kit::test]
+fn the_status_bar_says_how_far_the_briefs_are(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(asked_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let (release, held) = futures::channel::oneshot::channel();
+    setup.llm = Arc::new(FakeLlm {
+        held_brief: Arc::new(Mutex::new(Some(held))),
+        ..FakeLlm::default()
+    });
+    let window = open(cx, Arc::new(setup));
+
+    let briefs_line = |window: &Window| {
+        window
+            .try_find("status-briefs")
+            .and_then(|line| line.value().map(str::to_owned))
+    };
+    wait_until(cx, window, |window, _| {
+        briefs_line(window).as_deref() == Some("Writing briefs · 0 of 1")
+    });
+    release.send(()).unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("status-briefs").is_none()
+            && written_by(window, (row_id(1), "brief")).as_deref() == Some("· Checks failed on a renamed task")
+    });
+}
+
+/// Briefs the model failed to write are told in the status bar, and written again on Retry (#497).
+#[gpui_kit::test]
+fn failed_briefs_are_told_and_retried_from_the_status_bar(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(asked_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let offline = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    setup.llm = Arc::new(FakeLlm {
+        offline: Arc::clone(&offline),
+        ..FakeLlm::default()
+    });
+    let window = open(cx, Arc::new(setup));
+
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("status-briefs")
+            .and_then(|line| line.value().map(str::to_owned))
+            .as_deref()
+            == Some("1 brief failed")
+    });
+    offline.store(false, Ordering::SeqCst);
+    click(cx, window, "status-briefs-retry");
+    wait_until(cx, window, |window, _| {
+        window.try_find("status-briefs").is_none()
+            && written_by(window, (row_id(1), "brief")).as_deref() == Some("· Checks failed on a renamed task")
+    });
 }
 
 /// A long first read shows as it goes (#260): its rows appear before it ends, and the status
@@ -8163,6 +8238,7 @@ fn an_edit_keeps_the_forms_a_test_found_after_the_list_was_read(cx: &mut TestApp
     let offline = Arc::new(std::sync::atomic::AtomicBool::new(false));
     setup.llm = Arc::new(FakeLlm {
         offline: Arc::clone(&offline),
+        ..FakeLlm::default()
     });
     let path = write_providers(&dir, &setup.vault);
     let (window, _) = open_settings(cx, Arc::new(setup));
@@ -8191,6 +8267,7 @@ fn an_edit_after_a_test_that_could_not_reach_keeps_the_recorded_forms(cx: &mut T
     let offline = Arc::new(std::sync::atomic::AtomicBool::new(false));
     setup.llm = Arc::new(FakeLlm {
         offline: Arc::clone(&offline),
+        ..FakeLlm::default()
     });
     let path = write_providers(&dir, &setup.vault);
     let (window, _) = open_settings(cx, Arc::new(setup));

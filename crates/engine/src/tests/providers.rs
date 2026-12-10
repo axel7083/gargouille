@@ -58,6 +58,8 @@ pub(super) struct Provider {
     pub(super) reached: Mutex<Vec<(String, Option<Authorization>)>>,
     /// When set, answers wait until it is `true`.
     gate: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
+    /// When set, each answer waits for a permit of its own.
+    pub(super) permits: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
 }
 
 struct Via(Arc<Provider>);
@@ -65,9 +67,13 @@ struct Via(Arc<Provider>);
 impl Transport for Via {
     fn send(&self, request: Request) -> BoxFuture<'_, gargouille_source::Result<Response>> {
         let gate = self.0.gate.lock().unwrap().clone();
+        let permits = self.0.permits.lock().unwrap().clone();
         Box::pin(async move {
             if let Some(mut gate) = gate {
                 gate.wait_for(|open| *open).await.unwrap();
+            }
+            if let Some(permits) = permits {
+                permits.acquire().await.unwrap().forget();
             }
             if request.headers.iter().any(|(name, _)| name == "anthropic-version") {
                 self.0.anthropic.send(request).await

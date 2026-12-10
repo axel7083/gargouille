@@ -41,7 +41,8 @@ Text, by use:
 
 The fonts are bundled, so no system font changes how it looks: Inter Regular, Medium and SemiBold,
 JetBrains Mono, and Gargouille Emoji, a subset of Noto Color Emoji for reactions
-(`crates/ui/assets/fonts`, SIL Open Font License).
+(`crates/ui/assets/fonts`, SIL Open Font License). On macOS, Core Text refuses a font of colour
+bitmaps only, so reactions there are in the system's Apple Color Emoji.
 
 The look is JetBrains' Islands: the window is a canvas, and each region of it (the list, an
 item, a dock) is an `Island` on it, rounded (`Radius::Xl`), without a border, `Space::Xs` from

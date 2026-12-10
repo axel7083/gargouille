@@ -32,25 +32,62 @@ pub const MONO_FAMILY: &str = "JetBrains Mono";
 /// and renamed, under the SIL Open Font License (`assets/fonts/NotoColorEmoji-LICENSE.txt`). Its
 /// colour bitmaps draw the same everywhere, the golden images too. It maps `m` to an empty glyph:
 /// gpui takes as a family only a font that has one.
+#[cfg(not(target_os = "macos"))]
 pub const EMOJI_FAMILY: &str = "Gargouille Emoji";
 
+/// The family of the emoji drawn by the interface (reactions): on macOS, the interface font.
+/// Core Text refuses the bundled emoji font, colour bitmaps only (`CBDT`), and draws every emoji
+/// the interface font lacks in the system's Apple Color Emoji.
+#[cfg(target_os = "macos")]
+pub const EMOJI_FAMILY: &str = FAMILY;
+
+/// A bundled font file: its name, for the log, and its bytes.
+pub type Bundled = (&'static str, &'static [u8]);
+
 /// Every bundled font file: the weights the type scale uses, so no system font changes how the
-/// interface looks.
-const FONTS: [&[u8]; 5] = [
-    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
-    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
-    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
-    include_bytes!("../assets/fonts/GargouilleEmoji.ttf"),
+/// interface looks, and the emoji where the text system takes them.
+pub const FONTS: &[Bundled] = &[
+    ("Inter-Regular.ttf", include_bytes!("../assets/fonts/Inter-Regular.ttf")),
+    ("Inter-Medium.ttf", include_bytes!("../assets/fonts/Inter-Medium.ttf")),
+    (
+        "Inter-SemiBold.ttf",
+        include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    ),
+    (
+        "JetBrainsMono-Regular.ttf",
+        include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
+    ),
+    #[cfg(not(target_os = "macos"))]
+    (
+        "GargouilleEmoji.ttf",
+        include_bytes!("../assets/fonts/GargouilleEmoji.ttf"),
+    ),
 ];
 
 /// Registers the bundled fonts. Call once, before the first window.
 ///
+/// A font the text system rejects is skipped and logged, never the end of the app: its text
+/// falls back to a system font.
+///
 /// # Errors
 ///
-/// When the text system rejects a font file.
+/// None: no font stops the app. The `Result` stays so the callers need no change.
 pub fn register_fonts(cx: &mut App) -> gpui_kit::Result<()> {
-    cx.text_system().add_fonts(FONTS.map(Cow::Borrowed).to_vec())
+    add_fonts(FONTS, |font| cx.text_system().add_fonts(vec![Cow::Borrowed(font)]));
+    Ok(())
+}
+
+/// Adds each font of `fonts` on its own with `add`, so one rejected skips only itself; returns
+/// how many were added.
+fn add_fonts<E: std::fmt::Display>(fonts: &[Bundled], mut add: impl FnMut(&'static [u8]) -> Result<(), E>) -> usize {
+    let mut added = 0;
+    for &(name, bytes) in fonts {
+        match add(bytes) {
+            Ok(()) => added += 1,
+            Err(error) => tracing::warn!("the bundled font {name} is skipped: {error}"),
+        }
+    }
+    added
 }
 
 /// The surfaces of the Islands look that gpui-kit's theme has no role for.
@@ -234,4 +271,32 @@ pub fn source_color(source: &gargouille_model::SourceIdentity, cx: &App) -> Hsla
         source.color_light
     };
     Hsla::from(rgb(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // That each font loads on the platform's own text system is `tests/fonts.rs`: macOS builds
+    // its platform only on the main thread, where no `#[test]` runs.
+
+    #[test]
+    fn a_rejected_font_is_skipped_and_the_others_still_added() {
+        let fonts: &[Bundled] = &[FONTS[0], ("broken.ttf", b"not a font"), FONTS[1]];
+        let mut given = Vec::new();
+        let added = add_fonts(fonts, |bytes| {
+            given.push(bytes);
+            if bytes == b"not a font" {
+                Err("Could not load an embedded font.")
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(added, 2);
+        assert_eq!(
+            given,
+            [FONTS[0].1, b"not a font".as_slice(), FONTS[1].1],
+            "each font on its own, in order"
+        );
+    }
 }

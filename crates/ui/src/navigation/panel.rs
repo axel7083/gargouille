@@ -120,10 +120,7 @@ impl RenderOnce for PanelHeader {
                     .flex()
                     .items_center()
                     .gap(Space::Xxs)
-                    // Transparent at rest, not hidden: still painted, so still tab stops.
-                    .when(!show, |actions| {
-                        actions.opacity(0.).group_hover(ISLAND_GROUP, |style| style.opacity(1.))
-                    })
+                    .map(|actions| crate::keyboard::quiet_until_hovered(actions, ISLAND_GROUP, show))
                     .children(self.actions)
                     .children(collapse),
             ))

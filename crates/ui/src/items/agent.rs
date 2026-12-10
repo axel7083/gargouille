@@ -436,23 +436,24 @@ impl RenderOnce for Message {
         });
         let footer = (!self.actions.is_empty() || (mine && self.time.is_some())).then(|| {
             MessageFooter::new().child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Space::Xxs)
-                    .when(!focused, |actions| {
-                        actions
-                            .invisible()
-                            .group_hover(MESSAGE_GROUP, |actions| actions.visible())
-                    })
-                    .when(mine, |footer| {
-                        footer.children(self.time.map(|time| Label::secondary(time).id((id.clone(), "time"))))
-                    })
-                    .children(
-                        self.actions
-                            .into_iter()
-                            .map(|button| button.variant(ButtonVariant::Ghost).size(ControlSize::Sm)),
-                    ),
+                crate::keyboard::quiet_until_hovered(
+                    div()
+                        .id((id.clone(), "actions"))
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        .gap(Space::Xxs),
+                    MESSAGE_GROUP,
+                    focused,
+                )
+                .when(mine, |footer| {
+                    footer.children(self.time.map(|time| Label::secondary(time).id((id.clone(), "time"))))
+                })
+                .children(
+                    self.actions
+                        .into_iter()
+                        .map(|button| button.variant(ButtonVariant::Ghost).size(ControlSize::Sm)),
+                ),
             )
         });
         (div()

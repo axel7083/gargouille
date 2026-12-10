@@ -283,7 +283,10 @@ fn the_keyboard_shows_an_items_actions_and_skips_a_plain_name(cx: &mut TestAppCo
             Some(gpui_kit::Role::Label),
             "no click, no link"
         );
-        assert!(!window.find("row-action").visible(), "hidden until hover or focus");
+        assert!(
+            !window.find((gpui_kit::ElementId::from("row"), "actions")).visible(),
+            "hidden until hover or focus"
+        );
         // The first tab stop is the item: the name without a click is not one.
         window.focus_next(cx);
     });
@@ -292,7 +295,7 @@ fn the_keyboard_shows_an_items_actions_and_skips_a_plain_name(cx: &mut TestAppCo
         window.render_frame(cx);
         assert_eq!(window.find("row").focused(), Some(true));
         assert!(
-            window.find("row-action").visible(),
+            window.find((gpui_kit::ElementId::from("row"), "actions")).visible(),
             "the focus shows the actions, as hover does"
         );
     });
@@ -374,6 +377,10 @@ fn tab_reaches_a_comments_action_and_enter_takes_it(cx: &mut TestAppContext) {
         assert_eq!(comment.role(), Some(gpui_kit::Role::Comment));
         assert_eq!(comment.label(), Some("Ada Lovelace"));
         assert_eq!(window.find("reply").label(), Some("Reply to Ada Lovelace"));
+        assert!(
+            !window.find((gpui_kit::ElementId::from("comment"), "actions")).visible(),
+            "hidden at rest"
+        );
         // The first tab stop is the comment's action, hidden at rest as it is.
         window.focus_next(cx);
     });
@@ -382,7 +389,10 @@ fn tab_reaches_a_comments_action_and_enter_takes_it(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let reply = window.find("reply");
         assert_eq!(reply.focused(), Some(true), "Tab reaches the action at rest");
-        assert!(reply.visible(), "the focus shows it, as hover does");
+        assert!(
+            window.find((gpui_kit::ElementId::from("comment"), "actions")).visible(),
+            "the focus shows it, as hover does"
+        );
     });
     gargouille_ui::test_support::press(cx, "enter");
     assert_eq!(cx.read_entity(&thread, |thread, _| thread.replied), 1, "Enter replies");

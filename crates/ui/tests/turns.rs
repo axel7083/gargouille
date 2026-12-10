@@ -64,7 +64,8 @@ struct Reply;
 
 impl Render for Reply {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(
+        // Away from the window's corner, where the pointer rests: not hovered.
+        div().size_full().pt(gargouille_ui::tokens::Space::Xxl).child(
             gargouille_ui::Message::new("reply", gargouille_ui::Author::Agent, "Claude")
                 .body(gargouille_ui::Label::new("Done."))
                 .action(gargouille_ui::Button::icon(
@@ -84,7 +85,14 @@ fn a_message_shows_its_actions_to_the_keyboard(cx: &mut TestAppContext) {
     });
     let (_, cx) = cx.add_window_view(|_, _| Reply);
     cx.run_until_parked();
-    cx.update(|window, cx| window.focus_next(cx));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !window.find((gpui_kit::ElementId::from("reply"), "actions")).visible(),
+            "hidden at rest"
+        );
+        window.focus_next(cx);
+    });
     cx.run_until_parked();
     cx.update(|window, cx| {
         window.render_frame(cx);
@@ -93,6 +101,10 @@ fn a_message_shows_its_actions_to_the_keyboard(cx: &mut TestAppContext) {
             window.find("copy").focused(),
             Some(true),
             "Tab reaches the message's action"
+        );
+        assert!(
+            window.find((gpui_kit::ElementId::from("reply"), "actions")).visible(),
+            "the focus shows it"
         );
     });
 }

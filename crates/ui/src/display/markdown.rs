@@ -221,7 +221,7 @@ fn split_details(source: &str) -> Vec<Part> {
     let mut opened: Option<Opened> = None;
     // Text between folds that draws nothing (whitespace, a `<br>`) is no part, and no gap.
     let push_text = |parts: &mut Vec<Part>, text: &str| {
-        if !html::to_markdown(text).trim().is_empty() {
+        if !html::draws_nothing(text) {
             parts.push(Part::Text(text.to_owned()));
         }
     };

@@ -69,7 +69,7 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             component: "Markdown",
             name: "markdown-dependabot",
-            size: size(rems(56.), rems(40.)),
+            size: size(rems(56.), rems(88.)),
             render: markdown_dependabot,
         },
         Story {
@@ -451,10 +451,10 @@ fn markdown_hostile(_: &mut Window, cx: &mut App) -> AnyElement {
 /// release notes and commits in two folds, written in HTML.
 const DEPENDABOT: &str = include_str!("data/dependabot-quadlet-2017.md");
 
-/// A Dependabot description: both folds closed, then its commits open.
+/// A Dependabot description: both folds closed, then both open.
 fn markdown_dependabot(_: &mut Window, cx: &mut App) -> AnyElement {
     super::live::install(cx);
-    let commits_open = DEPENDABOT.replacen("<details>\n<summary>Commits", "<details open>\n<summary>Commits", 1);
+    let open = DEPENDABOT.replace("<details>", "<details open>");
     div()
         .w(Width::Reading)
         .flex()
@@ -462,7 +462,7 @@ fn markdown_dependabot(_: &mut Window, cx: &mut App) -> AnyElement {
         .gap(Space::Lg)
         .child(Markdown::new("dependabot-closed", DEPENDABOT))
         .child(Separator::horizontal())
-        .child(Markdown::new("dependabot-commits", commits_open))
+        .child(Markdown::new("dependabot-open", open))
         .into_any_element()
 }
 

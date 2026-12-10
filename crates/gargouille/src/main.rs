@@ -1,5 +1,15 @@
 //! Starts Gargouille.
 
+// Apple's linker warns that a debug build's `__eh_frame` passes the 16 MB its compact unwind
+// table can point into: unwinding then reads the DWARF tables, which only slows a panic. The
+// warning cannot be avoided short of dropping the compact unwind table (`-no_compact_unwind`,
+// which on arm64 leaves most functions with no unwind information at all) or optimising the
+// UI stack in the `ci` profile, so it is allowed for this binary on macOS only.
+#![cfg_attr(
+    target_os = "macos",
+    allow(linker_messages, reason = "ld's oversized `__eh_frame` note on debug builds")
+)]
+
 use std::io::IsTerminal as _;
 use std::process::ExitCode;
 

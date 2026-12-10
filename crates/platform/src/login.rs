@@ -192,17 +192,23 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use std::future::{Ready, ready};
     use std::path::Path;
 
     use super::{Grant, home, launch_agent, write_or_remove};
     use crate::AppIdentity;
 
-    pub(super) async fn run_in_background(
+    /// Nothing to ask: the launch agent is written at once, so the future is ready.
+    pub(super) fn run_in_background(
         app: &AppIdentity,
         at_login: bool,
         _: &str,
         exe: &Path,
-    ) -> Result<Grant, String> {
+    ) -> Ready<Result<Grant, String>> {
+        ready(write_launch_agent(app, at_login, exe))
+    }
+
+    fn write_launch_agent(app: &AppIdentity, at_login: bool, exe: &Path) -> Result<Grant, String> {
         let agent = home()?
             .join("Library")
             .join("LaunchAgents")
@@ -217,6 +223,7 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
+    use std::future::{Ready, ready};
     use std::path::Path;
 
     use super::{Grant, run_value};
@@ -225,12 +232,17 @@ mod platform {
     /// The user's programs started at login.
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-    pub(super) async fn run_in_background(
+    /// Nothing to ask: the Run value is written at once, so the future is ready.
+    pub(super) fn run_in_background(
         app: &AppIdentity,
         at_login: bool,
         _: &str,
         exe: &Path,
-    ) -> Result<Grant, String> {
+    ) -> Ready<Result<Grant, String>> {
+        ready(write_run_value(app, at_login, exe))
+    }
+
+    fn write_run_value(app: &AppIdentity, at_login: bool, exe: &Path) -> Result<Grant, String> {
         let key = windows_registry::CURRENT_USER
             .create(RUN)
             .map_err(|error| error.to_string())?;

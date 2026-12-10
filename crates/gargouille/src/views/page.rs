@@ -342,12 +342,8 @@ impl ViewPage {
         let selected = self.selected() == Some(&key);
         let source = self.source_of(&key);
         let agent = self.bridge.read(cx).inbox().read(cx).agent_sorted();
-        let (engine, group, done, menu_key) = (
-            Arc::clone(&self.engine),
-            crate::inbox::Group::sorted(&item.row, agent),
-            item.row.done,
-            key.clone(),
-        );
+        let (engine, done, menu_key) = (Arc::clone(&self.engine), item.row.done, key.clone());
+        let live = Rc::clone(self.bridge.read(cx).live());
         let on_open = Rc::clone(&self.on_open);
         ItemRow::new(
             ElementId::Name(id.clone().into()),
@@ -368,6 +364,8 @@ impl ViewPage {
         .on_click(cx.listener(move |page, _, window, cx| page.select(key.clone(), window, cx)))
         .context_menu(move |_, _| {
             let (on_open, open) = (Rc::clone(&on_open), menu_key.clone());
+            // The inbox's group, when it holds the item: a list's item alone is in none (#418).
+            let group = live.place(&menu_key).map(|(group, _)| group);
             // Open opens its tab, as the inbox's does.
             item_menu(&engine, menu_key.clone(), group, done, agent, move |window, cx| {
                 on_open(&open, window, cx);

@@ -64,9 +64,16 @@ impl ItemDirectory for AppDirectory {
         };
         let (shell, open) = (self.shell.clone(), key.clone());
         let agent = self.live.agent_sorted();
-        item_menu(&self.engine, key.clone(), group, done, agent, move |window, cx| {
-            open_in(&shell, &open, window, cx);
-        })
+        item_menu(
+            &self.engine,
+            key.clone(),
+            Some(group),
+            done,
+            agent,
+            move |window, cx| {
+                open_in(&shell, &open, window, cx);
+            },
+        )
     }
 
     fn suggest(&self, query: &str, _cx: &mut App) -> Vec<ItemKey> {

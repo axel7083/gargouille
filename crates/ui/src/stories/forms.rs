@@ -18,6 +18,18 @@ use crate::{
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
+            component: "Input",
+            name: "inputs-focused",
+            size: size(rems(28.), rems(12.)),
+            render: inputs_focused,
+        },
+        Story {
+            component: "Textarea",
+            name: "textarea-focused",
+            size: size(rems(28.), rems(9.)),
+            render: textarea_focused,
+        },
+        Story {
             component: "FormSection",
             name: "form-sections",
             size: size(rems(36.), rems(19.)),
@@ -210,6 +222,56 @@ fn textarea(window: &mut Window, cx: &mut App) -> AnyElement {
     div()
         .w(Width::ListPane)
         .child(Textarea::new("comment", &state, "Comment"))
+        .into_any_element()
+}
+
+/// Gives `focus` the focus when nothing has it: one field of a story, as a click would.
+pub(super) fn focus_first(focus: &gpui_kit::FocusHandle, window: &mut Window, cx: &mut App) {
+    if window.focused(cx).is_none() {
+        window.focus(focus, cx);
+    }
+}
+
+/// The inbox's search field focused, at the top of its panel: the ring outside its border, with
+/// room to show above it.
+fn inputs_focused(window: &mut Window, cx: &mut App) -> AnyElement {
+    let search = window.use_keyed_state("focused-search", cx, |window, cx| {
+        InputState::new(window, cx)
+            .placeholder("Search the inbox")
+            .default_value("tokio")
+    });
+    let url = window.use_keyed_state("focused-url", cx, |window, cx| {
+        InputState::new(window, cx).placeholder("https://github.com")
+    });
+    focus_first(&gpui_kit::Focusable::focus_handle(search.read(cx), cx), window, cx);
+    crate::SidePanel::new("focused-panel", "Inbox")
+        .header(crate::PanelHeader::new("focused-header", "Inbox").count(5))
+        .child(
+            div()
+                .px(Space::Sm)
+                .py(Space::Xs)
+                .flex()
+                .flex_col()
+                .gap(Space::Sm)
+                .child(
+                    Input::new("focused-search-input", &search, "Search the inbox")
+                        .leading_icon(IconName::Search)
+                        .trailing(crate::Label::secondary("3").id("focused-search-count")),
+                )
+                .child(Input::new("focused-url-input", &url, "URL")),
+        )
+        .into_any_element()
+}
+
+/// A text area focused: the same ring as a one-line field.
+fn textarea_focused(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = window.use_keyed_state("focused-comment", cx, |window, cx| {
+        TextareaState::new(window, cx).placeholder("Leave a comment").rows(3)
+    });
+    focus_first(&gpui_kit::Focusable::focus_handle(state.read(cx), cx), window, cx);
+    div()
+        .w(Width::ListPane)
+        .child(Textarea::new("focused-comment-field", &state, "Comment"))
         .into_any_element()
 }
 

@@ -29,6 +29,14 @@ fn at_base(pixels: f32) -> Rems {
     rems(pixels / BASE)
 }
 
+/// The soft ring around a text field with the focus, outside its border: 3 px at the base, as
+/// wide as gpui-kit's focus ring. A field's container leaves at least [`Space::Xs`] around it so
+/// the ring shows whole.
+#[must_use]
+pub fn focus_ring() -> Rems {
+    at_base(3.)
+}
+
 /// Space between and around things: padding, gaps, margins. gpui-kit's spacing scale, in pixels
 /// at the base: 2, 4, 8, 12, 16, 24, 32.
 ///

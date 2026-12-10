@@ -519,7 +519,7 @@ fn views_panel(selected: &str) -> SidePanel {
 
 /// The open tabs, as in every place, then `last`, selected.
 fn tabs(last: Tab) -> TabBar {
-    TabBar::new("tabs")
+    TabBar::new("tabs", "Open items")
         .variant(TabVariant::Editor)
         .tab(
             Tab::new("#266")

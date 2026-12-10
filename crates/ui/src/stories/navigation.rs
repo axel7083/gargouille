@@ -214,8 +214,7 @@ fn tab_bars(_: &mut Window, _: &mut App) -> AnyElement {
         .flex_col()
         .gap(Space::Md)
         .child(
-            TabBar::new("editor")
-                .label("Open items")
+            TabBar::new("editor", "Open items")
                 .selected(1)
                 .tab(Tab::new("Inbox").icon(IconName::Inbox).suffix(count(12)))
                 .tab(
@@ -235,9 +234,8 @@ fn tab_bars(_: &mut Window, _: &mut App) -> AnyElement {
                 ),
         )
         .child(
-            TabBar::new("views")
+            TabBar::new("views", "Pull request views")
                 .variant(TabVariant::Underline)
-                .label("Pull request views")
                 .tab(Tab::new("Conversation"))
                 .tab(Tab::new("Commits").suffix(count(2)))
                 .tab(Tab::new("Checks").suffix(count(34)))
@@ -267,7 +265,7 @@ fn tabs_many(_: &mut Window, _: &mut App) -> AnyElement {
         "app: check menu: Re-run, Open in the browser",
     ];
     OPEN.into_iter()
-        .fold(TabBar::new("many").label("Open items").selected(11), |bar, title| {
+        .fold(TabBar::new("many", "Open items").selected(11), |bar, title| {
             bar.tab(
                 Tab::new(title)
                     .leading(|_, _| {
@@ -304,8 +302,7 @@ fn tabs_menu(window: &mut Window, cx: &mut App) -> AnyElement {
         .relative()
         .size_full()
         .child(
-            TabBar::new("menu-tabs")
-                .label("Open items")
+            TabBar::new("menu-tabs", "Open items")
                 .selected(0)
                 .tab(tab("axel7083/gargouille#289", ItemType::Issue))
                 .tab(tab("axel7083/gargouille#430", ItemType::PullRequest))
@@ -606,7 +603,7 @@ fn side_panel(_: &mut Window, _: &mut App) -> AnyElement {
 
 /// A page: the reading column, the margin beside it, the linked items on top of it.
 fn document(_: &mut Window, _: &mut App) -> AnyElement {
-    let tabs = TabBar::new("doc-tabs").selected(0).tab(
+    let tabs = TabBar::new("doc-tabs", "Open items").selected(0).tab(
         Tab::new("acme/infra!88")
             .icon(IconName::GitPullRequest)
             .on_close("Close acme/infra!88", |_, _, _| {}),
@@ -671,7 +668,7 @@ fn document(_: &mut Window, _: &mut App) -> AnyElement {
 }
 
 fn document_head(_: &mut Window, _: &mut App) -> AnyElement {
-    let tabs = TabBar::new("head-tabs")
+    let tabs = TabBar::new("head-tabs", "Open items")
         .selected(0)
         .tab(
             Tab::new("acme/infra!88")
@@ -703,7 +700,7 @@ fn document_head(_: &mut Window, _: &mut App) -> AnyElement {
 
 /// A head with nothing to say where its tab lives: the rule right under the tabs.
 fn document_head_empty(_: &mut Window, _: &mut App) -> AnyElement {
-    let tabs = TabBar::new("empty-head-tabs").selected(0).tab(
+    let tabs = TabBar::new("empty-head-tabs", "Open items").selected(0).tab(
         Tab::new("Greeting")
             .icon(IconName::Bot)
             .on_close("Close Greeting", |_, _, _| {}),

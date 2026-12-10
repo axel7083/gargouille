@@ -120,9 +120,8 @@ impl Stopped {
         let mut island = Island::new("document", text("engine.failed")).size_full();
         if !self.tabs.is_empty() {
             let settings = self.settings.read(cx);
-            let mut bar = TabBar::new("tabs")
+            let mut bar = TabBar::new("tabs", text("tabs.label"))
                 .variant(TabVariant::Editor)
-                .label(text("tabs.label"))
                 .selected(self.tabs.active_index().unwrap_or_default())
                 .on_select(cx.listener(|frame, index: &usize, _, cx| {
                     frame.tabs.activate(*index);

@@ -59,7 +59,7 @@ impl Render for Frame {
                 ),
             )
             .child(
-                tabs.fold(TabBar::new("tabs").label("Open"), TabBar::tab)
+                tabs.fold(TabBar::new("tabs", "Open"), TabBar::tab)
                     .selected(self.tab)
                     .on_select(cx.listener(|frame, index, _, cx| {
                         frame.tab = *index;
@@ -460,9 +460,8 @@ struct Bars {
 impl Render for Bars {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = |at: usize, id: &'static str, variant: TabVariant, label: &'static str, cx: &mut Context<Self>| {
-            TabBar::new(id)
+            TabBar::new(id, label)
                 .variant(variant)
-                .label(label)
                 .tab(Tab::new("Conversation"))
                 .tab(Tab::new("Commits"))
                 .tab(Tab::new("Files"))
@@ -559,7 +558,7 @@ impl Render for Many {
             .iter()
             .map(|title| Tab::new(*title).on_close("Close", |_, _, _| {}));
         div().size_full().child(
-            tabs.fold(TabBar::new("many").label("Open"), TabBar::tab)
+            tabs.fold(TabBar::new("many", "Open"), TabBar::tab)
                 .w(gargouille_ui::tokens::Width::Dialog)
                 .trailing(
                     gpui_kit::TestSupportExt::test_support(div().id("many-trailing"))
@@ -708,7 +707,7 @@ impl Render for Menus {
         });
         div().size_full().child(
             tabs.into_iter()
-                .fold(TabBar::new("menus").label("Open"), TabBar::tab)
+                .fold(TabBar::new("menus", "Open"), TabBar::tab)
                 .selected(self.chosen)
                 .on_select(cx.listener(|menus, index: &usize, _, cx| {
                     menus.chosen = *index;

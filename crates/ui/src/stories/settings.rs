@@ -72,7 +72,7 @@ const SECTIONS: [(&str, IconName, &str); 5] = [
 
 /// The open tabs, as in every place, then `last`, selected.
 fn tabs(last: Tab, others: bool) -> TabBar {
-    let bar = TabBar::new("tabs").variant(TabVariant::Editor);
+    let bar = TabBar::new("tabs", "Open items").variant(TabVariant::Editor);
     let bar = if others {
         bar.tab(
             Tab::new("acme/infra!88")

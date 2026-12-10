@@ -3098,8 +3098,16 @@ fn an_engine_that_cannot_start_is_shown(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn ten_thousand_rows_draw_only_those_in_view_a_page_at_a_time(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
-    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    // No connection: nothing is ever read again, so no read of the store replaces the rows set
+    // here (#399). The inbox's first read is waited for: it would too.
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, "version = 1\n"));
+    wait_until(cx, window, |window, cx| {
+        window.try_find("inbox-no-connections").is_some()
+            && workspace
+                .read(cx)
+                .inbox(cx)
+                .is_some_and(|inbox| inbox.read(cx).live_query().read(cx).loaded())
+    });
 
     let rows: Vec<Row> = (0..10_000)
         .map(|number| Row {

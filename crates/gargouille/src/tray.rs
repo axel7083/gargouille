@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 
 use gargouille_engine::Engine;
+use gargouille_model::ItemKey;
 use gargouille_model::agent::{SessionKey, SessionState, SessionStatus};
-use gargouille_model::{Care, ItemKey};
 use gargouille_platform::tray::{TrayEntry, TrayMenu};
 use gpui_kit::{App, SharedString};
 
@@ -64,12 +64,14 @@ impl Actions {
 #[must_use]
 pub fn menu(bridge: &Bridge, engine: &Engine, paused: bool, cx: &App) -> (TrayMenu, HashMap<String, TrayAction>) {
     let mut actions = Actions::default();
+    // What the inbox's Needs you holds: sorted by the agent, what it says needs the user.
+    let agent = bridge.inbox().read(cx).agent_sorted();
     let needs: Vec<&Row> = bridge
         .inbox()
         .read(cx)
         .rows()
         .iter()
-        .filter(|row| row.care == Care::NeedsMe && !row.done)
+        .filter(|row| Group::sorted(row, agent) == Group::NeedsMe)
         .collect();
     let working: Vec<_> = bridge
         .sessions()
@@ -87,7 +89,7 @@ pub fn menu(bridge: &Bridge, engine: &Engine, paused: bool, cx: &App) -> (TrayMe
         TrayEntry::Header(header(needs_you, working.len(), paused)),
         TrayEntry::Submenu {
             text: counted("tray.needs_you", needs.len()),
-            entries: needs_entries(&needs, engine, bridge.inbox().read(cx).agent_sorted(), &mut actions),
+            entries: needs_entries(&needs, engine, agent, &mut actions),
         },
     ];
     if !working.is_empty() {

@@ -3445,6 +3445,47 @@ fn the_tray_says_what_needs_me_and_its_menu_acts(cx: &mut TestAppContext) {
     assert!(desktop.menu().is_none(), "the icon went");
 }
 
+/// Sorted by the agent, the tray says what the inbox does: its Needs you is the agent's, not the
+/// rules' (change 2 needs you by the rules, but its brief says it is handled).
+#[gpui_kit::test]
+fn sorted_by_the_agent_the_tray_says_what_the_agent_says_needs_you(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![
+        entry(1, Reason::ReviewRequested),
+        entry(2, Reason::Mention),
+        entry(3, Reason::Subscribed),
+        entry(4, Reason::Author),
+    ];
+    let desktop = Arc::new(FakeDesktop::default());
+    let window = open(cx, setup_on(&dir, &fake, Arc::clone(&desktop)));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    for _ in 0..500 {
+        if groups_named(cx, window, &["handled"])[0].2 == "2" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        groups_named(cx, window, &["needs-me", "handled"])
+            .iter()
+            .map(|group| group.2.clone())
+            .collect::<Vec<_>>(),
+        ["1", "2"],
+        "the agent sorted the inbox"
+    );
+    let menu = wait_tray(cx, &desktop, |menu| {
+        menu.entries[0] == TrayEntry::Header("1 needs you".to_owned())
+    });
+    assert_eq!(menu.status, "1 needs you");
+    assert!(menu.needs_you);
+    let TrayEntry::Submenu { text, entries: needs } = &menu.entries[1] else {
+        panic!()
+    };
+    assert_eq!(text, "Needs you (1)");
+    assert_eq!(entry_texts(needs), ["acme/widget#1  Change 1 ›", "—", "Open the inbox"]);
+}
+
 /// Sorted by the agent, an item's submenu in the tray names the group Later is: For your
 /// information, as the row menu does.
 #[gpui_kit::test]

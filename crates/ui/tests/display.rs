@@ -357,3 +357,49 @@ fn an_alert_closes_with_a_named_button_of_its_id(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(cx.read_entity(&view, |view, _| view.closed), 1);
 }
+
+/// Two changes in a column that scrolls, the second's patch cut short (its hunk says 4 lines, 2
+/// are there).
+struct Changes {
+    whole: gpui_kit::Entity<gpui_kit::component::diff::DiffState>,
+    cut: gpui_kit::Entity<gpui_kit::component::diff::DiffState>,
+}
+
+impl Render for Changes {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("changes")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .child(gargouille_ui::Diff::new("whole", &self.whole).lines(6))
+            .child(gargouille_ui::Diff::new("cut", &self.cut).lines(6))
+    }
+}
+
+#[gpui_kit::test]
+fn every_diff_in_a_column_reads_its_file_even_cut_short(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let whole = gargouille_ui::unified_patch("src/lib.rs", "a\nb\n", "a\nB\n");
+    let cut = "diff --git a/src/cache.rs b/src/cache.rs\n--- a/src/cache.rs\n+++ b/src/cache.rs\n\
+               @@ -1,3 +1,4 @@\n a\n+b\n";
+    let (_, cx) = cx.add_window_view(|_, cx| Changes {
+        whole: gargouille_ui::Diff::state(&whole, cx),
+        cut: gargouille_ui::Diff::state(cut, cx),
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let documents = window.find_all_by_role(Role::Document);
+        let labels: Vec<_> = documents.iter().filter_map(|document| document.label()).collect();
+        assert_eq!(labels.len(), 2, "a document per diff: {labels:?}");
+        assert!(labels[0].contains("src/lib.rs"), "{labels:?}");
+        assert!(
+            labels[1].contains("src/cache.rs"),
+            "the cut one reads its file too: {labels:?}"
+        );
+    });
+}

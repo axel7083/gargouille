@@ -25,6 +25,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: diff,
         },
         Story {
+            component: "Diff",
+            name: "diff-column",
+            size: size(rems(56.), rems(40.)),
+            render: diff_column,
+        },
+        Story {
             component: "DiffStat",
             name: "diff-stats",
             size: size(rems(48.), rems(20.)),
@@ -459,6 +465,41 @@ fn diff(window: &mut Window, cx: &mut App) -> AnyElement {
     column()
         .child(crate::Diff::new("unified", &unified).lines(unified_rows))
         .child(crate::Diff::new("split", &split).split(true).lines(split_rows))
+        .into_any_element()
+}
+
+/// Each file of tokio-rs/tokio#8870 in its own diff, one under the other in a column that
+/// scrolls, as a review shows them; `mod.rs`'s patch cut at a size limit, its hunk shorter than
+/// its header says. Every one paints its lines (#380).
+fn diff_column(window: &mut Window, cx: &mut App) -> AnyElement {
+    let mut files = super::review_diff::PATCH
+        .split_inclusive('\n')
+        .fold(Vec::<String>::new(), |mut files, line| {
+            match files.last_mut() {
+                Some(file) if !line.starts_with("diff --git") => file.push_str(line),
+                _ => files.push(line.to_owned()),
+            }
+            files
+        });
+    if let Some(cut) = files.get_mut(1) {
+        *cut = cut.split_inclusive('\n').take(9).collect();
+    }
+    let diffs = files.into_iter().enumerate().map(|(index, file)| {
+        let state = window.use_keyed_state(("diff-column", index), cx, |_, cx| {
+            gpui_kit::component::diff::DiffState::new(crate::display::parse_patch(&file), cx)
+        });
+        crate::Diff::new(("diff-column-file", index), &state)
+            .lines(crate::patch_rows(&file, false))
+            .flex_shrink_0()
+    });
+    div()
+        .id("diff-column")
+        .size_full()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(Space::Md)
+        .children(diffs)
         .into_any_element()
 }
 

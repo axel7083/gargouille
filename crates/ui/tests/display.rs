@@ -415,6 +415,11 @@ impl Render for Counts {
                     .files("in 5 files"),
             )
             .child(gargouille_ui::ChangeCounts::new("bare", 0, 8))
+            .child(
+                gargouille_ui::ChangeCounts::new("linked", 2, 1)
+                    .files("in 1 file")
+                    .on_files(|_, _, _| {}),
+            )
     }
 }
 
@@ -432,5 +437,16 @@ fn change_counts_are_called_what_their_owner_says(cx: &mut TestAppContext) {
         assert_eq!(named.label(), Some("145 additions, 26 deletions, in 5 files"));
         // Without a name, what it shows; a count of zero is left out.
         assert_eq!(window.find("bare").label(), Some("−8"));
+        assert!(
+            window.try_find((gpui_kit::ElementId::from("bare"), "added")).is_none(),
+            "no −0, no +0 drawn"
+        );
+        assert!(
+            window
+                .try_find((gpui_kit::ElementId::from("bare"), "removed"))
+                .is_some()
+        );
+        // The files' link is inside the group it names.
+        assert!(window.within("linked").try_find("linked-files").is_some());
     });
 }

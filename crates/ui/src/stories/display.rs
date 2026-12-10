@@ -556,7 +556,6 @@ fn icons(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// Changes counted, one shown.
 /// Counts of lines added and removed: both, one, none, with where they are, and small.
 fn change_counts(_: &mut Window, _: &mut App) -> AnyElement {
     column()
@@ -577,6 +576,7 @@ fn change_counts(_: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// Changes counted, one shown.
 fn diff_stats(_: &mut Window, _: &mut App) -> AnyElement {
     column()
         .child(

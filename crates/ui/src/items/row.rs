@@ -217,7 +217,11 @@ impl RenderOnce for ItemRow {
         // What it is and where it comes from in one mark, as on its tab: the second line is left
         // to what it says.
         let mark = match self.source {
-            Some(source) => ItemMark::new(self.item_type, self.state, source).into_any_element(),
+            Some(source) => ItemMark::new(self.item_type, self.state, source)
+                .when(self.selection != Selection::None, |mark| {
+                    mark.on(cx.theme().list_active)
+                })
+                .into_any_element(),
             None => ItemIcon::new(self.item_type, self.state).into_any_element(),
         };
         let title = div()

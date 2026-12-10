@@ -113,14 +113,18 @@ fn stop_stops_the_running_turn_and_a_chip_is_removed(cx: &mut TestAppContext) {
     });
 }
 
-/// A story, drawn in a window as the gallery draws it.
+/// A story, drawn in a window as the gallery draws it: at the base rem, with its padding.
 struct StoryView {
     render: fn(&mut Window, &mut gpui_kit::App) -> gpui_kit::AnyElement,
 }
 
 impl Render for StoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child((self.render)(window, cx))
+        window.set_rem_size(gargouille_ui::tokens::base_font_size());
+        div()
+            .size_full()
+            .p(gargouille_ui::tokens::Space::Sm)
+            .child((self.render)(window, cx))
     }
 }
 
@@ -154,9 +158,11 @@ fn the_mention_list_stays_over_a_narrow_composer(cx: &mut TestAppContext) {
                 "suggestion-list",
             )))
             .bounds();
+        // The popover's surface around the list: gpui-kit's padding (0.75 rem) and its border.
+        let around = window.rem_size() * 0.75 + gpui_kit::Pixels::from(1.);
         assert!(
-            list.left() >= composer.left() && list.right() <= composer.right(),
-            "the list {list:?} stays over the composer {composer:?}"
+            list.left() - around >= composer.left() && list.right() + around <= composer.right(),
+            "the popover around {list:?} stays over the composer {composer:?}"
         );
     });
 }

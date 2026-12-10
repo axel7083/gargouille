@@ -1,16 +1,19 @@
 //! What the fields that offer suggestions share (the composer, the comment editor): references
 //! typed in full become items, and the list hangs from its trigger in the field.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gargouille_model::ItemKey;
 use gpui_kit::component::input::{InlineToken, TextareaState};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, Point, Window, div, point, size};
+use gpui_kit::{
+    AnyElement, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, Point, Window, canvas, div, point, size,
+};
 
 use super::ItemMark;
 use crate::forms::typeahead::Typeahead;
-use crate::tokens::Space;
 use crate::{Popover, PopoverSide, Suggestion, live};
 
 /// The token of `key`, written `text`.
@@ -63,33 +66,52 @@ pub(super) fn finished(
 pub(super) struct Hang {
     /// Where the trigger is drawn, from the start of the field's text.
     at: Point<Pixels>,
-    /// The room the list stays in, in the window: as wide as the field and its padding, as tall
-    /// as the window.
+    /// The room the list stays in, in the window: as wide as the field's island, as tall as the
+    /// window.
     room: Bounds<Pixels>,
 }
 
-/// Where `typeahead`'s trigger is drawn in `input`, and the room its list stays in: the list
-/// hangs from it. `None` while the field was never laid out.
-pub(super) fn trigger_at(input: &TextareaState, typeahead: &Typeahead, window: &Window) -> Option<Hang> {
+/// Where the island a field is in (the composer, the comment editor) was drawn last, in the
+/// window: its list of suggestions stays over it.
+pub(super) type Room = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+/// The [`Room`] of the island `id`, kept across frames.
+pub(super) fn room(id: &ElementId, window: &mut Window, cx: &mut App) -> Room {
+    window
+        .use_keyed_state((id.clone(), "room"), cx, |_, _| Room::default())
+        .read(cx)
+        .clone()
+}
+
+/// Measures `room` as it is drawn: a child, over all of its island (which is `relative`).
+pub(super) fn measure(room: Room) -> impl IntoElement {
+    canvas(move |bounds, _, _| room.set(Some(bounds)), |_, (), _, _| {})
+        .absolute()
+        .inset_0()
+}
+
+/// Where `typeahead`'s trigger is drawn in `input`, and the room its list stays in: the island
+/// `room` measured, else the field. The list hangs from the trigger. `None` while the field was
+/// never laid out.
+pub(super) fn trigger_at(input: &TextareaState, typeahead: &Typeahead, room: &Room, window: &Window) -> Option<Hang> {
     let trigger = typeahead.range.start;
     input
         .range_to_bounds(&(trigger..trigger + 1))
         .zip(input.text_bounds())
         .map(|(trigger, field)| {
-            // The field's text and the padding around it, where the list's rows line up with it.
-            let padding = Space::Md.rems().to_pixels(window.rem_size());
+            let island = room.get().unwrap_or(field);
             Hang {
                 at: trigger.origin - field.origin,
                 room: Bounds::new(
-                    point(field.left() - padding, Pixels::ZERO),
-                    size(field.size.width + padding * 2., window.viewport_size().height),
+                    point(island.left(), Pixels::ZERO),
+                    size(island.size.width, window.viewport_size().height),
                 ),
             }
         })
 }
 
 /// `list` in a [`Popover`] anchored at the `trigger`: it opens above it, over what is above the
-/// field, no wider than the field and kept over it; the field keeps the focus; a click outside
+/// field, no wider than the field's island and kept over it; the field keeps the focus; a click outside
 /// calls `dismiss`.
 pub(super) fn anchored_list(
     id: ElementId,

@@ -17,7 +17,9 @@ use gpui_kit::{
 };
 
 use super::ItemChip;
-use super::field_suggestions::{Hang, anchored_list, item_suggestion, token, tokenize_references, trigger_at};
+use super::field_suggestions::{
+    Hang, anchored_list, item_suggestion, measure, room, token, tokenize_references, trigger_at,
+};
 use crate::forms::typeahead::{Trigger, Typeahead};
 use crate::live;
 use crate::theme::ActiveSurfaces as _;
@@ -459,10 +461,11 @@ impl RenderOnce for Composer {
         let radius = Radius::Lg.get(cx);
         let id = self.id.clone();
         let state = self.state.clone();
+        let room = room(&id, window, cx);
         let (input, empty, suggestions) = {
             let composer = self.state.read(cx);
             let suggestions = composer.mention.as_ref().map(|mention| {
-                let at = trigger_at(composer.input.read(cx), &mention.typeahead, window);
+                let at = trigger_at(composer.input.read(cx), &mention.typeahead, &room, window);
                 (mention.suggestions.clone(), mention.typeahead.selected(), at)
             });
             (composer.input.clone(), composer.is_empty(cx), suggestions)
@@ -544,6 +547,7 @@ impl RenderOnce for Composer {
                             .child(button),
                     ),
             })
+            .child(measure(room))
             .text_color(if unavailable { muted } else { foreground }))
         .refine_style(&style)
     }

@@ -92,6 +92,22 @@ pub(crate) struct MergeRequest {
     pub user: Option<Permissions>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub changes_count: String,
+    /// The project of the source branch: another one for a fork's merge request.
+    pub source_project_id: Option<u64>,
+    pub target_project_id: Option<u64>,
+}
+
+/// A branch, as `GET /projects/:id/repository/branches/:branch` says it to the token's account.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Branch {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub protected: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub developers_can_merge: bool,
+    /// Whether the account may push to it: its role, the groups the project is shared with, the
+    /// branch's protection all counted.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub can_push: bool,
 }
 
 #[derive(Debug, Deserialize)]

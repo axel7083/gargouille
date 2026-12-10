@@ -360,12 +360,13 @@ pub(crate) fn splice(old: &[ConvRow], new: &[ConvRow]) -> Option<(std::ops::Rang
 }
 
 /// Where the reader at `top` of `old` is in `new`, rows having come before: on the same row, as
-/// far into it (on the first row held when they were on the marker above it). `None` when no
-/// row they saw is in `new`.
+/// far into it (on the first entry held when they were on the marker or the brief above it, which
+/// stay on top). `None` when no row they saw is in `new`.
 pub(crate) fn kept_place(old: &[ConvRow], new: &[ConvRow], top: ListOffset) -> Option<ListOffset> {
-    let on_marker = matches!(old.get(top.item_ix), Some(ConvRow::Earlier { .. }));
-    let (from, offset_in_item) = if on_marker {
-        (top.item_ix + 1, Pixels::ZERO)
+    let on_top = |row: &ConvRow| matches!(row, ConvRow::Earlier { .. } | ConvRow::Brief { .. });
+    let (from, offset_in_item) = if old.get(top.item_ix).is_some_and(on_top) {
+        let held = old.iter().skip(top.item_ix).take_while(|row| on_top(row)).count();
+        (top.item_ix + held, Pixels::ZERO)
     } else {
         (top.item_ix, top.offset_in_item)
     };
@@ -831,6 +832,41 @@ mod tests {
         );
         let same = std::slice::from_ref(&a);
         assert_eq!(splice(same, same), None);
+    }
+
+    #[test]
+    fn earlier_rows_keep_the_readers_place_past_the_brief() {
+        let user = |seq| ConvRow::User {
+            seq,
+            text: "a".into(),
+            links: Vec::new(),
+        };
+        let brief = Some((7, 1));
+        let old = lead(vec![ConvRow::Earlier { loading: false }, user(10), user(11)], brief);
+        let at = |item_ix, offset: f32| ListOffset {
+            item_ix,
+            offset_in_item: Pixels::from(offset),
+        };
+        // More to load still, then none: either way the reader stays on the first message held.
+        let more = lead(
+            vec![
+                ConvRow::Earlier { loading: false },
+                user(1),
+                user(2),
+                user(10),
+                user(11),
+            ],
+            brief,
+        );
+        assert_eq!(kept_place(&old, &more, at(0, 4.)), Some(at(4, 0.)), "from the marker");
+        assert_eq!(kept_place(&old, &more, at(1, 4.)), Some(at(4, 0.)), "from the brief");
+        let all = lead(vec![user(1), user(2), user(10), user(11)], brief);
+        assert_eq!(kept_place(&old, &all, at(0, 4.)), Some(at(3, 0.)));
+        assert_eq!(
+            kept_place(&old, &all, at(2, 7.)),
+            Some(at(3, 7.)),
+            "on a message: as far in"
+        );
     }
 
     #[test]

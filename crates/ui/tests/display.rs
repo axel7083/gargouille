@@ -403,3 +403,34 @@ fn every_diff_in_a_column_reads_its_file_even_cut_short(cx: &mut TestAppContext)
         );
     });
 }
+
+struct Counts;
+
+impl Render for Counts {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .child(
+                gargouille_ui::ChangeCounts::new("named", 145, 26)
+                    .label("145 additions, 26 deletions, in 5 files")
+                    .files("in 5 files"),
+            )
+            .child(gargouille_ui::ChangeCounts::new("bare", 0, 8))
+    }
+}
+
+#[gpui_kit::test]
+fn change_counts_are_called_what_their_owner_says(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Counts);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let named = window.find("named");
+        assert_eq!(named.role(), Some(Role::Group));
+        assert_eq!(named.label(), Some("145 additions, 26 deletions, in 5 files"));
+        // Without a name, what it shows; a count of zero is left out.
+        assert_eq!(window.find("bare").label(), Some("−8"));
+    });
+}

@@ -23,9 +23,9 @@ use super::panel::{branch, check, editor, editor_with, forge_color, line, person
 use crate::samples;
 use crate::tokens::{ControlSize, Space};
 use crate::{
-    Avatar, AvatarGroup, Button, ButtonVariant, CheckState, Collapsible, Comment, DescriptionList, DropdownMenu,
-    IconName, ItemGroup, ItemHeader, ItemMark, Label, LabelTag, LinkedItem, LinkedItems, Markdown, Menu, MenuItem,
-    MergeBox, RelativeTime, ReviewState, Segment, StateTag, TextLink, TimelineEvent,
+    Avatar, AvatarGroup, Button, ButtonVariant, ChangeCounts, CheckState, Collapsible, Comment, DescriptionList,
+    DropdownMenu, IconName, ItemGroup, ItemHeader, ItemMark, Label, LabelTag, LinkedItem, LinkedItems, Markdown, Menu,
+    MenuItem, MergeBox, RelativeTime, ReviewState, Segment, StateTag, TextLink, TimelineEvent,
 };
 
 fn window_size() -> gpui_kit::Size<gpui_kit::Rems> {
@@ -290,7 +290,7 @@ pub(super) fn pull_request_body(window: &mut Window, cx: &mut App) -> Div {
         .child(
             section("pr-details", "Details").content(
                 DescriptionList::new("pr-facts", "Details")
-                    .entry("Changes", changes(cx))
+                    .entry("Changes", changes())
                     .entry(
                         "Assignee",
                         line()
@@ -375,13 +375,11 @@ fn pull_request_frame(window: &mut Window, cx: &mut App) -> AnyElement {
     )
 }
 
-/// Lines added and removed, in their colours.
-fn changes(cx: &App) -> Div {
-    let theme = cx.theme();
-    line()
-        .child(Label::new("+212").id("changes-added").text_color(theme.success))
-        .child(Label::new("−18").id("changes-removed").text_color(theme.danger))
-        .child(TextLink::new("changes-files", "in 7 files").on_click(|_, _, _| {}))
+/// Lines added and removed, in their colours, and in how many files.
+fn changes() -> ChangeCounts {
+    ChangeCounts::new("changes", 212, 18)
+        .label("212 additions, 18 deletions, in 7 files")
+        .files("in 7 files")
 }
 
 pub(super) fn issue_body(window: &mut Window, cx: &mut App) -> Div {

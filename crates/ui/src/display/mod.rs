@@ -3,6 +3,7 @@
 mod alert;
 mod avatar;
 mod badge;
+mod change_counts;
 mod description_list;
 mod diff;
 mod empty;
@@ -19,6 +20,7 @@ mod tag;
 pub use alert::{Alert, AlertVariant};
 pub use avatar::{Avatar, AvatarGroup};
 pub use badge::Badge;
+pub use change_counts::ChangeCounts;
 pub use description_list::DescriptionList;
 pub(crate) use diff::parse as parse_patch;
 pub use diff::{Change, Diff, DiffStat, change, line_changes, patch_rows, unified_patch};

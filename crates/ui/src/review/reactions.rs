@@ -16,6 +16,8 @@ use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, 
 use crate::{Button, ButtonVariant, IconName, Label, Popover, PopoverDismiss};
 
 type ReactHandler = Rc<dyn Fn(&Reaction, &mut Window, &mut App)>;
+/// What a reaction is called, for its emoji.
+type NameLabel = Rc<dyn Fn(&Reaction) -> SharedString>;
 /// What a reaction given is called, from its name, its count and whether it is yours.
 type GivenLabel = Rc<dyn Fn(&str, usize, bool) -> SharedString>;
 
@@ -37,8 +39,10 @@ pub struct ReactionsLabels {
     /// The button opening the choice: "Add a reaction".
     pub add: SharedString,
     /// A reaction's name, said for its emoji: "Thumbs up". In English, its source's
-    /// [`Reaction::name`](gargouille_model::Reaction).
-    pub name: Rc<dyn Fn(&Reaction) -> SharedString>,
+    /// [`Reaction::name`](gargouille_model::Reaction). In another language, the name of its
+    /// emoji ([`Reaction::emoji`](gargouille_model::Reaction), `👍`), the same on every source:
+    /// not its key, which is each source's own word (`+1` on GitHub, `thumbsup` on GitLab).
+    pub name: NameLabel,
     /// A reaction given, from its name (as `name` says it), how many gave it and whether you
     /// are one: "Thumbs up, 2, yours".
     pub given: GivenLabel,

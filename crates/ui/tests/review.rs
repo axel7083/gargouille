@@ -1321,10 +1321,11 @@ impl Render for OptionsInFrench {
         let reactions = ReactionsLabels {
             reactions: "Réactions".into(),
             add: "Ajouter une réaction".into(),
-            name: Rc::new(|reaction| match reaction.key {
-                "+1" => "Pouce levé".into(),
-                "heart" => "Cœur".into(),
-                key => key.to_owned().into(),
+            // By its emoji, the same on every source.
+            name: Rc::new(|reaction| match reaction.emoji {
+                "👍" => "Pouce levé".into(),
+                "❤" => "Cœur".into(),
+                emoji => emoji.to_owned().into(),
             }),
             given: Rc::new(|name, count, mine| {
                 if mine {

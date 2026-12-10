@@ -59,9 +59,9 @@ pub use items::{
     tool_icon,
 };
 pub use navigation::{
-    AppFrame, Breadcrumb, Collapsible, Document, DocumentHead, GroupedList, ListBox, ListGroup, PanelHeader, Rail,
-    RailItem, Resizable, SidePanel, SidePanelWidth, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar,
-    TabVariant, TitleBar, Toolbar, ViewSwitch, WindowControlLabels,
+    AppFrame, Breadcrumb, Collapsible, Document, DocumentHead, GroupedList, ListBox, ListGroup, ListOption, ListScroll,
+    PanelHeader, Rail, RailItem, Resizable, SidePanel, SidePanelWidth, Sidebar, SidebarGroup, SidebarItem, StatusBar,
+    Tab, TabBar, TabVariant, TitleBar, Toolbar, ViewSwitch, WindowControlLabels,
 };
 pub use overlays::{
     AlertDialog, ContextMenu, Dialog, DropdownMenu, HoverCard, Menu, MenuItem, Notification, Popover, PopoverDismiss,

@@ -939,17 +939,18 @@ impl Render for SessionsView {
         let groups = self.groups.clone();
         let titles = ["agents.group.open", "agents.group.done"];
         let mut grouped = GroupedList::new("session-rows", text("agents.list"));
+        let view = cx.entity();
         for (at, members) in groups.iter().enumerate() {
-            let views: Vec<_> = members
-                .iter()
-                .filter_map(|&row| rows.get(row))
-                .map(|row| self.render_row(row, keyboard, cx))
-                .collect();
+            // Built as they show: only the rows in view.
+            let members: Vec<_> = members.iter().filter_map(|&row| rows.get(row)).cloned().collect();
+            let view = view.clone();
             grouped = grouped.group(
                 ListGroup::new(format!("session-group-{at}"), text(titles[at]))
-                    .count(views.len())
+                    .count(members.len())
                     .open(at == 0)
-                    .rows(views),
+                    .rows(members.len(), move |row, _, cx| {
+                        view.update(cx, |view, cx| view.render_row(&members[row], keyboard, cx))
+                    }),
             );
         }
         let selected = self.selected_place(cx);

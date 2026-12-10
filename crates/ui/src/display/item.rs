@@ -79,6 +79,8 @@ pub struct Item {
     /// Set by an [`ItemGroup`] or [`Item::option`]: whether it is an option of a list, not a tab
     /// stop of its own.
     place: Place,
+    /// Its place among its list's options, from 1, and their count ([`ListOption`](crate::ListOption)).
+    position: Option<(usize, usize)>,
 }
 
 /// Where an [`Item`] is: alone; in an [`ItemGroup`] (highlighted: the one the arrows are on
@@ -122,6 +124,7 @@ impl Item {
             selected: false,
             menu: None,
             place: Place::Alone,
+            position: None,
         }
     }
 
@@ -407,6 +410,9 @@ impl RenderOnce for Item {
             .role(role)
             .aria_label(name.clone())
             .when(grouped || self.selected, |item| item.aria_selected(self.selected))
+            .when_some(self.position, |item, (position, count)| {
+                item.aria_position_in_set(position).aria_size_of_set(count)
+            })
             .group(group)
             .when_some(within, |item, within| item.track_focus(&within))
             .flex()
@@ -625,6 +631,13 @@ impl std::fmt::Debug for ItemGroup {
             .field("id", &self.id)
             .field("items", &self.items.len())
             .finish_non_exhaustive()
+    }
+}
+
+impl crate::ListOption for Item {
+    fn position(mut self, position: usize, count: usize) -> Self {
+        self.position = Some((position, count));
+        self
     }
 }
 

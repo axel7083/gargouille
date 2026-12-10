@@ -1,11 +1,12 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
 use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ElementId, FocusHandle, MouseButton, Role, SharedString, TestSupportExt as _, WeakFocusHandle,
-    Window, div,
+    AnyElement, App, ElementId, FocusHandle, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, Pixels,
+    Role, SharedString, TestSupportExt as _, WeakFocusHandle, Window, div, px,
 };
 
 use gpui_kit::component::menu::ShowContextMenu;
@@ -14,6 +15,17 @@ use crate::keyboard::{self, Move};
 use crate::tokens::Radius;
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
+type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool>;
+type RowBuilder = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
+
+/// How far past what shows a virtual list measures its rows, before and after: about a screen,
+/// so that the rows the keys go to next, and those before a row brought into view from afar,
+/// are measured.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "how far the engine measures ahead, not a size drawn: no token for it"
+)]
+const OVERDRAW: Pixels = px(1000.);
 
 /// The menus Shift+F10 opens: per list that has the focus, the handle its selected option's
 /// [`ContextMenu`](crate::ContextMenu) takes Shift+F10 through. A focused list starts its entry
@@ -70,10 +82,13 @@ fn open_menu(list: &FocusHandle, window: &mut Window, cx: &mut App) -> bool {
 /// Enter or Space select the one selected again; Shift+F10 opens its menu, as a right click on it
 /// would. Modified keys are left to the shortcuts.
 ///
-/// It holds what draws the options (rows, a virtual list) and knows only how many there are. Its
-/// owner keeps the selection and the focus handle ([`ListBox::focus`]; without one, the list takes
-/// no keys): the option selected is the one the keys are on, highlighted while
-/// [`ListBox::shows_focus`] ([`Item::highlighted`](crate::Item::highlighted)).
+/// It holds what draws the options and knows only how many there are: its children, all drawn,
+/// or, with [`ListBox::rows`], rows it draws itself, only those in view (a virtual list), some of
+/// them maybe not options ([`ListBox::options`]: a group's title). Its owner keeps the selection
+/// and the focus handle ([`ListBox::focus`]; without one, the list takes no keys): the option
+/// selected is the one the keys are on, highlighted while [`ListBox::shows_focus`]
+/// ([`Item::highlighted`](crate::Item::highlighted)). When the keys move the selection, a virtual
+/// list scrolls the row selected into view.
 #[derive(IntoElement)]
 pub struct ListBox {
     style: StyleRefinement,
@@ -83,7 +98,162 @@ pub struct ListBox {
     count: usize,
     selected: Option<usize>,
     on_select: Option<SelectHandler>,
+    on_key: Option<KeyHandler>,
     children: Vec<AnyElement>,
+    rows: Option<(usize, RowBuilder)>,
+    options: Option<Rc<[usize]>>,
+    scroll: Option<ListScroll>,
+    row_height: Option<Pixels>,
+    tree: bool,
+}
+
+/// The scroll of a virtual [`ListBox`]: kept by the list, or by its owner to bring a row into
+/// view itself ([`ListBox::track_scroll`]), as a file selected elsewhere is.
+#[derive(Clone)]
+pub struct ListScroll {
+    rows: ListState,
+    reveal: Rc<Cell<Option<Pending>>>,
+}
+
+/// What a virtual list brings into view as it next draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reveal {
+    /// The row selected: the keys moved the selection.
+    Selected,
+    /// A row, by place.
+    Row(usize),
+}
+
+/// A row to bring into view, and whether the list already went to it once, its height and those
+/// before it unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pending {
+    reveal: Reveal,
+    went: bool,
+}
+
+impl Default for ListScroll {
+    fn default() -> Self {
+        Self {
+            rows: ListState::new(0, ListAlignment::Top, OVERDRAW),
+            reveal: Rc::default(),
+        }
+    }
+}
+
+impl std::fmt::Debug for ListScroll {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ListScroll")
+            .field("rows", &self.rows.item_count())
+            .field("reveal", &self.reveal.get())
+            .finish()
+    }
+}
+
+impl ListScroll {
+    /// A list scrolled to its top.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Brings the row at `row` into view as the list next draws.
+    pub fn reveal(&self, row: usize) {
+        self.ask(Reveal::Row(row));
+    }
+
+    fn ask(&self, reveal: Reveal) {
+        self.reveal.set(Some(Pending { reveal, went: false }));
+    }
+
+    /// Before the list draws its `count` rows, `selected` the one selected: holds as many rows,
+    /// keeping its place if their number changed, and brings into view what was asked. Whether
+    /// it needs another frame for that: a row is brought into view once it is measured.
+    fn prepare(&self, count: usize, height: Option<Pixels>, selected: Option<usize>) -> bool {
+        if self.rows.item_count() != count {
+            // Their heights are measured again; the list stays where it was.
+            let top = self.rows.logical_scroll_top();
+            self.rows.reset(count);
+            if top.item_ix > 0 || top.offset_in_item > Pixels::ZERO {
+                self.rows.scroll_to(top);
+            }
+        }
+        let Some(pending) = self.reveal.take() else {
+            return false;
+        };
+        let row = match pending.reveal {
+            Reveal::Row(row) => Some(row),
+            Reveal::Selected => selected,
+        };
+        let Some(row) = row.filter(|row| *row < count) else {
+            return false;
+        };
+        let top = self.rows.logical_scroll_top().item_ix;
+        if pending.went {
+            // It went to the top, the rows above it measured as they lie ahead of the list's top
+            // (its overdraw): now at the bottom, as close as it is from above.
+            self.rows.scroll_to(ListOffset::default());
+            self.rows.scroll_to_reveal_item(row);
+            return false;
+        }
+        let viewport = self.rows.viewport_bounds().size.height;
+        let laid_out = viewport > Pixels::ZERO;
+        if let Some(height) = height.filter(|_| laid_out) {
+            // All of one height: where it is needs no measure.
+            if let Some(to) = nearest(self.rows.logical_scroll_top(), row, height, viewport) {
+                self.rows.scroll_to(to);
+            }
+            return false;
+        }
+        if row <= top || self.rows.bounds_for_item(row).is_some() {
+            // Measured, with the rows up to it: just enough to show it.
+            self.rows.scroll_to_reveal_item(row);
+            return false;
+        }
+        if laid_out {
+            // Past what was measured, its height and theirs unknown: at the top first.
+            self.rows.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: Pixels::ZERO,
+            });
+        }
+        // Not laid out yet: once it is, the row may show already.
+        self.reveal.set(Some(Pending {
+            went: laid_out,
+            ..pending
+        }));
+        true
+    }
+}
+
+/// Where a list of rows of one `height`, at `top` in a `viewport` that tall, scrolls to show the
+/// row at `row` (just enough), if it must.
+fn nearest(top: ListOffset, row: usize, height: Pixels, viewport: Pixels) -> Option<ListOffset> {
+    #[expect(clippy::cast_precision_loss, reason = "rows far below 2^23")]
+    let at = |row: usize| height * row as f32;
+    let shown = at(top.item_ix) + top.offset_in_item;
+    let (row_top, row_bottom) = (at(row), at(row) + height);
+    let y = if row_top < shown {
+        row_top
+    } else if row_bottom > shown + viewport {
+        (row_bottom - viewport).max(Pixels::ZERO)
+    } else {
+        return None;
+    };
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a row's place")]
+    let item_ix = (y / height).floor() as usize;
+    Some(ListOffset {
+        item_ix,
+        offset_in_item: y - at(item_ix),
+    })
+}
+
+/// An option of a [`ListBox`] that says where it is among them all, drawn or not: a virtual list
+/// draws only some, and assistive technology counts those it is given.
+pub trait ListOption: IntoElement {
+    /// Its place among the list's options, from 1, of `count`.
+    #[must_use]
+    fn position(self, position: usize, count: usize) -> Self;
 }
 
 impl ListBox {
@@ -97,7 +267,13 @@ impl ListBox {
             count: 0,
             selected: None,
             on_select: None,
+            on_key: None,
             children: Vec::new(),
+            rows: None,
+            options: None,
+            scroll: None,
+            row_height: None,
+            tree: false,
         }
     }
 
@@ -108,7 +284,7 @@ impl ListBox {
         self
     }
 
-    /// How many options it has.
+    /// How many options it has, when its children draw them ([`ListBox::rows`] counts its own).
     #[must_use]
     pub fn count(mut self, count: usize) -> Self {
         self.count = count;
@@ -129,6 +305,64 @@ impl ListBox {
         self
     }
 
+    /// Keys its owner handles before the list does, given the key: whether it took it (a tree's
+    /// Left and Right). A key taken, by it or by the list, brings the selection into view.
+    #[must_use]
+    pub fn on_key(mut self, handler: impl Fn(&KeyDownEvent, &mut Window, &mut App) -> bool + 'static) -> Self {
+        self.on_key = Some(Rc::new(handler));
+        self
+    }
+
+    /// Draws `count` rows itself instead of its children, only those in view as it scrolls (a
+    /// virtual list); `build` makes the one at a place when it shows, maybe several times a
+    /// frame. Without [`ListBox::options`], each row is an option. A virtual list fills the room
+    /// its owner gives it (`flex_1`, `size_full`): it is not as tall as its rows.
+    #[must_use]
+    pub fn rows<E: IntoElement>(
+        mut self,
+        count: usize,
+        build: impl Fn(usize, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.rows = Some((
+            count,
+            Rc::new(move |row, window, cx| build(row, window, cx).into_any_element()),
+        ));
+        self
+    }
+
+    /// The height its [`rows`](ListBox::rows) share, if they do: a row far from what shows is
+    /// brought into view at once, and the list need not measure them.
+    #[must_use]
+    pub fn row_height(mut self, height: impl Into<Pixels>) -> Self {
+        self.row_height = Some(height.into());
+        self
+    }
+
+    /// Of its [`rows`](ListBox::rows), those that are options, by place, in order: the keys pass
+    /// the others (a group's title, which has keys of its own). The options' count is theirs.
+    #[must_use]
+    pub fn options(mut self, rows: impl Into<Rc<[usize]>>) -> Self {
+        self.options = Some(rows.into());
+        self
+    }
+
+    /// The scroll of its [`rows`](ListBox::rows), kept by its owner to bring a row into view
+    /// itself ([`ListScroll::reveal`]).
+    #[must_use]
+    pub fn track_scroll(mut self, scroll: &ListScroll) -> Self {
+        self.scroll = Some(scroll.clone());
+        self
+    }
+
+    /// A tree (the WAI-ARIA [tree view](https://www.w3.org/WAI/ARIA/apg/patterns/treeview/))
+    /// rather than a list: the same keys, Left and Right its owner's ([`ListBox::on_key`]); its
+    /// rows are tree items.
+    #[must_use]
+    pub fn tree(mut self) -> Self {
+        self.tree = true;
+        self
+    }
+
     /// Whether the option selected shows the focus ring: the list has the focus, from the
     /// keyboard.
     #[must_use]
@@ -137,8 +371,9 @@ impl ListBox {
     }
 }
 
-/// The place a key down selects among `count` options, from `selected`, if it selects one.
-fn target(event: &gpui_kit::KeyDownEvent, count: usize, selected: Option<usize>) -> Option<usize> {
+/// The place a key down selects among `count` options, from `selected`, if it selects one: the
+/// keys of every list and tree.
+pub(crate) fn target(event: &gpui_kit::KeyDownEvent, count: usize, selected: Option<usize>) -> Option<usize> {
     let last = count.checked_sub(1)?;
     // A selection gone past the end (the list shrank) counts as the last.
     let selected = selected.map(|at| at.min(last));
@@ -160,7 +395,13 @@ impl ParentElement for ListBox {
 impl RenderOnce for ListBox {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
-        let (count, selected, on_select) = (self.count, self.selected, self.on_select);
+        let options = self.options.take();
+        let count = match (&options, &self.rows) {
+            (Some(options), _) => options.len(),
+            (None, Some((rows, _))) => *rows,
+            (None, None) => self.count,
+        };
+        let (selected, on_select, on_key) = (self.selected, self.on_select, self.on_key);
         let focused = self
             .focus
             .as_ref()
@@ -174,10 +415,28 @@ impl RenderOnce for ListBox {
             menus.take(list);
         }
         menus.drawing = focused;
+        // A virtual list: its rows' scroll, which brings the one selected into view.
+        let rows = self.rows.map(|(rows, build)| {
+            let scroll = self.scroll.take().unwrap_or_else(|| {
+                window
+                    .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| ListScroll::default())
+                    .read(cx)
+                    .clone()
+            });
+            let row = selected.and_then(|at| match &options {
+                Some(options) => options.get(at.min(options.len().checked_sub(1)?)).copied(),
+                None => Some(at.min(rows.checked_sub(1)?)),
+            });
+            if scroll.prepare(rows, self.row_height, row) {
+                window.request_animation_frame();
+            }
+            (scroll, build)
+        });
+        let reveal = rows.as_ref().map(|(scroll, _)| scroll.clone());
         (div()
             .id(self.id)
             .test_support()
-            .role(Role::ListBox)
+            .role(if self.tree { Role::Tree } else { Role::ListBox })
             .aria_label(self.label)
             .when_some(self.focus, |list, focus| {
                 let (keys, click, menu) = (focus.clone(), focus.clone(), focus.clone());
@@ -196,16 +455,37 @@ impl RenderOnce for ListBox {
                         if !keys.is_focused(window) {
                             return;
                         }
-                        if let (Some(at), Some(handler)) = (target(event, count, selected), &on_select) {
+                        let took = on_key.as_ref().is_some_and(|handler| handler(event, window, cx))
+                            || match (target(event, count, selected), &on_select) {
+                                (Some(at), Some(handler)) => {
+                                    handler(&at, window, cx);
+                                    true
+                                }
+                                _ => false,
+                            };
+                        if took {
                             cx.stop_propagation();
-                            handler(&at, window, cx);
+                            // The selection the key leaves, in view as the list draws again.
+                            if let Some(scroll) = &reveal {
+                                scroll.ask(Reveal::Selected);
+                            }
                         }
                     })
             })
             .when(ring, |list| {
                 list.rounded(Radius::Md.get(cx)).focus_ring_style(window, cx)
             })
-            .children(self.children))
+            .map(|list| match rows {
+                Some((scroll, build)) => list.min_h_0().child(
+                    // The room its owner gives it. Not as tall as its rows (gpui's inferred size):
+                    // that measures rows outside of the frame's layout, and in gpui 0.3.16 each
+                    // frame then takes longer than the one before.
+                    gpui_kit::list(scroll.rows, move |row, window, cx| build(row, window, cx))
+                        .size_full()
+                        .min_h_0(),
+                ),
+                None => list.children(self.children),
+            }))
         .refine_style(&style)
     }
 }
@@ -222,6 +502,7 @@ impl std::fmt::Debug for ListBox {
             .field("id", &self.id)
             .field("count", &self.count)
             .field("selected", &self.selected)
+            .field("rows", &self.rows.as_ref().map(|(rows, _)| *rows))
             .finish_non_exhaustive()
     }
 }
@@ -258,5 +539,27 @@ mod tests {
             "a selection past the end is the last"
         );
         assert_eq!(target(&key("enter"), 3, Some(7)), Some(2));
+    }
+
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "plain numbers make the arithmetic plain")]
+    fn rows_of_one_height_scroll_just_enough_to_show_one() {
+        let at = |item_ix, offset| ListOffset {
+            item_ix,
+            offset_in_item: px(offset),
+        };
+        let (height, viewport) = (px(10.), px(35.));
+        assert_eq!(nearest(at(0, 0.), 2, height, viewport), None, "in view");
+        assert_eq!(
+            nearest(at(0, 0.), 3, height, viewport),
+            Some(at(0, 5.)),
+            "at the bottom"
+        );
+        assert_eq!(nearest(at(0, 0.), 99, height, viewport), Some(at(96, 5.)));
+        assert_eq!(
+            nearest(at(96, 5.), 10, height, viewport),
+            Some(at(10, 0.)),
+            "at the top"
+        );
     }
 }

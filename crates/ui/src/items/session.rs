@@ -8,7 +8,7 @@ use gpui_kit::{AnyElement, App, ClickEvent, ElementId, FontWeight, SharedString,
 use super::row::Selection;
 use super::{AgentState, AgentStatus};
 use crate::tokens::{ActiveDensity as _, Row, Space};
-use crate::{Item, ItemSize, Label, Menu};
+use crate::{Item, ItemSize, Label, ListOption, Menu};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
@@ -29,6 +29,7 @@ pub struct SessionRow {
     muted: bool,
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
+    position: Option<(usize, usize)>,
 }
 
 impl SessionRow {
@@ -52,6 +53,7 @@ impl SessionRow {
             muted: false,
             on_click: None,
             menu: None,
+            position: None,
         }
     }
 
@@ -165,6 +167,9 @@ impl RenderOnce for SessionRow {
             .when_some(self.menu, |row, menu| {
                 row.context_menu(move |window, cx| menu(window, cx))
             })
+            .when_some(self.position, |row, (position, count)| {
+                ListOption::position(row, position, count)
+            })
             .h(height)
             .w_full();
         row.style().refine(&style);
@@ -184,5 +189,12 @@ impl std::fmt::Debug for SessionRow {
             .field("id", &self.id)
             .field("title", &self.title)
             .finish_non_exhaustive()
+    }
+}
+
+impl ListOption for SessionRow {
+    fn position(mut self, position: usize, count: usize) -> Self {
+        self.position = Some((position, count));
+        self
     }
 }

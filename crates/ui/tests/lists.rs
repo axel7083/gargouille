@@ -1,12 +1,15 @@
 //! Lists in a window: a grouped list is one tab stop whose keys move the selection through the
-//! rows of its open groups, the selected row highlighted while the list has the keyboard.
+//! rows of its open groups, the selected row highlighted while the list has the keyboard. It
+//! draws only the rows in view, and the keys scroll the selected one into view.
+
+use std::time::{Duration, Instant};
 
 use gargouille_model::{ItemState, ItemType};
 use gargouille_ui::{GroupedList, ItemRow, ListBox, ListGroup, Menu, MenuItem};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{Context, FocusHandle, TestAppContext, Window, div};
+use gpui_kit::{Context, Entity, FocusHandle, TestAppContext, VisualTestContext, Window, div};
 
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -39,8 +42,19 @@ impl Inbox {
     }
 }
 
+/// The rows of group `group` of `inbox`, built as they are drawn.
+fn rows(inbox: &Entity<Inbox>, group: usize) -> impl Fn(usize, &mut Window, &mut gpui_kit::App) -> ItemRow + 'static {
+    let inbox = inbox.downgrade();
+    move |at, window, cx| {
+        inbox
+            .update(cx, |inbox, cx| inbox.row((group, at), window, cx))
+            .expect("the inbox")
+    }
+}
+
 impl Render for Inbox {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let inbox = cx.entity();
         div().size_full().child(
             GroupedList::new("list", "Inbox")
                 .keys(
@@ -54,14 +68,13 @@ impl Render for Inbox {
                 .group(
                     ListGroup::new("needs-you", "Needs you")
                         .open(true)
-                        .row(self.row((0, 0), window, cx))
-                        .row(self.row((0, 1), window, cx)),
+                        .rows(2, rows(&inbox, 0)),
                 )
-                .group(ListGroup::new("handled", "Handled").row(self.row((1, 0), window, cx)))
+                .group(ListGroup::new("handled", "Handled").rows(1, rows(&inbox, 1)))
                 .group(
                     ListGroup::new("information", "For your information")
                         .open(true)
-                        .row(self.row((2, 0), window, cx)),
+                        .rows(1, rows(&inbox, 2)),
                 ),
         )
     }
@@ -268,4 +281,138 @@ fn shift_f10_opens_the_selected_rows_menu_after_a_click_and_only_from_the_list(c
             "no row's menu from a header"
         );
     });
+}
+
+/// An inbox of a group of `ROWS` rows, then a small one, in a window's height.
+struct Large {
+    focus: FocusHandle,
+    selected: Option<(usize, usize)>,
+}
+
+const ROWS: usize = 10_000;
+
+impl Render for Large {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (focus, selected) = (self.focus.clone(), self.selected);
+        let keyboard = ListBox::shows_focus(&focus, window);
+        let row = move |group: usize| {
+            move |at: usize, _: &mut Window, _: &mut gpui_kit::App| {
+                let place = Some((group, at));
+                ItemRow::new(
+                    format!("large-{group}-{at}"),
+                    ItemType::Issue,
+                    ItemState::Open,
+                    format!("Issue {at}"),
+                )
+                .selected(selected == place)
+                .highlighted(selected == place && keyboard)
+            }
+        };
+        div().size_full().child(
+            GroupedList::new("large", "Inbox")
+                .keys(
+                    &focus,
+                    selected,
+                    cx.listener(|large, place, _, cx| {
+                        large.selected = Some(*place);
+                        cx.notify();
+                    }),
+                )
+                .group(ListGroup::new("many", "Many").count(ROWS).open(true).rows(ROWS, row(0)))
+                .group(ListGroup::new("few", "Few").count(2).open(true).rows(2, row(1))),
+        )
+    }
+}
+
+/// A frame of the list, timed. In a debug build, a frame of 10 000 rows took 0.9 s (here) to
+/// 2.5 s (#243) when every row was drawn, and 1.5 ms to 2.5 ms once only those in view are. CI's
+/// runners are shared and slower: the bound is a hundred times the second, and still well under
+/// the first.
+const FRAME_BUDGET: Duration = Duration::from_millis(250);
+
+fn timed_frame(cx: &mut VisualTestContext) -> Duration {
+    let started = Instant::now();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.render_frame(cx);
+    });
+    started.elapsed()
+}
+
+/// The large rows drawn, by id.
+fn drawn(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|window, _| {
+        window
+            .find_all_by_role(gpui_kit::Role::ListBoxOption)
+            .iter()
+            .filter_map(|row| row.path().last().map(ToString::to_string))
+            .collect()
+    })
+}
+
+/// Whether the row `id` is drawn inside the list's bounds.
+fn in_view(cx: &mut VisualTestContext, id: &str) -> bool {
+    let id = gpui_kit::ElementId::Name(id.to_owned().into());
+    cx.update(|window, _| {
+        let list = window.find("large").bounds();
+        window.try_find(id).is_some_and(|row| {
+            let row = row.bounds();
+            row.top() >= list.top() && row.bottom() <= list.bottom()
+        })
+    })
+}
+
+#[gpui_kit::test]
+fn a_ten_thousand_row_group_draws_a_frame_within_budget_and_only_its_rows_in_view(cx: &mut TestAppContext) {
+    init(cx);
+    let (large, cx) = cx.add_window_view(|_, cx| Large {
+        focus: cx.focus_handle(),
+        selected: None,
+    });
+    // The first frame measures what shows; the next ones are the steady state.
+    timed_frame(cx);
+    let frame = timed_frame(cx).max(timed_frame(cx));
+    assert!(frame < FRAME_BUDGET, "a frame of {ROWS} rows took {frame:?}");
+    let shown = drawn(cx);
+    assert!(
+        !shown.is_empty() && shown.len() < 100,
+        "{} rows drawn of {ROWS}",
+        shown.len()
+    );
+    assert!(in_view(cx, "large-0-0"));
+
+    // The keys go through every row, drawn or not, and scroll the selected one into view.
+    focus(cx, "large");
+    cx.simulate_keystrokes("down");
+    assert_eq!(cx.read(|cx| large.read(cx).selected), Some((0, 0)));
+    cx.simulate_keystrokes("end");
+    assert_eq!(cx.read(|cx| large.read(cx).selected), Some((1, 1)), "the last row");
+    cx.run_until_parked();
+    timed_frame(cx);
+    assert!(in_view(cx, "large-1-1"), "End scrolls the last row into view");
+    assert!(!in_view(cx, "large-0-0"));
+    cx.simulate_keystrokes("up up");
+    timed_frame(cx);
+    assert_eq!(cx.read(|cx| large.read(cx).selected), Some((0, ROWS - 1)));
+    assert!(in_view(cx, &format!("large-0-{}", ROWS - 1)));
+    cx.simulate_keystrokes("home");
+    timed_frame(cx);
+    assert!(in_view(cx, "large-0-0"), "Home scrolls back to the first");
+    let frame = timed_frame(cx);
+    assert!(frame < FRAME_BUDGET, "a frame took {frame:?}");
+}
+
+#[gpui_kit::test]
+fn folding_a_group_takes_its_rows_out_of_the_list(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, cx| Large {
+        focus: cx.focus_handle(),
+        selected: None,
+    });
+    timed_frame(cx);
+    cx.update(|window, cx| window.click(header("many"), cx));
+    cx.run_until_parked();
+    timed_frame(cx);
+    assert_eq!(drawn(cx), ["large-1-0", "large-1-1"], "only the open group's rows");
+    assert!(in_view(cx, "large-1-1"));
 }

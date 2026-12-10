@@ -394,7 +394,7 @@ impl ViewPage {
         for (at, part) in self.parts.iter().enumerate() {
             let open = !self.folded.get(&part.key).copied().unwrap_or(false);
             let count = part.members.len();
-            let rows: Vec<ItemRow> = if open {
+            let rows: Vec<ViewItem> = if open {
                 drawn
                     .by_ref()
                     .take(count.min(self.drawn(&part.key)))
@@ -403,11 +403,17 @@ impl ViewPage {
                         if self.selected() == Some(&item.row.key) {
                             selected = Some((at, row));
                         }
-                        self.render_row(item, part.muted, keyboard, cx)
+                        item.clone()
                     })
                     .collect()
             } else {
                 Vec::new()
+            };
+            // Built as they show: only the rows in view.
+            let (page, muted) = (cx.entity(), part.muted);
+            let build_rows = rows.len();
+            let row = move |at: usize, _: &mut Window, cx: &mut App| {
+                page.update(cx, |page, cx| page.render_row(&rows[at], muted, keyboard, cx))
             };
             let hidden = count.saturating_sub(self.drawn(&part.key));
             let key = part.key.clone();
@@ -421,18 +427,21 @@ impl ViewPage {
                 let key = key.clone();
                 move |page, open: &bool, _, cx| page.set_open(&key, *open, cx)
             }))
-            .rows(rows);
+            .rows(build_rows, row);
             if open && hidden > 0 {
                 let more = hidden.min(PAGE);
-                group = group.trailing(
-                    Button::new(
-                        ElementId::Name(format!("view-group-{}-more", part.key).into()),
-                        rust_i18n::t!("inbox.more", count = more).into_owned(),
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .on_click(cx.listener(move |page, _, _, cx| page.show_more(&key, more, cx))),
+                let (id, label, page) = (
+                    ElementId::Name(format!("view-group-{}-more", part.key).into()),
+                    rust_i18n::t!("inbox.more", count = more).into_owned(),
+                    cx.entity(),
                 );
+                group = group.trailing(move |_, _| {
+                    let (key, page) = (key.clone(), page.clone());
+                    Button::new(id.clone(), label.clone())
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .on_click(move |_, _, cx| page.update(cx, |page, cx| page.show_more(&key, more, cx)))
+                });
             }
             list = list.group(group);
         }

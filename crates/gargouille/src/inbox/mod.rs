@@ -551,32 +551,36 @@ fn run(call: gargouille_engine::Handle<()>, window: &mut Window, cx: &mut App) {
 }
 
 impl InboxView {
-    /// `group`, its `rows` drawn (none when folded), "Show more" when some are not, or
-    /// `trailing` at the end of its title.
+    /// `group`, its `rows` drawn (none when folded), "Show more" when some are not, or the label
+    /// `trailing` (with its id) at the end of its title.
     fn render_group(
         &self,
         group: Group,
-        rows: &[Row],
-        trailing: Option<Label>,
+        rows: Vec<Row>,
+        trailing: Option<(&'static str, String)>,
         keyboard: bool,
         cx: &mut Context<Self>,
     ) -> ListGroup {
         let at = group as usize;
         let count = self.groups[at].len();
         let open = self.open[at];
-        // A folded group's rows are neither drawn nor built.
-        let views: Vec<_> = rows.iter().map(|row| self.render_row(row, keyboard, cx)).collect();
         let hidden = count.saturating_sub(self.shown[at]);
+        let view = cx.entity();
         let more = (open && hidden > 0).then(|| {
             let label = rust_i18n::t!("inbox.more", count = hidden.min(PAGE)).into_owned();
-            Button::new(
-                ElementId::Name(format!("inbox-group-{}-more", group.id()).into()),
-                label,
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm)
-            .on_click(cx.listener(move |view, _, _, cx| view.show_more(group, cx)))
+            let view = view.clone();
+            move |_: &mut Window, _: &mut App| {
+                let view = view.clone();
+                Button::new(
+                    ElementId::Name(format!("inbox-group-{}-more", group.id()).into()),
+                    label.clone(),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(move |_, _, cx| view.update(cx, |view, cx| view.show_more(group, cx)))
+            }
         });
+        // Only the rows in view are built, as they show; a folded group's are not.
         let part = ListGroup::new(
             ElementId::Name(format!("inbox-group-{}", group.id()).into()),
             text(group.label_key(self.agent)),
@@ -584,10 +588,12 @@ impl InboxView {
         .count(count)
         .open(open)
         .on_toggle(cx.listener(move |view, open: &bool, _, cx| view.set_open(group, *open, cx)))
-        .rows(views);
+        .rows(rows.len(), move |at, _, cx| {
+            view.update(cx, |view, cx| view.render_row(&rows[at], keyboard, cx))
+        });
         match (more, trailing) {
             (Some(more), _) => part.trailing(more),
-            (None, Some(trailing)) => part.trailing(trailing),
+            (None, Some((id, trailing))) => part.trailing(move |_, _| Label::secondary(trailing.clone()).id(id)),
             (None, None) => part,
         }
     }
@@ -707,10 +713,12 @@ impl InboxView {
         let mut grouped = GroupedList::new("inbox-rows", text("inbox.list"));
         for (&group, rows) in order.iter().zip(drawn) {
             let trailing = (group == Group::Handled && by_rules > 0).then(|| {
-                Label::secondary(rust_i18n::t!("inbox.by_rules", count = by_rules).into_owned())
-                    .id("inbox-group-handled-rules")
+                (
+                    "inbox-group-handled-rules",
+                    rust_i18n::t!("inbox.by_rules", count = by_rules).into_owned(),
+                )
             });
-            grouped = grouped.group(self.render_group(group, &rows, trailing, keyboard, cx));
+            grouped = grouped.group(self.render_group(group, rows, trailing, keyboard, cx));
         }
         div()
             .id("inbox")

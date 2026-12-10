@@ -10,7 +10,7 @@ use gpui_kit::{AnyElement, App, Window, div, rems, size};
 
 use gargouille_model::{ItemState, ItemType};
 
-use super::Story;
+use super::{Story, fake};
 use crate::samples;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{
@@ -75,6 +75,12 @@ pub(super) fn stories() -> Vec<Story> {
             name: "grouped-list",
             size: size(rems(30.), rems(14.)),
             render: grouped_list,
+        },
+        Story {
+            component: "GroupedList",
+            name: "grouped-list-large",
+            size: size(rems(30.), rems(20.)),
+            render: grouped_list_large,
         },
         Story {
             component: "ListBox",
@@ -630,18 +636,17 @@ fn list_box_keyboard(_: &mut Window, _: &mut App) -> AnyElement {
             .meta(meta)
     };
     GroupedList::new("keyboard-list", "Inbox")
-        .group(
-            ListGroup::new("keyboard-needs-you", "Needs you")
-                .count(3)
-                .open(true)
-                .row(row(
-                    "keyboard-1",
-                    ItemType::PullRequest,
-                    "Add a cache in front of the notifications reader",
-                    "acme/widget#42",
-                    "review requested",
-                ))
-                .row(
+        .group(fake::rows_of(
+            ListGroup::new("keyboard-needs-you", "Needs you").count(3).open(true),
+            move || {
+                vec![
+                    row(
+                        "keyboard-1",
+                        ItemType::PullRequest,
+                        "Add a cache in front of the notifications reader",
+                        "acme/widget#42",
+                        "review requested",
+                    ),
                     row(
                         "keyboard-2",
                         ItemType::Issue,
@@ -651,16 +656,44 @@ fn list_box_keyboard(_: &mut Window, _: &mut App) -> AnyElement {
                     )
                     .selected(true)
                     .highlighted(true),
-                )
-                .row(row(
-                    "keyboard-3",
-                    ItemType::PullRequest,
-                    "Read notifications in pages",
-                    "acme/widget#40",
-                    "authored",
-                )),
-        )
+                    row(
+                        "keyboard-3",
+                        ItemType::PullRequest,
+                        "Read notifications in pages",
+                        "acme/widget#40",
+                        "authored",
+                    ),
+                ]
+            },
+        ))
         .group(ListGroup::new("keyboard-handled", "Handled by the agent").count(2))
+        .into_any_element()
+}
+
+/// A group of 10 000 rows: only those in view are drawn.
+fn grouped_list_large(_: &mut Window, _: &mut App) -> AnyElement {
+    const ROWS: usize = 10_000;
+    let row = |at: usize, _: &mut Window, _: &mut App| {
+        let number = 20_000 - at;
+        ItemRow::new(
+            ("large", at),
+            ItemType::PullRequest,
+            ItemState::Open,
+            format!("Bump the lockfile, run {number}"),
+        )
+        .source(samples::GITHUB)
+        .reference(format!("acme/widget#{number}"))
+        .meta("review requested")
+        .selected(at == 2)
+    };
+    GroupedList::new("large-list", "Inbox")
+        .group(
+            ListGroup::new("large-needs-you", "Needs you")
+                .count(ROWS)
+                .open(true)
+                .rows(ROWS, row),
+        )
+        .group(ListGroup::new("large-handled", "Handled by the agent").count(2))
         .into_any_element()
 }
 
@@ -669,17 +702,19 @@ fn grouped_list(_: &mut Window, _: &mut App) -> AnyElement {
         SidebarItem::new(id, label).icon(IconName::Inbox).count(count)
     };
     GroupedList::new("grouped", "Inbox")
-        .group(
-            ListGroup::new("open-group", "Needs you")
-                .count(2)
-                .open(true)
-                .row(entry("g-1", "Add the 1.3 release files", 0))
-                .row(entry("g-2", "Update the pipeline references", 0)),
-        )
+        .group(fake::rows_of(
+            ListGroup::new("open-group", "Needs you").count(2).open(true),
+            move || {
+                vec![
+                    entry("g-1", "Add the 1.3 release files", 0),
+                    entry("g-2", "Update the pipeline references", 0),
+                ]
+            },
+        ))
         .group(
             ListGroup::new("closed-group", "Handled by the agent")
                 .count(2)
-                .trailing(Label::new("rules: 1").muted(true)),
+                .trailing(|_, _| Label::new("rules: 1").muted(true)),
         )
         .group(ListGroup::new("empty-group", "For your information").count(0))
         .into_any_element()

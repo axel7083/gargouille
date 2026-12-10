@@ -7,17 +7,17 @@ use std::rc::Rc;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, ElementId, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, Rems, Role,
-    ScrollStrategy, SharedString, StyleRefinement, TestSupportExt as _, UniformListScrollHandle, Window, div,
-    uniform_list,
+    App, Context, ElementId, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, Rems, Role, SharedString,
+    StyleRefinement, TestSupportExt as _, Window, div,
 };
 
 use super::child;
-use crate::keyboard::{self, Move};
+use crate::keyboard;
+use crate::navigation::target;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _};
 use crate::{
-    Button, ButtonVariant, Checkbox, Empty, Icon, IconName, IconSize, IconTone, Label, Progress, Tab, TabBar,
-    TabVariant,
+    Button, ButtonVariant, Checkbox, Empty, Icon, IconName, IconSize, IconTone, Label, ListBox, ListScroll, Progress,
+    Tab, TabBar, TabVariant,
 };
 
 /// A file a change touches: its path, its lines added and removed, the comments on it, and
@@ -342,13 +342,11 @@ impl Model {
         if count == 0 {
             return (false, None);
         }
-        if let Some(to) = keyboard::moves(event) {
-            let row = match (to, self.selected_row()) {
-                (Move::Previous | Move::Next, None) | (Move::First, _) => 0,
-                (Move::Last, _) => count - 1,
-                (to, Some(row)) => to.from(row, count),
-            };
-            self.selected = Some(self.visible[row]);
+        // Up, Down, Home and End: a list's.
+        if keyboard::moves(event).is_some() {
+            if let Some(row) = target(event, count, self.selected_row()) {
+                self.selected = Some(self.visible[row]);
+            }
             return (true, None);
         }
         let keystroke = &event.keystroke;
@@ -400,7 +398,7 @@ impl Model {
 pub struct FileTreeState {
     model: Model,
     focus: FocusHandle,
-    scroll: UniformListScrollHandle,
+    scroll: ListScroll,
 }
 
 impl EventEmitter<FileTreeEvent> for FileTreeState {}
@@ -426,7 +424,7 @@ impl FileTreeState {
         Self {
             model: Model::new(files.into_iter().collect()),
             focus: cx.focus_handle().tab_stop(true),
-            scroll: UniformListScrollHandle::default(),
+            scroll: ListScroll::new(),
         }
     }
 
@@ -542,7 +540,7 @@ impl FileTreeState {
 
     fn reveal(&self) {
         if let Some(row) = self.model.selected_row() {
-            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+            self.scroll.reveal(row);
         }
     }
 
@@ -941,7 +939,7 @@ impl RenderOnce for FileTree {
         let (count, viewed, rows) = (state.model.files.len(), state.viewed_count(), state.model.visible.len());
         let (focus, scroll) = (state.focus.clone(), state.scroll.clone());
         let focused = focus.is_focused(window) && window.last_input_was_keyboard();
-        let nothing_selected = state.model.selected.is_none();
+        let selected = state.model.selected_row();
         let header = self.header(cx);
         let id = self.id;
         #[expect(clippy::cast_precision_loss, reason = "a count of files, far below 2^23")]
@@ -957,41 +955,31 @@ impl RenderOnce for FileTree {
         } else {
             let (rows_state, rows_id, rows_labels) = (self.state.clone(), id.clone(), self.labels.clone());
             let keys = self.state.clone();
-            let click_focus = focus.clone();
-            div()
-                .id(child(&id, "tree"))
-                .test_support()
-                .role(Role::Tree)
-                .aria_label(self.labels.title.clone())
-                .track_focus(&focus)
-                .flex_1()
-                .min_h_0()
-                .rounded(Radius::Md.get(cx))
-                .when(focused && nothing_selected, |tree| tree.focus_ring_style(window, cx))
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&click_focus, cx))
-                .on_key_down(move |event, window, cx| {
-                    if !keys.read(cx).focus.is_focused(window) {
-                        return;
-                    }
+            // A list of its rows, as a tree: Left and Right, Enter and Space are the tree's.
+            ListBox::new(child(&id, "tree"), self.labels.title.clone())
+                .tree()
+                .focus(&focus)
+                .selected(selected)
+                .on_key(move |event, _, cx| {
                     keys.update(cx, |state, cx| {
                         let (took, effect) = state.model.key(event);
                         if took {
-                            cx.stop_propagation();
                             state.apply(effect, cx);
                         }
-                    });
-                })
-                .child(
-                    uniform_list(child(&id, "rows"), rows, move |range, window, cx| {
-                        let nodes: Vec<usize> = rows_state.read(cx).model.visible[range].to_vec();
-                        nodes
-                            .into_iter()
-                            .map(|node| row(&rows_id, &rows_state, node, focused, &rows_labels, window, cx))
-                            .collect()
+                        took
                     })
-                    .track_scroll(&scroll)
-                    .size_full(),
-                )
+                })
+                .rows(rows, move |at, window, cx| {
+                    let node = rows_state.read(cx).model.visible.get(at).copied();
+                    node.map_or_else(
+                        || div().into_any_element(),
+                        |node| row(&rows_id, &rows_state, node, focused, &rows_labels, window, cx),
+                    )
+                })
+                .track_scroll(&scroll)
+                .row_height(cx.density().row_height(Row::OneLine).to_pixels(window.rem_size()))
+                .flex_1()
+                .min_h_0()
                 .into_any_element()
         };
         div()

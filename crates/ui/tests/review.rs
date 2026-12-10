@@ -1216,3 +1216,68 @@ fn a_review_is_built_from_each_files_hunks(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// A change of many files, in the list: more rows than the window shows.
+struct ManyFiles {
+    tree: Entity<FileTreeState>,
+}
+
+impl Render for ManyFiles {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(FileTree::new("files", &self.tree, file_tree_labels()).flex_1())
+    }
+}
+
+/// Whether the row of `path` is drawn inside the tree's bounds.
+fn row_in_view(cx: &mut VisualTestContext, path: &str) -> bool {
+    let path = path.to_owned();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let tree = window.find(part("files", "tree")).bounds();
+        window.try_find(part("files", path)).is_some_and(|row| {
+            let row = row.bounds();
+            row.top() >= tree.top() && row.bottom() <= tree.bottom()
+        })
+    })
+}
+
+#[gpui_kit::test]
+fn the_keys_and_a_selection_from_the_diff_scroll_the_row_into_view(cx: &mut TestAppContext) {
+    init(cx);
+    let paths: Vec<String> = (0..2000).map(|at| format!("src/f{at:04}.rs")).collect();
+    let files = paths.iter().map(|path| ChangedFile::new(path.clone(), 1, 1));
+    let (view, cx) = cx.add_window_view(|_, cx| ManyFiles {
+        tree: cx.new(|cx| FileTreeState::new(files, cx).with_mode(gargouille_ui::FileTreeMode::List)),
+    });
+    let tree = cx.read(|cx| view.read(cx).tree.clone());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..8 {
+            if window.find(part("files", "tree")).focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+    });
+    assert!(row_in_view(cx, &paths[0]));
+    assert!(!row_in_view(cx, &paths[1999]), "only the rows in view are drawn");
+
+    cx.simulate_keystrokes("end");
+    assert!(row_in_view(cx, &paths[1999]), "End scrolls the last file into view");
+    cx.simulate_keystrokes("up");
+    assert!(row_in_view(cx, &paths[1998]));
+
+    // The diff shows another file: the tree goes to it.
+    cx.update(|_, cx| tree.update(cx, |tree, cx| tree.select(&paths[3], cx)));
+    cx.run_until_parked();
+    row_in_view(cx, &paths[3]);
+    assert!(
+        row_in_view(cx, &paths[3]),
+        "a file selected from the diff is scrolled to"
+    );
+}

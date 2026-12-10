@@ -11,8 +11,8 @@ use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
     AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Composer, ComposerState,
     Conversation, DescriptionList, DropdownMenu, GroupedList, IconName, ItemHeader, ItemMark, ItemRow, Label,
-    LineStatus, ListGroup, Markdown, Marker, Menu, MenuItem, MergeBox, Message, MessageScrollerState, Questionnaire,
-    RelativeTime, Segment, SourceMark, StatusBar, TextLink, Trace, TraceLine,
+    LineStatus, ListGroup, ListOption, Markdown, Marker, Menu, MenuItem, MergeBox, Message, MessageScrollerState,
+    Questionnaire, RelativeTime, Segment, SourceMark, StatusBar, TextLink, Trace, TraceLine,
 };
 
 /// How the agent sorted an item.
@@ -160,29 +160,36 @@ pub(super) fn item_menu(_: &mut Window, _: &mut App) -> Menu {
         .item(MenuItem::new("Mark as done").icon(IconName::CircleCheck))
 }
 
-/// The rows of the items the agent put in `group`, the first one selected when `select`.
-pub(super) fn rows(group: Option<Group>, select: bool) -> Vec<AnyElement> {
-    rows_where(|item| group.is_none_or(|group| item.group == group), select)
-}
-
-fn rows_where(keep: impl Fn(&Fake) -> bool, select: bool) -> Vec<AnyElement> {
-    ITEMS
+/// The rows of the items the agent put in `group` added to `part`, the first one selected when
+/// `select`.
+fn group_rows(part: ListGroup, group: Group, select: bool) -> ListGroup {
+    let items: Vec<usize> = ITEMS
         .iter()
         .enumerate()
-        .filter(|(_, item)| keep(item))
-        .map(|(index, item)| {
-            ItemRow::new(("row", index), item.item_type, item.state, item.title)
-                .source(item.source)
-                .reference(item.reference)
-                .brief(item.brief)
-                .time(RelativeTime::new(("row-time", index), item.time, "2 December 2026"))
-                .unread(item.unread)
-                .selected(select && index == 1)
-                .muted(item.group == Group::Handled)
-                .context_menu(item_menu)
-                .into_any_element()
-        })
-        .collect()
+        .filter(|(_, item)| item.group == group)
+        .map(|(index, _)| index)
+        .collect();
+    part.rows(items.len(), move |at, _, _| {
+        let index = items[at];
+        let item = &ITEMS[index];
+        ItemRow::new(("row", index), item.item_type, item.state, item.title)
+            .source(item.source)
+            .reference(item.reference)
+            .brief(item.brief)
+            .time(RelativeTime::new(("row-time", index), item.time, "2 December 2026"))
+            .unread(item.unread)
+            .selected(select && index == 1)
+            .muted(item.group == Group::Handled)
+            .context_menu(item_menu)
+    })
+}
+
+/// A group's rows in a story: a few, all made again by `make` as each shows.
+pub(super) fn rows_of<R: ListOption + 'static>(part: ListGroup, make: impl Fn() -> Vec<R> + 'static) -> ListGroup {
+    let count = make().len();
+    part.rows(count, move |at, _, _| {
+        make().into_iter().nth(at).expect("a row of the story")
+    })
 }
 
 /// A ghost button of a toolbar.
@@ -200,23 +207,23 @@ pub(super) fn column() -> Div {
 /// The list, grouped by what the agent decided: what needs you open, the rest folded.
 pub(super) fn triage(select: bool) -> GroupedList {
     GroupedList::new("triage", "Inbox")
-        .group(
-            ListGroup::new("needs-you", "Needs you")
-                .count(5)
-                .open(true)
-                .rows(rows(Some(Group::NeedsYou), select)),
-        )
-        .group(
+        .group(group_rows(
+            ListGroup::new("needs-you", "Needs you").count(5).open(true),
+            Group::NeedsYou,
+            select,
+        ))
+        .group(group_rows(
             ListGroup::new("handled", "Handled by the agent")
                 .count(2)
-                .trailing(Label::secondary("rules: 1"))
-                .rows(rows(Some(Group::Handled), false)),
-        )
-        .group(
-            ListGroup::new("fyi", "For your information")
-                .count(2)
-                .rows(rows(Some(Group::Fyi), false)),
-        )
+                .trailing(|_, _| Label::secondary("rules: 1")),
+            Group::Handled,
+            false,
+        ))
+        .group(group_rows(
+            ListGroup::new("fyi", "For your information").count(2),
+            Group::Fyi,
+            false,
+        ))
 }
 
 /// The heading of the open item: its mark, reference, title, state and what to do with it.

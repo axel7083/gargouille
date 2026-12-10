@@ -117,7 +117,7 @@ pub(super) fn panel(
 
 /// The views, in groups instead of workspaces: "Work", "Personal". Tasks are views too.
 fn views_list(selected: &'static str) -> SidePanel {
-    let view = |id: &'static str, icon, label: &'static str, count: usize| {
+    let view = move |id: &'static str, icon, label: &'static str, count: usize| {
         crate::SidebarItem::new(id, label)
             .icon(icon)
             .count(count)
@@ -133,21 +133,24 @@ fn views_list(selected: &'static str) -> SidePanel {
         ))
         .child(
             GroupedList::new("views-list", "Views")
-                .group(
-                    ListGroup::new("g-work", "Work")
-                        .open(true)
-                        .row(view("v-tasks", IconName::ListChecks, "My tasks", 7))
-                        .row(view("v-authored", IconName::GitPullRequest, "Authored by me", 4))
-                        .row(view("v-reviews", IconName::Eye, "Review requests", 5))
-                        .row(view("v-sprint", IconName::LayoutDashboard, "Sprint 12", 15))
-                        .row(view("v-release", IconName::ListChecks, "Release 1.3", 6)),
-                )
-                .group(
-                    ListGroup::new("g-personal", "Personal")
-                        .open(true)
-                        .row(view("v-gargouille", IconName::FolderGit2, "gargouille", 7))
-                        .row(view("v-dotfiles", IconName::FolderGit2, "dotfiles", 0)),
-                ),
+                .group(fake::rows_of(ListGroup::new("g-work", "Work").open(true), move || {
+                    vec![
+                        view("v-tasks", IconName::ListChecks, "My tasks", 7),
+                        view("v-authored", IconName::GitPullRequest, "Authored by me", 4),
+                        view("v-reviews", IconName::Eye, "Review requests", 5),
+                        view("v-sprint", IconName::LayoutDashboard, "Sprint 12", 15),
+                        view("v-release", IconName::ListChecks, "Release 1.3", 6),
+                    ]
+                }))
+                .group(fake::rows_of(
+                    ListGroup::new("g-personal", "Personal").open(true),
+                    move || {
+                        vec![
+                            view("v-gargouille", IconName::FolderGit2, "gargouille", 7),
+                            view("v-dotfiles", IconName::FolderGit2, "dotfiles", 0),
+                        ]
+                    },
+                )),
         )
 }
 
@@ -484,12 +487,12 @@ fn new_session_frame(window: &mut Window, cx: &mut App) -> AnyElement {
 /// The Agents place: every session, by what it needs.
 pub(super) fn sessions_list(selected: usize) -> SidePanel {
     let mark = |item_type, source| ItemMark::new(item_type, ItemState::Open, source);
-    let session = |id: &'static str,
-                   title: &'static str,
-                   state: AgentState,
-                   label: &'static str,
-                   last: &'static str,
-                   n: usize| {
+    let session = move |id: &'static str,
+                        title: &'static str,
+                        state: AgentState,
+                        label: &'static str,
+                        last: &'static str,
+                        n: usize| {
         SessionRow::new(id, title, state, label)
             .last(last)
             .selected(n == selected)
@@ -504,11 +507,10 @@ pub(super) fn sessions_list(selected: usize) -> SidePanel {
         ))
         .child(
             GroupedList::new("sessions", "Agents")
-                .group(
-                    ListGroup::new("s-needs", "Needs you")
-                        .count(2)
-                        .open(true)
-                        .row(
+                .group(fake::rows_of(
+                    ListGroup::new("s-needs", "Needs you").count(2).open(true),
+                    move || {
+                        vec![
                             session(
                                 "s-103",
                                 "acme/infra!103",
@@ -518,8 +520,6 @@ pub(super) fn sessions_list(selected: usize) -> SidePanel {
                                 9,
                             )
                             .about(mark(ItemType::MergeRequest, samples::GITLAB)),
-                        )
-                        .row(
                             session(
                                 "s-88",
                                 "acme/infra!88",
@@ -529,13 +529,13 @@ pub(super) fn sessions_list(selected: usize) -> SidePanel {
                                 0,
                             )
                             .about(mark(ItemType::MergeRequest, samples::GITLAB)),
-                        ),
-                )
-                .group(
-                    ListGroup::new("s-working", "Working")
-                        .count(2)
-                        .open(true)
-                        .row(
+                        ]
+                    },
+                ))
+                .group(fake::rows_of(
+                    ListGroup::new("s-working", "Working").count(2).open(true),
+                    move || {
+                        vec![
                             session(
                                 "s-cache",
                                 "Cache for the reader",
@@ -545,8 +545,6 @@ pub(super) fn sessions_list(selected: usize) -> SidePanel {
                                 1,
                             )
                             .about(Icon::new(IconName::Bot)),
-                        )
-                        .row(
                             session(
                                 "s-1288",
                                 "KEY-1288",
@@ -556,8 +554,9 @@ pub(super) fn sessions_list(selected: usize) -> SidePanel {
                                 9,
                             )
                             .about(mark(ItemType::Ticket, samples::JIRA)),
-                        ),
-                )
+                        ]
+                    },
+                ))
                 .group(ListGroup::new("s-done", "Done").count(2)),
         )
 }
@@ -777,56 +776,60 @@ fn task_rows() -> GroupedList {
             .selected(selected)
     };
     GroupedList::new("tasks", "My tasks")
-        .group(
-            ListGroup::new("t-progress", "In progress")
-                .count(2)
-                .open(true)
-                .row(task(
-                    "t-1288",
-                    samples::JIRA,
-                    "Release the extension for 1.3",
-                    "KEY-1288",
-                    "2 of 5 steps · 2 need you",
-                    true,
-                ))
-                .row(task(
-                    "t-600",
-                    samples::JIRA,
-                    "Repair the mirror's e2e tests",
-                    "KEY-600",
-                    "Claude is reading the logs",
-                    false,
-                )),
-        )
-        .group(
-            ListGroup::new("t-todo", "To do")
-                .count(3)
-                .open(true)
-                .row(task(
-                    "t-31",
-                    samples::GITHUB,
-                    "Support boards from GitHub Projects",
-                    "acme/widget#31",
-                    "No plan yet",
-                    false,
-                ))
-                .row(task(
-                    "t-7",
-                    samples::GITHUB,
-                    "Crash on start when the keychain is locked",
-                    "acme/widget#7",
-                    "No plan yet",
-                    false,
-                ))
-                .row(task(
-                    "t-610",
-                    samples::JIRA,
-                    "Sign the macOS build",
-                    "KEY-610",
-                    "No plan yet",
-                    false,
-                )),
-        )
+        .group(fake::rows_of(
+            ListGroup::new("t-progress", "In progress").count(2).open(true),
+            move || {
+                vec![
+                    task(
+                        "t-1288",
+                        samples::JIRA,
+                        "Release the extension for 1.3",
+                        "KEY-1288",
+                        "2 of 5 steps · 2 need you",
+                        true,
+                    ),
+                    task(
+                        "t-600",
+                        samples::JIRA,
+                        "Repair the mirror's e2e tests",
+                        "KEY-600",
+                        "Claude is reading the logs",
+                        false,
+                    ),
+                ]
+            },
+        ))
+        .group(fake::rows_of(
+            ListGroup::new("t-todo", "To do").count(3).open(true),
+            move || {
+                vec![
+                    task(
+                        "t-31",
+                        samples::GITHUB,
+                        "Support boards from GitHub Projects",
+                        "acme/widget#31",
+                        "No plan yet",
+                        false,
+                    ),
+                    task(
+                        "t-7",
+                        samples::GITHUB,
+                        "Crash on start when the keychain is locked",
+                        "acme/widget#7",
+                        "No plan yet",
+                        false,
+                    ),
+                    task(
+                        "t-610",
+                        samples::JIRA,
+                        "Sign the macOS build",
+                        "KEY-610",
+                        "No plan yet",
+                        false,
+                    ),
+                ]
+            },
+        ))
         .group(ListGroup::new("t-done", "Done").count(2))
 }
 
@@ -1014,34 +1017,35 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
             .selected(selected)
     };
     let rows = GroupedList::new("authored", "Authored by me")
-        .group(
-            ListGroup::new("a-action", "Needs your action")
-                .count(2)
-                .open(true)
-                .row(change(
-                    "a-42",
-                    ItemType::PullRequest,
-                    samples::GITHUB,
-                    "Add a cache in front of the notifications reader",
-                    "acme/widget#42",
-                    "Grace asked to drop the cache on sync",
-                    true,
-                ))
-                .row(change(
-                    "a-12",
-                    ItemType::MergeRequest,
-                    samples::GITLAB,
-                    "Pin the release tag",
-                    "acme/infra!112",
-                    "Checks failed: lint",
-                    false,
-                )),
-        )
-        .group(
-            ListGroup::new("a-waiting", "Waiting on reviewers")
-                .count(1)
-                .open(true)
-                .row(change(
+        .group(fake::rows_of(
+            ListGroup::new("a-action", "Needs your action").count(2).open(true),
+            move || {
+                vec![
+                    change(
+                        "a-42",
+                        ItemType::PullRequest,
+                        samples::GITHUB,
+                        "Add a cache in front of the notifications reader",
+                        "acme/widget#42",
+                        "Grace asked to drop the cache on sync",
+                        true,
+                    ),
+                    change(
+                        "a-12",
+                        ItemType::MergeRequest,
+                        samples::GITLAB,
+                        "Pin the release tag",
+                        "acme/infra!112",
+                        "Checks failed: lint",
+                        false,
+                    ),
+                ]
+            },
+        ))
+        .group(fake::rows_of(
+            ListGroup::new("a-waiting", "Waiting on reviewers").count(1).open(true),
+            move || {
+                vec![change(
                     "a-45",
                     ItemType::PullRequest,
                     samples::GITHUB,
@@ -1049,13 +1053,15 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                     "acme/widget#45",
                     "Review requested from Ada 2 days ago",
                     false,
-                )),
-        )
-        .group(
+                )]
+            },
+        ))
+        .group(fake::rows_of(
             ListGroup::new("a-approved", "Approved, ready to merge")
                 .count(1)
-                .open(true)
-                .row(change(
+                .open(true),
+            move || {
+                vec![change(
                     "a-90",
                     ItemType::MergeRequest,
                     samples::GITLAB,
@@ -1063,8 +1069,9 @@ fn authored_frame(_: &mut Window, cx: &mut App) -> AnyElement {
                     "acme/infra!90",
                     "Approved by Grace; checks green",
                     false,
-                )),
-        );
+                )]
+            },
+        ));
     let context = context(
         vec![
             (

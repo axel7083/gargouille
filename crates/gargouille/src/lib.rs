@@ -631,28 +631,28 @@ impl Render for Workspace {
             .key_context(WORKSPACE)
             .track_focus(&self.focus)
             .on_action(cx.listener(|workspace, _: &OpenSettings, window, cx| {
-                // Going to a place shows its list.
+                // Going to a place shows its list, a narrow window's too.
                 SidePanelCollapsed::set(false, cx);
+                workspace.with_shell(cx, |shell, cx| shell.show_list(window, cx));
                 workspace.open_settings(window, cx);
             }))
-            .on_action(cx.listener(|workspace, _: &ShowInbox, _, cx| {
-                workspace.with_shell(cx, |shell, cx| shell.go_to(Place::Inbox, cx));
+            .on_action(cx.listener(|workspace, _: &ShowInbox, window, cx| {
+                workspace.with_shell(cx, |shell, cx| shell.go_to(Place::Inbox, window, cx));
             }))
-            .on_action(cx.listener(|workspace, _: &ShowAgents, _, cx| {
-                workspace.with_shell(cx, |shell, cx| shell.go_to(Place::Agents, cx));
+            .on_action(cx.listener(|workspace, _: &ShowAgents, window, cx| {
+                workspace.with_shell(cx, |shell, cx| shell.go_to(Place::Agents, window, cx));
             }))
-            .on_action(cx.listener(|workspace, _: &ShowViews, _, cx| {
-                workspace.with_shell(cx, |shell, cx| shell.go_to(Place::Views, cx));
+            .on_action(cx.listener(|workspace, _: &ShowViews, window, cx| {
+                workspace.with_shell(cx, |shell, cx| shell.go_to(Place::Views, window, cx));
             }))
-            .on_action(cx.listener(|workspace, _: &ToggleSidePanel, _, cx| {
+            .on_action(cx.listener(|workspace, _: &ToggleSidePanel, window, cx| {
                 // Only where a side panel is to show: the stopped frame's only with its settings.
-                let panel = match &workspace.content {
-                    Content::Running(_) => true,
-                    Content::Failed(stopped) => stopped.read(cx).showing(),
-                    Content::Starting => false,
-                };
-                if panel {
-                    SidePanelCollapsed::set(!SidePanelCollapsed::get(cx), cx);
+                match &workspace.content {
+                    Content::Running(shell) => shell.update(cx, |shell, cx| shell.toggle_list(window, cx)),
+                    Content::Failed(stopped) if stopped.read(cx).showing() => {
+                        SidePanelCollapsed::set(!SidePanelCollapsed::get(cx), cx);
+                    }
+                    Content::Failed(_) | Content::Starting => {}
                 }
             }))
             .on_action(cx.listener(|workspace, _: &NextTab, _, cx| {

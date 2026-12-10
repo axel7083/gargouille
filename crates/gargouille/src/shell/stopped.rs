@@ -149,7 +149,7 @@ impl Render for Stopped {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = AppFrame::new("window")
             .label(text("app.name"))
-            .rail(rail().bottom(settings_entry(self.showing)));
+            .rail(rail().bottom(settings_entry(self.showing && !SidePanelCollapsed::get(cx))));
         let frame = match crate::title_bar(window, cx) {
             Some(bar) => frame.title_bar(bar),
             None => frame,

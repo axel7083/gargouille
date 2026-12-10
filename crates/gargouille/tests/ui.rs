@@ -5427,6 +5427,47 @@ fn every_places_side_panel_collapses_from_its_header_and_the_rail_brings_it_back
     }
 }
 
+/// The place selected in the rail, Settings included, as drawn.
+fn rail_selected(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        ["place-inbox", "place-agents", "place-views", "place-settings"]
+            .into_iter()
+            .filter(|id| window.find(*id).selected() == Some(true))
+            .map(str::to_owned)
+            .collect()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn no_place_is_selected_while_the_side_panel_is_collapsed(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    assert_eq!(rail_selected(cx, window), ["place-inbox"]);
+    for (place_id, header, panel) in [
+        ("place-inbox", "inbox-header", "inbox-panel"),
+        ("place-agents", "agents-header", "agents-panel"),
+        ("place-settings", "settings-header", "settings-panel"),
+    ] {
+        click(cx, window, place_id);
+        click(cx, window, child(header, "collapse"));
+        assert!(!panel_shown(cx, window, panel), "{panel} collapsed");
+        assert_eq!(rail_selected(cx, window), [""; 0], "{place_id}: nothing selected");
+        // The shortcut shows it again, and the place it shows is selected.
+        cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
+        assert!(panel_shown(cx, window, panel), "{panel} shown");
+        assert_eq!(rail_selected(cx, window), [place_id]);
+    }
+    // Collapsed, another place clicked shows its list and is selected.
+    click(cx, window, child("settings-header", "collapse"));
+    assert_eq!(rail_selected(cx, window), [""; 0]);
+    click(cx, window, "place-views");
+    assert!(panel_shown(cx, window, "views-panel"));
+    assert_eq!(rail_selected(cx, window), ["place-views"]);
+}
+
 #[gpui_kit::test]
 fn a_shortcut_collapses_and_shows_the_side_panel_and_a_place_shows_it(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -12525,6 +12566,39 @@ fn a_narrow_window_keeps_the_reading_column_beside_the_margin(cx: &mut TestAppCo
         })
         .unwrap();
     }
+}
+
+/// Left out because the window is too narrow, the list is not selected in the rail; a place
+/// clicked shows its list all the same, the reading column giving way, until it is hidden again.
+#[gpui_kit::test]
+fn a_place_clicked_in_a_narrow_window_shows_its_list(cx: &mut TestAppContext) {
+    let (_dir, window, _) = open_items(&[1])(cx);
+    cx.simulate_window_resize(window, gpui_kit::size(Pixels::from(1000.0), Pixels::from(900.0)));
+    assert!(!panel_shown(cx, window, "inbox-panel"), "too narrow for the list");
+    assert_eq!(
+        rail_selected(cx, window),
+        [""; 0],
+        "nothing selected while it is left out"
+    );
+
+    click(cx, window, "place-agents");
+    assert!(
+        panel_shown(cx, window, "agents-panel"),
+        "the place clicked shows its list"
+    );
+    assert_eq!(rail_selected(cx, window), ["place-agents"]);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find(margin()).is_some(), "the margin stays");
+    })
+    .unwrap();
+
+    // Hidden by its shortcut, and back by it.
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
+    assert!(!panel_shown(cx, window, "agents-panel"), "the shortcut hides it");
+    assert_eq!(rail_selected(cx, window), [""; 0]);
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
+    assert!(panel_shown(cx, window, "agents-panel"), "the shortcut shows it again");
+    assert_eq!(rail_selected(cx, window), ["place-agents"]);
 }
 
 #[gpui_kit::test]

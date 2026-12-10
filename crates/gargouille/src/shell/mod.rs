@@ -288,6 +288,10 @@ pub struct Shell {
     tabs: Tabs<OpenTab>,
     /// A view just stored, to open once the list has it.
     pending_view: Option<ViewId>,
+    /// The list was asked for (a place clicked, the shortcut) while the window was too narrow
+    /// for it beside a page and its margin: it shows all the same, the reading column giving
+    /// way, until it is hidden.
+    list_asked: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -377,6 +381,7 @@ impl Shell {
             status,
             tabs,
             pending_view: None,
+            list_asked: false,
             _subscriptions: subscriptions,
         }
     }
@@ -696,10 +701,44 @@ impl Shell {
         self.place
     }
 
-    /// Goes to `place`, as the rail or a shortcut does: its list, shown if it was collapsed.
-    pub fn go_to(&mut self, place: Place, cx: &mut Context<Self>) {
-        SidePanelCollapsed::set(false, cx);
+    /// Goes to `place`, as the rail or a shortcut does: its list, shown if it was collapsed or
+    /// left out of a narrow window.
+    pub fn go_to(&mut self, place: Place, window: &Window, cx: &mut Context<Self>) {
+        self.show_list(window, cx);
         self.show(place, cx);
+    }
+
+    /// Shows the place's list: not collapsed, and kept while the window is too narrow for it
+    /// beside a page and its margin, as it was asked for.
+    pub fn show_list(&mut self, window: &Window, cx: &mut Context<Self>) {
+        SidePanelCollapsed::set(false, cx);
+        let asked = !list_fits(window, cx);
+        if self.list_asked != asked {
+            self.list_asked = asked;
+            cx.notify();
+        }
+    }
+
+    /// Hides the place's list if it is shown, shows it if not (collapsed, or left out of a
+    /// narrow window).
+    pub fn toggle_list(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.list_shown(window, cx) {
+            self.list_asked = false;
+            SidePanelCollapsed::set(true, cx);
+            cx.notify();
+        } else {
+            self.show_list(window, cx);
+        }
+    }
+
+    /// Whether the place's list is shown: not collapsed, and the window holds it beside a page
+    /// and its margin, or it was asked for.
+    fn list_shown(&self, window: &Window, cx: &App) -> bool {
+        let margin = self
+            .tabs
+            .active()
+            .is_some_and(|tab| matches!(tab, OpenTab::Item(_) | OpenTab::Session(_)));
+        !SidePanelCollapsed::get(cx) && (!margin || self.list_asked || list_fits(window, cx))
     }
 
     /// Shows `place`: its list (collapsed, it stays so); the tabs stay.
@@ -1339,7 +1378,8 @@ impl Shell {
         (item_type, state, self.source(&tab.key))
     }
 
-    fn render_rail(&self, cx: &mut Context<Self>) -> Rail {
+    /// The rail; the place shown is selected while its list is (`list`).
+    fn render_rail(&self, list: bool, cx: &mut Context<Self>) -> Rail {
         let needs_me = self.inbox.read(cx).needs_me() > 0;
         let agents_need_me = self.sessions.read(cx).needs_me(cx) > 0;
         Place::ALL
@@ -1347,12 +1387,12 @@ impl Shell {
             .fold(rail(), |rail, place| {
                 rail.item(
                     RailItem::new(format!("place-{}", place.id()), place.icon(), place.name())
-                        .active(place == self.place)
+                        .active(list && place == self.place)
                         .dot((place == Place::Inbox && needs_me) || (place == Place::Agents && agents_need_me))
-                        .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| shell.go_to(place, cx))),
+                        .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| shell.go_to(place, window, cx))),
                 )
             })
-            .bottom(settings_entry(self.place == Place::Settings))
+            .bottom(settings_entry(list && self.place == Place::Settings))
     }
 
     fn render_list(&self, window: &Window, cx: &mut Context<Self>) -> SidePanel {
@@ -1984,20 +2024,17 @@ struct Shown<'a> {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Collapsed, the list is left out: the centre takes its room. So it is while the window
+        // is too narrow for it beside a page and its margin, unless it was asked for: the reading
+        // column keeps its room. Left out, no place is selected in the rail.
+        let list = self.list_shown(window, cx);
         let frame = AppFrame::new("window")
             .label(text("app.name"))
-            .rail(self.render_rail(cx));
-        // Collapsed, the list is left out: the centre takes its room. So it is while the window
-        // is too narrow for it beside a page and its margin: the reading column keeps its room.
-        let margin = self
-            .tabs
-            .active()
-            .is_some_and(|tab| matches!(tab, OpenTab::Item(_) | OpenTab::Session(_)));
-        let fits = !margin || list_fits(window, cx);
-        let frame = if SidePanelCollapsed::get(cx) || !fits {
-            frame
-        } else {
+            .rail(self.render_rail(list, cx));
+        let frame = if list {
             frame.left(self.render_list(window, cx))
+        } else {
+            frame
         };
         let frame =
             frame

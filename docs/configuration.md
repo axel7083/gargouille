@@ -75,7 +75,7 @@ the run, and is written with the next one.
 
 ```toml
 version = 1
-default = "claude"          # optional: the agent a session starts with
+default = "claude"          # optional: the agent a session starts with, unless another is chosen
 
 [[agent]]
 id = "mine"

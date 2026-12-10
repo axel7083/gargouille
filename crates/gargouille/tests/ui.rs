@@ -11437,6 +11437,14 @@ fn chip_id(number: u64) -> gpui_kit::ElementId {
 fn open_items(
     numbers: &[u64],
 ) -> impl FnOnce(&mut TestAppContext) -> (TempDir, AnyWindowHandle, gpui_kit::Entity<Workspace>) {
+    open_items_with(numbers, |dir| write_agents(dir, &[]))
+}
+
+/// [`open_items`], the agents written by `agents`.
+fn open_items_with(
+    numbers: &[u64],
+    agents: impl FnOnce(&TempDir),
+) -> impl FnOnce(&mut TestAppContext) -> (TempDir, AnyWindowHandle, gpui_kit::Entity<Workspace>) {
     let numbers = numbers.to_vec();
     move |cx| {
         let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
@@ -11446,7 +11454,7 @@ fn open_items(
             entry(3, Reason::Mention),
         ];
         *fake.details.lock().unwrap() = Some(linked_details());
-        write_agents(&dir, &[]);
+        agents(&dir);
         let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
         wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
         for number in numbers {
@@ -11754,6 +11762,160 @@ fn the_first_message_starts_a_session_and_the_item_stays_in_the_margin(cx: &mut 
         row.and_then(|row| row.about)
     });
     assert_eq!(about, Some(gargouille_model::agent::SessionAbout::Item(key(1))));
+}
+
+/// The label of the agent picker where a conversation starts, once the agents are read.
+fn start_agent_once_read(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &gpui_kit::Entity<Workspace>,
+) -> String {
+    let mut label = String::new();
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let read = !shell.sessions().read(cx).list().read(cx).agents().is_empty();
+        label = window
+            .try_find("start-agent")
+            .and_then(|picker| picker.label().map(str::to_owned))
+            .unwrap_or_default();
+        read && !label.is_empty()
+    });
+    label
+}
+
+/// The placeholder of the composer `id`.
+fn placeholder_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = gpui_kit::ElementId::from(id);
+        window
+            .elements()
+            .iter()
+            .filter(|element| element.path().contains(&composer))
+            .filter_map(|element| element.placeholder().map(str::to_owned))
+            .collect()
+    })
+    .unwrap()
+}
+
+/// The labels of the menu items checked in the open menu.
+fn checked_items(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, _| {
+        window
+            .find_all_by_role(Role::MenuItem)
+            .iter()
+            .filter(|item| item.checked() == Some(true))
+            .filter_map(|item| item.label().map(str::to_owned))
+            .collect()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_agent_chosen_where_a_conversation_starts_starts_it(cx: &mut TestAppContext) {
+    let (dir, window, workspace) = open_items(&[1])(cx);
+    // The default agent, preselected.
+    assert_eq!(start_agent_once_read(cx, window, &workspace), "Fake");
+    assert_eq!(
+        placeholder_of(cx, window, "start-composer"),
+        ["Ask Fake about acme/widget#1"]
+    );
+    let items = menu_items(cx, window, "start-agent");
+    let said = labels(&items);
+    assert!(said.contains(&"Fake") && said.contains(&"Plain"), "{said:?}");
+    assert_eq!(said.last(), Some(&"Agents in Settings"), "{said:?}");
+    assert_eq!(checked_items(cx, window), ["Fake"], "the default checked");
+    // Another chosen: the start says it.
+    choose_in_menu(cx, window, &items, "Plain");
+    wait_until(cx, window, |window, _| {
+        window.find("start-agent").label() == Some("Plain")
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("start-composer").label(), Some("Message to Plain"));
+        assert!(painted(window).contains("Plain reads"), "what it reads");
+    })
+    .unwrap();
+    assert_eq!(
+        placeholder_of(cx, window, "start-composer"),
+        ["Ask Plain about acme/widget#1"]
+    );
+    assert_eq!(
+        {
+            let _ = menu_items(cx, window, "start-agent");
+            checked_items(cx, window)
+        },
+        ["Plain"]
+    );
+    close_menu(cx, window);
+    // The session starts with it.
+    write_first_message(cx, window, "what does it fix?");
+    start_in_form(cx, window, &dir.0);
+    let key = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
+    let agent = futures::executor::block_on(engine(cx, &workspace).sessions())
+        .unwrap()
+        .into_iter()
+        .find(|summary| Some(summary.key) == key)
+        .map(|summary| summary.agent);
+    assert_eq!(agent.as_deref(), Some("plain"));
+}
+
+#[gpui_kit::test]
+fn the_margins_work_with_an_agent_starts_with_the_agent_chosen_in_the_start(cx: &mut TestAppContext) {
+    let (dir, window, workspace) = open_items(&[1])(cx);
+    assert_eq!(start_agent_once_read(cx, window, &workspace), "Fake");
+    let items = menu_items(cx, window, "start-agent");
+    choose_in_menu(cx, window, &items, "Plain");
+    wait_until(cx, window, |window, _| {
+        window.find("start-agent").label() == Some("Plain")
+    });
+    cx.update_window(window, |_, window, cx| window.click("item-work", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("new-session-folder-input").is_some()
+    });
+    start_in_form(cx, window, &dir.0);
+    let key = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
+    let agent = futures::executor::block_on(engine(cx, &workspace).sessions())
+        .unwrap()
+        .into_iter()
+        .find(|summary| Some(summary.key) == key)
+        .map(|summary| summary.agent);
+    assert_eq!(agent.as_deref(), Some("plain"));
+}
+
+#[gpui_kit::test]
+fn with_no_agent_installed_the_start_says_so_and_leads_to_the_agents_settings(cx: &mut TestAppContext) {
+    // Gargouille's own agents, each replaced by one whose program is nowhere.
+    let (_dir, window, workspace) = open_items_with(&[1], |dir| {
+        let missing = dir.0.join("no-such-agent").display().to_string();
+        write_named_agents(
+            dir,
+            &[
+                ("opencode", "OpenCode", &missing),
+                ("claude", "Claude", &missing),
+                ("codex", "Codex", &missing),
+            ],
+            "claude",
+        );
+    })(cx);
+    assert_eq!(start_agent_once_read(cx, window, &workspace), "No agent installed");
+    let items = menu_items(cx, window, "start-agent");
+    assert_eq!(
+        labels(&items),
+        [
+            "OpenCode (not installed)",
+            "Claude (not installed)",
+            "Codex (not installed)",
+            "Agents in Settings"
+        ]
+    );
+    choose_in_menu(cx, window, &items, "Agents in Settings");
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find("settings-section-agents")
+            .is_some_and(|section| section.selected() == Some(true))
+    });
+    assert_eq!(tabs(cx, window).last(), Some(&("Agents".to_owned(), true)));
 }
 
 #[gpui_kit::test]

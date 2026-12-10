@@ -381,25 +381,45 @@ struct NewSessionForm {
     following: Option<Subscription>,
 }
 
-/// Offers the configured agents in `form`'s picker, the default one chosen.
-fn fill_agents(form: &Entity<NewSessionForm>, list: &Entity<SessionList>, window: &mut Window, cx: &mut App) {
+/// How agent `agent` is offered: its name, said not installed when its program is not found.
+pub(crate) fn agent_label(agent: &ConfiguredAgent) -> SharedString {
+    if agent.installed {
+        agent.name.clone().into()
+    } else {
+        rust_i18n::t!("session.new.not_installed", agent = agent.name)
+            .into_owned()
+            .into()
+    }
+}
+
+/// What the agent picker where a conversation starts says, among `agents` with `chosen` chosen:
+/// the agents are being read (none yet), none is installed, or the agent the session starts
+/// with.
+pub(crate) fn start_picker_label(agents: &[ConfiguredAgent], chosen: Option<&str>) -> SharedString {
+    match crate::state::agent_for(agents, chosen) {
+        None => text("start.agent.loading"),
+        Some(_) if !agents.iter().any(|agent| agent.installed) => text("start.agent.none"),
+        Some(agent) => agent_label(agent),
+    }
+}
+
+/// Offers the configured agents in `form`'s picker, `chosen` (the user's choice, where the
+/// conversation starts) selected, or else the default one.
+fn fill_agents(
+    form: &Entity<NewSessionForm>,
+    list: &Entity<SessionList>,
+    chosen: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let agents = list.read(cx).agents().to_vec();
     if agents.is_empty() {
         return;
     }
-    let names: Vec<SharedString> = agents
-        .iter()
-        .map(|agent| {
-            if agent.installed {
-                agent.name.clone().into()
-            } else {
-                rust_i18n::t!("session.new.not_installed", agent = agent.name)
-                    .into_owned()
-                    .into()
-            }
-        })
-        .collect();
-    let chosen = agents.iter().position(|agent| agent.is_default).unwrap_or_default();
+    let names: Vec<SharedString> = agents.iter().map(agent_label).collect();
+    let chosen = crate::state::agent_for(&agents, chosen)
+        .and_then(|chosen| agents.iter().position(|agent| agent.id == chosen.id))
+        .unwrap_or_default();
     let picker = form.read(cx).agent.clone();
     picker.update(cx, |picker, cx| {
         picker.set_items(SearchableVec::new(names), window, cx);
@@ -412,10 +432,12 @@ fn fill_agents(form: &Entity<NewSessionForm>, list: &Entity<SessionList>, window
 }
 
 /// Opens the form starting a session (about `about`, when it is about an item: in a worktree
-/// when Gargouille's git reaches its repository); once it started, `started` opens it.
+/// when Gargouille's git reaches its repository), agent `chosen` selected in it (the default
+/// one when none is); once it started, `started` opens it.
 pub fn new_session(
     bridge: &Entity<Bridge>,
     about: Option<About>,
+    chosen: Option<String>,
     started: impl Fn(StartedSession, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -466,14 +488,14 @@ pub fn new_session(
         form.list_repositories(false, window, cx);
         form.check_clone(window, cx);
     });
-    fill_agents(&form, &list, window, cx);
+    fill_agents(&form, &list, chosen.as_deref(), window, cx);
     // The agents are read with the first sessions: a form opened before shows them once read.
     let weak = form.downgrade();
     let following = window.observe(&list, cx, move |list, window, cx| {
         if let Some(form) = weak.upgrade()
             && form.read(cx).agents.is_empty()
         {
-            fill_agents(&form, &list, window, cx);
+            fill_agents(&form, &list, chosen.as_deref(), window, cx);
         }
     });
     form.update(cx, |form, _| form.following = Some(following));
@@ -969,5 +991,51 @@ impl Render for SessionsView {
                 }
             }),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(id: &str, installed: bool, is_default: bool) -> ConfiguredAgent {
+        ConfiguredAgent {
+            id: id.into(),
+            name: id.to_uppercase(),
+            command: id.into(),
+            installed,
+            is_default,
+            built_in: false,
+            provider: None,
+        }
+    }
+
+    #[test]
+    fn the_chosen_agent_else_the_default_else_the_first() {
+        let agents = [agent("a", true, false), agent("b", true, true), agent("c", true, false)];
+        let id = |chosen| crate::state::agent_for(&agents, chosen).map(|agent| agent.id.as_str());
+        assert_eq!(id(Some("c")), Some("c"));
+        assert_eq!(id(Some("gone")), Some("b"), "a removed one: the default");
+        assert_eq!(id(None), Some("b"));
+        let no_default = [agent("a", true, false), agent("c", true, false)];
+        assert_eq!(
+            crate::state::agent_for(&no_default, None).map(|agent| agent.id.as_str()),
+            Some("a")
+        );
+        assert!(crate::state::agent_for(&[], None).is_none());
+    }
+
+    #[test]
+    fn the_start_picker_says_what_it_knows() {
+        assert_eq!(start_picker_label(&[], None), "Reading the agents…", "not read yet");
+        let none = [agent("a", false, true), agent("b", false, false)];
+        assert_eq!(start_picker_label(&none, None), "No agent installed");
+        let some = [agent("a", false, true), agent("b", true, false)];
+        assert_eq!(
+            start_picker_label(&some, None),
+            "A (not installed)",
+            "the default, not installed"
+        );
+        assert_eq!(start_picker_label(&some, Some("b")), "B");
     }
 }

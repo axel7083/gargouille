@@ -348,6 +348,12 @@ start.composer:
   en: Message to the agent
 start.reads_unknown:
   en: The agent reads
+start.agent.loading:
+  en: Reading the agents…
+start.agent.none:
+  en: No agent installed
+start.agent.settings:
+  en: Agents in Settings
 start.leave_out:
   en: "Leave out %{item}"
 start.suggest.sum_up:

@@ -370,15 +370,14 @@ impl RenderOnce for Item {
         let actions = (!self.actions.is_empty()).then(|| {
             div()
                 .id((id.clone(), "actions"))
+                .test_support()
                 // A click on an action is the action's: it doesn't open the row too.
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap(Space::Xs)
-                .when(!show_actions, |actions| {
-                    actions.invisible().group_hover(group.clone(), |style| style.visible())
-                })
+                .map(|actions| keyboard::quiet_until_hovered(actions, group.clone(), show_actions))
                 .children(self.actions)
         });
 

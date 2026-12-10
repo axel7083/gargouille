@@ -449,14 +449,18 @@ impl RenderOnce for Comment {
             .is_some_and(|within| within.contains_focused(window, cx));
         let group: SharedString = format!("comment-{}", self.id).into();
         let actions = (!self.actions.is_empty()).then(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap(Space::Xxs)
-                .when(!focused, |actions| {
-                    actions.invisible().group_hover(group.clone(), |style| style.visible())
-                })
-                .children(self.actions)
+            // Tab reaches them, and the focus in the comment shows them.
+            crate::keyboard::quiet_until_hovered(
+                div()
+                    .id((self.id.clone(), "actions"))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xxs),
+                group.clone(),
+                focused,
+            )
+            .children(self.actions)
         });
         let avatar = match self.avatar {
             Some(src) => avatar.src(src),

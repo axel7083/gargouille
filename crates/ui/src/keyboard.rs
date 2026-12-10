@@ -16,6 +16,22 @@ use gpui_kit::{
     App, ClickEvent, ElementId, Entity, FocusHandle, KeyDownEvent, KeyboardButton, KeyboardClickEvent, Role, Window,
 };
 
+/// Controls quiet until wanted (a row's actions, a comment's Reply): unless `shown` (the focus
+/// is in their owner), transparent until the pointer is over their hover `group`. Transparent,
+/// not hidden: a hidden element is not painted, so not a tab stop, and the focus could never
+/// reach them to show them.
+pub(crate) fn quiet_until_hovered<E: Styled + InteractiveElement>(
+    controls: E,
+    group: impl Into<gpui_kit::SharedString>,
+    shown: bool,
+) -> E {
+    if shown {
+        controls
+    } else {
+        controls.opacity(0.).group_hover(group, |style| style.opacity(1.))
+    }
+}
+
 /// A tab stop of the control `id`: its focus handle, kept with it, and whether the keyboard
 /// focused it (a ring shows then, not after a click).
 pub(crate) fn tab_stop(id: &ElementId, window: &mut Window, cx: &mut App) -> (FocusHandle, bool) {

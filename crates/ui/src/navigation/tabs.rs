@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
@@ -14,7 +15,7 @@ use gpui_kit::{
 use crate::Label;
 use crate::keyboard;
 use crate::theme::ActiveSurfaces as _;
-use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, TypographyExt as _};
+use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, Typography, TypographyExt as _};
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 type CloseHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -26,10 +27,9 @@ pub enum TabVariant {
     /// The open things of a window, like an editor's: each can be closed.
     #[default]
     Editor,
-    /// Views of one thing, inside a panel: a line under the chosen one.
+    /// Views of one thing, inside a panel: a line under the chosen one. A few views side by
+    /// side, joined, are a [`ViewSwitch`](crate::ViewSwitch).
     Underline,
-    /// A few views side by side, joined: a segmented control.
-    Segmented,
 }
 
 /// One tab of a [`TabBar`].
@@ -195,8 +195,6 @@ impl Styled for TabBar {
 /// - [`TabVariant::Editor`], as the Islands look draws them: rounded, the chosen one outlined on
 ///   a quiet fill, the others plain until hovered.
 /// - [`TabVariant::Underline`]: a line under the bar, the chosen tab's in the accent colour.
-/// - [`TabVariant::Segmented`], as a [`ViewSwitch`](crate::ViewSwitch): joined on a track, the
-///   chosen one raised.
 ///
 /// From the keyboard, the WAI-ARIA [tabs](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/) with
 /// the choice following the focus: the chosen tab is the bar's one tab stop; Left, Right, Home
@@ -207,10 +205,12 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
     let variant = bar.variant;
     let theme = cx.theme();
     let (fg, muted) = (theme.foreground, theme.muted_foreground);
-    // Views of one thing, beside other controls, in smaller text than the window's tabs.
-    let text = match variant {
-        TabVariant::Editor => size.typography(),
-        TabVariant::Underline | TabVariant::Segmented => crate::tokens::Typography::Sm,
+    // Views of one thing, inside a panel: a step smaller than the window's tabs, a step
+    // taller for the line under them. Both follow the density.
+    let (text, height) = match (variant, size) {
+        (TabVariant::Editor, size) => (size.typography(), size.height()),
+        (TabVariant::Underline, ControlSize::Sm) => (Typography::Xs, ControlSize::Md.height()),
+        (TabVariant::Underline, ControlSize::Md | ControlSize::Lg) => (Typography::Sm, ControlSize::Lg.height()),
     };
     let on_select = bar.on_select;
     let bar_id = bar.id.clone();
@@ -255,12 +255,7 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(count)
                 .relative()
-                .map(|tab| match variant {
-                    TabVariant::Editor => tab.h(size.height()),
-                    // Room for the line under the bar.
-                    TabVariant::Underline => tab.h(ControlSize::Lg.height()),
-                    TabVariant::Segmented => tab.h_full(),
-                })
+                .h(height)
                 // Tabs share the bar: past its width they shrink, their labels truncated, as an
                 // editor's do.
                 .min_w_0()
@@ -268,6 +263,7 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
                 .flex()
                 .items_center()
                 .gap(Space::Xs)
+                .text_color(if selected { fg } else { muted })
                 .map(|tab| tab_look(tab, variant, selected, close.is_some(), cx))
                 .when_some(on_select, |tab, handler| {
                     tab.on_click(move |_, window, cx| handler(&index, window, cx))
@@ -281,14 +277,13 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
                     (None, Some(icon)) => row.child(Icon::new(icon).text_color(if selected { fg } else { muted })),
                     (None, None) => row,
                 })
-                .child(
-                    Label::new(tab.label)
-                        .id(tab_id(&bar_id, "label", index))
-                        .min_w_0()
-                        .truncate()
-                        .typography(text)
-                        .text_color(if selected { fg } else { muted }),
-                )
+                .child(tab_label(
+                    variant,
+                    tab.label,
+                    tab_id(&bar_id, "label", index),
+                    text,
+                    if selected { fg } else { muted },
+                ))
                 .children(tab.suffix.map(SuffixSlot))
                 .children(close)
         })
@@ -303,11 +298,39 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
         .overflow_hidden()
         .flex()
         .items_center()
-        .map(|list| list_look(list, variant, size, cx))
+        .map(|list| list_look(list, variant, cx))
         .children(tabs)
-        .when(variant != TabVariant::Segmented, |list| list.child(div().flex_1()))
+        .child(div().flex_1())
         .children(bar.trailing)
         .refine_style(style)
+}
+
+/// A tab's `label`, in `text` and `color`. An underlined tab's takes the tab's colour, which a
+/// hover changes.
+fn tab_label(
+    variant: TabVariant,
+    label: SharedString,
+    id: ElementId,
+    text: Typography,
+    color: gpui_kit::Hsla,
+) -> AnyElement {
+    match variant {
+        TabVariant::Editor => Label::new(label)
+            .id(id)
+            .min_w_0()
+            .truncate()
+            .typography(text)
+            .text_color(color)
+            .into_any_element(),
+        TabVariant::Underline => div()
+            .id(id)
+            .min_w_0()
+            .truncate()
+            .typography(text)
+            .child(label.clone())
+            .test_text(label)
+            .into_any_element(),
+    }
 }
 
 /// What a tab looks like in the bar's `variant`: where it is, whether it is `selected`, whether
@@ -336,35 +359,23 @@ fn tab_look<E: Styled + ParentElement + InteractiveElement + IntoElement>(
                 .when(selected, |tab| tab.bg(fill))
                 .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover)))
         }
-        // Raised, and outlined so it shows on a dark track too (shadcn-svelte's dark tabs). The
-        // others keep a clear border: the same size.
-        TabVariant::Segmented => tab
-            .px(Space::Sm)
-            .rounded(Radius::Md.get(cx))
-            .border_1()
-            .border_color(edge)
-            .when(selected, |tab| tab.bg(theme.tokens.background).shadow_xs()),
         // The chosen one's line, over the bar's.
         TabVariant::Underline => {
-            let accent = theme.primary;
-            tab.px(Space::Xs).when(selected, |tab| {
-                tab.child(div().absolute().left_0().right_0().bottom_0().h(Space::Xxs).bg(accent))
-            })
+            let (accent, fg) = (theme.primary, theme.foreground);
+            tab.px(Space::Xs)
+                .when(!selected, |tab| tab.hover(move |tab| tab.text_color(fg)))
+                .when(selected, |tab| {
+                    tab.child(div().absolute().left_0().right_0().bottom_0().h(Space::Xxs).bg(accent))
+                })
         }
     }
 }
 
 /// What the bar looks like in its `variant`.
-fn list_look<E: Styled + IntoElement>(list: E, variant: TabVariant, size: ControlSize, cx: &App) -> E {
+fn list_look<E: Styled + IntoElement>(list: E, variant: TabVariant, cx: &App) -> E {
     match variant {
         TabVariant::Editor => list.gap(Space::Xs).px(Space::Sm).py(Space::Xs),
         TabVariant::Underline => list.gap(Space::Sm).border_b_1().border_color(cx.theme().border),
-        TabVariant::Segmented => list
-            .h(size.height())
-            .p(Space::Xxs)
-            .gap(Space::Xxs)
-            .rounded(Radius::Lg.get(cx))
-            .bg(cx.theme().tokens.tab_bar_segmented),
     }
 }
 

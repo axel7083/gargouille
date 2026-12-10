@@ -17,7 +17,7 @@ use crate::navigation::target;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Row, Space, Typography, TypographyExt as _};
 use crate::{
     Button, ButtonVariant, Checkbox, Empty, Icon, IconName, IconSize, IconTone, Label, ListBox, ListScroll, Progress,
-    Tab, TabBar, TabVariant,
+    ViewSwitch,
 };
 
 /// A file a change touches: its path, its lines added and removed, the comments on it, and
@@ -861,11 +861,10 @@ impl FileTree {
         let id = &self.id;
         let switch = {
             let state = self.state.clone();
-            TabBar::new(child(id, "mode"))
-                .variant(TabVariant::Segmented)
-                .label(self.labels.show_as.clone())
-                .tab(Tab::new(self.labels.list.clone()))
-                .tab(Tab::new(self.labels.tree.clone()))
+            ViewSwitch::new(child(id, "mode"), self.labels.show_as.clone())
+                .view(self.labels.list.clone())
+                .view(self.labels.tree.clone())
+                .size(ControlSize::Sm)
                 .selected(usize::from(mode == FileTreeMode::Tree))
                 .on_select(move |index, _, cx| {
                     let mode = if *index == 0 {

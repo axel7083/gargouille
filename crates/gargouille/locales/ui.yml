@@ -18,6 +18,8 @@ place.views:
   en: Views
 place.settings:
   en: Settings
+panel.collapse:
+  en: Hide %{place}
 agents.empty.title:
   en: No sessions yet
 agents.empty.description:

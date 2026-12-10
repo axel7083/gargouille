@@ -39,7 +39,7 @@ pub use setup::{Setup, Vault};
 
 use crate::background::Background;
 use crate::settings::Settings;
-use crate::shell::{Place, SettingsCarry, Shell, Stopped};
+use crate::shell::{Place, SettingsCarry, Shell, SidePanelCollapsed, Stopped};
 use crate::state::Bridge;
 use crate::ui_state::{UiState, UiStateFile};
 
@@ -63,7 +63,9 @@ gpui_kit::actions!(
         /// Activates the previous tab.
         PreviousTab,
         /// Closes the active tab.
-        CloseTab
+        CloseTab,
+        /// Collapses the side panel, or shows it collapsed.
+        ToggleSidePanel
     ]
 );
 
@@ -85,6 +87,10 @@ const PLACE_KEYS: [&str; 3] = ["ctrl-1", "ctrl-2", "ctrl-3"];
 const CLOSE_TAB_KEYS: &str = "cmd-w";
 #[cfg(not(target_os = "macos"))]
 const CLOSE_TAB_KEYS: &str = "ctrl-w";
+#[cfg(target_os = "macos")]
+const SIDE_PANEL_KEYS: &str = "cmd-b";
+#[cfg(not(target_os = "macos"))]
+const SIDE_PANEL_KEYS: &str = "ctrl-b";
 /// The key context of the main window, where its shortcuts apply.
 const WORKSPACE: &str = "Workspace";
 /// How long a restart waits, each time, for the old engine to be let go of; and how many times.
@@ -129,6 +135,7 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
         KeyBinding::new("ctrl-tab", NextTab, Some(WORKSPACE)),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(WORKSPACE)),
         KeyBinding::new(CLOSE_TAB_KEYS, CloseTab, Some(WORKSPACE)),
+        KeyBinding::new(SIDE_PANEL_KEYS, ToggleSidePanel, Some(WORKSPACE)),
         // On the inbox's row selected, as its menu's entries.
         KeyBinding::new("n", inbox::MoveToNeedsMe, Some(inbox::KEY_CONTEXT)),
         KeyBinding::new("l", inbox::MoveToLater, Some(inbox::KEY_CONTEXT)),
@@ -232,7 +239,9 @@ fn open_workspace_window(
                 .side_panel_width
                 .map_or(SidePanelWidth::default().0, side_panel_width);
             SidePanelWidth::set(width, cx);
-            let resized = cx.observe_global::<SidePanelWidth>(Workspace::side_panels_resized);
+            SidePanelCollapsed::set(ui_state.state().side_panel_collapsed, cx);
+            let resized = cx.observe_global::<SidePanelWidth>(Workspace::ui_state_changed);
+            let collapsed = cx.observe_global::<SidePanelCollapsed>(Workspace::ui_state_changed);
             // When what had the focus goes (the list of a place left, a tab closed, the frame of a
             // restart), the workspace takes it back: its shortcuts would stop reaching it.
             let focus_lost = cx.on_focus_lost(window, |workspace, window, cx| window.focus(&workspace.focus, cx));
@@ -253,6 +262,7 @@ fn open_workspace_window(
                 pending: None,
                 saving: None,
                 _resized: resized,
+                _collapsed: collapsed,
                 _focus_lost: focus_lost,
             };
             // Something has the focus, so the window's shortcuts reach the workspace.
@@ -297,12 +307,13 @@ pub struct Workspace {
     carry: Option<SettingsCarry>,
     /// Starting the engine again, once the old one is let go of.
     starting: Option<Task<()>>,
-    /// What `ui.toml` is to say once the resizing stops; saved when the workspace goes, if it has
+    /// What `ui.toml` is to say once the resizing stops (or the side panel was collapsed or shown); saved when the workspace goes, if it has
     /// not been yet.
     pending: Option<UiState>,
     /// Saving `ui.toml` once the resizing stops; replaced (so cancelled) by each new change.
     saving: Option<Task<()>>,
     _resized: Subscription,
+    _collapsed: Subscription,
     _focus_lost: Subscription,
 }
 
@@ -496,11 +507,22 @@ impl Workspace {
         }
     }
 
-    /// The side panels were resized: their width is saved once the resizing stops. Back to what
-    /// is on disk, nothing is.
-    fn side_panels_resized(&mut self, cx: &mut Context<Self>) {
+    /// The side panels were resized, or the side panel collapsed or shown: saved once the
+    /// resizing stops. Back to what is on disk, nothing is; a width never changed is not written.
+    fn ui_state_changed(&mut self, cx: &mut Context<Self>) {
+        let saved = self.ui_state.state();
+        let width = SidePanelWidth::get(cx);
         let state = UiState {
-            side_panel_width: Some(SidePanelWidth::get(cx).0),
+            side_panel_width: if width
+                == saved
+                    .side_panel_width
+                    .map_or(SidePanelWidth::default().0, side_panel_width)
+            {
+                saved.side_panel_width
+            } else {
+                Some(width.0)
+            },
+            side_panel_collapsed: SidePanelCollapsed::get(cx),
         };
         if state == self.ui_state.state() {
             self.pending = None;
@@ -601,15 +623,22 @@ impl Render for Workspace {
             .id("workspace")
             .key_context(WORKSPACE)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|workspace, _: &OpenSettings, window, cx| workspace.open_settings(window, cx)))
+            .on_action(cx.listener(|workspace, _: &OpenSettings, window, cx| {
+                // Going to a place shows its list.
+                SidePanelCollapsed::set(false, cx);
+                workspace.open_settings(window, cx);
+            }))
             .on_action(cx.listener(|workspace, _: &ShowInbox, _, cx| {
-                workspace.with_shell(cx, |shell, cx| shell.show(Place::Inbox, cx));
+                workspace.with_shell(cx, |shell, cx| shell.go_to(Place::Inbox, cx));
             }))
             .on_action(cx.listener(|workspace, _: &ShowAgents, _, cx| {
-                workspace.with_shell(cx, |shell, cx| shell.show(Place::Agents, cx));
+                workspace.with_shell(cx, |shell, cx| shell.go_to(Place::Agents, cx));
             }))
             .on_action(cx.listener(|workspace, _: &ShowViews, _, cx| {
-                workspace.with_shell(cx, |shell, cx| shell.show(Place::Views, cx));
+                workspace.with_shell(cx, |shell, cx| shell.go_to(Place::Views, cx));
+            }))
+            .on_action(cx.listener(|_, _: &ToggleSidePanel, _, cx| {
+                SidePanelCollapsed::set(!SidePanelCollapsed::get(cx), cx);
             }))
             .on_action(cx.listener(|workspace, _: &NextTab, _, cx| {
                 workspace.with_shell(cx, |shell, cx| shell.step(true, cx));

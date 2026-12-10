@@ -4905,6 +4905,98 @@ fn the_list_width_is_stored_and_read_at_start(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|cx| SidePanelWidth::get(cx)), Rems(25.0));
 }
 
+/// Whether the side panel `panel` is shown.
+fn panel_shown(cx: &mut TestAppContext, window: AnyWindowHandle, panel: &'static str) -> bool {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(panel).is_some()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn every_places_side_panel_collapses_from_its_header_and_the_rail_brings_it_back(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    for (place_id, header, panel, label) in [
+        ("place-inbox", "inbox-header", "inbox-panel", "Hide Inbox"),
+        ("place-agents", "agents-header", "agents-panel", "Hide Agents"),
+        ("place-views", "views-header", "views-panel", "Hide Views"),
+        ("place-settings", "settings-header", "settings-panel", "Hide Settings"),
+    ] {
+        click(cx, window, place_id);
+        assert!(panel_shown(cx, window, panel), "{panel}");
+        cx.update_window(window, |_, window, _| {
+            let button = window.find(child(header, "collapse"));
+            assert_eq!(button.role(), Some(Role::Button), "{header}");
+            assert_eq!(button.label(), Some(label), "{header}");
+        })
+        .unwrap();
+        click(cx, window, child(header, "collapse"));
+        assert!(!panel_shown(cx, window, panel), "{panel} collapsed");
+        cx.update_window(window, |_, window, _| {
+            assert!(window.try_find("rail").is_some(), "the rail stays");
+            assert!(window.try_find("center").is_some(), "the centre takes the room");
+        })
+        .unwrap();
+        // The place's own entry in the rail, clicked again, shows it.
+        click(cx, window, place_id);
+        assert!(panel_shown(cx, window, panel), "{place_id} brings {panel} back");
+    }
+}
+
+#[gpui_kit::test]
+fn a_shortcut_collapses_and_shows_the_side_panel_and_a_place_shows_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
+    assert!(!panel_shown(cx, window, "inbox-panel"), "collapsed");
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
+    assert!(panel_shown(cx, window, "inbox-panel"), "shown again");
+
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-b"));
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-2"));
+    assert_eq!(place(cx, window), ["place-agents"]);
+    assert!(
+        panel_shown(cx, window, "agents-panel"),
+        "going to a place shows its list"
+    );
+}
+
+#[gpui_kit::test]
+fn the_side_panel_collapsed_is_stored_and_read_at_start(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let setup = setup(&dir, &fake, SOURCES);
+    let window = open(cx, Arc::clone(&setup));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    click(cx, window, child("inbox-header", "collapse"));
+    let_it_save(cx);
+    let written = std::fs::read_to_string(ui_state_file(&dir)).expect("ui.toml is written");
+    assert!(written.starts_with("version = 1\n"), "{written}");
+    assert!(written.contains("side_panel_collapsed = true"), "{written}");
+
+    click(cx, window, "place-inbox");
+    let_it_save(cx);
+    let written = std::fs::read_to_string(ui_state_file(&dir)).unwrap();
+    assert!(
+        !written.contains("side_panel_collapsed"),
+        "shown is the default: {written}"
+    );
+
+    // The next window reads it.
+    std::fs::write(ui_state_file(&dir), "version = 1\nside_panel_collapsed = true\n").unwrap();
+    cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+    let next = open(cx, setup);
+    wait_until(cx, next, |window, _| window.try_find("rail").is_some());
+    cx.run_until_parked();
+    assert!(!panel_shown(cx, next, "inbox-panel"), "it starts collapsed");
+    click(cx, next, "place-inbox");
+    assert!(panel_shown(cx, next, "inbox-panel"));
+}
+
 /// Starts on a `ui.toml` saying `text`, which is not read; after a resize, the file is written
 /// anew, or left as it is.
 fn starts_without_reading(cx: &mut TestAppContext, text: &str, rewritten: bool) {

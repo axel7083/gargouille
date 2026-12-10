@@ -1,6 +1,6 @@
 //! An item's panel in a window: a group of items is one tab stop the arrows move in, its sections
 //! fold by click and by keyboard, the merged or closed linked items start folded, and the comment
-//! editor mentions people and posts.
+//! editor mentions people, posts, and takes new people while a comment is typed.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -252,6 +252,100 @@ fn the_comment_editor_mentions_people_and_posts(cx: &mut TestAppContext) {
         );
         assert!(discussion.read(cx).editor.read(cx).is_empty(cx));
     });
+}
+
+#[gpui_kit::test]
+fn the_people_offered_change_while_text_is_typed(cx: &mut TestAppContext) {
+    init(cx);
+    let (discussion, cx) = cx.add_window_view(|window, cx| Discussion {
+        editor: cx.new(|cx| {
+            CommentEditorState::new("Leave a comment", window, cx).people(vec![Person::new("grace", "Grace Hopper")])
+        }),
+        posted: Vec::new(),
+    });
+    cx.update(|window, cx| {
+        let input = discussion.read(cx).editor.read(cx).input().clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+    });
+    cx.run_until_parked();
+
+    cx.simulate_input("Thanks @ad");
+    cx.run_until_parked();
+    cx.read(|cx| assert!(!discussion.read(cx).editor.read(cx).is_choosing(), "no Ada yet"));
+
+    // The item's participants arrive while the comment is being written.
+    cx.update(|_, cx| {
+        let editor = discussion.read(cx).editor.clone();
+        editor.update(cx, |editor, cx| {
+            editor.set_people(
+                vec![Person::new("grace", "Grace Hopper"), Person::new("ada", "Ada Lovelace")],
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let editor = discussion.read(cx).editor.read(cx);
+        assert_eq!(editor.input().read(cx).value().as_ref(), "Thanks @ad", "the text stays");
+        assert!(editor.is_choosing(), "the new people are offered at once");
+    });
+    gargouille_ui::test_support::press(cx, "enter");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            discussion.read(cx).editor.read(cx).input().read(cx).value().as_ref(),
+            "Thanks @ada ",
+            "a new person can be picked"
+        );
+    });
+
+    // Typed after the change, `@` offers the new list too, and fewer people close the list.
+    cx.simulate_input("and @gr");
+    cx.run_until_parked();
+    cx.read(|cx| assert!(discussion.read(cx).editor.read(cx).is_choosing()));
+    cx.update(|_, cx| {
+        let editor = discussion.read(cx).editor.clone();
+        editor.update(cx, |editor, cx| {
+            editor.set_people(vec![Person::new("ada", "Ada Lovelace")], cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let editor = discussion.read(cx).editor.read(cx);
+        assert!(!editor.is_choosing(), "Grace is no longer offered");
+        assert_eq!(editor.input().read(cx).value().as_ref(), "Thanks @ada and @gr");
+    });
+
+    // A list the user closed stays closed when the people change; typing opens it again.
+    cx.simulate_input("a");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let editor = discussion.read(cx).editor.clone();
+        editor.update(cx, |editor, cx| {
+            editor.set_people(vec![Person::new("grace", "Grace Hopper")], cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| assert!(discussion.read(cx).editor.read(cx).is_choosing()));
+    gargouille_ui::test_support::press(cx, "escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let editor = discussion.read(cx).editor.clone();
+        editor.update(cx, |editor, cx| {
+            editor.set_people(
+                vec![
+                    Person::new("grace", "Grace Hopper"),
+                    Person::new("grant", "Grant Imahara"),
+                ],
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| assert!(!discussion.read(cx).editor.read(cx).is_choosing(), "Escape is kept"));
+    cx.simulate_input("n");
+    cx.run_until_parked();
+    cx.read(|cx| assert!(discussion.read(cx).editor.read(cx).is_choosing(), "typing offers again"));
 }
 
 struct Row;

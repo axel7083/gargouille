@@ -90,6 +90,9 @@ pub struct CommentEditorState {
     home: Option<ItemKey>,
     people: Vec<Person>,
     open: Option<(Typeahead, Choices)>,
+    /// Whether the user closed the list (Escape, a click away) since the last edit: new people
+    /// do not open it again.
+    dismissed: bool,
     _input: Subscription,
 }
 
@@ -111,6 +114,7 @@ impl CommentEditorState {
             home: None,
             people: Vec::new(),
             open: None,
+            dismissed: false,
             _input: subscription,
         }
     }
@@ -127,6 +131,17 @@ impl CommentEditorState {
     pub fn people(mut self, people: Vec<Person>) -> Self {
         self.people = people;
         self
+    }
+
+    /// Changes the people `@` offers (the item's participants arrive after the editor is made):
+    /// what is written stays, and the `@` being typed offers the new people at once, unless the
+    /// user closed its list.
+    pub fn set_people(&mut self, people: Vec<Person>, cx: &mut Context<Self>) {
+        self.people = people;
+        let items_open = matches!(self.open, Some((_, Choices::Items(_))));
+        if !items_open && !self.dismissed {
+            self.offer(cx);
+        }
     }
 
     /// Its text field.
@@ -174,6 +189,13 @@ impl CommentEditorState {
     /// After an edit: references typed in full become items, and a trigger opens the list.
     pub(crate) fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         tokenize_references(&self.input, self.home.as_ref(), window, cx);
+        self.dismissed = false;
+        self.offer(cx);
+    }
+
+    /// Opens the list of the trigger before the cursor, if any, with what it offers now; closes
+    /// it otherwise.
+    fn offer(&mut self, cx: &mut Context<Self>) {
         let (text, cursor) = {
             let input = self.input.read(cx);
             (input.value(), input.cursor())
@@ -254,6 +276,7 @@ impl CommentEditorState {
     /// Closes the list; `false` when none was open.
     fn close(&mut self, cx: &mut Context<Self>) -> bool {
         let open = self.open.take().is_some();
+        self.dismissed |= open;
         cx.notify();
         open
     }

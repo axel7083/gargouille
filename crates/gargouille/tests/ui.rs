@@ -12608,13 +12608,25 @@ fn views_group_title(window: &Window, index: usize) -> Option<String> {
 
 /// The filters the dialog shows set, as tags.
 fn filters_said(window: &Window) -> Vec<String> {
-    (0..10usize)
-        .map_while(|at| {
-            window
-                .try_find(gpui_kit::ElementId::from(("view-form-tag", at)))
-                .and_then(|tag| tag.label().map(str::to_owned))
-        })
-        .collect()
+    [
+        "source",
+        "container",
+        "type",
+        "state",
+        "author",
+        "bot",
+        "label",
+        "reason",
+        "care",
+        "column",
+    ]
+    .into_iter()
+    .filter_map(|kind| {
+        window
+            .try_find(gpui_kit::ElementId::Name(format!("view-form-tag-{kind}").into()))
+            .and_then(|tag| tag.label().map(str::to_owned))
+    })
+    .collect()
 }
 
 /// Chooses `value` in the filter menu's submenu `filter`, opened from the dialog's Filter.
@@ -12739,7 +12751,7 @@ fn a_view_is_edited_renamed_duplicated_and_deleted_from_its_menu(cx: &mut TestAp
     make_asked_of_me(cx, window);
     wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
 
-    // Edited: the same dialog, filled in; renamed, its filter taken off, grouped by why.
+    // Edited: the same dialog, filled in; renamed, its filter taken off.
     click(cx, window, "view-menu");
     click_labelled(cx, window, "Edit view…");
     wait_until(cx, window, |window, _| {
@@ -12821,12 +12833,243 @@ fn a_built_in_view_is_duplicated_but_not_edited(cx: &mut TestAppContext) {
             .any(|said| said.contains("Review requested"))
             && said_label(window, "view-form-preview").is_some_and(|said| said.starts_with("2 items now"))
     });
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            filters_said(window)
+                .iter()
+                .any(|said| said == "State: Open or Draft or Unknown"),
+            "the states the built-in view keeps, a state not known yet too: {:?}",
+            filters_said(window)
+        );
+    })
+    .unwrap();
     click(cx, window, dialog_action(1));
     wait_until(cx, window, |window, _| tabs_now(window).len() == 2);
     assert_eq!(
         tabs(cx, window).last(),
         Some(&("Review requests (copy)".to_owned(), true))
     );
+}
+
+/// Makes view `definition` straight through the engine, and opens it from the list.
+fn saved_and_opened(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &gpui_kit::Entity<Workspace>,
+    definition: gargouille_engine::ViewDefinition,
+) {
+    let name = definition.name.clone();
+    let engine = engine(cx, workspace);
+    futures::executor::block_on(engine.add_view(definition)).unwrap();
+    let entry = saved_view_entry(cx, window, &name);
+    click(cx, window, entry);
+}
+
+fn definition(name: &str, query: gargouille_engine::ViewQuery) -> gargouille_engine::ViewDefinition {
+    gargouille_engine::ViewDefinition {
+        name: name.into(),
+        place: "Work".into(),
+        query,
+        group_by: gargouille_engine::GroupBy::State,
+        display: gargouille_engine::Display::List,
+    }
+}
+
+#[gpui_kit::test]
+fn a_view_whose_feeds_were_removed_says_so_and_its_dialog_lets_them_go(cx: &mut TestAppContext) {
+    let (_dir, window, workspace) = open_views(cx);
+    // Its feed was removed from the connection since it was made.
+    saved_and_opened(
+        cx,
+        window,
+        &workspace,
+        definition(
+            "Old feed",
+            gargouille_engine::ViewQuery {
+                feeds: vec!["gone".into()],
+                ..gargouille_engine::ViewQuery::default()
+            },
+        ),
+    );
+    wait_until(cx, window, |window, _| window.try_find("view-feeds-gone").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("view-feeds-gone").label(),
+            Some("Its feeds were removed"),
+            "it says why it keeps nothing"
+        );
+        let head = said_label(window, "head-part-0").unwrap_or_default();
+        assert!(head.contains("Its feeds were removed"), "its head too: {head}");
+        assert!(window.try_find(view_row(1)).is_none());
+    })
+    .unwrap();
+
+    // Edited: the feed removed is shown checked, and unchecked: every feed.
+    click(cx, window, "view-menu");
+    click_labelled(cx, window, "Edit view…");
+    wait_until(cx, window, |window, _| window.try_find("view-form-feed-gone").is_some());
+    cx.update_window(window, |_, window, _| {
+        let gone = window.find("view-form-feed-gone");
+        assert_eq!(gone.label(), Some("gone · removed"));
+        assert_eq!(gone.checked(), Some(true));
+    })
+    .unwrap();
+    click(cx, window, "view-form-feed-gone");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
+}
+
+/// `fake` with labels: 1 is a bug of the UI, 3 a bug.
+fn labelled_fake() -> Arc<Fake> {
+    let fake = views_fake();
+    {
+        let mut entries = fake.entries.lock().unwrap();
+        let label = |name: &str| gargouille_model::Label {
+            name: name.into(),
+            color: None,
+        };
+        entries[0].item.labels = vec![label("bug"), label("ui")];
+        entries[2].item.labels = vec![label("bug")];
+    }
+    fake
+}
+
+#[gpui_kit::test]
+fn a_view_by_label_shows_an_item_in_each_label_selected_where_it_was_chosen(cx: &mut TestAppContext) {
+    let (_dir, window, workspace, _) = open_views_of(cx, labelled_fake());
+    saved_and_opened(
+        cx,
+        window,
+        &workspace,
+        gargouille_engine::ViewDefinition {
+            group_by: gargouille_engine::GroupBy::Label,
+            ..definition(
+                "By label",
+                gargouille_engine::ViewQuery {
+                    feeds: vec!["inbox".into()],
+                    ..gargouille_engine::ViewQuery::default()
+                },
+            )
+        },
+    );
+    wait_until(cx, window, |window, _| window.try_find(view_row(3)).is_some());
+    assert_eq!(
+        view_groups(cx, window),
+        [
+            ("bug".to_owned(), vec![3, 1]),
+            ("ui".to_owned(), vec![1]),
+            ("No label".to_owned(), vec![4, 2])
+        ],
+        "in each of its labels; none last"
+    );
+    // Chosen under "ui": that copy is the one selected.
+    let copies = |cx: &mut TestAppContext| -> Vec<(bool, bool)> {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find_all_by_role(Role::ListBoxOption)
+                .into_iter()
+                .filter(|row| row.path().last() == Some(&view_row(1)))
+                .map(|row| {
+                    let under_ui = row
+                        .path()
+                        .iter()
+                        .any(|id| id.to_string().contains("view-group-label-ui"));
+                    (under_ui, row.selected() == Some(true))
+                })
+                .collect()
+        })
+        .unwrap()
+    };
+    // Down from the first row: 3, then 1 under "bug", then 1 under "ui".
+    tab_to(cx, window, &"view-list".into());
+    for _ in 0..3 {
+        press(cx, window, "down");
+    }
+    let mut said = copies(cx);
+    said.sort_unstable();
+    assert_eq!(said, [(false, false), (true, true)], "only the copy reached");
+    // On from there, not from its other copy: down to "No label", up back to "ui".
+    press(cx, window, "down");
+    press(cx, window, "up");
+    let mut said = copies(cx);
+    said.sort_unstable();
+    assert_eq!(said, [(false, false), (true, true)], "back where it was");
+    // Chosen under "bug" by a click: that copy.
+    click(cx, window, view_row(3));
+    press(cx, window, "down");
+    let mut said = copies(cx);
+    said.sort_unstable();
+    assert_eq!(said, [(false, true), (true, false)], "the copy under bug");
+}
+
+#[gpui_kit::test]
+fn a_view_groups_its_items_each_way_in_that_ways_order(cx: &mut TestAppContext) {
+    use gargouille_engine::GroupBy;
+    let (_dir, window, workspace, _) = open_views_of(cx, labelled_fake());
+    saved_and_opened(
+        cx,
+        window,
+        &workspace,
+        definition(
+            "Ways",
+            gargouille_engine::ViewQuery {
+                feeds: vec!["inbox".into()],
+                ..gargouille_engine::ViewQuery::default()
+            },
+        ),
+    );
+    wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
+    let engine = engine(cx, &workspace);
+    let id = futures::executor::block_on(engine.views())
+        .unwrap()
+        .into_iter()
+        .find_map(|view| match view.id {
+            gargouille_engine::ViewId::Saved(id) => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    // Grouped `by`: the groups' titles, once `holds` says they are drawn.
+    let grouped = |cx: &mut TestAppContext, by: GroupBy, holds: &dyn Fn(&[String]) -> bool| {
+        let edited = gargouille_engine::ViewDefinition {
+            group_by: by,
+            ..definition(
+                "Ways",
+                gargouille_engine::ViewQuery {
+                    feeds: vec!["inbox".into()],
+                    ..gargouille_engine::ViewQuery::default()
+                },
+            )
+        };
+        assert!(futures::executor::block_on(engine.edit_view(id, edited)).unwrap());
+        let mut last = Vec::new();
+        for _ in 0..300 {
+            cx.run_until_parked();
+            last = view_groups(cx, window).into_iter().map(|(title, _)| title).collect();
+            if holds(&last) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("grouped by {by:?}: {last:?}");
+    };
+    grouped(cx, GroupBy::Container, &|titles| titles == ["acme/widget"]);
+    grouped(cx, GroupBy::State, &|titles| titles == ["Open", "Drafts"]);
+    grouped(cx, GroupBy::Author, &|titles| {
+        titles.first().map(String::as_str) == Some("Yours") && titles.len() == 2
+    });
+    let order = ["Needs you", "Later", "Dismissed"];
+    grouped(cx, GroupBy::Care, &|titles| {
+        let ranks: Option<Vec<usize>> = titles
+            .iter()
+            .map(|title| order.iter().position(|known| known == title))
+            .collect();
+        ranks.is_some_and(|ranks| !ranks.is_empty() && ranks.is_sorted())
+    });
+    grouped(cx, GroupBy::Reason, &|titles| {
+        titles.iter().any(|title| title == "Review requested")
+    });
+    grouped(cx, GroupBy::Label, &|titles| titles == ["bug", "ui", "No label"]);
 }
 
 /// The tabs' labels, as last drawn.

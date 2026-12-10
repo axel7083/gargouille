@@ -23,9 +23,10 @@ use std::rc::Rc;
 
 use gargouille_engine::{Display, GroupBy, ViewDefinition, ViewId, ViewInfo, ViewQuery};
 use gargouille_ui::{
-    AlertDialog, AppFrame, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ContextChip,
+    AlertDialog, AlertVariant, AppFrame, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ContextChip,
     ConversationStart, Document, DocumentHead, DropdownMenu, Empty, IconName, ItemIcon, ItemMark, Menu, MenuItem,
-    PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Tab, TabBar, TabVariant, open_alert_dialog,
+    Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Tab, TabBar, TabVariant,
+    open_alert_dialog, push_notification,
     tokens::{ControlSize, Space},
 };
 use gpui_kit::prelude::*;
@@ -587,7 +588,8 @@ impl Shell {
                 place,
                 query: ViewQuery {
                     reasons: id.reason().into_iter().collect(),
-                    states: vec![ItemState::Open, ItemState::Draft],
+                    // As the built-in views keep: open, draft, or not known yet.
+                    states: vec![ItemState::Open, ItemState::Draft, ItemState::Unknown],
                     ..ViewQuery::default()
                 },
                 group_by: GroupBy::State,
@@ -609,19 +611,27 @@ impl Shell {
                 text("action.cancel"),
             )
             .destructive()
-            .on_confirm(move |_, cx| {
+            .on_confirm(move |window, cx| {
                 let deleting = engine.delete_view(id);
-                // One-shot: the list follows the engine; only a failure is said, in the log.
+                // One-shot: the list follows the engine; only a failure is told, where the user is.
                 #[allow(
                     clippy::disallowed_methods,
                     reason = "one-shot engine call; its result shows through the bridge"
                 )]
-                cx.spawn(async move |_| {
-                    if let Err(error) = deleting.await {
-                        tracing::warn!("cannot delete view {id}: {error}");
-                    }
-                })
-                .detach();
+                window
+                    .spawn(cx, async move |cx| {
+                        if let Err(error) = deleting.await {
+                            tracing::warn!("cannot delete view {id}: {error}");
+                            let _ = cx.update(|window, cx| {
+                                push_notification(
+                                    window,
+                                    cx,
+                                    Notification::new(AlertVariant::Destructive, text("views.delete.failed")),
+                                );
+                            });
+                        }
+                    })
+                    .detach();
             })
         });
     }
@@ -1563,7 +1573,7 @@ impl Shell {
                 parts.push((crate::views::icon(&info).into_any_element(), about));
                 parts
             }
-            (_, Some(saved)) => self.saved_view_parts(saved, cx),
+            (_, Some(saved)) => self.saved_view_parts(&info, saved, cx),
             (id, None) => vec![
                 (
                     crate::views::icon(&info).into_any_element(),
@@ -1634,9 +1644,11 @@ impl Shell {
 
     /// What a view of the user's reads (its feeds, with their source's mark when they share
     /// one), what it keeps of them, and how it shows them.
-    fn saved_view_parts(&self, saved: &ViewDefinition, cx: &App) -> Vec<(AnyElement, SharedString)> {
+    fn saved_view_parts(&self, info: &ViewInfo, saved: &ViewDefinition, cx: &App) -> Vec<(AnyElement, SharedString)> {
         let settings = self.settings.read(cx);
         let query = &saved.query;
+        // Its feeds all removed: it keeps nothing, and says so first.
+        let gone = crate::views::feeds_gone(info);
         let feeds: Vec<_> = query.feeds.iter().filter_map(|id| settings.feed(id)).collect();
         let kinds: Vec<&str> = if feeds.is_empty() {
             query.sources.iter().map(String::as_str).collect()
@@ -1670,13 +1682,21 @@ impl Shell {
                     })
                 })
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(&text("views.list_separator"))
                 .into()
         };
-        let mut parts = vec![(mark, reads)];
+        let mut parts = if gone {
+            vec![(IconName::CircleAlert.into_any_element(), text("views.query.feeds_gone"))]
+        } else {
+            vec![(mark, reads)]
+        };
         let filters = crate::views::filter_summary(query, &self.setup);
         if !filters.is_empty() {
-            parts.push((IconName::ListFilter.into_any_element(), filters.join(" · ").into()));
+            let filters: Vec<String> = filters.into_iter().map(|(_, said)| said).collect();
+            parts.push((
+                IconName::ListFilter.into_any_element(),
+                filters.join(&text("views.query.separator")).into(),
+            ));
         }
         parts.push(match saved.display {
             Display::Board => (

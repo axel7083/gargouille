@@ -82,6 +82,14 @@ pub fn group_by(info: &ViewInfo) -> Option<GroupBy> {
     }
 }
 
+/// Whether view `info` is the user's and every feed it reads was removed: it keeps nothing.
+#[must_use]
+pub fn feeds_gone(info: &ViewInfo) -> bool {
+    info.saved
+        .as_ref()
+        .is_some_and(|saved| !saved.query.feeds.is_empty() && info.missing_feeds.len() >= saved.query.feeds.len())
+}
+
 /// Whether view `info` shows as a board: a board feed's, or one the user made a board.
 #[must_use]
 pub fn is_board(info: &ViewInfo) -> bool {

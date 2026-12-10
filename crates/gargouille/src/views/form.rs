@@ -40,12 +40,13 @@ const TYPES: [ItemType; 9] = [
 ];
 
 /// The states, in the order the filter menu offers them.
-const STATES: [ItemState; 5] = [
+const STATES: [ItemState; 6] = [
     ItemState::Open,
     ItemState::Draft,
     ItemState::Merged,
     ItemState::Closed,
     ItemState::Done,
+    ItemState::Unknown,
 ];
 
 /// Why a feed brings an item, in the order the filter menu offers them.
@@ -108,6 +109,8 @@ struct ViewForm {
     editing: Option<i64>,
     name: Entity<InputState>,
     choices: ViewChoices,
+    /// Whether the feeds were read: until then, what it shows as is kept.
+    choices_read: bool,
     feeds_shown: Vec<FeedShown>,
     /// The feeds checked.
     feeds: Vec<String>,
@@ -141,11 +144,7 @@ impl ViewForm {
                 ..self.query.clone()
             },
             group_by: self.group_by_chosen(cx),
-            display: if self.board_possible() {
-                self.display
-            } else {
-                Display::List
-            },
+            display: display_to_store(self.display, self.choices_read, self.board_possible()),
         }
     }
 
@@ -266,10 +265,10 @@ impl ViewForm {
     }
 
     /// The filters set, each as the tag that shows it.
-    fn tags(&self) -> Vec<SharedString> {
+    fn tags(&self) -> Vec<(&'static str, SharedString)> {
         filter_summary(&self.query, &self.setup)
             .into_iter()
-            .map(SharedString::from)
+            .map(|(kind, said)| (kind, said.into()))
             .collect()
     }
 
@@ -435,6 +434,22 @@ impl Filter {
         })
     }
 
+    /// Its name in ids.
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Container => "container",
+            Self::Type => "type",
+            Self::State => "state",
+            Self::Author => "author",
+            Self::Bot => "bot",
+            Self::Label => "label",
+            Self::Reason => "reason",
+            Self::Care => "care",
+            Self::Column => "column",
+        }
+    }
+
     fn icon(self) -> IconName {
         match self {
             Self::Source => IconName::Globe,
@@ -458,14 +473,18 @@ fn source_name(setup: &Setup, kind: &str) -> String {
         .map_or_else(|| kind.to_owned(), |known| known.identity().name.to_owned())
 }
 
-/// What `query` keeps, but its feeds: a phrase per filter set ("Label: bug or ui"), in the
-/// filter menu's order.
+/// What `query` keeps, but its feeds: a phrase per filter set ("Label: bug or ui"), each with
+/// its filter's name in ids (`label`), in the filter menu's order.
 #[must_use]
-pub fn filter_summary(query: &ViewQuery, setup: &Setup) -> Vec<String> {
+pub fn filter_summary(query: &ViewQuery, setup: &Setup) -> Vec<(&'static str, String)> {
     let mut said = Vec::new();
     let mut add = |filter: Filter, values: Vec<String>| {
         if !values.is_empty() {
-            said.push(format!("{}: {}", filter.title(), values.join(&text("views.form.or"))));
+            let values = values.join(&text("views.form.or"));
+            said.push((
+                filter.slug(),
+                rust_i18n::t!("views.form.tag", filter = filter.title(), values = values).into_owned(),
+            ));
         }
     };
     add(
@@ -531,17 +550,27 @@ fn preview_text(
     let all: Vec<usize> = (0..facts.len()).collect();
     let groups: Vec<String> = grouped(definition.group_by, false, &facts, &all)
         .into_iter()
-        .map(|part| format!("{} {}", part.title, part.members.len()))
+        .map(|part| {
+            rust_i18n::t!(
+                "views.form.preview.group",
+                group = part.title,
+                count = part.members.len()
+            )
+            .into_owned()
+        })
         .collect();
-    let mut said = if groups.is_empty() {
-        rust_i18n::t!("views.form.preview.none").into_owned()
-    } else {
-        rust_i18n::t!("views.form.preview", count = facts.len(), groups = groups.join(", ")).into_owned()
-    };
-    if !board_possible {
-        said = format!("{said} {}", text("views.form.board_needs_feed"));
+    let groups = groups.join(&text("views.list_separator"));
+    let count = facts.len();
+    match (count, board_possible) {
+        (0, true) => text("views.form.preview.none"),
+        (0, false) => text("views.form.preview.none.no_board"),
+        (_, true) => rust_i18n::t!("views.form.preview", count = count, groups = groups)
+            .into_owned()
+            .into(),
+        (_, false) => rust_i18n::t!("views.form.preview.no_board", count = count, groups = groups)
+            .into_owned()
+            .into(),
     }
-    said.into()
 }
 
 /// What the dialog opens on.
@@ -576,7 +605,11 @@ fn group_by_state(by: GroupBy, window: &mut Window, cx: &mut App) -> Entity<Sele
                 title: text(&format!("views.form.group.{}", by.as_str())),
             })
             .collect();
-        let at = GroupBy::ALL.iter().position(|known| *known == by).unwrap_or(1);
+        let at = GroupBy::ALL
+            .iter()
+            .position(|known| *known == by)
+            .or_else(|| GroupBy::ALL.iter().position(|known| *known == GroupBy::default()))
+            .unwrap_or_default();
         SelectState::new(SearchableVec::new(choices), Some(IndexPath::new(at)), window, cx)
     })
 }
@@ -609,7 +642,17 @@ fn place_state(
 }
 
 /// The feeds as the dialog shows them: `connection · name`, their source's mark.
-fn feeds_shown(setup: &Setup, choices: &ViewChoices) -> Vec<FeedShown> {
+fn feeds_shown(setup: &Setup, choices: &ViewChoices, checked: &[String]) -> Vec<FeedShown> {
+    // A feed it reads that is no longer configured: shown checked, so it can be let go.
+    let removed = checked
+        .iter()
+        .filter(|id| !choices.feeds.iter().any(|choice| &choice.feed.id == *id))
+        .map(|id| FeedShown {
+            id: id.clone(),
+            label: rust_i18n::t!("views.form.feed_removed", feed = id).into_owned().into(),
+            source: None,
+            board: false,
+        });
     choices
         .feeds
         .iter()
@@ -631,6 +674,7 @@ fn feeds_shown(setup: &Setup, choices: &ViewChoices) -> Vec<FeedShown> {
                 board: choice.board,
             }
         })
+        .chain(removed)
         .collect()
 }
 
@@ -685,10 +729,19 @@ impl ViewForm {
         // What the filters choose from: read once, then what it keeps.
         let read = engine.view_choices();
         let choosing = cx.spawn_in(window, async move |form, cx| {
-            let choices = read.await.unwrap_or_default();
+            let read = read.await;
             let _ = form.update_in(cx, |form, window, cx| {
-                form.feeds_shown = feeds_shown(&form.setup, &choices);
-                form.choices = choices;
+                match read {
+                    Ok(choices) => {
+                        form.choices = choices;
+                        form.choices_read = true;
+                    }
+                    Err(error) => {
+                        tracing::warn!("cannot read what a view chooses from: {error}");
+                        form.error = Some(text("views.form.choices_failed"));
+                    }
+                }
+                form.feeds_shown = feeds_shown(&form.setup, &form.choices, &form.feeds);
                 form.changed(window, cx);
             });
         });
@@ -698,6 +751,7 @@ impl ViewForm {
             editing,
             name,
             choices: ViewChoices::default(),
+            choices_read: false,
             feeds_shown: Vec::new(),
             feeds: start.query.feeds.clone(),
             query: ViewQuery {
@@ -812,7 +866,13 @@ fn submit(form: &Entity<ViewForm>, done: FormDone, window: &mut Window, cx: &mut
                 match &stored {
                     Ok(Some(_)) => {}
                     Ok(None) => form.error = Some(text("views.form.gone")),
-                    Err(error) => form.error = Some(error.to_string().into()),
+                    Err(error) => {
+                        tracing::warn!("cannot store the view: {error}");
+                        form.error = Some(text(match error {
+                            gargouille_engine::Error::View(_) => "views.form.invalid",
+                            _ => "views.form.not_saved",
+                        }));
+                    }
                 }
                 cx.notify();
             });
@@ -831,6 +891,16 @@ fn submit(form: &Entity<ViewForm>, done: FormDone, window: &mut Window, cx: &mut
         cx.notify();
     });
     window.refresh();
+}
+
+/// The display stored, `chosen` in the dialog: a list when no board feed is checked, once the
+/// feeds are `known`.
+fn display_to_store(chosen: Display, known: bool, board_possible: bool) -> Display {
+    if known && !board_possible {
+        Display::List
+    } else {
+        chosen
+    }
 }
 
 /// One beside the other, centred on the cross axis.
@@ -874,9 +944,8 @@ fn render_filters(state: &ViewForm, weak: &WeakEntity<ViewForm>) -> gpui_kit::Di
     state
         .tags()
         .into_iter()
-        .enumerate()
-        .fold(row().flex_wrap().gap(Space::Xs), |tags, (at, said)| {
-            tags.child(Tag::new(("view-form-tag", at), said).size(ControlSize::Sm))
+        .fold(row().flex_wrap().gap(Space::Xs), |tags, (kind, said)| {
+            tags.child(Tag::new(ElementId::Name(format!("view-form-tag-{kind}").into()), said).size(ControlSize::Sm))
         })
         .child(DropdownMenu::new(
             Button::new("view-form-filter", text("views.form.filter"))
@@ -991,4 +1060,25 @@ fn render(form: &Entity<ViewForm>, cx: &App) -> AnyElement {
                 .child(Alert::new("view-form-problem-alert", AlertVariant::Destructive, error))
         }))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_board_stays_a_board_until_the_feeds_are_known() {
+        assert_eq!(
+            display_to_store(Display::Board, false, false),
+            Display::Board,
+            "the feeds not read yet (or not read at all): as it was"
+        );
+        assert_eq!(display_to_store(Display::Board, true, true), Display::Board);
+        assert_eq!(
+            display_to_store(Display::Board, true, false),
+            Display::List,
+            "no board feed checked: a list"
+        );
+        assert_eq!(display_to_store(Display::List, true, true), Display::List);
+    }
 }

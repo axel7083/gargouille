@@ -206,8 +206,34 @@ views.form.preview:
   en: "%{count} items now: %{groups}."
 views.form.preview.none:
   en: No item now.
-views.form.board_needs_feed:
-  en: Board needs a board feed.
+views.page.feeds_gone.title:
+  en: Its feeds were removed
+views.page.feeds_gone.description:
+  en: The feeds this view reads are no longer in the connections. Edit the view to choose others.
+views.query.feeds_gone:
+  en: Its feeds were removed
+views.query.separator:
+  en: " · "
+views.list_separator:
+  en: ", "
+views.delete.failed:
+  en: The view could not be deleted. Try again.
+views.form.choices_failed:
+  en: "The feeds and what they hold could not be read: the filters have nothing to choose from. Close the dialog and try again."
+views.form.feed_removed:
+  en: "%{feed} · removed"
+views.form.invalid:
+  en: "The view could not be saved: check its name and group."
+views.form.not_saved:
+  en: The view could not be saved. Try again.
+views.form.tag:
+  en: "%{filter}: %{values}"
+views.form.preview.group:
+  en: "%{group} %{count}"
+views.form.preview.no_board:
+  en: "%{count} items now: %{groups}. Board needs a board feed."
+views.form.preview.none.no_board:
+  en: No item now. Board needs a board feed.
 views.filter:
   en: Filter
 views.list_label:

@@ -577,3 +577,35 @@ fn the_choices_of_a_view_are_what_the_feeds_hold() {
     assert_eq!(choices.labels, ["bug", "deps", "ui"]);
     assert_eq!(choices.columns, ["Doing"]);
 }
+
+#[test]
+fn a_feed_removed_is_left_out_and_a_view_with_none_left_keeps_nothing() {
+    let dir = TempDir::new();
+    let engine = start(&dir);
+    store_varied(&engine);
+    // "gone" was a feed once: the configuration no longer has it.
+    let both = block_on(engine.add_view(definition(ViewQuery {
+        feeds: vec!["roadmap".into(), "gone".into()],
+        ..ViewQuery::default()
+    })))
+    .unwrap();
+    let only_gone = block_on(engine.add_view(definition(ViewQuery {
+        feeds: vec!["gone".into()],
+        ..ViewQuery::default()
+    })))
+    .unwrap();
+    assert_eq!(numbers(&engine, both.clone()), [7, 6], "the feeds left are read");
+    assert!(
+        numbers(&engine, only_gone.clone()).is_empty(),
+        "none left: nothing, not every feed"
+    );
+    let views = block_on(engine.views()).unwrap();
+    let missing = |id: &ViewId| {
+        views
+            .iter()
+            .find(|view| &view.id == id)
+            .map(|view| (view.missing_feeds.clone(), view.count))
+    };
+    assert_eq!(missing(&both), Some((vec!["gone".to_owned()], 2)));
+    assert_eq!(missing(&only_gone), Some((vec!["gone".to_owned()], 0)));
+}

@@ -75,6 +75,8 @@ pub struct ViewInfo {
     pub feed: Option<FeedConfig>,
     /// For a view the user made, what it is.
     pub saved: Option<ViewDefinition>,
+    /// For a view the user made, the feeds it reads that are no longer configured.
+    pub missing_feeds: Vec<String>,
     /// How many items it keeps now.
     pub count: usize,
 }
@@ -204,6 +206,7 @@ pub(crate) async fn list(shared: &Shared) -> Result<Vec<ViewInfo>> {
                 id,
                 feed: None,
                 saved: None,
+                missing_feeds: Vec::new(),
                 count,
             }
         })
@@ -214,14 +217,17 @@ pub(crate) async fn list(shared: &Shared) -> Result<Vec<ViewInfo>> {
             id,
             feed: Some(feed),
             saved: None,
+            missing_feeds: Vec::new(),
             count,
         });
     }
+    let cards = Cards::new(shared, &entries);
     for (id, definition) in saved(shared).await? {
-        let count = kept(shared, &definition, &entries, rows.clone()).len();
+        let count = kept(&definition, &cards, &rows).count();
         views.push(ViewInfo {
             id: ViewId::Saved(id),
             feed: None,
+            missing_feeds: cards.missing(&definition.query),
             saved: Some(definition),
             count,
         });
@@ -238,7 +244,7 @@ pub(crate) async fn rows(shared: &Shared, id: ViewId) -> Result<Vec<ViewRow>> {
         let Some((_, definition)) = saved(shared).await?.into_iter().find(|(id, _)| id == saved_id) else {
             return Ok(Vec::new());
         };
-        return Ok(kept(shared, &definition, &entries, merged));
+        return Ok(kept_rows(&definition, &Cards::new(shared, &entries), &merged));
     }
     if let Some(feed) = id.feed() {
         if !lists(shared).iter().any(|(list, _)| *list == id) {
@@ -480,7 +486,6 @@ fn passes(query: &ViewQuery, row: &InboxRow, card: Option<&BoardCard>) -> bool {
     }
     let item = &row.item;
     !row.done
-        && any(&query.feeds, |feeds| row.feeds.iter().any(|feed| feeds.contains(feed)))
         && any(&query.sources, |sources| {
             sources.iter().any(|kind| kind == item.key.kind())
         })
@@ -506,28 +511,88 @@ fn passes(query: &ViewQuery, row: &InboxRow, card: Option<&BoardCard>) -> bool {
         })
 }
 
-/// What `definition` keeps of the `merged` items: newest first, or in the boards' order for a
-/// board. An item a board feed it reads holds has its card.
-fn kept(shared: &Shared, definition: &ViewDefinition, entries: &[EntryRow], merged: Vec<InboxRow>) -> Vec<ViewRow> {
-    let query = &definition.query;
-    let boards: Vec<String> = boards(shared)
-        .into_iter()
-        .map(|feed| feed.id)
-        .filter(|id| query.feeds.is_empty() || query.feeds.contains(id))
-        .collect();
-    let mut cards: HashMap<&ItemKey, BoardCard> = HashMap::new();
-    for entry in entries.iter().filter(|entry| boards.contains(&entry.feed)) {
-        cards.entry(&entry.row.item.key).or_insert_with(|| BoardCard {
-            status: entry.row.board_status.clone(),
-            color: entry.row.board_color.clone(),
-            position: entry.row.position,
-        });
+/// Each board feed's cards, by item: what a view of the user's reading a board gives its items.
+struct Cards<'a> {
+    /// The board feeds configured.
+    boards: Vec<String>,
+    /// The feeds configured.
+    configured: Vec<&'a str>,
+    by_item: HashMap<&'a ItemKey, Vec<(&'a str, BoardCard)>>,
+}
+
+impl<'a> Cards<'a> {
+    fn new(shared: &'a Shared, entries: &'a [EntryRow]) -> Self {
+        let boards: Vec<String> = boards(shared).into_iter().map(|feed| feed.id).collect();
+        let mut by_item: HashMap<&ItemKey, Vec<(&str, BoardCard)>> = HashMap::new();
+        for entry in entries.iter().filter(|entry| boards.contains(&entry.feed)) {
+            by_item.entry(&entry.row.item.key).or_default().push((
+                entry.feed.as_str(),
+                BoardCard {
+                    status: entry.row.board_status.clone(),
+                    color: entry.row.board_color.clone(),
+                    position: entry.row.position,
+                },
+            ));
+        }
+        let configured = shared.sources.feeds.iter().map(|feed| feed.id.as_str()).collect();
+        Self {
+            boards,
+            configured,
+            by_item,
+        }
     }
-    let mut rows: Vec<ViewRow> = merged
-        .into_iter()
-        .filter_map(|row| {
-            let card = cards.get(&row.item.key).cloned();
-            passes(query, &row, card.as_ref()).then_some(ViewRow { row, card })
+
+    /// The feeds of `query` no longer configured.
+    fn missing(&self, query: &ViewQuery) -> Vec<String> {
+        query
+            .feeds
+            .iter()
+            .filter(|feed| !self.configured.contains(&feed.as_str()))
+            .cloned()
+            .collect()
+    }
+}
+
+/// What `definition` keeps of the `merged` items, each with its card when a board feed it reads
+/// holds it: newest first, or in the boards' order for a board. A feed no longer configured is
+/// left out; with none of its feeds left, it keeps nothing (not every feed).
+fn kept<'a>(
+    definition: &'a ViewDefinition,
+    cards: &'a Cards<'a>,
+    merged: &'a [InboxRow],
+) -> impl Iterator<Item = (&'a InboxRow, Option<&'a BoardCard>)> + 'a {
+    let query = &definition.query;
+    let feeds: Vec<&str> = query
+        .feeds
+        .iter()
+        .map(String::as_str)
+        .filter(|feed| cards.configured.contains(feed))
+        .collect();
+    let none_left = !query.feeds.is_empty() && feeds.is_empty();
+    let boards: Vec<&str> = cards
+        .boards
+        .iter()
+        .map(String::as_str)
+        .filter(|board| feeds.is_empty() || feeds.contains(board))
+        .collect();
+    merged.iter().filter(move |_| !none_left).filter_map(move |row| {
+        let card = cards.by_item.get(&row.item.key).and_then(|cards| {
+            cards
+                .iter()
+                .find(|(feed, _)| boards.contains(feed))
+                .map(|(_, card)| card)
+        });
+        let feeds_pass = feeds.is_empty() || row.feeds.iter().any(|feed| feeds.contains(&feed.as_str()));
+        (feeds_pass && passes(&definition.query, row, card)).then_some((row, card))
+    })
+}
+
+/// What `definition` keeps, as rows.
+fn kept_rows(definition: &ViewDefinition, cards: &Cards<'_>, merged: &[InboxRow]) -> Vec<ViewRow> {
+    let mut rows: Vec<ViewRow> = kept(definition, cards, merged)
+        .map(|(row, card)| ViewRow {
+            row: row.clone(),
+            card: card.cloned(),
         })
         .collect();
     if definition.display == Display::Board {
@@ -541,7 +606,7 @@ fn kept(shared: &Shared, definition: &ViewDefinition, entries: &[EntryRow], merg
 pub(crate) async fn preview(shared: &Shared, definition: &ViewDefinition) -> Result<Vec<ViewRow>> {
     let (entries, known) = inbox::entries(shared).await?;
     let merged = merge(entries.clone(), &known);
-    Ok(kept(shared, definition, &entries, merged))
+    Ok(kept_rows(definition, &Cards::new(shared, &entries), &merged))
 }
 
 /// What a view's filters can choose from.

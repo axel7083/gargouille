@@ -13105,6 +13105,8 @@ fn a_deleted_sessions_item_starts_again_with_an_empty_composer(cx: &mut TestAppC
     write_first_message(cx, window, "already sent");
     start_in_form(cx, window, &dir.0);
     wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
+    // While its tab shows the session, another starts from the item's head.
+    wait_until(cx, window, |window, _| window.try_find("item-work").is_some());
     let session = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
         .unwrap();
@@ -13115,6 +13117,10 @@ fn a_deleted_sessions_item_starts_again_with_an_empty_composer(cx: &mut TestAppC
             value_in(window, "start-composer"),
             "",
             "the message sent is not there again"
+        );
+        assert!(
+            window.try_find("item-work").is_none(),
+            "its conversation starts in the column again: not from its head"
         );
     })
     .unwrap();

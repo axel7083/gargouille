@@ -85,7 +85,7 @@ type Drawn = std::rc::Rc<dyn Fn(&gpui_kit::App) -> AnyElement>;
 type Written = std::rc::Rc<dyn Fn(&gpui_kit::App) -> String>;
 
 /// What starting a session about an item does.
-type WorkHandler = std::rc::Rc<dyn Fn(&gargouille_model::ItemKey, &mut Window, &mut gpui_kit::App)>;
+pub type WorkHandler = std::rc::Rc<dyn Fn(&gargouille_model::ItemKey, &mut Window, &mut gpui_kit::App)>;
 
 /// The source shown when the item's kind is not configured any more: no mark.
 const NO_SOURCE: SourceIdentity = SourceIdentity {
@@ -129,12 +129,11 @@ pub struct ItemPanel {
     source: SourceIdentity,
     /// The item, in the words its components take; redone when the model changes.
     shown: Option<Shown>,
-    /// Starts a session about the item: a preview's "Start a session"; in its head, "Work on
-    /// this with an agent" while `work_offered`.
+    /// A preview's "Start a session".
+    on_start: Option<WorkHandler>,
+    /// Its head's "Work on this with an agent": set by its tab while no conversation about the
+    /// item starts beside it.
     on_work: Option<WorkHandler>,
-    /// Whether its head offers "Work on this with an agent": only where no conversation about
-    /// the item starts beside it.
-    work_offered: bool,
     /// What a click on its reference does: open it in a tab of its own.
     on_reference: Option<WorkHandler>,
     /// Opens the item's review, offered when its source reviews it.
@@ -505,8 +504,8 @@ impl ItemPanel {
             model,
             source: source.unwrap_or(NO_SOURCE),
             shown: None,
+            on_start: None,
             on_work: None,
-            work_offered: false,
             on_review: None,
             on_reference: None,
             links_on_top: false,
@@ -585,24 +584,22 @@ impl ItemPanel {
         self.people = people;
     }
 
-    /// Starts a session about the item with `handler`: a preview's "Start a session"; in its
-    /// head, "Work on this with an agent" once [offered](Self::offer_work).
+    /// Offers a preview's "Start a session", which `handler` does (it starts a session about
+    /// the item).
     #[must_use]
-    pub fn on_work_with_agent(
+    pub fn on_start_session(
         mut self,
         handler: impl Fn(&gargouille_model::ItemKey, &mut Window, &mut gpui_kit::App) + 'static,
     ) -> Self {
-        self.on_work = Some(std::rc::Rc::new(handler));
+        self.on_start = Some(std::rc::Rc::new(handler));
         self
     }
 
-    /// Whether its head offers "Work on this with an agent": not where the item's conversation
-    /// starts beside it (its tab's column), offered where none does (its tab showing a session).
-    pub fn offer_work(&mut self, offered: bool, cx: &mut Context<Self>) {
-        if self.work_offered != offered {
-            self.work_offered = offered;
-            cx.notify();
-        }
+    /// Offers "Work on this with an agent" in its head, which `handler` does; `None` takes it
+    /// away. Its tab offers it only while no conversation about the item starts beside it.
+    pub fn set_on_work(&mut self, handler: Option<WorkHandler>, cx: &mut Context<Self>) {
+        self.on_work = handler;
+        cx.notify();
     }
 
     /// Opens the item in a tab of its own on a click on its reference, which `handler` does.
@@ -634,7 +631,7 @@ impl ItemPanel {
     }
 
     /// Shows the item as a view's preview does, on top of the margin: its head, "Start a
-    /// session" ([`on_work_with_agent`](Self::on_work_with_agent)) and "Open"
+    /// session" ([`on_start_session`](Self::on_start_session)) and "Open"
     /// ([`on_reference`](Self::on_reference)), × doing `on_close`.
     #[must_use]
     pub fn preview_head(mut self, on_close: impl Fn(&mut Window, &mut gpui_kit::App) + 'static) -> Self {
@@ -1387,7 +1384,7 @@ impl ItemPanel {
         for action in actions {
             header = header.action(action);
         }
-        if let Some(handler) = self.on_work.clone().filter(|_| self.work_offered) {
+        if let Some(handler) = self.on_work.clone() {
             let key = self.model.read(cx).key().clone();
             header = header.action(
                 Button::new("item-work", text("item.work"))
@@ -1413,7 +1410,7 @@ impl ItemPanel {
             );
         }
         let key = self.model.read(cx).key().clone();
-        if let Some(handler) = self.on_work.clone() {
+        if let Some(handler) = self.on_start.clone() {
             let key = key.clone();
             header = header.action(
                 Button::new("preview-session", text("views.preview.session"))

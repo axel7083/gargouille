@@ -144,6 +144,8 @@ struct ItemTab {
     /// The conversation about it, once there is one.
     conversation: Option<Conversation>,
     start: Start,
+    /// Starts another session about it, offered in its head while it shows a session.
+    start_another: crate::item::WorkHandler,
     page: Page,
     _model: Subscription,
     /// The sessions: one about the item, started elsewhere, shows here.
@@ -152,19 +154,20 @@ struct ItemTab {
 
 impl ItemTab {
     /// Shows `conversation` in the column, the item's brief leading it: no conversation starts
-    /// there, another session about the item starts from its head.
+    /// there, so another session about the item starts from its head.
     fn show(&mut self, conversation: Conversation, cx: &mut App) {
         let item = self.panel.clone();
         conversation
             .panel
             .update(cx, |panel, cx| panel.lead_with_brief(item, cx));
-        self.panel.update(cx, |panel, cx| panel.offer_work(true, cx));
+        let another = Rc::clone(&self.start_another);
+        self.panel.update(cx, |panel, cx| panel.set_on_work(Some(another), cx));
         self.conversation = Some(conversation);
     }
 
-    /// Its session is gone: its conversation starts in the column again.
+    /// Its session is gone: its conversation starts in the column again, not from its head.
     fn start_again(&mut self, cx: &mut App) {
-        self.panel.update(cx, |panel, cx| panel.offer_work(false, cx));
+        self.panel.update(cx, |panel, cx| panel.set_on_work(None, cx));
         self.conversation = None;
     }
 }
@@ -763,33 +766,21 @@ impl Shell {
         }
     }
 
-    /// An item's panel, for the margin; a click on its reference opens it in its tab. The tab's
-    /// `own` item lists its links above it and starts a session about it from its head while its
-    /// tab shows a session ([`ItemTab::show`]): elsewhere its conversation starts in its tab.
+    /// An item's panel, for the margin: its links listed above it (`links_on_top`, for the
+    /// tab's own item); a click on its reference opens it in its tab.
     fn item_panel(
         &self,
         model: Entity<ItemModel>,
-        own: bool,
+        links_on_top: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ItemPanel> {
         let source = self.source(model.read(cx).key());
         let bridge = self.bridge.clone();
-        let (work, open, review) = (
-            cx.entity().downgrade(),
-            cx.entity().downgrade(),
-            cx.entity().downgrade(),
-        );
+        let (open, review) = (cx.entity().downgrade(), cx.entity().downgrade());
         cx.new(|cx| {
-            let panel = ItemPanel::new(bridge, model, source, window, cx).links_on_top(own);
-            let panel = if own {
-                panel.on_work_with_agent(move |key, window, cx| {
-                    let _ = work.update(cx, |shell, cx| shell.new_session(Some(key), window, cx));
-                })
-            } else {
-                panel
-            };
-            panel
+            ItemPanel::new(bridge, model, source, window, cx)
+                .links_on_top(links_on_top)
                 .on_reference(move |key, window, cx| {
                     let _ = open.update(cx, |shell, cx| shell.open_item(key.clone(), window, cx));
                 })
@@ -910,6 +901,12 @@ impl Shell {
             })
         };
         let shown = key.clone();
+        let start_another: crate::item::WorkHandler = {
+            let shell = cx.entity().downgrade();
+            Rc::new(move |key, window, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.new_session(Some(key), window, cx));
+            })
+        };
         self.tabs.push(OpenTab::Item(Box::new(ItemTab {
             key,
             model,
@@ -922,6 +919,7 @@ impl Shell {
                 agent: None,
                 _send: send,
             },
+            start_another,
             page: Page::default(),
             _model: observe,
             _sessions: sessions,

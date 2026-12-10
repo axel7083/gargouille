@@ -275,7 +275,7 @@ impl ViewPage {
             let (open, start) = (Rc::clone(&open), Rc::clone(&start));
             cx.new(|cx| {
                 ItemPanel::new(bridge, model, source, window, cx)
-                    .on_work_with_agent(move |key, window, cx| start(key, window, cx))
+                    .on_start_session(move |key, window, cx| start(key, window, cx))
                     .on_reference(move |key, window, cx| open(key, window, cx))
                     .preview_head(move |_, cx| {
                         let _ = close.update(cx, |page, cx| page.close_preview(cx));

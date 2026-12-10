@@ -246,8 +246,9 @@ fn review_diff_file_opened(window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// The pull request's change as a forge that sent no patch for its test file (too large): the
-/// file's header, Viewed, and why in place of its lines; `mod.rs` and `local.rs` viewed (folded).
+/// The pull request's last three files, as from a forge that sent no patch for its test file
+/// (too large): the file's header, Viewed, and why in place of its lines; `mod.rs` and
+/// `local.rs` viewed (folded). `harness.rs`, first, is left out to keep the story short.
 fn review_diff_not_shown(window: &mut Window, cx: &mut App) -> AnyElement {
     let state = window.use_keyed_state("rd-not-shown", cx, |_, cx| {
         let files = files(PATCH).into_iter().map(|file| {

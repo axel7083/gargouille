@@ -161,6 +161,10 @@ pub struct ItemPanel {
     notice_link: Option<SharedString>,
     /// Whom the editor's `@` offers: the item's participants, as last given to it.
     people: Vec<String>,
+    /// When the newest comment the user saw was said: the ones said after it came while the item
+    /// was read, and wait behind a button so what is read does not move. `None` (all drawn)
+    /// until its details were read from its source: on opening, every comment shows.
+    comments_seen: Option<Timestamp>,
     _model: Subscription,
     _editor: Subscription,
 }
@@ -513,6 +517,7 @@ impl ItemPanel {
             ticking: None,
             notice_link: None,
             people: Vec::new(),
+            comments_seen: None,
             _model: observe,
             _editor: submitted,
         };
@@ -650,11 +655,47 @@ impl ItemPanel {
     /// Maps the item, as it is now, to what its components take.
     fn reshow(&mut self, cx: &Context<Self>) {
         let engine = self.bridge.read(cx).engine();
-        self.shown = self
-            .model
-            .read(cx)
-            .view()
-            .map(|view| Shown::new(view, engine, Timestamp::now()));
+        let view = self.model.read(cx).view();
+        self.shown = view.map(|view| Shown::new(view, engine, Timestamp::now()));
+        // Read from its source since it opened: what it shows now is what the user saw.
+        if self.comments_seen.is_none() && self.model.read(cx).fresh() && self.shown.is_some() {
+            self.comments_seen = Some(self.newest_comment());
+        }
+    }
+
+    /// When its newest comment was said; the earliest time when nobody said anything.
+    fn newest_comment(&self) -> Timestamp {
+        self.comments()
+            .map(|comment| comment.at)
+            .max()
+            .unwrap_or(Timestamp(i64::MIN))
+    }
+
+    /// Its comments, as shown.
+    fn comments(&self) -> impl Iterator<Item = &sections::CommentShown> {
+        self.shown
+            .iter()
+            .flat_map(|shown| &shown.parts)
+            .filter_map(|part| match part {
+                Part::Discussion(comments) => Some(comments),
+                _ => None,
+            })
+            .flatten()
+    }
+
+    /// How many comments are not drawn yet: said after the newest the user saw, they came
+    /// while the discussion was read.
+    fn comments_held(&self) -> usize {
+        self.comments_seen
+            .map_or(0, |seen| self.comments().filter(|comment| comment.at > seen).count())
+    }
+
+    /// Draws every comment: the ones that came while the discussion was read go on top.
+    fn show_held_comments(&mut self, cx: &mut Context<Self>) {
+        if self.shown.is_some() {
+            self.comments_seen = Some(self.newest_comment());
+        }
+        cx.notify();
     }
 
     /// Whether it is on screen: while it is, its running checks are read again and how long they
@@ -996,6 +1037,8 @@ impl ItemPanel {
         }
         let key = self.model.read(cx).key().clone();
         let engine = std::sync::Arc::clone(self.bridge.read(cx).engine());
+        let posting = actions.iter().any(|action| matches!(action, Action::Comment { .. }));
+        let bridge = self.bridge.clone();
         self.error = None;
         self.notice = None;
         self.notice_link = None;
@@ -1013,6 +1056,7 @@ impl ItemPanel {
             }
             // Said at once; the actions wait for the item as its source has it now (the change
             // comes back through the bridge), or they would offer what it was.
+            let posted = posting && outcome.is_ok();
             let _ = panel.update_in(cx, |panel, window, cx| {
                 match outcome {
                     Ok(()) => {
@@ -1029,9 +1073,17 @@ impl ItemPanel {
                 }
                 cx.notify();
             });
-            let refreshed = engine.refresh_details(key).await;
+            let refreshed = engine.refresh_details(key.clone()).await;
+            // What it read comes through the bridge: drawn once applied.
+            let settled = bridge.update(cx, |bridge, _| bridge.settled());
+            let _ = settled.await;
             let _ = panel.update(cx, |panel, cx| {
                 panel.writing = None;
+                // The user's own comment shows at once, with what came with it; whether the
+                // source has it yet or not, nothing after waits for it.
+                if posted {
+                    panel.show_held_comments(cx);
+                }
                 if let Err(error) = refreshed
                     && panel.error.is_none()
                 {
@@ -1094,7 +1146,30 @@ impl ItemPanel {
         let mut more = Vec::new();
         let mut moves = Vec::new();
         let panel = cx.entity().downgrade();
+        let held = self.comments_held();
+        let seen = self.comments_seen;
+        let show_held = (held > 0).then(|| {
+            let label: SharedString = if held == 1 {
+                text("item.comments.new.one")
+            } else {
+                rust_i18n::t!("item.comments.new.other", count = held)
+                    .into_owned()
+                    .into()
+            };
+            Button::new("item-discussion-new", label)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(cx.listener(|panel, _, window, cx| {
+                    panel.show_held_comments(cx);
+                    // The button is gone: the focus goes to the editor, just above what came.
+                    let focus = panel.editor.read(cx).input().read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                }))
+                .into_any_element()
+        });
         let mut extras = Extras {
+            seen,
+            show_held,
             review,
             check_act: Some(std::rc::Rc::new(
                 move |action: &ActionShown, window: &mut Window, cx: &mut App| {
@@ -1422,7 +1497,7 @@ impl Render for ItemPanel {
                 let editor = extras
                     .editor
                     .take()
-                    .map(|editor| sections::render_discussion(&[], Some(editor), None));
+                    .map(|editor| sections::render_discussion(&[], None, Some(editor), None, None));
                 div()
                     .flex()
                     .flex_col()

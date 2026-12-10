@@ -27,7 +27,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use futures::StreamExt as _;
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use futures::future::Either;
 use gargouille_engine::{
     BriefGroup, Change, Changed, Engine, InboxQuery, InboxRow, ItemView, RecvError, Search, Status, TryRecvError,
@@ -195,6 +195,9 @@ pub struct ItemModel {
     key: ItemKey,
     view: Option<ItemView>,
     error: Option<SharedString>,
+    /// Its details were read from its source since it was opened, and what they changed applied
+    /// (or the read failed): what it shows from then on is what the user saw.
+    fresh: bool,
 }
 
 impl ItemModel {
@@ -214,6 +217,13 @@ impl ItemModel {
     #[must_use]
     pub fn error(&self) -> Option<&SharedString> {
         self.error.as_ref()
+    }
+
+    /// Whether its details were read from its source since it was opened, or could not be:
+    /// until then, it shows what was stored.
+    #[must_use]
+    pub fn fresh(&self) -> bool {
+        self.fresh
     }
 
     fn set(&mut self, view: Option<ItemView>, cx: &mut Context<Self>) {
@@ -272,8 +282,10 @@ pub struct Bridge {
     asking: HashMap<RequestId, SessionKey>,
     /// The items shown live, and the references found in text.
     live: Rc<LiveItems>,
-    /// Wakes the task applying changes: a session was opened.
+    /// Wakes the task applying changes: a session was opened, or someone waits for it.
     wake: mpsc::UnboundedSender<()>,
+    /// Told once the changes published before they asked are applied.
+    settling: Vec<oneshot::Sender<()>>,
     _changes: Task<()>,
     _wants: Task<()>,
     _status: Task<()>,
@@ -368,6 +380,7 @@ impl Bridge {
                 asking: HashMap::new(),
                 live,
                 wake,
+                settling: Vec::new(),
                 _changes: changes,
                 _wants: wants_task,
                 _status: status_task,
@@ -502,6 +515,15 @@ impl Bridge {
         model
     }
 
+    /// Resolves once every change the engine published before now is applied (an item's
+    /// details read again, say); cancelled when the bridge goes.
+    pub fn settled(&mut self) -> oneshot::Receiver<()> {
+        let (sender, receiver) = oneshot::channel();
+        self.settling.push(sender);
+        let _ = self.wake.unbounded_send(());
+        receiver
+    }
+
     /// The model of `key` when a panel shows it; only looks up.
     #[must_use]
     pub fn item_model(&self, key: &ItemKey) -> Option<Entity<ItemModel>> {
@@ -550,6 +572,7 @@ impl Bridge {
             key: key.clone(),
             view: None,
             error: None,
+            fresh: false,
         });
         let released = key.clone();
         cx.observe_release(&model, move |bridge, _, _| {
@@ -562,16 +585,22 @@ impl Bridge {
         let weak = model.downgrade();
         // One-shot: it ends with its answers, and does nothing once the model is gone.
         #[allow(clippy::disallowed_methods, reason = "one-shot read; the model holds no task")]
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |bridge, cx| {
             let view = engine.item(key.clone()).await;
             let _ = weak.update(cx, |model, cx| match view {
                 Ok(view) => model.set(view, cx),
                 Err(error) => model.set_error(Some(error.to_string().into()), cx),
             });
-            // The fresh details arrive as a change, through the bridge.
+            // The fresh details arrive as a change, through the bridge: fresh once it is applied.
             let refreshed = engine.refresh_details(key).await;
+            drop(engine);
+            if let Ok(settled) = bridge.update(cx, |bridge, _| bridge.settled()) {
+                let _ = settled.await;
+            }
             let _ = weak.update(cx, |model, cx| {
                 model.set_error(refreshed.err().map(|error| error.to_string().into()), cx);
+                model.fresh = true;
+                cx.notify();
             });
         })
         .detach();
@@ -758,15 +787,14 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
                     Either::Right(Some(())) => {}
                 }
             }
-            // Everything that arrived meanwhile is the same batch.
-            loop {
-                match changes.try_recv() {
-                    Ok(commit) => touched.extend(commit.changes),
-                    Err(TryRecvError::Lagged(_)) => everything = true,
-                    Err(_) => break,
-                }
-            }
             while woken.try_recv().is_ok() {}
+            // Who waits for what was published before they asked: taken before the batch is
+            // drained, so it holds their changes; one who asks later woke the next round.
+            let Ok(settling) = bridge.update(cx, |bridge, _| std::mem::take(&mut bridge.settling)) else {
+                return;
+            };
+            // Everything that arrived meanwhile is the same batch.
+            everything |= drain(|| changes.try_recv(), &mut touched);
             let Ok((query, open, open_views, searches, (open_sessions, parents), fetched_keys)) =
                 bridge.read_with(cx, |bridge, cx| {
                     (
@@ -836,6 +864,9 @@ fn follow_changes(engine: Arc<Engine>, mut woken: mpsc::UnboundedReceiver<()>, c
             });
             if applied.is_err() {
                 return;
+            }
+            for settled in settling {
+                let _ = settled.send(());
             }
         }
     })
@@ -946,6 +977,18 @@ fn follow_wants(
             });
         }
     })
+}
+
+/// Adds the changes waiting (each taken by `next`) to `touched`; whether some were missed.
+fn drain(mut next: impl FnMut() -> Result<gargouille_engine::Commit, TryRecvError>, touched: &mut Vec<Change>) -> bool {
+    let mut missed = false;
+    loop {
+        match next() {
+            Ok(commit) => touched.extend(commit.changes),
+            Err(TryRecvError::Lagged(_)) => missed = true,
+            Err(_) => return missed,
+        }
+    }
 }
 
 /// The `open` items a round's changes touched (`touched`), or all of them when changes were

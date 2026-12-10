@@ -142,6 +142,18 @@ fn agent_stories() -> Vec<Story> {
             render: brief,
         },
         Story {
+            component: "BriefOff",
+            name: "brief-off",
+            size: size(rems(36.), rems(5.)),
+            render: brief_off,
+        },
+        Story {
+            component: "Hint",
+            name: "inbox-rules-only-hint",
+            size: size(rems(26.), rems(22.)),
+            render: inbox_rules_only_hint,
+        },
+        Story {
             component: "PendingBrief",
             name: "brief-pending",
             size: size(rems(36.), rems(7.)),
@@ -527,6 +539,40 @@ fn brief(_: &mut Window, _: &mut App) -> AnyElement {
         .action("Approve again", true, |_, _, _| {})
         .provenance("Only visible to you · written by claude/haiku")
         .rating("Good brief", "Bad brief", |_, _, _| {}, |_, _, _| {})
+        .into_any_element()
+}
+
+/// Briefs are off (no model chosen): the quiet card in the brief's place.
+fn brief_off(_: &mut Window, _: &mut App) -> AnyElement {
+    Brief::off("brief-off", "Briefs are off: choose a model in Settings › AI providers")
+        .on_settings("Open settings", |_, _, _| {})
+        .on_dismiss("Dismiss", |_, _, _| {})
+        .into_any_element()
+}
+
+/// The inbox sorted by its rules only: a quiet line under its header says why, and how to change
+/// it.
+fn inbox_rules_only_hint(_: &mut Window, _: &mut App) -> AnyElement {
+    crate::SidePanel::new("inbox", "Inbox")
+        .header(super::frame::panel(
+            "inbox-header",
+            "Inbox",
+            Some(5),
+            &[("inbox-filter", IconName::ListFilter, "Filter")],
+            false,
+        ))
+        .child(
+            crate::Hint::new(
+                "inbox-rules-only",
+                "Sorted by your rules only: choose a model in Settings › AI providers",
+            )
+            .icon(IconName::Sparkles)
+            .action("Open settings", |_, _, _| {})
+            .on_dismiss("Dismiss", |_, _, _| {})
+            .px(Space::Sm)
+            .py(Space::Xs),
+        )
+        .child(super::fake::triage(true))
         .into_any_element()
 }
 

@@ -720,3 +720,58 @@ fn a_tag_is_removed_by_its_button_and_from_the_keyboard(cx: &mut TestAppContext)
         assert_eq!(height("small"), height("small-plain"), "at each size");
     });
 }
+
+struct Off {
+    clicks: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
+}
+
+impl Render for Off {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let click = |name: &'static str| {
+            let clicks = self.clicks.clone();
+            move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| clicks.borrow_mut().push(name)
+        };
+        div()
+            .child(
+                gargouille_ui::Brief::off("off", "Briefs are off: choose a model in Settings › AI providers")
+                    .on_settings("Open settings", click("settings"))
+                    .on_dismiss("Dismiss", click("dismiss")),
+            )
+            .child(
+                gargouille_ui::Hint::new("hint", "Sorted by your rules only")
+                    .action("Open settings", click("hint-settings"))
+                    .on_dismiss("Dismiss", click("hint-dismiss")),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn briefs_off_and_the_rules_only_hint_say_so_and_act(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let clicks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = clicks.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| Off { clicks: seen });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let off = window.find("off");
+        assert_eq!(off.role(), Some(Role::Status));
+        assert_eq!(
+            off.label(),
+            Some("Briefs are off: choose a model in Settings › AI providers")
+        );
+        assert_eq!(window.find("hint").role(), Some(Role::Status));
+        assert_eq!(window.find("off-action").role(), Some(Role::Button));
+        assert_eq!(window.find("off-dismiss").label(), Some("Dismiss"));
+        for id in ["off-action", "off-dismiss", "hint-action", "hint-dismiss"] {
+            window.click(id, cx);
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        *clicks.borrow(),
+        ["settings", "dismiss", "hint-settings", "hint-dismiss"]
+    );
+}

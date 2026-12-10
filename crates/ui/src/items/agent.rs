@@ -18,7 +18,7 @@ use gpui_kit::component::message::{
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
-use crate::{Button, ButtonVariant, Label};
+use crate::{Button, ButtonVariant, Hint, Label};
 
 /// What an agent is doing about something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,6 +332,70 @@ impl RenderOnce for PendingBrief {
 }
 
 impl Styled for PendingBrief {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+/// What shows where a [`Brief`] would, while briefs are off (no model chosen): a quiet card
+/// saying so, a button to the settings that turn them on, and a dismiss its owner remembers.
+/// Made with [`Brief::off`].
+#[derive(Debug, IntoElement)]
+pub struct BriefOff {
+    hint: Hint,
+    style: StyleRefinement,
+}
+
+impl Brief {
+    /// Briefs are off: `text` says so and how to turn them on, translated by its owner ("Briefs
+    /// are off: choose a model in Settings › AI providers").
+    pub fn off(id: impl Into<ElementId>, text: impl Into<SharedString>) -> BriefOff {
+        BriefOff {
+            hint: Hint::new(id, text).icon(IconName::Sparkles),
+            style: StyleRefinement::default(),
+        }
+    }
+}
+
+impl BriefOff {
+    /// A button named `label` ("Open settings"), `{id}-action`, opening the settings.
+    #[must_use]
+    pub fn on_settings(
+        mut self,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.hint = self.hint.action(label, handler);
+        self
+    }
+
+    /// A × button named `label` ("Dismiss"), `{id}-dismiss`: the owner stops showing it, and
+    /// remembers.
+    #[must_use]
+    pub fn on_dismiss(
+        mut self,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.hint = self.hint.on_dismiss(label, handler);
+        self
+    }
+}
+
+impl RenderOnce for BriefOff {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Where a brief sits, without its colour: nothing an agent wrote.
+        div()
+            .p(Space::Md)
+            .rounded(Radius::Lg.get(cx))
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(self.hint)
+            .refine_style(&self.style)
+    }
+}
+
+impl Styled for BriefOff {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
     }

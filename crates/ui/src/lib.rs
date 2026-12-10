@@ -32,8 +32,8 @@ pub use assets::Assets;
 pub use card::Card;
 pub use display::{
     Alert, AlertVariant, Avatar, AvatarGroup, Badge, Change, ChangeCounts, DescriptionList, Diff, DiffStat, Empty,
-    Icon, IconSize, IconTone, Item, ItemGroup, ItemSize, ItemVariant, Label, Markdown, Progress, Separator, Skeleton,
-    Spinner, Tag, TagVariant, change, line_changes, patch_rows, unified_patch,
+    Hint, Icon, IconSize, IconTone, Item, ItemGroup, ItemSize, ItemVariant, Label, Markdown, Progress, Separator,
+    Skeleton, Spinner, Tag, TagVariant, change, line_changes, patch_rows, unified_patch,
 };
 pub use forms::typeahead;
 pub use forms::{
@@ -50,7 +50,7 @@ pub use gpui_kit::component::searchable_list::{SearchableListDelegate, Searchabl
 pub use gpui_kit::component::select::{SelectEvent, SelectGroup, SelectState};
 pub use island::{ISLAND_GROUP, Island};
 pub use items::{
-    AgentState, AgentStatus, Author, BackgroundTask, BackgroundTasks, Brief, CheckRow, CheckState, Comment,
+    AgentState, AgentStatus, Author, BackgroundTask, BackgroundTasks, Brief, BriefOff, CheckRow, CheckState, Comment,
     CommentEditor, CommentEditorEvent, CommentEditorState, Composer, ComposerEvent, ComposerState, ComposerStatus,
     ConfigMenu, ConfigPicker, Confirmation, ContextChip, ContextUsage, Conversation, ConversationStart, ItemCard,
     ItemChip, ItemHeader, ItemIcon, ItemMark, ItemRow, LabelTag, LineStatus, LinkedItem, LinkedItems, Marker, MergeBox,

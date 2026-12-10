@@ -19,6 +19,7 @@ mod read;
 mod repositories;
 mod review;
 mod sessions;
+mod views;
 mod worktrees;
 mod write;
 
@@ -32,6 +33,7 @@ pub use briefs::{BriefRow, NewBrief, OutcomeRow, WrittenRow};
 pub use llm_calls::{LlmCallRow, NewLlmCall, NewPrice, SpendRow};
 pub use read::{ConnectionRow, Details, EntryRow, FeedRow, Reader, Tier, UserState, WriteRow};
 pub use sessions::{NewSession, TERMINAL_OUTPUT_KEPT};
+pub use views::{NewView, StoredView};
 pub use write::{FeedCursor, Origin, StillFailing, Writer};
 
 /// The cache's schema version: bump it with any change to `sql/cache.sql`.
@@ -62,6 +64,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../sql/user/0009.sql"),
     include_str!("../sql/user/0010.sql"),
     include_str!("../sql/user/0011.sql"),
+    include_str!("../sql/user/0012.sql"),
 ];
 const READERS: usize = 3;
 
@@ -132,6 +135,8 @@ pub enum Entity {
     /// briefed by a model. Never recorded by the store (it is a file): published by the engine
     /// once the file is written, so that what follows it (the inbox's sorting) reads it again.
     Models,
+    /// A view the user made: added, edited or deleted (key: its id).
+    View,
 }
 
 impl Entity {
@@ -147,6 +152,7 @@ impl Entity {
             Self::Snapshot => "snapshot",
             Self::Review => "review",
             Self::Models => "models",
+            Self::View => "view",
         }
     }
 
@@ -162,6 +168,7 @@ impl Entity {
             Self::Snapshot,
             Self::Review,
             Self::Models,
+            Self::View,
         ]
         .into_iter()
         .find(|entity| entity.as_str() == text)

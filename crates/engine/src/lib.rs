@@ -100,7 +100,9 @@ pub use sources_file::{NewConnection, NewFeed, SourcesFile};
 pub use tokens::{TokenStore, account};
 /// Why receiving a notification or a change failed: missed some (`Lagged`), or the engine stopped.
 pub use tokio::sync::broadcast::error::{RecvError, TryRecvError};
-pub use views::{BoardCard, ViewId, ViewInfo, ViewRow};
+pub use views::{
+    BoardCard, Display, FeedChoice, GroupBy, ViewChoices, ViewDefinition, ViewId, ViewInfo, ViewQuery, ViewRow,
+};
 
 /// What the engine needs to start.
 pub struct EngineOptions {
@@ -161,6 +163,9 @@ pub enum Error {
     /// No such item in the store.
     #[error("unknown item {0}")]
     UnknownItem(ItemKey),
+    /// A view of the user's that cannot be stored or read as it is.
+    #[error("view: {0}")]
+    View(String),
     /// The secret store failed.
     #[error("secrets: {0}")]
     Secrets(String),
@@ -646,6 +651,34 @@ impl Engine {
     /// What view `id` keeps, in its order; a list's items, a board's cards with their columns.
     pub fn view(&self, id: ViewId) -> Handle<Vec<ViewRow>> {
         self.spawn(move |shared| Box::pin(async move { views::rows(&shared, id).await }))
+    }
+
+    /// What `definition` would keep now, before it is stored (the dialog making a view says how
+    /// many items it would have).
+    pub fn preview_view(&self, definition: ViewDefinition) -> Handle<Vec<ViewRow>> {
+        self.spawn(move |shared| Box::pin(async move { views::preview(&shared, &definition).await }))
+    }
+
+    /// What a view's filters can choose from: the feeds configured, what the feeds hold now.
+    pub fn view_choices(&self) -> Handle<ViewChoices> {
+        self.spawn(move |shared| Box::pin(async move { views::choices(&shared).await }))
+    }
+
+    /// Stores `definition` as a view of the user's ([`ViewId::Saved`]); the change is published.
+    /// A name or a group made of nothing is refused.
+    pub fn add_view(&self, definition: ViewDefinition) -> Handle<ViewId> {
+        self.spawn(move |shared| Box::pin(async move { views::add(&shared, &definition).await }))
+    }
+
+    /// Makes view `id` of the user's `definition` (renamed, moved, filtered anew); false when
+    /// it is gone. Refused as [`Engine::add_view`] refuses.
+    pub fn edit_view(&self, id: i64, definition: ViewDefinition) -> Handle<bool> {
+        self.spawn(move |shared| Box::pin(async move { views::edit(&shared, id, &definition).await }))
+    }
+
+    /// Deletes view `id` of the user's; false when it was gone.
+    pub fn delete_view(&self, id: i64) -> Handle<bool> {
+        self.spawn(move |shared| Box::pin(async move { views::delete(&shared, id).await }))
     }
 
     /// Item `key`: stored, or read from its source by its key and stored, for what names an item
@@ -1485,7 +1518,8 @@ fn connection_host(url: &str) -> Option<String> {
 }
 
 /// The container `key` is in: its path, or for a ticket its key's project (`OCPBUGS`).
-fn container(key: &ItemKey) -> Container {
+#[must_use]
+pub fn container(key: &ItemKey) -> Container {
     let path = match key.item() {
         gargouille_model::ItemRef::Ticket(ticket) => ticket.split('-').next().unwrap_or(ticket).to_owned(),
         _ => key.path().to_owned(),

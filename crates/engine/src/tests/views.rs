@@ -4,10 +4,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::executor::block_on;
-use gargouille_model::{FeedEntry, ItemState, Reason, Timestamp};
+use gargouille_model::{Care, FeedEntry, ItemState, ItemType, Reason, Timestamp};
 
 use super::{FakeKind, FakeTokens, Script, TempDir, entry, key};
-use crate::{AgentsConfig, Engine, EngineOptions, Origin, SourcesConfig, ViewId};
+use crate::{
+    AgentsConfig, Display, Engine, EngineOptions, GroupBy, Origin, SourcesConfig, ViewDefinition, ViewId, ViewQuery,
+};
 
 /// A notifications feed and a board, read through one connection.
 const SOURCES: &str = r#"
@@ -197,4 +199,381 @@ fn a_board_feed_is_a_view_of_its_cards_in_the_boards_order() {
         numbers(&engine, ViewId::Board("inbox".into())).is_empty(),
         "a feed that is not a board keeps nothing"
     );
+}
+
+/// What a view of the user's keeps: every filter at once narrows, each lets any of its values.
+fn definition(query: ViewQuery) -> ViewDefinition {
+    ViewDefinition {
+        name: "Mine".into(),
+        place: "Work".into(),
+        query,
+        group_by: GroupBy::State,
+        display: Display::List,
+    }
+}
+
+/// `number`, of `author` (a bot or not), labelled `labels`, in `path`.
+fn made(number: u64, reason: Reason, author: &str, bot: bool, labels: &[&str], path: &str) -> FeedEntry {
+    let mut entry = entry(number, reason, Timestamp(i64::try_from(number).unwrap() * 10));
+    entry.item.key = gargouille_model::ItemKey::change("fake", "example.com", path, number);
+    entry.item.author = Some(author.into());
+    entry.item.author_is_bot = bot;
+    entry.item.labels = labels
+        .iter()
+        .map(|name| gargouille_model::Label {
+            name: (*name).into(),
+            color: None,
+        })
+        .collect();
+    entry
+}
+
+fn saved_numbers(engine: &Engine, query: ViewQuery) -> Vec<u64> {
+    let id = block_on(engine.add_view(definition(query))).unwrap();
+    let kept = numbers(engine, id.clone());
+    let ViewId::Saved(saved) = id else { panic!("{id:?}") };
+    assert!(block_on(engine.delete_view(saved)).unwrap());
+    kept
+}
+
+/// The inbox's changes 1 to 5 (each its own author, labels, repository, type, state, reason)
+/// and the board's cards 6 and 7.
+fn store_varied(engine: &Engine) {
+    let mut draft = made(3, Reason::ReviewRequested, "someone", false, &["bug"], "acme/widget");
+    draft.item.state = ItemState::Draft;
+    let mut issue = made(4, Reason::Assigned, "someone", false, &[], "acme/other");
+    issue.item.item_type = ItemType::Issue;
+    let mut merged = made(5, Reason::Author, "me", false, &[], "acme/widget");
+    merged.item.state = ItemState::Merged;
+    put(
+        engine,
+        "inbox",
+        &[
+            made(
+                1,
+                Reason::ReviewRequested,
+                "someone",
+                false,
+                &["bug", "ui"],
+                "acme/widget",
+            ),
+            made(2, Reason::Mention, "renovate", true, &["deps"], "acme/widget"),
+            draft,
+            issue,
+            merged,
+        ],
+    );
+    put(
+        engine,
+        "roadmap",
+        &[card(6, Some("Doing"), 0), card(7, Some("Done"), 1)],
+    );
+}
+
+#[test]
+fn a_view_of_the_users_keeps_what_its_feeds_and_filters_let_through() {
+    let dir = TempDir::new();
+    let engine = start(&dir);
+    store_varied(&engine);
+    let all = |query: ViewQuery| saved_numbers(&engine, query);
+    assert_eq!(
+        all(ViewQuery::default()),
+        [7, 6, 5, 4, 3, 2, 1],
+        "nothing asked: every feed's, newest first"
+    );
+    assert_eq!(
+        all(ViewQuery {
+            feeds: vec!["roadmap".into()],
+            ..ViewQuery::default()
+        }),
+        [7, 6],
+        "a feed"
+    );
+    assert_eq!(
+        all(ViewQuery {
+            containers: vec!["acme/other".into()],
+            ..ViewQuery::default()
+        }),
+        [4],
+        "a repository"
+    );
+    assert_eq!(
+        all(ViewQuery {
+            types: vec![ItemType::Issue],
+            ..ViewQuery::default()
+        }),
+        [4],
+        "a type"
+    );
+    assert_eq!(
+        all(ViewQuery {
+            states: vec![ItemState::Draft, ItemState::Merged],
+            ..ViewQuery::default()
+        }),
+        [5, 3],
+        "states"
+    );
+    assert_eq!(
+        all(ViewQuery {
+            authors: vec!["me".into(), "renovate".into()],
+            ..ViewQuery::default()
+        }),
+        [5, 2],
+        "authors"
+    );
+    assert_eq!(
+        all(ViewQuery {
+            bot: Some(true),
+            ..ViewQuery::default()
+        }),
+        [2],
+        "bots"
+    );
+    assert_eq!(
+        all(ViewQuery {
+            labels: vec!["bug".into()],
+            ..ViewQuery::default()
+        }),
+        [3, 1],
+        "a label"
+    );
+    assert_eq!(
+        all(ViewQuery {
+            reasons: vec![Reason::ReviewRequested],
+            ..ViewQuery::default()
+        }),
+        [3, 1],
+        "why a feed brought it"
+    );
+    assert_eq!(
+        all(ViewQuery {
+            sources: vec!["github".into()],
+            ..ViewQuery::default()
+        }),
+        Vec::<u64>::new(),
+        "a source it has none of"
+    );
+    assert_eq!(
+        all(ViewQuery {
+            columns: vec!["Doing".into()],
+            ..ViewQuery::default()
+        }),
+        [6],
+        "a board's column"
+    );
+    assert_eq!(
+        all(ViewQuery {
+            states: vec![ItemState::Open, ItemState::Draft],
+            labels: vec!["bug".into()],
+            bot: Some(false),
+            ..ViewQuery::default()
+        }),
+        [3, 1],
+        "every filter at once"
+    );
+}
+
+#[test]
+fn a_view_of_the_users_keeps_by_care_and_leaves_what_is_done_out() {
+    let dir = TempDir::new();
+    let engine = start(&dir);
+    store_varied(&engine);
+    let all = |query: ViewQuery| saved_numbers(&engine, query);
+    let needs_me = all(ViewQuery {
+        cares: vec![Care::NeedsMe],
+        ..ViewQuery::default()
+    });
+    let rest = all(ViewQuery {
+        cares: vec![Care::Later, Care::Dismissed],
+        ..ViewQuery::default()
+    });
+    assert_eq!(needs_me.len() + rest.len(), 7, "care: {needs_me:?} {rest:?}");
+    assert!(needs_me.contains(&1), "a review asked needs the user");
+
+    // Done: out, as from the built-in views.
+    block_on(engine.mark_done(key(1), Origin::Click)).unwrap();
+    assert_eq!(
+        all(ViewQuery {
+            reasons: vec![Reason::ReviewRequested],
+            ..ViewQuery::default()
+        }),
+        [3]
+    );
+}
+
+#[test]
+fn a_view_of_the_users_shown_as_a_board_keeps_its_cards_in_the_boards_order() {
+    let dir = TempDir::new();
+    let engine = start(&dir);
+    put(&engine, "inbox", &[entry(9, Reason::Mention, Timestamp(900))]);
+    put(
+        &engine,
+        "roadmap",
+        &[
+            card(1, Some("Shipped"), 2),
+            card(2, Some("Up next"), 0),
+            card(3, None, 1),
+        ],
+    );
+    let id = block_on(engine.add_view(ViewDefinition {
+        display: Display::Board,
+        ..definition(ViewQuery {
+            feeds: vec!["roadmap".into()],
+            ..ViewQuery::default()
+        })
+    }))
+    .unwrap();
+    let rows = block_on(engine.view(id)).unwrap();
+    let cards: Vec<Option<String>> = rows
+        .iter()
+        .map(|row| row.card.as_ref().and_then(|card| card.status.clone()))
+        .collect();
+    assert_eq!(cards, [Some("Up next".into()), None, Some("Shipped".into())]);
+}
+
+#[test]
+fn a_view_of_the_users_is_listed_edited_and_deleted() {
+    let dir = TempDir::new();
+    let engine = start(&dir);
+    put(
+        &engine,
+        "inbox",
+        &[
+            entry(1, Reason::ReviewRequested, Timestamp(10)),
+            entry(2, Reason::Mention, Timestamp(20)),
+        ],
+    );
+    let mut changes = engine.changes();
+    let asked = definition(ViewQuery {
+        reasons: vec![Reason::ReviewRequested],
+        ..ViewQuery::default()
+    });
+    let id = block_on(engine.add_view(asked.clone())).unwrap();
+    let ViewId::Saved(saved) = id.clone() else {
+        panic!("{id:?}")
+    };
+    let published = changes.try_recv().unwrap();
+    assert!(
+        published
+            .changes
+            .iter()
+            .any(|change| change.entity == crate::Changed::View && change.key == saved.to_string()),
+        "the change is published"
+    );
+
+    let listed = |engine: &Engine| -> Vec<(ViewId, Option<String>, usize)> {
+        block_on(engine.views())
+            .unwrap()
+            .into_iter()
+            .filter(|view| matches!(view.id, ViewId::Saved(_)))
+            .map(|view| (view.id, view.saved.map(|saved| saved.name), view.count))
+            .collect()
+    };
+    assert_eq!(
+        listed(&engine),
+        [(id.clone(), Some("Mine".into()), 1)],
+        "after the boards"
+    );
+    let views = block_on(engine.views()).unwrap();
+    assert!(matches!(views.last().map(|view| &view.id), Some(ViewId::Saved(_))));
+
+    let renamed = ViewDefinition {
+        name: "Everything".into(),
+        query: ViewQuery::default(),
+        ..asked.clone()
+    };
+    assert!(block_on(engine.edit_view(saved, renamed.clone())).unwrap());
+    assert_eq!(listed(&engine), [(id.clone(), Some("Everything".into()), 2)]);
+    let saved_view = block_on(engine.views())
+        .unwrap()
+        .into_iter()
+        .find(|view| view.id == id)
+        .and_then(|view| view.saved);
+    assert_eq!(saved_view, Some(renamed), "read back as written");
+
+    // A name or a place made of nothing is refused.
+    for bad in [
+        ViewDefinition {
+            name: "  ".into(),
+            ..asked.clone()
+        },
+        ViewDefinition {
+            place: String::new(),
+            ..asked.clone()
+        },
+    ] {
+        assert!(block_on(engine.add_view(bad.clone())).is_err());
+        assert!(block_on(engine.edit_view(saved, bad)).is_err());
+    }
+
+    assert!(block_on(engine.delete_view(saved)).unwrap());
+    assert!(listed(&engine).is_empty(), "no longer listed");
+    assert!(numbers(&engine, id).is_empty(), "a view gone keeps nothing");
+    assert!(!block_on(engine.delete_view(saved)).unwrap());
+    assert!(!block_on(engine.edit_view(saved, asked)).unwrap());
+}
+
+#[test]
+fn a_definition_without_its_version_is_not_read() {
+    assert!(
+        ViewDefinition::from_stored("Mine", "Work", r#"{"query":{},"group_by":"state","display":"list"}"#).is_err()
+    );
+    assert!(
+        ViewDefinition::from_stored(
+            "Mine",
+            "Work",
+            r#"{"version":2,"query":{},"group_by":"state","display":"list"}"#
+        )
+        .is_err(),
+        "nor one of a later version"
+    );
+    let read = ViewDefinition::from_stored(
+        "Mine",
+        "Work",
+        r#"{"version":1,"query":{"feeds":["inbox"]},"group_by":"author","display":"list"}"#,
+    )
+    .unwrap();
+    assert_eq!(read.query.feeds, ["inbox"]);
+    assert_eq!(read.group_by, GroupBy::Author);
+    assert_eq!(
+        read.to_stored(),
+        r#"{"version":1,"query":{"feeds":["inbox"],"sources":[],"containers":[],"types":[],"states":[],"authors":[],"bot":null,"labels":[],"reasons":[],"cares":[],"columns":[]},"group_by":"author","display":"list"}"#
+    );
+}
+
+#[test]
+fn the_choices_of_a_view_are_what_the_feeds_hold() {
+    let dir = TempDir::new();
+    let engine = start(&dir);
+    put(
+        &engine,
+        "inbox",
+        &[
+            made(
+                1,
+                Reason::ReviewRequested,
+                "someone",
+                false,
+                &["bug", "ui"],
+                "acme/widget",
+            ),
+            made(2, Reason::Mention, "renovate", true, &["deps"], "acme/other"),
+        ],
+    );
+    put(&engine, "roadmap", &[card(6, Some("Doing"), 0), card(7, None, 1)]);
+    let choices = block_on(engine.view_choices()).unwrap();
+    let feeds: Vec<(&str, bool)> = choices
+        .feeds
+        .iter()
+        .map(|feed| (feed.feed.id.as_str(), feed.board))
+        .collect();
+    assert_eq!(feeds, [("inbox", false), ("roadmap", true)]);
+    assert_eq!(choices.sources, ["fake"]);
+    assert_eq!(choices.containers, ["acme/other", "acme/widget"]);
+    assert_eq!(
+        choices.authors,
+        [("renovate".to_owned(), true), ("someone".to_owned(), false)]
+    );
+    assert_eq!(choices.labels, ["bug", "deps", "ui"]);
+    assert_eq!(choices.columns, ["Doing"]);
 }

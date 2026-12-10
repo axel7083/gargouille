@@ -302,6 +302,14 @@ impl Settings {
         self.connections().iter().find(|connection| connection.id == id)
     }
 
+    /// The feed `id`, if `sources.toml` has it.
+    pub(crate) fn feed(&self, id: &str) -> Option<&FeedConfig> {
+        self.sources
+            .as_ref()
+            .ok()
+            .and_then(|sources| sources.feeds.iter().find(|feed| feed.id == id))
+    }
+
     /// The feeds read through connection `id`.
     fn feeds_of<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a FeedConfig> + 'a {
         self.sources

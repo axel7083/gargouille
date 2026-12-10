@@ -54,6 +54,160 @@ views.show_as_list:
   en: Show as a list
 views.show_as_board:
   en: Show as a board
+views.new:
+  en: New view
+views.edit:
+  en: Edit view…
+views.duplicate:
+  en: Duplicate
+views.delete:
+  en: Delete view…
+views.delete.title:
+  en: "Delete %{name}?"
+views.delete.description:
+  en: The view goes; the items it shows stay where they are.
+views.delete.confirm:
+  en: Delete
+views.copy_name:
+  en: "%{name} (copy)"
+views.query.every_feed:
+  en: Every feed
+views.query.as_board:
+  en: As a board
+views.query.by_care:
+  en: By care
+views.query.by_container:
+  en: By repository or project
+views.query.by_author:
+  en: By author
+views.query.by_label:
+  en: By label
+views.query.by_reason:
+  en: By why it came
+views.group.care.needs_me:
+  en: Needs you
+views.group.care.later:
+  en: Later
+views.group.care.dismissed:
+  en: Dismissed
+views.group.yours:
+  en: Yours
+views.group.bots:
+  en: Bots
+views.group.no_author:
+  en: No author
+views.group.no_label:
+  en: No label
+views.type.issue:
+  en: Issues
+views.type.pull_request:
+  en: Pull requests
+views.type.merge_request:
+  en: Merge requests
+views.type.ticket:
+  en: Tickets
+views.type.discussion:
+  en: Discussions
+views.type.advisory:
+  en: Advisories
+views.type.release:
+  en: Releases
+views.type.milestone:
+  en: Milestones
+views.type.commit:
+  en: Commits
+views.form.title:
+  en: New view
+views.form.edit_title:
+  en: Edit view
+views.form.name:
+  en: Name
+views.form.from:
+  en: From
+views.form.from.description:
+  en: "The feeds it reads. None checked: every feed."
+views.form.only:
+  en: Only
+views.form.filter:
+  en: Filter
+views.form.filter.source:
+  en: Source
+views.form.filter.container:
+  en: Repository or project
+views.form.filter.type:
+  en: Type
+views.form.filter.state:
+  en: State
+views.form.filter.author:
+  en: Author
+views.form.filter.bot:
+  en: Bots
+views.form.filter.label:
+  en: Label
+views.form.filter.reason:
+  en: Why it came
+views.form.filter.care:
+  en: Care
+views.form.filter.column:
+  en: Board column
+views.form.or:
+  en: " or "
+views.form.bots:
+  en: Bots only
+views.form.no_bots:
+  en: No bots
+views.form.bot_author:
+  en: "%{author} (bot)"
+views.form.clear:
+  en: Clear the filters
+views.form.group_by:
+  en: Group by
+views.form.group.care:
+  en: Care
+views.form.group.state:
+  en: State
+views.form.group.container:
+  en: Repository or project
+views.form.group.author:
+  en: Author
+views.form.group.label:
+  en: Label
+views.form.group.reason:
+  en: Why it came
+views.form.show:
+  en: Show as
+views.form.show.list:
+  en: List
+views.form.show.board:
+  en: Board
+views.form.place:
+  en: In
+views.form.new_place:
+  en: New group…
+views.form.new_place.name:
+  en: The new group's name
+views.form.new_place.placeholder:
+  en: Group name
+views.form.default_place:
+  en: My views
+views.form.create:
+  en: Create
+views.form.save:
+  en: Save
+views.form.saving:
+  en: Saving…
+views.form.no_name:
+  en: Name the view.
+views.form.no_place:
+  en: Name the group.
+views.form.gone:
+  en: This view was deleted meanwhile.
+views.form.preview:
+  en: "%{count} items now: %{groups}."
+views.form.preview.none:
+  en: No item now.
+views.form.board_needs_feed:
+  en: Board needs a board feed.
 views.filter:
   en: Filter
 views.list_label:

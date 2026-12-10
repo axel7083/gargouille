@@ -7,15 +7,21 @@
 //! is a view of its own: its items, the newest first; a board's
 //! ([`FeedKind::board`](gargouille_source::FeedKind::board)) its cards in the board's order, each
 //! with its column. A list feed's items are in views only, never in the inbox (#418).
+//!
+//! The user makes views of their own ([`ViewDefinition`]): the feeds one reads, the filters it
+//! keeps what passes with ([`ViewQuery`]), how it groups ([`GroupBy`]) and shows ([`Display`])
+//! them, stored as user data.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use gargouille_model::{ItemKey, ItemState, Reason};
+use gargouille_model::{Care, ItemKey, ItemState, ItemType, Reason, Timestamp};
 use gargouille_source::FeedConfig;
-use gargouille_store::EntryRow;
+use gargouille_store::{EntryRow, NewView, StoredView};
+use serde::{Deserialize, Serialize};
 
 use crate::inbox::{self, InboxRow, merge};
-use crate::{Result, Shared};
+use crate::{Error, Result, Shared};
 
 /// Which view.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -30,6 +36,8 @@ pub enum ViewId {
     List(String),
     /// A board feed's cards, by its id.
     Board(String),
+    /// A view the user made, by its id.
+    Saved(i64),
 }
 
 impl ViewId {
@@ -43,7 +51,7 @@ impl ViewId {
             Self::ReviewRequests => Some(Reason::ReviewRequested),
             Self::Authored => Some(Reason::Author),
             Self::Assigned => Some(Reason::Assigned),
-            Self::List(_) | Self::Board(_) => None,
+            Self::List(_) | Self::Board(_) | Self::Saved(_) => None,
         }
     }
 
@@ -52,7 +60,7 @@ impl ViewId {
     pub fn feed(&self) -> Option<&str> {
         match self {
             Self::List(feed) | Self::Board(feed) => Some(feed),
-            Self::ReviewRequests | Self::Authored | Self::Assigned => None,
+            Self::ReviewRequests | Self::Authored | Self::Assigned | Self::Saved(_) => None,
         }
     }
 }
@@ -65,6 +73,8 @@ pub struct ViewInfo {
     /// For a list or a board, its feed: what it reads, through which connection, under which
     /// name.
     pub feed: Option<FeedConfig>,
+    /// For a view the user made, what it is.
+    pub saved: Option<ViewDefinition>,
     /// How many items it keeps now.
     pub count: usize,
 }
@@ -107,6 +117,14 @@ fn lists(shared: &Shared) -> Vec<(ViewId, FeedConfig)> {
             };
             Some((id, feed.clone()))
         })
+        .collect()
+}
+
+/// The board feeds of the configuration, in its order.
+fn boards(shared: &Shared) -> Vec<FeedConfig> {
+    lists(shared)
+        .into_iter()
+        .filter_map(|(id, feed)| matches!(id, ViewId::Board(_)).then_some(feed))
         .collect()
 }
 
@@ -182,7 +200,12 @@ pub(crate) async fn list(shared: &Shared) -> Result<Vec<ViewInfo>> {
                 .iter()
                 .filter(|row| keeps(&id, row, why.get(&row.item.key)))
                 .count();
-            ViewInfo { id, feed: None, count }
+            ViewInfo {
+                id,
+                feed: None,
+                saved: None,
+                count,
+            }
         })
         .collect();
     for (id, feed) in lists(shared) {
@@ -190,6 +213,16 @@ pub(crate) async fn list(shared: &Shared) -> Result<Vec<ViewInfo>> {
         views.push(ViewInfo {
             id,
             feed: Some(feed),
+            saved: None,
+            count,
+        });
+    }
+    for (id, definition) in saved(shared).await? {
+        let count = kept(shared, &definition, &entries, rows.clone()).len();
+        views.push(ViewInfo {
+            id: ViewId::Saved(id),
+            feed: None,
+            saved: Some(definition),
             count,
         });
     }
@@ -201,6 +234,12 @@ pub(crate) async fn list(shared: &Shared) -> Result<Vec<ViewInfo>> {
 pub(crate) async fn rows(shared: &Shared, id: ViewId) -> Result<Vec<ViewRow>> {
     let (entries, known) = inbox::entries(shared).await?;
     let merged = merge(entries.clone(), &known);
+    if let ViewId::Saved(saved_id) = &id {
+        let Some((_, definition)) = saved(shared).await?.into_iter().find(|(id, _)| id == saved_id) else {
+            return Ok(Vec::new());
+        };
+        return Ok(kept(shared, &definition, &entries, merged));
+    }
     if let Some(feed) = id.feed() {
         if !lists(shared).iter().any(|(list, _)| *list == id) {
             return Ok(Vec::new());
@@ -217,4 +256,382 @@ pub(crate) async fn rows(shared: &Shared, id: ViewId) -> Result<Vec<ViewRow>> {
         .filter(|row| keeps(&id, row, why.get(&row.item.key)))
         .map(|row| ViewRow { row, card: None })
         .collect())
+}
+
+/// What a view of the user's keeps: an item passes when each filter given lets it (any of a
+/// filter's values does); a filter left empty lets everything.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ViewQuery {
+    /// The feeds it reads, by id; none: every feed.
+    pub feeds: Vec<String>,
+    /// The sources, by kind (`github`).
+    pub sources: Vec<String>,
+    /// The repositories or projects, as their source writes them (`acme/widget`, `KAFKA`).
+    pub containers: Vec<String>,
+    /// The types.
+    pub types: Vec<ItemType>,
+    /// The states.
+    pub states: Vec<ItemState>,
+    /// Who opened them.
+    pub authors: Vec<String>,
+    /// Whether their author is a bot; `None`: either.
+    pub bot: Option<bool>,
+    /// Their labels: one of them is enough.
+    pub labels: Vec<String>,
+    /// Why a feed brought them: one of their reasons is enough.
+    pub reasons: Vec<Reason>,
+    /// Whether they need the user.
+    pub cares: Vec<Care>,
+    /// A board's columns they are in.
+    pub columns: Vec<String>,
+}
+
+/// How a view of the user's puts its items in groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupBy {
+    /// Whether they need the user.
+    Care,
+    /// Their state: ready (or open), then drafts, then the others.
+    #[default]
+    State,
+    /// Their repository or project.
+    Container,
+    /// Who opened them: the user's, then each author's, the bots' last.
+    Author,
+    /// Their labels: an item is in each of its labels' groups.
+    Label,
+    /// Why a feed brought them.
+    Reason,
+}
+
+impl GroupBy {
+    /// Every way, in the order the dialog offers them.
+    pub const ALL: [Self; 6] = [
+        Self::Care,
+        Self::State,
+        Self::Container,
+        Self::Author,
+        Self::Label,
+        Self::Reason,
+    ];
+
+    /// Its name, as stored.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Care => "care",
+            Self::State => "state",
+            Self::Container => "container",
+            Self::Author => "author",
+            Self::Label => "label",
+            Self::Reason => "reason",
+        }
+    }
+}
+
+/// How a view of the user's shows its items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Display {
+    /// A list, in groups.
+    #[default]
+    List,
+    /// A board, in the columns of the board feeds it reads.
+    Board,
+}
+
+/// A view the user made: its name, where it is listed, what it keeps, how it shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewDefinition {
+    /// What it is called.
+    pub name: String,
+    /// The group of the Views place it is listed in.
+    pub place: String,
+    /// What it keeps.
+    pub query: ViewQuery,
+    /// How a list of it is grouped.
+    pub group_by: GroupBy,
+    /// A list, or a board.
+    pub display: Display,
+}
+
+/// The version of a stored [`ViewDefinition`]: required, a later one is not read.
+const DEFINITION_VERSION: u32 = 1;
+
+/// A [`ViewDefinition`] as stored, but its name and place (columns of their own).
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stored {
+    version: u32,
+    query: ViewQuery,
+    group_by: GroupBy,
+    display: Display,
+}
+
+impl ViewDefinition {
+    /// A view `name`, listed in `place`, as `definition` (its stored JSON) says.
+    ///
+    /// # Errors
+    ///
+    /// When `definition` does not read, says no version, or a version this one does not know.
+    pub fn from_stored(name: &str, place: &str, definition: &str) -> Result<Self> {
+        let stored: Stored = serde_json::from_str(definition)
+            .map_err(|error| Error::View(format!("{name:?} does not read: {error}")))?;
+        if stored.version != DEFINITION_VERSION {
+            return Err(Error::View(format!(
+                "{name:?} is of version {}, this one reads {DEFINITION_VERSION}",
+                stored.version
+            )));
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            place: place.to_owned(),
+            query: stored.query,
+            group_by: stored.group_by,
+            display: stored.display,
+        })
+    }
+
+    /// What is stored of it, but its name and place.
+    ///
+    /// # Panics
+    ///
+    /// Never: a definition is always JSON.
+    #[must_use]
+    pub fn to_stored(&self) -> String {
+        serde_json::to_string(&Stored {
+            version: DEFINITION_VERSION,
+            query: self.query.clone(),
+            group_by: self.group_by,
+            display: self.display,
+        })
+        .expect("a definition is always JSON")
+    }
+
+    /// It, to store: its name and place trimmed, neither empty.
+    fn to_new(&self) -> Result<NewView> {
+        let (name, place) = (self.name.trim(), self.place.trim());
+        if name.is_empty() {
+            return Err(Error::View("a view needs a name".into()));
+        }
+        if place.is_empty() {
+            return Err(Error::View(format!("{name:?} needs a group to be listed in")));
+        }
+        Ok(NewView {
+            name: name.to_owned(),
+            place: place.to_owned(),
+            definition: self.to_stored(),
+        })
+    }
+}
+
+/// A feed a view can read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeedChoice {
+    /// The feed.
+    pub feed: FeedConfig,
+    /// The source kind of its connection (`github`).
+    pub kind: Option<String>,
+    /// Whether it is a board: a view reading it can show its columns.
+    pub board: bool,
+}
+
+/// What a view's filters can choose from: what is configured and what the feeds hold now.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ViewChoices {
+    /// The feeds, in the configuration's order.
+    pub feeds: Vec<FeedChoice>,
+    /// The sources' kinds of the connections, each once, in order.
+    pub sources: Vec<String>,
+    /// The repositories or projects, sorted.
+    pub containers: Vec<String>,
+    /// Who opened the items, and whether a bot, sorted by name.
+    pub authors: Vec<(String, bool)>,
+    /// The labels, sorted.
+    pub labels: Vec<String>,
+    /// The boards' columns, in the boards' order.
+    pub columns: Vec<String>,
+}
+
+/// The views the user made, in the order they were made; one that does not read is left out
+/// (and said in the log).
+async fn saved(shared: &Shared) -> Result<Vec<(i64, ViewDefinition)>> {
+    let stored: Vec<StoredView> = shared.store(|store| store.read(|r| r.views())).await?;
+    Ok(stored
+        .into_iter()
+        .filter_map(
+            |view| match ViewDefinition::from_stored(&view.name, &view.place, &view.definition) {
+                Ok(definition) => Some((view.id, definition)),
+                Err(error) => {
+                    tracing::warn!("view {} is left out: {error}", view.id);
+                    None
+                }
+            },
+        )
+        .collect())
+}
+
+/// Whether `row`, with its `card`, passes `query`.
+fn passes(query: &ViewQuery, row: &InboxRow, card: Option<&BoardCard>) -> bool {
+    fn any<T: PartialEq>(wanted: &[T], has: impl FnOnce(&[T]) -> bool) -> bool {
+        wanted.is_empty() || has(wanted)
+    }
+    let item = &row.item;
+    !row.done
+        && any(&query.feeds, |feeds| row.feeds.iter().any(|feed| feeds.contains(feed)))
+        && any(&query.sources, |sources| {
+            sources.iter().any(|kind| kind == item.key.kind())
+        })
+        && any(&query.containers, |containers| {
+            containers.contains(&crate::container(&item.key).path)
+        })
+        && any(&query.types, |types| types.contains(&item.item_type))
+        && any(&query.states, |states| states.contains(&item.state))
+        && any(&query.authors, |authors| {
+            item.author.as_ref().is_some_and(|author| authors.contains(author))
+        })
+        && query.bot.is_none_or(|bot| bot == item.author_is_bot)
+        && any(&query.labels, |labels| {
+            item.labels.iter().any(|label| labels.contains(&label.name))
+        })
+        && any(&query.reasons, |reasons| {
+            row.reasons.iter().any(|reason| reasons.contains(reason))
+        })
+        && any(&query.cares, |cares| cares.contains(&row.care))
+        && any(&query.columns, |columns| {
+            card.and_then(|card| card.status.as_ref())
+                .is_some_and(|status| columns.contains(status))
+        })
+}
+
+/// What `definition` keeps of the `merged` items: newest first, or in the boards' order for a
+/// board. An item a board feed it reads holds has its card.
+fn kept(shared: &Shared, definition: &ViewDefinition, entries: &[EntryRow], merged: Vec<InboxRow>) -> Vec<ViewRow> {
+    let query = &definition.query;
+    let boards: Vec<String> = boards(shared)
+        .into_iter()
+        .map(|feed| feed.id)
+        .filter(|id| query.feeds.is_empty() || query.feeds.contains(id))
+        .collect();
+    let mut cards: HashMap<&ItemKey, BoardCard> = HashMap::new();
+    for entry in entries.iter().filter(|entry| boards.contains(&entry.feed)) {
+        cards.entry(&entry.row.item.key).or_insert_with(|| BoardCard {
+            status: entry.row.board_status.clone(),
+            color: entry.row.board_color.clone(),
+            position: entry.row.position,
+        });
+    }
+    let mut rows: Vec<ViewRow> = merged
+        .into_iter()
+        .filter_map(|row| {
+            let card = cards.get(&row.item.key).cloned();
+            passes(query, &row, card.as_ref()).then_some(ViewRow { row, card })
+        })
+        .collect();
+    if definition.display == Display::Board {
+        // Stable: cards at the same place keep the newest first.
+        rows.sort_by_key(|row| row.card.as_ref().and_then(|card| card.position).unwrap_or(u32::MAX));
+    }
+    rows
+}
+
+/// What `definition` would keep now, before it is stored.
+pub(crate) async fn preview(shared: &Shared, definition: &ViewDefinition) -> Result<Vec<ViewRow>> {
+    let (entries, known) = inbox::entries(shared).await?;
+    let merged = merge(entries.clone(), &known);
+    Ok(kept(shared, definition, &entries, merged))
+}
+
+/// What a view's filters can choose from.
+pub(crate) async fn choices(shared: &Shared) -> Result<ViewChoices> {
+    let (entries, _) = inbox::entries(shared).await?;
+    let boards: Vec<String> = boards(shared).into_iter().map(|feed| feed.id).collect();
+    let feeds = shared
+        .sources
+        .feeds
+        .iter()
+        .map(|feed| FeedChoice {
+            board: boards.contains(&feed.id),
+            kind: shared
+                .sources
+                .connections
+                .iter()
+                .find(|connection| connection.id == feed.connection)
+                .map(|connection| connection.kind.clone()),
+            feed: feed.clone(),
+        })
+        .collect();
+    let mut sources: Vec<String> = Vec::new();
+    for connection in &shared.sources.connections {
+        if !sources.contains(&connection.kind) {
+            sources.push(connection.kind.clone());
+        }
+    }
+    let mut containers: Vec<String> = entries
+        .iter()
+        .map(|entry| crate::container(&entry.row.item.key).path)
+        .collect();
+    containers.sort();
+    containers.dedup();
+    let mut authors: Vec<(String, bool)> = entries
+        .iter()
+        .filter_map(|entry| {
+            let item = &entry.row.item;
+            item.author.clone().map(|author| (author, item.author_is_bot))
+        })
+        .collect();
+    authors.sort();
+    authors.dedup_by(|a, b| a.0 == b.0);
+    let mut labels: Vec<String> = entries
+        .iter()
+        .flat_map(|entry| entry.row.item.labels.iter().map(|label| label.name.clone()))
+        .collect();
+    labels.sort();
+    labels.dedup();
+    let mut placed: Vec<&EntryRow> = entries.iter().filter(|entry| boards.contains(&entry.feed)).collect();
+    placed.sort_by_key(|entry| entry.row.position.unwrap_or(u32::MAX));
+    let mut columns: Vec<String> = Vec::new();
+    for status in placed.iter().filter_map(|entry| entry.row.board_status.clone()) {
+        if !columns.contains(&status) {
+            columns.push(status);
+        }
+    }
+    Ok(ViewChoices {
+        feeds,
+        sources,
+        containers,
+        authors,
+        labels,
+        columns,
+    })
+}
+
+/// Adds `definition`; its id.
+pub(crate) async fn add(shared: &Arc<Shared>, definition: &ViewDefinition) -> Result<ViewId> {
+    let view = definition.to_new()?;
+    let id = write(shared, move |w| w.add_view(&view, Timestamp::now())).await?;
+    Ok(ViewId::Saved(id))
+}
+
+/// Makes view `id` `definition`; false when it is gone.
+pub(crate) async fn edit(shared: &Arc<Shared>, id: i64, definition: &ViewDefinition) -> Result<bool> {
+    let view = definition.to_new()?;
+    write(shared, move |w| w.edit_view(id, &view, Timestamp::now())).await
+}
+
+/// Deletes view `id`; false when it was gone.
+pub(crate) async fn delete(shared: &Arc<Shared>, id: i64) -> Result<bool> {
+    write(shared, move |w| w.delete_view(id)).await
+}
+
+/// Writes, then publishes what changed.
+async fn write<T: Send + 'static>(
+    shared: &Arc<Shared>,
+    call: impl FnOnce(&mut gargouille_store::Writer<'_>) -> gargouille_store::Result<T> + Send + 'static,
+) -> Result<T> {
+    let (value, commit) = shared.store(move |store| store.write(call)).await?;
+    shared.publish(commit);
+    Ok(value)
 }

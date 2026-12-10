@@ -8,9 +8,9 @@
 
 use gargouille_engine::Engine;
 use gargouille_model::{
-    ApprovalRuleKind, ChangeSize, Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemRef, ItemState,
-    ItemType, Link, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, RuleState, Section,
-    Timestamp,
+    ApprovalRule, ApprovalRuleKind, ChangeSize, Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemRef,
+    ItemState, ItemType, Link, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, Reviews,
+    RuleState, Section, Timestamp,
 };
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
@@ -39,6 +39,8 @@ pub(crate) enum Part {
     Merge(MergeShown),
     /// Its reviewers.
     Reviews(Vec<ReviewShown>),
+    /// The approval rules it has to meet.
+    Rules(Vec<ReviewShown>),
     /// Its conversation, oldest first as its source gives it (drawn newest first).
     Discussion(Vec<CommentShown>),
     /// The items it names.
@@ -51,16 +53,17 @@ pub(crate) enum Part {
 
 impl Part {
     /// Where it goes in the margin, as a forge's page reads: what it is, whether it can merge
-    /// and why, who reviews it, its facts, then what was said.
+    /// and why, who reviews it and the rules it has to meet, its facts, then what was said.
     fn rank(&self) -> u8 {
         match self {
             Self::Description(..) => 0,
             Self::Merge(_) => 1,
             Self::Checks(_) => 2,
             Self::Reviews(_) => 3,
-            Self::Facts(_) => 4,
-            Self::Discussion(_) => 5,
-            Self::Links(_) => 6,
+            Self::Rules(_) => 4,
+            Self::Facts(_) => 5,
+            Self::Discussion(_) => 6,
+            Self::Links(_) => 7,
         }
     }
 
@@ -69,7 +72,7 @@ impl Part {
         match self {
             Self::Checks(checks) => checks.is_empty(),
             Self::Merge(_) => false,
-            Self::Reviews(reviews) => reviews.is_empty(),
+            Self::Reviews(reviews) | Self::Rules(reviews) => reviews.is_empty(),
             Self::Discussion(comments) => comments.is_empty(),
             Self::Links(links) => links.is_empty(),
             Self::Facts(facts) => facts.is_empty(),
@@ -175,29 +178,29 @@ pub(crate) fn parts(sections: &[Section], home: &ItemKey, engine: &Engine, now: 
         _ => None,
     });
     let reviews = sections.iter().find_map(|section| match section {
-        Section::Reviews(reviews) => Some(reviews.as_slice()),
+        Section::Reviews(reviews) => Some(reviews),
         _ => None,
     });
     let mut parts: Vec<Part> = sections
         .iter()
-        .filter_map(|section| {
-            Some(match section {
-                Section::Checks(checks) => Part::Checks(checks.iter().map(|check| check_shown(check, now)).collect()),
-                Section::Merge(merge) => Part::Merge(merge_shown(merge, checks, reviews)),
-                Section::Reviews(reviews) => Part::Reviews(reviews.iter().map(review_shown).collect()),
-                Section::Discussion(comments) => Part::Discussion(
-                    comments
-                        .iter()
-                        .map(|comment| comment_shown(comment, home, now))
-                        .collect(),
-                ),
-                Section::Links(links) => Part::Links(links.iter().map(|link| link_shown(link, engine)).collect()),
-                Section::Facts(facts) => Part::Facts(facts.iter().map(fact_shown).collect()),
-                Section::Description(text) => Part::Description(cut(text, DESCRIPTION_LINES).into(), home.clone()),
-                // Where it may move is offered by its actions, not shown as a section; how much
-                // a change changes is among its facts, below.
-                Section::Transitions(_) | Section::Changes(_) => return None,
-            })
+        .flat_map(|section| match section {
+            Section::Checks(checks) => vec![Part::Checks(
+                checks.iter().map(|check| check_shown(check, now)).collect(),
+            )],
+            Section::Merge(merge) => vec![Part::Merge(merge_shown(merge, checks, reviews))],
+            Section::Reviews(reviews) => reviews_parts(reviews).into(),
+            Section::Discussion(comments) => vec![Part::Discussion(
+                comments
+                    .iter()
+                    .map(|comment| comment_shown(comment, home, now))
+                    .collect(),
+            )],
+            Section::Links(links) => vec![Part::Links(links.iter().map(|link| link_shown(link, engine)).collect())],
+            Section::Facts(facts) => vec![Part::Facts(facts.iter().map(fact_shown).collect())],
+            Section::Description(text) => vec![Part::Description(cut(text, DESCRIPTION_LINES).into(), home.clone())],
+            // Where it may move is offered by its actions, not shown as a section; how much a
+            // change changes is among its facts, below.
+            Section::Transitions(_) | Section::Changes(_) => Vec::new(),
         })
         .filter(|part| !part.is_empty())
         .collect();
@@ -336,35 +339,59 @@ fn review_word(state: gargouille_model::ReviewState) -> SharedString {
 }
 
 fn review_shown(review: &Review) -> ReviewShown {
-    let state = review_state(review.state);
-    let Some(rule) = review.rule else {
-        return ReviewShown {
-            name: review.reviewer.clone().into(),
-            note: None,
-            state,
-            word: review_word(review.state),
-        };
-    };
-    let name = match rule.kind {
+    ReviewShown {
+        name: review.reviewer.clone().into(),
+        note: None,
+        state: review_state(review.state),
+        word: review_word(review.state),
+    }
+}
+
+/// `reviews` as two sections: the people, then the approval rules.
+fn reviews_parts(reviews: &Reviews) -> [Part; 2] {
+    [
+        Part::Reviews(reviews.reviewers.iter().map(review_shown).collect()),
+        Part::Rules(reviews.rules.iter().map(rule_shown).collect()),
+    ]
+}
+
+/// An approval rule as a reviewer row: who may approve for it, how many approvals it has of
+/// those it needs, met or waiting.
+fn rule_shown(rule: &ApprovalRule) -> ReviewShown {
+    let name: SharedString = match &rule.kind {
         ApprovalRuleKind::AnyApprover => text("review.rule.any_approver"),
-        ApprovalRuleKind::CodeOwners => rust_i18n::t!("review.rule.code_owners", paths = review.reviewer.as_str())
-            .into_owned()
-            .into(),
-        ApprovalRuleKind::Named => review.reviewer.clone().into(),
+        ApprovalRuleKind::CodeOwners { paths, section: None } => {
+            rust_i18n::t!("review.rule.code_owners", paths = paths.as_str())
+                .into_owned()
+                .into()
+        }
+        ApprovalRuleKind::CodeOwners {
+            paths,
+            section: Some(section),
+        } => rust_i18n::t!(
+            "review.rule.code_owners_of_section",
+            paths = paths.as_str(),
+            section = section.as_str()
+        )
+        .into_owned()
+        .into(),
+        ApprovalRuleKind::Named { name } => name.clone().into(),
+    };
+    let note = rust_i18n::t!(
+        "review.rule.approvals",
+        approved = rule.approved,
+        required = rule.required
+    );
+    let (state, word) = if rule.met {
+        (ReviewState::Approved, text("review.approved"))
+    } else {
+        (ReviewState::Pending, text("review.rule.waiting"))
     };
     ReviewShown {
         name,
-        note: Some(
-            rust_i18n::t!("review.rule.needed", count = rule.required)
-                .into_owned()
-                .into(),
-        ),
+        note: Some(note.into_owned().into()),
         state,
-        // A rule is met or waits for approvals; nobody was asked.
-        word: text(match review.state {
-            gargouille_model::ReviewState::Approved => "review.approved",
-            _ => "review.rule.waiting",
-        }),
+        word,
     }
 }
 
@@ -385,7 +412,7 @@ pub(crate) fn merge_state(status: &MergeStatus) -> (CheckState, SharedString) {
 
 /// The merge box: its state, the source's reason, and what it waits on (the checks, the
 /// reviews) when the item has them.
-pub(crate) fn merge_shown(merge: &Mergeability, checks: Option<&[Check]>, reviews: Option<&[Review]>) -> MergeShown {
+pub(crate) fn merge_shown(merge: &Mergeability, checks: Option<&[Check]>, reviews: Option<&Reviews>) -> MergeShown {
     let (state, title) = merge_state(&merge.status);
     let description = match &merge.status {
         _ if merge.queue == Some(true) => Some(text("merge.in_queue")),
@@ -517,22 +544,19 @@ fn checks_requirement(checks: &[Check]) -> (CheckState, SharedString) {
 
 /// What the reviews ask of a merge: changes, else approvals, else a review asked for; nothing
 /// when they are only comments or dismissed.
-fn reviews_requirement(reviews: &[Review]) -> Option<(CheckState, SharedString)> {
+fn reviews_requirement(reviews: &Reviews) -> Option<(CheckState, SharedString)> {
     use gargouille_model::ReviewState as Verdict;
-    // People's reviews: a rule met is not one more approval.
-    let count = |wanted: Verdict| {
-        reviews
-            .iter()
-            .filter(|review| review.rule.is_none() && review.state == wanted)
-            .count()
-    };
+    let count = |wanted: Verdict| reviews.reviewers.iter().filter(|review| review.state == wanted).count();
     let (changes, approved) = (count(Verdict::ChangesRequested), count(Verdict::Approved));
+    // A rule not met waits for a review as a reviewer asked does; a rule met is no one's
+    // approval.
+    let waiting = count(Verdict::Requested) > 0 || reviews.rules.iter().any(|rule| !rule.met);
     if changes > 0 {
         Some((CheckState::Failure, text("merge.requirement.changes_requested")))
     } else if approved > 0 {
         let line = rust_i18n::t!("merge.requirement.approved", count = approved);
         Some((CheckState::Success, line.into_owned().into()))
-    } else if count(Verdict::Requested) > 0 {
+    } else if waiting {
         Some((CheckState::Pending, text("merge.requirement.review_pending")))
     } else {
         None
@@ -697,6 +721,7 @@ pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras, cx: &App) -
         Part::Checks(checks) => render_checks(checks, extras.checks.take(), extras.check_act.as_ref(), extras.writing),
         Part::Merge(merge) => render_merge(merge, std::mem::take(&mut extras.merge)),
         Part::Reviews(reviews) => render_reviews(reviews, extras.reviews.take()),
+        Part::Rules(rules) => render_rules(rules),
         Part::Discussion(comments) => render_discussion(
             comments,
             extras.seen,
@@ -850,26 +875,35 @@ fn render_merge(merge: &MergeShown, actions: Vec<AnyElement>) -> AnyElement {
 }
 
 fn render_reviews(reviews: &[ReviewShown], tool: Option<AnyElement>) -> AnyElement {
-    let group = ItemGroup::new("item-reviewers", text("item.reviewers")).items(reviews.iter().enumerate().map(
-        |(index, review)| {
-            let reviewer = Reviewer::new(
-                ElementId::Name(format!("reviewer-{index}").into()),
-                review.name.clone(),
-                review.state,
-                review.word.clone(),
-            );
-            match &review.note {
-                Some(note) => reviewer.note(note.clone()),
-                None => reviewer,
-            }
-        },
-    ));
+    let group = reviewer_group("item-reviewers", "item.reviewers", "reviewer", reviews);
     let reviews_section = section("item-reviews", "section.reviews", Some(reviews.len()), group);
     match tool {
         Some(tool) => reviews_section.trailing(tool),
         None => reviews_section,
     }
     .into_any_element()
+}
+
+/// The approval rules, as reviewer rows of their own section.
+fn render_rules(rules: &[ReviewShown]) -> AnyElement {
+    let group = reviewer_group("item-rule-list", "item.rules", "rule", rules);
+    section("item-rules", "section.rules", Some(rules.len()), group).into_any_element()
+}
+
+/// `rows` as a group labelled `label`, each row's id `prefix-<index>`.
+fn reviewer_group(id: &'static str, label: &str, prefix: &str, rows: &[ReviewShown]) -> ItemGroup {
+    ItemGroup::new(id, text(label)).items(rows.iter().enumerate().map(|(index, row)| {
+        let reviewer = Reviewer::new(
+            ElementId::Name(format!("{prefix}-{index}").into()),
+            row.name.clone(),
+            row.state,
+            row.word.clone(),
+        );
+        match &row.note {
+            Some(note) => reviewer.note(note.clone()),
+            None => reviewer,
+        }
+    }))
 }
 
 /// The conversation as a forge's timeline reads now: `editor` on top, then `comments` (given
@@ -1037,7 +1071,7 @@ fn render_description(index: usize, text: &SharedString, home: &ItemKey) -> AnyE
 
 #[cfg(test)]
 mod tests {
-    use gargouille_model::{ApprovalRule, ReviewState as Verdict};
+    use gargouille_model::ReviewState as Verdict;
 
     use super::*;
 
@@ -1063,7 +1097,6 @@ mod tests {
             at: None,
             mine: false,
             outdated: false,
-            rule: None,
         }
     }
 
@@ -1216,7 +1249,7 @@ mod tests {
             check(CheckStatus::Completed, Some(CheckConclusion::Failure)),
             check(CheckStatus::InProgress, None),
         ];
-        let reviews = [review(Verdict::Approved), review(Verdict::Requested)];
+        let reviews: Reviews = vec![review(Verdict::Approved), review(Verdict::Requested)].into();
         let shown = merge_shown(&blocked, Some(&checks), Some(&reviews));
         assert_eq!(shown.description.as_deref(), Some("review required"));
         assert_eq!(
@@ -1228,7 +1261,7 @@ mod tests {
         );
 
         let running = [check(CheckStatus::InProgress, None)];
-        let changes = [review(Verdict::ChangesRequested), review(Verdict::Approved)];
+        let changes: Reviews = vec![review(Verdict::ChangesRequested), review(Verdict::Approved)].into();
         let shown = merge_shown(&mergeability(MergeStatus::Clean), Some(&running), Some(&changes));
         assert_eq!(shown.description, None, "only a block has a reason");
         assert_eq!(
@@ -1240,7 +1273,7 @@ mod tests {
         );
 
         let passed = [check(CheckStatus::Completed, Some(CheckConclusion::Success))];
-        let asked = [review(Verdict::Requested)];
+        let asked: Reviews = vec![review(Verdict::Requested)].into();
         let shown = merge_shown(&mergeability(MergeStatus::Clean), Some(&passed), Some(&asked));
         assert_eq!(
             shown.requirements,
@@ -1249,7 +1282,7 @@ mod tests {
                 (CheckState::Pending, "Review requested".into()),
             ]
         );
-        let alone = merge_shown(&mergeability(MergeStatus::Clean), None, Some(&[]));
+        let alone = merge_shown(&mergeability(MergeStatus::Clean), None, Some(&Reviews::default()));
         assert!(
             alone.requirements.is_empty(),
             "nothing to wait on without checks or reviews"
@@ -1368,27 +1401,36 @@ mod tests {
         );
     }
 
-    fn rule(reviewer: &str, kind: ApprovalRuleKind, required: u32, state: Verdict) -> Review {
-        Review {
-            reviewer: reviewer.into(),
-            rule: Some(ApprovalRule { kind, required }),
-            ..review(state)
+    fn rule(kind: ApprovalRuleKind, required: u32, approved: u32, met: bool) -> ApprovalRule {
+        ApprovalRule {
+            kind,
+            required,
+            approved,
+            met,
+            asked_of_me: false,
         }
     }
 
+    fn with_rules(reviewers: Vec<Review>, rules: Vec<ApprovalRule>) -> Reviews {
+        Reviews { reviewers, rules }
+    }
+
     #[test]
-    fn an_approval_rule_reads_as_a_rule_with_what_it_needs() {
-        let any = review_shown(&rule(
-            "All Eligible Users",
-            ApprovalRuleKind::AnyApprover,
-            1,
-            Verdict::Requested,
-        ));
+    fn an_approval_rule_reads_as_a_rule_with_how_far_it_is() {
+        let any = rule_shown(&rule(ApprovalRuleKind::AnyApprover, 1, 0, false));
         assert_eq!(
             (any.name.as_ref(), any.note.as_deref(), any.state, any.word.as_ref()),
-            ("Any approver", Some("1 needed"), ReviewState::Pending, "waiting")
+            ("Any approver", Some("0 of 1 approved"), ReviewState::Pending, "waiting")
         );
-        let owners = review_shown(&rule("*", ApprovalRuleKind::CodeOwners, 2, Verdict::Approved));
+        let owners = rule_shown(&rule(
+            ApprovalRuleKind::CodeOwners {
+                paths: "*".into(),
+                section: None,
+            },
+            2,
+            2,
+            true,
+        ));
         assert_eq!(
             (
                 owners.name.as_ref(),
@@ -1396,12 +1438,34 @@ mod tests {
                 owners.state,
                 owners.word.as_ref()
             ),
-            ("Code owners (*)", Some("2 needed"), ReviewState::Approved, "approved")
+            (
+                "Code owners (*)",
+                Some("2 of 2 approved"),
+                ReviewState::Approved,
+                "approved"
+            )
         );
-        let named = review_shown(&rule("Security", ApprovalRuleKind::Named, 1, Verdict::Requested));
+        let docs = rule_shown(&rule(
+            ApprovalRuleKind::CodeOwners {
+                paths: "/docs/".into(),
+                section: Some("Documentation".into()),
+            },
+            1,
+            0,
+            false,
+        ));
+        assert_eq!(docs.name.as_ref(), "Documentation code owners (/docs/)");
+        let named = rule_shown(&rule(
+            ApprovalRuleKind::Named {
+                name: "Security".into(),
+            },
+            2,
+            1,
+            false,
+        ));
         assert_eq!(
             (named.name.as_ref(), named.note.as_deref()),
-            ("Security", Some("1 needed"))
+            ("Security", Some("1 of 2 approved"))
         );
         let person = review_shown(&review(Verdict::Requested));
         assert_eq!(
@@ -1409,39 +1473,65 @@ mod tests {
             ("grace", None, "requested"),
             "a person reads as before"
         );
+    }
+
+    #[test]
+    fn rules_are_their_own_section_after_the_reviewers() {
+        let reviews = with_rules(
+            vec![review(Verdict::Approved)],
+            vec![rule(ApprovalRuleKind::AnyApprover, 1, 0, false)],
+        );
+        let [people, rules] = reviews_parts(&reviews);
+        assert!(
+            matches!(&people, Part::Reviews(people) if people.len() == 1),
+            "{people:?}"
+        );
+        assert!(matches!(&rules, Part::Rules(rules) if rules.len() == 1), "{rules:?}");
+        assert!(people.rank() < rules.rank(), "the people first");
+    }
+
+    #[test]
+    fn an_unmet_rule_waits_for_review_and_a_met_one_is_no_ones_approval() {
+        let waiting = with_rules(Vec::new(), vec![rule(ApprovalRuleKind::AnyApprover, 1, 0, false)]);
         assert_eq!(
-            reviews_requirement(&[
-                rule("Security", ApprovalRuleKind::Named, 1, Verdict::Approved),
-                review(Verdict::Requested)
-            ]),
+            reviews_requirement(&waiting),
             Some((CheckState::Pending, "Review requested".into())),
-            "a met rule is no one's approval"
+            "a rule not met waits for a review"
+        );
+        let met = with_rules(
+            vec![review(Verdict::Requested)],
+            vec![rule(ApprovalRuleKind::AnyApprover, 1, 1, true)],
+        );
+        assert_eq!(
+            reviews_requirement(&met),
+            Some((CheckState::Pending, "Review requested".into())),
+            "a met rule is not one more approval"
         );
     }
 
     #[test]
     fn a_review_requirement_only_when_one_applies() {
         assert_eq!(
-            reviews_requirement(&[review(Verdict::Commented), review(Verdict::Dismissed)]),
+            reviews_requirement(&vec![review(Verdict::Commented), review(Verdict::Dismissed)].into()),
             None,
             "comments and dismissed reviews ask for nothing"
         );
         assert_eq!(
-            reviews_requirement(&[review(Verdict::Commented), review(Verdict::Requested)]),
+            reviews_requirement(&vec![review(Verdict::Commented), review(Verdict::Requested)].into()),
             Some((CheckState::Pending, "Review requested".into()))
         );
         assert_eq!(
-            reviews_requirement(&[review(Verdict::Approved), review(Verdict::Dismissed)]),
+            reviews_requirement(&vec![review(Verdict::Approved), review(Verdict::Dismissed)].into()),
             Some((CheckState::Success, "Approved by 1".into()))
         );
         assert_eq!(
-            reviews_requirement(&[review(Verdict::ChangesRequested), review(Verdict::Requested)]),
+            reviews_requirement(&vec![review(Verdict::ChangesRequested), review(Verdict::Requested)].into()),
             Some((CheckState::Failure, "Changes requested".into()))
         );
         let commented = merge_shown(
             &mergeability(MergeStatus::Clean),
             None,
-            Some(&[review(Verdict::Commented)]),
+            Some(&vec![review(Verdict::Commented)].into()),
         );
         assert!(commented.requirements.is_empty(), "a comment asks nothing of a merge");
     }
@@ -1452,6 +1542,7 @@ mod tests {
         let empty = [
             Part::Checks(Vec::new()),
             Part::Reviews(Vec::new()),
+            Part::Rules(Vec::new()),
             Part::Discussion(Vec::new()),
             Part::Links(Vec::new()),
             Part::Facts(Vec::new()),

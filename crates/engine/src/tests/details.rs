@@ -422,9 +422,9 @@ fn reviews(reviews: &[(&str, ReviewState, bool, bool)]) -> Fetched<Vec<Section>>
                     at: None,
                     mine,
                     outdated,
-                    rule: None,
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         )],
         validator: None,
     }

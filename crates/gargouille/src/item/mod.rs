@@ -369,7 +369,7 @@ fn menus(parts: &mut [Part], offered: &[Action], sections: &[Section], reference
 }
 
 /// Who took part in an item `author` opened, as `sections` tell: its author, who commented, who
-/// reviews, each once, in that order; no bot, no team, no approval rule.
+/// reviews, each once, in that order; no bot, no team.
 fn participants(author: Option<&str>, sections: &[Section]) -> Vec<String> {
     let mut people: Vec<String> = Vec::new();
     let mut add = |who: &str| {
@@ -386,10 +386,7 @@ fn participants(author: Option<&str>, sections: &[Section]) -> Vec<String> {
                 .iter()
                 .filter(|comment| !comment.author_is_bot)
                 .for_each(|comment| add(&comment.author)),
-            Section::Reviews(reviews) => reviews
-                .iter()
-                .filter(|review| review.rule.is_none())
-                .for_each(|review| add(&review.reviewer)),
+            Section::Reviews(reviews) => reviews.reviewers.iter().for_each(|review| add(&review.reviewer)),
             _ => {}
         }
     }
@@ -1546,28 +1543,7 @@ impl Render for ItemPanel {
 
 #[cfg(test)]
 mod tests {
-    use gargouille_model::{ApprovalRule, ApprovalRuleKind, Review, ReviewState};
-
     use super::*;
-
-    #[test]
-    fn an_approval_rule_is_no_participant() {
-        let review = |reviewer: &str, rule: Option<ApprovalRule>| Review {
-            reviewer: reviewer.into(),
-            state: ReviewState::Requested,
-            body: None,
-            at: None,
-            mine: false,
-            outdated: false,
-            rule,
-        };
-        let owners = ApprovalRule {
-            kind: ApprovalRuleKind::CodeOwners,
-            required: 1,
-        };
-        let sections = [Section::Reviews(vec![review("grace", None), review("*", Some(owners))])];
-        assert_eq!(participants(Some("ada"), &sections), ["ada", "grace"]);
-    }
 
     #[test]
     fn an_empty_text_of_a_brief_is_left_out() {

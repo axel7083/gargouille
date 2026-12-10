@@ -113,7 +113,7 @@ pub fn rules(facts: &Facts<'_>) -> Option<Found> {
         return None;
     }
     let reviews = facts.sections.iter().find_map(|section| match section {
-        Section::Reviews(reviews) => Some(reviews.as_slice()),
+        Section::Reviews(reviews) => Some(reviews),
         _ => None,
     });
     let merge = facts.sections.iter().find_map(|section| match section {
@@ -133,6 +133,7 @@ pub fn rules(facts: &Facts<'_>) -> Option<Found> {
     let mine = |state: ReviewState, outdated: bool| {
         reviews.is_some_and(|reviews| {
             reviews
+                .reviewers
                 .iter()
                 .any(|review| review.mine && review.state == state && review.outdated == outdated)
         })
@@ -140,13 +141,15 @@ pub fn rules(facts: &Facts<'_>) -> Option<Found> {
     let others = |state: ReviewState, outdated: bool| {
         reviews.is_some_and(|reviews| {
             reviews
+                .reviewers
                 .iter()
                 .any(|review| !review.mine && review.state == state && review.outdated == outdated)
         })
     };
     let asked = match reviews {
-        // Asked again after an earlier review is asked too (GitHub marks it out of date).
-        Some(_) => mine(ReviewState::Requested, false) || mine(ReviewState::Requested, true),
+        // Asked again after an earlier review is asked too (GitHub marks it out of date), and
+        // so is an approver of a rule not met.
+        Some(reviews) => reviews.pending_on_me(),
         None => facts.reason == Some(Reason::ReviewRequested),
     };
     let found = |rule, group, actions| Some(Found { rule, group, actions });
@@ -202,7 +205,9 @@ pub fn rules(facts: &Facts<'_>) -> Option<Found> {
 
 #[cfg(test)]
 mod tests {
-    use gargouille_model::{Check, ItemKey, ItemType, MergeMethod, Mergeability, Review, Timestamp};
+    use gargouille_model::{
+        ApprovalRule, ApprovalRuleKind, Check, ItemKey, ItemType, MergeMethod, Mergeability, Review, Reviews, Timestamp,
+    };
 
     use super::*;
 
@@ -231,7 +236,6 @@ mod tests {
             at: None,
             mine,
             outdated,
-            rule: None,
         }
     }
 
@@ -293,8 +297,29 @@ mod tests {
     }
 
     #[test]
+    fn an_approval_rule_the_user_may_approve_for_needs_them() {
+        let backend = ApprovalRule {
+            kind: ApprovalRuleKind::Named { name: "Backend".into() },
+            required: 1,
+            approved: 0,
+            met: false,
+            asked_of_me: true,
+        };
+        let asked = [Section::Reviews(Reviews {
+            reviewers: Vec::new(),
+            rules: vec![backend],
+        })];
+        assert_eq!(
+            name(rule(Reason::Subscribed, false, &asked, &[])),
+            Some((Rule::ReviewRequested, Group::NeedsYou))
+        );
+    }
+
+    #[test]
     fn a_review_asked_of_the_user_needs_them() {
-        let asked = [Section::Reviews(vec![review(ReviewState::Requested, true, false)])];
+        let asked = [Section::Reviews(
+            vec![review(ReviewState::Requested, true, false)].into(),
+        )];
         assert_eq!(
             name(rule(Reason::Subscribed, false, &asked, &[])),
             Some((Rule::ReviewRequested, Group::NeedsYou))
@@ -304,13 +329,17 @@ mod tests {
             Some((Rule::ReviewRequested, Group::NeedsYou)),
             "reviews not read: the feed's reason says so"
         );
-        let asked_again = [Section::Reviews(vec![review(ReviewState::Requested, true, true)])];
+        let asked_again = [Section::Reviews(
+            vec![review(ReviewState::Requested, true, true)].into(),
+        )];
         assert_eq!(
             name(rule(Reason::Subscribed, false, &asked_again, &[])),
             Some((Rule::ReviewRequested, Group::NeedsYou)),
             "asked again after an earlier review (GitHub marks it outdated)"
         );
-        let given = [Section::Reviews(vec![review(ReviewState::Commented, true, false)])];
+        let given = [Section::Reviews(
+            vec![review(ReviewState::Commented, true, false)].into(),
+        )];
         assert_eq!(
             name(rule(Reason::ReviewRequested, false, &given, &[])),
             None,
@@ -320,12 +349,14 @@ mod tests {
 
     #[test]
     fn an_approval_made_out_of_date_by_a_push_is_reset() {
-        let reset = [Section::Reviews(vec![review(ReviewState::Approved, true, true)])];
+        let reset = [Section::Reviews(vec![review(ReviewState::Approved, true, true)].into())];
         assert_eq!(
             name(rule(Reason::ReviewRequested, false, &reset, &[])),
             Some((Rule::ApprovalReset, Group::NeedsYou))
         );
-        let current = [Section::Reviews(vec![review(ReviewState::Approved, true, false)])];
+        let current = [Section::Reviews(
+            vec![review(ReviewState::Approved, true, false)].into(),
+        )];
         assert_eq!(name(rule(Reason::ReviewRequested, false, &current, &[])), None);
     }
 
@@ -385,11 +416,9 @@ mod tests {
 
     #[test]
     fn the_users_own_change_blocked_by_its_reviewers_or_its_base() {
-        let changes = [Section::Reviews(vec![review(
-            ReviewState::ChangesRequested,
-            false,
-            false,
-        )])];
+        let changes = [Section::Reviews(
+            vec![review(ReviewState::ChangesRequested, false, false)].into(),
+        )];
         assert_eq!(
             name(rule(Reason::Author, true, &changes, &[])),
             Some((Rule::ChangesRequested, Group::NeedsYou))
@@ -403,11 +432,9 @@ mod tests {
             )),
             Some((Rule::Conflicts, Group::NeedsYou))
         );
-        let pushed_past = [Section::Reviews(vec![review(
-            ReviewState::ChangesRequested,
-            false,
-            true,
-        )])];
+        let pushed_past = [Section::Reviews(
+            vec![review(ReviewState::ChangesRequested, false, true)].into(),
+        )];
         assert_eq!(
             name(rule(Reason::Author, true, &pushed_past, &[])),
             Some((Rule::WaitingOnReviewers, Group::Fyi))
@@ -417,7 +444,7 @@ mod tests {
     #[test]
     fn the_first_rule_that_holds_decides() {
         let both = [
-            Section::Reviews(vec![review(ReviewState::Requested, true, false)]),
+            Section::Reviews(vec![review(ReviewState::Requested, true, false)].into()),
             Section::Checks(vec![check(CheckConclusion::Failure)]),
         ];
         assert_eq!(

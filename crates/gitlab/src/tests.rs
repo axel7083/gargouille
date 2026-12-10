@@ -183,10 +183,22 @@ fn reviews_in(sections: &[Section]) -> Vec<(String, ReviewState, bool, bool)> {
         .find_map(|section| match section {
             Section::Reviews(reviews) => Some(
                 reviews
+                    .reviewers
                     .iter()
                     .map(|review| (review.reviewer.clone(), review.state, review.mine, review.outdated))
                     .collect(),
             ),
+            _ => None,
+        })
+        .expect("a reviews section")
+}
+
+/// The approval rules of `sections`.
+fn rules_in(sections: &[Section]) -> Vec<ApprovalRule> {
+    sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Reviews(reviews) => Some(reviews.rules.clone()),
             _ => None,
         })
         .expect("a reviews section")
@@ -208,10 +220,32 @@ fn reviews_asked_of_me_directly_or_through_an_approval_rule_are_mine() {
             ("me".to_owned(), ReviewState::Requested, true, false),
             // A commit was added after carol asked for changes.
             ("carol".to_owned(), ReviewState::ChangesRequested, false, true),
+        ],
+        "the people only"
+    );
+    let asked: Vec<_> = rules_in(&sections)
+        .into_iter()
+        .map(|rule| (rule.kind, rule.asked_of_me))
+        .collect();
+    assert_eq!(
+        asked,
+        [
             // GitLab lists a rule's approvers with its groups' members: me among them.
-            ("Backend".to_owned(), ReviewState::Requested, true, false),
-            ("Docs".to_owned(), ReviewState::Requested, false, false),
-            ("Security".to_owned(), ReviewState::Approved, false, false),
+            (ApprovalRuleKind::Named { name: "Backend".into() }, true),
+            (
+                ApprovalRuleKind::CodeOwners {
+                    paths: "Docs".into(),
+                    section: None
+                },
+                false
+            ),
+            // Met: asked of nobody.
+            (
+                ApprovalRuleKind::Named {
+                    name: "Security".into()
+                },
+                false
+            ),
         ],
         "a rule that needs no approval is left out"
     );
@@ -244,12 +278,8 @@ fn an_approval_rule_on_my_own_merge_request_is_not_pending_on_me() {
         panic!("details are always read");
     };
 
-    let backend = reviews_in(&sections)
-        .into_iter()
-        .find(|(reviewer, ..)| reviewer == "Backend");
-    assert_eq!(
-        backend,
-        Some(("Backend".to_owned(), ReviewState::Requested, false, false)),
+    assert!(
+        rules_in(&sections).iter().all(|rule| !rule.asked_of_me),
         "the author is eligible, never asked"
     );
 }
@@ -257,56 +287,62 @@ fn an_approval_rule_on_my_own_merge_request_is_not_pending_on_me() {
 #[test]
 fn approval_rules_are_rules_not_people() {
     let (connector, read, _) = connector();
-    let rules = serde_json::json!({"rules": [
-        {"id": 1, "name": "All Eligible Users", "rule_type": "any_approver", "approvals_required": 1,
-         "approved": false, "eligible_approvers": [], "approved_by": []},
-        {"id": 2, "name": "*", "rule_type": "code_owner", "approvals_required": 1, "approved": false,
-         "eligible_approvers": [{"username": "erin"}], "approved_by": [], "section": "codeowners"},
-        {"id": 3, "name": "/docs/", "rule_type": "code_owner", "approvals_required": 2, "approved": true,
-         "eligible_approvers": [{"username": "frank"}], "approved_by": [{"username": "frank"}]},
-        {"id": 4, "name": "Coverage-Check", "rule_type": "report_approver", "approvals_required": 1,
-         "approved": false, "eligible_approvers": [], "approved_by": []}
-    ]});
-    merge_request_routes(&read, Ok(&rules.to_string()));
+    // GitLab's `approval_state` as its documentation shows it, names made up.
+    merge_request_routes(&read, Ok(fixture!("approval-state-rules.json")));
 
     let Fetched::Fresh { value: sections, .. } = block_on(connector.details(&request(12), None)).unwrap() else {
         panic!("details are always read");
     };
 
-    let Some(Section::Reviews(reviews)) = sections.iter().find(|section| matches!(section, Section::Reviews(_))) else {
-        panic!("a reviews section");
-    };
-    assert!(
-        reviews.iter().all(|review| !review.reviewer.starts_with('@')),
-        "no rule is shown as a person named after it"
-    );
-    let people: Vec<_> = reviews
-        .iter()
-        .filter(|review| review.rule.is_none())
-        .map(|review| review.reviewer.as_str())
-        .collect();
-    assert_eq!(people, ["bob", "me", "carol"], "the reviewers are as they were");
-    let rules: Vec<_> = reviews
-        .iter()
-        .filter_map(|review| review.rule.map(|rule| (review.reviewer.as_str(), rule, review.state)))
-        .collect();
-    let rule = |kind, required| ApprovalRule { kind, required };
+    let people: Vec<_> = reviews_in(&sections).into_iter().map(|(who, ..)| who).collect();
     assert_eq!(
-        rules,
+        people,
+        ["bob", "me", "carol"],
+        "the reviewers are as they were, no rule among them"
+    );
+    let rule = |kind, required, approved, met, asked_of_me| ApprovalRule {
+        kind,
+        required,
+        approved,
+        met,
+        asked_of_me,
+    };
+    assert_eq!(
+        rules_in(&sections),
         [
-            (
-                "All Eligible Users",
-                rule(ApprovalRuleKind::AnyApprover, 1),
-                ReviewState::Requested
+            rule(ApprovalRuleKind::AnyApprover, 1, 0, false, false),
+            // The code owners file's default section is no section.
+            rule(
+                ApprovalRuleKind::CodeOwners {
+                    paths: "*".into(),
+                    section: None
+                },
+                1,
+                0,
+                false,
+                false
             ),
-            ("*", rule(ApprovalRuleKind::CodeOwners, 1), ReviewState::Requested),
-            ("/docs/", rule(ApprovalRuleKind::CodeOwners, 2), ReviewState::Approved),
-            (
-                "Coverage-Check",
-                rule(ApprovalRuleKind::Named, 1),
-                ReviewState::Requested
+            rule(
+                ApprovalRuleKind::CodeOwners {
+                    paths: "/docs/".into(),
+                    section: Some("Documentation".into())
+                },
+                2,
+                2,
+                true,
+                false
             ),
-        ]
+            rule(
+                ApprovalRuleKind::Named {
+                    name: "Security".into()
+                },
+                2,
+                1,
+                false,
+                true
+            ),
+        ],
+        "an optional section's rule, needing no approval, is left out"
     );
 }
 
@@ -383,6 +419,7 @@ fn a_merge_request_has_its_merge_box_reviewers_pipeline_and_comments() {
     );
     assert_eq!(merge.head_sha, "c0ffee");
     let reviews: Vec<_> = reviews
+        .reviewers
         .iter()
         .map(|review| (review.reviewer.as_str(), review.state))
         .collect();

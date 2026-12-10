@@ -129,7 +129,7 @@ pub(crate) async fn pull_request(
         let merge = mergeability(&pull, &settings, rules.as_ref(), &reviews, &checks);
         sections.push(Section::Merge(merge));
     }
-    sections.push(Section::Reviews(reviews));
+    sections.push(Section::Reviews(reviews.into()));
     sections.push(Section::Checks(checks));
     sections.push(Section::Discussion(comments));
     let validator = match (pull_etag, runs_etag, status_etag) {
@@ -627,7 +627,6 @@ fn reviews_of(pull: &api::Pull, reviews: Vec<api::Review>, me: Option<&Me>, owne
         let review = Review {
             mine: is_me(&user.login),
             outdated: review.commit_id.is_some_and(|commit| commit != pull.head.sha),
-            rule: None,
             reviewer: user.login.clone(),
             state,
             body: review.body.filter(|body| !body.is_empty()),
@@ -664,7 +663,6 @@ fn reviews_of(pull: &api::Pull, reviews: Vec<api::Review>, me: Option<&Me>, owne
 fn ask(latest: &mut Vec<Review>, index: &HashMap<String, usize>, reviewer: String, mine: bool) {
     let review = Review {
         outdated: index.contains_key(&reviewer),
-        rule: None,
         reviewer,
         state: ReviewState::Requested,
         body: None,

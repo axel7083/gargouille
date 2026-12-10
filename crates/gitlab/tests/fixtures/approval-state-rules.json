@@ -1,0 +1,53 @@
+{
+  "approval_rules_overwritten": false,
+  "rules": [
+    {
+      "id": 101, "name": "All Members", "rule_type": "any_approver",
+      "eligible_approvers": [{ "id": 7, "username": "dan", "name": "Dan", "state": "active" }],
+      "approvals_required": 1, "users": [], "groups": [], "contains_hidden_groups": false,
+      "approved_by": [], "source_rule": null, "approved": false, "overridden": false
+    },
+    {
+      "id": 102, "name": "*", "rule_type": "code_owner", "section": "codeowners",
+      "eligible_approvers": [{ "id": 8, "username": "erin", "name": "Erin", "state": "active" }],
+      "approvals_required": 1,
+      "users": [{ "id": 8, "username": "erin", "name": "Erin", "state": "active" }],
+      "groups": [], "contains_hidden_groups": false,
+      "approved_by": [], "source_rule": null, "approved": false, "overridden": false
+    },
+    {
+      "id": 103, "name": "/docs/", "rule_type": "code_owner", "section": "Documentation",
+      "eligible_approvers": [
+        { "id": 9, "username": "frank", "name": "Frank", "state": "active" },
+        { "id": 10, "username": "me", "name": "Me", "state": "active" }
+      ],
+      "approvals_required": 2,
+      "users": [{ "id": 9, "username": "frank", "name": "Frank", "state": "active" }],
+      "groups": [{ "id": 3, "name": "Docs", "path": "docs", "full_path": "acme/docs" }],
+      "contains_hidden_groups": false,
+      "approved_by": [
+        { "id": 9, "username": "frank", "name": "Frank", "state": "active" },
+        { "id": 10, "username": "me", "name": "Me", "state": "active" }
+      ],
+      "source_rule": null, "approved": true, "overridden": false
+    },
+    {
+      "id": 104, "name": "Security", "rule_type": "regular",
+      "eligible_approvers": [
+        { "id": 10, "username": "me", "name": "Me", "state": "active" },
+        { "id": 11, "username": "gina", "name": "Gina", "state": "active" }
+      ],
+      "approvals_required": 2, "users": [],
+      "groups": [{ "id": 4, "name": "Security", "path": "security", "full_path": "acme/security" }],
+      "contains_hidden_groups": false,
+      "approved_by": [{ "id": 11, "username": "gina", "name": "Gina", "state": "active" }],
+      "source_rule": { "approvals_required": 2 }, "approved": false, "overridden": false
+    },
+    {
+      "id": 105, "name": "Frontend", "rule_type": "code_owner", "section": "Frontend",
+      "eligible_approvers": [], "approvals_required": 0, "users": [], "groups": [],
+      "contains_hidden_groups": false, "approved_by": [], "source_rule": null,
+      "approved": true, "overridden": false
+    }
+  ]
+}

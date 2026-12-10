@@ -25,8 +25,8 @@ pub use review::{
 };
 pub use section::{
     ApprovalRule, ApprovalRuleKind, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, Link,
-    MergeMessage, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, RuleState,
-    Section, Transition, reruns, run_ended,
+    MergeMessage, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, Reviews,
+    RuleState, Section, Transition, reruns, run_ended,
 };
 pub use source::{Reaction, SourceIdentity};
 pub use time::{Quota, Revision, Timestamp};

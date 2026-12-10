@@ -638,6 +638,8 @@ section.merge:
   en: Merge
 section.reviews:
   en: Reviews
+section.rules:
+  en: Approval rules
 section.checks:
   en: Checks
 section.discussion:
@@ -672,8 +674,10 @@ review.rule.any_approver:
   en: Any approver
 review.rule.code_owners:
   en: "Code owners (%{paths})"
-review.rule.needed:
-  en: "%{count} needed"
+review.rule.code_owners_of_section:
+  en: "%{section} code owners (%{paths})"
+review.rule.approvals:
+  en: "%{approved} of %{required} approved"
 review.rule.waiting:
   en: waiting
 check.queued:
@@ -690,6 +694,8 @@ check.failure:
   en: failed
 item.reviewers:
   en: Reviewers
+item.rules:
+  en: Approval rules
 item.links:
   en: Linked items
 item.byline.change:

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use gargouille_model::agent::ConfigValue;
 use gargouille_model::{
-    Care, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Review, Revision, Section, Timestamp,
+    Care, Item, ItemKey, ItemState, ItemType, Label, Quota, Reason, Reviews, Revision, Section, Timestamp,
 };
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
@@ -241,7 +241,7 @@ impl<'a> Reader<'a> {
     /// # Errors
     ///
     /// When the query fails or the stored reviews are corrupt.
-    pub fn reviews(&self) -> Result<HashMap<ItemKey, (Timestamp, Vec<Review>)>> {
+    pub fn reviews(&self) -> Result<HashMap<ItemKey, (Timestamp, Reviews)>> {
         let mut statement = self.connection.prepare(
             "SELECT details.key, details.version, json_extract(part.value, '$.data')
              FROM details, json_each(details.sections) AS part
@@ -264,7 +264,7 @@ impl<'a> Reader<'a> {
             let key: ItemKey = key
                 .parse()
                 .map_err(|error: gargouille_model::KeyError| corrupt(error.to_string()))?;
-            let data: Vec<Review> = serde_json::from_str(&data).map_err(|error| corrupt(error.to_string()))?;
+            let data: Reviews = serde_json::from_str(&data).map_err(|error| corrupt(error.to_string()))?;
             reviews.insert(key, (Timestamp(version), data));
         }
         Ok(reviews)

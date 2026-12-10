@@ -11,8 +11,8 @@ pub enum Section {
     Checks(Vec<Check>),
     /// Whether and how a change can be merged.
     Merge(Mergeability),
-    /// Reviews, latest per reviewer.
-    Reviews(Vec<Review>),
+    /// Reviews, latest per reviewer, and the approval rules to meet.
+    Reviews(Reviews),
     /// The conversation.
     Discussion(Vec<Comment>),
     /// Related items.
@@ -276,31 +276,82 @@ pub struct Review {
     /// Out of date: given on an earlier head commit (pushed since), or asked again since.
     #[serde(default)]
     pub outdated: bool,
-    /// Not a person: an approval rule of the source, [`Review::reviewer`] its name (a code
-    /// owners' rule's, the paths it covers). Approved once met, requested while not.
-    #[serde(default)]
-    pub rule: Option<ApprovalRule>,
 }
 
-/// An approval rule a change has to meet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Who reviews a change: the people, each with their latest review, and the approval rules it
+/// has to meet where the source has them. A rule is no person: it is never one's review.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reviews {
+    /// Each reviewer's latest review.
+    pub reviewers: Vec<Review>,
+    /// The approval rules that need approvals, met or not.
+    #[serde(default)]
+    pub rules: Vec<ApprovalRule>,
+}
+
+impl Reviews {
+    /// Neither a reviewer nor a rule.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.reviewers.is_empty() && self.rules.is_empty()
+    }
+
+    /// A review is asked of the user and not given yet: as a reviewer, or as an approver of a
+    /// rule not met.
+    #[must_use]
+    pub fn pending_on_me(&self) -> bool {
+        self.reviewers
+            .iter()
+            .any(|review| review.mine && review.state == ReviewState::Requested)
+            || self.rules.iter().any(|rule| rule.asked_of_me && !rule.met)
+    }
+}
+
+/// The reviewers, no rule.
+impl From<Vec<Review>> for Reviews {
+    fn from(reviewers: Vec<Review>) -> Self {
+        Self {
+            reviewers,
+            rules: Vec::new(),
+        }
+    }
+}
+
+/// An approval rule a change has to meet: who may approve for it, how far it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalRule {
     /// Who may approve for it.
     pub kind: ApprovalRuleKind,
     /// How many approvals it needs.
     pub required: u32,
+    /// How many it has.
+    pub approved: u32,
+    /// Met, as the source says (it may be met otherwise than by its count).
+    pub met: bool,
+    /// The user may approve for it and has not, on a change not theirs.
+    #[serde(default)]
+    pub asked_of_me: bool,
 }
 
 /// Who may approve for an [`ApprovalRule`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum ApprovalRuleKind {
     /// Anyone eligible to approve.
     AnyApprover,
-    /// The code owners of the paths the rule is named after.
-    CodeOwners,
+    /// The code owners of `paths` (a pattern, as the source's code owners file writes it), of
+    /// the file's `section` when it has one.
+    CodeOwners {
+        /// The paths it covers.
+        paths: String,
+        /// The code owners file's section, untrusted.
+        section: Option<String>,
+    },
     /// The approvers the project named the rule for.
-    Named,
+    Named {
+        /// The rule's name, untrusted.
+        name: String,
+    },
 }
 
 /// A reviewer's verdict.

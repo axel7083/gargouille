@@ -8,7 +8,7 @@
 //! else's change, made out of date by a push, needs them again until they approve again (or mark
 //! it done, or move it).
 
-use gargouille_model::{Care, ItemState, Reason, Review, ReviewState};
+use gargouille_model::{Care, ItemState, Reason, ReviewState, Reviews};
 
 /// What the rules look at.
 #[derive(Debug, Clone, Copy)]
@@ -32,7 +32,8 @@ pub struct Facts {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools, reason = "independent facts, each one a rule reads")]
 pub struct ReviewFacts {
-    /// A review is asked of the user, directly or through a team of theirs, and not given yet.
+    /// A review is asked of the user, directly, through a team of theirs or as an approver of a
+    /// rule not met, and not given yet.
     pub pending_on_me: bool,
     /// Another reviewer asks for changes on the head commit: the author's move.
     pub changes_requested: bool,
@@ -46,12 +47,12 @@ pub struct ReviewFacts {
 impl ReviewFacts {
     /// What `reviews` (each reviewer's latest, [`gargouille_model::Section::Reviews`]) say.
     #[must_use]
-    pub fn of(reviews: &[Review]) -> Self {
+    pub fn of(reviews: &Reviews) -> Self {
+        let pending_on_me = reviews.pending_on_me();
+        let reviews = reviews.reviewers.as_slice();
         let others = || reviews.iter().filter(|review| !review.mine);
         Self {
-            pending_on_me: reviews
-                .iter()
-                .any(|review| review.mine && review.state == ReviewState::Requested),
+            pending_on_me,
             changes_requested: others().any(|review| review.state == ReviewState::ChangesRequested && !review.outdated),
             pushed_past: others().any(|review| {
                 review.outdated && matches!(review.state, ReviewState::ChangesRequested | ReviewState::Requested)
@@ -199,6 +200,8 @@ pub(crate) fn rank(care: Care) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use gargouille_model::{ApprovalRule, ApprovalRuleKind, Review};
+
     use super::*;
 
     fn facts(reason: Reason) -> Facts {
@@ -249,43 +252,67 @@ mod tests {
             at: None,
             mine,
             outdated,
-            rule: None,
         }
+    }
+
+    fn reviews<const N: usize>(people: [Review; N]) -> Reviews {
+        Vec::from(people).into()
+    }
+
+    #[test]
+    fn an_approval_rule_i_may_approve_for_is_pending_on_me_until_met() {
+        let rule = |met| ApprovalRule {
+            kind: ApprovalRuleKind::AnyApprover,
+            required: 1,
+            approved: u32::from(met),
+            met,
+            asked_of_me: true,
+        };
+        let waiting = Reviews {
+            reviewers: Vec::new(),
+            rules: vec![rule(false)],
+        };
+        assert!(ReviewFacts::of(&waiting).pending_on_me);
+        let met = Reviews {
+            reviewers: Vec::new(),
+            rules: vec![rule(true)],
+        };
+        assert!(!ReviewFacts::of(&met).pending_on_me);
     }
 
     #[test]
     fn reviews_say_what_is_asked_of_me_and_what_i_pushed_past() {
-        assert_eq!(ReviewFacts::of(&[]), NOT_PENDING);
-        let asked = ReviewFacts::of(&[
+        assert_eq!(ReviewFacts::of(&Reviews::default()), NOT_PENDING);
+        let asked = ReviewFacts::of(&reviews([
             review("alice", ReviewState::Approved, false, false),
             review("@core", ReviewState::Requested, true, false),
-        ]);
+        ]));
         assert!(asked.pending_on_me, "asked of a team of mine");
-        let given = ReviewFacts::of(&[
+        let given = ReviewFacts::of(&reviews([
             review("me", ReviewState::Approved, true, false),
             review("@other", ReviewState::Requested, false, false),
-        ]);
+        ]));
         assert!(!given.pending_on_me, "given, and asked of a team not mine");
 
-        let pushed = ReviewFacts::of(&[
+        let pushed = ReviewFacts::of(&reviews([
             review("bob", ReviewState::ChangesRequested, false, true),
             review("alice", ReviewState::Approved, false, true),
-        ]);
+        ]));
         assert_eq!((pushed.changes_requested, pushed.pushed_past), (false, true));
-        let asked_again = ReviewFacts::of(&[review("bob", ReviewState::Requested, false, true)]);
+        let asked_again = ReviewFacts::of(&reviews([review("bob", ReviewState::Requested, false, true)]));
         assert!(asked_again.pushed_past, "a reviewer asked again after their review");
-        let still = ReviewFacts::of(&[
+        let still = ReviewFacts::of(&reviews([
             review("bob", ReviewState::ChangesRequested, false, true),
             review("carol", ReviewState::ChangesRequested, false, false),
-        ]);
+        ]));
         assert!(still.changes_requested, "carol asks for changes on the head");
-        let approved_only = ReviewFacts::of(&[review("alice", ReviewState::Approved, false, true)]);
+        let approved_only = ReviewFacts::of(&reviews([review("alice", ReviewState::Approved, false, true)]));
         assert!(!approved_only.pushed_past, "nothing asked changes");
         assert!(!approved_only.approval_reset, "alice's approval, not mine");
 
-        let reset = ReviewFacts::of(&[review("me", ReviewState::Approved, true, true)]);
+        let reset = ReviewFacts::of(&reviews([review("me", ReviewState::Approved, true, true)]));
         assert!(reset.approval_reset, "my approval, pushed past");
-        let again = ReviewFacts::of(&[review("me", ReviewState::Approved, true, false)]);
+        let again = ReviewFacts::of(&reviews([review("me", ReviewState::Approved, true, false)]));
         assert!(!again.approval_reset, "approved again on the head");
     }
 

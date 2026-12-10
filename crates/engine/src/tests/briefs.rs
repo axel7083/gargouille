@@ -474,15 +474,17 @@ fn a_model_brief_can_move_its_item_out_of_needs_you() {
         answer(&written("Waits on the release pipeline", "handled", &json!([]))),
     );
     // A review I gave: no rule holds.
-    let given = vec![Section::Reviews(vec![Review {
-        reviewer: "me".into(),
-        state: ReviewState::Commented,
-        body: None,
-        at: None,
-        mine: true,
-        outdated: false,
-        rule: None,
-    }])];
+    let given = vec![Section::Reviews(
+        vec![Review {
+            reviewer: "me".into(),
+            state: ReviewState::Commented,
+            body: None,
+            at: None,
+            mine: true,
+            outdated: false,
+        }]
+        .into(),
+    )];
     let script = script(&[1], given);
     script.polls.lock().unwrap().clear();
     script
@@ -892,15 +894,17 @@ fn an_approval_a_push_made_out_of_date_is_briefed() {
     providers(&dir, "");
     let provider = Arc::new(Provider::default());
     // My approval, on an earlier commit; no review asked of me.
-    let reviews = vec![Section::Reviews(vec![Review {
-        reviewer: "me".into(),
-        state: ReviewState::Approved,
-        body: None,
-        at: None,
-        mine: true,
-        outdated: true,
-        rule: None,
-    }])];
+    let reviews = vec![Section::Reviews(
+        vec![Review {
+            reviewer: "me".into(),
+            state: ReviewState::Approved,
+            body: None,
+            at: None,
+            mine: true,
+            outdated: true,
+        }]
+        .into(),
+    )];
     let engine = start(&dir, &script(&[1], reviews), &provider);
     sync(&engine);
 

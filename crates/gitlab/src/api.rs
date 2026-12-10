@@ -194,6 +194,9 @@ pub(crate) struct ApprovalRule {
     pub rule_type: String,
     #[serde(default, deserialize_with = "null_as_default")]
     pub approvals_required: u32,
+    /// A code owners' rule's section of the code owners file.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub section: String,
     #[serde(default, deserialize_with = "null_as_default")]
     pub approved: bool,
     #[serde(default, deserialize_with = "null_as_default")]

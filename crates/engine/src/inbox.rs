@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use gargouille_model::{Action, Care, Item, ItemKey, Reason, Review, Section, Timestamp};
+use gargouille_model::{Action, Care, Item, ItemKey, Reason, Reviews, Section, Timestamp};
 use gargouille_store::{BriefRow, EntryRow, Store};
 
 use crate::attention::{self, Facts, ReviewFacts, Why};
@@ -64,7 +64,7 @@ impl InboxRow {
 #[derive(Debug, Default)]
 pub(crate) struct Known {
     /// Each item's reviews, with the item's update time they were read at.
-    reviews: HashMap<ItemKey, (Timestamp, Vec<Review>)>,
+    reviews: HashMap<ItemKey, (Timestamp, Reviews)>,
     /// Who the user is, by connection.
     logins: HashMap<String, String>,
     /// Each item's latest brief.
@@ -322,18 +322,17 @@ mod tests {
 
     #[test]
     fn across_feeds_tying_on_care_what_the_reviews_say_wins() {
-        let given = Review {
+        let given = gargouille_model::Review {
             reviewer: "me".into(),
             state: ReviewState::Approved,
             body: None,
             at: None,
             mine: true,
             outdated: false,
-            rule: None,
         };
         let key = ItemKey::change("fake", "example.com", "acme/widget", 1);
         let known = Known {
-            reviews: HashMap::from([(key, (Timestamp(100), vec![given]))]),
+            reviews: HashMap::from([(key, (Timestamp(100), vec![given].into()))]),
             logins: HashMap::new(),
             briefs: HashMap::new(),
         };

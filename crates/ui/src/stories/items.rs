@@ -94,6 +94,12 @@ fn item_stories() -> Vec<Story> {
             render: comment,
         },
         Story {
+            component: "Comment",
+            name: "comment-folded",
+            size: size(rems(40.), rems(11.)),
+            render: comment_folded,
+        },
+        Story {
             component: "TimelineEvent",
             name: "timeline-events",
             size: size(rems(36.), rems(6.)),
@@ -351,6 +357,57 @@ fn comment(_: &mut Window, _: &mut App) -> AnyElement {
         .body(Label::new(
             "Looks good to me. The cache is invalidated on every sync round, so nothing stale shows.",
         ))
+        .into_any_element()
+}
+
+/// A discussion whose bots' comments are folded, the person's open: podman-desktop#20504's, a
+/// real public pull request, the start of the bots' real bodies.
+fn comment_folded(_: &mut Window, _: &mut App) -> AnyElement {
+    let bot = |id: &'static str, author: &'static str, body: &'static str, time: RelativeTime| {
+        Comment::new(id, author)
+            .role("Bot")
+            .size(ControlSize::Sm)
+            .time(time)
+            .excerpt(crate::Markdown::excerpt(body))
+            .body(crate::Markdown::new(format!("{id}-body"), body))
+            .folded(true)
+            .on_fold(
+                format!("Show {author}'s comment"),
+                format!("Fold {author}'s comment"),
+                |_, _, _| {},
+            )
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(Space::Md)
+        .child(bot(
+            "coderabbit",
+            "coderabbitai[bot]",
+            include_str!("data/podman-desktop-20504-coderabbit.md"),
+            RelativeTime::new("coderabbit-time", "17h", "9 December 2026, 17:58"),
+        ))
+        .child(bot(
+            "codecov",
+            "codecov[bot]",
+            include_str!("data/podman-desktop-20504-codecov.md"),
+            RelativeTime::new("codecov-time", "17h", "9 December 2026, 18:00"),
+        ))
+        .child(
+            Comment::new("reply", "DeviceDidWhat")
+                .size(ControlSize::Sm)
+                .time(RelativeTime::new("reply-time", "40m", "10 December 2026, 10:42"))
+                .on_fold(
+                    "Show DeviceDidWhat's comment",
+                    "Fold DeviceDidWhat's comment",
+                    |_, _, _| {},
+                )
+                .body(Label::new(
+                    "@vancura Thanks for the review Added aria-busy and aria-disabled to the button, same as \
+                     the shared Button component does. Since it's in ListItemButtonIcon, the other list \
+                     action buttons get it too.",
+                )),
+        )
         .into_any_element()
 }
 

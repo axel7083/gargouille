@@ -500,3 +500,128 @@ fn tab_reaches_a_comments_action_and_enter_takes_it(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// A bot's comment its owner folds and unfolds, with a Reply action, between two buttons.
+struct Folding {
+    folded: bool,
+}
+
+impl Render for Folding {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            // Away from the window's corner, where the pointer rests: not hovered.
+            .pt(gargouille_ui::tokens::Space::Xxl)
+            .child(gargouille_ui::Button::new("before", "Before"))
+            .child(
+                gargouille_ui::Comment::new("bot", "codecov[bot]")
+                    .role("Bot")
+                    .excerpt("All modified and coverable lines are covered by tests.")
+                    .body(Label::new("All modified and coverable lines are covered by tests.").id("bot-text"))
+                    .action(gargouille_ui::Button::icon(
+                        "reply",
+                        gargouille_ui::IconName::Reply,
+                        "Reply to codecov[bot]",
+                    ))
+                    .folded(self.folded)
+                    .on_fold(
+                        "Show codecov[bot]'s comment",
+                        "Fold codecov[bot]'s comment",
+                        cx.listener(|folding, folded: &bool, _, cx| {
+                            folding.folded = *folded;
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(gargouille_ui::Button::new("after", "After"))
+    }
+}
+
+/// The comment's header, the one button that folds and unfolds it.
+fn toggle() -> (gpui_kit::ElementId, &'static str) {
+    (gpui_kit::ElementId::from("bot"), "toggle")
+}
+
+#[gpui_kit::test]
+fn a_comment_folds_and_unfolds_by_click(cx: &mut TestAppContext) {
+    init(cx);
+    let (folding, cx) = cx.add_window_view(|_, _| Folding { folded: true });
+    let folded = |cx: &mut gpui_kit::VisualTestContext| cx.read_entity(&folding, |folding, _| folding.folded);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let head = window.find(toggle());
+        assert_eq!(
+            (head.role(), head.label(), head.expanded()),
+            (
+                Some(gpui_kit::Role::Button),
+                Some("Show codecov[bot]'s comment"),
+                Some(false)
+            )
+        );
+        assert!(window.try_find("bot-text").is_none(), "folded: no body");
+        assert!(window.try_find("reply").is_none(), "folded: no actions");
+        window.click(toggle(), cx);
+    });
+    cx.run_until_parked();
+    assert!(!folded(cx), "a click on the folded line unfolds it");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("bot-text").is_some(), "unfolded: its body");
+        let head = window.find(toggle());
+        assert_eq!(
+            (head.label(), head.expanded()),
+            (Some("Fold codecov[bot]'s comment"), Some(true)),
+            "the same button, now folding it"
+        );
+        window.click(toggle(), cx);
+    });
+    cx.run_until_parked();
+    assert!(folded(cx), "a click on the header folds it");
+}
+
+#[gpui_kit::test]
+fn the_keyboard_stays_on_a_comments_fold_button(cx: &mut TestAppContext) {
+    init(cx);
+    let (folding, cx) = cx.add_window_view(|_, _| Folding { folded: true });
+    let folded = |cx: &mut gpui_kit::VisualTestContext| cx.read_entity(&folding, |folding, _| folding.folded);
+    let focused = |cx: &mut gpui_kit::VisualTestContext, id: gpui_kit::ElementId, message: &str| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(id).focused(), Some(true), "{message}");
+        });
+    };
+    let tab = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+    };
+    tab(cx);
+    focused(cx, "before".into(), "the button before");
+    tab(cx);
+    focused(cx, toggle().into(), "Tab reaches the folded comment's line");
+    gargouille_ui::test_support::press(cx, "enter");
+    cx.run_until_parked();
+    assert!(!folded(cx), "Enter unfolds it");
+    focused(cx, toggle().into(), "unfolded, the focus is still on it");
+    tab(cx);
+    focused(cx, "reply".into(), "then Tab reaches its action");
+    tab(cx);
+    focused(cx, "after".into(), "then leaves the comment");
+
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.focus_prev(cx);
+        window.render_frame(cx);
+        window.focus_prev(cx);
+    });
+    cx.run_until_parked();
+    focused(cx, toggle().into(), "Shift+Tab comes back to the header");
+    gargouille_ui::test_support::press(cx, "space");
+    cx.run_until_parked();
+    assert!(folded(cx), "Space folds it");
+    focused(cx, toggle().into(), "folded, the focus is still on it");
+    tab(cx);
+    focused(cx, "after".into(), "folded, Tab goes past it: no hidden action");
+}

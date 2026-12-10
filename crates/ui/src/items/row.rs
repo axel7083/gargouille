@@ -69,6 +69,7 @@ pub struct ItemRow {
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
     position: Option<(usize, usize)>,
+    pending: Option<SharedString>,
 }
 
 impl ItemRow {
@@ -98,6 +99,7 @@ impl ItemRow {
             on_click: None,
             menu: None,
             position: None,
+            pending: None,
         }
     }
 
@@ -150,6 +152,15 @@ impl ItemRow {
         self
     }
 
+    /// A quiet marker at the end of its second line that work on it is running (a brief being
+    /// written): a small spinner, a still dot with reduced motion; `label` names it ("Writing
+    /// the brief").
+    #[must_use]
+    pub fn pending(mut self, label: impl Into<SharedString>) -> Self {
+        self.pending = Some(label.into());
+        self
+    }
+
     /// Changed since the user last looked: its title in bold.
     #[must_use]
     pub fn unread(mut self, unread: bool) -> Self {
@@ -197,6 +208,10 @@ impl ItemRow {
 
 impl RenderOnce for ItemRow {
     fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pending = self
+            .pending
+            .take()
+            .map(|label| crate::display::running((self.id.clone(), "pending").into(), label, cx));
         let style = std::mem::take(&mut self.style);
 
         let height = cx.density().row_height(Row::TwoLines);
@@ -259,7 +274,8 @@ impl RenderOnce for ItemRow {
             )
             // The brief takes what is left; without one, a spacer pushes the trailing ones.
             .when(!has_brief, |line| line.child(div().flex_1()))
-            .children(self.trailing);
+            .children(self.trailing)
+            .children(pending);
         // An `Item` of a list (an Islands list: no lines between rows, the chosen one a rounded
         // pill, inset), always the same height so virtual lists draw only what shows.
         let mut row = Item::new(id)

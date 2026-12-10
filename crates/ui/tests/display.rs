@@ -556,3 +556,55 @@ fn a_comment_in_a_table_or_a_list_is_not_shown(cx: &mut TestAppContext) {
         cx,
     );
 }
+
+struct Pending;
+
+impl Render for Pending {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .child(gargouille_ui::Brief::pending("brief", "Writing the brief…"))
+            .child(
+                gargouille_ui::ItemRow::new(
+                    "row",
+                    gargouille_model::ItemType::Issue,
+                    gargouille_model::ItemState::Open,
+                    "Crash on start",
+                )
+                .pending("Writing the brief"),
+            )
+    }
+}
+
+/// The marks of work running, and whether a frame is asked for to move them.
+fn pending_in(cx: &mut TestAppContext, reduce_motion: bool) -> usize {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+        cx.set_reduce_motion(reduce_motion);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Pending);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let brief = window.find("brief");
+        assert_eq!(brief.role(), Some(Role::Status));
+        assert_eq!(brief.label(), Some("Writing the brief…"));
+        let running = window.find_all_by_role(Role::ProgressIndicator);
+        let named = running
+            .iter()
+            .filter(|mark| mark.label() == Some("Writing the brief"))
+            .count();
+        assert!(named >= 1, "the row's mark is named");
+        window.simulate_next_frame(cx)
+    })
+}
+
+#[gpui_kit::test]
+fn pending_work_moves_unless_motion_is_reduced(cx: &mut TestAppContext) {
+    assert!(pending_in(cx, false) > 0, "the spinner turns");
+}
+
+#[gpui_kit::test]
+fn pending_work_is_still_with_reduced_motion(cx: &mut TestAppContext) {
+    assert_eq!(pending_in(cx, true), 0, "a still dot, nothing animates");
+}

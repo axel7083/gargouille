@@ -82,6 +82,12 @@ fn item_stories() -> Vec<Story> {
             render: item_rows,
         },
         Story {
+            component: "ItemRow",
+            name: "item-rows-pending",
+            size: size(rems(32.), rems(7.5)),
+            render: item_rows_pending,
+        },
+        Story {
             component: "CheckRow",
             name: "check-rows",
             size: size(rems(30.), rems(12.)),
@@ -128,6 +134,12 @@ fn agent_stories() -> Vec<Story> {
             name: "brief",
             size: size(rems(36.), rems(15.5)),
             render: brief,
+        },
+        Story {
+            component: "Brief",
+            name: "brief-pending",
+            size: size(rems(36.), rems(7.)),
+            render: brief_pending,
         },
         Story {
             component: "Message",
@@ -243,6 +255,42 @@ fn row_menu(_: &mut Window, _: &mut App) -> Menu {
     Menu::new()
         .item(MenuItem::new("Open"))
         .item(MenuItem::new("Mark as done"))
+}
+
+/// Rows whose brief is being written: with a reference and a time, and with a brief already.
+fn item_rows_pending(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .w(Width::ListPane)
+        .flex()
+        .flex_col()
+        .child(
+            ItemRow::new(
+                "pending-1",
+                ItemType::PullRequest,
+                ItemState::Open,
+                "Add a cache in front of the notifications reader",
+            )
+            .source(samples::GITHUB)
+            .reference("acme/widget#42")
+            .meta("review requested")
+            .time(RelativeTime::new("pending-1-time", "2h", "2 December 2026, 14:03"))
+            .pending("Writing the brief")
+            .unread(true),
+        )
+        .child(
+            ItemRow::new(
+                "pending-2",
+                ItemType::Ticket,
+                ItemState::Open,
+                "Release new version of the extension",
+            )
+            .source(samples::JIRA)
+            .brief("Waiting on the 1.3 pipeline; nothing for you yet")
+            .reference("KEY-1288")
+            .time(RelativeTime::new("pending-2-time", "1d", "1 December 2026, 09:45"))
+            .pending("Writing the brief"),
+        )
+        .into_any_element()
 }
 
 fn item_rows(_: &mut Window, _: &mut App) -> AnyElement {
@@ -423,6 +471,11 @@ fn brief(_: &mut Window, _: &mut App) -> AnyElement {
         .provenance("Only visible to you · written by claude/haiku")
         .rating("Good brief", "Bad brief", |_, _, _| {}, |_, _, _| {})
         .into_any_element()
+}
+
+/// A brief being written: the placeholder, before the agent answers.
+fn brief_pending(_: &mut Window, _: &mut App) -> AnyElement {
+    Brief::pending("brief-pending", "Writing the brief…").into_any_element()
 }
 
 fn messages(_: &mut Window, cx: &mut App) -> AnyElement {

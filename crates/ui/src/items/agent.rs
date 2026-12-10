@@ -111,6 +111,8 @@ pub struct Brief {
     actions: Vec<(SharedString, bool, Option<ClickHandler>)>,
     provenance: Option<SharedString>,
     rating: Option<Rating>,
+    /// Still being written: a placeholder, its headline the label.
+    pending: bool,
 }
 
 /// How the user rates what an agent wrote: the names of the two buttons, and what each does.
@@ -135,7 +137,17 @@ impl Brief {
             actions: Vec::new(),
             provenance: None,
             rating: None,
+            pending: false,
         }
+    }
+
+    /// A brief being written: a placeholder card, as tall as a short brief, saying `label`
+    /// ("Writing the brief…") over lines still loading (still with reduced motion), and no
+    /// actions.
+    pub fn pending(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        let mut brief = Self::new(id, SharedString::default(), label);
+        brief.pending = true;
+        brief
     }
 
     /// Who may see it and who wrote it, at its foot ("Only visible to you · written by
@@ -205,6 +217,9 @@ impl RenderOnce for Brief {
 
         let surfaces = cx.surfaces();
         let accent = surfaces.agent_border;
+        if self.pending {
+            return pending_brief(self.id, self.headline, &style, cx);
+        }
         let has_actions = !self.actions.is_empty();
         let actions = self
             .actions
@@ -270,6 +285,7 @@ impl RenderOnce for Brief {
                 brief.child(footer(self.id.clone(), self.provenance, self.rating))
             }))
         .refine_style(&style)
+        .into_any_element()
     }
 }
 
@@ -277,6 +293,44 @@ impl Styled for Brief {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
     }
+}
+
+/// A brief being written: its card, quiet, saying `label` over two lines still loading.
+fn pending_brief(id: ElementId, label: SharedString, style: &StyleRefinement, cx: &App) -> AnyElement {
+    let surfaces = cx.surfaces();
+    div()
+        .id(id.clone())
+        .test_support()
+        .role(Role::Status)
+        .aria_label(label.clone())
+        .flex()
+        .flex_col()
+        .gap(Space::Sm)
+        .p(Space::Md)
+        .rounded(Radius::Lg.get(cx))
+        .bg(surfaces.agent)
+        .border_1()
+        .border_color(surfaces.agent_border)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(Space::Xs)
+                .child(crate::display::running(
+                    (id.clone(), "running").into(),
+                    label.clone(),
+                    cx,
+                ))
+                .child(Label::secondary(label).id((id.clone(), "label"))),
+        )
+        .child(crate::Skeleton::text(Typography::Md).id((id.clone(), "line-1")))
+        .child(
+            div()
+                .w(gpui_kit::relative(0.6))
+                .child(crate::Skeleton::text(Typography::Md).id((id, "line-2"))),
+        )
+        .refine_style(style)
+        .into_any_element()
 }
 
 /// The foot of a brief: who wrote it for whom, and the rating.

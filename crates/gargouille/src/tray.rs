@@ -11,6 +11,7 @@ use gargouille_model::{Care, ItemKey};
 use gargouille_platform::tray::{TrayEntry, TrayMenu};
 use gpui_kit::{App, SharedString};
 
+use crate::inbox::Group;
 use crate::state::{Bridge, Row};
 use crate::text;
 
@@ -86,7 +87,7 @@ pub fn menu(bridge: &Bridge, engine: &Engine, paused: bool, cx: &App) -> (TrayMe
         TrayEntry::Header(header(needs_you, working.len(), paused)),
         TrayEntry::Submenu {
             text: counted("tray.needs_you", needs.len()),
-            entries: needs_entries(&needs, engine, &mut actions),
+            entries: needs_entries(&needs, engine, bridge.inbox().read(cx).agent_sorted(), &mut actions),
         },
     ];
     if !working.is_empty() {
@@ -130,8 +131,10 @@ pub fn menu(bridge: &Bridge, engine: &Engine, paused: bool, cx: &App) -> (TrayMe
     )
 }
 
-/// "Needs you": each item with its own submenu, then the inbox.
-fn needs_entries(needs: &[&Row], engine: &Engine, actions: &mut Actions) -> Vec<TrayEntry> {
+/// "Needs you": each item with its own submenu, then the inbox. Its move to Later names the
+/// group as the inbox does, sorted by the agent (`agent`) or by care.
+fn needs_entries(needs: &[&Row], engine: &Engine, agent: bool, actions: &mut Actions) -> Vec<TrayEntry> {
+    let later = Group::Later.move_label(agent);
     let mut items: Vec<TrayEntry> = needs
         .iter()
         .take(ITEMS_LISTED)
@@ -146,7 +149,7 @@ fn needs_entries(needs: &[&Row], engine: &Engine, actions: &mut Actions) -> Vec<
                     TrayAction::OpenItem(row.key.clone()),
                 ),
                 actions.entry(id("done"), text("tray.item.done"), TrayAction::Done(row.key.clone())),
-                actions.entry(id("later"), text("tray.item.later"), TrayAction::Later(row.key.clone())),
+                actions.entry(id("later"), later.clone(), TrayAction::Later(row.key.clone())),
             ];
             if let Some(url) = &row.url {
                 entries.push(TrayEntry::Separator);

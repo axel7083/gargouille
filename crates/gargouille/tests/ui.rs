@@ -3445,6 +3445,45 @@ fn the_tray_says_what_needs_me_and_its_menu_acts(cx: &mut TestAppContext) {
     assert!(desktop.menu().is_none(), "the icon went");
 }
 
+/// Sorted by the agent, an item's submenu in the tray names the group Later is: For your
+/// information, as the row menu does.
+#[gpui_kit::test]
+fn sorted_by_the_agent_the_tray_names_the_agents_groups(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested), entry(2, Reason::Mention)];
+    let desktop = Arc::new(FakeDesktop::default());
+    let window = open(cx, setup_on(&dir, &fake, Arc::clone(&desktop)));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    let item = |menu: &TrayMenu| {
+        let TrayEntry::Submenu { entries: needs, .. } = &menu.entries[1] else {
+            return Vec::new();
+        };
+        needs
+            .iter()
+            .find_map(|entry| match entry {
+                TrayEntry::Submenu { text, entries } if text.starts_with("acme/widget#1") => Some(entry_texts(entries)),
+                _ => None,
+            })
+            .unwrap_or_default()
+    };
+    let menu = wait_tray(cx, &desktop, |menu| {
+        item(menu)
+            .iter()
+            .any(|text| text.starts_with("Move to") && text != "Move to Later")
+    });
+    assert_eq!(
+        item(&menu),
+        [
+            "Open",
+            "Mark done",
+            "Move to For your information",
+            "—",
+            "Open in the browser"
+        ]
+    );
+}
+
 #[gpui_kit::test]
 fn a_click_in_the_tray_acts_on_its_item_even_once_the_menu_changed(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

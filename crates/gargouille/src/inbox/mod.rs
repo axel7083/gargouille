@@ -134,7 +134,7 @@ impl Group {
     }
 
     /// The translation key of its name, sorted by the agent (`agent`) or by care.
-    fn label_key(self, agent: bool) -> &'static str {
+    pub(crate) fn label_key(self, agent: bool) -> &'static str {
         match (self, agent) {
             (Self::NeedsMe, false) => "inbox.group.needs-me",
             (Self::NeedsMe, true) => "inbox.group.needs-you",
@@ -143,6 +143,12 @@ impl Group {
             (Self::Later, true) => "inbox.group.fyi",
             (Self::Done, _) => "inbox.group.done",
         }
+    }
+
+    /// What a menu says to move an item to it: "Move to" and its name, sorted by the agent
+    /// (`agent`) or by care.
+    pub(crate) fn move_label(self, agent: bool) -> String {
+        rust_i18n::t!("inbox.move", group = text(self.label_key(agent))).into_owned()
     }
 
     /// Whether it starts open: what needs the user does; by care, what can wait too.
@@ -508,7 +514,7 @@ pub fn item_menu(
     for (to, icon) in [(Group::NeedsMe, IconName::Bell), (Group::Later, IconName::Clock)] {
         if moves(group, to, done) {
             let (engine, key) = (Arc::clone(engine), key.clone());
-            let label = rust_i18n::t!("inbox.move", group = text(to.label_key(agent))).into_owned();
+            let label = to.move_label(agent);
             menu = menu.item(MenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
                 run(move_to(&engine, key.clone(), to, done), window, cx);
             }));

@@ -640,8 +640,6 @@ tray.item.open:
   en: Open
 tray.item.done:
   en: Mark done
-tray.item.later:
-  en: Move to Later
 tray.item.browser:
   en: Open in the browser
 tray.pause:

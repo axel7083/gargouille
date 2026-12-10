@@ -8,7 +8,8 @@ use gpui_kit::component::popover::Popover as KitPopover;
 use gpui_kit::component::sheet::Sheet as KitSheet;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, SharedString, StyleRefinement, Window, div,
+    Anchor, AnyElement, App, Bounds, ClickEvent, ElementId, FocusHandle, FontWeight, Pixels, SharedString,
+    StyleRefinement, Window, div,
 };
 
 use crate::tokens::{ActiveDensity as _, Space, Typography, TypographyExt as _, Width};
@@ -84,6 +85,7 @@ pub struct Popover {
     default_open: bool,
     open: Option<bool>,
     side: PopoverSide,
+    within: Option<Bounds<Pixels>>,
     keep_focus: Option<FocusHandle>,
     on_dismiss: Option<DismissHandler>,
     on_open_change: Option<OpenChangeHandler>,
@@ -125,6 +127,7 @@ impl Popover {
             default_open: false,
             open: None,
             side: PopoverSide::Below,
+            within: None,
             keep_focus: None,
             on_dismiss: None,
             on_open_change: None,
@@ -149,6 +152,14 @@ impl Popover {
     #[must_use]
     pub fn side(mut self, side: PopoverSide) -> Self {
         self.side = side;
+        self
+    }
+
+    /// Keeps it inside `room` (in the window), no wider: the field or island its anchor is in,
+    /// rather than the whole window.
+    #[must_use]
+    pub fn within(mut self, room: Bounds<Pixels>) -> Self {
+        self.within = Some(room);
         self
     }
 
@@ -205,6 +216,9 @@ impl RenderOnce for Popover {
                 PopoverSide::BelowEnd => Anchor::TopRight,
             })
             .default_open(self.default_open)
+            .when_some(self.within, |popover, room| {
+                popover.boundary(room).max_w(room.size.width)
+            })
             .when_some(self.open, KitPopover::open)
             .when_some(self.keep_focus, |popover, focus| popover.track_focus(&focus))
             .when(self.on_dismiss.is_some() || self.on_open_change.is_some(), |popover| {

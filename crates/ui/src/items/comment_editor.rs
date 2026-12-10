@@ -9,13 +9,15 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, FontWeight, Pixels, Point, Role, SharedString,
+    App, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, FontWeight, Pixels, Role, SharedString,
     Subscription, TestSupportExt as _, Window, div,
 };
 use gpui_kit::{Focusable as _, KeyDownEvent};
 
 use super::composer::token_chip;
-use super::field_suggestions::{anchored_list, item_suggestion, token, tokenize_references, trigger_at};
+use super::field_suggestions::{
+    Hang, anchored_list, item_suggestion, measure, room, token, tokenize_references, trigger_at,
+};
 use crate::forms::typeahead::{Trigger, Typeahead};
 use crate::live;
 use crate::theme::ActiveSurfaces as _;
@@ -324,10 +326,11 @@ impl RenderOnce for CommentEditor {
         let style = std::mem::take(&mut self.style);
 
         let id = self.id.clone();
+        let room = room(&id, window, cx);
         let (input, empty, open) = {
             let editor = self.state.read(cx);
             let open = editor.open.as_ref().map(|(typeahead, choices)| {
-                let at = trigger_at(editor.input.read(cx), typeahead);
+                let at = trigger_at(editor.input.read(cx), typeahead, &room, window);
                 (choices.clone(), typeahead.selected(), at)
             });
             (editor.input.clone(), editor.is_empty(cx), open)
@@ -399,7 +402,7 @@ impl RenderOnce for CommentEditor {
                     enter.update(cx, |state, cx| state.pick(None, window, cx));
                 }
             })
-            .child(div().relative().child(field).children(list))
+            .child(div().relative().child(field).children(list).child(measure(room)))
             .child(
                 div()
                     .flex()
@@ -461,7 +464,7 @@ fn popover(
     state: &Entity<CommentEditorState>,
     choices: Choices,
     selected: Option<usize>,
-    at: Option<Point<Pixels>>,
+    at: Option<Hang>,
     focus: &FocusHandle,
 ) -> Div {
     let (pick, dismiss, list_id) = (state.clone(), state.clone(), id.clone());

@@ -1,8 +1,9 @@
 use gargouille_model::{ItemState, ItemType};
 use gpui_kit::StyleRefinement;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ClickEvent, ElementId, FontWeight, SharedString, Window, div};
+use gpui_kit::{AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, SharedString, Window, div};
 
 use gargouille_model::SourceIdentity;
 
@@ -16,12 +17,14 @@ use crate::{Button, ButtonVariant, Item, ItemSize, Label, Menu, Spinner};
 use gpui_kit::assets::IconName;
 
 /// What an item is and where it comes from at once: its icon, with its source's mark at the
-/// corner. On tabs, linked items, chips.
+/// corner, or beside it ([`ItemMark::beside`]). On tabs, linked items, chips.
 #[derive(Debug, Clone, IntoElement)]
 pub struct ItemMark {
     item_type: ItemType,
     state: ItemState,
     source: SourceIdentity,
+    beside: bool,
+    backdrop: Option<Hsla>,
 }
 
 impl ItemMark {
@@ -32,7 +35,25 @@ impl ItemMark {
             item_type,
             state,
             source,
+            beside: false,
+            backdrop: None,
         }
+    }
+
+    /// The colour of what it sits on when not the island (a row selected): the disc under its
+    /// source's mark takes it, so that it does not show as a blot over the icon.
+    #[must_use]
+    pub fn on(mut self, backdrop: impl Into<Hsla>) -> Self {
+        self.backdrop = Some(backdrop.into());
+        self
+    }
+
+    /// Its source's mark after its icon rather than over its corner: where a row is too short to
+    /// hold the mark over the icon's corner without hiding it (a suggestion).
+    #[must_use]
+    pub fn beside(mut self) -> Self {
+        self.beside = true;
+        self
     }
 }
 
@@ -40,6 +61,19 @@ impl RenderOnce for ItemMark {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let surfaces = cx.surfaces();
         let color = source_color(&self.source, cx);
+        let mark = Icon::new(super::source::Mark(source_mark(&self.source)))
+            .size(Space::Sm)
+            .text_color(color);
+        if self.beside {
+            return div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(Space::Xxs)
+                .child(ItemIcon::new(self.item_type, self.state))
+                .child(mark)
+                .into_any_element();
+        }
         div()
             .relative()
             .flex_shrink_0()
@@ -61,13 +95,10 @@ impl RenderOnce for ItemMark {
                     .items_center()
                     .justify_center()
                     .rounded(Radius::Full.get(cx))
-                    .bg(surfaces.island)
-                    .child(
-                        Icon::new(super::source::Mark(source_mark(&self.source)))
-                            .size(Space::Sm)
-                            .text_color(color),
-                    ),
+                    .bg(self.backdrop.unwrap_or(surfaces.island))
+                    .child(mark),
             )
+            .into_any_element()
     }
 }
 
@@ -309,7 +340,11 @@ impl From<LinkedItem> for Item {
 }
 
 impl RenderOnce for LinkedItem {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Selected, its mark sits on the selection's colour.
+        if self.selected {
+            self.mark = self.mark.on(cx.theme().list_active);
+        }
         Item::from(self)
     }
 }

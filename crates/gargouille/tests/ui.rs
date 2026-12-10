@@ -1686,11 +1686,24 @@ fn a_comment_arriving_waits_above_and_moves_nothing_read(cx: &mut TestAppContext
         );
     })
     .unwrap();
-    // Asked for, it comes first, under the editor.
-    click(cx, window, "item-discussion-new");
+    // Asked for from the keyboard, it comes first, under the editor, which takes the focus.
+    tab_to(cx, window, &"item-discussion-new".into());
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("item-discussion-new").is_none());
+        assert!(
+            gpui_kit::base::test_support::snapshots(window).iter().any(|element| {
+                element.focused() == Some(true)
+                    && element.role() == Some(Role::MultilineTextInput)
+                    && element
+                        .path()
+                        .contains(&gpui_kit::ElementId::Name("item-comment".into()))
+            }),
+            "the focus goes to the editor, not nowhere"
+        );
         assert!(window.find("item-comment").bounds().bottom() <= window.find("comment-2").bounds().top());
         assert!(window.find("comment-2").bounds().bottom() <= window.find("comment-1").bounds().top());
     })
@@ -1714,6 +1727,83 @@ fn the_comment_just_posted_shows_at_once_under_the_editor(cx: &mut TestAppContex
             "the writer sees it, no button"
         );
         assert!(window.find("item-comment").bounds().bottom() <= window.find("comment-2").bounds().top());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn opening_an_item_shows_the_comments_said_since_it_was_last_read(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    // Closed, then someone comments: what is stored has two comments, the source three.
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    cx.run_until_parked();
+    *fake.details.lock().unwrap() = Some(details_with_comment("Merged it locally, works."));
+    click(cx, window, row_id(1));
+    // Nothing was read yet: all of them, the newest first, none waiting.
+    wait_until(cx, window, |window, _| {
+        window.try_find("comment-2").is_some() || window.try_find("item-discussion-new").is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("item-discussion-new").is_none(),
+            "nothing waits on opening"
+        );
+        assert!(window.find("comment-2").bounds().bottom() <= window.find("comment-1").bounds().top());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_comment_that_comes_after_ones_own_that_did_not_still_waits(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    // Posted, but the source does not have it yet when read again.
+    let read = fake.details_read.load(Ordering::SeqCst);
+    write_comment(cx, window, "Looks good");
+    cx.update_window(window, |_, window, cx| window.press("secondary-enter", cx))
+        .unwrap();
+    wait_until(cx, window, |_, _| fake.details_read.load(Ordering::SeqCst) > read);
+    wait_until(cx, window, |window, _| comment_written(window).as_deref() == Some(""));
+    // Done writing: the next action can start.
+    wait_until(cx, window, |window, _| {
+        window.find("item-action-rerun_failed").disabled() != Some(true)
+    });
+    // Someone else's comment, later, waits.
+    *fake.details.lock().unwrap() = Some(details_with_comment("Merged it locally, works."));
+    let read = fake.details_read.load(Ordering::SeqCst);
+    click(cx, window, "item-action-rerun_failed");
+    wait_until(cx, window, |_, _| fake.details_read.load(Ordering::SeqCst) > read);
+    wait_until(cx, window, |window, _| window.try_find("item-discussion-new").is_some());
+    cx.update_window(window, |_, window, _| assert!(window.try_find("comment-2").is_none()))
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_comment_coming_as_another_goes_still_waits(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_with_actions(cx, &dir, &fake);
+    // The oldest taken away and a new one said: as many comments as before.
+    let details = details_with_comment("Merged it locally, works.")
+        .into_iter()
+        .map(|section| match section {
+            Section::Discussion(comments) => Section::Discussion(comments.into_iter().skip(1).collect()),
+            other => other,
+        })
+        .collect();
+    *fake.details.lock().unwrap() = Some(details);
+    let read = fake.details_read.load(Ordering::SeqCst);
+    click(cx, window, "item-action-rerun_failed");
+    wait_until(cx, window, |_, _| fake.details_read.load(Ordering::SeqCst) > read);
+    wait_until(cx, window, |window, _| window.try_find("item-discussion-new").is_some());
+    cx.update_window(window, |_, window, _| {
+        let authors: Vec<_> = window
+            .find_all_by_role(Role::Comment)
+            .iter()
+            .filter_map(|comment| comment.label().map(str::to_owned))
+            .collect();
+        assert_eq!(authors, ["ci-bot"], "the new one waits; the one taken away is gone");
     })
     .unwrap();
 }

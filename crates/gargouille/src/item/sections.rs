@@ -131,6 +131,8 @@ pub(crate) struct CommentShown {
     pub(crate) body: SharedString,
     /// The item it is on: its references are read against it.
     pub(crate) home: ItemKey,
+    /// When it was said: the ones said after what the user saw wait.
+    pub(crate) at: Timestamp,
 }
 
 /// A linked item: its kind, its reference, how it relates.
@@ -516,6 +518,7 @@ fn comment_shown(comment: &Comment, home: &ItemKey, now: Timestamp) -> CommentSh
         time: TimeShown::new(comment.at, now),
         body: cut(&comment.body, COMMENT_LINES).into(),
         home: home.clone(),
+        at: comment.at,
     }
 }
 
@@ -633,9 +636,10 @@ pub(crate) struct Extras {
     pub(crate) reviews: Option<AnyElement>,
     /// The comment editor, at the top of the discussion.
     pub(crate) editor: Option<AnyElement>,
-    /// The discussion's newest comments not drawn yet: they came while it was read.
-    pub(crate) held: usize,
-    /// Shows the comments [`held`](Self::held), at the end of the discussion's title.
+    /// The newest comment the user saw: the ones said after it came while the discussion was
+    /// read, and are not drawn yet. `None`: all are drawn.
+    pub(crate) seen: Option<Timestamp>,
+    /// Shows the comments said after [`seen`](Self::seen), at the end of the discussion's title.
     pub(crate) show_held: Option<AnyElement>,
     /// What each comment's Reply does, where a comment can be posted.
     pub(crate) reply: Option<ReplyHandler>,
@@ -659,15 +663,13 @@ pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras, cx: &App) -
         Part::Checks(checks) => render_checks(checks, extras.checks.take(), extras.check_act.as_ref(), extras.writing),
         Part::Merge(merge) => render_merge(merge, std::mem::take(&mut extras.merge)),
         Part::Reviews(reviews) => render_reviews(reviews, extras.reviews.take()),
-        Part::Discussion(comments) => {
-            let shown = &comments[..comments.len().saturating_sub(extras.held)];
-            render_discussion(
-                shown,
-                extras.editor.take(),
-                extras.reply.as_ref(),
-                extras.show_held.take(),
-            )
-        }
+        Part::Discussion(comments) => render_discussion(
+            comments,
+            extras.seen,
+            extras.editor.take(),
+            extras.reply.as_ref(),
+            extras.show_held.take(),
+        ),
         Part::Links(links) => render_links(index, links),
         Part::Facts(facts) => render_facts(index, facts, extras.review.as_ref(), cx),
         Part::Description(text, home) => render_description(index, text, home),
@@ -833,17 +835,24 @@ fn render_reviews(reviews: &[ReviewShown], tool: Option<AnyElement>) -> AnyEleme
 }
 
 /// The conversation as a forge's timeline reads now: `editor` on top, then `comments` (given
-/// oldest first) newest first, each replied to with `reply`; `show_held` at the end of its title.
-/// A comment's id is its place from the oldest, so one that comes later moves no other's.
-/// Drawn for the editor alone when nobody said anything yet.
+/// oldest first) newest first, each replied to with `reply`; the ones said after `seen` are not
+/// drawn, `show_held` at the end of its title draws them. Its title counts them all. A comment's
+/// id is its place from the oldest, so one that comes later moves no other's (one taken away
+/// does). Drawn for the editor alone when nobody said anything yet.
 pub(crate) fn render_discussion(
     comments: &[CommentShown],
+    seen: Option<Timestamp>,
     editor: Option<AnyElement>,
     reply: Option<&ReplyHandler>,
     show_held: Option<AnyElement>,
 ) -> AnyElement {
     let count = comments.len();
-    let comments = comments.iter().enumerate().rev().map(|(index, comment)| {
+    let drawn = comments
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, comment)| seen.is_none_or(|seen| comment.at <= seen));
+    let comments = drawn.map(|(index, comment)| {
         let id = format!("comment-{index}");
         let mut view = gargouille_ui::Comment::new(ElementId::Name(id.clone().into()), comment.author.clone())
             .size(ControlSize::Sm);

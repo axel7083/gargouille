@@ -2012,8 +2012,8 @@ review.draft:
   en: Your comment
 review.draft.save:
   en: Keep as pending
-review.not_shown:
-  en: "%{count} files not shown here: binary, or too large to show."
+review.file_not_shown:
+  en: "Not shown here: binary, or too large to show."
 review.comment.title:
   en: "Comment on %{at} of %{file}"
 review.edit.title:

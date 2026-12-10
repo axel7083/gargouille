@@ -258,8 +258,8 @@ impl Settings {
         }
     }
 
-    /// The model writing the briefs, the suggested actions and the next prompts: the default of
-    /// `providers.toml`'s `[models]`, or the one chosen and not written yet.
+    /// What the select shows: the choice being written or waiting to be, else `[models]`'s
+    /// default as written.
     pub(super) fn own_model(&self) -> Option<&ModelChoice> {
         match (&self.queued_model, &self.choosing_model) {
             (Some(Queued(choice)), _) | (None, Some((choice, _))) => choice.as_ref(),
@@ -294,14 +294,21 @@ impl Settings {
         )
     }
 
-    /// Whether removing provider `id` turns the briefs off: they are on, and every model they
-    /// could take in `providers.toml` names it (its models go with it).
+    /// Whether removing provider `id` turns the briefs off. A prediction: a choice being written,
+    /// or waiting to be, lands first (the engine makes one change of `providers.toml` at a time,
+    /// in order), so it counts, as [`Self::own_model`] says. The briefs are on, and every model
+    /// they could take then names it (its models go with it).
     pub(super) fn briefs_off_without(&self, id: &str) -> bool {
-        if self.brief_model().is_none() {
+        if self.models.off.contains(&Role::Brief) {
+            return false;
+        }
+        let own = self.models.roles.get(&Role::Brief);
+        let default = self.own_model();
+        if own.or(default).is_none() {
             return false;
         }
         let elsewhere = |choice: Option<&ModelChoice>| choice.is_some_and(|choice| choice.provider != id);
-        !elsewhere(self.models.roles.get(&Role::Brief)) && !elsewhere(self.models.default.as_ref())
+        !elsewhere(own) && !elsewhere(default)
     }
 
     /// What uses provider `id`: the briefs, when their model is one of its; the agents reaching

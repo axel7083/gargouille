@@ -7318,6 +7318,53 @@ fn removing_the_provider_of_the_briefs_says_they_will_be_off(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn removing_a_provider_counts_the_model_still_being_written(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let vault = Arc::new(FakeVault::default());
+    let (release, held) = futures::channel::oneshot::channel::<()>();
+    *vault.1.lock().unwrap() = Some(held);
+    setup.vault = Arc::clone(&vault) as Arc<dyn Vault>;
+    let path = write_providers(&dir, &setup.vault);
+    let (window, workspace) = open_settings(cx, Arc::new(setup));
+    open_providers(cx, window);
+    wait_tested(cx, window);
+
+    // Another change holds providers.toml (its key's removal waits): the model chosen waits
+    // behind it, and is written before a removal asked now.
+    let edit = engine(cx, &workspace).edit_provider(
+        gargouille_engine::NewProvider {
+            id: "acme".into(),
+            name: "Acme gateway".into(),
+            url: "https://llm.example.com".into(),
+            forms: vec![gargouille_engine::ApiForm::OpenAi],
+        },
+        gargouille_engine::KeyChange::Remove,
+    );
+    search_option(cx, window, "brief-model-select", "claude-b");
+    cx.run_until_parked();
+    assert!(
+        !std::fs::read_to_string(&path).unwrap().contains("[models]"),
+        "not written yet"
+    );
+
+    let items = menu_items(cx, window, "provider-more-acme");
+    click(cx, window, items[3].1.clone());
+    wait_until(cx, window, |window, _| window.try_find("ok").is_some());
+    cx.update_window(window, |_, window, _| {
+        let text = painted(window);
+        assert!(text.contains("Briefs and suggestions will be off."), "{text}");
+    })
+    .unwrap();
+    click(cx, window, "cancel");
+    drop(release);
+    futures::executor::block_on(edit).unwrap();
+    wait_until(cx, window, |_, _| {
+        std::fs::read_to_string(&path).unwrap().contains("claude-b")
+    });
+}
+
+#[gpui_kit::test]
 fn a_model_chosen_sorts_the_inbox_by_the_agent_without_a_restart(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     std::fs::write(dir.0.join("providers.toml"), LOCAL_PROVIDER).unwrap();

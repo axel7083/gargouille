@@ -41,7 +41,7 @@ pub use self::git::{DiffPair, DiffRead, FileChange};
 pub use self::live::{ASK_AGAIN, LiveItems, SUGGESTED};
 pub use self::review::{ChangesRead, ReviewFiles, ReviewModel};
 pub use self::sessions::{
-    SessionList, SessionModel, SessionRow, TRANSCRIPT_PAGE, subagent_state, title as session_title,
+    SessionList, SessionModel, SessionRow, TRANSCRIPT_PAGE, agent_for, subagent_state, title as session_title,
 };
 pub use self::views::{ViewItem, ViewList, ViewModel};
 

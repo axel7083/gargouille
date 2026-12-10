@@ -17,7 +17,7 @@ mod tabs;
 
 use std::sync::Arc;
 
-use gargouille_model::agent::{ConfiguredAgent, SessionKey};
+use gargouille_model::agent::SessionKey;
 use gargouille_model::{ItemKey, ItemRef, ItemState, ItemType, SourceIdentity};
 use std::rc::Rc;
 
@@ -429,9 +429,14 @@ impl Shell {
 
     /// Adds a connection: the Settings place, its Connections tab, the dialog over it.
     pub fn add_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(Place::Settings, cx);
-        self.open_page(SettingsPage::Section(Section::Connections), window, cx);
+        self.show_settings_section(Section::Connections, window, cx);
         add_connection(&self.settings, window, cx);
+    }
+
+    /// Shows the Settings place, settings section `section` in its tab.
+    pub fn show_settings_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Place::Settings, cx);
+        self.open_page(SettingsPage::Section(section), window, cx);
     }
 
     /// The settings page the active tab shows, if it shows one.
@@ -766,36 +771,44 @@ impl Shell {
         self.follow_active(cx);
     }
 
-    /// The name of the agent a new session starts with: the default one, once the agents are
-    /// read.
-    fn default_agent(&self, cx: &App) -> Option<SharedString> {
-        self.agent_of(None, cx).map(|agent| agent.name.into())
+    /// The name of agent `chosen` when it is configured, otherwise of the default one; none until
+    /// the agents are read.
+    fn start_agent_name(&self, chosen: Option<&str>, cx: &App) -> Option<SharedString> {
+        let list = self.bridge.read(cx).sessions().read(cx);
+        list.agent_for(chosen).map(|agent| agent.name.clone().into())
     }
 
-    /// Agent `chosen`, when it is configured; otherwise the default one, once the agents are
-    /// read.
-    fn agent_of(&self, chosen: Option<&str>, cx: &App) -> Option<ConfiguredAgent> {
-        let agents = self.bridge.read(cx).sessions().read(cx).agents();
-        chosen
-            .and_then(|id| agents.iter().find(|agent| agent.id == id))
-            .or_else(|| agents.iter().find(|agent| agent.is_default))
-            .or_else(|| agents.first())
-            .cloned()
+    /// The placeholder of item `key`'s start, the agent `chosen` (or the default one) named.
+    fn start_placeholder(&self, key: &ItemKey, chosen: Option<&str>, cx: &App) -> SharedString {
+        match self.start_agent_name(chosen, cx) {
+            Some(agent) => {
+                let item = self.bridge.read(cx).engine().reference(key);
+                rust_i18n::t!("session.composer.placeholder_about", agent = agent, item = item)
+                    .into_owned()
+                    .into()
+            }
+            None => text("session.composer.placeholder_unknown"),
+        }
+    }
+
+    /// Names in item `key`'s start placeholder the agent its session starts with, as known now:
+    /// once the agents are read, when the user chooses another.
+    fn refresh_start_placeholder(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chosen) = self.item_tab(key).map(|tab| tab.start.agent.clone()) else {
+            return;
+        };
+        let placeholder = self.start_placeholder(key, chosen.as_deref(), cx);
+        let Some(tab) = self.item_tab(key) else { return };
+        let input = tab.start.composer.read(cx).input().clone();
+        input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
     }
 
     /// The agent item `key`'s session starts with: `id`, chosen in the picker where its
     /// conversation starts.
     fn choose_agent(&mut self, key: &ItemKey, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let item = self.bridge.read(cx).engine().reference(key);
-        let name = self.agent_of(Some(&id), cx).map(|agent| agent.name);
         let Some(tab) = self.item_tab(key) else { return };
         tab.start.agent = Some(id);
-        if let Some(agent) = name {
-            let placeholder =
-                rust_i18n::t!("session.composer.placeholder_about", agent = agent, item = item).into_owned();
-            let input = tab.start.composer.read(cx).input().clone();
-            input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
-        }
+        self.refresh_start_placeholder(key, window, cx);
         cx.notify();
     }
 
@@ -816,15 +829,7 @@ impl Shell {
                 .find(|row| row.key == key)
                 .map(|row| (row.item_type, row.state))
         };
-        let placeholder: SharedString = {
-            let item = self.bridge.read(cx).engine().reference(&key);
-            match self.default_agent(cx) {
-                Some(agent) => rust_i18n::t!("session.composer.placeholder_about", agent = agent, item = item)
-                    .into_owned()
-                    .into(),
-                None => text("session.composer.placeholder_unknown"),
-            }
-        };
+        let placeholder = self.start_placeholder(&key, None, cx);
         let composer = {
             let home = key.clone();
             cx.new(|cx| ComposerState::new(placeholder, window, cx).home(home))
@@ -839,10 +844,12 @@ impl Shell {
         };
         // Its tab shows the item as it is now.
         let observe = cx.observe(&model, |_, _, cx| cx.notify());
-        // A session about it, once there is one, shows in its column.
+        // A session about it, once there is one, shows in its column; the agents, once read, are
+        // named where it starts.
         let sessions = {
             let (list, key) = (self.bridge.read(cx).sessions().clone(), key.clone());
             cx.observe_in(&list, window, move |shell, _, window, cx| {
+                shell.refresh_start_placeholder(&key, window, cx);
                 shell.show_latest(&key, window, cx);
             })
         };
@@ -1146,7 +1153,9 @@ impl Shell {
     /// Opens the form starting a session (about `about`); the session opens in a tab once it
     /// started: the item's, when it is open.
     pub fn new_session(&mut self, about: Option<&ItemKey>, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_session(about, None, None, window, cx);
+        // The agent chosen where its conversation starts, when its tab is open.
+        let agent = about.and_then(|key| self.item_tab(key).and_then(|tab| tab.start.agent.clone()));
+        self.start_session(about, None, agent, window, cx);
     }
 
     /// Opens the form starting a session (about `about`, with `agent` chosen in it: the default
@@ -1804,9 +1813,7 @@ impl Shell {
     fn render_start(&self, tab: &ItemTab, cx: &mut Context<Self>) -> ConversationStart {
         let engine = Arc::clone(self.bridge.read(cx).engine());
         let name = engine.reference(&tab.key);
-        let agent = self
-            .agent_of(tab.start.agent.as_deref(), cx)
-            .map(|agent| SharedString::from(agent.name));
+        let agent = self.start_agent_name(tab.start.agent.as_deref(), cx);
         let composer_label: SharedString = match &agent {
             Some(agent) => rust_i18n::t!("session.composer.label", agent = agent)
                 .into_owned()
@@ -1866,46 +1873,41 @@ impl Shell {
 
     /// The agent picker where item `tab`'s conversation starts: the configured agents, the one
     /// chosen (the default until the user chooses) checked; the way to Settings › Agents after
-    /// them. Without an agent installed it says so.
+    /// them. It says when the agents are being read, and when none is installed.
     fn agent_picker(&self, tab: &ItemTab, cx: &mut Context<Self>) -> DropdownMenu {
-        let agents = self.bridge.read(cx).sessions().read(cx).agents().to_vec();
-        let chosen = self.agent_of(tab.start.agent.as_deref(), cx).map(|agent| agent.id);
-        let label: SharedString = match agents.iter().find(|agent| Some(&agent.id) == chosen.as_ref()) {
-            Some(agent) if agents.iter().any(|agent| agent.installed) => agent.name.clone().into(),
-            _ => text("start.agent.none"),
-        };
-        let (shell, key) = (cx.entity().downgrade(), tab.key.clone());
+        let list = self.bridge.read(cx).sessions().clone();
+        let label = crate::sessions::start_picker_label(list.read(cx).agents(), tab.start.agent.as_deref());
+        let (shell, key, chosen) = (cx.entity().downgrade(), tab.key.clone(), tab.start.agent.clone());
         DropdownMenu::new(
             Button::new("start-agent", label)
                 .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Sm),
-            move |_, _| {
-                let menu = agents.iter().fold(Menu::new(), |menu, agent| {
-                    let said: SharedString = if agent.installed {
-                        agent.name.clone().into()
-                    } else {
-                        rust_i18n::t!("session.new.not_installed", agent = agent.name)
-                            .into_owned()
-                            .into()
-                    };
+            // The agents are read when the menu opens, not on every frame.
+            move |_, cx| {
+                let list = list.read(cx);
+                let checked = list.agent_for(chosen.as_deref()).map(|agent| agent.id.clone());
+                let menu = list.agents().iter().fold(Menu::new(), |menu, agent| {
                     let (shell, key, id) = (shell.clone(), key.clone(), agent.id.clone());
                     menu.item(
-                        MenuItem::new(said)
-                            .checked(Some(&agent.id) == chosen.as_ref())
+                        MenuItem::new(crate::sessions::agent_label(agent))
+                            .checked(Some(&agent.id) == checked.as_ref())
                             .on_click(move |_, window, cx| {
                                 let _ = shell.update(cx, |shell, cx| shell.choose_agent(&key, id.clone(), window, cx));
                             }),
                     )
                 });
-                let menu = if agents.is_empty() { menu } else { menu.separator() };
+                let menu = if list.agents().is_empty() {
+                    menu
+                } else {
+                    menu.separator()
+                };
                 let shell = shell.clone();
                 menu.item(
                     MenuItem::new(text("start.agent.settings"))
                         .icon(IconName::Settings2)
                         .on_click(move |_, window, cx| {
                             let _ = shell.update(cx, |shell, cx| {
-                                shell.show(Place::Settings, cx);
-                                shell.open_page(SettingsPage::Section(Section::Agents), window, cx);
+                                shell.show_settings_section(Section::Agents, window, cx);
                             });
                         }),
                 )

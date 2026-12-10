@@ -107,6 +107,15 @@ fn folder_name(folder: &Path) -> String {
     )
 }
 
+/// Among `agents`, `chosen` when it is one of them; otherwise the default one, or the first.
+#[must_use]
+pub fn agent_for<'a>(agents: &'a [ConfiguredAgent], chosen: Option<&str>) -> Option<&'a ConfiguredAgent> {
+    chosen
+        .and_then(|id| agents.iter().find(|agent| agent.id == id))
+        .or_else(|| agents.iter().find(|agent| agent.is_default))
+        .or_else(|| agents.first())
+}
+
 /// The sessions with agents (sub-agents' apart), most recently changed first, and the configured
 /// agents. Views observe it.
 #[derive(Debug)]
@@ -148,6 +157,13 @@ impl SessionList {
     #[must_use]
     pub fn agents(&self) -> &[ConfiguredAgent] {
         &self.agents
+    }
+
+    /// The agent a session starts with: `chosen`, when it is configured; otherwise the default
+    /// one. None until the agents are read.
+    #[must_use]
+    pub fn agent_for(&self, chosen: Option<&str>) -> Option<&ConfiguredAgent> {
+        agent_for(&self.agents, chosen)
     }
 
     /// The folder of the session changed last: where a new one starts by default.

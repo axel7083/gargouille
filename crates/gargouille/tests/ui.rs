@@ -11783,6 +11783,21 @@ fn start_agent_once_read(
     label
 }
 
+/// The placeholder of the composer `id`.
+fn placeholder_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = gpui_kit::ElementId::from(id);
+        window
+            .elements()
+            .iter()
+            .filter(|element| element.path().contains(&composer))
+            .filter_map(|element| element.placeholder().map(str::to_owned))
+            .collect()
+    })
+    .unwrap()
+}
+
 /// The labels of the menu items checked in the open menu.
 fn checked_items(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
     cx.update_window(window, |_, window, _| {
@@ -11801,6 +11816,10 @@ fn the_agent_chosen_where_a_conversation_starts_starts_it(cx: &mut TestAppContex
     let (dir, window, workspace) = open_items(&[1])(cx);
     // The default agent, preselected.
     assert_eq!(start_agent_once_read(cx, window, &workspace), "Fake");
+    assert_eq!(
+        placeholder_of(cx, window, "start-composer"),
+        ["Ask Fake about acme/widget#1"]
+    );
     let items = menu_items(cx, window, "start-agent");
     let said = labels(&items);
     assert!(said.contains(&"Fake") && said.contains(&"Plain"), "{said:?}");
@@ -11817,6 +11836,10 @@ fn the_agent_chosen_where_a_conversation_starts_starts_it(cx: &mut TestAppContex
     })
     .unwrap();
     assert_eq!(
+        placeholder_of(cx, window, "start-composer"),
+        ["Ask Plain about acme/widget#1"]
+    );
+    assert_eq!(
         {
             let _ = menu_items(cx, window, "start-agent");
             checked_items(cx, window)
@@ -11826,6 +11849,30 @@ fn the_agent_chosen_where_a_conversation_starts_starts_it(cx: &mut TestAppContex
     close_menu(cx, window);
     // The session starts with it.
     write_first_message(cx, window, "what does it fix?");
+    start_in_form(cx, window, &dir.0);
+    let key = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
+    let agent = futures::executor::block_on(engine(cx, &workspace).sessions())
+        .unwrap()
+        .into_iter()
+        .find(|summary| Some(summary.key) == key)
+        .map(|summary| summary.agent);
+    assert_eq!(agent.as_deref(), Some("plain"));
+}
+
+#[gpui_kit::test]
+fn the_margins_work_with_an_agent_starts_with_the_agent_chosen_in_the_start(cx: &mut TestAppContext) {
+    let (dir, window, workspace) = open_items(&[1])(cx);
+    assert_eq!(start_agent_once_read(cx, window, &workspace), "Fake");
+    let items = menu_items(cx, window, "start-agent");
+    choose_in_menu(cx, window, &items, "Plain");
+    wait_until(cx, window, |window, _| {
+        window.find("start-agent").label() == Some("Plain")
+    });
+    cx.update_window(window, |_, window, cx| window.click("item-work", cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("new-session-folder-input").is_some()
+    });
     start_in_form(cx, window, &dir.0);
     let key = cx.update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session());
     let agent = futures::executor::block_on(engine(cx, &workspace).sessions())

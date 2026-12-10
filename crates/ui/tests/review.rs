@@ -7,9 +7,10 @@ use std::rc::Rc;
 use gargouille_model::{FileStatus, Side};
 use gargouille_ui::samples::GITHUB_REACTIONS;
 use gargouille_ui::{
-    ChangedFile, Comment, Commit, CommitPicker, CommitSelection, FileTree, FileTreeEvent, FileTreeState, FinishReview,
-    Label, PendingComment, Reaction, ReactionCount, ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines,
-    ReviewOptions, ReviewThread, TextareaState, ThreadVisibility, Verdict,
+    ChangedFile, Comment, Commit, CommitPicker, CommitPickerLabels, CommitSelection, FileTree, FileTreeEvent,
+    FileTreeLabels, FileTreeState, FinishReview, FinishReviewLabels, Label, PendingComment, Reaction, ReactionCount,
+    ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions, ReviewThread, TextareaState,
+    ThreadVisibility, Verdict,
 };
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
@@ -42,6 +43,63 @@ fn click(cx: &mut VisualTestContext, id: ElementId) {
     cx.run_until_parked();
 }
 
+/// The file tree's words, in English.
+fn file_tree_labels() -> FileTreeLabels {
+    FileTreeLabels {
+        title: "Files".into(),
+        show_as: "Show the files as".into(),
+        list: "List".into(),
+        tree: "Tree".into(),
+        collapse_all: "Collapse all".into(),
+        expand_all: "Expand all".into(),
+        progress: "Files viewed".into(),
+        empty: "No changed files".into(),
+        empty_description: "This change touches no file.".into(),
+        file_viewed: "viewed".into(),
+        viewed: Rc::new(|viewed, count| format!("{viewed} of {count} viewed").into()),
+        comments: Rc::new(|count| match count {
+            1 => "1 comment".into(),
+            count => format!("{count} comments").into(),
+        }),
+        mark_viewed: Rc::new(|path| format!("Viewed {path}").into()),
+    }
+}
+
+/// The commit picker's words, in English.
+fn commit_labels() -> CommitPickerLabels {
+    CommitPickerLabels {
+        all: "All commits".into(),
+        since_last_review: "Since your last review".into(),
+        choose: "Or choose".into(),
+        new: "New".into(),
+        menu: "Commits to review".into(),
+        commits: Rc::new(|count| match count {
+            1 => "1 commit".into(),
+            count => format!("{count} commits").into(),
+        }),
+        some: Rc::new(|some, count| format!("{some} of {count} commits").into()),
+        one: Rc::new(|sha| format!("Commit {sha}").into()),
+    }
+}
+
+/// Finishing a review's words, in English.
+fn finish_labels() -> FinishReviewLabels {
+    FinishReviewLabels {
+        button: "Finish review".into(),
+        title: "Finish your review".into(),
+        pending: Rc::new(|count| format!("{count} pending").into()),
+        pending_list: "Pending comments".into(),
+        summary: "Summary".into(),
+        verdict: "Verdict".into(),
+        comment: "Comment".into(),
+        approve: "Approve".into(),
+        request_changes: "Request changes".into(),
+        submit: "Submit review".into(),
+        discard: "Discard".into(),
+        own_change: "Your own change: you can comment, not approve it or request changes.".into(),
+    }
+}
+
 const HARNESS: &str = "tokio/src/runtime/task/harness.rs";
 
 fn tokio() -> Vec<ChangedFile> {
@@ -65,7 +123,7 @@ impl Render for Files {
             .size_full()
             .flex()
             .flex_col()
-            .child(FileTree::new("files", &self.tree).flex_1())
+            .child(FileTree::new("files", &self.tree, file_tree_labels()).flex_1())
     }
 }
 
@@ -194,6 +252,7 @@ impl Render for Picker {
                     ),
                     Commit::new("55c00d5", "rt: use task::catch_unwind in LocalSet::schedule", "4 Dec"),
                 ],
+                commit_labels(),
             )
             .selection(self.selection.borrow().clone())
             .last_reviewed(2, "4 Dec")
@@ -250,7 +309,7 @@ impl Render for Finish {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let discarded = self.discarded.clone();
         div().size_full().child(
-            FinishReview::new("finish", &self.summary)
+            FinishReview::new("finish", &self.summary, finish_labels())
                 .pending([PendingComment::new(
                     "harness.rs:87",
                     "Could DropRef live beside RawTask?",
@@ -324,6 +383,218 @@ fn discard_closes_the_popover(cx: &mut TestAppContext) {
     assert!(cx.read(|cx| *view.read(cx).discarded.borrow()));
     assert!(!form_shown(cx), "discarded, nothing is left to finish");
     assert!(!cx.read(|cx| view.read(cx).open), "its owner is told it closed");
+}
+
+/// The three review components in another language: their words are their owner's.
+struct InFrench {
+    files: Entity<FileTreeState>,
+    summary: Entity<TextareaState>,
+}
+
+impl Render for InFrench {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let files = FileTreeLabels {
+            title: "Fichiers".into(),
+            show_as: "Afficher les fichiers en".into(),
+            list: "Liste".into(),
+            tree: "Arbre".into(),
+            collapse_all: "Tout replier".into(),
+            expand_all: "Tout déplier".into(),
+            progress: "Fichiers vus".into(),
+            empty: "Aucun fichier modifié".into(),
+            empty_description: "Ce changement ne touche aucun fichier.".into(),
+            file_viewed: "vu".into(),
+            viewed: Rc::new(|viewed, count| format!("{viewed}/{count} vus").into()),
+            comments: Rc::new(|count| match count {
+                1 => "1 remarque".into(),
+                count => format!("{count} remarques").into(),
+            }),
+            mark_viewed: Rc::new(|path| format!("{path} vu").into()),
+        };
+        let commits = CommitPickerLabels {
+            all: "Tous les commits".into(),
+            since_last_review: "Depuis votre dernière revue".into(),
+            choose: "Ou choisir".into(),
+            new: "Nouveau".into(),
+            menu: "Commits à revoir".into(),
+            commits: Rc::new(|count| match count {
+                1 => "1 commit".into(),
+                count => format!("{count} commits").into(),
+            }),
+            some: Rc::new(|some, count| format!("{some} commits parmi {count}").into()),
+            one: Rc::new(|sha| format!("Le commit {sha}").into()),
+        };
+        let finish = FinishReviewLabels {
+            button: "Terminer la revue".into(),
+            title: "Terminez votre revue".into(),
+            pending: Rc::new(|count| format!("{count} en attente").into()),
+            pending_list: "Remarques en attente".into(),
+            summary: "Résumé".into(),
+            verdict: "Avis".into(),
+            comment: "Commenter".into(),
+            approve: "Approuver".into(),
+            request_changes: "Demander des changements".into(),
+            submit: "Envoyer la revue".into(),
+            discard: "Abandonner".into(),
+            own_change: "Votre propre changement : vous pouvez seulement commenter.".into(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .child(
+                        CommitPicker::new(
+                            "commits",
+                            [
+                                Commit::new("9513c4f", "rt: release task reference", "2 Dec"),
+                                Commit::new("6df8e9d", "rt: catch waker panics", "2 Dec"),
+                                Commit::new("55c00d5", "rt: use task::catch_unwind", "4 Dec"),
+                            ],
+                            commits,
+                        )
+                        .selection(CommitSelection::Some([2].into()))
+                        .last_reviewed(1, "4 Dec"),
+                    )
+                    .child(
+                        FinishReview::new("finish", &self.summary, finish).pending([PendingComment::new(
+                            "harness.rs:87",
+                            "Could DropRef live beside RawTask?",
+                        )]),
+                    ),
+            )
+            .child(FileTree::new("files", &self.files, files).flex_1())
+    }
+}
+
+/// The English the components drew before their owner gave them words.
+const ENGLISH: &[&str] = &[
+    "Files",
+    "List",
+    "Tree",
+    "Collapse all",
+    "1 of 4 viewed",
+    "All commits",
+    "Since your last review",
+    "Or choose",
+    "New",
+    "Commit 55c00d5",
+    "Finish review · 1",
+    "Finish your review",
+    "1 pending",
+    "Summary",
+    "Comment",
+    "Approve",
+    "Request changes",
+    "Submit review",
+];
+
+/// What the window says: the texts drawn, and the names of its elements (a button's, a
+/// tab's, a radio's).
+fn painted(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let drawn = gpui_kit::base::test_support::texts(window)
+            .iter()
+            .map(|text| text.text().to_owned())
+            .collect::<Vec<_>>();
+        let named = window
+            .elements()
+            .iter()
+            .filter_map(|element| element.label().map(str::to_owned))
+            .collect::<Vec<_>>();
+        drawn.into_iter().chain(named).collect()
+    })
+}
+
+#[gpui_kit::test]
+fn the_review_components_speak_their_owners_language(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| InFrench {
+        files: cx.new(|cx| FileTreeState::new(tokio(), cx)),
+        summary: cx.new(|cx| TextareaState::new(window, cx)),
+    });
+    cx.run_until_parked();
+    let shown = painted(cx);
+    let english: Vec<_> = shown.iter().filter(|text| ENGLISH.contains(&text.as_str())).collect();
+    assert!(
+        english.is_empty(),
+        "no English in the files or the buttons: {english:?}"
+    );
+    for said in [
+        "Fichiers",
+        "Liste",
+        "Arbre",
+        "1/4 vus",
+        "Le commit 55c00d5",
+        "Terminer la revue · 1",
+    ] {
+        assert!(shown.iter().any(|text| text == said), "{said} is said");
+    }
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find_by_label("Tout replier").is_some());
+        assert!(window.try_find_by_label("Fichiers vus").is_some());
+        assert!(
+            window
+                .try_find_by_label(&format!("{HARNESS}, +10 −6, 1 remarque"))
+                .is_some(),
+            "a file's row reads its comments in the owner's words"
+        );
+        assert!(window.try_find_by_label(&format!("{HARNESS} vu")).is_some());
+        assert!(
+            window
+                .try_find_by_label("tokio/src/runtime/task/mod.rs, vu, +1 −0")
+                .is_some(),
+            "a viewed file says so in the owner's words"
+        );
+    });
+
+    click(cx, part("commits", "trigger"));
+    let menu = painted(cx);
+    for said in [
+        "Tous les commits",
+        "Depuis votre dernière revue",
+        "1 commit · 4 Dec",
+        "Ou choisir",
+        "Nouveau",
+    ] {
+        assert!(menu.iter().any(|text| text == said), "{said} is said");
+    }
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(part("commits", "menu")).label(), Some("Commits à revoir"));
+    });
+    let english: Vec<_> = menu.iter().filter(|text| ENGLISH.contains(&text.as_str())).collect();
+    assert!(english.is_empty(), "no English in the commit picker: {english:?}");
+
+    press_escape(cx);
+    click(cx, part("finish", "trigger"));
+    let form = painted(cx);
+    for said in [
+        "Terminez votre revue",
+        "1 en attente",
+        "Commenter",
+        "Approuver",
+        "Demander des changements",
+        "Envoyer la revue",
+    ] {
+        assert!(form.iter().any(|text| text == said), "{said} is said");
+    }
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find_by_label("Résumé").is_some());
+        assert!(window.try_find_by_label("Avis").is_some());
+        assert!(window.try_find_by_label("Remarques en attente").is_some());
+    });
+    let english: Vec<_> = form.iter().filter(|text| ENGLISH.contains(&text.as_str())).collect();
+    assert!(english.is_empty(), "no English in the review's form: {english:?}");
+}
+
+fn press_escape(cx: &mut VisualTestContext) {
+    gargouille_ui::test_support::press(cx, "escape");
 }
 
 const THUMBS_UP: Reaction = GITHUB_REACTIONS[0];

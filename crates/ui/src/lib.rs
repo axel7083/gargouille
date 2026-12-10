@@ -69,7 +69,8 @@ pub use overlays::{
     open_sheet, push_notification,
 };
 pub use review::{
-    ChangedFile, Commit, CommitPicker, CommitSelection, FileTree, FileTreeEvent, FileTreeMode, FileTreeState,
-    FinishReview, PendingComment, PointPicker, Reaction, ReactionCount, Reactions, ReviewDiff, ReviewDiffState,
-    ReviewFile, ReviewLine, ReviewLines, ReviewOptions, ReviewThread, ThreadVisibility, Verdict,
+    ChangedFile, Commit, CommitPicker, CommitPickerLabels, CommitSelection, FileTree, FileTreeEvent, FileTreeLabels,
+    FileTreeMode, FileTreeState, FinishReview, FinishReviewLabels, PendingComment, PointPicker, Reaction,
+    ReactionCount, Reactions, ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions,
+    ReviewThread, ThreadVisibility, Verdict,
 };

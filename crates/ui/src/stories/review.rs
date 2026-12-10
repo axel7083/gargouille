@@ -11,8 +11,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Window, div};
 
 use super::Story;
-use super::commit_picker::tokio_commits;
+use super::commit_picker::{commit_picker_labels, tokio_commits};
 use super::fake::{column, tool};
+use super::file_tree::file_tree_labels;
+use super::finish_review::finish_review_labels;
 use super::frame::{frame, panel};
 use super::review_diff::{tokio_diff, tokio_review_diff};
 use super::tokio_8870::{HARNESS, tokio_files};
@@ -76,7 +78,7 @@ fn finish(open: bool, window: &mut Window, cx: &mut App) -> FinishReview {
             .placeholder("Leave a summary (optional)")
             .rows(3)
     });
-    FinishReview::new("finish", &summary)
+    FinishReview::new("finish", &summary, finish_review_labels())
         .pending([PendingComment::new(
             "harness.rs:87",
             "Could DropRef live beside RawTask, so that wake_by_ref can use the same guard?",
@@ -99,7 +101,7 @@ fn review_tab(commits_open: bool, window: &mut Window, cx: &mut App) -> AnyEleme
         files
     });
     let theme = cx.theme().clone();
-    let commits = CommitPicker::new("commits", tokio_commits())
+    let commits = CommitPicker::new("commits", tokio_commits(), commit_picker_labels())
         .last_reviewed(2, "4 Dec")
         .on_change(|_, _, _| {})
         .default_open(commits_open);
@@ -131,7 +133,7 @@ fn review_tab(commits_open: bool, window: &mut Window, cx: &mut App) -> AnyEleme
                         .p(Space::Md)
                         .border_r_1()
                         .border_color(theme.border)
-                        .child(FileTree::new("files", &files).flex_1()),
+                        .child(FileTree::new("files", &files, file_tree_labels()).flex_1()),
                 )
                 .child(div().flex_1().min_w_0().h_full().child(diff)),
         );

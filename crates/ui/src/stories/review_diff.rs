@@ -356,7 +356,7 @@ fn review_threads_menu(window: &mut Window, cx: &mut App) -> AnyElement {
         .justify_end()
         .gap(Space::Sm)
         .child(
-            FinishReview::new("menu-finish", &summary)
+            FinishReview::new("menu-finish", &summary, super::finish_review::finish_review_labels())
                 .pending([PendingComment::new(
                     "harness.rs:87",
                     "Could DropRef live beside RawTask, so that wake_by_ref can use the same guard?",

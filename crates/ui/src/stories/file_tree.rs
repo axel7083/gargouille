@@ -6,12 +6,14 @@
     reason = "a story's canvas is a fixed size, not part of the interface"
 )]
 
+use std::rc::Rc;
+
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Window, div, rems, size};
 
 use super::Story;
 use super::tokio_8870::{HARNESS, tokio_files};
-use crate::{ChangedFile, FileTree, FileTreeMode, FileTreeState};
+use crate::{ChangedFile, FileTree, FileTreeLabels, FileTreeMode, FileTreeState};
 
 /// This project from its first commit to the one these stories were written on, as
 /// `git diff --numstat`: 802 files.
@@ -40,6 +42,28 @@ pub(super) fn stories() -> Vec<Story> {
     ]
 }
 
+/// The tree's words, in English.
+pub(super) fn file_tree_labels() -> FileTreeLabels {
+    FileTreeLabels {
+        title: "Files".into(),
+        show_as: "Show the files as".into(),
+        list: "List".into(),
+        tree: "Tree".into(),
+        collapse_all: "Collapse all".into(),
+        expand_all: "Expand all".into(),
+        progress: "Files viewed".into(),
+        empty: "No changed files".into(),
+        empty_description: "This change touches no file.".into(),
+        file_viewed: "viewed".into(),
+        viewed: Rc::new(|viewed, count| format!("{viewed} of {count} viewed").into()),
+        comments: Rc::new(|count| match count {
+            1 => "1 comment".into(),
+            count => format!("{count} comments").into(),
+        }),
+        mark_viewed: Rc::new(|path| format!("Viewed {path}").into()),
+    }
+}
+
 fn file_tree(key: &'static str, mode: FileTreeMode, collapsed: bool, window: &mut Window, cx: &mut App) -> AnyElement {
     let state = window.use_keyed_state(key, cx, move |_, cx| {
         let mut state = FileTreeState::new(tokio_files(), cx).with_mode(mode);
@@ -54,7 +78,7 @@ fn file_tree(key: &'static str, mode: FileTreeMode, collapsed: bool, window: &mu
         .size_full()
         .flex()
         .flex_col()
-        .child(FileTree::new(key, &state).flex_1())
+        .child(FileTree::new(key, &state, file_tree_labels()).flex_1())
         .into_any_element()
 }
 
@@ -86,7 +110,17 @@ fn file_tree_many(window: &mut Window, cx: &mut App) -> AnyElement {
         .size_full()
         .flex()
         .flex_col()
-        .child(FileTree::new("ft-many", &state).title("Changes").flex_1())
+        .child(
+            FileTree::new(
+                "ft-many",
+                &state,
+                FileTreeLabels {
+                    title: "Changes".into(),
+                    ..file_tree_labels()
+                },
+            )
+            .flex_1(),
+        )
         .into_any_element()
 }
 
@@ -98,7 +132,7 @@ fn file_tree_narrow(window: &mut Window, cx: &mut App) -> AnyElement {
         .size_full()
         .flex()
         .flex_col()
-        .child(FileTree::new("ft-narrow", &state).flex_1())
+        .child(FileTree::new("ft-narrow", &state, file_tree_labels()).flex_1())
         .into_any_element()
 }
 
@@ -108,6 +142,6 @@ fn file_tree_empty(window: &mut Window, cx: &mut App) -> AnyElement {
         .size_full()
         .flex()
         .flex_col()
-        .child(FileTree::new("ft-empty", &state).flex_1())
+        .child(FileTree::new("ft-empty", &state, file_tree_labels()).flex_1())
         .into_any_element()
 }

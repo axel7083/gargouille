@@ -13,10 +13,10 @@ use std::sync::Arc;
 
 use gpui_kit::{ElementId, SharedString};
 
-pub use commits::{Commit, CommitPicker, CommitSelection, PointPicker};
+pub use commits::{Commit, CommitPicker, CommitPickerLabels, CommitSelection, PointPicker};
 pub use diff::{ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines};
-pub use file_tree::{ChangedFile, FileTree, FileTreeEvent, FileTreeMode, FileTreeState};
-pub use finish::{FinishReview, PendingComment, Verdict};
+pub use file_tree::{ChangedFile, FileTree, FileTreeEvent, FileTreeLabels, FileTreeMode, FileTreeState};
+pub use finish::{FinishReview, FinishReviewLabels, PendingComment, Verdict};
 pub use gargouille_model::Reaction;
 pub use options::{ReviewOptions, ThreadVisibility};
 pub use reactions::{ReactionCount, Reactions};

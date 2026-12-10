@@ -6,12 +6,14 @@
     reason = "a story's canvas is a fixed size, not part of the interface"
 )]
 
+use std::rc::Rc;
+
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Window, div, rems, size};
 
 use super::Story;
 use crate::tokens::Width;
-use crate::{FinishReview, PendingComment, TextareaState, Verdict};
+use crate::{FinishReview, FinishReviewLabels, PendingComment, TextareaState, Verdict};
 
 pub(super) fn stories() -> Vec<Story> {
     let story = |name, height: f32, render| Story {
@@ -34,6 +36,24 @@ pub(super) fn stories() -> Vec<Story> {
             finish_review("fr-sending", Finish::Submitting, window, cx)
         }),
     ]
+}
+
+/// Finishing a review's words, in English.
+pub(super) fn finish_review_labels() -> FinishReviewLabels {
+    FinishReviewLabels {
+        button: "Finish review".into(),
+        title: "Finish your review".into(),
+        pending: Rc::new(|count| format!("{count} pending").into()),
+        pending_list: "Pending comments".into(),
+        summary: "Summary".into(),
+        verdict: "Verdict".into(),
+        comment: "Comment".into(),
+        approve: "Approve".into(),
+        request_changes: "Request changes".into(),
+        submit: "Submit review".into(),
+        discard: "Discard".into(),
+        own_change: "Your own change: you can comment, not approve it or request changes.".into(),
+    }
 }
 
 /// A toolbar's end: what opens there stays in the window.
@@ -65,7 +85,7 @@ fn finish_review(id: &'static str, finish: Finish, window: &mut Window, cx: &mut
     };
     at_end(
         div().w(Width::Margin).flex().justify_end().child(
-            FinishReview::new(id, &summary)
+            FinishReview::new(id, &summary, finish_review_labels())
                 .pending(pending)
                 .verdict(match finish {
                     Finish::Pending | Finish::Submitting => Verdict::Approve,

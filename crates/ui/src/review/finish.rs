@@ -36,18 +36,57 @@ pub enum Verdict {
 impl Verdict {
     const ALL: [Self; 3] = [Self::Comment, Self::Approve, Self::RequestChanges];
 
-    /// What it reads.
+    /// What it reads, in `labels`' words.
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub fn label(self, labels: &FinishReviewLabels) -> SharedString {
         match self {
-            Self::Comment => "Comment",
-            Self::Approve => "Approve",
-            Self::RequestChanges => "Request changes",
+            Self::Comment => labels.comment.clone(),
+            Self::Approve => labels.approve.clone(),
+            Self::RequestChanges => labels.request_changes.clone(),
         }
     }
 
     fn index(self) -> usize {
         Self::ALL.iter().position(|verdict| *verdict == self).unwrap_or(0)
+    }
+}
+
+/// The words of a [`FinishReview`], translated by its owner: counts too, so each language says
+/// them its own way.
+#[derive(Clone)]
+pub struct FinishReviewLabels {
+    /// Its button: "Finish review".
+    pub button: SharedString,
+    /// The popover's title, and the form's name: "Finish your review".
+    pub title: SharedString,
+    /// How many comments wait to be sent: "1 pending".
+    pub pending: Rc<dyn Fn(usize) -> SharedString>,
+    /// The list of those comments: "Pending comments".
+    pub pending_list: SharedString,
+    /// The summary's name: "Summary".
+    pub summary: SharedString,
+    /// The verdicts' name: "Verdict".
+    pub verdict: SharedString,
+    /// [`Verdict::Comment`]: "Comment".
+    pub comment: SharedString,
+    /// [`Verdict::Approve`]: "Approve".
+    pub approve: SharedString,
+    /// [`Verdict::RequestChanges`]: "Request changes".
+    pub request_changes: SharedString,
+    /// "Submit review".
+    pub submit: SharedString,
+    /// "Discard".
+    pub discard: SharedString,
+    /// On your own change, in place of the verdicts: "Your own change: you can comment, not
+    /// approve it or request changes."
+    pub own_change: SharedString,
+}
+
+impl std::fmt::Debug for FinishReviewLabels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FinishReviewLabels")
+            .field("button", &self.button)
+            .finish_non_exhaustive()
     }
 }
 
@@ -84,6 +123,7 @@ impl PendingComment {
 pub struct FinishReview {
     id: ElementId,
     summary: Entity<TextareaState>,
+    labels: FinishReviewLabels,
     pending: Rc<Vec<PendingComment>>,
     verdict: Verdict,
     own: bool,
@@ -97,11 +137,12 @@ pub struct FinishReview {
 }
 
 impl FinishReview {
-    /// A review whose summary is typed in `summary`.
-    pub fn new(id: impl Into<ElementId>, summary: &Entity<TextareaState>) -> Self {
+    /// A review whose summary is typed in `summary`, in `labels`' words.
+    pub fn new(id: impl Into<ElementId>, summary: &Entity<TextareaState>, labels: FinishReviewLabels) -> Self {
         Self {
             id: id.into(),
             summary: summary.clone(),
+            labels,
             pending: Rc::default(),
             verdict: Verdict::Comment,
             own: false,
@@ -203,7 +244,7 @@ fn can_submit(verdict: Verdict, pending: usize, summary: &str) -> bool {
 }
 
 /// The comments to send, one line each: where, and how they start.
-fn pending_list(id: &ElementId, pending: &[PendingComment], cx: &App) -> gpui_kit::AnyElement {
+fn pending_list(id: &ElementId, pending: &[PendingComment], name: SharedString, cx: &App) -> gpui_kit::AnyElement {
     let rows = pending.iter().enumerate().map(|(at, comment)| {
         div()
             .id(child(id, format!("pending-{at}")))
@@ -237,7 +278,7 @@ fn pending_list(id: &ElementId, pending: &[PendingComment], cx: &App) -> gpui_ki
         .id(child(id, "pending"))
         .test_support()
         .role(Role::List)
-        .aria_label("Pending comments")
+        .aria_label(name)
         .flex()
         .flex_col()
         .gap(Space::Xxs)
@@ -254,13 +295,14 @@ fn form(review: &FinishReview, dismiss: &PopoverDismiss, cx: &App) -> gpui_kit::
     let verdict = if review.own { Verdict::Comment } else { review.verdict };
     let summary_text = review.summary.read(cx).value();
     let ready = can_submit(verdict, count, &summary_text) && !review.submitting;
-    let pending = pending_list(id, &review.pending, cx);
+    let labels = &review.labels;
+    let pending = pending_list(id, &review.pending, labels.pending_list.clone(), cx);
     let radios = {
         let handler = review.on_verdict.clone();
-        RadioGroup::new(child(id, "verdict"), "Verdict")
-            .option("Comment")
-            .option("Approve")
-            .option("Request changes")
+        RadioGroup::new(child(id, "verdict"), labels.verdict.clone())
+            .option(Verdict::Comment.label(labels))
+            .option(Verdict::Approve.label(labels))
+            .option(Verdict::RequestChanges.label(labels))
             .selected(Some(verdict.index()))
             .disabled(review.submitting)
             .on_change(move |index, window, cx| {
@@ -271,7 +313,7 @@ fn form(review: &FinishReview, dismiss: &PopoverDismiss, cx: &App) -> gpui_kit::
     };
     let submit = {
         let handler = review.on_submit.clone();
-        Button::new(child(id, "submit"), "Submit review")
+        Button::new(child(id, "submit"), labels.submit.clone())
             .variant(ButtonVariant::Primary)
             .size(ControlSize::Sm)
             .disabled(!ready)
@@ -284,7 +326,7 @@ fn form(review: &FinishReview, dismiss: &PopoverDismiss, cx: &App) -> gpui_kit::
     };
     let discard = review.on_discard.clone().map(|handler| {
         let dismiss = dismiss.clone();
-        Button::new(child(id, "discard"), "Discard")
+        Button::new(child(id, "discard"), labels.discard.clone())
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm)
             .disabled(review.submitting)
@@ -297,7 +339,7 @@ fn form(review: &FinishReview, dismiss: &PopoverDismiss, cx: &App) -> gpui_kit::
         .id(child(id, "form"))
         .test_support()
         .role(Role::Form)
-        .aria_label("Finish your review")
+        .aria_label(labels.title.clone())
         .w(Width::Margin)
         .flex()
         .flex_col()
@@ -308,26 +350,26 @@ fn form(review: &FinishReview, dismiss: &PopoverDismiss, cx: &App) -> gpui_kit::
                 .items_center()
                 .gap(Space::Sm)
                 .child(
-                    Label::new("Finish your review")
+                    Label::new(labels.title.clone())
                         .id(child(id, "title"))
                         .font_weight(FontWeight::MEDIUM)
                         .flex_1(),
                 )
                 .when(count > 0, |head| {
                     head.child(
-                        Tag::new(child(id, "count"), format!("{count} pending"))
+                        Tag::new(child(id, "count"), (labels.pending)(count))
                             .variant(TagVariant::Warning)
                             .size(ControlSize::Sm),
                     )
                 }),
         )
         .when(count > 0, |form| form.child(pending))
-        .child(Textarea::new(child(id, "summary"), &review.summary, "Summary").disabled(review.submitting))
+        .child(Textarea::new(child(id, "summary"), &review.summary, labels.summary.clone()).disabled(review.submitting))
         // On your own change there is no verdict to give: it is a comment.
         .when(!review.own, |form| form.child(radios))
         .when(review.own, |form| {
             form.child(
-                Label::secondary("Your own change: you can comment, not approve it or request changes.")
+                Label::secondary(labels.own_change.clone())
                     .id(child(id, "own"))
                     .typography(Typography::Sm),
             )
@@ -346,10 +388,10 @@ fn form(review: &FinishReview, dismiss: &PopoverDismiss, cx: &App) -> gpui_kit::
 impl RenderOnce for FinishReview {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let count = self.pending.len();
-        let label = if count == 0 {
-            "Finish review".to_owned()
+        let label: SharedString = if count == 0 {
+            self.labels.button.clone()
         } else {
-            format!("Finish review · {count}")
+            format!("{} · {count}", self.labels.button).into()
         };
         let trigger = Button::new(child(&self.id, "trigger"), label)
             .variant(ButtonVariant::Primary)

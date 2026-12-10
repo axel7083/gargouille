@@ -1,7 +1,9 @@
 //! Background work of the fake agent over ACP v2 (`v2.rs`): prompts only v2 has words for, never
 //! passed on to the v1 agent. Each session that started some reports its `background` list on
 //! every state from then on (but `background-forget`, which leaves it out, as an agent must not):
-//! - `background-tool`: tool call `watch-<n>` in progress, cancellable, listed, then paused;
+//! - `background-tool [<file>]`: tool call `watch-<n>` in progress, cancellable, listed, then
+//!   paused; given `<file>`, a cancel of it is held (neither answered nor confirmed) until
+//!   `<file>` exists (the client says when), then refused `-32602` if it reads `refuse`;
 //! - `background-terminal`: tool call `bash-<n>` showing terminal `term-<n>` (`npm run dev`,
 //!   cancellable), its output in two chunks splitting a character, the tool call completed (the
 //!   process handed off), the terminal listed;
@@ -56,6 +58,8 @@ pub(super) struct Background {
     tool_calls: BTreeMap<String, bool>,
     /// The terminals listed, and whether each may be stopped.
     terminals: BTreeMap<String, bool>,
+    /// The items whose cancel waits for a file to exist (`background-tool <file>`).
+    held: BTreeMap<String, PathBuf>,
     /// The last number given to an item.
     next: u64,
 }
@@ -150,6 +154,9 @@ impl Background {
                 })));
                 self.list(tool_item(&id));
                 self.tool_calls.insert(id.clone(), true);
+                if !argument.is_empty() {
+                    self.held.insert(id.clone(), PathBuf::from(argument));
+                }
                 played.updates.push(at(self.stamp(state("running", &json!({})))));
                 played.updates.push(at(json!({
                     "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "paused",
@@ -365,6 +372,11 @@ impl Background {
             _ => return None,
         }
         Some(played)
+    }
+
+    /// The file a cancel of item `id` waits for, if it is held.
+    pub(super) fn held(&self, id: &str) -> Option<PathBuf> {
+        self.held.get(id).cloned()
     }
 
     /// `tool_call/cancel` of tool call `id`: the confirmation and the list again (in `state`),

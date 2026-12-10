@@ -8667,6 +8667,92 @@ fn stop_clicked_twice_cancels_once(cx: &mut TestAppContext) {
     );
 }
 
+/// Stop of `row` as drawn: its label, whether it is disabled, and the row's description.
+fn stop_of(cx: &mut TestAppContext, window: AnyWindowHandle, row: &'static str) -> (String, bool, Option<String>) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let stop = window.find(child(row, "stop"));
+        let described = window.find(row).description().map(ToOwned::to_owned);
+        (
+            stop.label().unwrap_or_default().to_owned(),
+            stop.disabled() == Some(true),
+            described,
+        )
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_stop_on_its_way_is_busy_until_it_is_done(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &["--protocol", "2"]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let go = dir.0.join("go");
+
+    // The agent holds the cancel until `go` exists.
+    send(
+        cx,
+        window,
+        &workspace,
+        key,
+        &format!("background-tool {}", go.display()),
+    );
+    assert_eq!(background_item(cx, window, "background-tool-watch-1"), "Watch the logs");
+    assert_eq!(
+        stop_of(cx, window, "background-tool-watch-1"),
+        ("Stop".to_owned(), false, None)
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.click(child("background-tool-watch-1", "stop"), cx);
+    })
+    .unwrap();
+    assert_eq!(
+        stop_of(cx, window, "background-tool-watch-1"),
+        ("Stopping…".to_owned(), true, Some("Stopping…".to_owned())),
+        "busy while its cancel is on its way"
+    );
+
+    std::fs::write(&go, "go").unwrap();
+    wait_until(cx, window, |window, _| window.try_find("session-background").is_none());
+    assert!(!shown(cx, window, "session-background-problem"));
+}
+
+#[gpui_kit::test]
+fn a_refused_stop_is_offered_again(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &["--protocol", "2"]);
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find("inbox-empty").is_some());
+    let key = start_from_the_form(cx, window, &workspace, &dir.0);
+    let go = dir.0.join("go");
+
+    send(
+        cx,
+        window,
+        &workspace,
+        key,
+        &format!("background-tool {}", go.display()),
+    );
+    assert_eq!(background_item(cx, window, "background-tool-watch-1"), "Watch the logs");
+    cx.update_window(window, |_, window, cx| {
+        window.click(child("background-tool-watch-1", "stop"), cx);
+    })
+    .unwrap();
+    assert!(stop_of(cx, window, "background-tool-watch-1").1, "busy");
+
+    std::fs::write(&go, "refuse").unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("session-background-problem").is_some()
+    });
+    assert_eq!(
+        stop_of(cx, window, "background-tool-watch-1"),
+        ("Stop".to_owned(), false, None),
+        "the refusal said, Stop is offered again"
+    );
+}
+
 #[gpui_kit::test]
 fn an_acp_v1_agent_shows_no_background_work(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

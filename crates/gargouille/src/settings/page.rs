@@ -30,6 +30,8 @@ pub struct SettingsPageView {
     _settings: Subscription,
     /// The Notifications page follows what runs: its settings, what the desktop allows.
     _background: Option<Subscription>,
+    /// The AI providers' page: the select of the briefs' model.
+    pub(super) model_select: Option<super::providers_page::ModelSelect>,
 }
 
 impl std::fmt::Debug for SettingsPageView {
@@ -42,18 +44,27 @@ impl std::fmt::Debug for SettingsPageView {
 
 impl SettingsPageView {
     /// The page `page` of `settings`; its rows open other pages through `open`.
-    pub fn new(settings: Entity<Settings>, page: SettingsPage, open: OpenPage, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        settings: Entity<Settings>,
+        page: SettingsPage,
+        open: OpenPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let observe = cx.observe(&settings, |_, _, cx| cx.notify());
         let background = (page == SettingsPage::Section(Section::Notifications))
             .then(|| crate::background::Background::global(cx))
             .flatten()
             .map(|background| cx.observe(&background, |_, _, cx| cx.notify()));
+        let model_select = (page == SettingsPage::Section(Section::Providers))
+            .then(|| super::providers_page::ModelSelect::new(&settings, window, cx));
         Self {
             settings,
             page,
             open,
             _settings: observe,
             _background: background,
+            model_select,
         }
     }
 }

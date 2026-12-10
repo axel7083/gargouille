@@ -128,6 +128,10 @@ pub enum Entity {
     /// A pull or merge request's review: the line comments the user is writing on it, the files
     /// they marked viewed (key: its item key).
     Review,
+    /// The models of Gargouille's own calls (`providers.toml`'s `[models]`): whether items are
+    /// briefed by a model. Never recorded by the store (it is a file): published by the engine
+    /// once the file is written, so that what follows it (the inbox's sorting) reads it again.
+    Models,
 }
 
 impl Entity {
@@ -142,6 +146,7 @@ impl Entity {
             Self::Transcript => "transcript",
             Self::Snapshot => "snapshot",
             Self::Review => "review",
+            Self::Models => "models",
         }
     }
 
@@ -156,6 +161,7 @@ impl Entity {
             Self::Transcript,
             Self::Snapshot,
             Self::Review,
+            Self::Models,
         ]
         .into_iter()
         .find(|entity| entity.as_str() == text)

@@ -488,6 +488,87 @@ fn briefs_are_on_with_a_brief_model() {
 }
 
 #[test]
+fn a_model_chosen_briefs_at_once_and_none_stops_it() {
+    let dir = TempDir::new();
+    providers(&dir, "");
+    let provider = Arc::new(Provider::default());
+    provider.anthropic.on(
+        Method::Post,
+        "/v1/messages",
+        answer(&written("Checks failed on a renamed task", "needs_you", &json!([]))),
+    );
+    let engine = start(&dir, &script(&[1], failed()), &provider);
+    sync(&engine);
+    assert_eq!(row(&engine, 1).brief.unwrap().written, None, "the rules only");
+    let mut changes = engine.changes();
+
+    let chosen = crate::ModelChoice {
+        provider: "company".into(),
+        model: "claude-haiku-5-5".into(),
+        form: Some(crate::ApiForm::Anthropic),
+        max_tokens: None,
+    };
+    block_on(engine.set_model(None, Some(chosen.clone()))).unwrap();
+    assert_eq!(block_on(engine.models()).unwrap().default, Some(chosen));
+    let text = std::fs::read_to_string(dir.0.join("providers.toml")).unwrap();
+    assert!(
+        text.contains(
+            "[models]\ndefault = { provider = \"company\", model = \"claude-haiku-5-5\", form = \"anthropic\" }"
+        ),
+        "{text}"
+    );
+    assert!(block_on(engine.briefs_on()).unwrap());
+    // Told, so that what follows the briefs reads them again; and briefed without a sync.
+    let told = changes.try_recv().unwrap();
+    assert_eq!(told.changes[0].entity, crate::Changed::Models);
+    super::eventually(|| row(&engine, 1).brief.unwrap().written.is_some());
+    assert_eq!(provider.anthropic.sent().len(), 1);
+
+    block_on(engine.set_model(None, None)).unwrap();
+    assert!(!block_on(engine.briefs_on()).unwrap());
+    let text = std::fs::read_to_string(dir.0.join("providers.toml")).unwrap();
+    assert!(!text.contains("[models]"), "{text}");
+    // Rules only again: the model's brief is replaced.
+    super::eventually(|| row(&engine, 1).brief.unwrap().written.is_none());
+
+    let unknown = crate::ModelChoice {
+        provider: "gone".into(),
+        model: "m".into(),
+        form: None,
+        max_tokens: None,
+    };
+    assert!(matches!(
+        block_on(engine.set_model(Some(crate::Role::Brief), Some(unknown))),
+        Err(crate::Error::UnknownProvider(id)) if id == "gone"
+    ));
+}
+
+#[test]
+fn removing_a_provider_tells_the_models_changed_only_when_it_had_one() {
+    let dir = TempDir::new();
+    providers(
+        &dir,
+        "[[provider]]\nid = \"other\"\nname = \"Other\"\nurl = \"http://localhost:11434\"\n\n[models]\nbrief = { provider = \"company\", model = \"claude-haiku-5-5\" }\n",
+    );
+    let engine = start(&dir, &script(&[1], failed()), &Arc::new(Provider::default()));
+    let mut changes = engine.changes();
+    let models_told = |changes: &mut tokio::sync::broadcast::Receiver<crate::Commit>| {
+        std::iter::from_fn(|| changes.try_recv().ok()).any(|commit| {
+            commit
+                .changes
+                .iter()
+                .any(|change| change.entity == crate::Changed::Models)
+        })
+    };
+
+    block_on(engine.remove_provider("other".into())).unwrap();
+    assert!(!models_told(&mut changes), "no model named it: nothing to brief again");
+    block_on(engine.remove_provider("company".into())).unwrap();
+    assert!(models_told(&mut changes), "its model went with it");
+    assert!(!block_on(engine.briefs_on()).unwrap());
+}
+
+#[test]
 fn moving_an_item_elsewhere_than_its_brief_says_corrects_it_and_holds() {
     let dir = TempDir::new();
     providers(&dir, MODELS);

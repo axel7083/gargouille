@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 
 use gargouille_llm::{
-    ApiKey, NewProvider, ProviderConfig, ProviderTest, ProvidersConfig, ProvidersFile, account, probe,
+    ApiKey, ModelChoice, NewProvider, ProviderConfig, ProviderTest, ProvidersConfig, ProvidersFile, Role, account,
+    probe,
 };
 
 use crate::{Error, Result, Shared};
@@ -64,11 +65,19 @@ async fn changed(
     shared: &Shared,
     change: impl FnOnce(&mut ProvidersFile, &ProvidersConfig) -> Result<()> + Send + 'static,
 ) -> Result<ProvidersFile> {
+    Ok(changed_saying(shared, change).await?.0)
+}
+
+/// [`changed`], with what `change` says.
+async fn changed_saying<T: Send + 'static>(
+    shared: &Shared,
+    change: impl FnOnce(&mut ProvidersFile, &ProvidersConfig) -> Result<T> + Send + 'static,
+) -> Result<(ProvidersFile, T)> {
     file(shared, move |path| {
         let mut file = ProvidersFile::open(&path)?;
         let before = file.config()?;
-        change(&mut file, &before)?;
-        Ok(file)
+        let said = change(&mut file, &before)?;
+        Ok((file, said))
     })
     .await
 }
@@ -168,15 +177,45 @@ pub(crate) async fn remove(shared: Arc<Shared>, id: String) -> Result<()> {
     }
     let _changing = shared.providers_lock.lock().await;
     let removed = id.clone();
-    let changed = changed(&shared, move |file, before| {
+    let (changed, models_named) = changed_saying(&shared, move |file, before| {
         known(before, &removed)?;
         Ok(file.remove_provider(&removed)?)
     })
     .await?;
     bump(&shared, &id);
     save(&shared, changed).await?;
+    if models_named {
+        // Its models went with it: the briefs follow.
+        models_changed(&shared).await;
+    }
     // Nothing is left in the keychain for a provider that is gone.
     shared.tokens.remove(&account(&id)).await
+}
+
+pub(crate) async fn set_model(shared: Arc<Shared>, role: Option<Role>, choice: Option<ModelChoice>) -> Result<()> {
+    let _changing = shared.providers_lock.lock().await;
+    let changed = changed(&shared, move |file, before| {
+        if let Some(choice) = &choice {
+            known(before, &choice.provider)?;
+        }
+        Ok(file.set_model(role, choice.as_ref())?)
+    })
+    .await?;
+    save(&shared, changed).await?;
+    models_changed(&shared).await;
+    Ok(())
+}
+
+/// `[models]` changed: the briefs are written again with the model now chosen (or by the rules
+/// alone), and the frontends told ([`crate::Changed::Models`]; nothing is recorded: it is a
+/// file).
+async fn models_changed(shared: &Arc<Shared>) {
+    // A round of its own, whether the feeds are read in the background or not.
+    let briefing = Arc::clone(shared);
+    tokio::spawn(async move { crate::briefs::round(&briefing).await });
+    shared
+        .publish_unrecorded(gargouille_store::Entity::Models, String::new())
+        .await;
 }
 
 pub(crate) async fn test(shared: Arc<Shared>, id: String) -> Result<ProviderTest> {

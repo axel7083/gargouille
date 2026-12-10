@@ -73,22 +73,22 @@ impl Stopped {
     }
 
     /// Opens settings page `page` in a tab, or brings its tab forward when it is open.
-    pub fn open_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+    pub fn open_page(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.tabs.find(|tab| *tab.page() == page) {
             self.tabs.activate(index);
         } else {
             let open = self.opener(cx);
-            let tab = SettingsTab::new(&self.settings, page, open, cx);
+            let tab = SettingsTab::new(&self.settings, page, open, window, cx);
             self.tabs.push(tab);
         }
         cx.notify();
     }
 
     /// Shows the Settings place; the Connections open in a tab when no settings page is.
-    pub fn show_settings(&mut self, cx: &mut Context<Self>) {
+    pub fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.showing = true;
         if self.tabs.is_empty() {
-            self.open_page(SettingsPage::Section(Section::Connections), cx);
+            self.open_page(SettingsPage::Section(Section::Connections), window, cx);
         }
         cx.notify();
     }

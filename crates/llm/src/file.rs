@@ -3,10 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value, value};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value, value};
 
 use crate::config::{PROVIDERS_VERSION, ProvidersConfig};
-use crate::{ApiForm, Error, Result, normalize_url};
+use crate::{ApiForm, Error, ModelChoice, Result, Role, normalize_url};
 
 /// A provider to add, or what one becomes when edited (its id names it).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,12 +124,12 @@ impl ProvidersFile {
         self.change(id, |table| set(table, "forms", forms(found).into()))
     }
 
-    /// Removes provider `id`.
+    /// Removes provider `id`, and the models of `[models]` naming it; whether there were any.
     ///
     /// # Errors
     ///
     /// When there is no such provider.
-    pub fn remove_provider(&mut self, id: &str) -> Result<()> {
+    pub fn remove_provider(&mut self, id: &str) -> Result<bool> {
         let mut changed = self.document.clone();
         let Some(Item::ArrayOfTables(tables)) = changed.get_mut("provider") else {
             return Err(Error::Config(format!("providers.toml has no provider {id:?}")));
@@ -141,6 +141,76 @@ impl ProvidersFile {
             return Err(Error::Config(format!("providers.toml has no provider {id:?}")));
         };
         tables.remove(index);
+        // Its models go with it: a provider added later under its id does not take them on.
+        let mut models_named = false;
+        if let Some(models) = changed.get_mut("models").and_then(Item::as_table_like_mut) {
+            let named: Vec<String> = models
+                .iter()
+                .filter(|(_, entry)| {
+                    entry
+                        .as_table_like()
+                        .and_then(|entry| entry.get("provider"))
+                        .and_then(Item::as_str)
+                        == Some(id)
+                })
+                .map(|(name, _)| name.to_owned())
+                .collect();
+            models_named = !named.is_empty();
+            for name in named {
+                models.remove(&name);
+            }
+            if models.is_empty() {
+                changed.remove("models");
+            }
+        }
+        self.replace(changed)?;
+        Ok(models_named)
+    }
+
+    /// Sets the model of `role` (none: the default) in `[models]` to `choice`, or removes it
+    /// (none). Its other entries, and what the user wrote around them, stay; the table goes once
+    /// it is empty.
+    ///
+    /// # Errors
+    ///
+    /// When `choice` names no model, or `[models]` is not a table. A provider the file does not
+    /// have is the caller's to refuse (the file would load, that model's calls off).
+    pub fn set_model(&mut self, role: Option<Role>, choice: Option<&ModelChoice>) -> Result<()> {
+        let name = role.map_or("default", Role::as_str);
+        let not_a_table = || Error::Config("providers.toml: `models` is a table: [models]".to_owned());
+        let mut changed = self.document.clone();
+        let Some(choice) = choice else {
+            if let Some(models) = changed.get_mut("models") {
+                let models = models.as_table_like_mut().ok_or_else(not_a_table)?;
+                models.remove(name);
+                if models.is_empty() {
+                    changed.remove("models");
+                }
+            }
+            return self.replace(changed);
+        };
+        if choice.model.trim().is_empty() {
+            return Err(Error::Config(format!("providers.toml: models.{name}: no model")));
+        }
+        let mut entry = InlineTable::new();
+        entry.insert("provider", choice.provider.as_str().into());
+        entry.insert("model", choice.model.as_str().into());
+        if let Some(form) = choice.form {
+            entry.insert("form", form.as_str().into());
+        }
+        if let Some(tokens) = choice.max_tokens {
+            entry.insert("max_tokens", i64::from(tokens).into());
+        }
+        let models = changed
+            .entry("models")
+            .or_insert_with(|| Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or_else(not_a_table)?;
+        let mut new = Value::InlineTable(entry);
+        if let Some(old) = models.get(name).and_then(Item::as_value) {
+            *new.decor_mut() = old.decor().clone();
+        }
+        models.insert(name, Item::Value(new));
         self.replace(changed)
     }
 
@@ -329,10 +399,123 @@ mod tests {
         file.add_provider(&company()).unwrap();
         file.set_forms("company", &[ApiForm::Anthropic]).unwrap();
         assert_eq!(file.config().unwrap().providers[0].forms, [ApiForm::Anthropic]);
-        file.remove_provider("company").unwrap();
+        assert!(!file.remove_provider("company").unwrap(), "no model named it");
         assert_eq!(file.config().unwrap().providers, []);
         assert!(file.remove_provider("company").is_err());
         assert!(file.set_forms("company", &[]).is_err());
+    }
+
+    fn chosen(provider: &str, model: &str) -> ModelChoice {
+        ModelChoice {
+            provider: provider.into(),
+            model: model.into(),
+            form: Some(ApiForm::OpenAi),
+            max_tokens: None,
+        }
+    }
+
+    #[test]
+    fn a_model_is_chosen_changed_and_removed_in_place() {
+        let dir = TempDir::new();
+        let path = dir.0.join("providers.toml");
+        let written = "# My providers.\nversion = 1\n\n[[provider]]\nid = \"company\"\nname = \"Company\"\nurl = \"https://litellm.example.com\"\n\n[[provider]]\nid = \"ollama\"\nname = \"Ollama\"\nurl = \"http://localhost:11434\"\n";
+        std::fs::write(&path, written).unwrap();
+
+        let mut file = ProvidersFile::open(&path).unwrap();
+        file.set_model(None, Some(&chosen("company", "gpt-5-mini"))).unwrap();
+        file.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "{written}\n[models]\ndefault = {{ provider = \"company\", model = \"gpt-5-mini\", form = \"openai\" }}\n"
+            )
+        );
+        let config = ProvidersConfig::load(&path).unwrap();
+        assert_eq!(
+            config.models.for_role(Role::Brief),
+            Some(&chosen("company", "gpt-5-mini"))
+        );
+
+        // Another role's own entry, written by hand, stays; the default is replaced where it is.
+        std::fs::write(
+            &path,
+            format!("{text}# Mine.\nbrief = {{ provider = \"ollama\", model = \"qwen3\" }}  # local\n"),
+        )
+        .unwrap();
+        let mut file = ProvidersFile::open(&path).unwrap();
+        let tokens = ModelChoice {
+            max_tokens: Some(900),
+            form: None,
+            ..chosen("ollama", "small")
+        };
+        file.set_model(None, Some(&tokens)).unwrap();
+        file.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.ends_with(
+                "[models]\ndefault = { provider = \"ollama\", model = \"small\", max_tokens = 900 }\n# Mine.\nbrief = { provider = \"ollama\", model = \"qwen3\" }  # local\n"
+            ),
+            "{text}"
+        );
+
+        // None removes it; the role's own entry stays.
+        let mut file = ProvidersFile::open(&path).unwrap();
+        file.set_model(None, None).unwrap();
+        file.save().unwrap();
+        let config = ProvidersConfig::load(&path).unwrap();
+        assert_eq!(config.models.default, None);
+        assert_eq!(config.models.for_role(Role::Brief).unwrap().model, "qwen3");
+
+        // The last entry gone, so is the table.
+        let mut file = ProvidersFile::open(&path).unwrap();
+        file.set_model(Some(Role::Brief), None).unwrap();
+        file.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("[models]"), "{text}");
+        assert!(text.starts_with(written), "{text}");
+    }
+
+    #[test]
+    fn a_model_without_a_name_is_refused() {
+        let dir = TempDir::new();
+        let mut file = ProvidersFile::open(&dir.0.join("providers.toml")).unwrap();
+        file.add_provider(&company()).unwrap();
+        assert!(
+            file.set_model(
+                None,
+                Some(&ModelChoice {
+                    model: " ".into(),
+                    ..chosen("company", "m")
+                })
+            )
+            .is_err()
+        );
+        assert_eq!(file.config().unwrap().models, crate::Models::default());
+    }
+
+    #[test]
+    fn a_provider_removed_takes_its_models_with_it() {
+        let dir = TempDir::new();
+        let mut file = ProvidersFile::open(&dir.0.join("providers.toml")).unwrap();
+        file.add_provider(&company()).unwrap();
+        file.add_provider(&NewProvider {
+            id: "ollama".into(),
+            name: "Ollama".into(),
+            url: "http://localhost:11434".into(),
+            forms: vec![ApiForm::OpenAi],
+        })
+        .unwrap();
+        file.set_model(None, Some(&chosen("company", "gpt-5-mini"))).unwrap();
+        file.set_model(Some(Role::Brief), Some(&chosen("ollama", "small")))
+            .unwrap();
+        assert!(file.remove_provider("company").unwrap(), "it had a model");
+        let models = file.config().unwrap().models;
+        assert_eq!(
+            models.default, None,
+            "no paid model comes back with a provider of its id"
+        );
+        assert_eq!(models.for_role(Role::Brief), Some(&chosen("ollama", "small")));
     }
 
     #[test]

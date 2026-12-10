@@ -517,21 +517,9 @@ async fn snapshot_locked(shared: &Shared, key: SessionKey, worktree: &Worktree) 
 /// Tells the frontends session `key` has a new snapshot: a change of no write, at the store's
 /// current revision (nothing is recorded: a snapshot is a git ref).
 async fn snapshot_published(shared: &Shared, key: SessionKey) {
-    let revision = match shared.store(|store| store.read(|r| r.revision())).await {
-        Ok(revision) => revision,
-        Err(error) => {
-            tracing::warn!(%key, "cannot read the store's revision: {error}");
-            return;
-        }
-    };
-    shared.publish(gargouille_store::Commit {
-        revision,
-        changes: vec![gargouille_store::Change {
-            entity: gargouille_store::Entity::Snapshot,
-            key: key.0.to_string(),
-            from_seq: None,
-        }],
-    });
+    shared
+        .publish_unrecorded(gargouille_store::Entity::Snapshot, key.0.to_string())
+        .await;
 }
 
 /// Session `key`'s worktree, when it has one (it is about to be deleted).

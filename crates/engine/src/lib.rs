@@ -482,26 +482,32 @@ impl Shared {
             .collect()
     }
 
-    /// Tells the frontends what a commit changed (nobody listening is fine).
     /// `connection`'s read token belongs to `login`: the user's own items are known by it. A new
     /// one is told as a change of the connection, so that lists apply the rules again.
     async fn learned_login(&self, connection: &str, login: &str) {
-        if !self.logins.learn(connection, login) {
-            return;
+        if self.logins.learn(connection, login) {
+            self.publish_unrecorded(Changed::Connection, connection.to_owned())
+                .await;
         }
-        let Ok(revision) = self.store(|store| store.read(|r| r.revision())).await else {
-            return;
-        };
-        self.publish(Commit {
-            revision,
-            changes: vec![Change {
-                entity: Changed::Connection,
-                key: connection.to_owned(),
-                from_seq: None,
-            }],
-        });
     }
 
+    /// Tells the frontends `entity` `key` changed with nothing written to the store (a file, a
+    /// git ref, a login learned): a change at the store's current revision.
+    async fn publish_unrecorded(&self, entity: Changed, key: String) {
+        match self.store(|store| store.read(|r| r.revision())).await {
+            Ok(revision) => self.publish(Commit {
+                revision,
+                changes: vec![Change {
+                    entity,
+                    key,
+                    from_seq: None,
+                }],
+            }),
+            Err(error) => tracing::warn!("cannot read the store's revision: {error}"),
+        }
+    }
+
+    /// Tells the frontends what a commit changed (nobody listening is fine).
     fn publish(&self, commit: Commit) {
         if !commit.changes.is_empty() {
             let _ = self.changes.send(commit);
@@ -1012,6 +1018,20 @@ impl Engine {
     /// with `key`. Nothing is stored or logged.
     pub fn test_new_provider(&self, url: String, key: Option<ApiKey>) -> Handle<ProviderTest> {
         self.spawn(move |shared| Box::pin(providers::test_new(shared, url, key)))
+    }
+
+    /// The models of Gargouille's own calls, as `providers.toml`'s `[models]` says. Read anew at
+    /// each call.
+    pub fn models(&self) -> Handle<Models> {
+        self.spawn(move |shared| Box::pin(async move { Ok(providers::config(&shared).await?.models) }))
+    }
+
+    /// Sets the model of `role`'s calls (none: the default, which every role without its own
+    /// takes) in `providers.toml`'s `[models]` to `choice`, or removes it (none); the rest of the
+    /// file stays. Briefs follow at once: a round runs, and a [`Changed::Models`] change is
+    /// published. [`Error::UnknownProvider`] when `choice`'s provider is not in the file.
+    pub fn set_model(&self, role: Option<Role>, choice: Option<ModelChoice>) -> Handle<()> {
+        self.spawn(move |shared| Box::pin(providers::set_model(shared, role, choice)))
     }
 
     /// The model `role`'s calls go to (its own, or the default of `providers.toml`'s `[models]`);

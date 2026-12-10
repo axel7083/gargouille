@@ -196,6 +196,13 @@ the file from loading). A role whose own model is left out (an unknown provider 
 its calls never go to `default` instead, which may be another provider (a paid one, for a role
 kept on this machine).
 
+Settings → AI providers writes `default` (its Model select, among the models each tested provider
+lists; None removes it), in place: the rest of the file stays, and the briefs and the inbox's
+sorting follow at once, without a restart. A role's own entry is only written by hand, and the page
+says when the briefs take it rather than `default`. Removing a provider in Settings removes the
+`[models]` entries naming it too (the dialog says when the briefs and suggestions go off with it),
+so that a provider added later under the same id does not take them on.
+
 With a `brief` model, the open items that need you get a brief: what it is about now, why it is
 yours, the actions worth a click (only what the item's source offers: never a comment or a review
 in your name), and where it belongs. The item's text goes to that model, with what its users wrote

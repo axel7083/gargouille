@@ -1670,6 +1670,10 @@ mod tests {
             }
         }
         assert!(touches_inbox(Changed::Details), "the rules read an item's reviews");
+        assert!(
+            touches_inbox(Changed::Models),
+            "sorted by the agent once a model briefs"
+        );
         // A missing text is its key: what the loop above looks for.
         assert_eq!(crate::text("reason.nope").as_ref(), "reason.nope");
     }

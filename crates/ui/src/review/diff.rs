@@ -133,7 +133,8 @@ fn side(side: DiffSide) -> Side {
 }
 
 /// A file of a change under review, as a forge gives it: its path, the path it had when it moved
-/// or was copied, how it changed, and its patch.
+/// or was copied, how it changed, and its patch; or, when the forge sent none (a binary file, one
+/// too large), why its lines are not shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewFile {
     /// Its path after the change (before it, when removed), `/`-separated.
@@ -145,6 +146,9 @@ pub struct ReviewFile {
     /// Its hunks (`@@ -1,3 +1,4 @@` and their lines), as forges give them; or its whole patch
     /// from `diff --git`, taken as is.
     pub patch: SharedString,
+    /// Why its lines are not shown, in its owner's words, when the forge sent no patch: in place
+    /// of its lines, under its header. [`ReviewFile::patch`] is not read then.
+    pub not_shown: Option<SharedString>,
 }
 
 impl ReviewFile {
@@ -155,6 +159,18 @@ impl ReviewFile {
             old_path: None,
             status,
             patch: hunks.into(),
+            not_shown: None,
+        }
+    }
+
+    /// `file`, changed as `status` says, without a patch (a binary file, one too large): its
+    /// header, with `reason` ("Binary file, not shown") in place of its lines, alone (a file
+    /// renamed or copied also shows its old path there). `reason` is not blank: without it,
+    /// gpui-kit says the file has no changes.
+    pub fn not_shown(file: impl Into<SharedString>, status: FileStatus, reason: impl Into<SharedString>) -> Self {
+        Self {
+            not_shown: Some(reason.into()),
+            ..Self::new(file, status, "")
         }
     }
 
@@ -168,7 +184,7 @@ impl ReviewFile {
     /// Its patch as `git diff` writes it: the hunks under the file's header.
     fn git_patch(&self) -> String {
         use std::fmt::Write as _;
-        if self.patch.starts_with("diff --git ") {
+        if self.not_shown.is_none() && self.patch.starts_with("diff --git ") {
             return self.patch.to_string();
         }
         let new = self.path.as_ref();
@@ -186,21 +202,33 @@ impl ReviewFile {
             FileStatus::Copied if old != new => {
                 let _ = write!(patch, "copy from {}\ncopy to {}\n", quoted("", old), quoted("", new));
             }
-            // A file without hunks (empty, binary) says how it changed in its mode lines.
-            FileStatus::Added => patch.push_str("new file mode 100644\n"),
-            FileStatus::Removed => patch.push_str("deleted file mode 100644\n"),
+            // A file without hunks (empty, binary) says how it changed in its mode lines; one
+            // without a patch, in its lines' header below, which shows nothing.
+            FileStatus::Added if self.not_shown.is_none() => patch.push_str("new file mode 100644\n"),
+            FileStatus::Removed if self.not_shown.is_none() => patch.push_str("deleted file mode 100644\n"),
             _ => {}
         }
-        let hunks = self.patch.starts_with("@@");
-        if hunks {
-            let from = match self.status {
-                FileStatus::Added => "/dev/null".to_owned(),
-                _ => quoted("a/", old),
-            };
-            let to = match self.status {
-                FileStatus::Removed => "/dev/null".to_owned(),
-                _ => quoted("b/", new),
-            };
+        let from = match self.status {
+            FileStatus::Added => "/dev/null".to_owned(),
+            _ => quoted("a/", old),
+        };
+        let to = match self.status {
+            FileStatus::Removed => "/dev/null".to_owned(),
+            _ => quoted("b/", new),
+        };
+        // Without a patch, the reason is the one line under the file's header: gpui-kit shows
+        // such lines where the file's lines would be.
+        if let Some(reason) = &self.not_shown {
+            if matches!(self.status, FileStatus::Added | FileStatus::Removed) {
+                let _ = write!(patch, "--- {from}\n+++ {to}\n");
+            }
+            if let Some(line) = notice_line(reason) {
+                patch += &line;
+                patch.push('\n');
+            }
+            return patch;
+        }
+        if self.patch.starts_with("@@") {
             let _ = write!(patch, "--- {from}\n+++ {to}\n");
         }
         // Its hunks, or what stands for them (`Binary files … differ`).
@@ -210,6 +238,32 @@ impl ReviewFile {
         }
         patch
     }
+}
+
+/// What a patch's reader takes for more than a line of the file's header: a hunk, a file's
+/// header, a source line, a binary file's mark, a rename, a copy, a mode.
+const PATCH_WORDS: [&str; 9] = [
+    "diff ",
+    "Binary files ",
+    "GIT binary patch",
+    "rename ",
+    "copy ",
+    "new file mode ",
+    "deleted file mode ",
+    "old mode ",
+    "new mode ",
+];
+
+/// `reason` as one line of a file's header, read as nothing else: its spaces and line breaks
+/// made single spaces, and after a no-break space when it starts as a patch's reader reads
+/// something else. Nothing when it is blank.
+fn notice_line(reason: &str) -> Option<String> {
+    let line = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    let meaningful = line.starts_with(['+', '-', '\\', '@']) || PATCH_WORDS.iter().any(|word| line.starts_with(word));
+    Some(if meaningful { format!("\u{a0}{line}") } else { line })
 }
 
 /// `prefix` and `path` as git writes a path in a patch's header: as is, or in double quotes with
@@ -585,6 +639,68 @@ mod tests {
                 .contains("\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n")
         );
         assert_eq!(status(hunks), Some(DiffFileStatus::Modified));
+    }
+
+    #[test]
+    fn a_file_without_a_patch_says_why_under_its_header() {
+        let files = parse([
+            ReviewFile::not_shown("assets/logo.png", FileStatus::Added, "Binary file,\n  not shown"),
+            ReviewFile::not_shown("Cargo.lock", FileStatus::Modified, "Too large to show"),
+            ReviewFile::not_shown("docs/old.svg", FileStatus::Removed, "Binary file, not shown"),
+        ]);
+        let said: Vec<_> = files
+            .iter()
+            .map(|file| (file.path().to_string(), file.status(), file.extended_headers().to_vec()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (
+                    "assets/logo.png".to_owned(),
+                    DiffFileStatus::Added,
+                    vec!["Binary file, not shown".into()]
+                ),
+                (
+                    "Cargo.lock".to_owned(),
+                    DiffFileStatus::Modified,
+                    vec!["Too large to show".into()]
+                ),
+                (
+                    "docs/old.svg".to_owned(),
+                    DiffFileStatus::Deleted,
+                    vec!["Binary file, not shown".into()]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reason_is_never_read_as_a_patch() {
+        for reason in [
+            "@@ -1 +1 @@",
+            "--- too large",
+            "-- ",
+            "+ big",
+            "\\ No newline",
+            "diff --git a/x b/x",
+            "Binary files differ",
+            "rename to other.rs",
+        ] {
+            for status in [FileStatus::Modified, FileStatus::Added] {
+                let files = parse([ReviewFile::not_shown("lib.rs", status, reason)]);
+                assert_eq!(files.len(), 1, "{reason:?} leaves the file");
+                let file = &files[0];
+                assert_eq!(file.path().as_ref(), "lib.rs", "{reason:?}");
+                assert!(!file.is_binary(), "{reason:?}");
+                let said: Vec<_> = file
+                    .extended_headers()
+                    .iter()
+                    .map(|line| line.trim_start_matches('\u{a0}').to_owned())
+                    .collect();
+                assert_eq!(said, [reason.trim().to_owned()], "{reason:?} is said as is");
+            }
+        }
+        assert!(notice_line(" \n ").is_none(), "a blank reason is no line");
     }
 
     #[test]

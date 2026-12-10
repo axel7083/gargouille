@@ -8,7 +8,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, KeyDownEvent, Role, ScrollHandle, SharedString,
+    AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, KeyDownEvent, Role, ScrollHandle, SharedString,
     TestSupportExt as _, Window, div,
 };
 
@@ -222,6 +222,10 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
     let handles: Rc<Vec<FocusHandle>> = Rc::new(stops.iter().map(|(focus, _)| focus.clone()).collect());
     // A choice past the end (the tabs changed) counts as the last: a tab stays reachable.
     let chosen = bar.selected.min(count.saturating_sub(1));
+    let focused = handles.get(chosen).is_some_and(|focus| focus.is_focused(window));
+    let strip_state = Strip::follow(&bar_id, chosen, focused, window, cx);
+    let scroll = strip_state.read(cx).scroll.clone();
+    let widest = crate::tokens::Width::Sidebar.rems().to_pixels(window.rem_size());
     let tabs: Vec<_> = bar
         .tabs
         .into_iter()
@@ -251,10 +255,13 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
                 .role(Role::Tab)
                 .group(group)
                 .aria_label(tab.label.clone())
-                .tooltip({
-                    let title = tab.label.clone();
-                    move |window, cx| Tooltip::new(title.clone()).build(window, cx)
-                })
+                // Its whole title, when the tab cuts it (as wide as a tab gets, last frame).
+                .when(
+                    scroll
+                        .bounds_for_item(index)
+                        .is_some_and(|tab| tab.size.width >= widest * 0.99),
+                    |tab_element| tab_element.tooltip(title_tooltip(tab.label.clone())),
+                )
                 .aria_selected(selected)
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(count)
@@ -276,12 +283,7 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
                 .track_focus(&focus.tab_stop(selected))
                 .on_key_down(tab_keys(index, keys, delete))
                 .when(ring, |tab| tab.focus_ring_style(window, cx))
-                // Its leading element, if any, instead of its icon, as the other variants.
-                .map(|row| match (tab.leading, tab.icon) {
-                    (Some(leading), _) => row.child(SuffixSlot(leading)),
-                    (None, Some(icon)) => row.child(Icon::new(icon).text_color(if selected { fg } else { muted })),
-                    (None, None) => row,
-                })
+                .children(leading(tab.leading, tab.icon, if selected { fg } else { muted }))
                 .child(tab_label(
                     variant,
                     tab.label,
@@ -304,24 +306,40 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
         .flex()
         .items_center()
         .map(|list| list_look(list, variant, cx))
-        .child(strip(&bar_id, tabs, chosen, variant, window, cx))
+        .child(strip(&bar_id, tabs, &strip_state, variant, cx))
         .children(bar.trailing)
         .refine_style(style)
 }
 
-/// The `tabs` of the bar `bar`, in a strip that scrolls past the bar's width, the `chosen` one
-/// brought into view; a fade where the strip is cut says there is more past it.
+/// What goes before a tab's label: its `leading` element, if any, instead of its `icon`, in
+/// `color`.
+fn leading(leading: Option<SuffixBuilder>, icon: Option<IconName>, color: gpui_kit::Hsla) -> Option<AnyElement> {
+    match (leading, icon) {
+        (Some(leading), _) => Some(SuffixSlot(leading).into_any_element()),
+        (None, Some(icon)) => Some(Icon::new(icon).text_color(color).into_any_element()),
+        (None, None) => None,
+    }
+}
+
+/// A tab's tooltip: its whole `title`, which the tab cuts.
+fn title_tooltip(title: SharedString) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static {
+    move |window, cx| Tooltip::new(title.clone()).build(window, cx)
+}
+
+/// The `tabs` of the bar `bar`, in a strip that scrolls past the bar's width (`state`); a fade
+/// where the strip is cut says there is more past it.
 fn strip(
     bar: &ElementId,
     tabs: Vec<impl IntoElement>,
-    chosen: usize,
+    state: &Entity<Strip>,
     variant: TabVariant,
-    window: &mut Window,
-    cx: &mut App,
+    cx: &App,
 ) -> impl IntoElement {
-    let scroll = strip_scroll(bar, chosen, window, cx);
-    let offset = scroll.offset().x;
-    let (before, after) = (offset < gpui_kit::Pixels::ZERO, offset > -scroll.max_offset().x);
+    let (scroll, (before, after)) = {
+        let strip = state.read(cx);
+        (strip.scroll.clone(), strip.fades)
+    };
+    let state = state.clone();
     div()
         .relative()
         .flex_1()
@@ -339,20 +357,81 @@ fn strip(
                 .map(|strip| strip_look(strip, variant))
                 .children(tabs),
         )
-        .when(before, |strip| strip.child(fade(Side::Start, cx)))
-        .when(after, |strip| strip.child(fade(Side::End, cx)))
+        // Once the strip is laid out and scrolled: where it is, for its scroll and fades.
+        .child(
+            gpui_kit::canvas(move |_, window, cx| Strip::settle(&state, window, cx), |_, (), _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .when(before, |strip| strip.child(fade(bar, Side::Start, cx)))
+        .when(after, |strip| strip.child(fade(bar, Side::End, cx)))
 }
 
-/// The scroll of the strip of the bar `bar`, kept between frames, brought to the `chosen` tab
-/// when the choice changes (and when first drawn).
-fn strip_scroll(bar: &ElementId, chosen: usize, window: &mut Window, cx: &mut App) -> ScrollHandle {
-    let state = window.use_keyed_state((bar.clone(), "strip"), cx, |_, _| (ScrollHandle::new(), None));
-    let (scroll, shown) = state.read(cx).clone();
-    if shown != Some(chosen) {
-        scroll.scroll_to_item(chosen);
-        state.update(cx, |state, _| state.1 = Some(chosen));
+/// The strip of a bar, kept between frames: its scroll, the tab it brings into view, and the
+/// fades it shows.
+#[derive(Default)]
+struct Strip {
+    scroll: ScrollHandle,
+    /// The chosen tab, as last drawn.
+    chosen: Option<usize>,
+    /// Whether the chosen tab had the focus, as last drawn.
+    focused: bool,
+    /// The tab to bring into view, once the strip is laid out.
+    pending: Option<usize>,
+    /// Whether the strip is cut at its start and at its end, as last laid out.
+    fades: (bool, bool),
+}
+
+impl Strip {
+    /// The strip of the bar `bar`, asked to bring the `chosen` tab into view when the choice
+    /// changes, when first drawn, and when it gets the focus (`focused`): the keyboard sees the
+    /// tab it is on.
+    fn follow(bar: &ElementId, chosen: usize, focused: bool, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let state = window.use_keyed_state((bar.clone(), "strip"), cx, |_, _| Self::default());
+        state.update(cx, |strip, _| {
+            if strip.chosen != Some(chosen) || (focused && !strip.focused) {
+                strip.pending = Some(chosen);
+            }
+            strip.chosen = Some(chosen);
+            strip.focused = focused;
+        });
+        state
     }
-    scroll
+
+    /// After the strip's layout: scrolls the tab asked for clear of the fades, and keeps which
+    /// edges are cut. Either changing, the bar draws again (a frame later) to show it.
+    fn settle(state: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let margin = Space::Xl.rems().to_pixels(window.rem_size());
+        let changed = state.update(cx, |strip, _| {
+            let scroll = &strip.scroll;
+            let mut moved = false;
+            if let Some(item) = strip.pending.and_then(|index| scroll.bounds_for_item(index)) {
+                let (view, mut offset) = (scroll.bounds(), scroll.offset());
+                let (start, end) = (view.left() + margin, view.right() - margin);
+                let x = if item.size.width > end - start || item.left() + offset.x < start {
+                    start - item.left()
+                } else if item.right() + offset.x > end {
+                    end - item.right()
+                } else {
+                    offset.x
+                };
+                let x = x.clamp(-scroll.max_offset().x, gpui_kit::Pixels::ZERO);
+                moved = x != offset.x;
+                offset.x = x;
+                scroll.set_offset(offset);
+                strip.pending = None;
+            }
+            // Laid out, the offset is clamped and the scroll's extent known.
+            let (x, max) = (scroll.offset().x, scroll.max_offset().x);
+            let fades = (x < gpui_kit::Pixels::ZERO, max > gpui_kit::Pixels::ZERO && x > -max);
+            let cut = fades != strip.fades;
+            strip.fades = fades;
+            moved || cut
+        });
+        if changed {
+            window.request_animation_frame();
+        }
+    }
 }
 
 /// An edge of the strip.
@@ -362,14 +441,16 @@ enum Side {
     End,
 }
 
-/// A fade over the strip's `side`, from the island it sits on to nothing.
-fn fade(side: Side, cx: &App) -> impl IntoElement {
+/// A fade over the `side` of the strip of the bar `bar`, from the island it sits on to nothing.
+fn fade(bar: &ElementId, side: Side, cx: &App) -> impl IntoElement {
     let island = cx.surfaces().island;
-    let (angle, edge) = match side {
-        Side::Start => (90., div().left_0()),
-        Side::End => (270., div().right_0()),
+    let (angle, edge, name) = match side {
+        Side::Start => (90., div().left_0(), "start"),
+        Side::End => (270., div().right_0(), "end"),
     };
-    edge.absolute()
+    edge.id(ElementId::Name(format!("{bar}-fade-{name}").into()))
+        .test_support()
+        .absolute()
         .top_0()
         .bottom_0()
         .w(Space::Xl)

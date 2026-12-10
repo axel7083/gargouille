@@ -1723,6 +1723,66 @@ fn without_a_model_an_item_has_no_brief_card(cx: &mut TestAppContext) {
         .unwrap();
 }
 
+/// Whether `id` is drawn inside `outer`.
+fn inside(window: &Window, id: impl Into<gpui_kit::ElementId>, outer: &'static str) -> bool {
+    let outer = gpui_kit::ElementId::from(outer);
+    window.find(id).path().iter().any(|part| part == &outer)
+}
+
+#[gpui_kit::test]
+fn with_no_conversation_the_brief_scrolls_with_where_it_starts(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, _) = open_with_brief(cx, &dir, &fake);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        // One timeline: the brief first, where the conversation starts under it.
+        assert!(inside(window, "brief", "item-timeline"), "the brief is in the timeline");
+        assert!(inside(window, "start", "item-timeline"), "and the start");
+        assert!(
+            window.find("brief").bounds().bottom() <= window.find("start-composer").bounds().top(),
+            "the brief above the start"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_brief_is_the_first_row_of_the_items_conversation(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    let (window, workspace) = open_with_brief(cx, &dir, &fake);
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    write_first_message(cx, window, "what does it fix?");
+    start_in_form(cx, window, &dir.0);
+    wait_until(cx, window, |window, _| {
+        painted(window).contains("Hello, world") && window.try_find("brief").is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("start").is_none(), "the conversation took the column");
+        // A row of the conversation, scrolling with its turns: before them.
+        assert!(
+            inside(window, "brief", "session-conversation"),
+            "the brief is a row of the conversation"
+        );
+        let first = (0..10)
+            .find_map(|seq| window.try_find(format!("session-message-{seq}")))
+            .expect("the first message is drawn");
+        assert!(
+            window.find("brief").bounds().bottom() <= first.bounds().top(),
+            "the brief comes before the turns"
+        );
+        assert_eq!(window.find("brief").label(), Some("Checks failed on a renamed task"));
+    })
+    .unwrap();
+    // It still rates: the card in the conversation is the item's.
+    click(cx, window, (gpui_kit::ElementId::from("brief"), "up"));
+    assert_eq!(outcomes(cx, &workspace, 1), [("up".to_owned(), None)]);
+}
+
 /// Items 1 to 4, sorted by the agent: change 2's brief says it is handled.
 fn open_sorted(cx: &mut TestAppContext, dir: &TempDir, fake: &Arc<Fake>) -> AnyWindowHandle {
     std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();

@@ -657,7 +657,16 @@ impl ItemPanel {
         cx.notify();
     }
 
-    /// The brief of its item, for the top of the conversation column, when the model wrote one:
+    /// What the card of [`ItemPanel::brief`] is drawn from, as far as its height goes: the brief's
+    /// id and how many actions it suggests. A conversation's row holding it is measured again
+    /// when this changes.
+    #[must_use]
+    pub fn brief_drawn(panel: &Entity<Self>, cx: &gpui_kit::App) -> Option<(i64, usize)> {
+        let brief = panel.read(cx).shown.as_ref()?.brief.as_ref()?;
+        Some((brief.id, brief.actions.len()))
+    }
+
+    /// The brief of its item, first in its conversation's timeline, when the model wrote one:
     /// its suggested actions performed as the panel performs them (the outward ones asked
     /// first), 👍 and 👎 at its foot; what the user does with it is recorded.
     #[must_use]

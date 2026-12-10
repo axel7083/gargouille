@@ -218,6 +218,8 @@ item.open:
   en: Open in the browser
 item.work:
   en: Work on this with an agent
+item.review:
+  en: Review code
 item.write_failed:
   en: "Done here, but the source said: {}"
 item.reread_failed:
@@ -1624,3 +1626,131 @@ inbox.group.fyi:
   en: For your information
 inbox.by_rules:
   en: "rules: %{count}"
+review.tab:
+  en: "Review · %{item}"
+review.label:
+  en: Code review
+review.changes:
+  en: Changes
+review.mode:
+  en: Show the changes
+review.mode.unified:
+  en: Unified
+review.mode.split:
+  en: Split
+review.files.show_as:
+  en: Show the files as
+review.files.list:
+  en: List
+review.files.tree:
+  en: Tree
+review.files.collapse_all:
+  en: Collapse all
+review.files.expand_all:
+  en: Expand all
+review.files.progress:
+  en: Files viewed
+review.files.empty:
+  en: No changed files
+review.files.empty_description:
+  en: This change touches no file.
+review.files.file_viewed:
+  en: viewed
+review.files.viewed:
+  en: "%{viewed} of %{count} viewed"
+review.files.comments:
+  en: "%{count} comments"
+review.files.one_comment:
+  en: 1 comment
+review.files.mark_viewed:
+  en: "Viewed %{path}"
+review.commits.all:
+  en: All commits
+review.commits.since_last_review:
+  en: Since your last review
+review.commits.choose:
+  en: Or choose
+review.commits.new:
+  en: New
+review.commits.menu:
+  en: Commits to review
+review.commits.count:
+  en: "%{count} commits"
+review.commits.one_count:
+  en: 1 commit
+review.commits.some:
+  en: "%{some} of %{count} commits"
+review.commits.one:
+  en: "Commit %{sha}"
+review.finish.button:
+  en: Finish review
+review.finish.title:
+  en: Finish your review
+review.finish.pending:
+  en: "%{count} pending"
+review.finish.pending_list:
+  en: Pending comments
+review.finish.summary:
+  en: Summary
+review.finish.verdict:
+  en: Verdict
+review.finish.comment:
+  en: Comment
+review.finish.approve:
+  en: Approve
+review.finish.request_changes:
+  en: Request changes
+review.finish.submit:
+  en: Submit review
+review.finish.discard:
+  en: Discard
+review.finish.own_change:
+  en: "Your own change: you can comment, not approve it or request changes."
+review.retry:
+  en: Read again
+review.reading:
+  en: Reading the changes…
+review.none:
+  en: No file changed
+review.files:
+  en: Files
+review.left_out:
+  en: "Showing the first %{shown} files: the change has more than a review reads."
+review.left_out_of:
+  en: "Showing %{shown} of %{total} files: the change has more than a review reads."
+review.line:
+  en: "line %{line}"
+review.lines:
+  en: "lines %{start}–%{end}"
+review.line.gone:
+  en: a line now gone
+review.before:
+  en: "%{at} (before the change)"
+review.reply:
+  en: Reply
+review.reply.send:
+  en: Send
+review.you:
+  en: You
+review.draft:
+  en: Your comment
+review.draft.save:
+  en: Keep as pending
+review.not_shown:
+  en: "%{count} files not shown here: binary, or too large to show."
+review.comment.title:
+  en: "Comment on %{at} of %{file}"
+review.edit.title:
+  en: Edit your comment
+review.reply.title:
+  en: Reply in the thread
+review.write.placeholder:
+  en: Write here
+review.thread.label:
+  en: "Thread on %{file}, %{at}"
+review.draft.label:
+  en: "Your pending comment on %{file}, %{at}"
+review.cancel:
+  en: Cancel
+review.summary.placeholder:
+  en: Leave a summary (optional)

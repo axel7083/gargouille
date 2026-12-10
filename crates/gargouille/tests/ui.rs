@@ -68,6 +68,14 @@ struct Fake {
     live_read: AtomicU32,
     /// What a write links to (the comment it posted), when set.
     receipt_link: Mutex<Option<String>>,
+    /// A change's changes, for its review; unsupported when unset.
+    changes: Mutex<Option<gargouille_model::Changes>>,
+    /// The ranges the changes were read over, in order.
+    changes_read: Mutex<Vec<gargouille_model::ChangeRange>>,
+    /// While set, reading changes fails.
+    refuse_changes: std::sync::atomic::AtomicBool,
+    /// When set, the next write other than done waits for it.
+    held_write: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
 }
 
 struct FakeKind(Arc<Fake>);
@@ -263,6 +271,19 @@ impl Connector for FakeConnector {
         )
     }
 
+    fn changes<'a>(
+        &'a self,
+        _: &'a ItemKey,
+        range: &'a gargouille_model::ChangeRange,
+    ) -> BoxFuture<'a, gargouille_source::Result<gargouille_model::Changes>> {
+        self.0.changes_read.lock().unwrap().push(range.clone());
+        if self.0.refuse_changes.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(gargouille_source::Error::Other("the forge is down".into())) });
+        }
+        let changes = self.0.changes.lock().unwrap().clone();
+        Box::pin(async move { changes.ok_or(gargouille_source::Error::Unsupported) })
+    }
+
     fn actions(&self, _: &Item, _: &[Section]) -> Vec<Action> {
         self.0
             .actions
@@ -284,7 +305,11 @@ impl Connector for FakeConnector {
             return Box::pin(async { Err(gargouille_source::Error::Other(refused)) });
         }
         let link = self.0.receipt_link.lock().unwrap().clone();
+        let held = self.0.held_write.lock().unwrap().take();
         Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.await;
+            }
             Ok(Receipt {
                 link,
                 ..Receipt::default()
@@ -11787,4 +11812,393 @@ fn nothing_else_is_sent_while_the_first_message_waits_for_its_items(cx: &mut Tes
         )
     });
     assert_eq!(users(cx), ["first"]);
+}
+
+// ----- code review -----
+
+const FIRST_COMMIT: &str = "1111111111111111111111111111111111111111";
+const HEAD_COMMIT: &str = "2222222222222222222222222222222222222222";
+
+/// A pull request's changes: two commits, a file with its patch and its thread, a file not
+/// shown, and more files than read.
+fn review_changes() -> gargouille_model::Changes {
+    use gargouille_model::{ChangeCommit, ChangedFile, Changes, Comment, FileStatus, FilesLeftOut, ReviewThread, Side};
+    let commit = |sha: &str, title: &str| ChangeCommit {
+        sha: sha.into(),
+        title: title.into(),
+        author: Some("ada".into()),
+        at: Some(Timestamp(1_000)),
+    };
+    Changes {
+        base: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        head: HEAD_COMMIT.into(),
+        commits: vec![
+            commit(FIRST_COMMIT, "Release the reference"),
+            commit(HEAD_COMMIT, "Add a test"),
+        ],
+        files: vec![
+            ChangedFile {
+                path: "src/lib.rs".into(),
+                old_path: None,
+                status: FileStatus::Modified,
+                added: 2,
+                removed: 1,
+                patch: Some(
+                    "@@ -1,3 +1,4 @@\n fn a() {}\n-fn b() {}\n+fn b() -> u8 { 1 }\n+fn c() {}\n fn d() {}\n".into(),
+                ),
+            },
+            ChangedFile {
+                path: "assets/logo.png".into(),
+                old_path: None,
+                status: FileStatus::Added,
+                added: 0,
+                removed: 0,
+                patch: None,
+            },
+        ],
+        threads: vec![ReviewThread {
+            id: "t1".into(),
+            path: "src/lib.rs".into(),
+            side: Side::New,
+            line: Some(2),
+            start_line: None,
+            outdated: false,
+            resolved: false,
+            comments: vec![Comment {
+                author: "ada".into(),
+                author_is_bot: false,
+                body: "Why `u8`?".into(),
+                at: Timestamp(2_000),
+            }],
+        }],
+        files_left_out: Some(FilesLeftOut { total: Some(5) }),
+    }
+}
+
+/// Types `text` into the text area labelled `label`.
+fn type_in_textarea(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str, text: &str) {
+    let mut field = None;
+    wait_until(cx, window, |window, _| {
+        field = gpui_kit::base::test_support::snapshots(window)
+            .into_iter()
+            .find(|element| element.role() == Some(Role::MultilineTextInput) && element.label() == Some(label))
+            .and_then(|element| {
+                element
+                    .path()
+                    .iter()
+                    .rev()
+                    .find(|id| matches!(id, gpui_kit::ElementId::NamedInteger(name, _) if name.as_ref() == "input"))
+                    .cloned()
+            });
+        field.is_some()
+    });
+    let field = field.unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(field, cx);
+        window.input(text, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// The part `part` of the review's component `id` ("review-finish", "trigger").
+fn review_part(id: &'static str, part: &str) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::NamedChild(Arc::new(gpui_kit::ElementId::from(id)), part.to_owned().into())
+}
+
+/// Opens pull request 1 and its review, once its changes are shown.
+fn open_review(cx: &mut TestAppContext, dir: &TempDir, fake: &Arc<Fake>) -> AnyWindowHandle {
+    open_review_in(cx, dir, fake).0
+}
+
+/// [`open_review`], with the window's workspace.
+fn open_review_in(
+    cx: &mut TestAppContext,
+    dir: &TempDir,
+    fake: &Arc<Fake>,
+) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>) {
+    *fake.changes.lock().unwrap() = Some(review_changes());
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(actionable_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let (window, workspace) = open_workspace(cx, setup(dir, fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find("item-review").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("item-review").label(), Some("Review code"));
+    })
+    .unwrap();
+    click(cx, window, "item-review");
+    wait_until(cx, window, |window, _| window.try_find("review-changes").is_some());
+    (window, workspace)
+}
+
+/// Selects `start` to `end` of `src/lib.rs` after the change in the review's diff, and presses
+/// C there: what commenting from the keyboard does.
+fn comment_on_lines(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    workspace: &gpui_kit::Entity<Workspace>,
+    start: u32,
+    end: u32,
+) {
+    let state = cx.update(|cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let page = shell.review(&key(1)).expect("the review is open").read(cx);
+        page.changes_state().expect("the changes are shown").clone()
+    });
+    cx.update_window(window, |_, window, cx| {
+        state.update(cx, |state, cx| {
+            let lines = gargouille_ui::ReviewLines::new("src/lib.rs", gargouille_model::Side::New, start, end);
+            state.select_lines(Some(lines), cx);
+        });
+        let focus = gpui_kit::Focusable::focus_handle(state.read(cx), cx);
+        window.focus(&focus, cx);
+        window.render_frame(cx);
+        window.press("c", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn review_code_opens_the_changes_in_a_tab_with_their_files_and_threads(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_review(cx, &dir, &fake);
+    cx.update_window(window, |_, window, _| {
+        // One diff for every file, its thread under its line, Viewed in each file's header.
+        assert_eq!(window.find("review-changes").role(), Some(Role::Group));
+        assert!(window.try_find("review-thread-t1").is_some());
+        assert!(
+            window
+                .try_find(review_part("review-changes", "viewed-src/lib.rs"))
+                .is_some()
+        );
+        assert_eq!(window.find("review-left-out").role(), Some(Role::Alert));
+        // The files at the left, as the kit's tree.
+        assert_eq!(
+            said(window, review_part("review-files", "viewed")).as_deref(),
+            Some("0 of 2 viewed")
+        );
+        assert!(window.try_find(review_part("review-files", "src/lib.rs")).is_some());
+    })
+    .unwrap();
+    assert_eq!(*fake.changes_read.lock().unwrap(), [gargouille_model::ChangeRange::All]);
+    assert_eq!(performed(&fake), [], "reading writes nothing");
+}
+
+#[gpui_kit::test]
+fn a_line_comment_is_a_draft_until_the_review_is_submitted(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_review_in(cx, &dir, &fake);
+    // Lines picked in the diff, C: a comment on them, kept as a draft under them.
+    comment_on_lines(cx, window, &workspace, 3, 4);
+    type_in_textarea(cx, window, "Your comment", "Is `c` used?");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("review-draft-1").is_some());
+    assert_eq!(performed(&fake), [], "a draft stays here");
+
+    click(cx, window, review_part("review-finish", "trigger"));
+    type_in_textarea(cx, window, "Summary", "Thanks!");
+    let mut approve = None;
+    wait_until(cx, window, |window, _| {
+        approve = window
+            .find_all_by_role(Role::RadioButton)
+            .into_iter()
+            .find(|radio| radio.label() == Some("Approve"))
+            .and_then(|radio| radio.path().last().cloned());
+        approve.is_some()
+    });
+    click(cx, window, approve.unwrap());
+    click(cx, window, review_part("review-finish", "submit"));
+    wait_until(cx, window, |_, _| !performed(&fake).is_empty());
+    assert_eq!(
+        performed(&fake),
+        [Action::Review {
+            verdict: gargouille_model::Verdict::Approve,
+            body: "Thanks!".into(),
+            comments: vec![gargouille_model::LineComment {
+                path: "src/lib.rs".into(),
+                side: gargouille_model::Side::New,
+                start_line: Some(3),
+                line: 4,
+                body: "Is `c` used?".into(),
+            }],
+            head: Some(HEAD_COMMIT.into()),
+        }]
+    );
+    // Sent: no longer a draft.
+    wait_until(cx, window, |window, _| window.try_find("review-draft-1").is_none());
+}
+
+#[gpui_kit::test]
+fn a_reply_is_sent_into_its_thread(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_review(cx, &dir, &fake);
+    click(cx, window, review_part("review-thread-t1", "reply"));
+    type_in_textarea(cx, window, "Reply", "Because.");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |_, _| !performed(&fake).is_empty());
+    assert_eq!(
+        performed(&fake),
+        [Action::Reply {
+            thread: "t1".into(),
+            body: "Because.".into(),
+        }]
+    );
+}
+
+#[gpui_kit::test]
+fn one_commit_is_reviewed_alone(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_review(cx, &dir, &fake);
+    click(cx, window, review_part("review-commits", "trigger"));
+    wait_until(cx, window, |window, _| {
+        window.try_find(review_part("review-commits", "menu")).is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        let titles: Vec<_> = (0..2)
+            .map(|at| {
+                window
+                    .find(review_part("review-commits", &format!("commit-{at}-check")))
+                    .label()
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(
+            titles,
+            [Some("Release the reference".to_owned()), Some("Add a test".to_owned())]
+        );
+    })
+    .unwrap();
+    // The last one unticked: the first alone.
+    click(cx, window, review_part("review-commits", "commit-1"));
+    let one = gargouille_model::ChangeRange::Commits {
+        first: FIRST_COMMIT.into(),
+        last: FIRST_COMMIT.into(),
+    };
+    wait_until(cx, window, |_, _| {
+        fake.changes_read.lock().unwrap().last() == Some(&one)
+    });
+}
+
+#[gpui_kit::test]
+fn a_file_marked_viewed_is_counted_and_kept(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_review(cx, &dir, &fake);
+    click(cx, window, review_part("review-files", "src/lib.rs/viewed"));
+    wait_until(cx, window, |window, _| {
+        said(window, review_part("review-files", "viewed")).as_deref() == Some("1 of 2 viewed")
+    });
+}
+
+#[gpui_kit::test]
+fn a_file_marked_viewed_in_the_diff_is_counted_in_the_tree(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_review(cx, &dir, &fake);
+    click(cx, window, review_part("review-changes", "viewed-src/lib.rs"));
+    wait_until(cx, window, |window, _| {
+        said(window, review_part("review-files", "viewed")).as_deref() == Some("1 of 2 viewed")
+    });
+}
+
+#[gpui_kit::test]
+fn a_draft_is_deleted_from_under_its_lines(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_review_in(cx, &dir, &fake);
+    comment_on_lines(cx, window, &workspace, 4, 4);
+    type_in_textarea(cx, window, "Your comment", "Is `c` used?");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("review-draft-1").is_some());
+    click(cx, window, review_part("review-draft-1", "delete"));
+    wait_until(cx, window, |window, _| window.try_find("review-draft-1").is_none());
+    assert_eq!(performed(&fake), [], "a draft is the user's: nothing sent");
+}
+
+#[gpui_kit::test]
+fn a_review_being_sent_is_not_dropped_by_a_file_marked_viewed_meanwhile(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let (window, workspace) = open_review_in(cx, &dir, &fake);
+    comment_on_lines(cx, window, &workspace, 4, 4);
+    type_in_textarea(cx, window, "Your comment", "Is `c` used?");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("review-draft-1").is_some());
+    let (release, held) = futures::channel::oneshot::channel();
+    *fake.held_write.lock().unwrap() = Some(held);
+    click(cx, window, review_part("review-finish", "trigger"));
+    type_in_textarea(cx, window, "Summary", "Thanks!");
+    click(cx, window, review_part("review-finish", "submit"));
+    wait_until(cx, window, |_, _| !performed(&fake).is_empty());
+    // A local write while the review is on its way: it must not drop the review's end.
+    click(cx, window, review_part("review-files", "src/lib.rs/viewed"));
+    wait_until(cx, window, |window, _| {
+        said(window, review_part("review-files", "viewed")).as_deref() == Some("1 of 2 viewed")
+    });
+    let reads = fake.changes_read.lock().unwrap().len();
+    release.send(()).unwrap();
+    // Sent: the review's end ran (it reads the changes again: its threads), so the form is
+    // closed and its summary emptied; and the draft is gone. Both are waited for: the draft
+    // goes with the engine's own news, which may come before the review's end.
+    wait_until(cx, window, |window, _| {
+        fake.changes_read.lock().unwrap().len() > reads
+            && window.try_find(review_part("review-finish", "form")).is_none()
+            && window.try_find("review-draft-1").is_none()
+    });
+    click(cx, window, review_part("review-finish", "trigger"));
+    let mut summary = None;
+    wait_until(cx, window, |window, _| {
+        summary = window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|element| element.label() == Some("Summary"))
+            .map(|element| element.value().unwrap_or_default().to_owned());
+        summary.is_some()
+    });
+    assert_eq!(summary.as_deref(), Some(""));
+    assert_eq!(performed(&fake).len(), 1, "sent once");
+}
+
+#[gpui_kit::test]
+fn changes_that_cannot_be_read_keep_the_commits_and_offer_a_retry(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_review(cx, &dir, &fake);
+    fake.refuse_changes.store(true, Ordering::SeqCst);
+    click(cx, window, review_part("review-commits", "trigger"));
+    wait_until(cx, window, |window, _| {
+        window.try_find(review_part("review-commits", "menu")).is_some()
+    });
+    click(cx, window, review_part("review-commits", "commit-1"));
+    wait_until(cx, window, |window, _| window.try_find("review-failed").is_some());
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find(review_part("review-commits", "trigger")).is_some(),
+            "the commits can still be picked"
+        );
+    })
+    .unwrap();
+    fake.refuse_changes.store(false, Ordering::SeqCst);
+    let reads = fake.changes_read.lock().unwrap().len();
+    click(cx, window, "review-retry");
+    wait_until(cx, window, |window, _| window.try_find("review-changes").is_some());
+    assert_eq!(fake.changes_read.lock().unwrap().len(), reads + 1);
+}
+
+#[gpui_kit::test]
+fn finish_review_offers_only_the_verdicts_its_source_does(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_review(cx, &dir, &fake);
+    click(cx, window, review_part("review-finish", "trigger"));
+    let mut verdicts = Vec::new();
+    wait_until(cx, window, |window, _| {
+        verdicts = window
+            .find_all_by_role(Role::RadioButton)
+            .into_iter()
+            .filter_map(|radio| radio.label().map(str::to_owned))
+            .collect();
+        !verdicts.is_empty()
+    });
+    // The fake source offers an approval only.
+    assert_eq!(verdicts, ["Approve"]);
 }

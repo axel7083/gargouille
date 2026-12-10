@@ -133,6 +133,8 @@ pub struct ItemPanel {
     on_work: Option<WorkHandler>,
     /// What a click on its reference does: open it in a tab of its own.
     on_reference: Option<WorkHandler>,
+    /// Opens the item's review, offered when its source reviews it.
+    on_review: Option<WorkHandler>,
     /// Its links are listed above it, in the margin: not again as a section.
     links_on_top: bool,
     /// What it shows of the item.
@@ -436,6 +438,7 @@ impl ItemPanel {
             source: source.unwrap_or(NO_SOURCE),
             shown: None,
             on_work: None,
+            on_review: None,
             on_reference: None,
             links_on_top: false,
             shows: Shows::Whole,
@@ -530,6 +533,17 @@ impl ItemPanel {
         handler: impl Fn(&gargouille_model::ItemKey, &mut Window, &mut gpui_kit::App) + 'static,
     ) -> Self {
         self.on_reference = Some(std::rc::Rc::new(handler));
+        self
+    }
+
+    /// Offers "Review code" when its source offers a review of it, which `handler` does (it
+    /// opens the review's tab).
+    #[must_use]
+    pub fn on_review(
+        mut self,
+        handler: impl Fn(&gargouille_model::ItemKey, &mut Window, &mut gpui_kit::App) + 'static,
+    ) -> Self {
+        self.on_review = Some(std::rc::Rc::new(handler));
         self
     }
 
@@ -1177,6 +1191,20 @@ impl ItemPanel {
                     .size(ControlSize::Sm)
                     .loading(self.pending.is_some())
                     .on_click(cx.listener(|panel, _, _, cx| panel.toggle_done(cx))),
+            );
+        }
+        let reviewed = self.model.read(cx).view().is_some_and(|view| {
+            view.actions
+                .iter()
+                .any(|action| matches!(action, Action::Review { .. }))
+        });
+        if let Some(handler) = self.on_review.clone().filter(|_| reviewed) {
+            let key = self.model.read(cx).key().clone();
+            header = header.action(
+                Button::new("item-review", text("item.review"))
+                    .leading_icon(IconName::FileDiff)
+                    .size(ControlSize::Sm)
+                    .on_click(move |_, window, cx| handler(&key, window, cx)),
             );
         }
         for action in actions {

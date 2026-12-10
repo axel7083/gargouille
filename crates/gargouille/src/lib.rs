@@ -23,6 +23,7 @@ pub mod inbox;
 pub mod item;
 pub mod live;
 pub mod notifications;
+pub mod review;
 pub mod sessions;
 pub mod settings;
 mod setup;

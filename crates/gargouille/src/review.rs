@@ -10,7 +10,7 @@
 //! Everything is read through the bridge's [`ReviewModel`]; every write (a draft, a file viewed,
 //! the review, a reply) goes through the engine, and comes back through the bridge.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -20,10 +20,10 @@ use gargouille_model::{
 };
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use gargouille_ui::{
-    Alert, AlertVariant, Button, Comment, Commit, CommitPicker, CommitSelection, Dialog, Empty, FileTree,
-    FileTreeEvent, FileTreeState, FinishReview, IconName, Label, PendingComment, ReviewDiff, ReviewDiffState,
-    ReviewFile, ReviewLine, ReviewLines, ReviewOptions, Separator, Textarea, TextareaState, ThreadVisibility,
-    ViewSwitch, open_dialog,
+    Alert, AlertVariant, Button, Comment, Commit, CommitPicker, CommitPickerLabels, CommitSelection, Dialog, Empty,
+    FileTree, FileTreeEvent, FileTreeLabels, FileTreeState, FinishReview, FinishReviewLabels, IconName, Label,
+    PendingComment, ReviewDiff, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions, Separator,
+    Textarea, TextareaState, ThreadVisibility, ViewSwitch, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -58,6 +58,8 @@ pub struct ReviewPage {
     toggled: HashMap<SharedString, bool>,
     summary: Entity<TextareaState>,
     verdict: gargouille_ui::Verdict,
+    /// The verdicts its source offers.
+    verdicts: Vec<gargouille_ui::Verdict>,
     /// Whether "Finish review" is open: closed once the review is sent.
     finishing: bool,
     /// The review was sent: its summary is emptied when next drawn (emptying a text wants
@@ -85,8 +87,30 @@ impl std::fmt::Debug for ReviewPage {
 }
 
 impl ReviewPage {
-    /// The review of `key`.
-    pub fn new(bridge: &Entity<Bridge>, key: ItemKey, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The review of `key`, offering the verdicts its source offers (`actions`, as the item's).
+    pub fn new(
+        bridge: &Entity<Bridge>,
+        key: ItemKey,
+        actions: &[Action],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut verdicts: Vec<gargouille_ui::Verdict> = Vec::new();
+        for action in actions {
+            if let Action::Review { verdict, .. } = action {
+                let verdict = match verdict {
+                    gargouille_model::Verdict::Comment => gargouille_ui::Verdict::Comment,
+                    gargouille_model::Verdict::Approve => gargouille_ui::Verdict::Approve,
+                    gargouille_model::Verdict::RequestChanges => gargouille_ui::Verdict::RequestChanges,
+                };
+                if !verdicts.contains(&verdict) {
+                    verdicts.push(verdict);
+                }
+            }
+        }
+        if verdicts.is_empty() {
+            verdicts.push(gargouille_ui::Verdict::Comment);
+        }
         let engine = Arc::clone(bridge.read(cx).engine());
         let model = bridge.update(cx, |bridge, cx| bridge.open_review(key, cx));
         let observe = cx.observe(&model, |page, _, cx| {
@@ -112,6 +136,7 @@ impl ReviewPage {
             toggled: HashMap::new(),
             summary,
             verdict: gargouille_ui::Verdict::Comment,
+            verdicts,
             finishing: false,
             sent: false,
             submitting: None,
@@ -452,7 +477,8 @@ impl ReviewPage {
             page.downgrade(),
         );
         trailing.push(
-            FinishReview::new("review-finish", &this.summary)
+            FinishReview::new("review-finish", &this.summary, finish_labels())
+                .verdicts(this.verdicts.iter().copied())
                 .pending(pending)
                 .verdict(this.verdict)
                 .submitting(this.submitting.is_some())
@@ -641,7 +667,7 @@ fn commit_picker(page: &Entity<ReviewPage>, commits: &[ChangeCommit], range: &Ch
     let selection = match range {
         ChangeRange::All => CommitSelection::All,
         ChangeRange::Commits { first, last } => match (index(first), index(last)) {
-            (Some(first), Some(last)) if first <= last => CommitSelection::Some((first..=last).collect()),
+            (Some(first), Some(last)) if first <= last => CommitSelection::Range { first, last },
             _ => CommitSelection::All,
         },
     };
@@ -659,6 +685,7 @@ fn commit_picker(page: &Entity<ReviewPage>, commits: &[ChangeCommit], range: &Ch
                 )
             })
             .collect::<Vec<_>>(),
+        commit_labels(),
     )
     .selection(selection)
     .size(ControlSize::Sm)
@@ -670,12 +697,87 @@ fn commit_picker(page: &Entity<ReviewPage>, commits: &[ChangeCommit], range: &Ch
     })
 }
 
+/// The files' words, in the user's language.
+fn file_tree_labels() -> FileTreeLabels {
+    FileTreeLabels {
+        title: text("review.files"),
+        show_as: text("review.files.show_as"),
+        list: text("review.files.list"),
+        tree: text("review.files.tree"),
+        collapse_all: text("review.files.collapse_all"),
+        expand_all: text("review.files.expand_all"),
+        progress: text("review.files.progress"),
+        empty: text("review.files.empty"),
+        empty_description: text("review.files.empty_description"),
+        file_viewed: text("review.files.file_viewed"),
+        viewed: Rc::new(|viewed, count| {
+            rust_i18n::t!("review.files.viewed", viewed = viewed, count = count)
+                .into_owned()
+                .into()
+        }),
+        comments: Rc::new(|count| match count {
+            1 => text("review.files.one_comment"),
+            count => rust_i18n::t!("review.files.comments", count = count)
+                .into_owned()
+                .into(),
+        }),
+        mark_viewed: Rc::new(|path| {
+            rust_i18n::t!("review.files.mark_viewed", path = path)
+                .into_owned()
+                .into()
+        }),
+    }
+}
+
+/// The commit picker's words, in the user's language.
+fn commit_labels() -> CommitPickerLabels {
+    CommitPickerLabels {
+        all: text("review.commits.all"),
+        since_last_review: text("review.commits.since_last_review"),
+        choose: text("review.commits.choose"),
+        new: text("review.commits.new"),
+        menu: text("review.commits.menu"),
+        commits: Rc::new(|count| match count {
+            1 => text("review.commits.one_count"),
+            count => rust_i18n::t!("review.commits.count", count = count).into_owned().into(),
+        }),
+        some: Rc::new(|some, count| {
+            rust_i18n::t!("review.commits.some", some = some, count = count)
+                .into_owned()
+                .into()
+        }),
+        one: Rc::new(|sha| rust_i18n::t!("review.commits.one", sha = sha).into_owned().into()),
+    }
+}
+
+/// Finish review's words, in the user's language.
+fn finish_labels() -> FinishReviewLabels {
+    FinishReviewLabels {
+        button: text("review.finish.button"),
+        title: text("review.finish.title"),
+        pending: Rc::new(|count| {
+            rust_i18n::t!("review.finish.pending", count = count)
+                .into_owned()
+                .into()
+        }),
+        pending_list: text("review.finish.pending_list"),
+        summary: text("review.finish.summary"),
+        verdict: text("review.finish.verdict"),
+        comment: text("review.finish.comment"),
+        approve: text("review.finish.approve"),
+        request_changes: text("review.finish.request_changes"),
+        submit: text("review.finish.submit"),
+        discard: text("review.finish.discard"),
+        own_change: text("review.finish.own_change"),
+    }
+}
+
 /// The range a selection of the commits `shas` reads: all of them, or from the first picked to
 /// the last.
 fn range_of(selection: &CommitSelection, shas: &[String]) -> ChangeRange {
-    let picked: BTreeSet<usize> = selection.commits(shas.len(), None);
-    match (picked.first(), picked.last()) {
-        (Some(&first), Some(&last)) if picked.len() < shas.len() => ChangeRange::Commits {
+    let picked = selection.commits(shas.len(), None);
+    match (picked.start, picked.end.checked_sub(1)) {
+        (first, Some(last)) if first <= last && picked.len() < shas.len() => ChangeRange::Commits {
             first: shas[first].clone(),
             last: shas[last].clone(),
         },
@@ -799,11 +901,7 @@ impl ReviewPage {
                     .p(Space::Md)
                     .flex()
                     .flex_col()
-                    .child(
-                        FileTree::new("review-files", &self.tree)
-                            .title(text("review.files"))
-                            .flex_1(),
-                    ),
+                    .child(FileTree::new("review-files", &self.tree, file_tree_labels()).flex_1()),
             )
             .child(Separator::vertical())
             .child(
@@ -833,18 +931,23 @@ mod tests {
     }
 
     #[test]
-    fn commits_picked_are_read_from_the_first_to_the_last() {
+    fn a_run_of_commits_is_read_as_its_range() {
         let shas: Vec<String> = ["a", "b", "c", "d"].map(str::to_owned).to_vec();
         assert_eq!(range_of(&CommitSelection::All, &shas), ChangeRange::All);
         let range = |first: &str, last: &str| ChangeRange::Commits {
             first: first.into(),
             last: last.into(),
         };
-        assert_eq!(range_of(&CommitSelection::Some([1].into()), &shas), range("b", "b"));
-        // The source reads a range: a gap is read too.
-        assert_eq!(range_of(&CommitSelection::Some([0, 2].into()), &shas), range("a", "c"));
         assert_eq!(
-            range_of(&CommitSelection::Some([0, 1, 2, 3].into()), &shas),
+            range_of(&CommitSelection::Range { first: 1, last: 1 }, &shas),
+            range("b", "b")
+        );
+        assert_eq!(
+            range_of(&CommitSelection::Range { first: 0, last: 2 }, &shas),
+            range("a", "c")
+        );
+        assert_eq!(
+            range_of(&CommitSelection::Range { first: 0, last: 3 }, &shas),
             ChangeRange::All
         );
     }

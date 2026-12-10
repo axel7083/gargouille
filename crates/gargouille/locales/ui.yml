@@ -1638,6 +1638,74 @@ review.mode.unified:
   en: Unified
 review.mode.split:
   en: Split
+review.files.show_as:
+  en: Show the files as
+review.files.list:
+  en: List
+review.files.tree:
+  en: Tree
+review.files.collapse_all:
+  en: Collapse all
+review.files.expand_all:
+  en: Expand all
+review.files.progress:
+  en: Files viewed
+review.files.empty:
+  en: No changed files
+review.files.empty_description:
+  en: This change touches no file.
+review.files.file_viewed:
+  en: viewed
+review.files.viewed:
+  en: "%{viewed} of %{count} viewed"
+review.files.comments:
+  en: "%{count} comments"
+review.files.one_comment:
+  en: 1 comment
+review.files.mark_viewed:
+  en: "Viewed %{path}"
+review.commits.all:
+  en: All commits
+review.commits.since_last_review:
+  en: Since your last review
+review.commits.choose:
+  en: Or choose
+review.commits.new:
+  en: New
+review.commits.menu:
+  en: Commits to review
+review.commits.count:
+  en: "%{count} commits"
+review.commits.one_count:
+  en: 1 commit
+review.commits.some:
+  en: "%{some} of %{count} commits"
+review.commits.one:
+  en: "Commit %{sha}"
+review.finish.button:
+  en: Finish review
+review.finish.title:
+  en: Finish your review
+review.finish.pending:
+  en: "%{count} pending"
+review.finish.pending_list:
+  en: Pending comments
+review.finish.summary:
+  en: Summary
+review.finish.verdict:
+  en: Verdict
+review.finish.comment:
+  en: Comment
+review.finish.approve:
+  en: Approve
+review.finish.request_changes:
+  en: Request changes
+review.finish.submit:
+  en: Submit review
+review.finish.discard:
+  en: Discard
+review.finish.own_change:
+  en: "Your own change: you can comment, not approve it or request changes."
 review.retry:
   en: Read again
 review.reading:

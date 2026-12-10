@@ -587,7 +587,14 @@ impl Shell {
         }
         let bridge = self.bridge.clone();
         let shown = key.clone();
-        let page = cx.new(|cx| ReviewPage::new(&bridge, shown, window, cx));
+        // The verdicts its source offers, as the item's actions say.
+        let actions = self
+            .bridge
+            .read(cx)
+            .item_model(&key)
+            .and_then(|model| model.read(cx).view().map(|view| view.actions.clone()))
+            .unwrap_or_default();
+        let page = cx.new(|cx| ReviewPage::new(&bridge, shown, &actions, window, cx));
         let observe = cx.observe(&page, |_, _, cx| cx.notify());
         self.tabs.push(OpenTab::Review(ReviewTab {
             key,

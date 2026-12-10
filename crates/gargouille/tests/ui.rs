@@ -12179,3 +12179,21 @@ fn changes_that_cannot_be_read_keep_the_commits_and_offer_a_retry(cx: &mut TestA
     wait_until(cx, window, |window, _| window.try_find("review-changes").is_some());
     assert_eq!(fake.changes_read.lock().unwrap().len(), reads + 1);
 }
+
+#[gpui_kit::test]
+fn finish_review_offers_only_the_verdicts_its_source_does(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let window = open_review(cx, &dir, &fake);
+    click(cx, window, review_part("review-finish", "trigger"));
+    let mut verdicts = Vec::new();
+    wait_until(cx, window, |window, _| {
+        verdicts = window
+            .find_all_by_role(Role::RadioButton)
+            .into_iter()
+            .filter_map(|radio| radio.label().map(str::to_owned))
+            .collect();
+        !verdicts.is_empty()
+    });
+    // The fake source offers an approval only.
+    assert_eq!(verdicts, ["Approve"]);
+}

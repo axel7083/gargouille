@@ -653,6 +653,21 @@ fn notifications() -> FeedConfig {
 
 /// The bell's feed of this site, one entry per ticket: direct notifications need the user,
 /// watched ones can wait; the ticket is read like other feeds read it, unless the stored one is
+/// Each entry's key, reason, whether unread, whether the stored item stays.
+fn summary(poll: &gargouille_source::Poll) -> Vec<(String, Option<Reason>, bool, bool)> {
+    poll.entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.item.key.to_string(),
+                entry.reason,
+                entry.unread,
+                entry.keep_stored_item,
+            )
+        })
+        .collect()
+}
+
 /// current.
 #[test]
 fn the_notifications_feed_brings_this_sites_tickets_with_why() {
@@ -663,27 +678,19 @@ fn the_notifications_feed_brings_this_sites_tickets_with_why() {
         .on(Method::Get, "/issue/OCPBUGS-9", ok(fixture!("ticket-9.json"), &[]))
         .on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]))
         .on(Method::Get, "/issue/OCPBUGS-30", status(404));
-    let mut state = FeedState::default();
+    // OCPBUGS-12 is stored, and its newest notification was seen by the previous poll.
+    let mut state = FeedState {
+        cursor: Some(Timestamp::parse("2026-12-09T10:00:00Z").unwrap().0.to_string()),
+        ..FeedState::default()
+    };
     state
         .known
-        .insert(ticket("OCPBUGS-12"), Timestamp::parse("2026-12-09T10:00:00Z").unwrap());
+        .insert(ticket("OCPBUGS-12"), Timestamp::parse("2026-11-01T00:00:00Z").unwrap());
 
     let poll = block_on(connector.poll(&notifications(), &state, &Unreported)).unwrap();
 
-    let summary: Vec<_> = poll
-        .entries
-        .iter()
-        .map(|entry| {
-            (
-                entry.item.key.to_string(),
-                entry.reason,
-                entry.unread,
-                entry.keep_stored_item,
-            )
-        })
-        .collect();
     assert_eq!(
-        summary,
+        summary(&poll),
         [
             (
                 "jira:acme.atlassian.net/OCPBUGS-12".to_owned(),
@@ -693,7 +700,7 @@ fn the_notifications_feed_brings_this_sites_tickets_with_why() {
             ),
             (
                 "jira:acme.atlassian.net/OCPBUGS-9".to_owned(),
-                Some(Reason::Mention),
+                Some(Reason::StateChange),
                 false,
                 false
             ),
@@ -705,12 +712,12 @@ fn the_notifications_feed_brings_this_sites_tickets_with_why() {
             ),
             (
                 "jira:acme.atlassian.net/OCPBUGS-30".to_owned(),
-                Some(Reason::Mention),
+                Some(Reason::StateChange),
                 false,
                 false
             ),
         ],
-        "newest first; another site's and the wiki's left out; a direct one wins over watching"
+        "newest first; another site's and the wiki's left out"
     );
     let nine = &poll.entries[1].item;
     assert_eq!(
@@ -746,7 +753,12 @@ fn the_notifications_feed_brings_this_sites_tickets_with_why() {
             "/issue/OCPBUGS-7",
             "/issue/OCPBUGS-30"
         ],
-        "a ticket whose stored copy is current is not read again"
+        "a stored ticket with no notification since the previous poll is not read again"
+    );
+    assert_eq!(
+        poll.state.cursor,
+        Some(Timestamp::parse("2026-12-09T10:00:00Z").unwrap().0.to_string()),
+        "the newest notification seen"
     );
     let first = sent[1].body.clone().unwrap();
     assert_eq!(first["operationName"], "Feed");
@@ -848,9 +860,154 @@ fn the_notifications_feed_is_marked_experimental() {
     assert!(kind.experimental.is_some_and(|why| why.contains("undocumented")));
     assert_eq!(Jira.feed_options("notifications"), [] as [&str; 0]);
     assert!(
+        Jira.feed_kinds()[0].experimental.is_none(),
+        "the kind the settings choose first is a documented one"
+    );
+    assert!(
         Jira.feed_kinds()
             .iter()
             .filter(|kind| kind.id != "notifications")
             .all(|kind| kind.experimental.is_none())
     );
+}
+
+/// Freshness comes from the notifications, not from the ticket's `updated` (which a notification
+/// follows): a second poll with nothing new reads no ticket.
+#[test]
+fn a_second_poll_with_no_new_notification_reads_no_ticket() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]));
+    for _ in 0..2 {
+        read.on(Method::Post, GATEWAY_PATH, ok(fixture!("notifications-1.json"), &[]))
+            .on(Method::Post, GATEWAY_PATH, ok(fixture!("notifications-2.json"), &[]));
+    }
+    read.on(Method::Get, "/issue/OCPBUGS-12", ok(fixture!("cloud-issue.json"), &[]))
+        .on(Method::Get, "/issue/OCPBUGS-9", ok(fixture!("ticket-9.json"), &[]))
+        .on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]))
+        .on(Method::Get, "/issue/OCPBUGS-30", status(404));
+
+    let first = block_on(connector.poll(&notifications(), &FeedState::default(), &Unreported)).unwrap();
+    // What the engine keeps: the state, and each stored item's update time (Jira's, older than
+    // the notifications).
+    let mut state = first.state.clone();
+    for entry in &first.entries {
+        state.known.insert(entry.item.key.clone(), entry.item.updated_at);
+    }
+    let reads = |read: &Replay| {
+        read.sent()
+            .iter()
+            .filter(|request| request.path.starts_with("/issue/"))
+            .count()
+    };
+    assert_eq!(reads(&read), 4);
+
+    let second = block_on(connector.poll(&notifications(), &state, &Unreported)).unwrap();
+
+    assert_eq!(reads(&read), 4, "no ticket read again");
+    assert!(second.entries.iter().all(|entry| entry.keep_stored_item));
+    assert_eq!(second.entries.len(), 4);
+}
+
+/// A ticket that fails to read is one ticket: the others are read and reported as they come,
+/// and it is read again next poll.
+#[test]
+fn a_ticket_failing_to_read_keeps_the_poll() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]))
+        .on(Method::Post, GATEWAY_PATH, ok(fixture!("notifications-1.json"), &[]))
+        .on(Method::Post, GATEWAY_PATH, ok(fixture!("notifications-2.json"), &[]))
+        .on(Method::Get, "/issue/OCPBUGS-12", ok(fixture!("cloud-issue.json"), &[]))
+        .on(Method::Get, "/issue/OCPBUGS-9", status(503))
+        .on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]))
+        .on(Method::Get, "/issue/OCPBUGS-30", ok(fixture!("ticket-7.json"), &[]));
+    let report = Recorded::default();
+
+    let poll = block_on(connector.poll(&notifications(), &FeedState::default(), &report)).unwrap();
+
+    assert_eq!(poll.entries.len(), 4);
+    let nine = &poll.entries[1];
+    assert_eq!(
+        (nine.item.title.as_str(), nine.item.state),
+        ("Dark mode toggle", ItemState::Unknown),
+        "as its notification says"
+    );
+    let parts = report.entries.lock().unwrap().clone();
+    assert!(parts.len() >= 2, "the listing, then the tickets read");
+    assert!(parts[0].1, "the listing is the whole feed");
+    let cursor: i64 = poll.state.cursor.as_deref().unwrap().parse().unwrap();
+    assert!(
+        cursor < Timestamp::parse("2026-12-09T09:00:00Z").unwrap().0,
+        "the failed ticket's notification is newer than what the next poll skips"
+    );
+}
+
+#[test]
+fn the_network_gone_stops_the_ticket_reads() {
+    let (connector, read) = connector(Api::Cloud, true);
+    read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]))
+        .on(Method::Post, GATEWAY_PATH, ok(fixture!("notifications-2.json"), &[]))
+        .unreachable(Method::Get, "/issue/OCPBUGS-7", "no route")
+        .on(Method::Get, "/issue/OCPBUGS-9", ok(fixture!("ticket-9.json"), &[]))
+        .on(Method::Get, "/issue/OCPBUGS-30", ok(fixture!("ticket-7.json"), &[]));
+    let report = Recorded::default();
+
+    let outcome = block_on(connector.poll(&notifications(), &FeedState::default(), &report));
+
+    assert!(matches!(outcome, Err(Error::Unreachable(_))));
+    let parts = report.entries.lock().unwrap().clone();
+    assert_eq!(parts[0].0.len(), 3, "the listing was handed over first");
+}
+
+/// Why each kind of notification brings its ticket: what is addressed to the user needs them,
+/// the rest can wait.
+#[test]
+fn each_notification_type_gives_its_reason() {
+    for (category, kind, reason) in [
+        ("direct", "mentioned", Reason::Mention),
+        ("direct", "assigned", Reason::Assigned),
+        ("direct", "unassigned", Reason::StateChange),
+        ("direct", "commented", Reason::Comment),
+        ("direct", "comment", Reason::Comment),
+        ("direct", "updated", Reason::StateChange),
+        ("direct", "status_changed", Reason::StateChange),
+        ("direct", "created", Reason::StateChange),
+        ("watching", "commented", Reason::Comment),
+        ("watching", "updated", Reason::Watching),
+        ("watching", "created", Reason::Watching),
+    ] {
+        let (connector, read) = connector(Api::Cloud, true);
+        let page = format!(
+            r#"{{"data": {{"notifications": {{"notificationFeed": {{"nodes": [{{"headNotification": {{
+                "category": "{category}", "readState": "unread", "timestamp": "2026-12-09T10:00:00.000Z",
+                "content": {{"type": "{kind}", "url": "https://acme.atlassian.net/browse/OCPBUGS-7",
+                "entity": {{"title": "A ticket"}}}}}}}}], "pageInfo": {{"hasNextPage": false}}}}}}}}}}"#
+        );
+        read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]))
+            .on(Method::Post, GATEWAY_PATH, ok(&page, &[]))
+            .on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]));
+        let poll = block_on(connector.poll(&notifications(), &FeedState::default(), &Unreported)).unwrap();
+        assert_eq!(poll.entries[0].reason, Some(reason), "{category} {kind}");
+    }
+}
+
+/// A mention or an assignment wins over what else happened on the ticket, newer or not.
+#[test]
+fn a_mention_wins_over_newer_changes() {
+    let (connector, read) = connector(Api::Cloud, true);
+    let node = |category: &str, kind: &str, at: &str| {
+        format!(
+            r#"{{"headNotification": {{"category": "{category}", "readState": "read", "timestamp": "{at}",
+                "content": {{"type": "{kind}", "url": "https://acme.atlassian.net/browse/OCPBUGS-7"}}}}}}"#
+        )
+    };
+    let page = format!(
+        r#"{{"data": {{"notifications": {{"notificationFeed": {{"nodes": [{}, {}], "pageInfo": {{}}}}}}}}}}"#,
+        node("watching", "updated", "2026-12-09T10:00:00.000Z"),
+        node("direct", "mentioned", "2026-12-09T09:00:00.000Z"),
+    );
+    read.on(Method::Get, TENANT_PATH, ok(r#"{"cloudId": "0000-cloud"}"#, &[]))
+        .on(Method::Post, GATEWAY_PATH, ok(&page, &[]))
+        .on(Method::Get, "/issue/OCPBUGS-7", ok(fixture!("ticket-7.json"), &[]));
+    let poll = block_on(connector.poll(&notifications(), &FeedState::default(), &Unreported)).unwrap();
+    assert_eq!(poll.entries[0].reason, Some(Reason::Mention));
 }

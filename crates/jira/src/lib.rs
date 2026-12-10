@@ -81,13 +81,6 @@ impl SourceKind for Jira {
     fn feed_kinds(&self) -> &'static [FeedKind] {
         &[
             FeedKind {
-                id: notifications::FEED,
-                label: "Notifications",
-                board: false,
-                event: true,
-                experimental: Some(notifications::EXPERIMENTAL),
-            },
-            FeedKind {
                 id: feeds::JQL,
                 label: "A JQL query",
                 board: false,
@@ -108,6 +101,14 @@ impl SourceKind for Jira {
                 event: false,
                 experimental: None,
             },
+            // Last: the settings choose the first, and this one may stop working.
+            FeedKind {
+                id: notifications::FEED,
+                label: "Notifications",
+                board: false,
+                event: true,
+                experimental: Some(notifications::EXPERIMENTAL),
+            },
         ]
     }
 
@@ -124,12 +125,7 @@ impl SourceKind for Jira {
     /// The notifications feed is Jira Cloud's, and the account's: not a public connection's.
     fn offers_feed(&self, feed: &str, connection: &ConnectionConfig) -> bool {
         feed != notifications::FEED
-            || (connection.auth == Auth::Token
-                && site(&connection.url).is_some_and(|site| {
-                    site.split('/')
-                        .next()
-                        .is_some_and(|host| host.ends_with(".atlassian.net"))
-                }))
+            || (connection.auth == Auth::Token && site(&connection.url).is_some_and(|site| api(&site) == Api::Cloud))
     }
 
     fn feed_options(&self, feed: &str) -> &'static [&'static str] {
@@ -148,15 +144,7 @@ impl SourceKind for Jira {
                 connection.url
             ))
         })?;
-        let api = if site
-            .split('/')
-            .next()
-            .is_some_and(|host| host.ends_with(".atlassian.net"))
-        {
-            Api::Cloud
-        } else {
-            Api::Server
-        };
+        let api = api(&site);
         let email = connection.options.get("email").and_then(serde_json::Value::as_str);
         let token = |usage| -> Result<Option<Authorization>> {
             if connection.auth == Auth::None {
@@ -437,6 +425,19 @@ fn is_key(text: &str) -> bool {
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
         && !number.is_empty()
         && number.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The API a site speaks: Jira Cloud's sites are `*.atlassian.net`.
+fn api(site: &str) -> Api {
+    if site
+        .split('/')
+        .next()
+        .is_some_and(|host| host.ends_with(".atlassian.net"))
+    {
+        Api::Cloud
+    } else {
+        Api::Server
+    }
 }
 
 /// The host, and the path Jira is served under, of an `https://` connection URL, the host in

@@ -4,15 +4,16 @@
 //! is marked experimental.
 //!
 //! The feed covers every site of the account: only this connection's host is kept. Each ticket is
-//! one entry, the item other Jira feeds bring, read again only when its notification is newer than
-//! the stored copy.
+//! one entry, the item other Jira feeds bring, read again only when a notification about it came
+//! since the previous poll (the feed's cursor: the newest notification it saw).
 
 use std::sync::PoisonError;
 use std::time::Duration;
 
+use futures::StreamExt as _;
 use gargouille_model::{FeedEntry, Item, ItemKey, ItemRef, ItemState, ItemType, Reason, Timestamp};
 use gargouille_source::http::{Method, Request};
-use gargouille_source::{Error, FeedState, Poll, Result, SourceKind as _};
+use gargouille_source::{Error, FeedState, Poll, PollReport, Result, SourceKind as _};
 use serde::Deserialize;
 
 use crate::{Api, Jira, JiraConnector, feeds, time};
@@ -26,6 +27,10 @@ pub(crate) const EVERY: Duration = Duration::from_secs(120);
 /// At most this many pages of [`PER_PAGE`] notifications: the newest 100.
 pub(crate) const MAX_PAGES: usize = 5;
 const PER_PAGE: u32 = 20;
+/// Tickets read at once.
+const CONCURRENCY: usize = 8;
+/// Tickets read between two reports to the engine.
+const BATCH: usize = 25;
 
 /// The query, as checked against a real site, paged.
 const QUERY: &str = "query Feed($ari: String!, $after: String, $first: Int) {
@@ -124,14 +129,13 @@ struct Entity {
 struct Ticket {
     key: ItemKey,
     reason: Reason,
-    direct: bool,
     unread: bool,
     /// Its newest notification's time.
     at: Timestamp,
     title: String,
 }
 
-pub(crate) async fn poll(connector: &JiraConnector, state: &FeedState) -> Result<Poll> {
+pub(crate) async fn poll(connector: &JiraConnector, state: &FeedState, report: &dyn PollReport) -> Result<Poll> {
     if connector.api != Api::Cloud {
         return Err(Error::Other(
             "Jira notifications are read on Jira Cloud (*.atlassian.net) only".to_owned(),
@@ -188,18 +192,103 @@ pub(crate) async fn poll(connector: &JiraConnector, state: &FeedState) -> Result
             None => break,
         }
     }
+    // Freshness is the notifications': a ticket is read again when a notification came since the
+    // previous poll (its `updated` may be older than its notification, or not move at all).
+    let seen = state.cursor.as_deref().and_then(|cursor| cursor.parse::<i64>().ok());
+    let newest = tickets.iter().map(|ticket| ticket.at.0).max();
     let mut entries = Vec::with_capacity(tickets.len());
-    for ticket in tickets {
-        entries.push(entry(connector, state, ticket).await?);
+    let mut to_read = Vec::new();
+    for ticket in &tickets {
+        let stored = state.known.contains_key(&ticket.key);
+        if !stored || seen.is_none_or(|seen| ticket.at.0 > seen) {
+            to_read.push(entries.len());
+        }
+        entries.push(entry(connector, ticket, stored));
     }
+    report.entries(entries.clone(), true).await;
+    let failed = read_tickets(connector, &mut entries, &tickets, to_read, report).await?;
+    // A ticket left unread is read again next poll: the cursor stays before its notification.
+    let cursor = match failed {
+        Some(oldest) => seen.map_or(oldest - 1, |seen| seen.max(oldest - 1)),
+        None => seen.max(newest).unwrap_or_default(),
+    };
     Ok(Poll {
         entries,
         unchanged: false,
         complete: true,
-        state: state.clone(),
+        state: FeedState {
+            cursor: Some(cursor.to_string()),
+            ..state.clone()
+        },
         next_poll_after: Some(EVERY),
         quota,
     })
+}
+
+/// Reads the tickets at `to_read` (indexes in `entries` and `tickets`), [`CONCURRENCY`] at once,
+/// each batch reported as it completes. One that cannot be read stays as its notification says,
+/// or as stored; the time of the oldest such notification. The quota spent or the network gone
+/// stops the reads: the error.
+async fn read_tickets(
+    connector: &JiraConnector,
+    entries: &mut [FeedEntry],
+    tickets: &[Ticket],
+    to_read: Vec<usize>,
+    report: &dyn PollReport,
+) -> Result<Option<i64>> {
+    let total = u32::try_from(to_read.len()).unwrap_or(u32::MAX);
+    let mut done = 0u32;
+    let mut failed: Option<i64> = None;
+    if total > 0 {
+        report.progress(0, total);
+    }
+    for batch in to_read.chunks(BATCH) {
+        let mut reads = futures::stream::iter(batch.iter().copied())
+            .map(|index| async move {
+                let ItemRef::Ticket(key) = tickets[index].key.item() else {
+                    return (index, Ok(None));
+                };
+                (index, feeds::ticket(connector, key).await)
+            })
+            .buffered(CONCURRENCY);
+        let mut updated = Vec::new();
+        let mut stopped = None;
+        while let Some((index, read)) = reads.next().await {
+            done += 1;
+            match read {
+                Ok(Some(item)) => {
+                    let entry = &mut entries[index];
+                    entry.item = item;
+                    entry.keep_stored_item = false;
+                    updated.push(entry.clone());
+                }
+                // Gone, or not this account's to read any more: what the notification said.
+                Ok(None) | Err(Error::Unauthorized(_)) => {}
+                Err(error @ (Error::RateLimited { .. } | Error::Unreachable(_))) => {
+                    // No more reads this round; the poll fails so that the engine backs off.
+                    stopped = Some(error);
+                    break;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        connection = connector.connection,
+                        "a ticket of the Jira notifications could not be read, read again next poll: {error}"
+                    );
+                    let at = tickets[index].at.0;
+                    failed = Some(failed.map_or(at, |oldest| oldest.min(at)));
+                }
+            }
+        }
+        drop(reads);
+        if !updated.is_empty() {
+            report.entries(updated, false).await;
+        }
+        report.progress(done, total);
+        if let Some(error) = stopped {
+            return Err(error);
+        }
+    }
+    Ok(failed)
 }
 
 /// The site's cloud id, which routes the feed to it (without it the feed is empty): asked once
@@ -237,23 +326,16 @@ fn add(connector: &JiraConnector, tickets: &mut Vec<Ticket>, notification: Notif
     if key.host() != connector.host {
         return;
     }
-    let direct = notification.category == "direct";
-    let reason = if !direct {
-        Reason::Watching
-    } else if content.kind.contains("assign") {
-        Reason::Assigned
-    } else {
-        // Mentioned, or anything else addressed to the user: it needs them.
-        Reason::Mention
-    };
+    let reason = reason(&notification.category, &content.kind);
     let unread = notification.read_state == "unread";
     let at = time(&notification.timestamp).unwrap_or(Timestamp(0));
     match tickets.iter_mut().find(|ticket| ticket.key == key) {
         Some(ticket) => {
-            // The newest direct one says why; watching only when none is direct.
-            if direct && !ticket.direct {
+            // The feed is newest first: the newest says why, unless an older one says more (a
+            // mention or an assignment over a change, a change on the user's ticket over one
+            // watched).
+            if rank(reason) > rank(ticket.reason) {
                 ticket.reason = reason;
-                ticket.direct = true;
             }
             ticket.unread |= unread;
             ticket.at = ticket.at.max(at);
@@ -261,7 +343,6 @@ fn add(connector: &JiraConnector, tickets: &mut Vec<Ticket>, notification: Notif
         None => tickets.push(Ticket {
             key,
             reason,
-            direct,
             unread,
             at,
             title: content.entity.map_or_else(String::new, |entity| entity.title),
@@ -269,45 +350,56 @@ fn add(connector: &JiraConnector, tickets: &mut Vec<Ticket>, notification: Notif
     }
 }
 
-/// The entry of `ticket`: the stored item when it is as new as the notification, else read again;
-/// one that cannot be read stands in from its notification.
-async fn entry(connector: &JiraConnector, state: &FeedState, ticket: Ticket) -> Result<FeedEntry> {
-    let ItemRef::Ticket(key) = ticket.key.item() else {
-        return Err(Error::Unsupported);
+/// Why a notification of `category` (`direct`, `watching`) and `kind` (its `content.type`) brings
+/// its ticket: a mention or an assignment needs the user; a comment, a change can wait.
+fn reason(category: &str, kind: &str) -> Reason {
+    match kind {
+        "mentioned" => Reason::Mention,
+        "assigned" => Reason::Assigned,
+        "commented" | "comment" | "comment_created" | "replied" => Reason::Comment,
+        // Something else happened to a ticket of the user's (they report it, are assigned it):
+        // a change.
+        _ if category == "direct" => Reason::StateChange,
+        _ => Reason::Watching,
+    }
+}
+
+/// How much `reason` says about the user's part in a ticket.
+fn rank(reason: Reason) -> u8 {
+    match reason {
+        Reason::Mention | Reason::Assigned => 2,
+        Reason::Watching => 0,
+        _ => 1,
+    }
+}
+
+/// The entry of `ticket`, as its notification says: the stored item stays when there is one.
+fn entry(connector: &JiraConnector, ticket: &Ticket, stored: bool) -> FeedEntry {
+    let key = match ticket.key.item() {
+        ItemRef::Ticket(key) => key,
+        _ => "",
     };
-    let stand_in = || Item {
-        url: format!("https://{}/browse/{key}", connector.site),
-        key: ticket.key.clone(),
-        connection: connector.connection.clone(),
-        item_type: ItemType::Ticket,
-        title: ticket.title.clone(),
-        state: ItemState::Unknown,
-        author: None,
-        author_is_bot: false,
-        created_at: None,
-        updated_at: ticket.at,
-        labels: Vec::new(),
-        ext: None,
-    };
-    let current = state.known.get(&ticket.key).is_some_and(|stored| *stored >= ticket.at);
-    let (item, keep_stored_item) = if current {
-        (stand_in(), true)
-    } else {
-        match feeds::ticket(connector, key).await {
-            Ok(Some(item)) => (item, false),
-            // Gone, or not the user's to read any more: what the notification said.
-            Ok(None) | Err(Error::Unauthorized(_)) => (stand_in(), false),
-            Err(error) => return Err(error),
-        }
-    };
-    Ok(FeedEntry {
-        item,
+    FeedEntry {
+        item: Item {
+            url: format!("https://{}/browse/{key}", connector.site),
+            key: ticket.key.clone(),
+            connection: connector.connection.clone(),
+            item_type: ItemType::Ticket,
+            title: ticket.title.clone(),
+            state: ItemState::Unknown,
+            author: None,
+            author_is_bot: false,
+            created_at: None,
+            updated_at: ticket.at,
+            labels: Vec::new(),
+            ext: None,
+        },
         thread: None,
         reason: Some(ticket.reason),
         unread: ticket.unread,
         position: None,
         board_status: None,
         board_color: None,
-        keep_stored_item,
-    })
+        keep_stored_item: stored,
+    }
 }

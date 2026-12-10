@@ -257,11 +257,19 @@ elsewhere.
 
 The gateway's feed covers every site of the account: only the connection's site is kept, and only
 tickets (a link to `/browse/<key>`). Each ticket is one entry, the same item other Jira feeds
-bring, read again only when its notification is newer than the stored copy (one that cannot be
-read shows what its notification said). A direct notification needs you (a mention, an assignment,
-anything else addressed to you), a watched one can wait; unread is the notifications' `readState`.
-It reads the newest 100 notifications (5 pages of 20), at most every two minutes. A public
-connection (`auth = "none"`) and Jira Server or Data Center do not offer it.
+bring. Freshness is the notifications': the feed keeps the newest notification it saw (its
+cursor), and a ticket is read again only when a notification about it came since, or when it is
+not stored; otherwise the stored copy stays. Tickets are read 8 at once and handed over as they
+come. One that cannot be read shows what its notification said (or stays as stored) and is read
+again next poll; the quota spent or the network gone stops the reads and fails the poll.
+
+Why a ticket is there comes from its notification's type: `mentioned` (a mention) and `assigned`
+(an assignment) need you; a comment (`commented`) and anything else on a ticket of yours (a
+`direct` notification: `updated`, a change of status) can wait, and so can what you watch. A
+mention or an assignment wins over newer notifications about the same ticket. Unread is the
+notifications' `readState`. It reads the newest 100 notifications (5 pages of 20), at most every
+two minutes. A public connection (`auth = "none"`) and Jira Server or Data Center do not offer it;
+Add a feed lists it after the documented kinds.
 
 ## Clones and worktrees
 

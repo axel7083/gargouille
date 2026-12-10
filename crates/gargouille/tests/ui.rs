@@ -6116,11 +6116,11 @@ fn jira_notifications_are_offered_as_experimental(cx: &mut TestAppContext) {
     click(cx, window, "add-feed");
     wait_until(cx, window, |window, _| window.try_find("feed-name").is_some());
     cx.update_window(window, |_, window, _| {
-        assert_eq!(
-            said(window, child_of("feed-kind-field", "description")).as_deref(),
-            Some(EXPERIMENTAL),
-            "the first kind, the notifications, says why it is experimental"
+        assert!(
+            window.try_find("feed-option-query").is_some(),
+            "a documented kind is chosen first: a JQL query"
         );
+        assert_eq!(said(window, child_of("feed-kind-field", "description")), None);
     })
     .unwrap();
     cx.update_window(window, |_, window, cx| {
@@ -6138,6 +6138,18 @@ fn jira_notifications_are_offered_as_experimental(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+    // The notifications come last, after the documented kinds.
+    for key in ["down", "down", "down", "enter"] {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press(key, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    wait_until(cx, window, |window, _| {
+        said(window, child_of("feed-kind-field", "description")).as_deref() == Some(EXPERIMENTAL)
+    });
 }
 
 #[gpui_kit::test]

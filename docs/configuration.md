@@ -272,8 +272,9 @@ Anything else on a ticket of yours (a direct `created` linking to a comment, a r
 comment, another change, the ticket created) can wait, and so can what you watch. A mention or an
 assignment wins over newer notifications about the same ticket. Unread is the notifications'
 `readState`. The cursor keeps the newest notification seen and which tickets were yours. It
-reads the newest 100 notifications (5 pages of 20), at most every two minutes. A public connection (`auth = "none"`) and Jira Server or Data Center do not offer it;
-Add a feed lists it after the documented kinds.
+reads the newest 100 notifications (5 pages of 20), at most every two minutes. It is an event feed: its tickets reach the inbox. A public connection
+(`auth = "none"`) and Jira Server or Data Center do not offer it; Add a feed offers it under
+"Notifications", and opens on "A list for views" since it is Jira's only (experimental) one.
 
 ## Clones and worktrees
 

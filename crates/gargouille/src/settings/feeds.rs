@@ -312,13 +312,13 @@ fn choices(kinds: &[&FeedKind]) -> Vec<Choice> {
 
 /// The kinds of feed `connection` can read (Jira's notifications need Jira Cloud and an account).
 fn offered(kind: Option<&Arc<dyn SourceKind>>, connection: &ConnectionConfig) -> Vec<&'static FeedKind> {
-    kind.map(|kind| {
-        kind.feed_kinds()
-            .iter()
-            .filter(|feed| kind.offers_feed(feed.id, connection))
-            .collect()
-    })
-    .unwrap_or_default()
+    kind.into_iter()
+        .flat_map(|kind| {
+            kind.feed_kinds()
+                .iter()
+                .filter(|feed| kind.offers_feed(feed.id, connection))
+        })
+        .collect()
 }
 
 /// Where the feed goes, side by side: the notifications (the inbox) or a list for views; one

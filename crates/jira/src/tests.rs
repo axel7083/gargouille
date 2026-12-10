@@ -855,6 +855,7 @@ fn the_notifications_feed_is_marked_experimental() {
         .expect("a notifications feed");
     assert_eq!(kind.label, "Notifications");
     assert!(!kind.board);
+    assert!(kind.event, "an event feed: its tickets reach the inbox");
     assert!(kind.experimental.is_some_and(|why| why.contains("undocumented")));
     assert_eq!(Jira.feed_options("notifications"), [] as [&str; 0]);
     assert!(

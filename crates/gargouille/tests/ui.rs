@@ -6108,7 +6108,7 @@ fn jira_notifications_are_offered_as_experimental(cx: &mut TestAppContext) {
         );
         assert_eq!(
             said(window, child_of("feed-bell", "description")).as_deref(),
-            Some(format!("Notifications · {EXPERIMENTAL}").as_str())
+            Some(format!("Notifications · In the inbox · {EXPERIMENTAL}").as_str())
         );
     })
     .unwrap();
@@ -6118,11 +6118,17 @@ fn jira_notifications_are_offered_as_experimental(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, _| {
         assert!(
             window.try_find("feed-option-query").is_some(),
-            "a documented kind is chosen first: a JQL query"
+            "a documented kind is chosen first: a list, a JQL query"
         );
         assert_eq!(said(window, child_of("feed-kind-field", "description")), None);
     })
     .unwrap();
+    // Jira's only notifications are experimental: the dialog opens on a list, and they are
+    // chosen on purpose.
+    click(cx, window, gpui_kit::ElementId::from(("feed-goes", 0usize)));
+    wait_until(cx, window, |window, _| {
+        said(window, child_of("feed-kind-field", "description")).as_deref() == Some(EXPERIMENTAL)
+    });
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click("feed-kind", cx);
@@ -6131,25 +6137,16 @@ fn jira_notifications_are_offered_as_experimental(cx: &mut TestAppContext) {
     wait_until(cx, window, |window, _| {
         window.try_find("feed-kind-experimental-notifications").is_some()
     });
-    cx.update_window(window, |_, window, _| {
-        assert!(
-            window.try_find("feed-kind-experimental-jql").is_none(),
-            "a JQL query is not experimental"
-        );
-    })
-    .unwrap();
-    // The notifications come last, after the documented kinds.
-    for key in ["down", "down", "down", "enter"] {
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.press(key, cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-    }
-    wait_until(cx, window, |window, _| {
-        said(window, child_of("feed-kind-field", "description")).as_deref() == Some(EXPERIMENTAL)
-    });
+}
+
+/// Jira's notifications are an event feed (#418): what they bring reaches the inbox.
+#[gpui_kit::test]
+fn jira_notifications_reach_the_inbox(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::Mention)];
+    let (window, _) = open_workspace(cx, like_jira(&dir, &fake, JIRA_CLOUD));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    assert_eq!(inbox_rows(cx, window), [1]);
 }
 
 #[gpui_kit::test]

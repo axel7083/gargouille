@@ -8,16 +8,17 @@
 
 use gargouille_engine::Engine;
 use gargouille_model::{
-    Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemRef, ItemState, ItemType, Link, MergeRequirement,
-    MergeRule, MergeStatus, Mergeability, Relation, Review, RuleState, Section, Timestamp,
+    ChangeSize, Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemRef, ItemState, ItemType, Link,
+    MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, RuleState, Section, Timestamp,
 };
-use gargouille_ui::tokens::{ControlSize, Space};
+use gargouille_ui::theme::ActiveColors as _;
+use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use gargouille_ui::{
     Button, ButtonVariant, CheckRow, CheckState, Collapsible, DescriptionList, IconName, Item, ItemGroup, ItemIcon,
-    ItemSize, Markdown, MergeBox, RelativeTime, ReviewState, Reviewer, Segment,
+    ItemSize, Label, Markdown, MergeBox, RelativeTime, ReviewState, Reviewer, Segment, TextLink,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, ElementId, SharedString, div};
+use gpui_kit::{AnyElement, App, ElementId, Role, SharedString, TestSupportExt as _, div};
 
 use crate::text;
 
@@ -41,7 +42,7 @@ pub(crate) enum Part {
     /// The items it names.
     Links(Vec<LinkShown>),
     /// Names and values.
-    Facts(Vec<(SharedString, SharedString)>),
+    Facts(Vec<(SharedString, FactValue)>),
     /// Its description, in Markdown as written, and the item its references are read against.
     Description(SharedString, ItemKey),
 }
@@ -73,6 +74,15 @@ impl Part {
             Self::Description(text, _) => text.is_empty(),
         }
     }
+}
+
+/// A fact's value, as the details show it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum FactValue {
+    /// Words.
+    Text(SharedString),
+    /// How much a change changes: lines added (green), removed (red), in how many files.
+    Changes(ChangeSize),
 }
 
 /// A check, as a [`CheckRow`] takes it.
@@ -176,12 +186,27 @@ pub(crate) fn parts(sections: &[Section], home: &ItemKey, engine: &Engine, now: 
                 Section::Links(links) => Part::Links(links.iter().map(|link| link_shown(link, engine)).collect()),
                 Section::Facts(facts) => Part::Facts(facts.iter().map(fact_shown).collect()),
                 Section::Description(text) => Part::Description(cut(text, DESCRIPTION_LINES).into(), home.clone()),
-                // Where it may move is offered by its actions, not shown as a section.
-                Section::Transitions(_) => return None,
+                // Where it may move is offered by its actions, not shown as a section; how much
+                // a change changes is among its facts, below.
+                Section::Transitions(_) | Section::Changes(_) => return None,
             })
         })
         .filter(|part| !part.is_empty())
         .collect();
+    let changes = sections.iter().find_map(|section| match section {
+        Section::Changes(size) => Some((text("item.changes"), FactValue::Changes(*size))),
+        _ => None,
+    });
+    if let Some(changes) = changes {
+        match parts.iter_mut().find_map(|part| match part {
+            Part::Facts(facts) => Some(facts),
+            _ => None,
+        }) {
+            // The first fact, as the mockup has it.
+            Some(facts) => facts.insert(0, changes),
+            None => parts.push(Part::Facts(vec![changes])),
+        }
+    }
     // Stable: two sections of a kind keep the source's order.
     parts.sort_by_key(Part::rank);
     parts
@@ -524,12 +549,12 @@ pub(crate) fn relation_word(relation: Relation) -> SharedString {
 }
 
 /// A fact, its name starting with a capital: "base" is "Base".
-fn fact_shown(fact: &Fact) -> (SharedString, SharedString) {
+fn fact_shown(fact: &Fact) -> (SharedString, FactValue) {
     let mut chars = fact.label.chars();
     let name: String = chars
         .next()
         .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect());
-    (name.into(), fact.value.clone().into())
+    (name.into(), FactValue::Text(fact.value.clone().into()))
 }
 
 /// `text` as written, up to its `most`th line that is not blank: the blank lines around it are
@@ -606,17 +631,22 @@ pub(crate) struct Extras {
     pub(crate) editor: Option<AnyElement>,
     /// What each comment's Reply does, where a comment can be posted.
     pub(crate) reply: Option<ReplyHandler>,
+    /// Opens the change's review, where it can be reviewed: its files count is a link to it.
+    pub(crate) review: Option<ReviewHandler>,
 }
 
+/// Opens the item's review.
+pub(crate) type ReviewHandler = std::rc::Rc<dyn Fn(&mut gpui_kit::Window, &mut App)>;
+
 /// `part`, the `index`th section, drawn with its component and what `extras` it takes.
-pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras) -> AnyElement {
+pub(crate) fn render(index: usize, part: &Part, extras: &mut Extras, cx: &App) -> AnyElement {
     match part {
         Part::Checks(checks) => render_checks(checks, extras.checks.take()),
         Part::Merge(merge) => render_merge(merge, std::mem::take(&mut extras.merge)),
         Part::Reviews(reviews) => render_reviews(reviews, extras.reviews.take()),
         Part::Discussion(comments) => render_discussion(comments, extras.editor.take(), extras.reply.as_ref()),
         Part::Links(links) => render_links(index, links),
-        Part::Facts(facts) => render_facts(index, facts),
+        Part::Facts(facts) => render_facts(index, facts, extras.review.as_ref(), cx),
         Part::Description(text, home) => render_description(index, text, home),
     }
 }
@@ -789,12 +819,83 @@ fn render_links(index: usize, links: &[LinkShown]) -> AnyElement {
     section(("item-links", index), "section.links", Some(links.len()), group).into_any_element()
 }
 
-fn render_facts(index: usize, facts: &[(SharedString, SharedString)]) -> AnyElement {
+fn render_facts(
+    index: usize,
+    facts: &[(SharedString, FactValue)],
+    review: Option<&ReviewHandler>,
+    cx: &App,
+) -> AnyElement {
     let list = facts.iter().fold(
         DescriptionList::new(("item-facts", index), text("section.facts")),
-        |list, (name, value)| list.item(name.clone(), value.clone()),
+        |list, (name, value)| match value {
+            FactValue::Text(value) => list.item(name.clone(), value.clone()),
+            FactValue::Changes(size) => list.entry(name.clone(), changes(*size, review, cx)),
+        },
     );
     section(("item-details", index), "section.details", None, list).into_any_element()
+}
+
+/// A change's size as the mockup has it: "+145" green, "−26" red, then "in 5 files", a link to
+/// its review when it has one.
+fn changes(size: ChangeSize, review: Option<&ReviewHandler>, cx: &App) -> impl IntoElement {
+    let colors = cx.colors();
+    let files: SharedString = if size.files == 1 {
+        text("item.changes.files.one")
+    } else {
+        rust_i18n::t!("item.changes.files.other", count = size.files)
+            .into_owned()
+            .into()
+    };
+    let (added, removed) = (format!("+{}", size.added), format!("−{}", size.removed));
+    let said = rust_i18n::t!(
+        if size.added == 1 {
+            "item.changes.said.one"
+        } else {
+            "item.changes.said.other"
+        },
+        added = size.added,
+        removed = size.removed,
+        files = files
+    )
+    .into_owned();
+    let files: AnyElement = match review.cloned() {
+        Some(review) => TextLink::new("item-changes-files", files)
+            .label(if size.files == 1 {
+                text("item.changes.review.one")
+            } else {
+                rust_i18n::t!("item.changes.review.other", count = size.files)
+                    .into_owned()
+                    .into()
+            })
+            .typography(Typography::Sm)
+            .on_click(move |_, window, cx| review(window, cx))
+            .into_any_element(),
+        None => Label::secondary(files)
+            .id("item-changes-files")
+            .typography(Typography::Sm)
+            .into_any_element(),
+    };
+    div()
+        .id("item-changes")
+        .test_support()
+        .role(Role::Group)
+        .aria_label(said)
+        .flex()
+        .items_center()
+        .gap(Space::Xs)
+        .child(
+            Label::new(added)
+                .id("item-changes-added")
+                .typography(Typography::Sm)
+                .text_color(colors.success),
+        )
+        .child(
+            Label::new(removed)
+                .id("item-changes-removed")
+                .typography(Typography::Sm)
+                .text_color(colors.danger),
+        )
+        .child(files)
 }
 
 fn render_description(index: usize, text: &SharedString, home: &ItemKey) -> AnyElement {
@@ -1100,7 +1201,7 @@ mod tests {
             label: "fix version".into(),
             value: "1.3".into(),
         };
-        assert_eq!(fact_shown(&fact), ("Fix version".into(), "1.3".into()));
+        assert_eq!(fact_shown(&fact), ("Fix version".into(), FactValue::Text("1.3".into())));
     }
 
     #[test]

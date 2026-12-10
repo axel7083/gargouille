@@ -842,6 +842,7 @@ fn a_pull_request_has_facts_merge_box_reviews_checks_and_comments() {
     let [
         Section::Description(description),
         Section::Facts(facts),
+        Section::Changes(changes),
         Section::Merge(merge),
         Section::Reviews(reviews),
         Section::Checks(checks),
@@ -851,7 +852,9 @@ fn a_pull_request_has_facts_merge_box_reviews_checks_and_comments() {
         panic!("unexpected sections: {sections:#?}");
     };
     assert_eq!(description, "", "a null body is an empty description");
-    assert_eq!((facts[0].value.as_str(), facts[2].value.as_str()), ("main", "+120 −4"));
+    let facts: Vec<_> = facts.iter().map(|fact| fact.label.as_str()).collect();
+    assert_eq!(facts, ["base", "head"], "the changes are counted, not written");
+    assert_eq!((changes.added, changes.removed, changes.files), (120, 4, 3));
     assert!(matches!(merge.status, MergeStatus::Blocked(_)));
     assert!(!merge.can_merge);
     assert_eq!(merge.methods, [MergeMethod::Rebase, MergeMethod::Squash]);

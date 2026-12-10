@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 
 use gargouille_model::{
-    Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, ItemKey, Link, MergeMessage, MergeMethod,
-    MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, RuleState, Section,
-    Timestamp,
+    ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, ItemKey, Link, MergeMessage,
+    MergeMethod, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, RuleState,
+    Section, Timestamp,
 };
 use gargouille_source::http::{Method, Request, Transport};
 use gargouille_source::{Error, Fetched, Result, Validator};
@@ -111,12 +111,12 @@ pub(crate) async fn pull_request(
 
     let mut sections = vec![
         Section::Description(pull.body.clone()),
-        Section::Facts(vec![
-            fact("base", &pull.base.name),
-            fact("head", &pull.head.name),
-            fact("changes", &format!("+{} −{}", pull.additions, pull.deletions)),
-            fact("files", &pull.changed_files.to_string()),
-        ]),
+        Section::Facts(vec![fact("base", &pull.base.name), fact("head", &pull.head.name)]),
+        Section::Changes(ChangeSize {
+            added: pull.additions,
+            removed: pull.deletions,
+            files: pull.changed_files,
+        }),
     ];
     let owner = repository.split('/').next().unwrap_or_default();
     let reviews = reviews_of(&pull, reviews, me.as_deref(), owner);

@@ -37,7 +37,8 @@ pub(crate) async fn merge_request(
         fact("source", &request.source_branch),
     ];
     if !request.changes_count.is_empty() {
-        facts.push(fact("changes", &request.changes_count));
+        // A count of files ("1000+" past that), not of lines.
+        facts.push(fact("files", &request.changes_count));
     }
     let mut sections = vec![Section::Description(request.description.clone()), Section::Facts(facts)];
     let by_me = request

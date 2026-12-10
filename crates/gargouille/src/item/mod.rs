@@ -20,14 +20,14 @@ use gargouille_ui::{
 use gpui_kit::Focusable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Entity, Hsla, Role, SharedString, Subscription, Task, TestSupportExt as _,
+    AnyElement, App, ClipboardItem, Context, Entity, Hsla, Role, SharedString, Subscription, Task, TestSupportExt as _,
     Window, div,
 };
 
 use crate::state::{Bridge, ItemModel};
 use crate::text;
 use actions::{ActionShown, Place};
-use sections::{Extras, Part, TimeShown};
+use sections::{Extras, FactValue, Part, TimeShown};
 pub(crate) use sections::{full_time, short_time};
 
 /// The items `view` links, each with how it relates ("fixes"), in the source's order.
@@ -1049,7 +1049,12 @@ impl ItemPanel {
     /// Where each of `shown`'s actions goes: the header's are returned (its "Move to" menu
     /// among them), then its More menu's; a merge box's, the checks' or the reviews' join the
     /// header (the More menu for the reviews') when the item has no such section.
-    fn extras(&self, shown: &Shown, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<ActionShown>, Extras) {
+    fn extras(
+        &self,
+        shown: &Shown,
+        review: Option<sections::ReviewHandler>,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, Vec<ActionShown>, Extras) {
         let has = |wanted: fn(&Part) -> bool| shown.parts.iter().any(wanted);
         let (merge_box, checks, reviews) = (
             has(|part| matches!(part, Part::Merge(_))),
@@ -1059,7 +1064,10 @@ impl ItemPanel {
         let mut header = Vec::new();
         let mut more = Vec::new();
         let mut moves = Vec::new();
-        let mut extras = Extras::default();
+        let mut extras = Extras {
+            review,
+            ..Extras::default()
+        };
         for action in &shown.actions {
             match action.place {
                 Place::Editor => {
@@ -1088,6 +1096,20 @@ impl ItemPanel {
             header.insert(0, self.move_menu(shown.status.clone(), moves, cx).into_any_element());
         }
         (header, more, extras)
+    }
+
+    /// Opens the item's review, when it can be reviewed here.
+    fn review_handler(&self, cx: &App) -> Option<sections::ReviewHandler> {
+        let reviewed = self.model.read(cx).view().is_some_and(|view| {
+            view.actions
+                .iter()
+                .any(|action| matches!(action, Action::Review { .. }))
+        });
+        let handler = self.on_review.clone().filter(|_| reviewed)?;
+        let key = self.model.read(cx).key().clone();
+        Some(std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+            handler(&key, window, cx);
+        }))
     }
 
     /// The "Move to" menu: where the item stands, then where its workflow lets it go.
@@ -1167,6 +1189,7 @@ impl ItemPanel {
         shown: &Shown,
         actions: Vec<AnyElement>,
         more: Vec<ActionShown>,
+        review: Option<sections::ReviewHandler>,
         cx: &mut Context<Self>,
     ) -> ItemHeader {
         let preview = self.shows == Shows::PreviewHead;
@@ -1228,18 +1251,12 @@ impl ItemPanel {
                     .on_click(cx.listener(|panel, _, _, cx| panel.toggle_done(cx))),
             );
         }
-        let reviewed = self.model.read(cx).view().is_some_and(|view| {
-            view.actions
-                .iter()
-                .any(|action| matches!(action, Action::Review { .. }))
-        });
-        if let Some(handler) = self.on_review.clone().filter(|_| reviewed) {
-            let key = self.model.read(cx).key().clone();
+        if let Some(handler) = review {
             header = header.action(
                 Button::new("item-review", text("item.review"))
                     .leading_icon(IconName::FileDiff)
                     .size(ControlSize::Sm)
-                    .on_click(move |_, window, cx| handler(&key, window, cx)),
+                    .on_click(move |_, window, cx| handler(window, cx)),
             );
         }
         for action in actions {
@@ -1293,7 +1310,7 @@ impl ItemPanel {
 
     /// A preview's body: the item's description, then its details with the view's facts after
     /// its own.
-    fn render_preview_body(&self, shown: &Shown) -> AnyElement {
+    fn render_preview_body(&self, shown: &Shown, cx: &App) -> AnyElement {
         let mut parts: Vec<Part> = shown
             .parts
             .iter()
@@ -1301,12 +1318,16 @@ impl ItemPanel {
             .cloned()
             .collect();
         if !self.view_facts.is_empty() {
+            let view_facts = self
+                .view_facts
+                .iter()
+                .map(|(name, value)| (name.clone(), FactValue::Text(value.clone())));
             match parts.iter_mut().find_map(|part| match part {
                 Part::Facts(facts) => Some(facts),
                 _ => None,
             }) {
-                Some(facts) => facts.extend(self.view_facts.iter().cloned()),
-                None => parts.push(Part::Facts(self.view_facts.clone())),
+                Some(facts) => facts.extend(view_facts),
+                None => parts.push(Part::Facts(view_facts.collect())),
             }
         }
         div()
@@ -1317,7 +1338,7 @@ impl ItemPanel {
                 parts
                     .iter()
                     .enumerate()
-                    .map(|(index, part)| sections::render(index, part, &mut Extras::default())),
+                    .map(|(index, part)| sections::render(index, part, &mut Extras::default(), cx)),
             )
             .into_any_element()
     }
@@ -1346,18 +1367,20 @@ impl Render for ItemPanel {
                 }
                 .into_any_element()
             }
-            Some(shown) if self.shows == Shows::PreviewBody => self.render_preview_body(&shown),
+            Some(shown) if self.shows == Shows::PreviewBody => self.render_preview_body(&shown, cx),
             Some(shown) if self.shows == Shows::PreviewHead => self
-                .render_header(&shown, Vec::new(), Vec::new(), cx)
+                .render_header(&shown, Vec::new(), Vec::new(), self.review_handler(cx), cx)
                 .into_any_element(),
             Some(shown) => {
-                let (actions, more, mut extras) = self.extras(&shown, cx);
+                // Read once: the header's button and the changes' link both open it.
+                let review = self.review_handler(cx);
+                let (actions, more, mut extras) = self.extras(&shown, review.clone(), cx);
                 let parts: Vec<AnyElement> = shown
                     .parts
                     .iter()
                     .enumerate()
                     .filter(|(_, part)| !(self.links_on_top && matches!(part, Part::Links(_))))
-                    .map(|(index, part)| sections::render(index, part, &mut extras))
+                    .map(|(index, part)| sections::render(index, part, &mut extras, cx))
                     .collect();
                 // Nobody said anything yet: the discussion is its editor.
                 let editor = extras
@@ -1368,7 +1391,7 @@ impl Render for ItemPanel {
                     .flex()
                     .flex_col()
                     .gap(Space::Lg)
-                    .child(self.render_header(&shown, actions, more, cx))
+                    .child(self.render_header(&shown, actions, more, review, cx))
                     .children(
                         self.error
                             .clone()

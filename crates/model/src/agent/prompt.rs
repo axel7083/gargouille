@@ -314,6 +314,35 @@ impl PromptContent {
     }
 }
 
+/// The `file:` URI of `path`, an absolute path, for a resource link: what is not a letter, a
+/// digit, `-._~`, `/` or a drive's `:` is percent-encoded (a space, a `#`, a newline), each of the
+/// path's separators a `/`. `None` for a relative path or one that is not UTF-8.
+#[must_use]
+pub fn file_uri(path: &std::path::Path) -> Option<String> {
+    use std::fmt::Write as _;
+    if !path.is_absolute() {
+        return None;
+    }
+    let text = path.to_str()?;
+    let mut uri = String::from("file://");
+    // `C:\work` (Windows) is `file:///C:/work`.
+    if !text.starts_with(std::path::MAIN_SEPARATOR) {
+        uri.push('/');
+    }
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
+                uri.push(char::from(byte));
+            }
+            b'\\' if std::path::MAIN_SEPARATOR == '\\' => uri.push('/'),
+            byte => {
+                let _ = write!(uri, "%{byte:02X}");
+            }
+        }
+    }
+    Some(uri)
+}
+
 /// Why a block is not fit to send.
 enum PromptProblem {
     Invalid(String),
@@ -534,6 +563,16 @@ pub enum PromptBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_files_uri_is_percent_encoded_and_checked_as_any_link() {
+        let path = std::env::temp_dir().join("my work").join("a#b%c\nd.rs");
+        let uri = file_uri(&path).unwrap();
+        assert!(uri.starts_with("file:///"), "{uri}");
+        assert!(uri.ends_with("/my%20work/a%23b%25c%0Ad.rs"), "{uri}");
+        assert_eq!(uri_problem(&uri), None);
+        assert_eq!(file_uri(std::path::Path::new("relative/x.rs")), None);
+    }
 
     fn image(data: &[u8], mime: &str) -> PromptContent {
         PromptContent::Image {

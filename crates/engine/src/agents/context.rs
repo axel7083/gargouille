@@ -42,22 +42,22 @@ const MIN_ITEM_BYTES: usize = 1024;
 const MAX_DESCRIPTION_BYTES: usize = 8 * 1024;
 
 /// How many of the most recent comments are given.
-const MAX_COMMENTS: usize = 10;
+pub(crate) const MAX_COMMENTS: usize = 10;
 
 /// The most of a comment given (2 KiB).
-const MAX_COMMENT_BYTES: usize = 2 * 1024;
+pub(crate) const MAX_COMMENT_BYTES: usize = 2 * 1024;
 
 /// The most of a review's summary given (1 KiB).
 const MAX_REVIEW_BYTES: usize = 1024;
 
 /// The most of a title, the fields, the labels or the failing checks given (each).
-const MAX_SHORT_BYTES: usize = 2 * 1024;
+pub(crate) const MAX_SHORT_BYTES: usize = 2 * 1024;
 
 /// The most of a name (an author, a reviewer) given, in a fence's attribute.
 const MAX_NAME_BYTES: usize = 100;
 
 /// What is kept free at the end of an item's text for saying what was left out.
-const NOTE_BYTES: usize = 120;
+pub(crate) const NOTE_BYTES: usize = 120;
 
 /// The blocks giving session `session`'s agent `items`, in order: for each item stored with a web
 /// page ([`is_web_url`]), a link to it, then, when the agent takes embedded context and room is
@@ -330,7 +330,7 @@ impl Out {
 
 /// `text`, `max` bytes of it at most, fenced as untrusted `kind` with `attrs` (starting with a
 /// space), then how many bytes were cut, outside the fence.
-fn fenced(kind: &str, attrs: &str, text: &str, max: usize) -> String {
+pub(crate) fn fenced(kind: &str, attrs: &str, text: &str, max: usize) -> String {
     let (kept, cut) = cut(text, max);
     let mut fenced = fence(kind, attrs.trim_start(), kept);
     if cut > 0 {
@@ -340,7 +340,7 @@ fn fenced(kind: &str, attrs: &str, text: &str, max: usize) -> String {
 }
 
 /// The first `max` bytes of `text` at most, on a character's boundary, and how many are left.
-fn cut(text: &str, max: usize) -> (&str, usize) {
+pub(crate) fn cut(text: &str, max: usize) -> (&str, usize) {
     if text.len() <= max {
         return (text, 0);
     }
@@ -349,7 +349,7 @@ fn cut(text: &str, max: usize) -> (&str, usize) {
 }
 
 /// `name="value"`, the value (untrusted) unable to end its quotes or its tag, and short.
-fn attr(name: &str, value: &str) -> String {
+pub(crate) fn attr(name: &str, value: &str) -> String {
     let (value, _) = cut(value, MAX_NAME_BYTES);
     let value: String = value
         .chars()

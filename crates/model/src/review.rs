@@ -190,48 +190,116 @@ pub fn count_lines(hunks: &str) -> (u32, u32) {
 /// removed; `None` when the hunks do not show it.
 #[must_use]
 pub fn line_in_patch(hunks: &str, side: Side, line: u32) -> Option<(Option<u32>, Option<u32>)> {
-    let (mut old, mut new) = (0u32, 0u32);
-    // What comes before the first hunk (`diff --git`, `---`/`+++`, "Binary files … differ") is
-    // no line of the file.
-    let mut in_hunk = false;
-    for text in hunks.lines() {
-        if let Some(header) = text.strip_prefix("@@ ") {
-            let mut ranges = header.split(' ');
-            let start =
-                |range: Option<&str>, sign: char| range?.strip_prefix(sign)?.split(',').next()?.parse::<u32>().ok();
-            old = start(ranges.next(), '-')?;
-            new = start(ranges.next(), '+')?;
-            in_hunk = true;
-            continue;
-        }
-        if !in_hunk {
-            continue;
-        }
-        let at = match text.as_bytes().first() {
-            Some(b'+') => {
-                new += 1;
-                (None, Some(new - 1))
-            }
-            Some(b'-') => {
-                old += 1;
-                (Some(old - 1), None)
-            }
-            Some(b'\\') => continue,
-            _ => {
-                old += 1;
-                new += 1;
-                (Some(old - 1), Some(new - 1))
-            }
-        };
-        let here = match side {
-            Side::Old => at.0,
-            Side::New => at.1,
-        };
-        if here == Some(line) {
-            return Some(at);
+    patch_lines(hunks)
+        .find(|at| at.on(side) == Some(line))
+        .map(|at| (at.old, at.new))
+}
+
+/// A line of a patch's hunks: which hunk it is in (from 0), its number before and after the
+/// change (both for an unchanged line), the numbers the next line of each side has from it on,
+/// and its text with its sign.
+struct PatchLine<'a> {
+    hunk: usize,
+    old: Option<u32>,
+    new: Option<u32>,
+    next: (u32, u32),
+    text: &'a str,
+}
+
+impl PatchLine<'_> {
+    /// Its number on side `side`, when it is there.
+    fn on(&self, side: Side) -> Option<u32> {
+        match side {
+            Side::Old => self.old,
+            Side::New => self.new,
         }
     }
-    None
+}
+
+/// The lines of `hunks` (a file's patch, as [`ChangedFile::patch`]), in order: what comes before
+/// the first hunk (`diff --git`, `---`/`+++`, "Binary files … differ") is no line of the file, nor
+/// a "\ No newline at end of file"; a hunk whose header cannot be read ends them.
+fn patch_lines(hunks: &str) -> impl Iterator<Item = PatchLine<'_>> {
+    let (mut old, mut new) = (0u32, 0u32);
+    let mut hunk: Option<usize> = None;
+    let mut broken = false;
+    hunks
+        .lines()
+        .map_while(move |text| {
+            if broken {
+                return None;
+            }
+            if let Some(header) = text.strip_prefix("@@ ") {
+                let mut ranges = header.split(' ');
+                let start =
+                    |range: Option<&str>, sign: char| range?.strip_prefix(sign)?.split(',').next()?.parse::<u32>().ok();
+                match (start(ranges.next(), '-'), start(ranges.next(), '+')) {
+                    (Some(from), Some(to)) => (old, new) = (from, to),
+                    _ => broken = true,
+                }
+                hunk = Some(hunk.map_or(0, |hunk| hunk + 1));
+                return Some(None);
+            }
+            let Some(hunk) = hunk else { return Some(None) };
+            let (at_old, at_new) = match text.as_bytes().first() {
+                Some(b'+') => (None, Some(new)),
+                Some(b'-') => (Some(old), None),
+                Some(b'\\') => return Some(None),
+                _ => (Some(old), Some(new)),
+            };
+            let next = (old, new);
+            old += u32::from(at_old.is_some());
+            new += u32::from(at_new.is_some());
+            Some(Some(PatchLine {
+                hunk,
+                old: at_old,
+                new: at_new,
+                next,
+                text,
+            }))
+        })
+        .flatten()
+}
+
+/// The lines `first` to `last` of side `side` in `hunks` (a file's patch, as
+/// [`ChangedFile::patch`]), with up to `context` lines before and after them, as a hunk of its
+/// own: its header says where it starts and how many lines it holds on each side. Within the hunk
+/// showing `last`: lines from `first` the hunk does not show are left out. `None` when the hunks
+/// do not show `last`.
+#[must_use]
+pub fn patch_excerpt(hunks: &str, side: Side, first: u32, last: u32, context: usize) -> Option<String> {
+    use std::fmt::Write as _;
+    let lines: Vec<PatchLine<'_>> = patch_lines(hunks).collect();
+    let end = lines.iter().position(|at| at.on(side) == Some(last))?;
+    let hunk = lines[end].hunk;
+    let hunk_start = lines.iter().position(|at| at.hunk == hunk).unwrap_or(end);
+    let start = lines[hunk_start..=end]
+        .iter()
+        .position(|at| at.on(side) == Some(first))
+        .map_or(hunk_start, |at| hunk_start + at);
+    let hunk_end = lines.iter().rposition(|at| at.hunk == hunk).unwrap_or(end);
+    let (from, to) = (
+        start.saturating_sub(context).max(hunk_start),
+        (end + context).min(hunk_end),
+    );
+    let shown = &lines[from..=to];
+    // Where each side starts, and how many of its lines are here: none, the line before where
+    // they would be, as git writes an empty range.
+    let range = |count: usize, next: u32| match count {
+        0 => format!("{},0", next.saturating_sub(1)),
+        1 => next.to_string(),
+        count => format!("{next},{count}"),
+    };
+    let (old, new) = shown[0].next;
+    let mut excerpt = format!(
+        "@@ -{} +{} @@\n",
+        range(shown.iter().filter(|at| at.old.is_some()).count(), old),
+        range(shown.iter().filter(|at| at.new.is_some()).count(), new),
+    );
+    for at in shown {
+        let _ = writeln!(excerpt, "{}", at.text);
+    }
+    Some(excerpt)
 }
 
 /// Keeps the patches of `files` within [`MAX_PATCH`] each and [`MAX_PATCHES`] in all: a patch
@@ -300,6 +368,16 @@ pub struct ReviewDraft {
     pub created_at: Timestamp,
     /// When it was last changed.
     pub updated_at: Timestamp,
+}
+
+/// A comment of a review the user picked to give an agent: a thread posted, or one of their
+/// drafts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewComment {
+    /// A thread as the source has it (untrusted).
+    Thread(ReviewThread),
+    /// The user's comment, not posted yet.
+    Draft(ReviewDraft),
 }
 
 impl ReviewDraft {
@@ -447,6 +525,33 @@ mod tests {
             assert_eq!(line_in_patch(headed, Side::Old, line), None, "a header line");
         }
         assert_eq!(line_in_patch(headed, Side::New, 5), Some((None, Some(5))));
+    }
+
+    #[test]
+    fn an_excerpt_is_the_lines_asked_with_their_context_as_a_hunk_of_its_own() {
+        let hunks = "@@ -10,6 +10,7 @@ fn a()\n one\n two\n-gone\n+new\n+more\n three\n four\n\\ No newline at end of file\n@@ -30 +31 @@\n-x\n+y\n";
+        // Lines 12–13 after the change, one line around them.
+        assert_eq!(
+            patch_excerpt(hunks, Side::New, 12, 13, 1).as_deref(),
+            Some("@@ -12,2 +12,3 @@\n-gone\n+new\n+more\n three\n")
+        );
+        // One line before the change, more context than the hunk has: the hunk, no further.
+        assert_eq!(
+            patch_excerpt(hunks, Side::Old, 12, 12, 9).as_deref(),
+            Some("@@ -10,5 +10,6 @@\n one\n two\n-gone\n+new\n+more\n three\n four\n")
+        );
+        // An added line alone: no line before the change in it.
+        assert_eq!(
+            patch_excerpt(hunks, Side::New, 31, 31, 0).as_deref(),
+            Some("@@ -30,0 +31 @@\n+y\n")
+        );
+        // From a line in an earlier hunk: from where the last line's hunk starts.
+        assert_eq!(
+            patch_excerpt(hunks, Side::New, 10, 31, 0).as_deref(),
+            Some("@@ -30 +31 @@\n-x\n+y\n")
+        );
+        assert_eq!(patch_excerpt(hunks, Side::New, 20, 20, 3), None, "between hunks");
+        assert_eq!(patch_excerpt("", Side::New, 1, 1, 3), None);
     }
 
     #[test]

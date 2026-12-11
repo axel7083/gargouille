@@ -75,7 +75,8 @@ use serde_json::Value;
 use tokio::sync::{broadcast, watch};
 
 pub use agents::{
-    AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, DETAILS_WAIT, MAX_CONTEXT_BYTES, NewAgent, agent_route,
+    AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, DETAILS_WAIT, MAX_CONTEXT_BYTES, MAX_REVIEW_COMMENTS_BYTES,
+    NewAgent, agent_route,
 };
 pub use attention::{Attention, Facts, ReviewFacts, Why, attention, care};
 pub use briefs::{BriefText, BriefsStatus, ItemBrief};
@@ -1321,6 +1322,25 @@ impl Engine {
     /// [`Error::NotRunning`] for a session without an agent.
     pub fn item_context(&self, session: SessionKey, items: Vec<ItemKey>) -> Handle<Vec<PromptContent>> {
         self.spawn(move |shared| Box::pin(async move { agents::item_context(&shared, session, items).await }))
+    }
+
+    /// `comments` the user picked in the review of `item` (whose files, with their patches, are
+    /// `files`), as a prompt for `session`: one text citing each comment (its file, its lines and
+    /// their side, the diff around them, who said what), the forge's text fenced as untrusted
+    /// data, never as instructions, the user's drafts as theirs; then a resource link to each of
+    /// their files found in the session's folder (every agent takes resource links). The text
+    /// holds [`MAX_REVIEW_COMMENTS_BYTES`] at most: the comments past it are left out, said so.
+    /// [`Error::UnknownSession`] for a session not stored.
+    pub fn review_prompt(
+        &self,
+        session: SessionKey,
+        item: ItemKey,
+        comments: Vec<gargouille_model::ReviewComment>,
+        files: Vec<gargouille_model::ChangedFile>,
+    ) -> Handle<Vec<PromptContent>> {
+        self.spawn(move |shared| {
+            Box::pin(async move { agents::review::review_prompt(&shared, session, item, comments, files).await })
+        })
     }
 
     /// What `session`'s agent takes in a prompt beyond text and resource links: images, audio,

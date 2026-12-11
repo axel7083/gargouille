@@ -112,6 +112,12 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             component: "CommentEditor",
+            name: "comment-editor-focused",
+            size: size(rems(32.), rems(9.)),
+            render: comment_editor_focused,
+        },
+        Story {
+            component: "CommentEditor",
             name: "comment-editor-people",
             size: size(rems(40.), rems(20.)),
             render: comment_editor_people,
@@ -723,6 +729,17 @@ fn comment_editor(window: &mut Window, cx: &mut App) -> AnyElement {
     div()
         .w(Width::Margin)
         .child(editor("comment-editor", &state))
+        .into_any_element()
+}
+
+/// The comment editor focused, empty: the field's ring, as every text field's.
+fn comment_editor_focused(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = editor_with("comment-editor-focused-state", "acme/widget#42", "", window, cx);
+    let focus = gpui_kit::Focusable::focus_handle(state.read(cx).input().read(cx), cx);
+    super::forms::focus_first(&focus, window, cx);
+    div()
+        .w(Width::Margin)
+        .child(editor("comment-editor-focused", &state))
         .into_any_element()
 }
 

@@ -13,8 +13,8 @@ const OVER_V2: bool = false;
 use gargouille_agent::{Connection, Error};
 use gargouille_model::agent::{
     ChoiceOption, CloseReason, DiffPatch, Event, FieldKind, FileChange, FileOperation, Location, MessageChunk,
-    MessageRole, PermissionAnswer, PermissionKind, PermissionRequest, Question, QuestionAnswer, RequestId, SessionId,
-    SessionState, StopReason, TextFormat, ToolContent, ToolKind, ToolStatus, Update, Value,
+    MessageRole, PermissionAnswer, PermissionKind, PermissionRequest, Question, QuestionAnswer, RequestAnswer,
+    RequestId, SessionId, SessionState, StopReason, TextFormat, ToolContent, ToolKind, ToolStatus, Update, Value,
 };
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -451,6 +451,94 @@ async fn a_question_is_accepted_declined_or_cancelled() {
         assert_eq!(events.said(), said);
         assert_eq!(events.closed(), [(id, CloseReason::Answered)]);
     }
+}
+
+/// The user's answer is told in the connection's events once accepted, before it is sent: before
+/// the request closes, so before anything the agent says after reading it. A refused answer is
+/// not told.
+#[tokio::test]
+async fn an_answer_is_told_before_the_request_closes_and_a_refused_one_never() {
+    let (connection, asking, mut events) = session().await;
+    let (stop, id) = tokio::join!(connection.prompt_text(&asking, "question"), async {
+        let question = events.question().await;
+        let refused = connection.answer_question(question.id, answer(&[("age", Value::Integer(200))]));
+        assert!(matches!(refused, Err(Error::Answer(_))), "{refused:?}");
+        connection
+            .answer_question(question.id, QuestionAnswer::Decline)
+            .unwrap();
+        question.id
+    });
+    assert_eq!(stop.unwrap(), StopReason::EndTurn);
+    assert_eq!(
+        answers_and_closes(&mut events),
+        [
+            Update::RequestAnswered {
+                id,
+                answer: RequestAnswer::Question(QuestionAnswer::Decline),
+            },
+            Update::RequestClosed {
+                id,
+                why: CloseReason::Answered,
+            },
+            said("declined"),
+        ],
+        "told once, before its close and the agent's reply"
+    );
+
+    let (connection, asking, mut events) = session().await;
+    let (stop, id) = tokio::join!(connection.prompt_text(&asking, "permission"), async {
+        let request = events.permission().await;
+        connection
+            .answer_permission(request.id, PermissionAnswer::Selected("allow".into()))
+            .unwrap();
+        request.id
+    });
+    assert_eq!(stop.unwrap(), StopReason::EndTurn);
+    assert_eq!(
+        answers_and_closes(&mut events),
+        [
+            Update::RequestAnswered {
+                id,
+                answer: RequestAnswer::Permission(PermissionAnswer::Selected("allow".into())),
+            },
+            Update::RequestClosed {
+                id,
+                why: CloseReason::Answered,
+            },
+            said("selected allow"),
+        ]
+    );
+}
+
+/// The answers and closes told, and what the agent said, in order: an answer or a close as it
+/// is, what the agent said as one message (its chunks together).
+fn answers_and_closes(events: &mut Events) -> Vec<Update> {
+    let mut told: Vec<Update> = Vec::new();
+    for update in events.all() {
+        match update {
+            Update::RequestAnswered { .. } | Update::RequestClosed { .. } => told.push(update),
+            Update::Message(MessageChunk {
+                role: MessageRole::Agent,
+                text,
+                ..
+            }) => match told.last_mut() {
+                Some(Update::Message(said)) => said.text.push_str(&text),
+                _ => told.push(said(&text)),
+            },
+            _ => {}
+        }
+    }
+    told
+}
+
+/// What the agent said, as [`answers_and_closes`] gives it.
+fn said(text: &str) -> Update {
+    Update::Message(MessageChunk {
+        role: MessageRole::Agent,
+        id: None,
+        text: text.into(),
+        replaces: false,
+    })
 }
 
 #[tokio::test]

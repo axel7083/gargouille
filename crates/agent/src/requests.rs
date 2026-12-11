@@ -4,6 +4,8 @@
 //!
 //! A request closes when the user answers it, when the turn is cancelled or the session stops
 //! (answered "cancelled"), or when the agent withdraws it; [`Update::RequestClosed`] tells which.
+//! The user's answer is told first ([`Update::RequestAnswered`]), before it is sent: in the one
+//! stream of events, before anything the agent says after reading it.
 //! One arriving once its turn is cancelled, or once the agent stopped, is answered "cancelled" at
 //! once and only told closed: the user never sees it.
 //!
@@ -73,11 +75,8 @@ pub(crate) enum Asked {
     Question(Question),
 }
 
-/// An answer, as the adapter sends it.
-pub(crate) enum Answer {
-    Permission(PermissionAnswer),
-    Question(QuestionAnswer),
-}
+/// An answer, as the adapter sends it: the user's, or "cancelled" when the user gave none.
+pub(crate) use gargouille_model::agent::RequestAnswer as Answer;
 
 /// Sends an answer to the agent.
 pub(crate) type Reply = Box<dyn FnOnce(Answer) + Send>;
@@ -798,7 +797,9 @@ impl Requests {
         closed
     }
 
-    /// Sends the user's `answer` to request `id`, once checked against what was asked.
+    /// Sends the user's `answer` to request `id`, once checked against what was asked: told
+    /// ([`Update::RequestAnswered`]) before it is sent, under the lock, so before the request's
+    /// close and anything the agent says after reading it. A refused answer is not told.
     pub(crate) fn answer(&self, id: RequestId, answer: Answer) -> Result<()> {
         let mut inner = lock(&self.inner);
         let pending = inner.pending.get(&id).ok_or(Error::UnknownRequest(id))?;
@@ -811,6 +812,13 @@ impl Requests {
             (Asked::Question(_), Answer::Permission(_)) => return Err(wrong_kind("a question")),
         }
         if let Some(pending) = inner.pending.remove(&id) {
+            (self.on_event)(Event {
+                session: pending.asked.session().cloned(),
+                update: Update::RequestAnswered {
+                    id,
+                    answer: answer.clone(),
+                },
+            });
             self.close(&inner, pending, answer, CloseReason::Answered);
         }
         Ok(())

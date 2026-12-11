@@ -171,6 +171,10 @@ async fn v2_shapes_reach_the_model() {
                 id: gargouille_model::agent::RequestId(0),
                 why,
             },
+            Update::RequestAnswered { answer, .. } => Update::RequestAnswered {
+                id: gargouille_model::agent::RequestId(0),
+                answer,
+            },
             update => update,
         })
         .collect();
@@ -203,6 +207,10 @@ async fn v2_shapes_reach_the_model() {
                 ..ToolCall::default()
             }),
             Update::State(SessionState::RequiresAction),
+            Update::RequestAnswered {
+                id: gargouille_model::agent::RequestId(0),
+                answer: gargouille_model::agent::RequestAnswer::Permission(PermissionAnswer::Selected("ok".into())),
+            },
             Update::RequestClosed {
                 id: gargouille_model::agent::RequestId(0),
                 why: gargouille_model::agent::CloseReason::Answered,

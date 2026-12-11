@@ -278,8 +278,6 @@ views.preview.open:
   en: Open
 views.fact.why:
   en: Why it is here
-views.draft:
-  en: draft
 views.fact.board:
   en: Board
 views.fact.column:
@@ -611,13 +609,13 @@ reason.team_mention:
 reason.assigned:
   en: assigned
 reason.author:
-  en: author
+  en: yours
 reason.comment:
   en: commented
 reason.state_change:
   en: state changed
 reason.ci_failed:
-  en: CI
+  en: CI failed
 reason.security_alert:
   en: security alert
 reason.approval_required:
@@ -631,11 +629,37 @@ reason.watching:
 reason.other:
   en: other
 reason.review_no_longer_pending:
-  en: review no longer pending
+  en: reviewed
 reason.waiting_on_reviewers:
   en: waiting on reviewers
 reason.approval_reset:
-  en: your approval is out of date
+  en: re-review
+reason.rule.review_requested:
+  en: review requested
+reason.rule.approval_reset:
+  en: re-review
+reason.rule.changes_requested:
+  en: changes asked
+reason.rule.checks_failed:
+  en: CI failed
+reason.rule.conflicts:
+  en: conflicts
+reason.rule.ready_to_merge:
+  en: ready to merge
+reason.rule.waiting_on_reviewers:
+  en: waiting on reviewers
+row.checks.failing.one:
+  en: 1 check failing
+row.checks.failing.other:
+  en: "%{count} checks failing"
+row.checks.running:
+  en: Checks running
+row.checks.passing:
+  en: Checks passing
+row.comments.one:
+  en: 1 comment
+row.comments.other:
+  en: "%{count} comments"
 section.description:
   en: Description
 section.facts:
@@ -1912,20 +1936,6 @@ session.error.not_running:
   en: No agent runs for this session. Resume it first.
 session.error.prompt:
   en: "The agent can't take this message: %{why}"
-brief.rule.review_requested:
-  en: your review is asked
-brief.rule.approval_reset:
-  en: your approval was reset by a push
-brief.rule.changes_requested:
-  en: changes are asked on your change
-brief.rule.checks_failed:
-  en: checks failed
-brief.rule.conflicts:
-  en: conflicts with its base
-brief.rule.ready_to_merge:
-  en: ready for you to merge
-brief.rule.waiting_on_reviewers:
-  en: waiting on its reviewers
 brief.author:
   en: Gargouille
 brief.meta:

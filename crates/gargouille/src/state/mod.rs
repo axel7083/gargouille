@@ -16,6 +16,7 @@
 //! on. What the agents are doing (running, waiting for the user, idle) is not stored: it comes
 //! from the engine's agent events, as they say it.
 
+mod facts;
 mod git;
 mod live;
 mod review;
@@ -35,6 +36,7 @@ use gargouille_engine::{
 };
 use gargouille_model::agent::{RequestId, SessionKey, SessionState, Update, Window};
 use gargouille_model::{Care, ItemKey, ItemState, ItemType, Timestamp};
+use gargouille_ui::{CheckState, Tone};
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Task, WeakEntity};
 
 pub use self::git::{DiffPair, DiffRead, FileChange};
@@ -82,10 +84,21 @@ pub struct Row {
     pub state: ItemState,
     /// Whether it needs the user.
     pub care: Care,
-    /// The line under the title: where it is, and why it is here when it has no brief.
-    pub meta: SharedString,
-    /// What its brief says, after `meta`: the model's title, or what the rules found.
+    /// Where it is: `acme/widget#12`.
+    pub reference: SharedString,
+    /// Why it is here, in a word and its tone: what its brief's rules found, else what its
+    /// reviews or its feeds say.
+    pub reason: Option<(SharedString, Tone)>,
+    /// Who wrote it.
+    pub author: Option<SharedString>,
+    /// What the model wrote of it, in a line.
     pub brief: Option<SharedString>,
+    /// How its checks stand, when known: their state, how many failed, in words.
+    pub checks: Option<(CheckState, u32, SharedString)>,
+    /// How many comments it has, when known, and in words.
+    pub comments: Option<(u32, SharedString)>,
+    /// When it last changed: short, and in full.
+    pub time: (SharedString, SharedString),
     /// Where its brief puts it.
     pub group: Option<BriefGroup>,
     /// The user moved it by hand, and their verdict holds.
@@ -97,11 +110,23 @@ pub struct Row {
 }
 
 impl Row {
-    fn from_inbox(engine: &Engine, row: &InboxRow) -> Self {
+    /// `row` as a list shows it, its time said as seen at `now`.
+    fn from_inbox(engine: &Engine, row: &InboxRow, now: Timestamp) -> Self {
         let item = &row.item;
-        let (meta, brief) = subtitle(&engine.reference(&item.key), row);
         Self {
-            brief,
+            brief: row
+                .brief
+                .as_ref()
+                .and_then(|brief| brief.written.as_ref())
+                .map(|written| SharedString::from(written.title.clone())),
+            reason: facts::reason(row),
+            author: item.author.clone().map(SharedString::from),
+            checks: row.checks.map(facts::checks),
+            comments: row.comments.map(|count| (count, facts::comments(count))),
+            time: (
+                crate::item::short_time(item.updated_at, now),
+                crate::item::full_time(item.updated_at),
+            ),
             group: row.brief.as_ref().and_then(|brief| brief.group),
             moved: row.moved,
             key: item.key.clone(),
@@ -109,30 +134,11 @@ impl Row {
             item_type: item.item_type,
             state: item.state,
             care: row.care,
-            meta: meta.into(),
+            reference: engine.reference(&item.key).into(),
             done: row.done,
             url: crate::item::web_url(&item.url),
         }
     }
-}
-
-/// The line under a row's title: where it is (`place`), then why it is here. With a brief, why is
-/// the brief's (its title, or what the rules found), apart: it takes what room is left; without
-/// one, why the rules gave the item its care follows the place.
-fn subtitle(place: &str, row: &InboxRow) -> (String, Option<SharedString>) {
-    let brief = row.brief.as_ref().and_then(|brief| match (&brief.written, brief.rule) {
-        (Some(written), _) => Some(SharedString::from(written.title.clone())),
-        (None, Some(rule)) => Some(text(&format!("brief.rule.{}", rule.as_str()))),
-        (None, None) => None,
-    });
-    if brief.is_some() {
-        return (place.to_owned(), brief);
-    }
-    let meta = match row.why_name() {
-        Some(why) => format!("{place} · {}", text(&format!("reason.{why}"))),
-        None => place.to_owned(),
-    };
-    (meta, None)
 }
 
 /// A list kept current: the inbox, and the inbox searched. Views observe it.
@@ -1075,7 +1081,8 @@ impl Bridge {
             self.inbox.update(cx, |inbox, cx| inbox.set_agent_sorted(sorted, cx));
         }
         if let Some(Ok(rows)) = rows {
-            let rows: Vec<Row> = rows.iter().map(|row| Row::from_inbox(&self.engine, row)).collect();
+            let now = Timestamp::now();
+            let rows: Vec<Row> = rows.iter().map(|row| Row::from_inbox(&self.engine, row, now)).collect();
             // The items in text change in the frame their rows do.
             let agent = self.inbox.read(cx).agent_sorted();
             references |= self.live.set_rows(&rows, agent, cx);
@@ -1149,7 +1156,10 @@ fn apply_search(
     cx: &mut Context<LiveQuery>,
 ) {
     match read {
-        Ok(rows) => search.set(rows.iter().map(|row| Row::from_inbox(engine, row)).collect(), cx),
+        Ok(rows) => {
+            let now = Timestamp::now();
+            search.set(rows.iter().map(|row| Row::from_inbox(engine, row, now)).collect(), cx);
+        }
         Err(error) => tracing::warn!("cannot search the inbox: {error}"),
     }
 }
@@ -1667,11 +1677,13 @@ mod tests {
             by_me: false,
             moved: false,
             brief,
+            checks: None,
+            comments: None,
         }
     }
 
     #[test]
-    fn a_rows_line_says_its_brief_then_its_rule_then_its_reason() {
+    fn a_rows_reason_is_its_rules_word_else_its_feeds_and_its_line_what_the_model_wrote() {
         use gargouille_engine::{BriefRule, BriefText, ItemBrief};
 
         let brief = |rule, written: Option<&str>| ItemBrief {
@@ -1688,25 +1700,58 @@ mod tests {
             at: Timestamp(1),
         };
         let said = |row: &InboxRow| {
-            let (meta, brief) = subtitle("a#1", row);
-            (meta, brief.map(|brief| brief.to_string()))
+            let (reason, tone) = facts::reason(row).unwrap();
+            let line = row
+                .brief
+                .as_ref()
+                .and_then(|brief| brief.written.as_ref())
+                .map(|written| written.title.clone());
+            (reason.to_string(), tone, line)
         };
-        assert_eq!(said(&inbox_row(None)), ("a#1 · review requested".into(), None));
+        assert_eq!(said(&inbox_row(None)), ("review requested".into(), Tone::Info, None));
         assert_eq!(
             said(&inbox_row(Some(brief(Some(BriefRule::ApprovalReset), None)))),
-            ("a#1".into(), Some("your approval was reset by a push".into()))
+            ("re-review".into(), Tone::Warning, None)
         );
         assert_eq!(
             said(&inbox_row(Some(brief(
-                Some(BriefRule::ApprovalReset),
+                Some(BriefRule::ChecksFailed),
                 Some("Approve again: one tag moved")
             )))),
-            ("a#1".into(), Some("Approve again: one tag moved".into()))
+            (
+                "CI failed".into(),
+                Tone::Danger,
+                Some("Approve again: one tag moved".into())
+            )
         );
         for rule in BriefRule::ALL {
-            let key = format!("brief.rule.{}", rule.as_str());
+            let key = format!("reason.rule.{}", rule.as_str());
             assert_ne!(crate::text(&key).as_ref(), key, "no text for {key}");
         }
+        for reason in facts::REASONS {
+            let key = format!("reason.{}", reason.as_str());
+            assert_ne!(crate::text(&key).as_ref(), key, "no text for {key}");
+        }
+    }
+
+    #[test]
+    fn checks_and_comments_are_said_in_words() {
+        use gargouille_model::ChecksSummary;
+
+        let checks = |failed, running, passed| {
+            let (state, count, label) = facts::checks(ChecksSummary {
+                failed,
+                running,
+                passed,
+            });
+            (state, count, label.to_string())
+        };
+        assert_eq!(checks(1, 1, 1), (CheckState::Failure, 1, "1 check failing".into()));
+        assert_eq!(checks(4, 0, 0), (CheckState::Failure, 4, "4 checks failing".into()));
+        assert_eq!(checks(0, 2, 3), (CheckState::Pending, 0, "Checks running".into()));
+        assert_eq!(checks(0, 0, 3), (CheckState::Success, 0, "Checks passing".into()));
+        assert_eq!(facts::comments(1).as_ref(), "1 comment");
+        assert_eq!(facts::comments(5).as_ref(), "5 comments");
     }
 
     #[test]

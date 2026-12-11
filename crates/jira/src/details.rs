@@ -6,8 +6,8 @@ use gargouille_source::http::Request;
 
 use crate::{JiraConnector, KIND, api, text, time};
 
-/// The latest comments shown.
-const COMMENTS: usize = 50;
+/// The latest comments shown: what the rows count.
+const COMMENTS: usize = gargouille_model::LATEST_COMMENTS;
 /// The fields the panel reads.
 const FIELDS: &str =
     "summary,status,issuetype,priority,assignee,reporter,fixVersions,parent,issuelinks,description,comment";

@@ -16,8 +16,8 @@ use gargouille_engine::{BriefGroup, Engine, Origin, Search};
 use gargouille_model::{Care, ItemKey, SourceIdentity};
 use gargouille_ui::tokens::{ControlSize, Space, Width};
 use gargouille_ui::{
-    AlertVariant, Button, ButtonVariant, Empty, GroupedList, IconName, Input, InputEvent, InputState, ItemRow, Label,
-    ListBox, ListGroup, Menu, MenuItem, Notification, Popover, push_notification,
+    AlertVariant, Button, ButtonVariant, ChecksStatus, Empty, GroupedList, IconName, Input, InputEvent, InputState,
+    ItemRow, Label, ListBox, ListGroup, Menu, MenuItem, Notification, Popover, RelativeTime, push_notification,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -510,27 +510,47 @@ impl InboxView {
             self.agent,
         );
         let menu_key = key.clone();
-        ItemRow::new(ElementId::Name(id), row.item_type, row.state, row.title.clone())
-            .when_some(source, ItemRow::source)
-            // With a brief, it says why the item is here, after where it is.
-            .map(|item| match row.brief.clone() {
-                Some(brief) => item.reference(row.meta.clone()).brief(brief),
-                None => item.meta(row.meta.clone()),
+        with_facts(
+            ItemRow::new(ElementId::Name(id.clone()), row.item_type, row.state, row.title.clone()),
+            row,
+            &id,
+        )
+        .when_some(source, ItemRow::source)
+        .when(self.briefing.contains(&row.key), |item| {
+            item.pending(text("brief.pending_row"))
+        })
+        .selected(selected)
+        .highlighted(selected && keyboard)
+        .muted(muted(row, group))
+        .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
+        .context_menu(move |_, _| {
+            let (view, open) = (weak.clone(), menu_key.clone());
+            item_menu(&engine, menu_key.clone(), Some(group), done, agent, move |_, cx| {
+                let _ = view.update(cx, |view, cx| view.select(open.clone(), cx));
             })
-            .when(self.briefing.contains(&row.key), |item| {
-                item.pending(text("brief.pending_row"))
-            })
-            .selected(selected)
-            .highlighted(selected && keyboard)
-            .muted(muted(row, group))
-            .on_click(cx.listener(move |view, _, _, cx| view.select(key.clone(), cx)))
-            .context_menu(move |_, _| {
-                let (view, open) = (weak.clone(), menu_key.clone());
-                item_menu(&engine, menu_key.clone(), Some(group), done, agent, move |_, cx| {
-                    let _ = view.update(cx, |view, cx| view.select(open.clone(), cx));
-                })
-            })
+        })
     }
+}
+
+/// `item`, the row `id` of `row`, told what is known of it: where it is, who wrote it, why it is
+/// here and what the model made of it, its checks and comments, when it changed. The inbox's rows
+/// and a view's say the same.
+pub(crate) fn with_facts(item: ItemRow, row: &Row, id: &str) -> ItemRow {
+    let (short, full) = row.time.clone();
+    item.reference(row.reference.clone())
+        .when_some(row.author.clone(), |item, author| item.author(author, None))
+        .when_some(row.reason.clone(), |item, (reason, tone)| item.reason(reason, tone))
+        .when_some(row.brief.clone(), ItemRow::brief)
+        .when_some(row.checks.clone(), |item, (state, count, label)| {
+            let checks = ChecksStatus::new(ElementId::Name(format!("{id}-checks").into()), state, label);
+            item.checks(if count > 0 { checks.count(count) } else { checks })
+        })
+        .when_some(row.comments.clone(), |item, (count, label)| item.comments(count, label))
+        .time(RelativeTime::new(
+            ElementId::Name(format!("{id}-time").into()),
+            short,
+            full,
+        ))
 }
 
 /// What can be done with `key`, in inbox group `group` (`None`: the inbox does not hold it, a
@@ -835,8 +855,13 @@ mod tests {
             item_type: ItemType::PullRequest,
             state: ItemState::Open,
             care,
-            meta: SharedString::default(),
+            reference: SharedString::default(),
+            reason: None,
+            author: None,
             brief: None,
+            checks: None,
+            comments: None,
+            time: (SharedString::default(), SharedString::default()),
             group: None,
             moved: false,
             done,

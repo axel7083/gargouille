@@ -3,11 +3,10 @@
 //! that touches the inbox, as the inbox's own rows are.
 
 use gargouille_engine::{BoardCard, Engine, InboxRow, ViewId, ViewInfo, ViewRow};
-use gargouille_model::{ItemState, Timestamp};
+use gargouille_model::Timestamp;
 use gpui_kit::{Context, SharedString};
 
 use super::Row;
-use crate::text;
 
 /// The views, as the Views place lists them.
 #[derive(Debug, Default)]
@@ -56,8 +55,6 @@ pub struct ViewItem {
     pub why: Option<&'static str>,
     /// Its labels, with their colours as the source writes them.
     pub labels: Vec<(SharedString, Option<String>)>,
-    /// When it last changed: short, and in full.
-    pub time: (SharedString, SharedString),
     /// Its card, in a board's view.
     pub card: Option<BoardCard>,
     /// What the engine knows of it, which the filter field's search matches.
@@ -67,31 +64,16 @@ pub struct ViewItem {
 impl ViewItem {
     pub(super) fn new(engine: &Engine, row: &ViewRow, now: Timestamp) -> Self {
         let item = &row.row.item;
-        let reference = engine.reference(&item.key);
-        // Where it is, why the view has it, as a sentence; a draft says so.
-        let mut meta = match row.row.why_name() {
-            Some(why) => format!("{reference} · {}", text(&format!("views.reason.{why}"))),
-            None => reference.clone(),
-        };
-        if item.state == ItemState::Draft {
-            meta = format!("{meta} · {}", text("views.draft"));
-        }
+        let shown = Row::from_inbox(engine, &row.row, now);
         Self {
-            row: Row {
-                meta: meta.into(),
-                ..Row::from_inbox(engine, &row.row)
-            },
-            reference: reference.into(),
+            reference: shown.reference.clone(),
+            row: shown,
             why: row.row.why_name(),
             labels: item
                 .labels
                 .iter()
                 .map(|label| (label.name.clone().into(), label.color.clone()))
                 .collect(),
-            time: (
-                crate::item::short_time(item.updated_at, now),
-                crate::item::full_time(item.updated_at),
-            ),
             card: row.card.clone(),
             facts: row.row.clone(),
         }

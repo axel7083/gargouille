@@ -678,6 +678,81 @@ fn reviews_are_read_with_the_version_they_were_read_at() {
 }
 
 #[test]
+fn checks_and_comments_are_counted_with_the_version_they_were_read_at() {
+    use gargouille_model::{Check, CheckConclusion, CheckStatus, ChecksSummary, Comment, DetailCounts, Section};
+
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| {
+            w.put_feed(
+                "notifications",
+                "github",
+                &[
+                    entry(item(1, 100), Reason::ReviewRequested),
+                    entry(item(2, 100), Reason::Mention),
+                ],
+                true,
+            )
+        })
+        .unwrap();
+    let failed = Check {
+        name: "test".into(),
+        status: CheckStatus::Completed,
+        conclusion: Some(CheckConclusion::Failure),
+        url: None,
+        run_id: None,
+        job_id: None,
+        started_at: None,
+        completed_at: None,
+        steps: Vec::new(),
+    };
+    let comment = Comment {
+        id: "1".into(),
+        author: "ada".into(),
+        author_is_bot: false,
+        body: "Looks good".into(),
+        at: Timestamp(1),
+    };
+    let sections = vec![
+        Section::Description("Why".into()),
+        Section::Checks(vec![failed]),
+        Section::Discussion(vec![comment.clone(), comment]),
+    ];
+    store
+        .write(|w| w.put_details(&key(1), &sections, None, Timestamp(100), Timestamp(5)))
+        .unwrap();
+    store
+        .write(|w| {
+            w.put_details(
+                &key(2),
+                &[Section::Description("Nothing counted".into())],
+                None,
+                Timestamp(100),
+                Timestamp(5),
+            )
+        })
+        .unwrap();
+
+    let counts = store.read(|r| r.detail_counts()).unwrap();
+    assert_eq!(counts.len(), 1, "only what has checks or comments");
+    assert_eq!(
+        counts[&key(1)],
+        (
+            Timestamp(100),
+            DetailCounts {
+                checks: Some(ChecksSummary {
+                    failed: 1,
+                    running: 0,
+                    passed: 0
+                }),
+                comments: Some(2),
+            }
+        )
+    );
+}
+
+#[test]
 fn an_agents_choices_are_remembered_replaced_and_kept_per_agent() {
     use gargouille_model::agent::ConfigValue;
 

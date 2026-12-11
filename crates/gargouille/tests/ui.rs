@@ -1020,7 +1020,11 @@ fn the_inbox_groups_items_by_care_with_their_counts(cx: &mut TestAppContext) {
         let list = window.find("inbox-rows");
         assert_eq!(list.role(), Some(Role::ListBox));
         assert_eq!(list.label(), Some("Items"));
-        assert_eq!(window.find(row_id(3)).label(), Some("Change 3"));
+        assert_eq!(
+            window.find(row_id(3)).label(),
+            Some("Change 3, mentioned, someone, acme/widget#3, 1970-01-01 00:00 UTC"),
+            "why it is here, who wrote it, where it is and when it changed"
+        );
         assert_eq!(
             gpui_kit::base::test_support::texts(window)
                 .iter()
@@ -2388,13 +2392,25 @@ fn an_items_brief_stays_shown_while_its_next_one_is_written(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn without_a_model_an_item_has_no_brief_card(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
-    let (window, _) = open_asked(cx, &dir, &fake, false);
-    // The rules ran: the row says what they found; no card was written.
-    wait_until(cx, window, |window, _| {
-        written_by(window, (row_id(1), "brief")).as_deref() == Some("· your review is asked")
+    let (window, workspace) = open_asked(cx, &dir, &fake, false);
+    // The rules ran: the row says what they found, in a word; no card nor line was written.
+    let engine = engine(cx, &workspace);
+    wait_until(cx, window, |_, _| {
+        futures::executor::block_on(engine.inbox(gargouille_engine::InboxQuery::default()))
+            .unwrap()
+            .iter()
+            .any(|row| {
+                row.brief.as_ref().and_then(|brief| brief.rule) == Some(gargouille_engine::BriefRule::ReviewRequested)
+            })
     });
-    cx.update_window(window, |_, window, _| assert!(window.try_find("brief").is_none()))
-        .unwrap();
+    wait_until(cx, window, |window, _| {
+        written_by(window, (row_id(1), "reason")).as_deref() == Some("review requested")
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("brief").is_none());
+        assert_eq!(written_by(window, (row_id(1), "brief")), None);
+    })
+    .unwrap();
 }
 
 /// Whether `id` is drawn inside `outer`.
@@ -3787,8 +3803,13 @@ fn ten_thousand_rows_draw_only_those_in_view_a_page_at_a_time(cx: &mut TestAppCo
             item_type: ItemType::PullRequest,
             state: ItemState::Open,
             care: Care::NeedsMe,
-            meta: "acme/widget · review requested".into(),
+            reference: format!("acme/widget#{number}").into(),
+            reason: Some(("review requested".into(), gargouille_ui::Tone::Info)),
+            author: Some("someone".into()),
             brief: None,
+            checks: None,
+            comments: None,
+            time: ("2h".into(), "2026-12-11 10:00 UTC".into()),
             group: None,
             moved: false,
             done: false,
@@ -12529,16 +12550,10 @@ fn a_pull_request_is_written_as_its_kind_writes_it_in_the_inbox_and_the_composer
     let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
     wait_until(cx, window, |window, _| window.try_find(row_id(7)).is_some());
     cx.update_window(window, |_, window, _| {
-        let said: Vec<String> = gpui_kit::base::test_support::texts(window)
-            .iter()
-            .filter(|text| text.path().contains(&row_id(7)))
-            .map(|text| text.text().to_owned())
-            .collect();
-        assert!(
-            said.iter().any(|text| text.starts_with("acme/widget#7")),
-            "the row says where it is: {said:?}"
-        );
-        assert!(!said.iter().any(|text| text.contains("acme/widget!7")), "{said:?}");
+        // Where it is: in the row's name (and its title's tooltip), why it is here drawn instead.
+        let said = window.find(row_id(7)).label().unwrap_or_default().to_owned();
+        assert!(said.contains(", acme/widget#7,"), "the row says where it is: {said}");
+        assert!(!said.contains("acme/widget!7"), "{said}");
     })
     .unwrap();
 
@@ -14109,6 +14124,38 @@ fn a_view_opens_in_its_tab_in_groups_and_the_filter_narrows_it(cx: &mut TestAppC
             && said_label(window, (view_entry("review_requests"), "count")) == Some("1".into())
     });
     assert_eq!(view_groups(cx, window), [("Drafts".to_owned(), vec![3])]);
+}
+
+#[gpui_kit::test]
+fn inbox_and_view_rows_say_who_wrote_it_why_it_is_here_its_checks_comments_and_when(cx: &mut TestAppContext) {
+    let fake = views_fake();
+    *fake.details.lock().unwrap() = Some(pull_request_details());
+    let dir = TempDir::new();
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES_WITH_BOARD));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    // What its details say, once read (the item opened once): no row reads them.
+    futures::executor::block_on(engine(cx, &workspace).refresh_details(key(1))).unwrap();
+    // Why it is here, now its reviews say the review asked was given; its author; one check
+    // failed (another runs), two comments; when it changed.
+    let said = "Change 1, reviewed, someone, acme/widget#1, 1 check failing, 2 comments, 1970-01-01 00:00 UTC";
+    wait_until(cx, window, |window, _| window.find(row_id(1)).label() == Some(said));
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(said_label(window, (row_id(1), "reason")).as_deref(), Some("reviewed"));
+        // Details never read: who and why, no checks nor comments.
+        assert_eq!(
+            window.find(row_id(4)).label(),
+            Some("Change 4, mentioned, someone, acme/widget#4, 1970-01-01 00:00 UTC")
+        );
+    })
+    .unwrap();
+
+    click(cx, window, "place-views");
+    click(cx, window, view_entry("review_requests"));
+    wait_until(cx, window, |window, _| window.try_find(view_row(1)).is_some());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find(view_row(1)).label(), Some(said), "as in the inbox");
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

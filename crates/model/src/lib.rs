@@ -24,9 +24,9 @@ pub use review::{
     ReviewComment, ReviewDraft, ReviewThread, bound_patches, count_lines, is_commit_id, line_in_patch, patch_excerpt,
 };
 pub use section::{
-    ApprovalRule, ApprovalRuleKind, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, Comment, Fact, Link,
-    MergeMessage, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, ReviewState, Reviews,
-    RuleState, Section, Transition, reruns, run_ended,
+    ApprovalRule, ApprovalRuleKind, ChangeSize, Check, CheckConclusion, CheckStatus, CheckStep, ChecksSummary, Comment,
+    DetailCounts, Fact, LATEST_COMMENTS, Link, MergeMessage, MergeRequirement, MergeRule, MergeStatus, Mergeability,
+    Relation, Review, ReviewState, Reviews, RuleState, Section, Transition, reruns, run_ended,
 };
 pub use source::{Reaction, SourceIdentity};
 pub use time::{Quota, Revision, Timestamp};

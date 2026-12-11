@@ -10,8 +10,8 @@ use gargouille_source::{Error, Fetched, Result};
 
 use crate::{KIND, api, project_id};
 
-/// The latest comments shown.
-const COMMENTS: usize = 50;
+/// The latest comments shown: what the rows count.
+const COMMENTS: usize = gargouille_model::LATEST_COMMENTS;
 
 /// Description, facts, merge box (while open), reviewers and the approval rules needing approvals,
 /// the head pipeline and the latest comments of merge request `iid` in `project`. With `me` (the

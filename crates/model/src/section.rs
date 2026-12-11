@@ -480,6 +480,83 @@ impl Check {
     }
 }
 
+/// How many comments a source's details keep at most: the latest. A discussion this long may have
+/// more.
+pub const LATEST_COMMENTS: usize = 50;
+
+/// How a change's checks stand, counted: what a list's row says of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChecksSummary {
+    /// Ended failing ([`Check::failed`]).
+    pub failed: u32,
+    /// Queued or running.
+    pub running: u32,
+    /// Ended otherwise: passed, skipped, neutral.
+    pub passed: u32,
+}
+
+impl ChecksSummary {
+    /// `checks` counted; `None` without any.
+    #[must_use]
+    pub fn of(checks: &[Check]) -> Option<Self> {
+        if checks.is_empty() {
+            return None;
+        }
+        let mut summary = Self {
+            failed: 0,
+            running: 0,
+            passed: 0,
+        };
+        for check in checks {
+            let count = if check.failed() {
+                &mut summary.failed
+            } else if check.status == CheckStatus::Completed {
+                &mut summary.passed
+            } else {
+                &mut summary.running
+            };
+            *count = count.saturating_add(1);
+        }
+        Some(summary)
+    }
+}
+
+/// What an item's details say at a glance, for a list's row: how its checks stand and how many
+/// comments it has, each when known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DetailCounts {
+    /// Its checks, when it has some.
+    pub checks: Option<ChecksSummary>,
+    /// How many comments, when its discussion was read whole (shorter than [`LATEST_COMMENTS`]).
+    pub comments: Option<u32>,
+}
+
+impl DetailCounts {
+    /// What `sections` say.
+    #[must_use]
+    pub fn of(sections: &[Section]) -> Self {
+        let mut counts = Self::default();
+        for section in sections {
+            match section {
+                Section::Checks(checks) => counts.checks = ChecksSummary::of(checks),
+                Section::Discussion(comments) => counts.comments = Self::comments(comments.len()),
+                _ => {}
+            }
+        }
+        counts
+    }
+
+    /// How many comments a discussion of `kept` comments says there are: none known once the
+    /// source kept only the latest.
+    #[must_use]
+    pub fn comments(kept: usize) -> Option<u32> {
+        if kept >= LATEST_COMMENTS {
+            return None;
+        }
+        u32::try_from(kept).ok()
+    }
+}
+
 /// Whether every check of `checks` in run `run` has ended: a run's jobs run again once it has.
 #[must_use]
 pub fn run_ended(checks: &[Check], run: &str) -> bool {
@@ -569,6 +646,59 @@ mod tests {
                 },
             ],
             "run 1 still runs; a commit status has no run"
+        );
+    }
+
+    #[test]
+    fn checks_are_counted_failed_running_and_passed_and_comments_up_to_the_latest_kept() {
+        let check = |status, conclusion| Check {
+            name: "c".into(),
+            status,
+            conclusion,
+            url: None,
+            run_id: None,
+            job_id: None,
+            started_at: None,
+            completed_at: None,
+            steps: Vec::new(),
+        };
+        let done = CheckStatus::Completed;
+        let checks = [
+            check(done, Some(CheckConclusion::Failure)),
+            check(done, Some(CheckConclusion::TimedOut)),
+            check(CheckStatus::InProgress, None),
+            check(CheckStatus::Queued, None),
+            check(done, Some(CheckConclusion::Success)),
+            check(done, Some(CheckConclusion::Skipped)),
+        ];
+        assert_eq!(
+            ChecksSummary::of(&checks),
+            Some(ChecksSummary {
+                failed: 2,
+                running: 2,
+                passed: 2
+            })
+        );
+        assert_eq!(ChecksSummary::of(&[]), None, "no checks, nothing to say");
+
+        let comment = Comment {
+            id: "1".into(),
+            author: "ada".into(),
+            author_is_bot: false,
+            body: String::new(),
+            at: crate::Timestamp(0),
+        };
+        let counts = DetailCounts::of(&[
+            Section::Checks(checks.to_vec()),
+            Section::Discussion(vec![comment.clone(); 3]),
+        ]);
+        assert_eq!(counts.checks.map(|checks| checks.failed), Some(2));
+        assert_eq!(counts.comments, Some(3));
+        let busy = DetailCounts::of(&[Section::Discussion(vec![comment; LATEST_COMMENTS])]);
+        assert_eq!(
+            (busy.checks, busy.comments),
+            (None, None),
+            "only the latest comments are kept: how many there are is not known"
         );
     }
 

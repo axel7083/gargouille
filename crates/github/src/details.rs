@@ -13,8 +13,8 @@ use gargouille_source::{Error, Fetched, Result, Validator};
 use crate::me::Me;
 use crate::{GitHubConnector, KIND, api};
 
-/// The latest comments shown.
-const COMMENTS: usize = 50;
+/// The latest comments shown: what the rows count.
+const COMMENTS: usize = gargouille_model::LATEST_COMMENTS;
 /// Pages read at most for one list (reviews, check runs): 1 000 entries.
 const MAX_PAGES: usize = 10;
 

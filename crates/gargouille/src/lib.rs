@@ -41,7 +41,7 @@ use crate::background::Background;
 use crate::settings::Settings;
 use crate::shell::{Place, SettingsCarry, Shell, SidePanelCollapsed, Stopped};
 use crate::state::Bridge;
-use crate::ui_state::{UiState, UiStateFile};
+use crate::ui_state::{BriefsOffDismissed, UiState, UiStateFile};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -247,8 +247,10 @@ fn open_workspace_window(
                 .map_or(SidePanelWidth::default().0, side_panel_width);
             SidePanelWidth::set(width, cx);
             SidePanelCollapsed::set(ui_state.state().side_panel_collapsed, cx);
+            BriefsOffDismissed::set(ui_state.state().briefs_off_dismissed, cx);
             let resized = cx.observe_global::<SidePanelWidth>(Workspace::ui_state_changed);
             let collapsed = cx.observe_global::<SidePanelCollapsed>(Workspace::ui_state_changed);
+            let dismissed = cx.observe_global::<BriefsOffDismissed>(Workspace::ui_state_changed);
             // When what had the focus goes (the list of a place left, a tab closed, the frame of a
             // restart), the workspace takes it back: its shortcuts would stop reaching it.
             let focus_lost = cx.on_focus_lost(window, |workspace, window, cx| window.focus(&workspace.focus, cx));
@@ -270,6 +272,7 @@ fn open_workspace_window(
                 saving: None,
                 _resized: resized,
                 _collapsed: collapsed,
+                _dismissed: dismissed,
                 _focus_lost: focus_lost,
             };
             // Something has the focus, so the window's shortcuts reach the workspace.
@@ -321,6 +324,7 @@ pub struct Workspace {
     saving: Option<Task<()>>,
     _resized: Subscription,
     _collapsed: Subscription,
+    _dismissed: Subscription,
     _focus_lost: Subscription,
 }
 
@@ -514,8 +518,8 @@ impl Workspace {
         }
     }
 
-    /// The side panels were resized, or the side panel collapsed or shown: saved once the
-    /// resizing stops. Back to what is on disk, nothing is; a width never changed is not written.
+    /// The side panels were resized, the side panel collapsed or shown, or the notice that briefs
+    /// are off dismissed: saved once the resizing stops. Back to what is on disk, nothing is; a width never changed is not written.
     fn ui_state_changed(&mut self, cx: &mut Context<Self>) {
         let saved = self.ui_state.state();
         let width = SidePanelWidth::get(cx);
@@ -530,6 +534,7 @@ impl Workspace {
                 Some(width.0)
             },
             side_panel_collapsed: SidePanelCollapsed::get(cx),
+            briefs_off_dismissed: BriefsOffDismissed::get(cx),
         };
         if state == self.ui_state.state() {
             self.pending = None;

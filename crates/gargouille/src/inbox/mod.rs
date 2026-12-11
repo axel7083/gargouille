@@ -9,9 +9,10 @@
 //! parses the same), free text and qualifiers such as `repo:`, `author:`, `reason:`, `is:` or
 //! `from:`; the list shows what it finds, in the same groups, kept current as the inbox is.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use gargouille_engine::{BriefGroup, Engine, Origin, Search};
+use gargouille_engine::{BriefGroup, BriefsStatus, Engine, Origin, Search};
 use gargouille_model::{Care, ItemKey, SourceIdentity};
 use gargouille_ui::tokens::{ControlSize, Space, Width};
 use gargouille_ui::{
@@ -232,7 +233,10 @@ pub struct InboxView {
     focus: FocusHandle,
     /// No connection is set up: the empty inbox offers to add one.
     no_connections: bool,
+    /// The items whose brief the model is writing (queued or being written): their rows say so.
+    briefing: HashSet<ItemKey>,
     _inbox: Subscription,
+    _status: Subscription,
 }
 
 impl std::fmt::Debug for InboxView {
@@ -265,6 +269,15 @@ impl InboxView {
             view.regroup(cx);
             cx.notify();
         });
+        let status = bridge.read(cx).status().clone();
+        let briefing = being_briefed(&status.read(cx).get().briefs);
+        let status = cx.observe(&status, |view: &mut Self, status, cx| {
+            let briefing = being_briefed(&status.read(cx).get().briefs);
+            if view.briefing != briefing {
+                view.briefing = briefing;
+                cx.notify();
+            }
+        });
         let mut view = Self {
             bridge: bridge.clone(),
             engine,
@@ -279,7 +292,9 @@ impl InboxView {
             selected: None,
             focus: cx.focus_handle(),
             no_connections,
+            briefing,
             _inbox: observe,
+            _status: status,
         };
         view.regroup(cx);
         view
@@ -490,6 +505,9 @@ impl InboxView {
                 Some(brief) => item.reference(row.meta.clone()).brief(brief),
                 None => item.meta(row.meta.clone()),
             })
+            .when(self.briefing.contains(&row.key), |item| {
+                item.pending(text("brief.pending_row"))
+            })
             .selected(selected)
             .highlighted(selected && keyboard)
             .muted(muted(row, group))
@@ -538,6 +556,11 @@ pub fn item_menu(
             .icon(IconName::Check)
             .on_click(move |_, window, cx| run(move_to(&engine, key.clone(), Group::Done, done), window, cx)),
     )
+}
+
+/// The items whose brief the model is writing, as `briefs` says: queued or being written.
+fn being_briefed(briefs: &BriefsStatus) -> HashSet<ItemKey> {
+    briefs.queued.iter().chain(&briefs.writing).cloned().collect()
 }
 
 /// Whether moving an item from `from` (marked done or not: `done`) to `to` changes anything:

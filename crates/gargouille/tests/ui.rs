@@ -5081,6 +5081,52 @@ fn the_status_bar_says_how_far_the_briefs_are(cx: &mut TestAppContext) {
     });
 }
 
+/// While the model writes an item's brief, its row says so with a quiet marker and its page shows
+/// the brief's card being written; then the brief (#495).
+#[gpui_kit::test]
+fn an_item_being_briefed_says_so_in_its_row_and_on_its_page(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(asked_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let (release, held) = futures::channel::oneshot::channel();
+    setup.llm = Arc::new(FakeLlm {
+        held_brief: Arc::new(Mutex::new(Some(held))),
+        ..FakeLlm::default()
+    });
+    let window = open(cx, Arc::new(setup));
+
+    let marker = (row_id(1), "pending");
+    wait_until(cx, window, |window, _| {
+        window
+            .try_find(marker.clone())
+            .is_some_and(|marker| marker.label() == Some("Writing the brief"))
+    });
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find("brief-pending").is_some());
+    cx.update_window(window, |_, window, _| {
+        let pending = window.find("brief-pending");
+        assert_eq!(pending.role(), Some(Role::Status));
+        assert_eq!(pending.label(), Some("Writing the brief…"));
+        assert!(inside(window, "brief-pending", "item-timeline"), "where the brief goes");
+        assert!(window.try_find("brief").is_none(), "no brief yet");
+    })
+    .unwrap();
+
+    release.send(()).unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("brief-pending").is_none()
+            && window.try_find(marker.clone()).is_none()
+            && window.try_find("brief").is_some()
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("brief").label(), Some("Checks failed on a renamed task"));
+    })
+    .unwrap();
+}
+
 /// Briefs the model failed to write are told in the status bar, and written again on Retry (#497).
 #[gpui_kit::test]
 fn failed_briefs_are_told_and_retried_from_the_status_bar(cx: &mut TestAppContext) {

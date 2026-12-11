@@ -165,8 +165,11 @@ pub struct ItemPanel {
     /// was read, and wait behind a button so what is read does not move. `None` (all drawn)
     /// until its details were read from its source: on opening, every comment shows.
     comments_seen: Option<Timestamp>,
+    /// The model is writing its brief: queued or being written by the round running.
+    briefing: bool,
     _model: Subscription,
     _editor: Subscription,
+    _status: Subscription,
 }
 
 impl std::fmt::Debug for ItemPanel {
@@ -212,6 +215,21 @@ struct Shown {
 /// empty line.
 fn non_empty(text: &str) -> Option<SharedString> {
     (!text.trim().is_empty()).then(|| SharedString::from(text.to_owned()))
+}
+
+/// What stands first in an item's timeline, in its brief's place, as far as its height goes: a
+/// conversation's row holding it is measured again when this changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BriefCard {
+    /// The brief the model wrote: its id, and how many actions it suggests.
+    Written {
+        /// The brief's id.
+        id: i64,
+        /// How many actions it suggests.
+        actions: usize,
+    },
+    /// The model is writing it.
+    Pending,
 }
 
 /// What the user accepted of a brief with a click (the brief, the outcome): recorded once the
@@ -495,6 +513,16 @@ impl ItemPanel {
             cx.notify();
         });
         let home = model.read(cx).key().clone();
+        let status = bridge.read(cx).status().clone();
+        let briefing = status.read(cx).get().briefs.briefing(&home);
+        let status = cx.observe(&status, |panel, status, cx| {
+            let key = panel.model.read(cx).key();
+            let briefing = status.read(cx).get().briefs.briefing(key);
+            if panel.briefing != briefing {
+                panel.briefing = briefing;
+                cx.notify();
+            }
+        });
         let (editor, submitted) = Self::new_editor(home, Vec::new(), window, cx);
         let mut panel = Self {
             bridge,
@@ -518,8 +546,10 @@ impl ItemPanel {
             notice_link: None,
             people: Vec::new(),
             comments_seen: None,
+            briefing,
             _model: observe,
             _editor: submitted,
+            _status: status,
         };
         panel.reshow(cx);
         panel.offer_people(window, cx);
@@ -758,20 +788,34 @@ impl ItemPanel {
         cx.notify();
     }
 
-    /// What the card of [`ItemPanel::brief`] is drawn from, as far as its height goes: the brief's
-    /// id and how many actions it suggests. A conversation's row holding it is measured again
-    /// when this changes.
+    /// What [`ItemPanel::brief`] draws: the brief the model wrote; else, while the model writes
+    /// it, its card being written; else nothing.
     #[must_use]
-    pub fn brief_drawn(panel: &Entity<Self>, cx: &gpui_kit::App) -> Option<(i64, usize)> {
-        let brief = panel.read(cx).shown.as_ref()?.brief.as_ref()?;
-        Some((brief.id, brief.actions.len()))
+    pub fn brief_drawn(panel: &Entity<Self>, cx: &gpui_kit::App) -> Option<BriefCard> {
+        let panel = panel.read(cx);
+        match panel.shown.as_ref().and_then(|shown| shown.brief.as_ref()) {
+            Some(brief) => Some(BriefCard::Written {
+                id: brief.id,
+                actions: brief.actions.len(),
+            }),
+            None => panel.briefing.then_some(BriefCard::Pending),
+        }
     }
 
-    /// The brief of its item, first in its conversation's timeline, when the model wrote one:
-    /// its suggested actions performed as the panel performs them (the outward ones asked
-    /// first), 👍 and 👎 at its foot; what the user does with it is recorded.
+    /// The brief of its item, first in its conversation's timeline, as
+    /// [`brief_drawn`](Self::brief_drawn) says: the model's, its suggested actions performed as
+    /// the panel performs them (the outward ones asked first), 👍 and 👎 at its foot, what the
+    /// user does with it recorded; or its card being written.
     #[must_use]
-    pub fn brief(panel: &Entity<Self>, cx: &gpui_kit::App) -> Option<Brief> {
+    pub fn brief(panel: &Entity<Self>, cx: &gpui_kit::App) -> Option<AnyElement> {
+        match Self::brief_drawn(panel, cx)? {
+            BriefCard::Written { .. } => Self::written_brief(panel, cx).map(IntoElement::into_any_element),
+            BriefCard::Pending => Some(Brief::pending("brief-pending", text("brief.pending")).into_any_element()),
+        }
+    }
+
+    /// The card of the brief the model wrote.
+    fn written_brief(panel: &Entity<Self>, cx: &gpui_kit::App) -> Option<Brief> {
         let shown = panel.read(cx).shown.as_ref()?.brief.clone()?;
         let rate = |up: bool| {
             let panel = panel.downgrade();

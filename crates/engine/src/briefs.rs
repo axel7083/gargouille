@@ -161,6 +161,12 @@ impl BriefsStatus {
     pub fn running(&self) -> bool {
         !self.writing.is_empty() || !self.queued.is_empty()
     }
+
+    /// Whether item `key`'s brief is queued or being written by the round running.
+    #[must_use]
+    pub fn briefing(&self, key: &ItemKey) -> bool {
+        self.writing.contains(key) || self.queued.contains(key)
+    }
 }
 
 /// Item `key` was just opened (its details read): briefed next by the round running, or first by

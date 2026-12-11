@@ -1020,3 +1020,17 @@ fn failed_calls_count_again_from_one_once_what_is_asked_changes() {
     );
     assert_eq!(failures_in_a_row(Some(&latest("a", None, 0)), "a"), 1);
 }
+
+#[test]
+fn an_item_is_being_briefed_while_queued_or_written() {
+    let status = BriefsStatus {
+        queued: vec![key(1)],
+        writing: vec![key(2)],
+        failed: vec![key(3)],
+        ..BriefsStatus::default()
+    };
+    assert!(status.briefing(&key(1)), "queued");
+    assert!(status.briefing(&key(2)), "being written");
+    assert!(!status.briefing(&key(3)), "failed: no longer");
+    assert!(!status.briefing(&key(4)), "not in the round");
+}

@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 
 use super::panel::SessionPanel;
-use crate::item::ItemPanel;
+use crate::item::{BriefCard, ItemPanel};
 use crate::text;
 
 /// One row of a conversation.
@@ -75,9 +75,9 @@ pub(crate) enum ConvRow {
     },
     /// The conversation was compacted.
     Compaction { seq: i64, text: SharedString },
-    /// The brief of the item the conversation is about: its id and how many actions it suggests
-    /// (what its height depends on). The card is the item panel's, drawn as it is now.
-    Brief { id: i64, actions: usize },
+    /// The brief of the item the conversation is about, as far as its height goes. The card is
+    /// the item panel's, drawn as it is now.
+    Brief(BriefCard),
     /// The agent works.
     Working,
 }
@@ -180,20 +180,20 @@ pub(crate) fn rows(
     rows
 }
 
-/// `rows` led by the brief `drawn` (its id, how many actions it suggests), when there is one:
-/// before the turns, after the marker of earlier ones.
-pub(crate) fn lead(mut rows: Vec<ConvRow>, drawn: Option<(i64, usize)>) -> Vec<ConvRow> {
-    if let Some((id, actions)) = drawn {
+/// `rows` led by the brief `drawn`, when there is one: before the turns, after the marker of
+/// earlier ones.
+pub(crate) fn lead(mut rows: Vec<ConvRow>, drawn: Option<BriefCard>) -> Vec<ConvRow> {
+    if let Some(drawn) = drawn {
         let at = usize::from(matches!(rows.first(), Some(ConvRow::Earlier { .. })));
-        rows.insert(at, ConvRow::Brief { id, actions });
+        rows.insert(at, ConvRow::Brief(drawn));
     }
     rows
 }
 
 /// The brief leading `rows`, as [`lead`] put it.
-pub(crate) fn led_by(rows: &[ConvRow]) -> Option<(i64, usize)> {
+pub(crate) fn led_by(rows: &[ConvRow]) -> Option<BriefCard> {
     rows.iter().take(2).find_map(|row| match row {
-        ConvRow::Brief { id, actions } => Some((*id, *actions)),
+        ConvRow::Brief(drawn) => Some(*drawn),
         _ => None,
     })
 }
@@ -363,7 +363,7 @@ pub(crate) fn splice(old: &[ConvRow], new: &[ConvRow]) -> Option<(std::ops::Rang
 /// far into it (on the first entry held when they were on the marker or the brief above it, which
 /// stay on top). `None` when no row they saw is in `new`.
 pub(crate) fn kept_place(old: &[ConvRow], new: &[ConvRow], top: ListOffset) -> Option<ListOffset> {
-    let on_top = |row: &ConvRow| matches!(row, ConvRow::Earlier { .. } | ConvRow::Brief { .. });
+    let on_top = |row: &ConvRow| matches!(row, ConvRow::Earlier { .. } | ConvRow::Brief(_));
     let (from, offset_in_item) = if old.get(top.item_ix).is_some_and(on_top) {
         let held = old.iter().skip(top.item_ix).take_while(|row| on_top(row)).count();
         (top.item_ix + held, Pixels::ZERO)
@@ -473,10 +473,11 @@ pub(crate) fn render(row: &ConvRow, context: &Rc<Context>, _window: &mut Window,
         ConvRow::Compaction { seq, text: said } => {
             Marker::divider(entry_id("compaction", *seq), said.clone()).into_any_element()
         }
-        ConvRow::Brief { .. } => match context.brief.as_ref().and_then(|panel| ItemPanel::brief(panel, cx)) {
-            Some(card) => card.into_any_element(),
-            None => gpui_kit::div().into_any_element(),
-        },
+        ConvRow::Brief(_) => context
+            .brief
+            .as_ref()
+            .and_then(|panel| ItemPanel::brief(panel, cx))
+            .unwrap_or_else(|| gpui_kit::div().into_any_element()),
         ConvRow::Working => Marker::working("session-working", text("session.working")).into_any_element(),
     }
 }
@@ -694,24 +695,37 @@ mod tests {
 
     #[test]
     fn the_brief_leads_the_turns_after_the_earlier_marker() {
+        let written = |id, actions| BriefCard::Written { id, actions };
         let entries = [
             message(4, MessageRole::User, "hi"),
             message(5, MessageRole::Agent, "hello"),
         ];
-        let led = lead(rows(&entries, false, false, false, &HashMap::new()), Some((7, 2)));
-        assert_eq!(led[0], ConvRow::Brief { id: 7, actions: 2 });
+        let led = lead(
+            rows(&entries, false, false, false, &HashMap::new()),
+            Some(written(7, 2)),
+        );
+        assert_eq!(led[0], ConvRow::Brief(written(7, 2)));
         assert_eq!(led.len(), 3);
-        assert_eq!(led_by(&led), Some((7, 2)));
+        assert_eq!(led_by(&led), Some(written(7, 2)));
         // Earlier entries to read: the marker stays first, at the top.
-        let led = lead(rows(&entries, true, false, false, &HashMap::new()), Some((7, 0)));
+        let led = lead(rows(&entries, true, false, false, &HashMap::new()), Some(written(7, 0)));
         assert!(matches!(led[0], ConvRow::Earlier { .. }));
-        assert_eq!(led[1], ConvRow::Brief { id: 7, actions: 0 });
+        assert_eq!(led[1], ConvRow::Brief(written(7, 0)));
         // No brief: the rows as they were.
         let plain = rows(&entries, false, false, false, &HashMap::new());
         assert_eq!(lead(plain.clone(), None), plain);
         assert_eq!(led_by(&plain), None);
         // A new brief replaces only its row.
-        let (old, new) = (lead(plain.clone(), Some((7, 0))), lead(plain, Some((8, 1))));
+        let (old, new) = (
+            lead(plain.clone(), Some(written(7, 0))),
+            lead(plain.clone(), Some(written(8, 1))),
+        );
+        assert_eq!(splice(&old, &new), Some((0..1, 1)));
+        // So does the brief written in place of its card being written.
+        let (old, new) = (
+            lead(plain.clone(), Some(BriefCard::Pending)),
+            lead(plain, Some(written(8, 1))),
+        );
         assert_eq!(splice(&old, &new), Some((0..1, 1)));
     }
 
@@ -841,7 +855,7 @@ mod tests {
             text: "a".into(),
             links: Vec::new(),
         };
-        let brief = Some((7, 1));
+        let brief = Some(BriefCard::Written { id: 7, actions: 1 });
         let old = lead(vec![ConvRow::Earlier { loading: false }, user(10), user(11)], brief);
         let at = |item_ix, offset: f32| ListOffset {
             item_ix,

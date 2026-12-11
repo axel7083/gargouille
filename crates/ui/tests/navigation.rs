@@ -799,3 +799,223 @@ fn a_tab_opens_its_menu_by_right_click_and_shift_f10(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// Each view's actions, naming it.
+fn view_menu(name: &'static str) -> impl Fn(&mut Window, &mut gpui_kit::App) -> gargouille_ui::Menu + 'static {
+    move |_, _| {
+        gargouille_ui::Menu::new()
+            .item(gargouille_ui::MenuItem::new(format!("Edit {name}")))
+            .item(gargouille_ui::MenuItem::new("Hide this view"))
+    }
+}
+
+const VIEWS: [&str; 3] = [
+    "Open PRs I wrote",
+    "Open PRs I'm asked to review",
+    "Open issues assigned to me",
+];
+
+/// The Views list in a sidebar group, the first view where the user is.
+struct ViewsGroup {
+    chosen: usize,
+}
+
+impl Render for ViewsGroup {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let group = VIEWS
+            .iter()
+            .enumerate()
+            .fold(SidebarGroup::new("Views"), |group, (at, name)| {
+                group.item(
+                    SidebarItem::new(("view", at), *name)
+                        .active(at == self.chosen)
+                        .on_click(cx.listener(move |views, _, _, cx| {
+                            views.chosen = at;
+                            cx.notify();
+                        }))
+                        .context_menu(view_menu(name)),
+                )
+            });
+        div().size_full().child(group.id("views"))
+    }
+}
+
+/// Whether the menu entry `label` is drawn.
+fn entry_shows(cx: &mut VisualTestContext, label: &str) -> bool {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        gpui_kit::test::TestQueryExt::find_all_by_label(window, label)
+            .iter()
+            .any(|entry| entry.role() == Some(Role::MenuItem))
+    })
+}
+
+#[gpui_kit::test]
+fn a_sidebar_entry_opens_its_menu_by_right_click_and_shift_f10(cx: &mut TestAppContext) {
+    init(cx);
+    let (views, cx) = cx.add_window_view(|_, _| ViewsGroup { chosen: 0 });
+    let view = |at: usize| gpui_kit::ElementId::from(("view", at));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.right_click(view(1), cx);
+    });
+    assert!(
+        entry_shows(cx, "Edit Open PRs I'm asked to review"),
+        "the right-clicked entry's menu"
+    );
+    assert!(!entry_shows(cx, "Edit Open PRs I wrote"), "not another entry's");
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find(view(1)).expanded(),
+            Some(true),
+            "the entry shows its menu is open"
+        );
+        assert_eq!(window.find(view(0)).expanded(), Some(false));
+        // The group holds its entries only: no group around an entry with a menu.
+        let groups = gpui_kit::base::test_support::snapshots(window)
+            .into_iter()
+            .filter(|element| element.role() == Some(Role::Group))
+            .count();
+        assert_eq!(groups, 1, "only the Views group");
+    });
+    assert_eq!(
+        cx.read_entity(&views, |views, _| views.chosen),
+        0,
+        "a right click does not open the view"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(
+        !entry_shows(cx, "Edit Open PRs I'm asked to review"),
+        "Escape closes it"
+    );
+
+    // From the keyboard: Tab reaches the entry where the user is, the arrows move, Shift+F10
+    // opens the focused entry's menu, Escape gives the focus back to it.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.blur(cx);
+        window.render_frame(cx);
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(view(0)).focused(),
+            Some(true),
+            "Tab: the entry where the user is"
+        );
+    });
+    cx.simulate_keystrokes("down");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(view(1)).focused(), Some(true), "the arrows move");
+    });
+    cx.simulate_keystrokes("shift-f10");
+    assert!(
+        entry_shows(cx, "Edit Open PRs I'm asked to review"),
+        "the focused entry's menu"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(!entry_shows(cx, "Edit Open PRs I'm asked to review"));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(view(1)).focused(),
+            Some(true),
+            "the focus is back on the entry"
+        );
+    });
+}
+
+/// The Views list as the app's side panel draws it: entries of a grouped list, the list
+/// keeping the keyboard and the selection.
+struct ViewsList {
+    focus: gpui_kit::FocusHandle,
+    selected: Option<(usize, usize)>,
+}
+
+impl Render for ViewsList {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.selected;
+        let row = move |at: usize, _: &mut Window, _: &mut gpui_kit::App| {
+            SidebarItem::new(("list-view", at), VIEWS[at])
+                .active(selected == Some((0, at)))
+                .on_click(|_, _, _| {})
+                .context_menu(view_menu(VIEWS[at]))
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                gargouille_ui::GroupedList::new("views-list", "Views")
+                    .group(
+                        gargouille_ui::ListGroup::new("views-group", "GitHub")
+                            .open(true)
+                            .rows(VIEWS.len(), row),
+                    )
+                    .keys(
+                        &self.focus,
+                        self.selected,
+                        cx.listener(|views, place: &(usize, usize), _, cx| {
+                            views.selected = Some(*place);
+                            cx.notify();
+                        }),
+                    ),
+            )
+            // An entry on its own, where the user is, drawn after the list: not one of its rows.
+            .child(
+                SidebarItem::new("bare", "Connections")
+                    .active(true)
+                    .on_click(|_, _, _| {})
+                    .context_menu(view_menu("Connections")),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn shift_f10_in_a_list_of_entries_opens_the_selected_ones_menu(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, cx| ViewsList {
+        focus: cx.focus_handle(),
+        selected: Some((0, 0)),
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..4 {
+            if window.find("views-list").focused() == Some(true) {
+                break;
+            }
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+        assert_eq!(
+            window.find("views-list").focused(),
+            Some(true),
+            "the list has the keyboard"
+        );
+    });
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("shift-f10");
+    assert!(
+        entry_shows(cx, "Edit Open PRs I'm asked to review"),
+        "the selected entry's menu"
+    );
+    assert!(
+        !entry_shows(cx, "Edit Connections"),
+        "not that of an entry drawn after the list"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(
+        !entry_shows(cx, "Edit Open PRs I'm asked to review"),
+        "Escape closes it"
+    );
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("views-list").focused(),
+            Some(true),
+            "the focus is back on the list"
+        );
+    });
+}

@@ -518,7 +518,7 @@ impl RenderOnce for Item {
             .refine_style(&style);
         // The selected option of a list offers its menu to it, from the keyboard or a click.
         let offers = matches!(self.place, Place::Option { .. }) && (self.selected || self.place.highlighted());
-        Self::with_menu(id, name, item, self.menu.zip(menu_open), offers, window, cx)
+        Self::with_menu(&id, name, item, self.menu.zip(menu_open), offers, window, cx)
     }
 }
 
@@ -526,7 +526,7 @@ impl Item {
     /// `item` with its menu on right click, if it has one. The selected option of a list `offers`
     /// it to the list: Shift+F10 opens it from there.
     fn with_menu(
-        id: ElementId,
+        id: &ElementId,
         name: SharedString,
         item: impl IntoElement,
         menu: Option<(MenuBuilder, Entity<bool>)>,
@@ -542,9 +542,7 @@ impl Item {
         if !offers {
             return trigger.into_any_element();
         }
-        let keys = window.use_keyed_state((id, "menu-keys"), cx, |_, cx| cx.focus_handle());
-        let keys = keys.read(cx).clone();
-        crate::navigation::offer_menu(&keys, cx);
+        let keys = crate::navigation::offered_menu_keys(id, window, cx);
         trigger.keys(keys).into_any_element()
     }
 }

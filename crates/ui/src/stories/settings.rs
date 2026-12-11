@@ -474,13 +474,28 @@ fn connection_page(cx: &App) -> Div {
             "feed-notifications",
             IconName::Inbox,
             "Notifications",
-            "Notifications of the last 14 days",
+            "Notifications of the last 14 days · In the inbox",
         ))
         .item(feed(
-            "feed-sprint",
+            "feed-planning",
             IconName::LayoutDashboard,
-            "Sprint board",
-            "Project board acme/3, by Status",
+            "Podman Desktop Planning",
+            "Project board podman-desktop/4, by Status · In Views",
+        ));
+    // The views the connection gives with no setup (GitHub's own), each shown or hidden.
+    let views = ItemGroup::new("default-views", "Views")
+        .item(switch_row("default-view-mine", "Open PRs I wrote", "", true))
+        .item(switch_row(
+            "default-view-review",
+            "Open PRs I'm asked to review",
+            "",
+            true,
+        ))
+        .item(switch_row(
+            "default-view-assigned",
+            "Open issues assigned to me",
+            "",
+            false,
         ));
     page([
         section("account-section", "Account", surface(account, cx)),
@@ -493,6 +508,17 @@ fn connection_page(cx: &App) -> Div {
                     .child(Button::new("add-feed", "Add a feed…").leading_icon(IconName::Plus)),
             ),
         ),
+        section(
+            "views-section",
+            "Views",
+            column()
+                .gap(Space::Md)
+                .child(Label::secondary(
+                    "The views this connection gives with no setup, under it in the Views place: each read \
+                     every ten minutes while shown.",
+                ))
+                .child(surface(views, cx)),
+        ),
     ])
 }
 
@@ -504,16 +530,18 @@ fn connection(_: &mut Window, cx: &mut App) -> AnyElement {
     frame_b(tab, true, "connections", connection_page(cx))
 }
 
-/// Adding a feed to a connection: what to read, its name, the kind's own options.
+/// Adding a feed to a connection: where it goes (the inbox, or a list for views), what to read,
+/// its name, the kind's own options. Here a real public board, podman-desktop's planning.
 fn feed_add(window: &mut Window, cx: &mut App) -> AnyElement {
     let frame = connection(window, cx);
     let dialog = Dialog::new("Add a feed")
         .description("From github.com, as octo-dev.")
         .body(|window, cx| {
             let kinds = window.use_keyed_state("feed-kind", cx, |window, cx| {
+                // What a list for views can read from GitHub.
                 SelectState::new(
-                    SearchableVec::new(vec!["Notifications", "Project board"]),
-                    Some(IndexPath::default().row(1)),
+                    SearchableVec::new(vec!["A project's board", "An issue search"]),
+                    Some(IndexPath::default()),
                     window,
                     cx,
                 )
@@ -528,12 +556,24 @@ fn feed_add(window: &mut Window, cx: &mut App) -> AnyElement {
                     }
                 })
             };
-            let name = input("feed-name", "Release board", window, cx);
-            let owner = input("feed-owner", "acme", window, cx);
-            let number = input("feed-number", "7", window, cx);
+            let name = input("feed-name", "Podman Desktop Planning", window, cx);
+            let owner = input("feed-owner", "podman-desktop", window, cx);
+            let number = input("feed-number", "4", window, cx);
+            let goes = ["Notifications", "A list for views"].iter().enumerate().fold(
+                ToggleGroup::new("feed-goes", "Where it goes")
+                    .single(true)
+                    .segmented(true)
+                    .outline(true),
+                |group, (index, label)| group.child(Toggle::new(("feed-goes", index), *label).checked(index == 1)),
+            );
             let status = input("feed-status", "", window, cx);
             column()
                 .gap(Space::Lg)
+                .child(
+                    Field::new("feed-goes-field", "Where it goes")
+                        .description("Shown in Views, never in the inbox.")
+                        .control(goes),
+                )
                 .child(Field::new("feed-kind-field", "What to read").control(Select::new(
                     "feed-kind-select",
                     &kinds,

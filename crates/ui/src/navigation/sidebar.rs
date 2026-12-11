@@ -9,9 +9,10 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Role, SharedString, TestSupportExt as _, Window, div,
 };
 
-use crate::Label;
 use crate::keyboard::{self, Roving};
+use crate::overlays::{MenuBuilder, menu_state, opens_menu};
 use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _, Width};
+use crate::{Label, Menu};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -26,6 +27,8 @@ pub struct SidebarItem {
     count: Option<usize>,
     active: bool,
     on_click: Option<ClickHandler>,
+    menu: Option<MenuBuilder>,
+    drawn_open: bool,
     roving: Option<Roving>,
     position: Option<(usize, usize)>,
 }
@@ -42,6 +45,8 @@ impl SidebarItem {
             count: None,
             active: false,
             on_click: None,
+            menu: None,
+            drawn_open: false,
             roving: None,
             position: None,
         }
@@ -81,6 +86,25 @@ impl SidebarItem {
         self.on_click = Some(Rc::new(handler));
         self
     }
+
+    /// Its menu (a view's Edit, Duplicate, Hide this view, Delete): opened by a right click on
+    /// it, at the pointer, and by Shift+F10 or the Menu key while the keyboard is on it, under
+    /// it; Escape gives the focus back. In a list that keeps the keyboard (a
+    /// [`GroupedList`](crate::GroupedList)), the entry where the user is offers it to the list.
+    #[must_use]
+    pub fn context_menu(mut self, menu: impl Fn(&mut Window, &mut App) -> Menu + 'static) -> Self {
+        self.menu = Some(Rc::new(menu));
+        self
+    }
+}
+
+#[cfg(feature = "stories")]
+impl SidebarItem {
+    /// Drawn as while its menu is open, for a story to show it beside a menu's preview.
+    pub(crate) fn drawn_open(mut self) -> Self {
+        self.drawn_open = true;
+        self
+    }
 }
 
 impl RenderOnce for SidebarItem {
@@ -101,7 +125,14 @@ impl RenderOnce for SidebarItem {
             theme.list_hover,
         );
         let on_click = item.on_click;
-        (div()
+        let menu = item.menu;
+        let (open, opened) = menu_state(&item.id, menu.is_some(), window, cx);
+        let opened = opened || item.drawn_open;
+        // A row of a list that keeps the keyboard (only a list places it), where the user is:
+        // Shift+F10 in the list reaches its menu through this handle.
+        let keys = (menu.is_some() && item.position.is_some() && item.active)
+            .then(|| crate::navigation::offered_menu_keys(&item.id, window, cx));
+        let entry = div()
             .id(item.id.clone())
             .test_support()
             .role(Role::Link)
@@ -149,8 +180,19 @@ impl RenderOnce for SidebarItem {
                     .id((item.id, "count"))
                     .typography(Typography::Sm)
                     .muted(true)
-            })))
-        .refine_style(&style)
+            }));
+        let entry = entry
+            .when_some(keys, |entry, keys| entry.track_focus(&keys))
+            // An entry with a menu says so, with the keys that open it, and when it is open.
+            .when(menu.is_some(), |entry| {
+                entry.aria_keyshortcuts("Shift+F10").aria_expanded(opened)
+            })
+            .when(opened && !item.active, |entry| entry.bg(hover_bg))
+            .refine_style(&style);
+        match menu.zip(open) {
+            Some((menu, open)) => opens_menu(entry, menu, &open).into_any_element(),
+            None => entry.into_any_element(),
+        }
     }
 }
 

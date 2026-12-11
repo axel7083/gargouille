@@ -51,9 +51,18 @@ impl OptionMenus {
 
 impl gpui_kit::Global for OptionMenus {}
 
+/// The handle the menu of the list's selected option `id` is reached through, kept with it, and
+/// offered to the list drawing it ([`offer_menu`]): its trigger tracks it.
+pub(crate) fn offered_menu_keys(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+    let keys = window.use_keyed_state((id.clone(), "menu-keys"), cx, |_, cx| cx.focus_handle());
+    let keys = keys.read(cx).clone();
+    offer_menu(&keys, cx);
+    keys
+}
+
 /// Offers the menu of the selected option of the list drawing it (`focus`, its
 /// [`ContextMenu`](crate::ContextMenu)'s keys): Shift+F10 in the list opens it.
-pub(crate) fn offer_menu(focus: &FocusHandle, cx: &mut App) {
+fn offer_menu(focus: &FocusHandle, cx: &mut App) {
     let menus = cx.default_global::<OptionMenus>();
     if let Some(list) = menus.drawing.clone() {
         menus.take(&list);

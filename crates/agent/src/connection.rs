@@ -645,24 +645,7 @@ impl Connection {
     /// [`Error::UnknownRequest`] when no such request waits (never asked, or closed);
     /// [`Error::Answer`] when the option was not offered: nothing is sent.
     pub fn answer_permission(&self, id: RequestId, answer: PermissionAnswer) -> Result<()> {
-        self.answer_permission_noting(id, answer, || ())
-    }
-
-    /// Answers permission request `id` as [`Connection::answer_permission`], `noting` once the
-    /// answer is accepted and before it is sent: what the caller keeps of it (a transcript) then
-    /// comes before the request's close and anything the agent says after reading it. A refused
-    /// answer notes nothing.
-    ///
-    /// # Errors
-    ///
-    /// As [`Connection::answer_permission`].
-    pub fn answer_permission_noting(
-        &self,
-        id: RequestId,
-        answer: PermissionAnswer,
-        noting: impl FnOnce(),
-    ) -> Result<()> {
-        self.requests.answer(id, Answer::Permission(answer), noting)
+        self.requests.answer(id, Answer::Permission(answer))
     }
 
     /// Answers question `id` with the user's `answer`, as [`Connection::answer_permission`].
@@ -673,17 +656,7 @@ impl Connection {
     /// problem, by field, when an accepted answer does not fit the form
     /// ([`Question::check`](gargouille_model::agent::Question::check)): nothing is sent.
     pub fn answer_question(&self, id: RequestId, answer: QuestionAnswer) -> Result<()> {
-        self.answer_question_noting(id, answer, || ())
-    }
-
-    /// Answers question `id` as [`Connection::answer_question`], `noting` as
-    /// [`Connection::answer_permission_noting`] does.
-    ///
-    /// # Errors
-    ///
-    /// As [`Connection::answer_question`].
-    pub fn answer_question_noting(&self, id: RequestId, answer: QuestionAnswer, noting: impl FnOnce()) -> Result<()> {
-        self.requests.answer(id, Answer::Question(answer), noting)
+        self.requests.answer(id, Answer::Question(answer))
     }
 
     /// Answers request `id` "cancelled" and closes it ([`CloseReason::Refused`]) when it is not to

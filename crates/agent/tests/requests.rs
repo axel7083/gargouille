@@ -453,48 +453,6 @@ async fn a_question_is_accepted_declined_or_cancelled() {
     }
 }
 
-/// What the client keeps of an answer is noted once the answer is accepted, before it is sent:
-/// before the request closes, so before anything the agent says after reading it. A refused
-/// answer notes nothing.
-#[tokio::test]
-async fn an_answer_is_noted_before_it_is_sent_and_a_refused_one_never() {
-    let (connection, asking, mut events) = session().await;
-
-    let (stop, ()) = tokio::join!(connection.prompt_text(&asking, "question"), async {
-        let question = events.question().await;
-        let mut refused_noted = false;
-        let refused = connection.answer_question_noting(question.id, answer(&[("age", Value::Integer(200))]), || {
-            refused_noted = true;
-        });
-        assert!(matches!(refused, Err(Error::Answer(_))), "{refused:?}");
-        assert!(!refused_noted, "a refused answer notes nothing");
-        let mut closed_when_noted = None;
-        connection
-            .answer_question_noting(question.id, QuestionAnswer::Decline, || {
-                closed_when_noted = Some(events.closed());
-            })
-            .unwrap();
-        assert_eq!(closed_when_noted, Some(Vec::new()), "noted before the request closes");
-    });
-
-    assert_eq!(stop.unwrap(), StopReason::EndTurn);
-    assert_eq!(events.said(), "declined");
-
-    let (connection, asking, mut events) = session().await;
-    let (stop, ()) = tokio::join!(connection.prompt_text(&asking, "permission"), async {
-        let request = events.permission().await;
-        let mut closed_when_noted = None;
-        connection
-            .answer_permission_noting(request.id, PermissionAnswer::Selected("allow".into()), || {
-                closed_when_noted = Some(events.closed());
-            })
-            .unwrap();
-        assert_eq!(closed_when_noted, Some(Vec::new()), "noted before the request closes");
-    });
-    assert_eq!(stop.unwrap(), StopReason::EndTurn);
-    assert_eq!(events.said(), "selected allow");
-}
-
 #[tokio::test]
 async fn an_answer_that_does_not_fit_the_form_is_refused_by_field_and_nothing_is_sent() {
     let (connection, session, mut events) = session().await;

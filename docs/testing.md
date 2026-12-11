@@ -120,8 +120,10 @@ a failed shard uploads both as its `visual-images-<k>` artifact.
 
 1. Change it, then `cargo xtask bless --container`: it draws every story in the visual container
    (below) and copies the images that differ into `tests/goldens/`. Name stories to draw only
-   those (`cargo xtask bless --container tabs-menu tag`, matched as `cargo test` filters) when the
-   change can't reach the others; a change to tokens or the theme reaches every story.
+   those (`cargo xtask bless --container tabs-menu tag`: each a part of story names, and each must
+   match one) when the change can't reach the others; a change to tokens or the theme reaches
+   every story. A renamed or removed story leaves its goldens: every run lists them as `ORPHAN`
+   and refuses to bless until they are deleted.
 2. Look at the changed goldens (`git status`, an image viewer) and commit them with the change: a
    changed golden is reviewed like code. CI's `visual` then passes on the first push.
 
@@ -137,8 +139,11 @@ CLI](https://cli.github.com)).
 `cargo xtask visual --container` runs the test in `ci/visual.Containerfile` with podman: the
 CI runner's Ubuntu 26.04 and libraries, the toolchain of `rust-toolchain.toml`, and the pinned
 Mesa. The image is built on first use, and again when the Containerfile or the toolchain changes.
-The container has its own target directory and cargo home (the podman volumes
-`gargouille-visual-target` and `gargouille-visual-cargo`), so it never touches `target/`.
+The container has its own target directory and cargo home, so it never touches `target/`: one
+target volume per checkout (`gargouille-visual-target-<folder>-<hash>`, labelled with the
+checkout's path), so worktrees don't rebuild after each other, and one shared cargo home
+(`gargouille-visual-cargo`). `cargo xtask visual --prune` removes the target volumes whose
+checkout is gone, and the shared `gargouille-visual-target` of before.
 Its images are CI's, and only they, or CI's own, are blessed.
 
 `cargo xtask visual`, without the container, downloads the pinned Mesa build into `target/` and

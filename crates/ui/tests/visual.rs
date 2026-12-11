@@ -56,6 +56,23 @@ mod linux {
                 }
             },
         };
+        // A filter that names no story is a typo: say so rather than draw the others only.
+        let all = stories();
+        if let Some(filter) = filters
+            .iter()
+            .find(|filter| !all.iter().any(|story| story.name.contains(filter.as_str())))
+        {
+            let error = format!("No story's name holds {filter:?}.");
+            println!("{error}");
+            // `cargo xtask bless` then refuses with this, rather than finding nothing to bless.
+            let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("visual");
+            if let Err(written) =
+                std::fs::create_dir_all(&out).and_then(|()| std::fs::write(out.join("errors.txt"), error + "\n"))
+            {
+                println!("could not write {}: {written}", out.join("errors.txt").display());
+            }
+            return ExitCode::FAILURE;
+        }
         let chosen: Vec<_> = stories()
             .into_iter()
             .enumerate()
@@ -89,8 +106,9 @@ mod linux {
                 }
             }
         }
-        // Orphan goldens only show when every story was drawn; with shards, the first one looks.
-        if filters.is_empty() && shard == 1 {
+        // Orphan goldens (a story renamed or removed) are found from the story names, so whatever
+        // was drawn; with shards, the first one looks.
+        if shard == 1 {
             let expected: Vec<String> = stories()
                 .iter()
                 .flat_map(|story| ["light", "dark"].map(|suffix| format!("{}-{suffix}.png", story.name)))

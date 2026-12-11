@@ -164,12 +164,94 @@ const CONTAINERFILE: &str = "ci/visual.Containerfile";
 /// The cargo home, kept between runs and shared by every checkout (cargo locks it).
 const CARGO_VOLUME: &str = "gargouille-visual-cargo:/cargo";
 
+/// The prefix of the containers' target volumes.
+const TARGET_VOLUME: &str = "gargouille-visual-target";
+/// The label holding the checkout a target volume belongs to.
+const CHECKOUT_LABEL: &str = "gargouille.checkout";
+
 /// The container's target directory, kept between runs: never the host's `target/`, and one per
 /// checkout, so two worktrees neither rebuild after each other nor overwrite each other's images.
+/// Named after the checkout's folder (and a hash of its path), and labelled with the path, so
+/// `cargo xtask visual --prune` can tell which ones a deleted checkout left behind.
 fn target_volume(root: &Path) -> String {
     let mut digest = Sha256::new();
     digest.update(root.as_os_str().as_encoded_bytes());
-    format!("gargouille-visual-target-{}:/target", &hex(&digest.finalize())[..12])
+    let folder: String = root
+        .file_name()
+        .map_or_default(|name| name.to_string_lossy().into_owned())
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("{TARGET_VOLUME}-{folder}-{}", &hex(&digest.finalize())[..8])
+}
+
+/// Creates the checkout's target volume, labelled with its path, unless it exists.
+fn ensure_target_volume(root: &Path) -> Result<String> {
+    let volume = target_volume(root);
+    let exists = Command::new("podman")
+        .args(["volume", "exists", &volume])
+        .status()
+        .context("running podman")?;
+    if !exists.success() {
+        let status = Command::new("podman")
+            .args(["volume", "create", "--label"])
+            .arg(format!("{CHECKOUT_LABEL}={}", root.display()))
+            .arg(&volume)
+            .status()
+            .context("running podman volume create")?;
+        ensure!(status.success(), "could not create the volume {volume}");
+    }
+    Ok(volume)
+}
+
+/// `cargo xtask visual --prune`: removes the target volumes whose checkout is gone, and those
+/// that say no checkout (the shared one of before, or an unlabelled one). One in use stays.
+pub fn prune_target_volumes() -> Result<()> {
+    let output = Command::new("podman")
+        .args(["volume", "ls", "--format", "{{.Name}}"])
+        .output()
+        .context("running podman volume ls")?;
+    ensure!(output.status.success(), "podman volume ls failed");
+    for volume in String::from_utf8_lossy(&output.stdout).lines() {
+        if !volume.starts_with(TARGET_VOLUME) {
+            continue;
+        }
+        let label = Command::new("podman")
+            .args(["volume", "inspect", "--format"])
+            .arg(format!("{{{{index .Labels \"{CHECKOUT_LABEL}\"}}}}"))
+            .arg(volume)
+            .output()
+            .context("running podman volume inspect")?;
+        let checkout = String::from_utf8_lossy(&label.stdout).trim().to_owned();
+        if stale(&checkout) {
+            let removed = Command::new("podman")
+                .args(["volume", "rm", volume])
+                .status()
+                .context("running podman volume rm")?;
+            if removed.success() {
+                println!(
+                    "removed {volume} ({})",
+                    if checkout.is_empty() { "no checkout" } else { &checkout }
+                );
+            } else {
+                println!("kept {volume}: podman could not remove it (in use?)");
+            }
+        } else {
+            println!("kept {volume} ({checkout})");
+        }
+    }
+    Ok(())
+}
+
+/// A volume labelled with no checkout, or with one that no longer exists.
+fn stale(checkout: &str) -> bool {
+    checkout.is_empty() || !Path::new(checkout).join("Cargo.toml").exists()
 }
 
 /// `cargo xtask visual [args]` in the container (`ci/visual.Containerfile`): CI's Ubuntu, its
@@ -180,10 +262,23 @@ pub fn visual_in_container(args: &[&str]) -> Result<()> {
     in_container(&command)
 }
 
-/// Draws the stories in the container (every one, or those `filters` name), then makes the
-/// images that differ the goldens.
+/// Draws the stories in the container (every one, or those whose name holds one of `filters`),
+/// then makes the images that differ the goldens.
 pub fn bless_in_container(filters: &[&str]) -> Result<()> {
+    check_filters(filters)?;
     in_container(&bless_command(filters))
+}
+
+/// Story filters are parts of story names: a flag or a number would be dropped by the visual
+/// test, which would then draw (and bless) every story.
+fn check_filters(filters: &[&str]) -> Result<()> {
+    for filter in filters {
+        ensure!(
+            !filter.starts_with('-') && !filter.chars().all(|character| character.is_ascii_digit()),
+            "`{filter}` is not a story filter: `cargo xtask bless --container [part of a story name]…`"
+        );
+    }
+    Ok(())
 }
 
 /// `visual` fails when an image differs (or the test does): what differs is blessed, and `bless`
@@ -229,7 +324,8 @@ fn in_container(command: &[&str]) -> Result<()> {
     run.args(["run", "--rm", "--init", "--security-opt", "label=disable"])
         .arg("--volume")
         .arg(format!("{}:/src", root.display()));
-    run.args(["--volume", &target_volume(&root), "--volume", CARGO_VOLUME]);
+    let target = ensure_target_volume(&root)?;
+    run.args(["--volume", &format!("{target}:/target"), "--volume", CARGO_VOLUME]);
     // Half the machine: another build can run beside it.
     let jobs = std::thread::available_parallelism().map_or(4, |cores| (cores.get() / 2).max(1));
     let status = run
@@ -413,11 +509,27 @@ mod tests {
     }
 
     #[test]
-    fn each_checkout_has_its_own_target_volume() {
+    fn each_checkout_has_its_own_target_volume_named_after_its_folder() {
         let one = target_volume(Path::new("/src/gargouille"));
         assert_eq!(one, target_volume(Path::new("/src/gargouille")));
-        assert_ne!(one, target_volume(Path::new("/src/gargouille-ui")));
-        assert!(one.starts_with("gargouille-visual-target-") && one.ends_with(":/target"));
+        assert_ne!(one, target_volume(Path::new("/other/gargouille")));
+        assert!(one.starts_with("gargouille-visual-target-gargouille-"), "{one}");
+        assert!(target_volume(Path::new("/src/Gargouille UI")).starts_with("gargouille-visual-target-gargouille-ui-"));
+    }
+
+    #[test]
+    fn a_volume_without_its_checkout_is_stale() {
+        assert!(stale(""));
+        assert!(stale("/no/such/checkout"));
+        assert!(!stale(env!("CARGO_MANIFEST_DIR")));
+    }
+
+    #[test]
+    fn bless_refuses_flags_and_numbers_as_story_filters() {
+        assert!(check_filters(&["tabs-menu", "tag"]).is_ok());
+        assert!(check_filters(&["--from-run", "12345678"]).is_err());
+        assert!(check_filters(&["--shard"]).is_err());
+        assert!(check_filters(&["2"]).is_err());
     }
 
     #[test]

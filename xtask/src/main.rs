@@ -57,7 +57,7 @@ commands:
   check-docs
   check-deps
   check-ui
-  visual [--container] [--shard k/n] [cargo test arguments]
+  visual [--container] [--shard k/n] [cargo test arguments] | visual --prune
   flatpak
   flatpak-repo pull | add | bundle | verify | site …
   package [--profile P] [--features F] [--formats F]
@@ -75,6 +75,7 @@ fn main() -> ExitCode {
         ["check-docs"] => check_docs(),
         ["check-deps"] => check_deps(),
         ["check-ui"] => workspace_root().and_then(|root| ui_check::check_ui(&root)),
+        ["visual", "--prune"] => visual::prune_target_volumes(),
         ["visual", args @ ..] if args.contains(&"--container") => {
             let args: Vec<&str> = args.iter().copied().filter(|arg| *arg != "--container").collect();
             visual::visual_in_container(&args)

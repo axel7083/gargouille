@@ -384,7 +384,11 @@ fn form(review: &FinishReview, dismiss: &PopoverDismiss, cx: &App) -> gpui_kit::
                 }),
         )
         .when(count > 0, |form| form.child(pending))
-        .child(Textarea::new(child(id, "summary"), &review.summary, labels.summary.clone()).disabled(review.submitting))
+        .child(
+            Textarea::new(child(id, "summary"), &review.summary, labels.summary.clone())
+                .disabled(review.submitting)
+                .prose(true),
+        )
         // On your own change there is no verdict to give: it is a comment.
         .when(!review.own, |form| form.child(radios))
         .when(review.own, |form| {

@@ -56,7 +56,7 @@ pub use items::{
     ItemChip, ItemHeader, ItemIcon, ItemMark, ItemRow, LabelTag, LineStatus, LinkedItem, LinkedItems, Marker, MergeBox,
     Message, PendingBrief, Person, Plan, Prompt, QuestionEvent, QuestionForm, QuestionFormState, QuestionLabels,
     Questionnaire, RelativeTime, ReviewState, Reviewer, Segment, SessionRow, SourceMark, StateTag, TimelineEvent,
-    Trace, TraceLine, tool_icon,
+    Trace, TraceLine, WhatWasWrong, WhatWasWrongLabels, tool_icon,
 };
 pub use navigation::{
     AppFrame, Breadcrumb, Collapsible, Document, DocumentHead, GroupedList, ListBox, ListGroup, ListOption, ListScroll,

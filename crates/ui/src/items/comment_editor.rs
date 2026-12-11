@@ -409,11 +409,7 @@ impl RenderOnce for CommentEditor {
                 }
             })
             .capture_key_down(move |event: &KeyDownEvent, window, cx| {
-                let keystroke = &event.keystroke;
-                if keystroke.key != "enter" {
-                    return;
-                }
-                if keystroke.modifiers.secondary(cx) {
+                if crate::keyboard::sends(event, cx) {
                     cx.stop_propagation();
                     post.update(cx, |state, cx| state.submit(window, cx));
                 }

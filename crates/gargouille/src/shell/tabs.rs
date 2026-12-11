@@ -1,17 +1,24 @@
 //! The open tabs and which one is active: the same whatever the place shown.
 
-/// Tabs in order, and the active one (always one while there are tabs).
+/// A tab, whatever its place: the tabs before it closing move it, not its id. A tab opened
+/// never takes the id of one closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TabId(u64);
+
+/// Tabs in order, each with its id, and the active one (always one while there are tabs).
 #[derive(Debug)]
 pub(crate) struct Tabs<T> {
-    tabs: Vec<T>,
+    open: Vec<(TabId, T)>,
     active: Option<usize>,
+    next: u64,
 }
 
 impl<T> Default for Tabs<T> {
     fn default() -> Self {
         Self {
-            tabs: Vec::new(),
+            open: Vec::new(),
             active: None,
+            next: 0,
         }
     }
 }
@@ -19,7 +26,22 @@ impl<T> Default for Tabs<T> {
 impl<T> Tabs<T> {
     /// The tabs, in order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
-        self.tabs.iter()
+        self.open.iter().map(|(_, tab)| tab)
+    }
+
+    /// How many tabs are open.
+    pub(crate) fn len(&self) -> usize {
+        self.open.len()
+    }
+
+    /// The id of the tab at `index`.
+    pub(crate) fn id(&self, index: usize) -> Option<TabId> {
+        self.open.get(index).map(|(id, _)| *id)
+    }
+
+    /// Where the tab `id` is now; none once it closed.
+    pub(crate) fn index_of(&self, id: TabId) -> Option<usize> {
+        self.open.iter().position(|(at, _)| *at == id)
     }
 
     /// Where the active tab is.
@@ -29,33 +51,34 @@ impl<T> Tabs<T> {
 
     /// The active tab.
     pub(crate) fn active(&self) -> Option<&T> {
-        self.tabs.get(self.active?)
+        self.open.get(self.active?).map(|(_, tab)| tab)
     }
 
     /// The active tab, to change it.
     pub(crate) fn active_mut(&mut self) -> Option<&mut T> {
-        self.tabs.get_mut(self.active?)
+        self.open.get_mut(self.active?).map(|(_, tab)| tab)
     }
 
     /// The tabs, in order, to change them.
     pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.tabs.iter_mut()
+        self.open.iter_mut().map(|(_, tab)| tab)
     }
 
     /// Where the first tab `is` holds is.
     pub(crate) fn find(&self, is: impl Fn(&T) -> bool) -> Option<usize> {
-        self.tabs.iter().position(is)
+        self.open.iter().position(|(_, tab)| is(tab))
     }
 
     /// Adds `tab` after the others, active.
     pub(crate) fn push(&mut self, tab: T) {
-        self.tabs.push(tab);
-        self.active = Some(self.tabs.len() - 1);
+        self.open.push((TabId(self.next), tab));
+        self.next += 1;
+        self.active = Some(self.open.len() - 1);
     }
 
     /// Makes the tab at `index` the active one; false when there is none there.
     pub(crate) fn activate(&mut self, index: usize) -> bool {
-        if index >= self.tabs.len() {
+        if index >= self.open.len() {
             return false;
         }
         self.active = Some(index);
@@ -65,57 +88,52 @@ impl<T> Tabs<T> {
     /// Closes the tab at `index`. Closing the active tab activates the one after it, or the one
     /// before when it was the last.
     pub(crate) fn close(&mut self, index: usize) -> Option<T> {
-        if index >= self.tabs.len() {
+        if index >= self.open.len() {
             return None;
         }
-        let closed = self.tabs.remove(index);
+        let (_, closed) = self.open.remove(index);
         self.active = match self.active {
-            _ if self.tabs.is_empty() => None,
+            _ if self.open.is_empty() => None,
             Some(active) if active > index => Some(active - 1),
-            Some(active) if active == index => Some(index.min(self.tabs.len() - 1)),
+            Some(active) if active == index => Some(index.min(self.open.len() - 1)),
             active => active,
         };
         Some(closed)
     }
 
     /// Closes every tab but the one at `index`, each as [`close`](Self::close) does: the one
-    /// kept is then the active one. Nothing closes when there is no tab at `index`.
-    pub(crate) fn close_others(&mut self, index: usize) -> Vec<T> {
-        if index >= self.tabs.len() {
-            return Vec::new();
+    /// kept is then the active one. How many closed: none when there is no tab at `index`.
+    pub(crate) fn close_others(&mut self, index: usize) -> usize {
+        if index >= self.open.len() {
+            return 0;
         }
         let after = self.close_to_the_right(index);
         // From the end, so that the indices left to close stay where they are.
-        let mut closed: Vec<T> = (0..index).rev().filter_map(|before| self.close(before)).collect();
-        closed.reverse();
-        closed.extend(after);
-        closed
+        after + (0..index).rev().filter_map(|before| self.close(before)).count()
     }
 
     /// Closes the tabs after the one at `index`, each as [`close`](Self::close) does: the
-    /// active one among them leaves the one at `index` active.
-    pub(crate) fn close_to_the_right(&mut self, index: usize) -> Vec<T> {
-        let mut closed: Vec<T> = (index + 1..self.tabs.len())
+    /// active one among them leaves the one at `index` active. How many closed.
+    pub(crate) fn close_to_the_right(&mut self, index: usize) -> usize {
+        (index + 1..self.open.len())
             .rev()
             .filter_map(|after| self.close(after))
-            .collect();
-        closed.reverse();
-        closed
+            .count()
     }
 
     /// The tabs, in order, and where the active one is.
     pub(crate) fn into_parts(self) -> (Vec<T>, Option<usize>) {
-        (self.tabs, self.active)
+        (self.open.into_iter().map(|(_, tab)| tab).collect(), self.active)
     }
 
     /// Whether no tab is open.
     pub(crate) fn is_empty(&self) -> bool {
-        self.tabs.is_empty()
+        self.open.is_empty()
     }
 
     /// Activates the next tab (`forward`) or the previous one, round from the ends.
     pub(crate) fn step(&mut self, forward: bool) {
-        let count = self.tabs.len();
+        let count = self.open.len();
         if let Some(active) = self.active {
             self.active = Some(if forward {
                 (active + 1) % count
@@ -166,11 +184,11 @@ mod tests {
     #[test]
     fn closing_the_others_keeps_one_tab_active() {
         let mut open = tabs(&["a", "b", "c"]);
-        assert_eq!(open.close_others(1), ["a", "c"]);
+        assert_eq!(open.close_others(1), 2);
         assert_eq!(open.into_parts(), (vec!["b"], Some(0)), "the one kept, active");
         let mut alone = tabs(&["a"]);
-        assert_eq!(alone.close_others(0), Vec::<&str>::new());
-        assert_eq!(alone.close_others(1), Vec::<&str>::new(), "no tab there: none closed");
+        assert_eq!(alone.close_others(0), 0);
+        assert_eq!(alone.close_others(1), 0, "no tab there: none closed");
         assert_eq!(alone.into_parts(), (vec!["a"], Some(0)));
     }
 
@@ -178,18 +196,33 @@ mod tests {
     fn closing_the_tabs_to_the_right_keeps_the_active_one_or_the_one_kept() {
         let mut open = tabs(&["a", "b", "c", "d"]);
         open.activate(0);
-        assert_eq!(open.close_to_the_right(1), ["c", "d"]);
+        assert_eq!(open.close_to_the_right(1), 2);
         assert_eq!(open.into_parts(), (vec!["a", "b"], Some(0)), "the active one stays");
         let mut open = tabs(&["a", "b", "c", "d"]);
-        assert_eq!(open.close_to_the_right(1), ["c", "d"]);
+        assert_eq!(open.close_to_the_right(1), 2);
         assert_eq!(
             open.into_parts(),
             (vec!["a", "b"], Some(1)),
             "the active one closed: the one kept"
         );
         let mut open = tabs(&["a", "b"]);
-        assert_eq!(open.close_to_the_right(1), Vec::<&str>::new(), "none to the right");
-        assert_eq!(open.close_to_the_right(5), Vec::<&str>::new());
+        assert_eq!(open.close_to_the_right(1), 0, "none to the right");
+        assert_eq!(open.close_to_the_right(5), 0);
+        assert_eq!(open.len(), 2);
+    }
+
+    #[test]
+    fn a_tab_keeps_its_id_while_the_others_close_and_a_closed_one_has_no_place() {
+        let mut open = tabs(&["a", "b", "c"]);
+        let (a, c) = (open.id(0).unwrap(), open.id(2).unwrap());
+        assert_eq!(open.id(3), None);
+        assert_eq!(open.index_of(c), Some(2));
+        open.close(1);
+        assert_eq!(open.index_of(c), Some(1), "moved up a place, the same tab");
+        open.close(0);
+        assert_eq!(open.index_of(a), None, "closed");
+        open.push("d");
+        assert_ne!(open.id(1), Some(a), "a new tab never takes a closed one's id");
     }
 
     #[test]

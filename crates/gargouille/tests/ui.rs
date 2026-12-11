@@ -5439,10 +5439,15 @@ fn a_tabs_menu_closes_it_the_others_or_those_to_its_right(cx: &mut TestAppContex
     })
     .unwrap();
 
-    // The keyboard: Shift+F10 on the focused tab gives the same menu; the others close.
+    // The keyboard: Shift+F10 on the focused tab gives the same menu; those to its right close,
+    // and the focus stays on it.
     click(cx, window, row_id(3));
+    click(cx, window, row_id(4));
     click(cx, window, "tabs-tab-1");
-    assert_eq!(tabs(cx, window), [(name(1), false), (name(2), true), (name(3), false)]);
+    assert_eq!(
+        tabs(cx, window),
+        [(name(1), false), (name(2), true), (name(3), false), (name(4), false)]
+    );
     cx.update_window(window, |_, window, cx| window.press("escape", cx))
         .unwrap();
     tab_to(cx, window, &"tabs-tab-1".into());
@@ -5459,6 +5464,22 @@ fn a_tabs_menu_closes_it_the_others_or_those_to_its_right(cx: &mut TestAppContex
         );
     })
     .unwrap();
+    choose(cx, window, "Close tabs to the right");
+    assert_eq!(tabs(cx, window), [(name(1), false), (name(2), true)]);
+    assert!(
+        focused(cx, window, &"tabs-tab-1".into()),
+        "the focus stays on the tab its menu was opened on"
+    );
+
+    // The others close.
+    assert_eq!(
+        check_menu(cx, window, "tabs-tab-1"),
+        entries(&[
+            ("Close", true),
+            ("Close other tabs", true),
+            ("Close tabs to the right", false)
+        ])
+    );
     choose(cx, window, "Close other tabs");
     assert_eq!(tabs(cx, window), [(name(2), true)]);
 
@@ -5477,6 +5498,34 @@ fn a_tabs_menu_closes_it_the_others_or_those_to_its_right(cx: &mut TestAppContex
         assert!(window.try_find("center-none").is_some(), "nothing open");
     })
     .unwrap();
+}
+
+/// A tab's menu acts on its tab, though another tab closed on its own while the menu was open
+/// (a session deleted, a view gone): its entries say what they can close then, not when it opened.
+#[gpui_kit::test]
+fn a_tabs_menu_acts_on_its_tab_though_another_closed_while_it_was_open(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = (1..=4).map(|number| entry(number, Reason::Mention)).collect();
+    let (window, workspace) = open_workspace(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(4)).is_some());
+    for number in 1..=4 {
+        click(cx, window, row_id(number));
+    }
+    let name = |number: u64| format!("acme/widget#{number}");
+
+    // The menu of #3, then #1 closes under it: #3 is now the second tab.
+    check_menu(cx, window, "tabs-tab-2");
+    cx.update(|cx| {
+        let shell = workspace.read(cx).shell().cloned().unwrap();
+        shell.update(cx, |shell, cx| shell.close(0, cx));
+    });
+    assert_eq!(tabs(cx, window), [(name(2), false), (name(3), false), (name(4), true)]);
+    choose(cx, window, "Close tabs to the right");
+    assert_eq!(
+        tabs(cx, window),
+        [(name(2), false), (name(3), true)],
+        "#4 closed, to the right of #3"
+    );
 }
 
 #[gpui_kit::test]

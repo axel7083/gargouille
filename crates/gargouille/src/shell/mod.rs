@@ -144,6 +144,8 @@ struct ItemTab {
     /// The conversation about it, once there is one.
     conversation: Option<Conversation>,
     start: Start,
+    /// Starts another session about it, offered in its head while it shows a session.
+    start_another: crate::item::WorkHandler,
     page: Page,
     _model: Subscription,
     /// The sessions: one about the item, started elsewhere, shows here.
@@ -151,13 +153,22 @@ struct ItemTab {
 }
 
 impl ItemTab {
-    /// Shows `conversation` in the column, the item's brief leading it.
+    /// Shows `conversation` in the column, the item's brief leading it: no conversation starts
+    /// there, so another session about the item starts from its head.
     fn show(&mut self, conversation: Conversation, cx: &mut App) {
         let item = self.panel.clone();
         conversation
             .panel
             .update(cx, |panel, cx| panel.lead_with_brief(item, cx));
+        let another = Rc::clone(&self.start_another);
+        self.panel.update(cx, |panel, cx| panel.set_on_work(Some(another), cx));
         self.conversation = Some(conversation);
+    }
+
+    /// Its session is gone: its conversation starts in the column again, not from its head.
+    fn start_again(&mut self, cx: &mut App) {
+        self.panel.update(cx, |panel, cx| panel.set_on_work(None, cx));
+        self.conversation = None;
     }
 }
 
@@ -766,17 +777,10 @@ impl Shell {
     ) -> Entity<ItemPanel> {
         let source = self.source(model.read(cx).key());
         let bridge = self.bridge.clone();
-        let (work, open, review) = (
-            cx.entity().downgrade(),
-            cx.entity().downgrade(),
-            cx.entity().downgrade(),
-        );
+        let (open, review) = (cx.entity().downgrade(), cx.entity().downgrade());
         cx.new(|cx| {
             ItemPanel::new(bridge, model, source, window, cx)
                 .links_on_top(links_on_top)
-                .on_work_with_agent(move |key, window, cx| {
-                    let _ = work.update(cx, |shell, cx| shell.new_session(Some(key), window, cx));
-                })
                 .on_reference(move |key, window, cx| {
                     let _ = open.update(cx, |shell, cx| shell.open_item(key.clone(), window, cx));
                 })
@@ -897,6 +901,12 @@ impl Shell {
             })
         };
         let shown = key.clone();
+        let start_another: crate::item::WorkHandler = {
+            let shell = cx.entity().downgrade();
+            Rc::new(move |key, window, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.new_session(Some(key), window, cx));
+            })
+        };
         self.tabs.push(OpenTab::Item(Box::new(ItemTab {
             key,
             model,
@@ -909,6 +919,7 @@ impl Shell {
                 agent: None,
                 _send: send,
             },
+            start_another,
             page: Page::default(),
             _model: observe,
             _sessions: sessions,
@@ -1123,7 +1134,7 @@ impl Shell {
                     .as_ref()
                     .is_some_and(|conversation| conversation.key == key)
             {
-                tab.conversation = None;
+                tab.start_again(cx);
             }
         }
         let session_tab = self
@@ -1196,9 +1207,7 @@ impl Shell {
     /// Opens the form starting a session (about `about`); the session opens in a tab once it
     /// started: the item's, when it is open.
     pub fn new_session(&mut self, about: Option<&ItemKey>, window: &mut Window, cx: &mut Context<Self>) {
-        // The agent chosen where its conversation starts, when its tab is open.
-        let agent = about.and_then(|key| self.item_tab(key).and_then(|tab| tab.start.agent.clone()));
-        self.start_session(about, None, agent, window, cx);
+        self.start_session(about, None, None, window, cx);
     }
 
     /// Opens the form starting a session (about `about`, with `agent` chosen in it: the default

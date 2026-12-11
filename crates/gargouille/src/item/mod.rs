@@ -131,9 +131,6 @@ pub struct ItemPanel {
     shown: Option<Shown>,
     /// A preview's "Start a session".
     on_start: Option<WorkHandler>,
-    /// Its head's "Work on this with an agent": set by its tab while no conversation about the
-    /// item starts beside it.
-    on_work: Option<WorkHandler>,
     /// What a click on its reference does: open it in a tab of its own.
     on_reference: Option<WorkHandler>,
     /// Opens the item's review, offered when its source reviews it.
@@ -505,7 +502,6 @@ impl ItemPanel {
             source: source.unwrap_or(NO_SOURCE),
             shown: None,
             on_start: None,
-            on_work: None,
             on_review: None,
             on_reference: None,
             links_on_top: false,
@@ -593,13 +589,6 @@ impl ItemPanel {
     ) -> Self {
         self.on_start = Some(std::rc::Rc::new(handler));
         self
-    }
-
-    /// Offers "Work on this with an agent" in its head, which `handler` does; `None` takes it
-    /// away. Its tab offers it only while no conversation about the item starts beside it.
-    pub fn set_on_work(&mut self, handler: Option<WorkHandler>, cx: &mut Context<Self>) {
-        self.on_work = handler;
-        cx.notify();
     }
 
     /// Opens the item in a tab of its own on a click on its reference, which `handler` does.
@@ -1383,15 +1372,6 @@ impl ItemPanel {
         }
         for action in actions {
             header = header.action(action);
-        }
-        if let Some(handler) = self.on_work.clone() {
-            let key = self.model.read(cx).key().clone();
-            header = header.action(
-                Button::new("item-work", text("item.work"))
-                    .leading_icon(IconName::Sparkles)
-                    .size(ControlSize::Sm)
-                    .on_click(move |_, window, cx| handler(&key, window, cx)),
-            );
         }
         header
     }

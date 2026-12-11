@@ -11713,10 +11713,11 @@ fn a_new_session_clones_its_repository_on_demand(cx: &mut TestAppContext) {
         forge.run(&forge.bare(), &["rev-parse", "refs/pull/1/head"])
     );
 
-    // Next time, from its head (its tab shows the session): found.
-    wait_until(cx, window, |window, _| window.try_find("item-work").is_some());
-    cx.update_window(window, |_, window, cx| window.click("item-work", cx))
-        .unwrap();
+    // Next time, its conversation starting again once the session is deleted (the clone stays):
+    // found.
+    futures::executor::block_on(engine(cx, &workspace).delete_session(key)).unwrap();
+    wait_until(cx, window, |window, _| window.try_find("start-composer").is_some());
+    write_first_message(cx, window, "hello again");
     wait_until(cx, window, |window, _| {
         window.try_find("new-session-repository").is_some()
     });
@@ -12250,6 +12251,39 @@ fn in_margin(window: &Window, id: &gpui_kit::ElementId) -> bool {
         .any(|element| element.path().contains(&margin) && element.path().last() == Some(id))
 }
 
+/// The buttons in the item's head in the margin, by label, in order.
+fn head_buttons(window: &Window) -> Vec<String> {
+    let (margin, header) = (margin(), gpui_kit::ElementId::from("item-header"));
+    window
+        .elements()
+        .iter()
+        .filter(|element| {
+            element.role() == Some(Role::Button) && element.path().contains(&margin) && element.path().contains(&header)
+        })
+        .filter_map(|element| element.label().map(str::to_owned))
+        .collect()
+}
+
+/// Whether the item's head in the margin has drawn its actions (Done, once the item is read).
+fn head_drawn(window: &Window) -> bool {
+    head_buttons(window).iter().any(|label| label == "Done")
+}
+
+/// The item's head in the margin offers only what it does to the item (Done, Open in the
+/// browser, its menu), and no text in the margin offers a session.
+#[track_caller]
+fn assert_head_offers_no_session(window: &Window, place: &str) {
+    assert_eq!(head_buttons(window), ["Open in the browser", "More", "Done"], "{place}");
+    let margin = margin();
+    let offers: Vec<String> = gpui_kit::base::test_support::texts(window)
+        .iter()
+        .filter(|text| text.path().contains(&margin))
+        .map(|text| text.text().to_owned())
+        .filter(|text| text.contains("Work on this with an agent") || text.contains("Start a session"))
+        .collect();
+    assert!(offers.is_empty(), "{place}: {offers:?}");
+}
+
 fn link_of(number: u64) -> gpui_kit::ElementId {
     gpui_kit::ElementId::Name(link_row(number).into())
 }
@@ -12299,7 +12333,9 @@ fn open_items_with(
 #[gpui_kit::test]
 fn an_item_tab_is_a_page_its_conversation_in_the_column_the_item_in_the_margin(cx: &mut TestAppContext) {
     let (_dir, window, _) = open_items(&[1])(cx);
-    wait_until(cx, window, |window, _| window.try_find(link_of(2)).is_some());
+    wait_until(cx, window, |window, _| {
+        window.try_find(link_of(2)).is_some() && head_drawn(window)
+    });
     cx.update_window(window, |_, window, _| {
         // The margin: a landmark named after the item, its linked items on top, the item under them.
         let margin = window.find(margin());
@@ -12321,10 +12357,7 @@ fn an_item_tab_is_a_page_its_conversation_in_the_column_the_item_in_the_margin(c
         for id in ["item-header", "item-done", "item-open"] {
             assert!(in_margin(window, &id.into()), "{id} is in the margin");
         }
-        assert!(
-            window.try_find("item-work").is_none(),
-            "its conversation starts in the column: no session started from its head"
-        );
+        assert_head_offers_no_session(window, "its conversation starts in the column");
         assert!(window.try_find_by_label("Facts").is_some(), "its sections under it");
         assert!(
             window.try_find_by_label("Links").is_none(),
@@ -12341,20 +12374,21 @@ fn an_item_tab_is_a_page_its_conversation_in_the_column_the_item_in_the_margin(c
     .unwrap();
 }
 
-/// An item's head offers a session about it only where none starts beside it: not while its
-/// tab's column is where its conversation starts, nor for a linked item chosen in the margin (its
-/// reference opens its tab), nor in a session's tab; in its tab showing a session, it starts
-/// another.
+/// An item's head never offers a session about it: its conversation starts in its tab's column,
+/// a linked item chosen in the margin opens in its own tab, a session's tab is one already, and
+/// a tab showing a session has its composer.
 #[gpui_kit::test]
-fn an_items_head_starts_a_session_only_where_none_starts_beside_it(cx: &mut TestAppContext) {
+fn an_items_head_never_starts_a_session(cx: &mut TestAppContext) {
     let (dir, window, workspace) = open_items(&[1])(cx);
     wait_until(cx, window, |window, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
-        window.try_find(link_of(2)).is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+        head_drawn(window)
+            && window.try_find(link_of(2)).is_some()
+            && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
     });
     cx.update_window(window, |_, window, _| {
         assert!(window.try_find("start").is_some());
-        assert!(window.try_find("item-work").is_none(), "it starts in the column");
+        assert_head_offers_no_session(window, "it starts in the column");
     })
     .unwrap();
     // A linked item chosen in the margin: its tab is where its conversation starts.
@@ -12364,29 +12398,28 @@ fn an_items_head_starts_a_session_only_where_none_starts_beside_it(cx: &mut Test
         window
             .try_find("item-header")
             .is_some_and(|header| header.label() == Some("Change 2"))
+            && head_drawn(window)
     });
     cx.update_window(window, |_, window, _| {
-        assert!(window.try_find("item-work").is_none(), "not for a linked item");
+        assert_head_offers_no_session(window, "not for a linked item");
     })
     .unwrap();
     cx.update_window(window, |_, window, cx| window.click(link_of(1), cx))
         .unwrap();
-    // Its tab shows a session: another starts from its head.
+    // Its tab shows a session: still nothing in its head.
     write_first_message(cx, window, "what does it fix?");
     start_in_form(cx, window, &dir.0);
     let session = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
         .unwrap();
-    wait_until(cx, window, |window, _| window.try_find("item-work").is_some());
-    cx.update_window(window, |_, window, cx| {
-        assert!(in_margin(window, &"item-work".into()));
-        window.click("item-work", cx);
+    wait_until(cx, window, |window, _| {
+        painted(window).contains("Hello, world") && head_drawn(window)
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("start").is_none(), "the column shows the session");
+        assert_head_offers_no_session(window, "not while its tab shows a session");
     })
     .unwrap();
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_some()
-    });
-    cancel_form(cx, window);
     // The session in a tab of its own, the item in its margin: it is a session already.
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
     assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
@@ -12396,10 +12429,10 @@ fn an_items_head_starts_a_session_only_where_none_starts_beside_it(cx: &mut Test
     })
     .unwrap();
     wait_until(cx, window, |window, _| {
-        window.try_find("session-panel").is_some() && in_margin(window, &"item-header".into())
+        window.try_find("session-panel").is_some() && head_drawn(window)
     });
     cx.update_window(window, |_, window, _| {
-        assert!(window.try_find("item-work").is_none(), "not in a session's tab");
+        assert_head_offers_no_session(window, "not in a session's tab");
     })
     .unwrap();
 }
@@ -13241,8 +13274,6 @@ fn a_deleted_sessions_item_starts_again_with_an_empty_composer(cx: &mut TestAppC
     write_first_message(cx, window, "already sent");
     start_in_form(cx, window, &dir.0);
     wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
-    // While its tab shows the session, another starts from the item's head.
-    wait_until(cx, window, |window, _| window.try_find("item-work").is_some());
     let session = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
         .unwrap();
@@ -13253,10 +13284,6 @@ fn a_deleted_sessions_item_starts_again_with_an_empty_composer(cx: &mut TestAppC
             value_in(window, "start-composer"),
             "",
             "the message sent is not there again"
-        );
-        assert!(
-            window.try_find("item-work").is_none(),
-            "its conversation starts in the column again: not from its head"
         );
     })
     .unwrap();

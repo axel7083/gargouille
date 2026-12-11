@@ -144,8 +144,6 @@ struct ItemTab {
     /// The conversation about it, once there is one.
     conversation: Option<Conversation>,
     start: Start,
-    /// Starts another session about it, offered in its head while it shows a session.
-    start_another: crate::item::WorkHandler,
     page: Page,
     _model: Subscription,
     /// The sessions: one about the item, started elsewhere, shows here.
@@ -153,22 +151,13 @@ struct ItemTab {
 }
 
 impl ItemTab {
-    /// Shows `conversation` in the column, the item's brief leading it: no conversation starts
-    /// there, so another session about the item starts from its head.
+    /// Shows `conversation` in the column, the item's brief leading it.
     fn show(&mut self, conversation: Conversation, cx: &mut App) {
         let item = self.panel.clone();
         conversation
             .panel
             .update(cx, |panel, cx| panel.lead_with_brief(item, cx));
-        let another = Rc::clone(&self.start_another);
-        self.panel.update(cx, |panel, cx| panel.set_on_work(Some(another), cx));
         self.conversation = Some(conversation);
-    }
-
-    /// Its session is gone: its conversation starts in the column again, not from its head.
-    fn start_again(&mut self, cx: &mut App) {
-        self.panel.update(cx, |panel, cx| panel.set_on_work(None, cx));
-        self.conversation = None;
     }
 }
 
@@ -351,7 +340,7 @@ impl Shell {
                 shell.open_session(*key, window, cx);
             }),
             cx.subscribe_in(&sessions, window, |shell, _, StartSession, window, cx| {
-                shell.new_session(None, window, cx);
+                shell.new_session(window, cx);
             }),
             // Its count and whether something needs the user show in the frame.
             cx.observe(&inbox, |_, _, cx| cx.notify()),
@@ -901,12 +890,6 @@ impl Shell {
             })
         };
         let shown = key.clone();
-        let start_another: crate::item::WorkHandler = {
-            let shell = cx.entity().downgrade();
-            Rc::new(move |key, window, cx| {
-                let _ = shell.update(cx, |shell, cx| shell.new_session(Some(key), window, cx));
-            })
-        };
         self.tabs.push(OpenTab::Item(Box::new(ItemTab {
             key,
             model,
@@ -919,7 +902,6 @@ impl Shell {
                 agent: None,
                 _send: send,
             },
-            start_another,
             page: Page::default(),
             _model: observe,
             _sessions: sessions,
@@ -1134,7 +1116,8 @@ impl Shell {
                     .as_ref()
                     .is_some_and(|conversation| conversation.key == key)
             {
-                tab.start_again(cx);
+                // Its conversation starts in the column again.
+                tab.conversation = None;
             }
         }
         let session_tab = self
@@ -1204,10 +1187,10 @@ impl Shell {
         self.follow_active(cx);
     }
 
-    /// Opens the form starting a session (about `about`); the session opens in a tab once it
-    /// started: the item's, when it is open.
-    pub fn new_session(&mut self, about: Option<&ItemKey>, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_session(about, None, None, window, cx);
+    /// Opens the form starting a session about no item; the session opens in a tab once it
+    /// started.
+    pub fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_session(None, None, None, window, cx);
     }
 
     /// Opens the form starting a session (about `about`, with `agent` chosen in it: the default
@@ -1470,7 +1453,7 @@ impl Shell {
                                 .variant(ButtonVariant::Ghost)
                                 .size(ControlSize::Sm)
                                 .on_click(cx.listener(|shell, _: &ClickEvent, window, cx| {
-                                    shell.new_session(None, window, cx);
+                                    shell.new_session(window, cx);
                                 })),
                         ),
                 )

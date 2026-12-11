@@ -356,7 +356,13 @@ pub struct Comment {
     footer: Option<AnyElement>,
     actions: Vec<AnyElement>,
     size: crate::tokens::ControlSize,
+    folded: bool,
+    on_fold: Option<(SharedString, SharedString, FoldHandler)>,
+    excerpt: Option<SharedString>,
 }
+
+/// What folding or unfolding a [`Comment`] does, given whether it is now folded.
+type FoldHandler = std::rc::Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
 impl Comment {
     /// A comment by `author`.
@@ -372,7 +378,42 @@ impl Comment {
             footer: None,
             actions: Vec::new(),
             size: crate::tokens::ControlSize::Md,
+            folded: false,
+            on_fold: None,
+            excerpt: None,
         }
+    }
+
+    /// Folded: one line with the avatar, the author, their role (Bot), the time and the body's
+    /// first line ([`Comment::excerpt`]). Unfolded (unless set): as written. The owner keeps it,
+    /// per item: a bot's comment starts folded.
+    #[must_use]
+    pub fn folded(mut self, folded: bool) -> Self {
+        self.folded = folded;
+        self
+    }
+
+    /// Makes it fold: its header (who, when) becomes one button that folds and unfolds it (a
+    /// click, Enter or Space), named `show` while folded ("Show codecov\[bot\]'s comment") and
+    /// `fold` while open ("Fold codecov\[bot\]'s comment"), translated. `handler` is given
+    /// whether it is now folded.
+    #[must_use]
+    pub fn on_fold(
+        mut self,
+        show: impl Into<SharedString>,
+        fold: impl Into<SharedString>,
+        handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_fold = Some((show.into(), fold.into(), std::rc::Rc::new(handler)));
+        self
+    }
+
+    /// The body's first line, as plain text: what its folded line shows. From a Markdown body,
+    /// [`Markdown::excerpt`](crate::Markdown::excerpt) gives it.
+    #[must_use]
+    pub fn excerpt(mut self, excerpt: impl Into<SharedString>) -> Self {
+        self.excerpt = Some(excerpt.into());
+        self
     }
 
     /// Who wrote it.
@@ -438,9 +479,15 @@ impl RenderOnce for Comment {
         let style = std::mem::take(&mut self.style);
 
         let small = self.size == crate::tokens::ControlSize::Sm;
+        let folded = self.folded;
         let avatar = crate::Avatar::new((self.id.clone(), "avatar"), self.author.clone()).size(self.size);
-        // Its actions show on hover, and while the focus is in it.
-        let within = (!self.actions.is_empty()).then(|| {
+        let avatar = match self.avatar.take() {
+            Some(src) => avatar.src(src),
+            None => avatar,
+        };
+        // Its actions show on hover, and while the focus is in it; none while folded.
+        let actions = std::mem::take(&mut self.actions);
+        let within = (!actions.is_empty() || self.on_fold.is_some()).then(|| {
             let within = window.use_keyed_state((self.id.clone(), "within"), cx, |_, cx| cx.focus_handle());
             within.read(cx).clone()
         });
@@ -448,7 +495,7 @@ impl RenderOnce for Comment {
             .as_ref()
             .is_some_and(|within| within.contains_focused(window, cx));
         let group: SharedString = format!("comment-{}", self.id).into();
-        let actions = (!self.actions.is_empty()).then(|| {
+        let actions = (!folded && !actions.is_empty()).then(|| {
             // Tab reaches them, and the focus in the comment shows them.
             crate::keyboard::quiet_until_hovered(
                 div()
@@ -460,17 +507,16 @@ impl RenderOnce for Comment {
                 group.clone(),
                 focused,
             )
-            .children(self.actions)
+            .children(actions)
         });
-        let avatar = match self.avatar {
-            Some(src) => avatar.src(src),
-            None => avatar,
-        };
+        let (id, author) = (self.id.clone(), self.author.clone());
+        let (body, footer) = (self.body.take(), self.footer.take());
+        let head = self.head(&group, focused, window, cx);
         (div()
-            .id(self.id.clone())
+            .id(id)
             .test_support()
             .role(Role::Comment)
-            .aria_label(self.author.clone())
+            .aria_label(author)
             .group(group)
             .when_some(within, |comment, within| comment.track_focus(&within))
             .flex()
@@ -489,30 +535,88 @@ impl RenderOnce for Comment {
                     .flex()
                     .flex_col()
                     .gap(Space::Xs)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(Space::Sm)
-                            .child(
-                                Label::new(self.author)
-                                    .id((self.id.clone(), "author"))
-                                    .when(small, |author| author.typography(Typography::Sm))
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .children(self.role.map(|role| {
-                                crate::Tag::new((self.id.clone(), "role"), role)
-                                    .variant(crate::TagVariant::Outline)
-                                    .size(crate::tokens::ControlSize::Sm)
-                            }))
-                            .children(self.time)
-                            .child(div().flex_1())
-                            .children(actions),
-                    )
-                    .children(self.body)
-                    .children(self.footer),
+                    .child(div().flex().items_center().gap(Space::Sm).child(head).children(actions))
+                    .when(!folded, |column| column.children(body).children(footer)),
             ))
         .refine_style(&style)
+    }
+}
+
+impl Comment {
+    /// Its first line, the same folded and open: who, their role, when, and folded, the body's
+    /// first line. With [`Comment::on_fold`], one button that folds and unfolds it (a WAI-ARIA
+    /// disclosure), the same element in both states so the keyboard stays on it, its chevron
+    /// quiet while open until the comment (its hover `group`) is hovered or `focused`.
+    fn head(self, group: &SharedString, focused: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+        let small = self.size == crate::tokens::ControlSize::Sm;
+        let (hover, muted) = (cx.theme().list_hover, cx.theme().muted_foreground);
+        let folded = self.folded;
+        let id: ElementId = (self.id.clone(), "toggle").into();
+        let stop = self
+            .on_fold
+            .as_ref()
+            .map(|_| crate::keyboard::tab_stop(&id, window, cx));
+        let head = div()
+            .id(id)
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(Space::Sm)
+            .child(
+                Label::new(self.author)
+                    .id((self.id.clone(), "author"))
+                    .flex_shrink_0()
+                    .when(small, |author| author.typography(Typography::Sm))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .children(self.role.map(|role| {
+                crate::Tag::new((self.id.clone(), "role"), role)
+                    .variant(crate::TagVariant::Outline)
+                    .size(crate::tokens::ControlSize::Sm)
+            }))
+            .children(self.time.map(|time| div().flex_shrink_0().child(time)))
+            .when(folded, |head| {
+                head.child(
+                    Label::new(self.excerpt.unwrap_or_default())
+                        .id((self.id.clone(), "excerpt"))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .typography(Typography::Sm)
+                        .muted(true),
+                )
+            });
+        let Some(((show, fold, handler), (focus, ring))) = self.on_fold.zip(stop) else {
+            return head.into_any_element();
+        };
+        let chevron = Icon::new(if folded {
+            IconName::ChevronRight
+        } else {
+            IconName::ChevronDown
+        })
+        .size(Space::Md)
+        .text_color(muted);
+        head.role(Role::Button)
+            .aria_label(if folded { show } else { fold })
+            .aria_expanded(!folded)
+            .rounded(Radius::Md.get(cx))
+            .cursor_pointer()
+            .hover(move |head| head.bg(hover))
+            .track_focus(&focus)
+            // A click, and Enter or Space on the focused head (gpui's click).
+            .on_click(move |_, window, cx| handler(&!folded, window, cx))
+            .when(ring, |head| {
+                gpui_kit::component::ThemeStyled::focus_ring_style(head, window, cx)
+            })
+            .when(!folded, |head| head.child(div().flex_1()))
+            .child(crate::keyboard::quiet_until_hovered(
+                div().id((self.id.clone(), "chevron")).flex_shrink_0().child(chevron),
+                group.clone(),
+                folded || focused,
+            ))
+            .into_any_element()
     }
 }
 

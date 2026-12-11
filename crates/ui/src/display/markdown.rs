@@ -61,6 +61,21 @@ impl Markdown {
         }
     }
 
+    /// The first line `source` says, as plain text: the first paragraph or heading with words,
+    /// its first line, without its Markdown (a link's text without its URL, code without its
+    /// backticks), HTML (comments, tags, pictures) and code blocks skipped. What a folded
+    /// [`Comment`](crate::Comment) shows of a bot's body.
+    #[must_use]
+    pub fn excerpt(source: &str) -> SharedString {
+        let options = markdown::ParseOptions::gfm();
+        let Ok(Ok(root)) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| markdown::to_mdast(source, &options)))
+        else {
+            return first_line(source);
+        };
+        first_line(&first_words(&root).unwrap_or_default())
+    }
+
     /// The item the text is about, which bare references are read against: `#12` in a comment
     /// of `acme/widget` is `acme/widget#12`.
     #[must_use]
@@ -205,6 +220,46 @@ fn closing(html: &str, mut depth: usize) -> Result<usize, usize> {
         }
     }
     Err(depth)
+}
+
+/// The first line with words of `text`, trimmed.
+fn first_line(text: &str) -> SharedString {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_owned()
+        .into()
+}
+
+/// The words of the first paragraph or heading under `node` that has some.
+fn first_words(node: &Node) -> Option<String> {
+    match node {
+        Node::Paragraph(_) | Node::Heading(_) => {
+            let mut words = String::new();
+            inline_words(node, &mut words);
+            (!words.trim().is_empty()).then_some(words)
+        }
+        // What is not prose: no words of a line.
+        Node::Html(_) | Node::Code(_) | Node::Table(_) | Node::Math(_) | Node::Definition(_) => None,
+        _ => node.children()?.iter().find_map(first_words),
+    }
+}
+
+/// The words of the inline `node`, added to `words`: text, code and a link's text; no HTML or
+/// picture.
+fn inline_words(node: &Node, words: &mut String) {
+    match node {
+        Node::Text(text) => words.push_str(&text.value),
+        Node::InlineCode(code) => words.push_str(&code.value),
+        Node::Break(_) => words.push('\n'),
+        Node::Html(_) | Node::Image(_) | Node::ImageReference(_) | Node::FootnoteReference(_) => {}
+        _ => {
+            for child in node.children().map_or(&[][..], Vec::as_slice) {
+                inline_words(child, words);
+            }
+        }
+    }
 }
 
 /// `source` cut around its top-level `<details>` blocks, the only HTML drawn as what it means
@@ -721,6 +776,24 @@ impl MarkdownPlugin for ItemReferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_excerpt_is_the_first_line_of_words_without_markdown_or_html() {
+        // Real bodies of bots' comments (podman-desktop#20504).
+        assert_eq!(
+            Markdown::excerpt(include_str!("../stories/data/podman-desktop-20504-coderabbit.md")),
+            "No actionable comments were generated in the recent review."
+        );
+        assert_eq!(
+            Markdown::excerpt(include_str!("../stories/data/podman-desktop-20504-codecov.md")),
+            "Codecov Report"
+        );
+        assert_eq!(
+            Markdown::excerpt("```\nlog\n```\n\nSee [the guide](https://example.org) and `cargo test`.\nMore."),
+            "See the guide and cargo test."
+        );
+        assert_eq!(Markdown::excerpt("<!-- only a comment -->"), "");
+    }
 
     fn key(text: &str) -> ItemKey {
         text.parse().unwrap()

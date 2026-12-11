@@ -189,7 +189,7 @@ Gargouille's own components, built from the catalogue only.
 | `LabelTag` | A label of an item: a dot of the forge's colour and its name | The colour is a value of the data |
 | `RelativeTime` | When: short, with the full date as tooltip | Role `Time` |
 | `CheckRow` | One check of a change: its state, name, a detail at the end (how long, how long left), an action; its job's steps as a bar | Success, failure, pending (with the usual duration), skipped; with `on_click` a link to its log (a tab stop), its `context_menu` on right click |
-| `Comment` | What someone wrote: avatar, name, role, when, the text (a `Markdown`) | Actions at the end of its first line on hover and focus (reply, its menu); `Sm` in a narrow panel |
+| `Comment` | What someone wrote: avatar, name, role, when, the text (a `Markdown`) | Actions at the end of its first line on hover and focus (reply, its menu); `Sm` in a narrow panel. `folded`: one line (avatar, name, role, when, the body's first line from `Markdown::excerpt`); with `on_fold` its header is a disclosure (one tab stop in both states, `aria-expanded`, a chevron), named by its owner; the owner keeps the state |
 | `TimelineEvent` | Something that happened, on one line: icon, who, what, when | `Sm` lines up with a small `Comment` |
 | `SourceMark` | Where an item comes from, at a glance: a source's mark in its colour | The source is data (`SourceIdentity`: name, mark, colours), given by its crate; no component knows a source by name |
 | `AgentStatus` | What an agent is doing: a dot and a word | Needs you, working, done, failed, idle (not running, nothing to show: waiting for a prompt, detached, closed; muted) |

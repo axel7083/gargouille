@@ -176,7 +176,8 @@ impl ReviewThread {
         self
     }
 
-    /// How its first comment starts, plain: what it reads folded.
+    /// How its first comment starts, plain: what it reads folded. From a Markdown body,
+    /// [`Markdown::excerpt`](crate::Markdown::excerpt) gives it.
     #[must_use]
     pub fn excerpt(mut self, excerpt: impl Into<SharedString>) -> Self {
         self.excerpt = Some(excerpt.into());

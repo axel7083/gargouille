@@ -136,7 +136,7 @@ fn agent_stories() -> Vec<Story> {
             render: brief,
         },
         Story {
-            component: "Brief",
+            component: "PendingBrief",
             name: "brief-pending",
             size: size(rems(36.), rems(7.)),
             render: brief_pending,

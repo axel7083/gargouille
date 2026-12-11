@@ -1244,21 +1244,29 @@ pub(crate) async fn import(shared: &Shared, agent: String, session: AgentSession
     .await
 }
 
+/// Answers permission request `id`: the answer is written to its session's transcript once the
+/// agent's connection accepts it and before it is sent, so in order before the request's close and
+/// whatever the agent says after reading it.
 pub(crate) fn answer_permission(shared: &Shared, id: RequestId, answer: PermissionAnswer) -> Result<()> {
     let (connection, session) = shared.sessions.asking(id)?;
-    connection.answer_permission(id, answer.clone())?;
-    if let Some(session) = session {
-        shared.transcripts.permission_answer(session, id, answer);
-    }
+    let kept = answer.clone();
+    connection.answer_permission_noting(id, answer, || {
+        if let Some(session) = session {
+            shared.transcripts.permission_answer(session, id, kept);
+        }
+    })?;
     Ok(())
 }
 
+/// Answers question `id`, written as [`answer_permission`] writes its answer.
 pub(crate) fn answer_question(shared: &Shared, id: RequestId, answer: QuestionAnswer) -> Result<()> {
     let (connection, session) = shared.sessions.asking(id)?;
-    connection.answer_question(id, answer.clone())?;
-    if let Some(session) = session {
-        shared.transcripts.question_answer(session, id, answer);
-    }
+    let kept = answer.clone();
+    connection.answer_question_noting(id, answer, || {
+        if let Some(session) = session {
+            shared.transcripts.question_answer(session, id, kept);
+        }
+    })?;
     Ok(())
 }
 

@@ -798,8 +798,10 @@ impl Requests {
         closed
     }
 
-    /// Sends the user's `answer` to request `id`, once checked against what was asked.
-    pub(crate) fn answer(&self, id: RequestId, answer: Answer) -> Result<()> {
+    /// Sends the user's `answer` to request `id`, once checked against what was asked; `noting`
+    /// runs once it is accepted, before it is sent (so before the request closes and anything the
+    /// agent says after reading it), never for an answer refused.
+    pub(crate) fn answer(&self, id: RequestId, answer: Answer, noting: impl FnOnce()) -> Result<()> {
         let mut inner = lock(&self.inner);
         let pending = inner.pending.get(&id).ok_or(Error::UnknownRequest(id))?;
         match (&pending.asked, &answer) {
@@ -811,6 +813,7 @@ impl Requests {
             (Asked::Question(_), Answer::Permission(_)) => return Err(wrong_kind("a question")),
         }
         if let Some(pending) = inner.pending.remove(&id) {
+            noting();
             self.close(&inner, pending, answer, CloseReason::Answered);
         }
         Ok(())

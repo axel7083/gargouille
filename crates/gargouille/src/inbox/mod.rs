@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use gargouille_engine::{BriefGroup, BriefsStatus, Engine, Origin, Search};
+use gargouille_engine::{BriefGroup, Engine, Origin, Search};
 use gargouille_model::{Care, ItemKey, SourceIdentity};
 use gargouille_ui::tokens::{ControlSize, Space, Width};
 use gargouille_ui::{
@@ -270,9 +270,21 @@ impl InboxView {
             cx.notify();
         });
         let status = bridge.read(cx).status().clone();
-        let briefing = being_briefed(&status.read(cx).get().briefs);
+        let briefing = status
+            .read(cx)
+            .get()
+            .briefs
+            .being_briefed()
+            .cloned()
+            .collect::<HashSet<_>>();
         let status = cx.observe(&status, |view: &mut Self, status, cx| {
-            let briefing = being_briefed(&status.read(cx).get().briefs);
+            let briefing = status
+                .read(cx)
+                .get()
+                .briefs
+                .being_briefed()
+                .cloned()
+                .collect::<HashSet<_>>();
             if view.briefing != briefing {
                 view.briefing = briefing;
                 cx.notify();
@@ -556,11 +568,6 @@ pub fn item_menu(
             .icon(IconName::Check)
             .on_click(move |_, window, cx| run(move_to(&engine, key.clone(), Group::Done, done), window, cx)),
     )
-}
-
-/// The items whose brief the model is writing, as `briefs` says: queued or being written.
-fn being_briefed(briefs: &BriefsStatus) -> HashSet<ItemKey> {
-    briefs.queued.iter().chain(&briefs.writing).cloned().collect()
 }
 
 /// Whether moving an item from `from` (marked done or not: `done`) to `to` changes anything:

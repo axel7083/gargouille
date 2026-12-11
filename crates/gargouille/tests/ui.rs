@@ -2321,6 +2321,72 @@ fn a_brief_written_while_the_conversation_is_open_leads_it(cx: &mut TestAppConte
     .unwrap();
 }
 
+/// In an open conversation, the brief's card being written is its first row, and the brief takes
+/// its place once written (#495).
+#[gpui_kit::test]
+fn a_pending_brief_leads_the_conversation_until_the_brief_replaces_it(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    write_agents(&dir, &[]);
+    std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(asked_details());
+    *fake.actions.lock().unwrap() = Some(forge_actions());
+    // The model holds its answer until let go.
+    let mut setup = Arc::try_unwrap(setup(&dir, &fake, SOURCES)).ok().unwrap();
+    let (release, held) = futures::channel::oneshot::channel();
+    setup.llm = Arc::new(FakeLlm {
+        held_brief: Arc::new(Mutex::new(Some(held))),
+        ..FakeLlm::default()
+    });
+    let (window, workspace) = open_workspace(cx, Arc::new(setup));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        window.try_find("brief-pending").is_some() && !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    write_first_message(cx, window, "what does it fix?");
+    start_in_form(cx, window, &dir.0);
+    wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
+    let first_message = |window: &Window| {
+        (0..10)
+            .find_map(|seq| window.try_find(format!("session-message-{seq}")))
+            .expect("the first message is drawn")
+            .bounds()
+            .top()
+    };
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            inside(window, "brief-pending", "session-conversation"),
+            "the card being written is a row of the conversation"
+        );
+        assert!(
+            window.find("brief-pending").bounds().bottom() <= first_message(window),
+            "before the turns"
+        );
+        assert!(window.try_find("brief").is_none(), "no brief yet");
+    })
+    .unwrap();
+
+    release.send(()).unwrap();
+    wait_until(cx, window, |window, _| {
+        window.try_find("brief-pending").is_none() && window.try_find("brief").is_some()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            inside(window, "brief", "session-conversation"),
+            "the brief is a row of the conversation"
+        );
+        assert!(
+            window.find("brief").bounds().bottom() <= first_message(window),
+            "before the turns"
+        );
+    })
+    .unwrap();
+}
+
 /// Items 1 to 4, sorted by the agent: change 2's brief says it is handled.
 fn open_sorted(cx: &mut TestAppContext, dir: &TempDir, fake: &Arc<Fake>) -> AnyWindowHandle {
     std::fs::write(dir.0.join("providers.toml"), BRIEF_PROVIDERS).unwrap();

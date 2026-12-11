@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use futures::executor::block_on;
-use gargouille_model::{Action, Check, CheckConclusion, CheckStatus, Reason, Review, ReviewState, Section, Timestamp};
+use gargouille_model::{
+    Action, Check, CheckConclusion, CheckStatus, ItemKey, Reason, Review, ReviewState, Section, Timestamp,
+};
 use gargouille_source::http::{Method, Response};
 use gargouille_source::replay::ok;
 use serde_json::{Value, json};
@@ -1033,4 +1035,6 @@ fn an_item_is_being_briefed_while_queued_or_written() {
     assert!(status.briefing(&key(2)), "being written");
     assert!(!status.briefing(&key(3)), "failed: no longer");
     assert!(!status.briefing(&key(4)), "not in the round");
+    let being: Vec<&ItemKey> = status.being_briefed().collect();
+    assert_eq!(being, [&key(1), &key(2)], "the queued, then those being written");
 }

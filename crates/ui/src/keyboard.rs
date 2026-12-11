@@ -179,16 +179,33 @@ pub(crate) enum Along {
     Focus,
 }
 
-/// The move a key down asks of a list where several can be chosen, with Shift or the secondary
-/// key alone, if it is one.
-pub(crate) fn moves_along(event: &KeyDownEvent, cx: &App) -> Option<(Move, Along)> {
-    let modifiers = &event.keystroke.modifiers;
-    let along = if *modifiers == gpui_kit::Modifiers::shift() {
-        Along::Extend
-    } else if *modifiers == gpui_kit::Modifiers::secondary_key(cx) {
-        Along::Focus
+/// Which of Shift and the secondary key (Ctrl, Cmd) `modifiers` hold, if they hold nothing
+/// else: what a click or a move does in a list where several can be chosen.
+pub(crate) fn choosing_modifiers(modifiers: gpui_kit::Modifiers, cx: &App) -> (bool, bool) {
+    let secondary = gpui_kit::Modifiers::secondary_key(cx);
+    let shift = gpui_kit::Modifiers::shift();
+    let both = gpui_kit::Modifiers {
+        shift: true,
+        ..secondary
+    };
+    if modifiers == shift {
+        (true, false)
+    } else if modifiers == secondary {
+        (false, true)
+    } else if modifiers == both {
+        (true, true)
     } else {
-        return None;
+        (false, false)
+    }
+}
+
+/// The move a key down asks of a list where several can be chosen, with Shift (and maybe the
+/// secondary key) or the secondary key (Ctrl, Cmd) alone, if it is one.
+pub(crate) fn moves_along(event: &KeyDownEvent, cx: &App) -> Option<(Move, Along)> {
+    let along = match choosing_modifiers(event.keystroke.modifiers, cx) {
+        (true, _) => Along::Extend,
+        (false, true) => Along::Focus,
+        (false, false) => return None,
     };
     let unmodified = KeyDownEvent {
         keystroke: gpui_kit::Keystroke {
@@ -200,10 +217,26 @@ pub(crate) fn moves_along(event: &KeyDownEvent, cx: &App) -> Option<(Move, Along
     moves(&unmodified).map(|step| (step, along))
 }
 
-/// Whether a key down toggles the focused row of a list where several can be chosen: the
-/// secondary key (Ctrl, Cmd) and Space.
-pub(crate) fn toggles(event: &KeyDownEvent, cx: &App) -> bool {
-    event.keystroke.key == "space" && event.keystroke.modifiers == gpui_kit::Modifiers::secondary_key(cx)
+/// Whether a key down toggles the focused row of a list where several can be chosen (Space), or
+/// chooses the rows from where a range starts to it (Shift+Space: `true`), as the WAI-ARIA
+/// listbox's recommended keys.
+pub(crate) fn toggles(event: &KeyDownEvent) -> Option<bool> {
+    if event.keystroke.key != "space" {
+        return None;
+    }
+    let modifiers = event.keystroke.modifiers;
+    if modifiers == gpui_kit::Modifiers::none() {
+        Some(false)
+    } else if modifiers == gpui_kit::Modifiers::shift() {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Whether a key down chooses every row of a list where several can be chosen: Ctrl/Cmd+A.
+pub(crate) fn chooses_all(event: &KeyDownEvent, cx: &App) -> bool {
+    event.keystroke.key == "a" && event.keystroke.modifiers == gpui_kit::Modifiers::secondary_key(cx)
 }
 
 /// Whether a key down is Escape, unmodified.

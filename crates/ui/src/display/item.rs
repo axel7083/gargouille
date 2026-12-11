@@ -76,6 +76,8 @@ pub struct Item {
     on_click: Option<ClickHandler>,
     link: bool,
     selected: bool,
+    /// Whether it offers its menu to its list, over what being selected or highlighted says.
+    offers_menu: Option<bool>,
     menu: Option<MenuBuilder>,
     /// Set by an [`ItemGroup`] or [`Item::option`]: whether it is an option of a list, not a tab
     /// stop of its own.
@@ -124,10 +126,19 @@ impl Item {
             on_click: None,
             link: false,
             selected: false,
+            offers_menu: None,
             menu: None,
             place: Place::Alone,
             position: None,
         }
+    }
+
+    /// Whether, an option of its list, it offers its menu to Shift+F10 in the list: in a list
+    /// where several are chosen, the one the keys are on, not every one selected.
+    #[must_use]
+    pub(crate) fn offers_menu(mut self, offers: bool) -> Self {
+        self.offers_menu = Some(offers);
+        self
     }
 
     /// Its variant: [`ItemVariant::Default`] unless set.
@@ -517,7 +528,8 @@ impl RenderOnce for Item {
             .children(self.footer)
             .refine_style(&style);
         // The selected option of a list offers its menu to it, from the keyboard or a click.
-        let offers = matches!(self.place, Place::Option { .. }) && (self.selected || self.place.highlighted());
+        let offers = matches!(self.place, Place::Option { .. })
+            && self.offers_menu.unwrap_or(self.selected || self.place.highlighted());
         Self::with_menu(&id, name, item, self.menu.zip(menu_open), offers, window, cx)
     }
 }

@@ -14,7 +14,7 @@ use gpui_kit::component::tooltip::Tooltip;
 
 use super::{ChecksStatus, CommentCount, ItemIcon, ItemMark, RelativeTime};
 use crate::tokens::{ActiveDensity as _, ControlSize, Row, Space, Tone, Typography, TypographyExt as _, Width};
-use crate::{Avatar, Item, ItemSize, Label, ListOption, Menu};
+use crate::{Avatar, Choice, Item, ItemSize, ItemVariant, Label, ListOption, Menu, OptionFocus};
 
 /// Whether a row is selected, and the keys of its list on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +103,8 @@ pub struct ItemRow {
     trailing: Vec<AnyElement>,
     unread: bool,
     selection: Selection,
+    /// What a list where several are chosen said of it.
+    choice: Option<Choice>,
     muted: bool,
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
@@ -137,6 +139,7 @@ impl ItemRow {
             trailing: Vec::new(),
             unread: false,
             selection: Selection::None,
+            choice: None,
             muted: false,
             on_click: None,
             menu: None,
@@ -465,6 +468,12 @@ impl RenderOnce for ItemRow {
             .label(name)
             .selected(self.selection.is_selected())
             .highlighted(self.selection.is_highlighted())
+            // Where several are chosen: only the one the keys are on offers its menu, and the
+            // one open, not chosen, keeps a quieter mark.
+            .when_some(self.choice, |row, choice| {
+                row.offers_menu(choice.focus != OptionFocus::Elsewhere)
+                    .when(choice.open, |row| row.variant(ItemVariant::Outline))
+            })
             .media(mark)
             .title_element(first)
             .description_element(second)
@@ -517,8 +526,9 @@ impl ListOption for ItemRow {
         self
     }
 
-    fn choice(mut self, chosen: bool, focused: bool) -> Self {
-        self.selection = Selection::chosen(chosen, focused);
+    fn choice(mut self, choice: Choice) -> Self {
+        self.selection = Selection::chosen(choice.chosen, choice.focus == OptionFocus::Shown);
+        self.choice = Some(choice);
         self
     }
 }

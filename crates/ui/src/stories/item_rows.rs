@@ -59,6 +59,13 @@ pub(super) fn stories() -> Vec<Story> {
             size: panel_size(420., 500.),
             render: inbox_chosen,
         },
+        // The side panel's default width: the primary action's label shortened.
+        Story {
+            component: "SelectionBar",
+            name: "inbox-multi-select-side",
+            size: panel_size(320., 500.),
+            render: inbox_chosen,
+        },
     ]
 }
 
@@ -267,7 +274,7 @@ fn bar() -> SelectionBar {
                 .leading_icon(IconName::CircleCheck)
                 .size(ControlSize::Md),
         )
-        .action(
+        .primary(
             Button::new("selection-start", "Start a session with 3 items")
                 .leading_icon(IconName::MessageSquarePlus)
                 .variant(ButtonVariant::Primary)

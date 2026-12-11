@@ -17,7 +17,22 @@ test-support = ["stories", "gpui-kit/test-support", "dep:anyhow", "dep:image"]
 [dependencies]
 anyhow = { workspace = true, optional = true }
 gargouille-model.workspace = true
-gpui-kit.workspace = true
+# The diff's syntax highlighting: gpui-kit's tree-sitter grammars for the languages a review
+# reads most (JSON comes with `tree-sitter`).
+gpui-kit = { workspace = true, features = [
+    "tree-sitter",
+    "tree-sitter-bash",
+    "tree-sitter-go",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-markdown",
+    "tree-sitter-python",
+    "tree-sitter-rust",
+    "tree-sitter-toml",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
 image = { workspace = true, optional = true }
 markdown.workspace = true
 serde_json.workspace = true

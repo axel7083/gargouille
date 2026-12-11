@@ -27,6 +27,8 @@ use crate::{
 
 pub(super) const PATCH: &str = include_str!("data/tokio-8870.patch");
 const PATCH_8755: &str = include_str!("data/tokio-8755.patch");
+/// podman-desktop/podman-desktop#20288, "parse env files with Windows line endings": TypeScript.
+const PATCH_PD_20288: &str = include_str!("data/podman-desktop-20288.patch");
 const SLEEP: &str = "tokio/src/time/sleep.rs";
 const TIME_ALT: &str = "tokio/tests/time_alt.rs";
 
@@ -118,6 +120,13 @@ pub(super) fn stories() -> Vec<Story> {
             60.,
             24.,
             review_diff_file_opened,
+        ),
+        story(
+            "ReviewDiff",
+            "review-diff-highlighted",
+            60.,
+            44.,
+            review_diff_highlighted,
         ),
         story("ReviewDiff", "review-diff-not-shown", 60., 18., review_diff_not_shown),
         story("ReviewThread", "review-thread", 44., 44., review_threads),
@@ -310,6 +319,24 @@ fn review_diff_not_shown(window: &mut Window, cx: &mut App) -> AnyElement {
                 .viewed([SharedString::from(MOD), SharedString::from(LOCAL)])
                 .on_viewed(|_, _, _, _| {})
                 .on_comment(|_, _, _| {})
+                .on_comment_file(|_, _, _| {}),
+        )
+        .into_any_element()
+}
+
+/// Two languages highlighted, on the lines kept, added and removed: podman-desktop/podman-desktop
+/// #20288's parser (TypeScript) and tokio-rs/tokio#8870's `harness.rs` (Rust).
+fn review_diff_highlighted(window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = window.use_keyed_state("rd-highlighted", cx, |_, cx| {
+        let rust = files(PATCH).into_iter().take(1);
+        let typescript = files(PATCH_PD_20288).into_iter().skip(1);
+        ReviewDiffState::new(typescript.chain(rust), cx)
+    });
+    div()
+        .size_full()
+        .child(
+            ReviewDiff::new("rd-highlighted", &state, review_diff_labels())
+                .on_viewed(|_, _, _, _| {})
                 .on_comment_file(|_, _, _| {}),
         )
         .into_any_element()

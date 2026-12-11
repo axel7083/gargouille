@@ -194,10 +194,15 @@ impl ReviewFile {
     }
 
     /// Its lines highlighted as `language` ("rust", "typescript", gpui-kit's names), whatever its
-    /// path says: a script without an extension, a file named oddly.
+    /// path says: a script without an extension, a file named oddly. A name gpui-kit has no
+    /// grammar for draws the lines plain, and is logged at debug level.
     #[must_use]
     pub fn language(mut self, language: impl Into<SharedString>) -> Self {
-        self.language = Some(language.into());
+        let language = language.into();
+        if !has_grammar(&language) {
+            tracing::debug!(language = %language, "no grammar for this language: its lines stay plain");
+        }
+        self.language = Some(language);
         self
     }
 
@@ -335,6 +340,13 @@ fn quoted(prefix: &str, path: &str) -> String {
 /// The files of `files` gpui-kit's diff can read, each on its own: a hunk miscounted by its
 /// header is recounted (`display::parse_patch`, #380), and a patch still refused is left out,
 /// not the whole change with it.
+/// Whether gpui-kit has a grammar for `language` in this build.
+fn has_grammar(language: &str) -> bool {
+    gpui_kit::component::highlighter::LanguageRegistry::singleton()
+        .language(language)
+        .is_some_and(|grammar| grammar.has_grammar())
+}
+
 fn parse(files: impl IntoIterator<Item = ReviewFile>) -> Vec<DiffFile> {
     files
         .into_iter()
@@ -775,8 +787,15 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_language_has_no_grammar_and_draws_plain() {
+        assert!(!has_grammar("sh-script"));
+        let file = ReviewFile::new("bin/release", FileStatus::Modified, "@@ -1 +1 @@\n-a\n+b\n").language("sh-script");
+        let language = parse([file]).first().map_or_default(|file| file.language());
+        assert!(!has_grammar(&language), "{language} is drawn plain");
+    }
+
+    #[test]
     fn the_languages_a_review_reads_most_have_a_grammar() {
-        use gpui_kit::component::highlighter::LanguageRegistry;
         // #502: Rust, TypeScript/JavaScript, Go, Python, Java, YAML, JSON, TOML, Markdown, shell.
         let paths = [
             "src/lib.rs",
@@ -795,11 +814,7 @@ mod tests {
         for path in paths {
             let file = ReviewFile::new(path, FileStatus::Modified, "@@ -1 +1 @@\n-a\n+b\n");
             let language = parse([file]).first().map_or_default(|file| file.language());
-            let grammar = LanguageRegistry::singleton().language(&language);
-            assert!(
-                grammar.is_some_and(|grammar| grammar.has_grammar()),
-                "{path} ({language}) has no grammar"
-            );
+            assert!(has_grammar(&language), "{path} ({language}) has no grammar");
         }
     }
 

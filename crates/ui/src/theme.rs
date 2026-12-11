@@ -12,8 +12,10 @@
 )]
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::highlighter::{HighlightTheme, SyntaxColors};
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, Global, Hsla, rgb, rgba};
 
@@ -183,6 +185,120 @@ impl ActiveColors for App {
     }
 }
 
+/// A role of highlighted code: the highlight names drawn in it (tree-sitter's, as gpui-kit names
+/// them), its colour in the dark and the light mode, and its font style.
+struct SyntaxRole {
+    names: &'static [&'static str],
+    dark: u32,
+    light: u32,
+    italic: bool,
+}
+
+/// The colours of highlighted code, after the Islands themes' hues. Each one reads at 4.5:1 or
+/// more on every background code is drawn on: the island, a code block, and a diff's added and
+/// removed lines and the words changed in them (`tests/theme.rs`). No red and no green but the
+/// strings': in a diff, those say removed and added. What no role names (variables, operators,
+/// punctuation) is the text's own colour.
+const SYNTAX: &[SyntaxRole] = &[
+    SyntaxRole {
+        names: &["comment", "comment.doc"],
+        dark: 0xBF_C1_C7,
+        light: 0x4F_51_57,
+        italic: true,
+    },
+    SyntaxRole {
+        names: &["keyword", "tag", "title"],
+        dark: 0xEB_B6_94,
+        light: 0x00_33_B3,
+        italic: false,
+    },
+    SyntaxRole {
+        names: &[
+            "string",
+            "string.escape",
+            "string.regex",
+            "string.special",
+            "string.special.symbol",
+            "text.literal",
+            "text.code.span",
+        ],
+        dark: 0x9E_D4_A4,
+        light: 0x0A_5E_1E,
+        italic: false,
+    },
+    SyntaxRole {
+        names: &["number"],
+        dark: 0x7F_D3_DE,
+        light: 0x12_40_B8,
+        italic: false,
+    },
+    SyntaxRole {
+        names: &["boolean", "constant", "enum", "variant", "variable.special"],
+        dark: 0xE8_C4_7A,
+        light: 0x75_47_00,
+        italic: false,
+    },
+    SyntaxRole {
+        names: &["function", "constructor"],
+        dark: 0x91_C5_FA,
+        light: 0x00_56_6B,
+        italic: false,
+    },
+    SyntaxRole {
+        names: &["type"],
+        dark: 0xD6_BC_F8,
+        light: 0x5A_2D_A8,
+        italic: false,
+    },
+    SyntaxRole {
+        names: &["property", "label"],
+        dark: 0xD9_B5_E7,
+        light: 0x6A_2A_8C,
+        italic: false,
+    },
+    SyntaxRole {
+        names: &["attribute", "preproc"],
+        dark: 0xE3_D0_8A,
+        light: 0x66_4E_00,
+        italic: false,
+    },
+    SyntaxRole {
+        names: &["link_text", "link_uri"],
+        dark: 0xA2_C1_FF,
+        light: 0x1E_4D_A4,
+        italic: false,
+    },
+];
+
+/// The highlight theme of the dark or the light mode: gpui-kit's, with the syntax colours of
+/// [`SYNTAX`].
+fn highlight_theme(dark: bool) -> Arc<HighlightTheme> {
+    let mut names = serde_json::Map::new();
+    for role in SYNTAX {
+        let color = format!("#{:06X}", if dark { role.dark } else { role.light });
+        let style = if role.italic { "italic" } else { "normal" };
+        for name in role.names {
+            names.insert(
+                (*name).to_owned(),
+                serde_json::json!({ "color": color, "font_style": style }),
+            );
+        }
+    }
+    names.insert("emphasis".to_owned(), serde_json::json!({ "font_style": "italic" }));
+    names.insert("emphasis.strong".to_owned(), serde_json::json!({ "font_weight": 700 }));
+    let mut theme = if dark {
+        HighlightTheme::default_dark()
+    } else {
+        HighlightTheme::default_light()
+    };
+    match serde_json::from_value::<SyntaxColors>(serde_json::Value::Object(names)) {
+        Ok(syntax) => Arc::make_mut(&mut theme).style.syntax = syntax,
+        // `SYNTAX` is fixed: a name gpui-kit refuses is a mistake the tests catch.
+        Err(error) => tracing::error!("the syntax colours are refused, gpui-kit's stay: {error}"),
+    }
+    theme
+}
+
 /// Switches the theme to `mode`, in the Islands colours, then sets what a theme change resets: the
 /// bundled fonts and the base font size.
 pub fn set_mode(mode: ThemeMode, cx: &mut App) {
@@ -201,6 +317,7 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
         theme.radius = Radius::Md.pixels();
         theme.radius_lg = Radius::Lg.pixels();
         theme.shadow = true;
+        theme.highlight_theme = highlight_theme(dark);
 
         let accent = Hsla::from(rgb(0x38_71_E1));
         let c = &mut theme.colors;

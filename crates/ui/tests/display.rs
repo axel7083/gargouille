@@ -850,3 +850,135 @@ fn a_wide_hint_is_one_line(cx: &mut TestAppContext) {
     );
     assert_eq!(icon.top(), text.top());
 }
+
+/// A brief rated by its reader, whose 👎 asks what was wrong: what each button tells its owner.
+struct Rated {
+    field: gpui_kit::Entity<gargouille_ui::TextareaState>,
+    told: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+}
+
+impl Render for Rated {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tell = |what: &'static str| {
+            let told = self.told.clone();
+            move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| told.borrow_mut().push(what.into())
+        };
+        let told = self.told.clone();
+        div().size_full().child(
+            gargouille_ui::Brief::new("brief", "Claude", "Your approval was reset by a new commit")
+                .rating("Good brief", "Bad brief", tell("up"), tell("down"))
+                .what_was_wrong(gargouille_ui::WhatWasWrong::new(
+                    &self.field,
+                    gargouille_ui::WhatWasWrongLabels {
+                        title: "What was wrong?".into(),
+                        field: "What was wrong".into(),
+                        send: "Send".into(),
+                        skip: "Skip".into(),
+                    },
+                    move |text, _, _| told.borrow_mut().push(format!("sent: {text}")),
+                )),
+        )
+    }
+}
+
+fn part(id: &'static str, part: &'static str) -> gpui_kit::ElementId {
+    (gpui_kit::ElementId::from(id), part).into()
+}
+
+fn rated(cx: &mut TestAppContext) -> (gpui_kit::Entity<Rated>, &mut gpui_kit::VisualTestContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| Rated {
+        field: cx.new(|cx| gargouille_ui::TextareaState::new(window, cx)),
+        told: std::rc::Rc::default(),
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn click_on(cx: &mut gpui_kit::VisualTestContext, id: gpui_kit::ElementId) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Whether the question is shown, and whether Send can be pressed.
+fn asked(cx: &mut gpui_kit::VisualTestContext) -> Option<bool> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find(part("brief", "wrong")).map(|form| {
+            assert_eq!(form.role(), Some(Role::Form));
+            assert_eq!(form.label(), Some("What was wrong?"));
+            window.find(part("brief", "wrong-send")).disabled() != Some(true)
+        })
+    })
+}
+
+#[gpui_kit::test]
+fn a_thumbs_down_asks_what_was_wrong_and_gives_the_answer(cx: &mut TestAppContext) {
+    let (view, cx) = rated(cx);
+    let told = cx.read(|cx| view.read(cx).told.clone());
+    assert_eq!(asked(cx), None, "nothing is asked before 👎");
+    click_on(cx, part("brief", "down"));
+    assert_eq!(*told.borrow(), ["down"], "the 👎 counts at once, answered or not");
+    assert_eq!(asked(cx), Some(false), "asked; nothing to send yet");
+    let field = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find_by_label("What was wrong").bounds().center()
+    });
+    cx.simulate_click(field, gpui_kit::Modifiers::none());
+    cx.simulate_input("It missed the new commit");
+    assert_eq!(asked(cx), Some(true), "something to send");
+    click_on(cx, part("brief", "wrong-send"));
+    assert_eq!(*told.borrow(), ["down", "sent: It missed the new commit"]);
+    assert_eq!(asked(cx), None, "sent, it closes");
+}
+
+#[gpui_kit::test]
+fn skipping_the_question_sends_nothing(cx: &mut TestAppContext) {
+    let (view, cx) = rated(cx);
+    let told = cx.read(|cx| view.read(cx).told.clone());
+    click_on(cx, part("brief", "down"));
+    click_on(cx, part("brief", "wrong-skip"));
+    assert_eq!(*told.borrow(), ["down"], "skipped: the 👎 alone");
+    assert_eq!(asked(cx), None, "skipped, it closes");
+    click_on(cx, part("brief", "up"));
+    assert_eq!(*told.borrow(), ["down", "up"]);
+    assert_eq!(asked(cx), None, "👍 asks nothing");
+}
+
+#[gpui_kit::test]
+fn the_question_is_reached_from_the_keyboard(cx: &mut TestAppContext) {
+    let (view, cx) = rated(cx);
+    let told = cx.read(|cx| view.read(cx).told.clone());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.focus_next(cx);
+        window.render_frame(cx);
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(part("brief", "down")).focused(),
+            Some(true),
+            "Tab reaches 👎"
+        );
+    });
+    press(cx, "enter");
+    assert_eq!(*told.borrow(), ["down"]);
+    assert_eq!(asked(cx), Some(false), "Enter on 👎 asks");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("What was wrong").focused(),
+            Some(true),
+            "the field has the focus, to type at once"
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(asked(cx), None, "Escape closes it");
+}

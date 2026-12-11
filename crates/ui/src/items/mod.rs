@@ -20,7 +20,10 @@ mod start;
 mod trace;
 mod turn;
 
-pub use agent::{AgentState, AgentStatus, Author, Brief, BriefOff, ContextChip, Conversation, Message, PendingBrief};
+pub use agent::{
+    AgentState, AgentStatus, Author, Brief, BriefOff, ContextChip, Conversation, Message, PendingBrief, WhatWasWrong,
+    WhatWasWrongLabels,
+};
 pub use background::{BackgroundTask, BackgroundTasks};
 pub use comment_editor::{CommentEditor, CommentEditorEvent, CommentEditorState, Person};
 pub use composer::{Composer, ComposerEvent, ComposerState, ComposerStatus, Prompt};

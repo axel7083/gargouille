@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use gpui_kit::Focusable as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::component::{StyledExt as _, ThemeStyled as _};
@@ -18,7 +19,7 @@ use gpui_kit::component::message::{
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
-use crate::{Button, ButtonVariant, Hint, Label};
+use crate::{Button, ButtonVariant, Hint, Label, Popover, PopoverDismiss, PopoverSide, Textarea, TextareaState};
 
 /// What an agent is doing about something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +112,7 @@ pub struct Brief {
     actions: Vec<(SharedString, bool, Option<ClickHandler>)>,
     provenance: Option<SharedString>,
     rating: Option<Rating>,
+    what_was_wrong: Option<WhatWasWrong>,
 }
 
 /// How the user rates what an agent wrote: the names of the two buttons, and what each does.
@@ -135,6 +137,7 @@ impl Brief {
             actions: Vec::new(),
             provenance: None,
             rating: None,
+            what_was_wrong: None,
         }
     }
 
@@ -157,7 +160,7 @@ impl Brief {
     }
 
     /// 👍 and 👎 at its foot, named `up` and `down` (translated): the user's verdict on it, kept as
-    /// feedback (👎 asks what was wrong).
+    /// feedback; with [`Brief::what_was_wrong`], 👎 asks what was wrong.
     #[must_use]
     pub fn rating(
         mut self,
@@ -172,6 +175,14 @@ impl Brief {
             on_up: Rc::new(on_up),
             on_down: Rc::new(on_down),
         });
+        self
+    }
+
+    /// 👎 also asks what was wrong ([`WhatWasWrong`]), in a popover at its button. The 👎 itself
+    /// is still the rating's `on_down`, at the click: answered or skipped, it counts.
+    #[must_use]
+    pub fn what_was_wrong(mut self, ask: WhatWasWrong) -> Self {
+        self.what_was_wrong = Some(ask);
         self
     }
 
@@ -267,7 +278,13 @@ impl RenderOnce for Brief {
                 brief.child(div().flex().flex_wrap().gap(Space::Sm).children(actions))
             })
             .when(self.provenance.is_some() || self.rating.is_some(), |brief| {
-                brief.child(footer(self.id.clone(), self.provenance, self.rating))
+                brief.child(footer(
+                    self.id.clone(),
+                    self.provenance,
+                    self.rating,
+                    self.what_was_wrong,
+                    cx,
+                ))
             }))
         .refine_style(&style)
     }
@@ -420,12 +437,17 @@ impl Styled for BriefOff {
 }
 
 /// The foot of a brief: who wrote it for whom, and the rating.
-fn footer(id: ElementId, provenance: Option<SharedString>, rating: Option<Rating>) -> gpui_kit::Div {
-    let rate = |id: ElementId, icon: IconName, label: SharedString, handler: ClickHandler| {
+fn footer(
+    id: ElementId,
+    provenance: Option<SharedString>,
+    rating: Option<Rating>,
+    ask: Option<WhatWasWrong>,
+    cx: &App,
+) -> gpui_kit::Div {
+    let rate = |id: ElementId, icon: IconName, label: SharedString| {
         Button::icon(id, icon, label)
             .variant(ButtonVariant::Ghost)
             .size(ControlSize::Sm)
-            .on_click(move |event, window, cx| handler(event, window, cx))
     };
     div()
         .flex()
@@ -443,19 +465,149 @@ fn footer(id: ElementId, provenance: Option<SharedString>, rating: Option<Rating
         .children(rating.map(|rating| {
             div()
                 .flex()
-                .child(rate(
-                    (id.clone(), "up").into(),
-                    IconName::ThumbsUp,
-                    rating.up,
-                    rating.on_up,
-                ))
-                .child(rate(
-                    (id, "down").into(),
-                    IconName::ThumbsDown,
-                    rating.down,
-                    rating.on_down,
-                ))
+                .child({
+                    let on_up = rating.on_up;
+                    rate((id.clone(), "up").into(), IconName::ThumbsUp, rating.up)
+                        .on_click(move |event, window, cx| on_up(event, window, cx))
+                })
+                .child({
+                    let down = rate((id.clone(), "down").into(), IconName::ThumbsDown, rating.down);
+                    let on_down = rating.on_down;
+                    match ask {
+                        None => down
+                            .on_click(move |event, window, cx| on_down(event, window, cx))
+                            .into_any_element(),
+                        Some(ask) => ask.at(id, down, on_down, cx),
+                    }
+                })
         }))
+}
+
+type SendHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+
+/// The words of the question a brief's 👎 asks, translated by its owner.
+#[derive(Debug, Clone)]
+pub struct WhatWasWrongLabels {
+    /// The question, and its form's name: "What was wrong?"
+    pub title: SharedString,
+    /// The field's name: "What was wrong".
+    pub field: SharedString,
+    /// "Send".
+    pub send: SharedString,
+    /// "Skip".
+    pub skip: SharedString,
+}
+
+/// What a brief's 👎 asks ([`Brief::what_was_wrong`]): a popover at the button, with a field
+/// (its state kept by the owner, who clears it), Send, which gives its text to `on_send` and
+/// closes, and Skip, which closes. Send waits for something written. The field has the focus
+/// when it opens; Escape or a click outside closes it.
+pub struct WhatWasWrong {
+    field: Entity<TextareaState>,
+    labels: WhatWasWrongLabels,
+    on_send: SendHandler,
+    default_open: bool,
+}
+
+impl WhatWasWrong {
+    /// The question in `labels`' words, written in `field`; Send gives `on_send` the text.
+    pub fn new(
+        field: &Entity<TextareaState>,
+        labels: WhatWasWrongLabels,
+        on_send: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            field: field.clone(),
+            labels,
+            on_send: Rc::new(on_send),
+            default_open: false,
+        }
+    }
+
+    /// Opens it when first drawn.
+    #[must_use]
+    pub fn default_open(mut self, open: bool) -> Self {
+        self.default_open = open;
+        self
+    }
+
+    /// The 👎 button `down` of the brief `id`, opening this question: `{id}-wrong`, a form.
+    ///
+    /// The 👎 counts as the question opens, from a click or from Enter or Space on the button
+    /// (the popover takes those keys, the button's own click would miss them), so `on_down` is
+    /// called there, with a default `ClickEvent`. The field takes the focus as it opens: the
+    /// answer is typed at once.
+    fn at(self, id: ElementId, down: Button, on_down: ClickHandler, cx: &App) -> AnyElement {
+        let default_open = self.default_open;
+        let focus = self.field.read(cx).focus_handle(cx);
+        let ask = Rc::new(self);
+        Popover::dismissable((id.clone(), "wrong-popover"), down, move |dismiss, _, cx| {
+            ask.form(&id, dismiss, cx)
+        })
+        .side(PopoverSide::BelowEnd)
+        .default_open(default_open)
+        .keep_focus(&focus)
+        .on_open_change(move |open, window, cx| {
+            if *open {
+                on_down(&ClickEvent::default(), window, cx);
+            }
+        })
+        .into_any_element()
+    }
+
+    /// The question, its field, Send and Skip.
+    fn form(&self, id: &ElementId, dismiss: &PopoverDismiss, cx: &App) -> AnyElement {
+        let part = |part: &'static str| -> ElementId { (id.clone(), part).into() };
+        let text = self.field.read(cx).value();
+        let send = {
+            let (on_send, dismiss, field) = (self.on_send.clone(), dismiss.clone(), self.field.clone());
+            Button::new(part("wrong-send"), self.labels.send.clone())
+                .variant(ButtonVariant::Primary)
+                .size(ControlSize::Sm)
+                .disabled(text.trim().is_empty())
+                .on_click(move |_, window, cx| {
+                    let text = field.read(cx).value();
+                    on_send(&text, window, cx);
+                    dismiss.dismiss(window, cx);
+                })
+        };
+        let skip = {
+            let dismiss = dismiss.clone();
+            Button::new(part("wrong-skip"), self.labels.skip.clone())
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(move |_, window, cx| dismiss.dismiss(window, cx))
+        };
+        div()
+            .id(part("wrong"))
+            .test_support()
+            .role(Role::Form)
+            .aria_label(self.labels.title.clone())
+            .w(Width::Dock)
+            .flex()
+            .flex_col()
+            .gap(Space::Sm)
+            .child(
+                Label::new(self.labels.title.clone())
+                    .id(part("wrong-title"))
+                    .font_weight(FontWeight::MEDIUM),
+            )
+            .child(Textarea::new(
+                part("wrong-field"),
+                &self.field,
+                self.labels.field.clone(),
+            ))
+            .child(div().flex().justify_end().gap(Space::Sm).child(skip).child(send))
+            .into_any_element()
+    }
+}
+
+impl std::fmt::Debug for WhatWasWrong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WhatWasWrong")
+            .field("labels", &self.labels)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for Brief {

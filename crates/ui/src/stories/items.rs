@@ -142,6 +142,12 @@ fn agent_stories() -> Vec<Story> {
             render: brief,
         },
         Story {
+            component: "Brief",
+            name: "brief-what-was-wrong",
+            size: size(rems(36.), rems(26.)),
+            render: brief_what_was_wrong,
+        },
+        Story {
             component: "BriefOff",
             name: "brief-off",
             size: size(rems(36.), rems(6.5)),
@@ -539,6 +545,34 @@ fn brief(_: &mut Window, _: &mut App) -> AnyElement {
         .action("Approve again", true, |_, _, _| {})
         .provenance("Only visible to you · written by claude/haiku")
         .rating("Good brief", "Bad brief", |_, _, _| {}, |_, _, _| {})
+        .into_any_element()
+}
+
+/// The brief rated 👎: the question it asks, at its button, with an answer being written.
+fn brief_what_was_wrong(window: &mut Window, cx: &mut App) -> AnyElement {
+    let field = window.use_keyed_state("brief-wrong-field", cx, |window, cx| {
+        let mut state = crate::TextareaState::new(window, cx).rows(3);
+        state.set_value("It missed that the new commit only renames tasks", window, cx);
+        state
+    });
+    Brief::new("brief", "Claude", "Your approval was reset by a new commit")
+        .meta("brief · 2 minutes ago")
+        .summary("Ada pushed 1 commit after your approval: it pins the release tag and renames two pipeline tasks.")
+        .provenance("Only visible to you · written by claude/haiku")
+        .rating("Good brief", "Bad brief", |_, _, _| {}, |_, _, _| {})
+        .what_was_wrong(
+            crate::WhatWasWrong::new(
+                &field,
+                crate::WhatWasWrongLabels {
+                    title: "What was wrong?".into(),
+                    field: "What was wrong".into(),
+                    send: "Send".into(),
+                    skip: "Skip".into(),
+                },
+                |_, _, _| {},
+            )
+            .default_open(true),
+        )
         .into_any_element()
 }
 

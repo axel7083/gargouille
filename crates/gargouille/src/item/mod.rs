@@ -24,8 +24,9 @@ use gpui_kit::{
     Window, div,
 };
 
-use crate::state::{Bridge, ItemModel};
+use crate::state::{Bridge, ItemModel, LiveQuery};
 use crate::text;
+use crate::ui_state::BriefsOffDismissed;
 use actions::{ActionShown, Place};
 use sections::{Extras, FactValue, Part, TimeShown};
 pub(crate) use sections::{full_time, short_time};
@@ -141,6 +142,9 @@ pub struct ItemPanel {
     shows: Shows,
     /// What closes it, as a view's preview.
     on_close: Option<CloseHandler>,
+    /// Opens the settings where a model for the briefs is chosen, from the card saying they are
+    /// off.
+    on_brief_settings: Option<CloseHandler>,
     /// Facts its view knows of the item, after its own: why it is there, its board's column.
     view_facts: Vec<(SharedString, SharedString)>,
     /// The write in flight (done, reopen): dropping the panel cancels waiting for it.
@@ -167,9 +171,14 @@ pub struct ItemPanel {
     comments_seen: Option<Timestamp>,
     /// The model is writing its brief: queued or being written by the round running.
     briefing: bool,
+    /// No model briefs the items, and the user did not dismiss saying so: the brief's place says
+    /// briefs are off.
+    briefs_off: bool,
     _model: Subscription,
     _editor: Subscription,
     _status: Subscription,
+    _rules_only: Subscription,
+    _dismissed: Subscription,
 }
 
 impl std::fmt::Debug for ItemPanel {
@@ -230,6 +239,8 @@ pub enum BriefCard {
     },
     /// The model is writing it.
     Pending,
+    /// No model writes briefs: the card saying so.
+    Off,
 }
 
 /// What the user accepted of a brief with a click (the brief, the outcome): recorded once the
@@ -523,6 +534,13 @@ impl ItemPanel {
                 cx.notify();
             }
         });
+        let inbox = bridge.read(cx).inbox().clone();
+        let briefs_off = Self::briefs_off_now(&inbox, cx);
+        let rules_only = cx.observe(&inbox, |panel, inbox, cx| panel.set_briefs_off(&inbox, cx));
+        let dismissed = cx.observe_global::<BriefsOffDismissed>(|panel, cx| {
+            let inbox = panel.bridge.read(cx).inbox().clone();
+            panel.set_briefs_off(&inbox, cx);
+        });
         let (editor, submitted) = Self::new_editor(home, Vec::new(), window, cx);
         let mut panel = Self {
             bridge,
@@ -535,6 +553,7 @@ impl ItemPanel {
             links_on_top: false,
             shows: Shows::Whole,
             on_close: None,
+            on_brief_settings: None,
             view_facts: Vec::new(),
             pending: None,
             error: None,
@@ -547,9 +566,12 @@ impl ItemPanel {
             people: Vec::new(),
             comments_seen: None,
             briefing,
+            briefs_off,
             _model: observe,
             _editor: submitted,
             _status: status,
+            _rules_only: rules_only,
+            _dismissed: dismissed,
         };
         panel.reshow(cx);
         panel.offer_people(window, cx);
@@ -788,8 +810,32 @@ impl ItemPanel {
         cx.notify();
     }
 
+    /// Whether the brief's place says briefs are off: no model briefs the items, as `inbox` read
+    /// it, and the user did not dismiss saying so.
+    fn briefs_off_now(inbox: &Entity<LiveQuery>, cx: &gpui_kit::App) -> bool {
+        inbox.read(cx).rules_only() && !BriefsOffDismissed::get(cx)
+    }
+
+    /// Follows whether briefs are off, redrawn only when it changes.
+    fn set_briefs_off(&mut self, inbox: &Entity<LiveQuery>, cx: &mut Context<Self>) {
+        let off = Self::briefs_off_now(inbox, cx);
+        if self.briefs_off != off {
+            self.briefs_off = off;
+            cx.notify();
+        }
+    }
+
+    /// Opens the settings where a model for the briefs is chosen, from the card saying briefs are
+    /// off, which `handler` does.
+    #[must_use]
+    pub fn on_brief_settings(mut self, handler: impl Fn(&mut Window, &mut gpui_kit::App) + 'static) -> Self {
+        self.on_brief_settings = Some(std::rc::Rc::new(handler));
+        self
+    }
+
     /// What [`ItemPanel::brief`] draws: the brief the model wrote; else, while the model writes
-    /// it, its card being written; else nothing.
+    /// it, its card being written; else, with no model, the card saying briefs are off; else
+    /// nothing.
     #[must_use]
     pub fn brief_drawn(panel: &Entity<Self>, cx: &gpui_kit::App) -> Option<BriefCard> {
         let panel = panel.read(cx);
@@ -798,19 +844,32 @@ impl ItemPanel {
                 id: brief.id,
                 actions: brief.actions.len(),
             }),
-            None => panel.briefing.then_some(BriefCard::Pending),
+            None if panel.briefing => Some(BriefCard::Pending),
+            None => panel.briefs_off.then_some(BriefCard::Off),
         }
     }
 
     /// The brief of its item, first in its conversation's timeline, as
     /// [`brief_drawn`](Self::brief_drawn) says: the model's, its suggested actions performed as
     /// the panel performs them (the outward ones asked first), 👍 and 👎 at its foot, what the
-    /// user does with it recorded; or its card being written.
+    /// user does with it recorded; or its card being written; or the card saying briefs are off,
+    /// its button opening their settings, its × dismissing it for good.
     #[must_use]
     pub fn brief(panel: &Entity<Self>, cx: &gpui_kit::App) -> Option<AnyElement> {
         match Self::brief_drawn(panel, cx)? {
             BriefCard::Written { .. } => Self::written_brief(panel, cx).map(IntoElement::into_any_element),
             BriefCard::Pending => Some(Brief::pending("brief-pending", text("brief.pending")).into_any_element()),
+            BriefCard::Off => {
+                let settings = panel.read(cx).on_brief_settings.clone();
+                Some(
+                    Brief::off("brief-off", text("brief.off.page"))
+                        .when_some(settings, |card, open| {
+                            card.on_settings(text("brief.off.settings"), move |_, window, cx| open(window, cx))
+                        })
+                        .on_close(text("brief.off.dismiss"), |_, _, cx| BriefsOffDismissed::set(true, cx))
+                        .into_any_element(),
+                )
+            }
         }
     }
 

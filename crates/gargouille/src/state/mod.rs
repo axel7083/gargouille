@@ -170,6 +170,13 @@ impl LiveQuery {
         self.agent_sorted
     }
 
+    /// Whether no model briefs the items, as read: sorted by the rules only. `false` until the
+    /// list was read once: not known yet.
+    #[must_use]
+    pub fn rules_only(&self) -> bool {
+        self.loaded && !self.agent_sorted
+    }
+
     /// Says whether a model briefs the items (the bridge, and tests).
     pub fn set_agent_sorted(&mut self, sorted: bool, cx: &mut Context<Self>) {
         if self.agent_sorted != sorted {

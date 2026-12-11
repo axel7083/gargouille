@@ -1,7 +1,7 @@
 //! `ui.toml`, in the state directory: how the user left the window (the side panels' width, the
-//! side panel collapsed), read at start and written when it changes. It is the app's, not the
-//! user's to edit; like every file of Gargouille's, it has a required `version`
-//! (docs/configuration.md).
+//! side panel collapsed, the notice that briefs are off dismissed), read at start and written
+//! when it changes. It is the app's, not the user's to edit; like every file of Gargouille's, it
+//! has a required `version` (docs/configuration.md).
 
 use std::path::{Path, PathBuf};
 
@@ -18,6 +18,33 @@ pub struct UiState {
     pub side_panel_width: Option<f32>,
     /// The side panel collapsed: the rail and the centre only.
     pub side_panel_collapsed: bool,
+    /// The notice that briefs are off (no model chosen) was dismissed: neither the inbox's hint
+    /// nor the card in an item's page shows it again.
+    pub briefs_off_dismissed: bool,
+}
+
+/// Whether the notice that briefs are off was dismissed ([`UiState::briefs_off_dismissed`]): the
+/// windows', read by the inbox's hint and an item's page; the workspace stores it in `ui.toml`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BriefsOffDismissed(bool);
+
+impl gpui_kit::Global for BriefsOffDismissed {}
+
+impl BriefsOffDismissed {
+    /// Whether it was dismissed.
+    #[must_use]
+    pub fn get(cx: &gpui_kit::App) -> bool {
+        cx.try_global::<Self>().is_some_and(|dismissed| dismissed.0)
+    }
+
+    /// Says whether it was dismissed; the windows are drawn again when it changes.
+    pub fn set(dismissed: bool, cx: &mut gpui_kit::App) {
+        if cx.has_global::<Self>() && Self::get(cx) == dismissed {
+            return;
+        }
+        cx.set_global(Self(dismissed));
+        cx.refresh_windows();
+    }
 }
 
 /// The file as written.
@@ -27,6 +54,8 @@ struct File {
     side_panel_width: Option<f32>,
     #[serde(default)]
     side_panel_collapsed: bool,
+    #[serde(default)]
+    briefs_off_dismissed: bool,
     /// Anything else: a newer version's additions, or a typo.
     #[serde(flatten)]
     other: toml::Table,
@@ -40,6 +69,8 @@ struct Written {
     side_panel_width: Option<f32>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     side_panel_collapsed: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    briefs_off_dismissed: bool,
 }
 
 /// Why `ui.toml` was not read.
@@ -85,6 +116,7 @@ impl UiState {
             Self {
                 side_panel_width,
                 side_panel_collapsed: file.side_panel_collapsed,
+                briefs_off_dismissed: file.briefs_off_dismissed,
             },
             warnings,
         ))
@@ -97,6 +129,7 @@ impl UiState {
             version: UI_STATE_VERSION,
             side_panel_width: self.side_panel_width,
             side_panel_collapsed: self.side_panel_collapsed,
+            briefs_off_dismissed: self.briefs_off_dismissed,
         };
         toml::to_string(&written).unwrap_or_else(|error| unreachable!("a plain table serializes: {error}"))
     }
@@ -233,5 +266,16 @@ mod tests {
         assert_eq!(written, "version = 1\nside_panel_collapsed = true\n");
         assert_eq!(UiState::parse(&written).unwrap().0, state);
         assert_eq!(UiState::default().to_toml(), "version = 1\n", "shown is the default");
+    }
+
+    #[test]
+    fn the_briefs_off_notice_dismissed_is_written_only_when_it_is() {
+        let (state, warnings) = UiState::parse("version = 1\nbriefs_off_dismissed = true\n").unwrap();
+        assert!(state.briefs_off_dismissed);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let written = state.to_toml();
+        assert_eq!(written, "version = 1\nbriefs_off_dismissed = true\n");
+        assert_eq!(UiState::parse(&written).unwrap().0, state);
+        assert!(!UiState::default().briefs_off_dismissed, "shown is the default");
     }
 }

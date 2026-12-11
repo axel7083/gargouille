@@ -115,6 +115,7 @@ fn item_stories() -> Vec<Story> {
 }
 
 /// Sources, the agent and the conversation.
+#[expect(clippy::too_many_lines, reason = "one entry per story, read top to bottom")]
 fn agent_stories() -> Vec<Story> {
     vec![
         Story {
@@ -188,6 +189,12 @@ fn agent_stories() -> Vec<Story> {
             name: "linked-items",
             size: size(rems(32.), rems(8.)),
             render: linked_items,
+        },
+        Story {
+            component: "LinkedItem",
+            name: "linked-items-hover",
+            size: size(rems(52.), rems(6.)),
+            render: linked_items_hover,
         },
         Story {
             component: "Trace",
@@ -1145,6 +1152,56 @@ fn linked_items(_: &mut Window, _: &mut App) -> AnyElement {
             ItemMark::new(ItemType::MergeRequest, ItemState::Open, samples::GITLAB),
             "acme/infra!88",
             "Add the 1.3 release files",
+        ))
+        .into_any_element()
+}
+
+/// The items linked to podman-desktop#19939, real and public: the fix and its backport. The
+/// pointer rests on the first row ([`pointer`](super::pointer)): its "Open in the browser" and
+/// its menu show; the other row's are hidden, their place kept.
+fn linked_items_hover(_: &mut Window, _: &mut App) -> AnyElement {
+    let row = |id: &'static str, number: u32, state: ItemState, relation: &'static str, title: &'static str| {
+        let reference = format!("podman-desktop/podman-desktop#{number}");
+        LinkedItem::new(
+            id,
+            ItemMark::new(ItemType::PullRequest, state, samples::GITHUB),
+            reference.clone(),
+            title,
+        )
+        .relation(relation)
+        .on_click(|_, _, _| {})
+        .context_menu(super::fake::item_menu)
+        .hover_action(
+            Button::icon(
+                format!("{id}-browse"),
+                IconName::ExternalLink,
+                format!("Open {reference} in the browser"),
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm),
+        )
+        .hover_action(DropdownMenu::new(
+            Button::icon(format!("{id}-more"), IconName::Ellipsis, format!("More on {reference}"))
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+            super::fake::item_menu,
+        ))
+    };
+    crate::ItemGroup::new("linked-hover", "Linked items")
+        .w_full()
+        .item(row(
+            "hover-20063",
+            20063,
+            ItemState::Merged,
+            "fixed by",
+            "fix(extension/podman): warn when WSL is too old for the installed Podman version",
+        ))
+        .item(row(
+            "hover-20170",
+            20170,
+            ItemState::Merged,
+            "backport",
+            "fix(extension/podman): warn when WSL is too old for the installed Podman version (backport #20063)",
         ))
         .into_any_element()
 }

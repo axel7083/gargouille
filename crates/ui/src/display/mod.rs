@@ -28,7 +28,7 @@ pub use diff::{Change, Diff, DiffStat, change, line_changes, patch_rows, unified
 pub use empty::Empty;
 pub use hint::Hint;
 pub use icon::{Icon, IconSize, IconTone};
-pub use item::{Item, ItemGroup, ItemSize, ItemVariant};
+pub use item::{HoverAction, Item, ItemGroup, ItemSize, ItemVariant};
 pub use label::Label;
 pub use markdown::Markdown;
 pub use progress::Progress;

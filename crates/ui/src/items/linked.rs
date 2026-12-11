@@ -115,6 +115,7 @@ pub struct LinkedItem {
     title: Title,
     relation: Option<SharedString>,
     actions: Vec<AnyElement>,
+    hover_actions: Vec<crate::HoverAction>,
     selected: bool,
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
@@ -152,6 +153,7 @@ impl LinkedItem {
             title: Title::Known(title.into()),
             relation: None,
             actions: Vec::new(),
+            hover_actions: Vec::new(),
             selected: false,
             on_click: None,
             menu: None,
@@ -198,6 +200,16 @@ impl LinkedItem {
     #[must_use]
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
+        self
+    }
+
+    /// A button (or a button's menu) like [`LinkedItem::action`], but shown only while the row
+    /// is hovered, has the focus or the keys of its list, or its menu is open ("Open in the
+    /// browser", ⋯); its place is kept, so nothing moves. Tab reaches it from the row the
+    /// keyboard is on, and Enter or Space on it don't open the row. Repeat for several.
+    #[must_use]
+    pub fn hover_action(mut self, action: impl Into<crate::HoverAction>) -> Self {
+        self.hover_actions.push(action.into());
         self
     }
 
@@ -327,6 +339,9 @@ impl From<LinkedItem> for Item {
             .link(true);
         for action in linked.actions {
             item = item.action(action);
+        }
+        for action in linked.hover_actions {
+            item = item.hover_action(action);
         }
         if let Some(handler) = linked.on_click {
             item = item.on_click(move |event, window, cx| handler(event, window, cx));

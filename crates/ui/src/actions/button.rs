@@ -61,7 +61,15 @@ pub struct Button {
     selected: bool,
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
+    tab_order: TabOrder,
     style: StyleRefinement,
+}
+
+/// Whether Tab stops on a [`Button`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabOrder {
+    In,
+    Out,
 }
 
 impl Button {
@@ -78,6 +86,7 @@ impl Button {
             selected: false,
             tooltip: None,
             on_click: None,
+            tab_order: TabOrder::In,
             style: StyleRefinement::default(),
         }
     }
@@ -156,6 +165,13 @@ impl Button {
     }
 
     /// gpui-kit's button at `size`, for this one and for [`ButtonGroup`](crate::ButtonGroup).
+    /// Whether Tab stops on it: not while it is hidden among a row's hover actions the
+    /// keyboard is not on ([`Item::hover_action`](crate::Item::hover_action)).
+    pub(crate) fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_order = if tab_stop { TabOrder::In } else { TabOrder::Out };
+        self
+    }
+
     pub(crate) fn into_kit(self, size: ControlSize) -> KitButton {
         let variant = match self.variant {
             ButtonVariant::Primary => KitVariant::Primary,
@@ -173,7 +189,8 @@ impl Button {
             .accessibility_label(self.label.clone())
             .disabled(self.disabled)
             .loading(self.loading)
-            .selected(self.selected);
+            .selected(self.selected)
+            .tab_stop(self.tab_order == TabOrder::In);
         if self.variant == ButtonVariant::Outline {
             button = button.outline();
         }

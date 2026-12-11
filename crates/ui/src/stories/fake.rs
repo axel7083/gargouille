@@ -7,12 +7,13 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, FontWeight, Window, div};
 
 use crate::samples;
+use crate::tokens::Tone;
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
 use crate::{
-    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, Composer, ComposerState,
-    Conversation, DescriptionList, DropdownMenu, GroupedList, IconName, ItemHeader, ItemMark, ItemRow, Label,
-    LineStatus, ListGroup, ListOption, Markdown, Marker, Menu, MenuItem, MergeBox, Message, MessageScrollerState,
-    Questionnaire, RelativeTime, Segment, SourceMark, StatusBar, TextLink, Trace, TraceLine,
+    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, CheckRow, CheckState, ChecksStatus, Composer,
+    ComposerState, Conversation, DescriptionList, DropdownMenu, GroupedList, IconName, ItemHeader, ItemMark, ItemRow,
+    Label, LineStatus, ListGroup, ListOption, Markdown, Marker, Menu, MenuItem, MergeBox, Message,
+    MessageScrollerState, Questionnaire, RelativeTime, Segment, SourceMark, StatusBar, TextLink, Trace, TraceLine,
 };
 
 /// How the agent sorted an item.
@@ -37,6 +38,10 @@ struct Fake {
     time: &'static str,
     unread: bool,
     group: Group,
+    author: &'static str,
+    reason: (&'static str, Tone),
+    checks: Option<(CheckState, u32)>,
+    comments: u32,
 }
 
 const ITEMS: [Fake; 9] = [
@@ -50,6 +55,10 @@ const ITEMS: [Fake; 9] = [
         time: "2h",
         unread: true,
         group: Group::NeedsYou,
+        author: "Ada Lovelace",
+        reason: ("review requested", Tone::Primary),
+        checks: Some((CheckState::Success, 0)),
+        comments: 3,
     },
     Fake {
         source: samples::GITLAB,
@@ -61,6 +70,10 @@ const ITEMS: [Fake; 9] = [
         time: "20m",
         unread: true,
         group: Group::NeedsYou,
+        author: "Grace Hopper",
+        reason: ("re-review", Tone::Warning),
+        checks: Some((CheckState::Pending, 0)),
+        comments: 2,
     },
     Fake {
         source: samples::GITHUB,
@@ -72,6 +85,10 @@ const ITEMS: [Fake; 9] = [
         time: "5h",
         unread: false,
         group: Group::NeedsYou,
+        author: "Margaret Hamilton",
+        reason: ("mentioned", Tone::Info),
+        checks: None,
+        comments: 4,
     },
     Fake {
         source: samples::JIRA,
@@ -83,6 +100,10 @@ const ITEMS: [Fake; 9] = [
         time: "1d",
         unread: false,
         group: Group::NeedsYou,
+        author: "Grace Hopper",
+        reason: ("assigned", Tone::Muted),
+        checks: None,
+        comments: 0,
     },
     Fake {
         source: samples::GITLAB,
@@ -94,6 +115,10 @@ const ITEMS: [Fake; 9] = [
         time: "1d",
         unread: false,
         group: Group::NeedsYou,
+        author: "Ada Lovelace",
+        reason: ("CI failed", Tone::Danger),
+        checks: Some((CheckState::Failure, 2)),
+        comments: 1,
     },
     Fake {
         source: samples::GITHUB,
@@ -105,6 +130,10 @@ const ITEMS: [Fake; 9] = [
         time: "3h",
         unread: false,
         group: Group::Handled,
+        author: "dependabot",
+        reason: ("review requested", Tone::Muted),
+        checks: Some((CheckState::Success, 0)),
+        comments: 0,
     },
     Fake {
         source: samples::GITHUB,
@@ -116,6 +145,10 @@ const ITEMS: [Fake; 9] = [
         time: "5d",
         unread: false,
         group: Group::Handled,
+        author: "Grace Hopper",
+        reason: ("merged", Tone::Done),
+        checks: Some((CheckState::Success, 0)),
+        comments: 5,
     },
     Fake {
         source: samples::JIRA,
@@ -127,6 +160,10 @@ const ITEMS: [Fake; 9] = [
         time: "3d",
         unread: false,
         group: Group::Fyi,
+        author: "Grace Hopper",
+        reason: ("watching", Tone::Muted),
+        checks: None,
+        comments: 2,
     },
     Fake {
         source: samples::GITHUB,
@@ -138,6 +175,10 @@ const ITEMS: [Fake; 9] = [
         time: "4d",
         unread: false,
         group: Group::Fyi,
+        author: "Katherine Johnson",
+        reason: ("commented", Tone::Muted),
+        checks: None,
+        comments: 2,
     },
 ];
 
@@ -160,6 +201,24 @@ pub(super) fn item_menu(_: &mut Window, _: &mut App) -> Menu {
         .item(MenuItem::new("Mark as done").icon(IconName::CircleCheck))
 }
 
+/// How checks standing at `state` show on a row, `failed` of them failing.
+pub(super) fn checks_status(id: impl Into<gpui_kit::ElementId>, state: CheckState, failed: u32) -> ChecksStatus {
+    match state {
+        CheckState::Failure => ChecksStatus::new(id, state, format!("{failed} checks failing")).count(failed),
+        CheckState::Pending => ChecksStatus::new(id, state, "Checks running"),
+        _ => ChecksStatus::new(id, state, "All checks passed"),
+    }
+}
+
+/// "5 comments", "1 comment".
+pub(super) fn comments_label(count: u32) -> String {
+    if count == 1 {
+        "1 comment".to_owned()
+    } else {
+        format!("{count} comments")
+    }
+}
+
 /// The rows of the items the agent put in `group` added to `part`, the first one selected when
 /// `select`.
 fn group_rows(part: ListGroup, group: Group, select: bool) -> ListGroup {
@@ -176,6 +235,12 @@ fn group_rows(part: ListGroup, group: Group, select: bool) -> ListGroup {
             .source(item.source)
             .reference(item.reference)
             .brief(item.brief)
+            .author(item.author, None)
+            .reason(item.reason.0, item.reason.1)
+            .when_some(item.checks, |row, (state, failed)| {
+                row.checks(checks_status(("row-checks", index), state, failed))
+            })
+            .comments(item.comments, comments_label(item.comments))
             .time(RelativeTime::new(("row-time", index), item.time, "2 December 2026"))
             .unread(item.unread)
             .selected(select && index == 1)

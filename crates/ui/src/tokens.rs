@@ -246,6 +246,13 @@ pub enum Width {
     /// The narrowest the widest-share field of a form's row gets (the others in proportion):
     /// 160 px. Narrower, the fields wrap.
     Field,
+    /// The narrowest a row's title and its checks get before the facts after them give way (an
+    /// item's comment count): 360 px.
+    RowTitle,
+    /// The narrowest a row's second line (why it is there, what the agent says) gets before what
+    /// leads it gives way (its author's avatar): 200 px, so the side panel keeps it at its
+    /// default width.
+    RowSummary,
 }
 
 impl Width {
@@ -263,8 +270,9 @@ impl Width {
             Self::Dock => 300.,
             Self::Reading => 760.,
             Self::Page => 1100.,
-            Self::HoverCard => 360.,
+            Self::HoverCard | Self::RowTitle => 360.,
             Self::Field => 160.,
+            Self::RowSummary => 200.,
         })
     }
 }
@@ -453,6 +461,56 @@ impl ActiveDensity for App {
 pub fn set_density(density: Density, cx: &mut App) {
     cx.set_global(density);
     cx.refresh_windows();
+}
+
+/// What a colour says, the same on an icon, a word or a mark: a theme role, never a literal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tone {
+    /// The text's colour.
+    #[default]
+    Default,
+    /// Says less: beside secondary text.
+    Muted,
+    /// The accent.
+    Primary,
+    /// Something done or passing.
+    Success,
+    /// Something to watch.
+    Warning,
+    /// Something wrong.
+    Danger,
+    /// Something to know.
+    Info,
+    /// Something finished: merged, done; the colour of a merged change's icon.
+    Done,
+}
+
+impl Tone {
+    /// Its colour in the current theme.
+    #[must_use]
+    pub fn color(self, cx: &App) -> gpui_kit::Hsla {
+        let theme = cx.theme();
+        match self {
+            Self::Default => theme.foreground,
+            Self::Muted => theme.muted_foreground,
+            Self::Primary => theme.primary,
+            Self::Success => theme.success,
+            Self::Warning => theme.warning,
+            Self::Danger => theme.danger,
+            Self::Info => theme.info,
+            Self::Done => theme.magenta,
+        }
+    }
+
+    /// Its colour for a word: as [`color`](Self::color), but the accent is the theme's text accent
+    /// (the link's), as the fill's does not read as small text, least of all on a chosen row.
+    #[must_use]
+    pub fn text_color(self, cx: &App) -> gpui_kit::Hsla {
+        match self {
+            Self::Primary => cx.theme().link,
+            tone => tone.color(cx),
+        }
+    }
 }
 
 #[cfg(test)]

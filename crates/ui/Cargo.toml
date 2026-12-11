@@ -70,6 +70,11 @@ required-features = ["test-support"]
 name = "panel"
 required-features = ["test-support"]
 
+# An item's row and its facts: what it says, what gives way when narrow.
+[[test]]
+name = "item_row"
+required-features = ["test-support"]
+
 # Lists moved through by the keyboard in a window.
 [[test]]
 name = "lists"

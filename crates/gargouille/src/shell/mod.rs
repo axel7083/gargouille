@@ -36,7 +36,7 @@ use gpui_kit::{
 };
 
 pub use self::stopped::Stopped;
-use self::tabs::Tabs;
+use self::tabs::{TabId, Tabs};
 use crate::inbox::{AddConnection, InboxView, OpenItem};
 use crate::item::ItemPanel;
 use crate::review::ReviewPage;
@@ -1325,6 +1325,29 @@ impl Shell {
         }
     }
 
+    /// Closes the tab `id`, where it is now: nothing once it closed.
+    fn close_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if let Some(index) = self.tabs.index_of(id) {
+            self.close(index, cx);
+        }
+    }
+
+    /// Closes every tab but `id`, each as its close button does.
+    fn close_others(&mut self, id: TabId, cx: &mut Context<Self>) {
+        let index = self.tabs.index_of(id);
+        if index.is_some_and(|index| self.tabs.close_others(index) > 0) {
+            self.follow_active(cx);
+        }
+    }
+
+    /// Closes the tabs to the right of `id`, each as its close button does.
+    fn close_to_the_right(&mut self, id: TabId, cx: &mut Context<Self>) {
+        let index = self.tabs.index_of(id);
+        if index.is_some_and(|index| self.tabs.close_to_the_right(index) > 0) {
+            self.follow_active(cx);
+        }
+    }
+
     /// Closes the active tab.
     pub fn close_active(&mut self, cx: &mut Context<Self>) {
         if let Some(index) = self.tabs.active_index() {
@@ -1475,14 +1498,16 @@ impl Shell {
         }
     }
 
-    /// The open tabs, each with its mark or icon and its close button.
+    /// The open tabs, each with its mark or icon, its close button and its menu.
     fn render_tabs(&self, cx: &mut Context<Self>) -> TabBar {
         let mut bar = TabBar::new("tabs", text("tabs.label"))
             .variant(TabVariant::Editor)
             .selected(self.tabs.active_index().unwrap_or_default())
             .on_select(cx.listener(|shell, index: &usize, _, cx| shell.activate(*index, cx)));
         for (index, tab) in self.tabs.iter().enumerate() {
-            let on_close = cx.listener(move |shell, _: &ClickEvent, _, cx| shell.close(index, cx));
+            // The tab itself, wherever it is when its button or menu is used.
+            let Some(id) = self.tabs.id(index) else { continue };
+            let on_close = cx.listener(move |shell, _: &ClickEvent, _, cx| shell.close_tab(id, cx));
             let view = match tab {
                 OpenTab::Item(tab) => {
                     let name = self.bridge.read(cx).engine().reference(&tab.key);
@@ -1523,7 +1548,7 @@ impl Shell {
                     tab.tab(settings).on_close(close, on_close)
                 }
             };
-            bar = bar.tab(view);
+            bar = bar.tab(view.context_menu(tab_menu(cx.weak_entity(), id)));
         }
         bar
     }
@@ -2074,6 +2099,37 @@ fn session_tab_name(engine: &gargouille_engine::Engine, model: &Entity<SessionMo
         None => rust_i18n::t!("session.title.untitled", number = model.key().0)
             .into_owned()
             .into(),
+    }
+}
+
+/// The menu of the tab `id`: Close, Close other tabs, Close tabs to the right, each closing as
+/// its close button does. Built as it opens, from the tabs then; an entry with no tab to close is
+/// disabled.
+fn tab_menu(shell: WeakEntity<Shell>, id: TabId) -> impl Fn(&mut Window, &mut App) -> Menu {
+    move |_, cx| {
+        let Some((index, count)) = shell.upgrade().and_then(|shell| {
+            shell
+                .read(cx)
+                .tabs
+                .index_of(id)
+                .map(|index| (index, shell.read(cx).tabs.len()))
+        }) else {
+            return Menu::new();
+        };
+        let entry = |label: &str, enabled: bool, close: fn(&mut Shell, TabId, &mut Context<Shell>)| {
+            let shell = shell.clone();
+            MenuItem::new(text(label)).disabled(!enabled).on_click(move |_, _, cx| {
+                let _ = shell.update(cx, |shell, cx| close(shell, id, cx));
+            })
+        };
+        Menu::new()
+            .item(entry("tabs.menu.close", true, Shell::close_tab))
+            .item(entry("tabs.menu.close_others", count > 1, Shell::close_others))
+            .item(entry(
+                "tabs.menu.close_to_the_right",
+                index + 1 < count,
+                Shell::close_to_the_right,
+            ))
     }
 }
 

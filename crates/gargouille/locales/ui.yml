@@ -322,6 +322,12 @@ tabs.label:
   en: Open tabs
 tabs.close:
   en: "Close %{tab}"
+tabs.menu.close:
+  en: Close
+tabs.menu.close_others:
+  en: Close other tabs
+tabs.menu.close_to_the_right:
+  en: Close tabs to the right
 center.label:
   en: Open item
 center.none.title:

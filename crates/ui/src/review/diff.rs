@@ -175,6 +175,9 @@ pub struct ReviewFile {
     /// Why its lines are not shown, in its owner's words, when the forge sent no patch: in place
     /// of its lines, under its header. [`ReviewFile::patch`] is not read then.
     pub not_shown: Option<SharedString>,
+    /// The language its lines are highlighted as ("rust", "typescript"), when its path does not
+    /// say: otherwise found from its path's extension or name.
+    pub language: Option<SharedString>,
 }
 
 impl ReviewFile {
@@ -186,7 +189,16 @@ impl ReviewFile {
             status,
             patch: hunks.into(),
             not_shown: None,
+            language: None,
         }
+    }
+
+    /// Its lines highlighted as `language` ("rust", "typescript", gpui-kit's names), whatever its
+    /// path says: a script without an extension, a file named oddly.
+    #[must_use]
+    pub fn language(mut self, language: impl Into<SharedString>) -> Self {
+        self.language = Some(language.into());
+        self
     }
 
     /// `file`, changed as `status` says, without a patch (a binary file, one too large): its
@@ -326,7 +338,13 @@ fn quoted(prefix: &str, path: &str) -> String {
 fn parse(files: impl IntoIterator<Item = ReviewFile>) -> Vec<DiffFile> {
     files
         .into_iter()
-        .flat_map(|file| crate::display::parse_patch(&file.git_patch()))
+        .flat_map(|file| {
+            let parsed = crate::display::parse_patch(&file.git_patch());
+            parsed.into_iter().map(move |parsed| match &file.language {
+                Some(language) => parsed.with_language(language.clone()),
+                None => parsed,
+            })
+        })
         .collect()
 }
 
@@ -729,6 +747,31 @@ mod tests {
             }
         }
         assert!(notice_line(" \n ").is_none(), "a blank reason is no line");
+    }
+
+    #[test]
+    fn a_files_language_comes_from_its_path_unless_given() {
+        let language = |file: ReviewFile| parse([file]).first().map(|file| file.language().to_string());
+        assert_eq!(
+            language(ReviewFile::new(
+                "src/lib.rs",
+                FileStatus::Modified,
+                "@@ -1 +1 @@\n-a\n+b\n"
+            )),
+            Some("rust".to_owned())
+        );
+        assert_eq!(
+            language(ReviewFile::new(
+                "web/app.ts",
+                FileStatus::Modified,
+                "@@ -1 +1 @@\n-a\n+b\n"
+            )),
+            Some("typescript".to_owned())
+        );
+        assert_eq!(
+            language(ReviewFile::new("bin/release", FileStatus::Modified, "@@ -1 +1 @@\n-a\n+b\n").language("bash")),
+            Some("bash".to_owned())
+        );
     }
 
     #[test]

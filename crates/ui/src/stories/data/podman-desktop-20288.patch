@@ -1,0 +1,36 @@
+diff --git a/packages/main/src/plugin/env-file-parser.spec.ts b/packages/main/src/plugin/env-file-parser.spec.ts
+index f3539423d2d7e..b7de6e56c141e 100644
+--- a/packages/main/src/plugin/env-file-parser.spec.ts
++++ b/packages/main/src/plugin/env-file-parser.spec.ts
+@@ -226,3 +226,17 @@ test('check parseEnvFile and expect error with invalid entries', async () => {
+     'Environment file foo is not a valid env file. Each line should have the format KEY=VALUE, value being optional.',
+   );
+ });
++
++test('check parseEnvFile with Windows line endings', async () => {
++  const content = 'HI=FOO\r\n\r\n# a comment\r\nQUOTED="BAR"\r\nSINGLE=\'BAZ\'\r\nHELLO=WORLD # trailing\r\nEMPTY=\r\n';
++
++  const readFileMock = vi.spyOn(promises, 'readFile');
++  readFileMock.mockResolvedValue(content);
++
++  const statsFileMock = vi.spyOn(promises, 'stat');
++  statsFileMock.mockResolvedValue({ size: 100 } as Stats);
++
++  const result = await envfileParser.parseEnvFile('foo');
++
++  expect(result).toEqual(['HI=FOO', 'QUOTED=BAR', 'SINGLE=BAZ', 'HELLO=WORLD', 'EMPTY=']);
++});
+diff --git a/packages/main/src/plugin/env-file-parser.ts b/packages/main/src/plugin/env-file-parser.ts
+index eb0cc3e7cea68..a6aab4acd09bd 100644
+--- a/packages/main/src/plugin/env-file-parser.ts
++++ b/packages/main/src/plugin/env-file-parser.ts
+@@ -43,7 +43,8 @@ export class EnvfileParser {
+ 
+     const envVariables = [];
+     // parse all the lines, one by one
+-    for (const line of content.split('\n')) {
++    // handle both Unix (\n) and Windows (\r\n) line endings
++    for (const line of content.split(/\r?\n/)) {
+       // skip empty lines and commented lines
+       if (line !== '' && !line.startsWith('#')) {
+         // clean up the value to remove comments

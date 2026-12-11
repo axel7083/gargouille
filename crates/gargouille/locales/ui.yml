@@ -333,7 +333,7 @@ center.label:
 center.none.title:
   en: Nothing open
 center.none.description:
-  en: "Choose an item in a list: it opens in a tab here."
+  en: Open an item from the Inbox or a view, or start a session with an agent.
 details.linked:
   en: Linked
 details.linked.none:

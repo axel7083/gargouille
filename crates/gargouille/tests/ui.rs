@@ -5213,7 +5213,6 @@ fn the_window_is_frame_h(cx: &mut TestAppContext) {
             ("place-settings", Role::Link, "Settings"),
             ("inbox-panel", Role::Region, "Inbox"),
             ("center", Role::Main, "Open item"),
-            ("tabs", Role::TabList, "Open tabs"),
             ("status", Role::Status, "Status"),
         ];
         for (id, role, label) in regions {
@@ -5230,6 +5229,50 @@ fn the_window_is_frame_h(cx: &mut TestAppContext) {
         assert!(window.try_find(margin()).is_none(), "nor a margin for it");
     })
     .unwrap();
+}
+
+/// With nothing open the centre has no tab bar, nor the rule under it: it says what to do
+/// (open an item from the Inbox or a view, start a session); the bar comes back with a tab.
+#[gpui_kit::test]
+fn nothing_open_shows_what_to_do_and_no_tab_bar(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    let nothing_open = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("tabs").is_none(), "no tab bar");
+            assert!(window.try_find("head").is_none(), "nor the head and its rule");
+            let empty = window.find("center-none");
+            assert_eq!(empty.role(), Some(Role::Status));
+            assert_eq!(empty.label(), Some("Nothing open"));
+            let start = window.find("center-none-start");
+            assert_eq!(start.role(), Some(Role::Button));
+            assert_eq!(start.label(), Some("New session"));
+        })
+        .unwrap();
+    };
+    nothing_open(cx);
+
+    click(cx, window, row_id(1));
+    assert_eq!(tabs(cx, window), [("acme/widget#1".to_owned(), true)]);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("tabs").is_some(), "the tab bar is back");
+        assert!(window.try_find("head").is_some(), "and its head");
+        assert!(window.try_find("center-none").is_none());
+    })
+    .unwrap();
+
+    cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    nothing_open(cx);
+
+    // Its button starts a session: the form asking where.
+    click(cx, window, "center-none-start");
+    wait_until(cx, window, |window, _| {
+        window.try_find("new-session-folder-input").is_some()
+    });
 }
 
 #[gpui_kit::test]
@@ -5376,7 +5419,7 @@ fn an_item_opens_in_one_tab_and_its_tab_closes(cx: &mut TestAppContext) {
     assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
     cx.update_window(window, |_, window, _| {
         assert!(window.try_find("center-none").is_some(), "nothing open");
-        assert!(window.try_find("tabs").is_some(), "the tab bar stays");
+        assert!(window.try_find("tabs").is_none(), "nor a tab bar");
     })
     .unwrap();
     let bound = cx.update(|cx| {

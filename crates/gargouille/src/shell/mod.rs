@@ -24,7 +24,7 @@ use std::rc::Rc;
 use gargouille_engine::{Display, GroupBy, ViewDefinition, ViewId, ViewInfo, ViewQuery};
 use gargouille_ui::{
     AlertDialog, AlertVariant, AppFrame, Button, ButtonVariant, Composer, ComposerEvent, ComposerState, ContextChip,
-    ConversationStart, Document, DocumentHead, DropdownMenu, Empty, IconName, ItemIcon, ItemMark, Menu, MenuItem,
+    ConversationStart, Document, DocumentHead, DropdownMenu, Empty, Hint, IconName, ItemIcon, ItemMark, Menu, MenuItem,
     Notification, PanelHeader, Prompt, Rail, RailItem, SidePanel, SourceMark, Tab, TabBar, TabVariant,
     open_alert_dialog, push_notification,
     tokens::{ControlSize, Space, Width},
@@ -47,6 +47,7 @@ use crate::sessions::{
 use crate::settings::{OpenPage, Section, Settings, SettingsPage, SettingsTab, add_connection, sections_panel};
 use crate::state::{Bridge, ItemModel, SessionModel, session_title};
 use crate::status::StatusBarView;
+use crate::ui_state::BriefsOffDismissed;
 use crate::views::{FormDone, FormOpening, ItemHandler, OpenView, ViewPage, ViewsPanel, open_view_form};
 use crate::{OpenSettings, Setup, ToggleSidePanel, text};
 
@@ -777,10 +778,19 @@ impl Shell {
     ) -> Entity<ItemPanel> {
         let source = self.source(model.read(cx).key());
         let bridge = self.bridge.clone();
-        let (open, review) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (open, review, settings) = (
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+        );
         cx.new(|cx| {
             ItemPanel::new(bridge, model, source, window, cx)
                 .links_on_top(links_on_top)
+                .on_brief_settings(move |window, cx| {
+                    let _ = settings.update(cx, |shell, cx| {
+                        shell.show_settings_section(Section::Providers, window, cx);
+                    });
+                })
                 .on_reference(move |key, window, cx| {
                     let _ = open.update(cx, |shell, cx| shell.open_item(key.clone(), window, cx));
                 })
@@ -1512,6 +1522,7 @@ impl Shell {
         match place {
             Place::Inbox => {
                 let searching = self.inbox.read(cx).is_searching();
+                let rules_only = self.inbox.read(cx).rules_only(cx) && !BriefsOffDismissed::get(cx);
                 panel
                     .header(
                         header
@@ -1528,6 +1539,20 @@ impl Shell {
                                     })),
                             ),
                     )
+                    // Sorted by the rules only: a quiet line says so, and how to change it.
+                    .when(rules_only, |panel| {
+                        panel.notice(
+                            Hint::new("inbox-rules-only", text("brief.off.inbox"))
+                                .icon(IconName::Sparkles)
+                                .on_action(
+                                    text("brief.off.settings"),
+                                    cx.listener(|shell, _: &ClickEvent, window, cx| {
+                                        shell.show_settings_section(Section::Providers, window, cx);
+                                    }),
+                                )
+                                .on_close(text("brief.off.dismiss"), |_, _, cx| BriefsOffDismissed::set(true, cx)),
+                        )
+                    })
                     .child(self.inbox.clone())
             }
             Place::Agents => panel

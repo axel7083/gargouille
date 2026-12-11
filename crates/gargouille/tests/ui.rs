@@ -2141,6 +2141,11 @@ fn a_brief_tops_the_items_conversation_and_its_row_says_it(cx: &mut TestAppConte
     wait_until(cx, window, |window, _| {
         written_by(window, (row_id(1), "brief")).as_deref() == Some("· Checks failed on a renamed task")
     });
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("inbox-rules-only").is_none(), "briefs are on: no hint");
+        assert!(window.try_find("brief-off").is_none());
+    })
+    .unwrap();
     assert_eq!(performed(&fake), [], "nothing is written before a click");
 }
 
@@ -2198,15 +2203,93 @@ fn a_briefs_rating_is_recorded(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn without_a_model_an_item_has_no_brief_card(cx: &mut TestAppContext) {
+fn without_a_model_an_items_page_says_briefs_are_off_until_dismissed(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     let (window, _) = open_asked(cx, &dir, &fake, false);
-    // The rules ran: the row says what they found; no card was written.
+    // The rules ran: the row says what they found; no brief was written, and the page says why.
     wait_until(cx, window, |window, _| {
         written_by(window, (row_id(1), "brief")).as_deref() == Some("· your review is asked")
+            && window.try_find("brief-off").is_some()
     });
-    cx.update_window(window, |_, window, _| assert!(window.try_find("brief").is_none()))
-        .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("brief").is_none(), "no brief card");
+        let off = window.find("brief-off");
+        assert_eq!(off.role(), Some(Role::Status));
+        assert_eq!(
+            off.label(),
+            Some("Briefs are off: choose a model in Settings › AI providers")
+        );
+        assert!(inside(window, "brief-off", "item-timeline"), "where the brief goes");
+        assert_eq!(window.find("brief-off-action").label(), Some("Open settings"));
+    })
+    .unwrap();
+    // Its button opens the providers' settings.
+    click(cx, window, "brief-off-action");
+    wait_until(cx, window, |window, _| window.try_find("providers-page").is_some());
+    // Dismissed, it is gone, and so is the inbox's hint: the user knows.
+    click(cx, window, "place-inbox");
+    click(cx, window, row_id(1));
+    wait_until(cx, window, |window, _| window.try_find("brief-off").is_some());
+    click(cx, window, "brief-off-close");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("brief-off").is_none(), "dismissed");
+        assert!(window.try_find("inbox-rules-only").is_none(), "the inbox's hint too");
+    })
+    .unwrap();
+    let_it_save(cx);
+    let written = std::fs::read_to_string(ui_state_file(&dir)).expect("ui.toml is written");
+    assert!(written.contains("briefs_off_dismissed = true"), "{written}");
+}
+
+/// Sorted by the rules only (no model), the inbox says so under its header, with a way to the
+/// settings that change it, until the user dismisses it; dismissed, it stays so (#422).
+#[gpui_kit::test]
+fn without_a_model_the_inbox_hints_it_is_sorted_by_the_rules_until_dismissed(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    let setup = setup(&dir, &fake, SOURCES);
+    let window = open(cx, Arc::clone(&setup));
+    wait_until(cx, window, |window, _| window.try_find("inbox-rules-only").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let hint = window.find("inbox-rules-only");
+        assert_eq!(hint.role(), Some(Role::Status));
+        assert_eq!(
+            hint.label(),
+            Some("Sorted by your rules only: choose a model in Settings › AI providers")
+        );
+        assert!(
+            inside(window, "inbox-rules-only", "inbox-panel"),
+            "under the inbox's header"
+        );
+    })
+    .unwrap();
+    click(cx, window, "inbox-rules-only-action");
+    wait_until(cx, window, |window, _| window.try_find("providers-page").is_some());
+    click(cx, window, "place-inbox");
+    click(cx, window, "inbox-rules-only-close");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("inbox-rules-only").is_none(), "dismissed");
+    })
+    .unwrap();
+    let_it_save(cx);
+    let written = std::fs::read_to_string(ui_state_file(&dir)).expect("ui.toml is written");
+    assert!(written.contains("briefs_off_dismissed = true"), "{written}");
+
+    // The next window reads it.
+    cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+    let next = open(cx, setup);
+    wait_until(cx, next, |window, _| window.try_find(row_id(1)).is_some());
+    cx.run_until_parked();
+    cx.update_window(next, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("inbox-rules-only").is_none(), "still dismissed");
+    })
+    .unwrap();
 }
 
 /// Whether `id` is drawn inside `outer`.

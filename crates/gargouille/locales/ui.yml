@@ -2104,5 +2104,23 @@ review.diff.comment_file.tooltip:
   en: Comment on this file
 review.cancel:
   en: Cancel
+review.send.button:
+  en: Send to agent
+review.send.title:
+  en: Send comments to the agent
+review.send.description:
+  en: "The comments picked go to the item's session, with the lines they are on; without a session, one starts."
+review.send.comments:
+  en: Comments
+review.send.all:
+  en: All unresolved
+review.send.thread:
+  en: "%{file}, %{at} · %{author}: %{text}"
+review.send.resolved:
+  en: "%{comment} (resolved)"
+review.send.none:
+  en: Pick at least one comment to send.
+review.send.send:
+  en: Send to the agent
 review.summary.placeholder:
   en: Leave a summary (optional)

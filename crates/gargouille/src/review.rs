@@ -5,7 +5,8 @@
 //! Viewed in each file's header, the commits it covers picked in the head (`CommitPicker`),
 //! "Finish review" opening the review being written (`FinishReview`), and the review's "⋯" menu
 //! (`ReviewOptions`). A comment on lines picked in the diff, a reply or an edit is written in a
-//! dialog.
+//! dialog. "Send to agent" picks threads and drafts in a dialog and gives them to the agent of the
+//! item's session ([`SendToAgent`], which the shell sends).
 //!
 //! Everything is read through the bridge's [`ReviewModel`]; every write (a draft, a file viewed,
 //! the review, a reply) goes through the engine, and comes back through the bridge.
@@ -16,20 +17,21 @@ use std::sync::Arc;
 
 use gargouille_engine::{Engine, Origin};
 use gargouille_model::{
-    Action, ChangeCommit, ChangeRange, ItemKey, NewReviewDraft, ReviewDraft, ReviewThread, Side, Timestamp,
+    Action, ChangeCommit, ChangeRange, ChangedFile, ItemKey, NewReviewDraft, ReviewComment, ReviewDraft, ReviewThread,
+    Side, Timestamp,
 };
-use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
+use gargouille_ui::tokens::{ActiveDensity as _, ControlSize, Row, Space, Typography, TypographyExt as _, Width};
 use gargouille_ui::{
-    Alert, AlertVariant, Button, Comment, Commit, CommitPicker, CommitPickerLabels, CommitSelection, Dialog, Empty,
-    FileTree, FileTreeEvent, FileTreeLabels, FileTreeMode, FileTreeState, FinishReview, FinishReviewLabels, IconName,
-    Label, PendingComment, ReviewDiff, ReviewDiffLabels, ReviewDiffState, ReviewFile, ReviewLine, ReviewLines,
-    ReviewOptions, ReviewOptionsLabels, ReviewThreadLabels, Separator, Textarea, TextareaState, ThreadVisibility,
-    ViewSwitch, open_dialog,
+    Alert, AlertVariant, Button, ButtonVariant, Checkbox, Comment, Commit, CommitPicker, CommitPickerLabels,
+    CommitSelection, Dialog, Empty, Field, FileTree, FileTreeEvent, FileTreeLabels, FileTreeMode, FileTreeState,
+    FinishReview, FinishReviewLabels, Form, IconName, Label, PendingComment, ReviewDiff, ReviewDiffLabels,
+    ReviewDiffState, ReviewFile, ReviewLine, ReviewLines, ReviewOptions, ReviewOptionsLabels, ReviewThreadLabels,
+    Separator, Textarea, TextareaState, ThreadVisibility, ViewSwitch, close_dialog, open_dialog,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, Role, SharedString, Subscription, Task, TestSupportExt as _, Window,
-    div,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, Role, SharedString, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, div,
 };
 
 use crate::item::{full_time, short_time};
@@ -38,6 +40,34 @@ use crate::text;
 
 /// What a text written in a dialog is for, once sent.
 type Send = Rc<dyn Fn(&mut ReviewPage, String, &mut Context<ReviewPage>)>;
+
+/// Review comments picked to give the agent of the item's session: the shell sends them.
+#[derive(Debug, Clone)]
+pub struct SendToAgent {
+    /// The pull or merge request.
+    pub item: ItemKey,
+    /// The threads and drafts picked, in the order of the change.
+    pub comments: Vec<ReviewComment>,
+    /// The files they are on, with their patches.
+    pub files: Vec<ChangedFile>,
+}
+
+/// A thread or a draft, as picked to send to the agent.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Picked {
+    /// A thread, by its source's id.
+    Thread(String),
+    /// A draft, by its id here.
+    Draft(i64),
+}
+
+/// A comment that can be sent to the agent: what it is, whether it is resolved (a draft is not),
+/// and how the list names it.
+struct Pickable {
+    picked: Picked,
+    resolved: bool,
+    label: SharedString,
+}
 
 /// A review's tab.
 pub struct ReviewPage {
@@ -77,6 +107,8 @@ pub struct ReviewPage {
     next_write: u64,
     /// How the last write went, when it failed.
     said: Option<SharedString>,
+    /// The comments picked to send to the agent, while "Send to agent" is open.
+    picked: HashSet<Picked>,
     _model: Subscription,
     _tree: Subscription,
     /// Puts the change in the order of the files at the left when they are shown otherwise.
@@ -84,6 +116,8 @@ pub struct ReviewPage {
     /// Draws the change again when its state changes.
     observing_changes: Option<Subscription>,
 }
+
+impl EventEmitter<SendToAgent> for ReviewPage {}
 
 impl std::fmt::Debug for ReviewPage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -152,6 +186,7 @@ impl ReviewPage {
             writes: HashMap::new(),
             next_write: 0,
             said: None,
+            picked: HashSet::new(),
             _model: observe,
             _tree: heard,
             _tree_mode: tree_mode,
@@ -457,6 +492,131 @@ impl ReviewPage {
         self.write(set, |_, (), _| {}, cx);
     }
 
+    /// The threads and drafts that can be sent to the agent, in the order of the change: the
+    /// threads, then the drafts.
+    fn pickable(&self, cx: &App) -> Vec<Pickable> {
+        let threads = self.shown.iter().flat_map(|files| files.changes.threads.iter());
+        let mut pickable: Vec<Pickable> = threads
+            .map(|thread| {
+                let (author, text) = thread
+                    .comments
+                    .first()
+                    .map_or_else(Default::default, |first| (first.author.as_str(), first.body.as_str()));
+                let label = pickable_label(&thread.path, thread.side, thread.start_line, thread.line, author, text);
+                let label = if thread.resolved {
+                    rust_i18n::t!("review.send.resolved", comment = label).into_owned()
+                } else {
+                    label
+                };
+                Pickable {
+                    picked: Picked::Thread(thread.id.clone()),
+                    resolved: thread.resolved,
+                    label: label.into(),
+                }
+            })
+            .collect();
+        pickable.extend(self.model.read(cx).drafts().iter().map(|draft| {
+            let you = text("review.you");
+            Pickable {
+                picked: Picked::Draft(draft.id),
+                resolved: false,
+                label: pickable_label(
+                    &draft.path,
+                    draft.side,
+                    draft.start_line,
+                    Some(draft.line),
+                    &you,
+                    &draft.body,
+                )
+                .into(),
+            }
+        }));
+        pickable
+    }
+
+    /// Opens "Send to agent": the threads and drafts to pick, every unresolved one picked to
+    /// start with; sending closes it and gives the shell those picked.
+    fn open_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picked = self
+            .pickable(cx)
+            .into_iter()
+            .filter(|pickable| !pickable.resolved)
+            .map(|pickable| pickable.picked)
+            .collect();
+        let page = cx.entity().downgrade();
+        open_dialog(window, cx, move |_, _| {
+            let (body, send) = (page.clone(), page.clone());
+            Dialog::new(text("review.send.title"))
+                .description(text("review.send.description"))
+                .body(move |_, cx| send_form(&body, cx))
+                .action(text("review.cancel"), false, |_, _, _| {})
+                .checked_action(text("review.send.send"), true, move |_, window, cx| {
+                    let picked = send.upgrade().is_some_and(|page| !page.read(cx).picked.is_empty());
+                    if picked {
+                        // The dialog closes before the shell opens what it opens (a session's form).
+                        close_dialog(window, cx);
+                        let _ = send.update(cx, |page, cx| page.send(cx));
+                    }
+                    false
+                })
+        });
+    }
+
+    /// Picks comment `picked`, or leaves it out.
+    fn pick(&mut self, picked: Picked, on: bool, cx: &mut Context<Self>) {
+        if on {
+            self.picked.insert(picked);
+        } else {
+            self.picked.remove(&picked);
+        }
+        cx.notify();
+    }
+
+    /// Picks every unresolved comment, or none.
+    fn pick_unresolved(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.picked = if on {
+            self.pickable(cx)
+                .into_iter()
+                .filter(|pickable| !pickable.resolved)
+                .map(|pickable| pickable.picked)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        cx.notify();
+    }
+
+    /// Gives the shell the comments picked, with the files they are on.
+    fn send(&mut self, cx: &mut Context<Self>) {
+        let picked = std::mem::take(&mut self.picked);
+        let Some(files) = &self.shown else { return };
+        let threads = files
+            .changes
+            .threads
+            .iter()
+            .filter(|thread| picked.contains(&Picked::Thread(thread.id.clone())));
+        let mut comments: Vec<ReviewComment> = threads.cloned().map(ReviewComment::Thread).collect();
+        let drafts = self.model.read(cx).drafts().iter();
+        comments.extend(
+            drafts
+                .filter(|draft| picked.contains(&Picked::Draft(draft.id)))
+                .cloned()
+                .map(ReviewComment::Draft),
+        );
+        if comments.is_empty() {
+            return;
+        }
+        let on = |file: &ChangedFile| {
+            comments.iter().any(|comment| match comment {
+                ReviewComment::Thread(thread) => thread.path == file.path,
+                ReviewComment::Draft(draft) => draft.path == file.path,
+            })
+        };
+        let files = files.changes.files.iter().filter(|file| on(file)).cloned().collect();
+        let item = self.key(cx);
+        cx.emit(SendToAgent { item, comments, files });
+    }
+
     /// Whether the thread `id` (resolved or not) is folded: as folded by hand, else as the "⋯"
     /// menu says.
     fn folds(&self, id: &SharedString, resolved: bool) -> bool {
@@ -496,12 +656,29 @@ impl ReviewPage {
             .iter()
             .map(|draft| PendingComment::new(format!("{}:{}", file_name(&draft.path), draft.line), draft.body.clone()))
             .collect();
-        let (open, verdict, submit, discard, threads) = (
+        let (open, verdict, submit, discard, threads, send) = (
             page.downgrade(),
             page.downgrade(),
             page.downgrade(),
             page.downgrade(),
             page.downgrade(),
+            page.downgrade(),
+        );
+        let commented = !model.drafts().is_empty()
+            || this
+                .shown
+                .as_ref()
+                .is_some_and(|files| !files.changes.threads.is_empty());
+        trailing.push(
+            Button::new("review-send", text("review.send.button"))
+                .leading_icon(IconName::Bot)
+                .variant(ButtonVariant::Outline)
+                .size(ControlSize::Sm)
+                .disabled(!commented)
+                .on_click(move |_, window, cx| {
+                    let _ = send.update(cx, |page, cx| page.open_send(window, cx));
+                })
+                .into_any_element(),
         );
         trailing.push(
             FinishReview::new("review-finish", &this.summary, finish_labels())
@@ -673,6 +850,71 @@ impl ReviewPage {
                 })
         }
     }
+}
+
+/// How "Send to agent" names a comment: where it is, who started it, how it starts.
+fn pickable_label(path: &str, side: Side, start: Option<u32>, line: Option<u32>, author: &str, body: &str) -> String {
+    let text = body.lines().next().unwrap_or_default();
+    rust_i18n::t!(
+        "review.send.thread",
+        file = file_name(path),
+        at = lines_said(side, start, line),
+        author = author,
+        text = text
+    )
+    .into_owned()
+}
+
+/// "Send to agent"'s form: All unresolved, then each thread and draft, a checkbox each.
+fn send_form(page: &WeakEntity<ReviewPage>, cx: &mut App) -> AnyElement {
+    let Some(entity) = page.upgrade() else {
+        return div().into_any_element();
+    };
+    let state = entity.read(cx);
+    let pickable = state.pickable(cx);
+    let unresolved: Vec<&Picked> = pickable
+        .iter()
+        .filter(|pickable| !pickable.resolved)
+        .map(|pickable| &pickable.picked)
+        .collect();
+    let all = !unresolved.is_empty() && unresolved.iter().all(|picked| state.picked.contains(*picked));
+    let toggle_all = page.clone();
+    let all = Checkbox::new("review-send-all", text("review.send.all"))
+        .checked(all)
+        .disabled(unresolved.is_empty())
+        .on_change(move |on, _, cx| {
+            let _ = toggle_all.update(cx, |page, cx| page.pick_unresolved(*on, cx));
+        });
+    let rows = pickable.into_iter().map(|pickable| {
+        let id = match &pickable.picked {
+            Picked::Thread(id) => format!("review-send-thread-{id}"),
+            Picked::Draft(id) => format!("review-send-draft-{id}"),
+        };
+        let (page, choice) = (page.clone(), pickable.picked.clone());
+        Checkbox::new(ElementId::Name(id.into()), pickable.label)
+            .checked(state.picked.contains(&pickable.picked))
+            .on_change(move |on, _, cx| {
+                let _ = page.update(cx, |page, cx| page.pick(choice.clone(), *on, cx));
+            })
+    });
+    let list = div()
+        .id("review-send-list")
+        .flex()
+        .flex_col()
+        .gap(Space::Xs)
+        .max_h(cx.density().rows_height(Row::OneLine, 8))
+        .overflow_y_scroll()
+        .child(all)
+        .child(Separator::horizontal())
+        .children(rows);
+    let none = state.picked.is_empty();
+    Form::new("review-send-form", text("review.send.title"))
+        .field(
+            Field::new("review-send-comments", text("review.send.comments"))
+                .error(none.then(|| text("review.send.none")))
+                .control(list),
+        )
+        .into_any_element()
 }
 
 /// The files of `files` as the diff shows them, in the order of the files at the left in

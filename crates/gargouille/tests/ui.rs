@@ -14634,6 +14634,17 @@ fn open_review_in(
     dir: &TempDir,
     fake: &Arc<Fake>,
 ) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>) {
+    open_review_with(cx, dir, fake, |_| {})
+}
+
+/// [`open_review_in`], the agents written by `agents` first.
+fn open_review_with(
+    cx: &mut TestAppContext,
+    dir: &TempDir,
+    fake: &Arc<Fake>,
+    agents: impl FnOnce(&TempDir),
+) -> (AnyWindowHandle, gpui_kit::Entity<Workspace>) {
+    agents(dir);
     *fake.changes.lock().unwrap() = Some(review_changes());
     *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
     *fake.details.lock().unwrap() = Some(actionable_details());
@@ -14747,6 +14758,137 @@ fn a_line_comment_is_a_draft_until_the_review_is_submitted(cx: &mut TestAppConte
     );
     // Sent: no longer a draft.
     wait_until(cx, window, |window, _| window.try_find("review-draft-1").is_none());
+}
+
+/// Every prompt the fake agent received (`--prompts-to file`), one line of ACP JSON each.
+fn prompts_received(file: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Opens "Send to agent" in the review's head, once the agents are read.
+fn open_send_to_agent(cx: &mut TestAppContext, window: AnyWindowHandle, workspace: &gpui_kit::Entity<Workspace>) {
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        !shell.sessions().read(cx).list().read(cx).agents().is_empty()
+    });
+    click(cx, window, "review-send");
+    wait_until(cx, window, |window, _| window.try_find("review-send-all").is_some());
+}
+
+#[gpui_kit::test]
+fn picked_review_comments_go_to_the_items_session_whose_tab_comes_forward(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let recorded = dir.0.join("prompts.jsonl");
+    let recording = recorded.display().to_string();
+    let (window, workspace) = open_review_with(cx, &dir, &fake, |dir| write_agents(dir, &["--prompts-to", &recording]));
+    std::fs::create_dir_all(dir.0.join("src")).unwrap();
+    std::fs::write(dir.0.join("src/lib.rs"), "fn a() {}\n").unwrap();
+    // The item's session, started already.
+    let engine = engine(cx, &workspace);
+    let options = gargouille_model::agent::StartOptions {
+        about: Some(gargouille_model::agent::SessionAbout::Item(key(1))),
+        ..Default::default()
+    };
+    let session = futures::executor::block_on(engine.start_session("fake".into(), dir.0.clone(), options)).unwrap();
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        shell.sessions().read(cx).list().read(cx).summary(session).is_some()
+    });
+    // A draft beside the thread.
+    comment_on_lines(cx, window, &workspace, 3, 4);
+    type_in_textarea(cx, window, "Your comment", "Is `c` used?");
+    click(cx, window, dialog_action(1));
+    wait_until(cx, window, |window, _| window.try_find("review-draft-1").is_some());
+
+    open_send_to_agent(cx, window, &workspace);
+    cx.update_window(window, |_, window, _| {
+        // Every unresolved comment picked to start with: the thread, the draft.
+        assert_eq!(window.find("review-send-all").checked(), Some(true));
+        assert_eq!(window.find("review-send-thread-t1").checked(), Some(true));
+        assert_eq!(window.find("review-send-draft-1").checked(), Some(true));
+    })
+    .unwrap();
+    // The draft left out: not all of them any more.
+    click(cx, window, "review-send-draft-1");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("review-send-draft-1").checked(), Some(false));
+        assert_eq!(window.find("review-send-all").checked(), Some(false));
+    })
+    .unwrap();
+    click(cx, window, dialog_action(1));
+
+    // Into the session there is: no form to start one.
+    wait_until(cx, window, |_, _| !prompts_received(&recorded).is_empty());
+    let prompt = prompts_received(&recorded).remove(0);
+    // As JSON: its quotes and line ends escaped.
+    for said in [
+        "`src/lib.rs`, line 2 (new side: after the change)",
+        r#"<untrusted kind=\"comment\" author=\"ada\">\nWhy `u8`?\n</untrusted>"#,
+        r#""type":"resource_link""#,
+        r#""name":"src/lib.rs""#,
+    ] {
+        assert!(prompt.contains(said), "{said} in {prompt}");
+    }
+    assert!(!prompt.contains("Is `c` used?"), "the draft left out: {prompt}");
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find("new-session-folder-input").is_none(),
+            "no session started"
+        );
+    })
+    .unwrap();
+    // Its tab forward, showing it.
+    wait_until(cx, window, |_, cx| {
+        workspace.read(cx).shell().unwrap().read(cx).active_session() == Some(session)
+    });
+    assert!(
+        tabs(cx, window).contains(&("acme/widget#1".to_owned(), true)),
+        "the item's tab"
+    );
+}
+
+#[gpui_kit::test]
+fn without_a_session_the_picked_comments_start_one_about_the_item(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    let recorded = dir.0.join("prompts.jsonl");
+    let recording = recorded.display().to_string();
+    let (window, workspace) = open_review_with(cx, &dir, &fake, |dir| write_agents(dir, &["--prompts-to", &recording]));
+
+    open_send_to_agent(cx, window, &workspace);
+    click(cx, window, dialog_action(1));
+    // The existing way to start a session about it, the default agent chosen.
+    wait_until(cx, window, |window, _| {
+        window.try_find("new-session-folder-input").is_some()
+            && painted(window).contains("Work on acme/widget#1 with an agent")
+    });
+    assert!(prompts_received(&recorded).is_empty(), "nothing sent before it starts");
+    write_in(cx, window, "new-session-folder-input", &dir.0.display().to_string());
+    click(cx, window, dialog_action(1));
+
+    wait_until(cx, window, |_, _| !prompts_received(&recorded).is_empty());
+    let prompt = prompts_received(&recorded).remove(0);
+    assert!(prompt.contains("Why `u8`?"), "{prompt}");
+    // The item itself, as any first message about it gives it.
+    assert!(
+        prompt.contains(r#""uri":"https://example.com/acme/widget/pull/1""#),
+        "{prompt}"
+    );
+    // Its tab forward: a session about the item.
+    let item = Some(gargouille_model::agent::SessionAbout::Item(key(1)));
+    wait_until(cx, window, |_, cx| {
+        let shell = workspace.read(cx).shell().unwrap().read(cx);
+        let list = shell.sessions().read(cx).list().read(cx);
+        let active = shell.active_session();
+        active
+            .and_then(|session| list.summary(session))
+            .map(|row| row.about.clone())
+            == Some(item.clone())
+    });
 }
 
 #[gpui_kit::test]

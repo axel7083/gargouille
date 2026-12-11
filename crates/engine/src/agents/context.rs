@@ -330,7 +330,7 @@ impl Out {
 
 /// `text`, `max` bytes of it at most, fenced as untrusted `kind` with `attrs` (starting with a
 /// space), then how many bytes were cut, outside the fence.
-fn fenced(kind: &str, attrs: &str, text: &str, max: usize) -> String {
+pub(crate) fn fenced(kind: &str, attrs: &str, text: &str, max: usize) -> String {
     let (kept, cut) = cut(text, max);
     let mut fenced = fence(kind, attrs.trim_start(), kept);
     if cut > 0 {
@@ -340,7 +340,7 @@ fn fenced(kind: &str, attrs: &str, text: &str, max: usize) -> String {
 }
 
 /// The first `max` bytes of `text` at most, on a character's boundary, and how many are left.
-fn cut(text: &str, max: usize) -> (&str, usize) {
+pub(crate) fn cut(text: &str, max: usize) -> (&str, usize) {
     if text.len() <= max {
         return (text, 0);
     }
@@ -349,7 +349,7 @@ fn cut(text: &str, max: usize) -> (&str, usize) {
 }
 
 /// `name="value"`, the value (untrusted) unable to end its quotes or its tag, and short.
-fn attr(name: &str, value: &str) -> String {
+pub(crate) fn attr(name: &str, value: &str) -> String {
     let (value, _) = cut(value, MAX_NAME_BYTES);
     let value: String = value
         .chars()

@@ -502,19 +502,41 @@ impl SessionPanel {
         context: impl std::future::Future<Output = Result<Vec<PromptContent>, E>> + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.send_when_ready(
+            async move {
+                let context = context.await.unwrap_or_else(|error| {
+                    tracing::warn!("the first message goes without its items: {error}");
+                    Vec::new()
+                });
+                Ok(std::iter::once(PromptContent::Text(text)).chain(context).collect())
+            },
+            cx,
+        );
+    }
+
+    /// Sends the prompt `prompt` makes, once made: until then the composer waits, and what is
+    /// written in it stays there. When it cannot be made, nothing goes and the panel says why. A
+    /// prompt already waiting is kept, and this one dropped.
+    pub fn send_when_ready(
+        &mut self,
+        prompt: impl std::future::Future<Output = Result<Vec<PromptContent>, Error>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if self.preparing.is_some() {
-            tracing::warn!("a first message is already on its way");
+            tracing::warn!("a message is already on its way");
             return;
         }
         self.preparing = Some(cx.spawn(async move |panel, cx| {
-            let context = context.await.unwrap_or_else(|error| {
-                tracing::warn!("the first message goes without its items: {error}");
-                Vec::new()
-            });
-            let blocks = std::iter::once(PromptContent::Text(text)).chain(context).collect();
+            let prompt = prompt.await;
             let _ = panel.update(cx, |panel, cx| {
                 panel.preparing = None;
-                panel.send_prompt(blocks, cx);
+                match prompt {
+                    Ok(blocks) => panel.send_prompt(blocks, cx),
+                    Err(error) => {
+                        panel.error = Some(explain(&error));
+                        cx.notify();
+                    }
+                }
             });
         }));
         cx.notify();

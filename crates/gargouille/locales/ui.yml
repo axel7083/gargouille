@@ -326,6 +326,8 @@ tabs.menu.close_others:
   en: Close other tabs
 tabs.menu.close_to_the_right:
   en: Close tabs to the right
+tabs.menu.close_all:
+  en: Close all tabs
 center.label:
   en: Open item
 center.none.title:

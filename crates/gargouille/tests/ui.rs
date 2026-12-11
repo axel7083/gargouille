@@ -5863,10 +5863,10 @@ fn an_item_opens_in_one_tab_and_its_tab_closes(cx: &mut TestAppContext) {
     assert!(bound, "closing and moving through tabs have shortcuts");
 }
 
-/// A tab's menu (a right click, or Shift+F10 on the focused tab) closes it, the others, or those
-/// to its right, as its close button does; an entry with no tab to close is disabled.
+/// A tab's menu (a right click, or Shift+F10 on the focused tab) closes it, the others, those to
+/// its right or all of them, as its close button does; an entry with no tab to close is disabled.
 #[gpui_kit::test]
-fn a_tabs_menu_closes_it_the_others_or_those_to_its_right(cx: &mut TestAppContext) {
+fn a_tabs_menu_closes_it_the_others_those_to_its_right_or_all(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
     *fake.entries.lock().unwrap() = (1..=4).map(|number| entry(number, Reason::Mention)).collect();
     let window = open(cx, setup(&dir, &fake, SOURCES));
@@ -5880,6 +5880,7 @@ fn a_tabs_menu_closes_it_the_others_or_those_to_its_right(cx: &mut TestAppContex
             ("Close", true),
             ("Close other tabs", true),
             ("Close tabs to the right", true),
+            ("Close all tabs", true),
         ]) == check_menu(cx, window, "tabs-tab-1")
     };
 
@@ -5889,7 +5890,8 @@ fn a_tabs_menu_closes_it_the_others_or_those_to_its_right(cx: &mut TestAppContex
         entries(&[
             ("Close", true),
             ("Close other tabs", true),
-            ("Close tabs to the right", false)
+            ("Close tabs to the right", false),
+            ("Close all tabs", true),
         ])
     );
     assert!(all(cx), "a tab in the middle can close either side");
@@ -5927,7 +5929,8 @@ fn a_tabs_menu_closes_it_the_others_or_those_to_its_right(cx: &mut TestAppContex
             entries(&[
                 ("Close", true),
                 ("Close other tabs", true),
-                ("Close tabs to the right", true)
+                ("Close tabs to the right", true),
+                ("Close all tabs", true),
             ])
         );
     })
@@ -5945,7 +5948,8 @@ fn a_tabs_menu_closes_it_the_others_or_those_to_its_right(cx: &mut TestAppContex
         entries(&[
             ("Close", true),
             ("Close other tabs", true),
-            ("Close tabs to the right", false)
+            ("Close tabs to the right", false),
+            ("Close all tabs", true),
         ])
     );
     choose(cx, window, "Close other tabs");
@@ -5957,13 +5961,45 @@ fn a_tabs_menu_closes_it_the_others_or_those_to_its_right(cx: &mut TestAppContex
         entries(&[
             ("Close", true),
             ("Close other tabs", false),
-            ("Close tabs to the right", false)
+            ("Close tabs to the right", false),
+            ("Close all tabs", true),
         ])
     );
     choose(cx, window, "Close");
     assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
     cx.update_window(window, |_, window, _| {
         assert!(window.try_find("center-none").is_some(), "nothing open");
+    })
+    .unwrap();
+}
+
+/// "Close all tabs", from any tab's menu, closes every tab as its close button does: nothing is
+/// open then, and the list selects nothing.
+#[gpui_kit::test]
+fn a_tabs_menu_closes_every_tab(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = (1..=3).map(|number| entry(number, Reason::Mention)).collect();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(3)).is_some());
+    for number in 1..=3 {
+        click(cx, window, row_id(number));
+    }
+    assert_eq!(tabs(cx, window).len(), 3);
+
+    // From a tab that is not the active one.
+    check_menu(cx, window, "tabs-tab-0");
+    choose(cx, window, "Close all tabs");
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("center-none").is_some(), "nothing open");
+        assert!(window.try_find("tabs").is_none(), "nor a tab bar");
+        for number in 1..=3 {
+            assert_ne!(
+                window.find(row_id(number)).selected(),
+                Some(true),
+                "the list follows: nothing selected"
+            );
+        }
     })
     .unwrap();
 }

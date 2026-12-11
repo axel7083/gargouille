@@ -775,6 +775,35 @@ mod tests {
     }
 
     #[test]
+    fn the_languages_a_review_reads_most_have_a_grammar() {
+        use gpui_kit::component::highlighter::LanguageRegistry;
+        // #502: Rust, TypeScript/JavaScript, Go, Python, Java, YAML, JSON, TOML, Markdown, shell.
+        let paths = [
+            "src/lib.rs",
+            "web/app.ts",
+            "web/App.tsx",
+            "web/index.js",
+            "cmd/main.go",
+            "tools/run.py",
+            "src/Main.java",
+            ".github/workflows/ci.yml",
+            "package.json",
+            "Cargo.toml",
+            "README.md",
+            "scripts/release.sh",
+        ];
+        for path in paths {
+            let file = ReviewFile::new(path, FileStatus::Modified, "@@ -1 +1 @@\n-a\n+b\n");
+            let language = parse([file]).first().map_or_default(|file| file.language());
+            let grammar = LanguageRegistry::singleton().language(&language);
+            assert!(
+                grammar.is_some_and(|grammar| grammar.has_grammar()),
+                "{path} ({language}) has no grammar"
+            );
+        }
+    }
+
+    #[test]
     fn a_hunk_miscounted_by_its_header_still_shows() {
         // The header says 1 old and 1 new line; the hunk has 2 of each (#380).
         let file = ReviewFile::new("lib.rs", FileStatus::Modified, "@@ -1 +1 @@\n a\n-b\n+c\n");

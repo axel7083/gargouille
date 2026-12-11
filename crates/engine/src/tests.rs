@@ -79,40 +79,28 @@ struct Script {
     pictures: Arc<gargouille_source::replay::Replay>,
 }
 
-/// Reaches the hosts of people's pictures: their recorded answers, whatever the host; never
-/// with credentials.
+/// Reaches the hosts of people's pictures: their recorded answers, whatever the host (without
+/// credentials: a [`gargouille_source::http::Fetch`] has none).
 struct Pictures(Arc<gargouille_source::replay::Replay>);
 
-impl gargouille_llm::Connect for Pictures {
-    fn connect(
-        &self,
-        _url: &str,
-        authorization: Option<gargouille_source::http::Authorization>,
-    ) -> gargouille_source::Result<Box<dyn gargouille_source::http::Transport>> {
-        assert!(authorization.is_none(), "a picture is read without credentials");
-        Ok(Box::new(Pictures(Arc::clone(&self.0))))
-    }
-}
-
-impl gargouille_source::http::Transport for Pictures {
-    fn send(
+impl gargouille_source::http::Fetch for Pictures {
+    fn fetch(
         &self,
         request: gargouille_source::http::Request,
     ) -> BoxFuture<'_, gargouille_source::Result<gargouille_source::http::Response>> {
-        self.0.send(request)
+        gargouille_source::http::Transport::send(self.0.as_ref(), request)
     }
 }
 
 /// No network: what an engine whose tests show no picture reaches them with.
 struct Offline;
 
-impl gargouille_llm::Connect for Offline {
-    fn connect(
+impl gargouille_source::http::Fetch for Offline {
+    fn fetch(
         &self,
-        _url: &str,
-        _authorization: Option<gargouille_source::http::Authorization>,
-    ) -> gargouille_source::Result<Box<dyn gargouille_source::http::Transport>> {
-        Err(SourceError::Unreachable("no network in tests".to_owned()))
+        _request: gargouille_source::http::Request,
+    ) -> BoxFuture<'_, gargouille_source::Result<gargouille_source::http::Response>> {
+        Box::pin(async { Err(SourceError::Unreachable("no network in tests".to_owned())) })
     }
 }
 
@@ -1717,6 +1705,45 @@ fn an_opened_items_people_pictures_are_kept_and_given_to_its_view() {
     assert!(author.starts_with(dir.0.join("avatars")));
     assert!(std::fs::read(author).unwrap().ends_with(b"1"));
     assert_eq!(script.pictures.sent().len(), 2, "each picture read once");
+}
+
+/// An opened item whose details cannot be read again (offline) still gets the pictures of the
+/// people stored (#529).
+#[test]
+fn an_opened_items_stored_people_pictures_are_read_when_its_details_cannot_be() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let mut first = entry(1, Reason::ReviewRequested, Timestamp(100));
+    first.item.author_avatar = Some("https://avatars.example.com/u/1".into());
+    script.polls.lock().unwrap().push_back(Ok(poll(vec![first], "e1")));
+    script
+        .details
+        .lock()
+        .unwrap()
+        .push_back(Err(SourceError::Unreachable("offline".into())));
+    script.pictures.on(
+        gargouille_source::http::Method::Get,
+        "/u/1",
+        gargouille_source::http::Response {
+            status: 200,
+            headers: Vec::new(),
+            body: b"\x89PNG\r\n\x1a\n1".to_vec(),
+        },
+    );
+    let engine = start_idle(&dir, &script);
+    futures::executor::block_on(engine.sync_once()).unwrap();
+
+    assert!(futures::executor::block_on(engine.refresh_details(key(1))).is_err());
+
+    eventually(|| {
+        !futures::executor::block_on(engine.item(key(1)))
+            .unwrap()
+            .unwrap()
+            .avatars
+            .is_empty()
+    });
+    let view = futures::executor::block_on(engine.item(key(1))).unwrap().unwrap();
+    assert_eq!(view.avatars.len(), 1, "the author's, as stored");
 }
 
 #[test]

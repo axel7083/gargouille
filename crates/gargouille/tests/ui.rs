@@ -10,7 +10,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use gargouille::state::{Interrupt, LiveQuery, Row, SessionModel};
 use gargouille::{CloseTab, NextTab, OpenSettings, Quit, Setup, Vault, Workspace};
-use gargouille_engine::{Connect, TokenStore};
+use gargouille_engine::{Connect, Fetch, TokenStore};
 use gargouille_model::agent::SessionKey;
 use gargouille_model::{Action, Care, FeedEntry, Item, ItemKey, ItemState, ItemType, Reason, Section, Timestamp};
 use gargouille_platform::ProgramPath;
@@ -609,22 +609,12 @@ struct FakeProvider {
     held_brief: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 }
 
-/// The hosts of people's pictures: the fake's pictures, never with credentials; no network.
+/// The hosts of people's pictures: the fake's pictures (without credentials: a [`Fetch`] has
+/// none); no network.
 struct FakePictures(Arc<Fake>);
 
-impl Connect for FakePictures {
-    fn connect(
-        &self,
-        _url: &str,
-        authorization: Option<Authorization>,
-    ) -> gargouille_source::Result<Box<dyn Transport>> {
-        assert!(authorization.is_none(), "a picture is read without credentials");
-        Ok(Box::new(Self(Arc::clone(&self.0))))
-    }
-}
-
-impl Transport for FakePictures {
-    fn send(&self, request: Request) -> BoxFuture<'_, gargouille_source::Result<Response>> {
+impl Fetch for FakePictures {
+    fn fetch(&self, request: Request) -> BoxFuture<'_, gargouille_source::Result<Response>> {
         let picture = self.0.pictures.lock().unwrap().get(&request.path).cloned();
         Box::pin(async move {
             Ok(match picture {

@@ -21,6 +21,8 @@ gargouille-source.workspace = true
 gargouille-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# People's pictures kept under their content's hash: a changed one is a new file.
+sha2.workspace = true
 thiserror.workspace = true
 # `process`, `io-util`, `fs`: git as a subprocess, what it answers bounded, a temporary index.
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }

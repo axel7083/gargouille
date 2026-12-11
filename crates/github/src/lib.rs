@@ -313,13 +313,8 @@ impl GitHubConnector {
 impl Connector for GitHubConnector {
     fn picture<'a>(&'a self, url: &'a str, etag: Option<&'a str>) -> Option<BoxFuture<'a, Result<Response>>> {
         // Its API's host: github.com's is `api.github.com`, an Enterprise server's its own.
-        let base = api_base(&self.host);
-        let host = base
-            .trim_start_matches("https://")
-            .split('/')
-            .next()
-            .unwrap_or_default();
-        gargouille_source::http::picture(self.read.as_ref(), host, url, etag)
+        let host = gargouille_source::http::authority(&api_base(&self.host))?;
+        gargouille_source::http::picture(self.read.as_ref(), &host, url, etag)
     }
 
     fn account(&self) -> BoxFuture<'_, Result<Account>> {

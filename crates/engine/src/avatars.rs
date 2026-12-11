@@ -2,29 +2,30 @@
 //! item's author's), read in the background and kept on disk, in the cache directory, for the
 //! app to draw from a local file. Nothing is read on the UI thread, nor until an item is opened.
 //!
-//! A picture on a connection's own host (a self-hosted GitLab's, a Jira site's) is read through
-//! the connection, with its token ([`Connector::picture`]); any other (github.com's avatar host,
-//! Gravatar, a CDN) without credentials. HTTPS only. What is kept is bounded
-//! ([`MAX_BYTES`]: the least recently shown go first); a picture is read again after a day,
-//! conditionally on its `ETag`. Whatever fails (offline, not a picture, too large) is left to the
-//! initials, and not asked again for a while.
+//! A picture on a connection's own host (a self-hosted instance's) is read through the
+//! connection, with its token ([`Connector::picture`]); any other (the source's avatar host, a
+//! CDN) without credentials ([`Fetch`]). HTTPS only, [`MAX_PICTURE`] at most, refused while it is
+//! read. What is kept is bounded ([`MAX_BYTES`]: the least recently shown go first); a picture is
+//! read again after a day, conditionally on its `ETag`. Whatever fails (offline, not a picture,
+//! too large) is left to the initials, and not asked again for a while.
+//!
+//! Each file is named after its content: the app draws a file once per session, by its path, so a
+//! changed picture is given under a new one.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use gargouille_llm::Connect;
 use gargouille_model::{Item, ItemKey, ReviewThread, Section, Timestamp};
 use gargouille_source::Connector;
-use gargouille_source::http::{Request, Response, Transport};
+use gargouille_source::http::{Fetch, MAX_PICTURE, Request, Response};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 /// What the pictures kept may weigh together, at most.
 pub(crate) const MAX_BYTES: u64 = 32 * 1024 * 1024;
-
-/// What one picture may weigh, at most: an avatar is a few kilobytes.
-const MAX_PICTURE: usize = 1024 * 1024;
 
 /// How long a picture is shown before it is asked again (conditionally).
 const FRESH_FOR: i64 = 24 * 60 * 60 * 1000;
@@ -35,24 +36,31 @@ const RETRY_AFTER: i64 = 60 * 60 * 1000;
 /// How long reading one picture may take.
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How long after a picture is shown the index is written down: the pictures shown meanwhile
+/// (an item's, a page's) are written at once.
+const SHOWN_SAVED_AFTER: Duration = Duration::from_secs(30);
+
 /// The index of the pictures kept, in the directory.
 const INDEX: &str = "index.json";
 
 /// The index's format: another one is a cache to start again.
 const INDEX_VERSION: u32 = 1;
 
+/// A picture's file's extension, after the hex SHA-256 of its content.
+const EXTENSION: &str = ".picture";
+
 /// The pictures kept on disk, and what is being read.
 pub(crate) struct Avatars {
     dir: PathBuf,
     /// How a picture off every connection's host is reached: without credentials.
-    connect: Arc<dyn Connect>,
+    fetch: Arc<dyn Fetch>,
     max_bytes: u64,
     /// The index, read on first use; held while it changes, never while a picture is read.
-    index: tokio::sync::Mutex<Option<Index>>,
+    index: Arc<tokio::sync::Mutex<Option<Index>>>,
     /// The pictures being read, and when the ones that failed did.
     reads: Mutex<Reads>,
-    /// A transport per origin, for the pictures read without credentials.
-    anonymous: Mutex<HashMap<String, Arc<dyn Transport>>>,
+    /// Whether the index is to be written down, [`SHOWN_SAVED_AFTER`] after a picture was shown.
+    saving: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Avatars {
@@ -65,32 +73,35 @@ impl std::fmt::Debug for Avatars {
 
 #[derive(Debug, Default)]
 struct Reads {
-    reading: HashSet<String>,
+    /// Each picture being read, with the items waiting for it (who asked first, and who asked
+    /// while it was read).
+    reading: HashMap<String, Vec<ItemKey>>,
     failed: HashMap<String, Timestamp>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Index {
     version: u32,
-    /// The next file's number.
-    next: u64,
     /// Each picture kept, by the URL its source names.
     pictures: BTreeMap<String, Kept>,
+    /// Whether it changed since it was written (a picture shown).
+    #[serde(skip)]
+    dirty: bool,
 }
 
 impl Default for Index {
     fn default() -> Self {
         Self {
             version: INDEX_VERSION,
-            next: 0,
             pictures: BTreeMap::new(),
+            dirty: false,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Kept {
-    /// Its file, in the directory.
+    /// Its file, in the directory: named after its content ([`file_name`]).
     file: String,
     /// Its `ETag`, to ask whether it changed.
     etag: Option<String>,
@@ -103,15 +114,15 @@ struct Kept {
 }
 
 impl Avatars {
-    /// The pictures kept in `dir`, read through `connect` when off every connection's host.
-    pub(crate) fn new(dir: PathBuf, connect: Arc<dyn Connect>) -> Self {
+    /// The pictures kept in `dir`, read through `fetch` when off every connection's host.
+    pub(crate) fn new(dir: PathBuf, fetch: Arc<dyn Fetch>) -> Self {
         Self {
             dir,
-            connect,
+            fetch,
             max_bytes: MAX_BYTES,
-            index: tokio::sync::Mutex::new(None),
+            index: Arc::new(tokio::sync::Mutex::new(None)),
             reads: Mutex::default(),
-            anonymous: Mutex::default(),
+            saving: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -130,23 +141,57 @@ impl Avatars {
     pub(crate) async fn cached_at(&self, urls: &[String], now: Timestamp) -> HashMap<String, PathBuf> {
         let mut index = self.index.lock().await;
         let index = self.loaded(&mut index).await;
-        urls.iter()
-            .filter_map(|url| {
-                let kept = index.pictures.get_mut(url)?;
-                kept.used_at = now;
-                Some((url.clone(), self.dir.join(&kept.file)))
-            })
-            .collect()
+        let mut shown = HashMap::new();
+        for url in urls {
+            if let Some(kept) = index.pictures.get_mut(url) {
+                if kept.used_at != now {
+                    kept.used_at = now;
+                    index.dirty = true;
+                }
+                shown.insert(url.clone(), self.dir.join(&kept.file));
+            }
+        }
+        if index.dirty {
+            self.save_later();
+        }
+        shown
     }
 
-    /// Reads the pictures of `urls` not kept yet, or kept for longer than a day, through
-    /// `connector` (their source's connection) on its host, without credentials elsewhere;
-    /// whether any is new or changed.
-    pub(crate) async fn fetch(&self, connector: &dyn Connector, urls: Vec<String>) -> bool {
-        self.fetch_at(connector, urls, Timestamp::now()).await
+    /// Writes the index down [`SHOWN_SAVED_AFTER`] from now, unless that is already planned:
+    /// when the pictures were shown outlives a restart without a write each time.
+    fn save_later(&self) {
+        if self.saving.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (index, dir, saving) = (Arc::clone(&self.index), self.dir.clone(), Arc::clone(&self.saving));
+        tokio::spawn(async move {
+            tokio::time::sleep(SHOWN_SAVED_AFTER).await;
+            let mut index = index.lock().await;
+            saving.store(false, Ordering::Release);
+            if let Some(index) = index.as_mut().filter(|index| index.dirty)
+                && let Err(error) = save(&dir, index).await
+            {
+                tracing::warn!("cannot write the pictures' index: {error}");
+            }
+        });
     }
 
-    pub(crate) async fn fetch_at(&self, connector: &dyn Connector, urls: Vec<String>, now: Timestamp) -> bool {
+    /// Reads the pictures of `urls`, named by item `key`, not kept yet or kept for longer than a
+    /// day, through `connector` (their source's connection) on its host, without credentials
+    /// elsewhere. The items whose pictures are new or changed: `key`, and the items that asked
+    /// for one of them while it was read for `key`. A picture another item is reading is not read
+    /// again: `key` is told with that item.
+    pub(crate) async fn fetch(&self, connector: &dyn Connector, key: &ItemKey, urls: Vec<String>) -> Vec<ItemKey> {
+        self.fetch_at(connector, key, urls, Timestamp::now()).await
+    }
+
+    pub(crate) async fn fetch_at(
+        &self,
+        connector: &dyn Connector,
+        key: &ItemKey,
+        urls: Vec<String>,
+        now: Timestamp,
+    ) -> Vec<ItemKey> {
         let due: Vec<(String, Option<String>)> = {
             let mut index = self.index.lock().await;
             let index = self.loaded(&mut index).await;
@@ -154,56 +199,74 @@ impl Avatars {
             reads.failed.retain(|_, at| now.0.saturating_sub(at.0) < RETRY_AFTER);
             let mut due = Vec::new();
             for url in urls {
+                if let Some(waiting) = reads.reading.get_mut(&url) {
+                    if !waiting.contains(key) {
+                        waiting.push(key.clone());
+                    }
+                    continue;
+                }
                 let kept = index.pictures.get(&url);
                 if !is_https(&url)
-                    || reads.reading.contains(&url)
                     || reads.failed.contains_key(&url)
                     || kept.is_some_and(|kept| now.0.saturating_sub(kept.read_at.0) < FRESH_FOR)
-                    || due.iter().any(|(known, _)| *known == url)
                 {
                     continue;
                 }
-                reads.reading.insert(url.clone());
+                reads.reading.insert(url.clone(), vec![key.clone()]);
                 due.push((url, kept.and_then(|kept| kept.etag.clone())));
             }
             due
         };
         if due.is_empty() {
-            return false;
+            return Vec::new();
         }
         let read =
             futures::future::join_all(due.iter().map(|(url, etag)| self.read(connector, url, etag.as_deref()))).await;
 
         let mut index = self.index.lock().await;
         let index = self.loaded(&mut index).await;
-        let mut changed = false;
+        let mut told: Vec<ItemKey> = Vec::new();
+        let mut replaced = Vec::new();
         for ((url, _), read) in due.into_iter().zip(read) {
-            self.reads
+            let waiting = self
+                .reads
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .reading
-                .remove(&url);
+                .remove(&url)
+                .unwrap_or_default();
             match read {
                 Ok(response) if response.not_modified() => {
                     if let Some(kept) = index.pictures.get_mut(&url) {
                         kept.read_at = now;
                     }
                 }
-                Ok(response) if is_picture(&response.body) && response.body.len() <= MAX_PICTURE => {
-                    match self.keep(index, &url, &response, now).await {
-                        Ok(()) => changed = true,
-                        Err(error) => tracing::warn!("cannot keep a picture: {error}"),
+                Ok(response) if is_picture(&response.body) => match self.keep(index, &url, &response, now).await {
+                    Ok(previous) => {
+                        replaced.extend(previous);
+                        for waiting in waiting {
+                            if !told.contains(&waiting) {
+                                told.push(waiting);
+                            }
+                        }
                     }
-                }
-                Ok(_) => self.failed(&url, now, "not a picture, or too large"),
+                    Err(error) => tracing::warn!("cannot keep a picture: {error}"),
+                },
+                Ok(_) => self.failed(&url, now, "not a picture"),
                 Err(error) => self.failed(&url, now, &error.to_string()),
             }
         }
-        self.evict(index).await;
-        if let Err(error) = self.save(index).await {
+        let evicted = evict(index, self.max_bytes);
+        if let Err(error) = save(&self.dir, index).await {
             tracing::warn!("cannot write the pictures' index: {error}");
         }
-        changed
+        // Once the index no longer names them: the files no picture kept uses.
+        for file in replaced.into_iter().chain(evicted) {
+            if !index.pictures.values().any(|kept| kept.file == file) {
+                let _ = tokio::fs::remove_file(self.dir.join(&file)).await;
+            }
+        }
+        told
     }
 
     /// Reads `url`: through `connector` on its host, without credentials elsewhere.
@@ -218,22 +281,14 @@ impl Avatars {
                 .await
                 .map_err(|_| gargouille_source::Error::Unreachable("timed out".to_owned()))?;
         }
-        let transport = self.anonymous(url)?;
-        transport
-            .send(Request::get(url).etag(etag.map(str::to_owned)).timeout(TIMEOUT))
+        self.fetch
+            .fetch(
+                Request::get(url)
+                    .etag(etag.map(str::to_owned))
+                    .timeout(TIMEOUT)
+                    .max_body(MAX_PICTURE),
+            )
             .await
-    }
-
-    /// A transport to `url`'s origin, without credentials.
-    fn anonymous(&self, url: &str) -> gargouille_source::Result<Arc<dyn Transport>> {
-        let origin = origin(url).ok_or_else(|| gargouille_source::Error::Other("not a URL".to_owned()))?;
-        let mut transports = self.anonymous.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(transport) = transports.get(&origin) {
-            return Ok(Arc::clone(transport));
-        }
-        let transport: Arc<dyn Transport> = Arc::from(self.connect.connect(&origin, None)?);
-        transports.insert(origin, Arc::clone(&transport));
-        Ok(transport)
     }
 
     fn failed(&self, url: &str, now: Timestamp, why: &str) {
@@ -246,45 +301,32 @@ impl Avatars {
             .insert(url.to_owned(), now);
     }
 
-    /// Writes `response`'s picture of `url` to its file (a new one, or the one it had).
-    async fn keep(&self, index: &mut Index, url: &str, response: &Response, now: Timestamp) -> std::io::Result<()> {
-        let file = if let Some(kept) = index.pictures.get(url) {
-            kept.file.clone()
-        } else {
-            index.next += 1;
-            format!("{}.picture", index.next)
-        };
-        write_atomically(&self.dir, &file, &response.body).await?;
-        index.pictures.insert(
+    /// Writes `response`'s picture of `url` to the file named after its content; the file it
+    /// had before, when another.
+    async fn keep(
+        &self,
+        index: &mut Index,
+        url: &str,
+        response: &Response,
+        now: Timestamp,
+    ) -> std::io::Result<Option<String>> {
+        let file = file_name(&response.body);
+        if !tokio::fs::try_exists(self.dir.join(&file)).await.unwrap_or(false) {
+            write_atomically(&self.dir, &file, &response.body).await?;
+        }
+        let previous = index.pictures.insert(
             url.to_owned(),
             Kept {
-                file,
+                file: file.clone(),
                 etag: response.etag().map(str::to_owned),
                 read_at: now,
                 used_at: now,
                 size: u64::try_from(response.body.len()).unwrap_or(u64::MAX),
             },
         );
-        Ok(())
-    }
-
-    /// Removes the least recently shown pictures until what is kept fits [`Self::max_bytes`].
-    async fn evict(&self, index: &mut Index) {
-        let mut total: u64 = index.pictures.values().map(|kept| kept.size).sum();
-        while total > self.max_bytes {
-            let Some(oldest) = index
-                .pictures
-                .iter()
-                .min_by_key(|(_, kept)| kept.used_at)
-                .map(|(url, _)| url.clone())
-            else {
-                break;
-            };
-            if let Some(kept) = index.pictures.remove(&oldest) {
-                total = total.saturating_sub(kept.size);
-                let _ = tokio::fs::remove_file(self.dir.join(&kept.file)).await;
-            }
-        }
+        Ok(previous
+            .map(|previous| previous.file)
+            .filter(|previous| *previous != file))
     }
 
     /// The index, read from the directory on first use. One that cannot be read, or of another
@@ -306,7 +348,10 @@ impl Avatars {
             }
         };
         match serde_json::from_slice::<Index>(&text) {
-            Ok(mut index) if index.version == INDEX_VERSION => {
+            // Every file a picture's name: nothing outside the directory is shown or removed.
+            Ok(mut index)
+                if index.version == INDEX_VERSION && index.pictures.values().all(|kept| is_file_name(&kept.file)) =>
+            {
                 let mut gone = Vec::new();
                 for (url, kept) in &index.pictures {
                     if !tokio::fs::try_exists(self.dir.join(&kept.file)).await.unwrap_or(false) {
@@ -331,11 +376,64 @@ impl Avatars {
         }
         Index::default()
     }
+}
 
-    async fn save(&self, index: &Index) -> std::io::Result<()> {
-        let text = serde_json::to_vec(index).map_err(std::io::Error::other)?;
-        write_atomically(&self.dir, INDEX, &text).await
+/// Forgets the least recently shown pictures until the files kept fit `max_bytes` (a file two
+/// URLs share counted once); the files no picture left uses, to remove once the index is written.
+fn evict(index: &mut Index, max_bytes: u64) -> Vec<String> {
+    let mut files: HashMap<String, (usize, u64)> = HashMap::new();
+    for kept in index.pictures.values() {
+        files.entry(kept.file.clone()).or_insert((0, kept.size)).0 += 1;
     }
+    let mut total: u64 = files.values().map(|(_, size)| size).sum();
+    let mut order: Vec<(Timestamp, String)> = index
+        .pictures
+        .iter()
+        .map(|(url, kept)| (kept.used_at, url.clone()))
+        .collect();
+    order.sort();
+    let mut unused = Vec::new();
+    for (_, url) in order {
+        if total <= max_bytes {
+            break;
+        }
+        let Some(kept) = index.pictures.remove(&url) else {
+            continue;
+        };
+        if let Some((users, size)) = files.get_mut(&kept.file) {
+            *users -= 1;
+            if *users == 0 {
+                total = total.saturating_sub(*size);
+                unused.push(kept.file);
+            }
+        }
+    }
+    unused
+}
+
+async fn save(dir: &Path, index: &mut Index) -> std::io::Result<()> {
+    let text = serde_json::to_vec(index).map_err(std::io::Error::other)?;
+    write_atomically(dir, INDEX, &text).await?;
+    index.dirty = false;
+    Ok(())
+}
+
+/// The file `picture` is kept in: the hex SHA-256 of its content, and [`EXTENSION`].
+fn file_name(picture: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut name = String::with_capacity(64 + EXTENSION.len());
+    for byte in Sha256::digest(picture) {
+        let _ = write!(name, "{byte:02x}");
+    }
+    name.push_str(EXTENSION);
+    name
+}
+
+/// Whether `file` is a name [`file_name`] gives: one file in the directory, never a path
+/// elsewhere.
+fn is_file_name(file: &str) -> bool {
+    file.strip_suffix(EXTENSION)
+        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 /// Writes `bytes` to `name` in `dir` (made when missing) through a temporary file renamed: a
@@ -349,13 +447,6 @@ async fn write_atomically(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Resu
 
 fn is_https(url: &str) -> bool {
     url.starts_with("https://")
-}
-
-/// `url`'s origin: `https://host[:port]`.
-fn origin(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("https://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    (!authority.is_empty() && !authority.contains('@')).then(|| format!("https://{authority}"))
 }
 
 /// Whether `bytes` are a picture the app draws: PNG, JPEG, GIF or WebP.
@@ -398,7 +489,8 @@ pub(crate) async fn opened(shared: Arc<crate::Shared>, key: ItemKey) {
 }
 
 /// Reads the pictures of `urls`, named by item `key` (of `connection`), not kept yet, through
-/// its connection; publishes [`Changed::Avatars`] for `key` when one is new or changed.
+/// its connection; publishes [`Changed::Avatars`] for `key` when one is new or changed, and for
+/// the items that asked for one while it was read.
 ///
 /// [`Changed::Avatars`]: crate::Changed::Avatars
 pub(crate) async fn read(shared: &crate::Shared, connection: &str, key: &ItemKey, urls: Vec<String>) {
@@ -408,9 +500,9 @@ pub(crate) async fn read(shared: &crate::Shared, connection: &str, key: &ItemKey
     let Ok(connector) = shared.connector(connection) else {
         return;
     };
-    if shared.avatars.fetch(connector.as_ref(), urls).await {
+    for told in shared.avatars.fetch(connector.as_ref(), key, urls).await {
         shared
-            .publish_unrecorded(crate::Changed::Avatars, key.to_string())
+            .publish_unrecorded(crate::Changed::Avatars, told.to_string())
             .await;
     }
 }

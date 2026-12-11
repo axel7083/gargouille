@@ -3573,4 +3573,18 @@ fn a_picture_goes_through_the_connection_only_on_its_own_host() {
     assert_eq!(block_on(picture).unwrap().body, b"png");
     assert!(ghe.picture("https://avatars.githubusercontent.com/u/3", None).is_none());
     assert!(read.sent().is_empty() && enterprise.sent().is_empty());
+
+    // A host written with its default port, in capitals: the same authority as its pictures'.
+    let read_written = Arc::new(Replay::default());
+    let written = GitHubConnector::new(
+        "ghe",
+        "GHE.example.com:443",
+        Arc::clone(&read_written) as Arc<dyn Transport>,
+        Arc::new(Replay::default()) as Arc<dyn Transport>,
+    );
+    read_written.on(Method::Get, "/avatars/u/4", ok("png", &[]));
+    let picture = written
+        .picture("https://ghe.example.com/avatars/u/4", None)
+        .expect("its own host, however written");
+    assert_eq!(block_on(picture).unwrap().body, b"png");
 }

@@ -89,6 +89,7 @@ pub use gargouille_llm::{
 };
 pub use gargouille_model::agent::AgentFailure;
 /// Finding the items a text names.
+pub use gargouille_source::http::{Fetch, HttpFetch};
 pub use gargouille_source::{Container, Found, ReferenceContext, SourceHost};
 pub use gargouille_store::{
     Change, CommentFold, Commit, Entity as Changed, LlmCallRow, NewPrice, Origin, OutcomeRow, SpendRow,
@@ -132,9 +133,9 @@ pub struct EngineOptions {
     pub git: GitOptions,
     /// Where people's pictures are kept (a directory of the cache directory).
     pub avatars: PathBuf,
-    /// How a person's picture off every connection's host (github.com's avatar host,
-    /// Gravatar) is reached: without credentials ([`HttpConnect`]; recorded answers in tests).
-    pub pictures: Arc<dyn Connect>,
+    /// How a person's picture off every connection's host (the source's avatar host, a CDN) is
+    /// reached: without credentials ([`HttpFetch`]; recorded answers in tests).
+    pub pictures: Arc<dyn Fetch>,
 }
 
 impl std::fmt::Debug for EngineOptions {
@@ -762,9 +763,11 @@ impl Engine {
     pub fn refresh_details(&self, key: ItemKey) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {
-                refresh_details(&shared, key.clone()).await?;
-                // Its people's pictures, in the background: the change says when they are there.
+                let refreshed = refresh_details(&shared, key.clone()).await;
+                // Its people's pictures, in the background, as stored (the details just read, or
+                // the ones kept when they could not be): the change says when they are there.
                 tokio::spawn(avatars::opened(Arc::clone(&shared), key.clone()));
+                refreshed?;
                 // What the details say may change its brief: briefed next, from them, in the
                 // background (by the round running, when one runs).
                 briefs::opened(&shared, key);

@@ -1,3 +1,4 @@
+use crate::tokens::Tone;
 use gargouille_model::{ItemState, ItemType};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon};
@@ -76,7 +77,7 @@ fn state_color(state: ItemState, cx: &App) -> Hsla {
     let theme = cx.theme();
     match state {
         ItemState::Open => theme.success,
-        ItemState::Merged | ItemState::Done => theme.magenta,
+        ItemState::Merged | ItemState::Done => Tone::Done.color(cx),
         ItemState::Closed => theme.danger,
         ItemState::Draft | ItemState::Unknown => theme.muted_foreground,
     }

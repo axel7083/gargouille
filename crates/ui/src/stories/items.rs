@@ -18,14 +18,14 @@ use gpui_kit::{AnyElement, App, Entity, Hsla, Window, div, rems, size};
 
 use super::Story;
 use crate::samples;
-use crate::tokens::{ControlSize, Space, Width};
+use crate::tokens::{ControlSize, Space, Tone, Width};
 use crate::{
-    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, Card, CheckRow, CheckState, ChoiceCard, Comment,
-    Composer, ComposerState, ComposerStatus, ConfigMenu, ConfigPicker, Confirmation, ContextChip, ContextUsage,
-    Conversation, DropdownMenu, IconName, InputState, ItemCard, ItemChip, ItemIcon, ItemMark, ItemRow, Label, LabelTag,
-    LineStatus, LinkedItem, Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Plan, QuestionForm,
-    QuestionFormState, QuestionLabels, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark, StateTag,
-    TimelineEvent, Trace, TraceLine,
+    AgentState, AgentStatus, Author, Brief, Button, ButtonVariant, Card, CheckRow, CheckState, ChecksStatus,
+    ChoiceCard, Comment, Composer, ComposerState, ComposerStatus, ConfigMenu, ConfigPicker, Confirmation, ContextChip,
+    ContextUsage, Conversation, DropdownMenu, IconName, InputState, ItemCard, ItemChip, ItemIcon, ItemMark, ItemRow,
+    Label, LabelTag, LineStatus, LinkedItem, Markdown, Marker, Menu, MenuItem, Message, MessageScrollerState, Plan,
+    QuestionForm, QuestionFormState, QuestionLabels, Questionnaire, RelativeTime, Segment, SessionRow, SourceMark,
+    StateTag, TimelineEvent, Trace, TraceLine,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -339,7 +339,10 @@ fn item_rows(_: &mut Window, _: &mut App) -> AnyElement {
             .source(samples::GITHUB)
             .brief("Your approval was reset by a new commit")
             .reference("acme/widget#42")
-            .meta("review requested")
+            .author("Ada Lovelace", None)
+            .reason("re-review", Tone::Warning)
+            .checks(ChecksStatus::new("row-1-checks", CheckState::Failure, "2 checks failing").count(2))
+            .comments(4, "4 comments")
             .time(RelativeTime::new("row-1-time", "2h", "2 December 2026, 14:03"))
             .trailing(LabelTag::new("row-1-bug", "bug", forge_color(0.0)))
             .unread(true)
@@ -354,7 +357,10 @@ fn item_rows(_: &mut Window, _: &mut App) -> AnyElement {
             )
             .source(samples::GITHUB)
             .reference("acme/widget#7")
-            .meta("mentioned")
+            .author("Grace Hopper", None)
+            .reason("mentioned", Tone::Info)
+            .brief("You are asked whether the fix goes to 1.3")
+            .comments(1, "1 comment")
             .time(RelativeTime::new("row-2-time", "5h", "2 December 2026, 11:20"))
             .selected(true),
         )
@@ -368,7 +374,8 @@ fn item_rows(_: &mut Window, _: &mut App) -> AnyElement {
             .source(samples::JIRA)
             .brief("Waiting on the 1.3 pipeline; nothing for you yet")
             .reference("KEY-1288")
-            .meta("assigned · In progress")
+            .author("Margaret Hamilton", None)
+            .reason("assigned", Tone::Muted)
             .time(RelativeTime::new("row-3-time", "1d", "1 December 2026, 09:45")),
         )
         .child(
@@ -376,6 +383,11 @@ fn item_rows(_: &mut Window, _: &mut App) -> AnyElement {
                 .source(samples::GITLAB)
                 .reference("acme/infra!9")
                 .meta("authored")
+                .checks(ChecksStatus::new(
+                    "row-4-checks",
+                    CheckState::Success,
+                    "All checks passed",
+                ))
                 .time(RelativeTime::new("row-4-time", "3d", "29 November 2026, 16:02"))
                 .muted(true),
         )

@@ -1,0 +1,303 @@
+//! An item's row with its facts: who wrote it, why it is here, its checks and comments. Its
+//! accessible name says them all; as the row narrows, the comment count goes first, then the
+//! avatar, and the checks and the time stay.
+
+use gargouille_model::{ItemState, ItemType};
+use gargouille_ui::tokens::Width;
+use gargouille_ui::{CheckState, ChecksStatus, GroupedList, ItemRow, ListGroup, RelativeTime, SidePanel, Tone};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::theme::ThemeMode;
+use gpui_kit::prelude::*;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{Context, ElementId, Hsla, Rgba, TestAppContext, Window, div};
+
+struct Row {
+    width: Width,
+    comments: u32,
+    pending: bool,
+    brief: bool,
+}
+
+impl Row {
+    fn new(width: Width) -> Self {
+        Self {
+            width,
+            comments: 5,
+            pending: false,
+            brief: true,
+        }
+    }
+}
+
+impl Render for Row {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(self.width).child(self.row())
+    }
+}
+
+impl Row {
+    fn row(&self) -> ItemRow {
+        ItemRow::new(
+            "row",
+            ItemType::PullRequest,
+            ItemState::Open,
+            "fix(renderer): do not run confirmed action when the confirmation dialog fails",
+        )
+        .state_label("Open pull request")
+        .reference("podman-desktop/podman-desktop#20501")
+        .author("DeviceDidWhat", None)
+        .reason("review requested", Tone::Primary)
+        .when(self.brief, |row| {
+            row.brief("Your requested change is in; one Windows e2e check still fails")
+        })
+        .checks(ChecksStatus::new("row-checks", CheckState::Failure, "1 check failing").count(1))
+        .comments(self.comments, format!("{} comments", self.comments))
+        .time(RelativeTime::new("row-time", "2h", "10 December 2026, 13:48"))
+        .when(self.pending, |row| row.pending("Writing the brief"))
+    }
+}
+
+/// The row in the inbox's side panel `width` wide, in its list, as the app shows it.
+struct InPanel(Width);
+
+impl Render for InPanel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let width = self.0;
+        div().w(width).h(Width::Sheet).flex().child(
+            SidePanel::new("inbox", "Inbox").flex_1().child(
+                GroupedList::new("list", "Inbox").group(
+                    ListGroup::new("needs", "Needs you")
+                        .open(true)
+                        .rows(1, move |_, _, _| Row::new(width).row()),
+                ),
+            ),
+        )
+    }
+}
+
+fn init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+}
+
+fn part(part: &'static str) -> ElementId {
+    (ElementId::from("row"), part).into()
+}
+
+/// Whether `element` shows in its line `line`: a fact that no longer fits wraps under it, out of
+/// sight.
+fn shows(window: &Window, line: &'static str, element: impl Into<ElementId>) -> bool {
+    let line = window.find(part(line)).bounds();
+    let element = window.find(element).bounds();
+    element.top() < line.bottom()
+}
+
+#[gpui_kit::test]
+fn a_row_says_its_facts_in_its_name(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Row::new(Width::Sheet));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("row").label(),
+            Some(
+                "fix(renderer): do not run confirmed action when the confirmation dialog fails, \
+                 Open pull request, review requested, DeviceDidWhat, \
+                 podman-desktop/podman-desktop#20501, 1 check failing, 5 comments, \
+                 10 December 2026, 13:48"
+            )
+        );
+        assert_eq!(window.find("row-checks").label(), Some("1 check failing"));
+    });
+}
+
+fn facts_at(width: Width, cx: &mut TestAppContext) -> (bool, bool, bool, bool) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(move |_, _| Row::new(width));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        (
+            shows(window, "first", part("comments")),
+            shows(window, "second", part("author")),
+            shows(window, "first", "row-checks"),
+            shows(window, "second", "row-time"),
+        )
+    })
+}
+
+#[gpui_kit::test]
+fn a_wide_row_shows_every_fact(cx: &mut TestAppContext) {
+    assert_eq!(facts_at(Width::Sheet, cx), (true, true, true, true));
+}
+
+#[gpui_kit::test]
+fn a_narrow_row_drops_its_comment_count_first(cx: &mut TestAppContext) {
+    assert_eq!(
+        facts_at(Width::ListPane, cx),
+        (false, true, true, true),
+        "comments, avatar, checks, time"
+    );
+}
+
+#[gpui_kit::test]
+fn a_narrower_row_drops_its_avatar_too_and_keeps_its_checks_and_time(cx: &mut TestAppContext) {
+    assert_eq!(
+        facts_at(Width::Sidebar, cx),
+        (false, false, true, true),
+        "comments, avatar, checks, time"
+    );
+}
+
+#[gpui_kit::test]
+fn a_row_without_comments_neither_shows_nor_says_a_count(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Row {
+        width: Width::Sheet,
+        comments: 0,
+        ..Row::new(Width::Sheet)
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find_by_label("0 comments").is_none());
+        let name = window.find("row").label().unwrap_or_default().to_owned();
+        assert!(!name.contains("comments"), "{name}");
+    });
+}
+
+#[gpui_kit::test]
+fn a_rows_lines_keep_their_height_whatever_gives_way(cx: &mut TestAppContext) {
+    for width in [Width::Sheet, Width::ListPane, Width::Side] {
+        init(cx);
+        let (_, cx) = cx.add_window_view(move |_, _| Row::new(width));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let row = window.find("row").bounds();
+            let (first, second) = (
+                window.find(part("first")).bounds(),
+                window.find(part("second")).bounds(),
+            );
+            assert!(row.top() <= first.top() && first.bottom() <= second.top(), "{width:?}");
+            assert!(second.bottom() <= row.bottom(), "{width:?}");
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn a_pending_row_says_so_after_its_state_and_shows_it_beside_its_facts(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Row {
+        pending: true,
+        ..Row::new(Width::Sheet)
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let name = window.find("row").label().unwrap_or_default().to_owned();
+        assert!(
+            name.starts_with(
+                "fix(renderer): do not run confirmed action when the confirmation dialog fails, \
+                 Open pull request, Writing the brief, review requested,"
+            ),
+            "{name}"
+        );
+        assert!(shows(window, "second", part("pending")));
+        assert!(shows(window, "second", "row-time"));
+    });
+}
+
+#[gpui_kit::test]
+fn what_runs_on_a_row_closes_its_second_line_even_without_a_brief(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Row {
+        pending: true,
+        brief: false,
+        ..Row::new(Width::Sheet)
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let (pending, time) = (window.find(part("pending")).bounds(), window.find("row-time").bounds());
+        // Just before the time: less than its own width away.
+        assert!(pending.right() <= time.left(), "{pending:?} {time:?}");
+        assert!(
+            time.left() - pending.right() < pending.size.width,
+            "{pending:?} {time:?}"
+        );
+    });
+}
+
+fn facts_in_panel(width: Width, cx: &mut TestAppContext) -> (bool, bool, bool, bool) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(move |_, _| InPanel(width));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        (
+            shows(window, "first", part("comments")),
+            shows(window, "second", part("author")),
+            shows(window, "first", "row-checks"),
+            shows(window, "second", "row-time"),
+        )
+    })
+}
+
+#[gpui_kit::test]
+fn in_the_side_panel_at_its_default_width_a_row_keeps_its_author(cx: &mut TestAppContext) {
+    assert_eq!(
+        facts_in_panel(Width::Side, cx),
+        (false, true, true, true),
+        "comments, avatar, checks, time"
+    );
+}
+
+#[gpui_kit::test]
+fn in_the_side_panel_at_its_narrowest_a_row_lets_its_author_go(cx: &mut TestAppContext) {
+    assert_eq!(
+        facts_in_panel(Width::Sidebar, cx),
+        (false, false, true, true),
+        "comments, avatar, checks, time"
+    );
+}
+
+/// How much brighter the lighter of `a` and `b` is (WCAG's contrast ratio).
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let luminance = |color: Hsla| {
+        let Rgba { r, g, b, .. } = color.into();
+        let linear = |c: f32| {
+            if c <= 0.039_28 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[gpui_kit::test]
+fn a_reason_in_any_tone_reads_on_a_chosen_row(cx: &mut TestAppContext) {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gargouille_ui::theme::set_mode(mode, cx);
+            let chosen = cx.theme().list_active;
+            // The accent's fill read at 2.2:1 here. 3:1 is what the theme's status colours give
+            // on a chosen row; small text wants 4.5:1, a matter of the palette (#564).
+            let floor = 3.;
+            for tone in [
+                Tone::Default,
+                Tone::Muted,
+                Tone::Primary,
+                Tone::Success,
+                Tone::Warning,
+                Tone::Danger,
+                Tone::Info,
+                Tone::Done,
+            ] {
+                let ratio = contrast(tone.text_color(cx), chosen);
+                assert!(ratio >= floor, "{mode:?} {tone:?}: {ratio:.2} < {floor:.2}");
+            }
+        });
+    }
+}

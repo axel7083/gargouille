@@ -87,6 +87,11 @@ impl RelativeTime {
             full: full.into(),
         }
     }
+
+    /// When, in full: what it says to assistive technology.
+    pub(crate) fn full(&self) -> SharedString {
+        self.full.clone()
+    }
 }
 
 impl RenderOnce for RelativeTime {
@@ -140,6 +145,126 @@ pub(crate) fn check_icon(state: CheckState, cx: &App) -> (IconName, Hsla) {
         CheckState::Pending => (IconName::LoaderCircle, theme.warning),
         CheckState::Skipped => (IconName::CircleSlash, theme.muted_foreground),
     }
+}
+
+/// The checks of a change, at a glance: the icon of how they stand and, when some failed, how
+/// many; `label` says it in words ("4 checks failing"). On a row, beside a title.
+#[derive(Debug, IntoElement)]
+pub struct ChecksStatus {
+    style: StyleRefinement,
+    id: ElementId,
+    state: CheckState,
+    count: Option<u32>,
+    label: SharedString,
+}
+
+impl ChecksStatus {
+    /// Checks standing at `state` (`Failure`: some failed; `Pending`: running; `Success`: all
+    /// passed), said `label`, its translation.
+    pub fn new(id: impl Into<ElementId>, state: CheckState, label: impl Into<SharedString>) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            state,
+            count: None,
+            label: label.into(),
+        }
+    }
+
+    /// How many: shown after the icon ("4" failing).
+    #[must_use]
+    pub fn count(mut self, count: u32) -> Self {
+        self.count = Some(count);
+        self
+    }
+
+    /// What it says, in words.
+    pub(crate) fn label(&self) -> SharedString {
+        self.label.clone()
+    }
+}
+
+impl RenderOnce for ChecksStatus {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+        let (icon, color) = check_icon(self.state, cx);
+        fact(
+            self.id,
+            self.label,
+            Icon::new(icon).size(Space::Md).text_color(color),
+            self.count,
+            &style,
+        )
+    }
+}
+
+impl Styled for ChecksStatus {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+/// How many comments something has: a speech bubble and the count; `label` says it in words
+/// ("5 comments"). Nothing at all at zero.
+#[derive(Debug, IntoElement)]
+pub struct CommentCount {
+    style: StyleRefinement,
+    id: ElementId,
+    count: u32,
+    label: SharedString,
+}
+
+impl CommentCount {
+    /// `count` comments, said `label`, its translation.
+    pub fn new(id: impl Into<ElementId>, count: u32, label: impl Into<SharedString>) -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            count,
+            label: label.into(),
+        }
+    }
+}
+
+impl RenderOnce for CommentCount {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = std::mem::take(&mut self.style);
+        if self.count == 0 {
+            return div().into_any_element();
+        }
+        let icon = Icon::new(IconName::MessageSquare)
+            .size(Space::Md)
+            .text_color(cx.theme().muted_foreground);
+        fact(self.id, self.label, icon, Some(self.count), &style)
+    }
+}
+
+impl Styled for CommentCount {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+/// A fact as an icon and a count, named `label`: an image to assistive technology.
+fn fact(id: ElementId, label: SharedString, icon: Icon, count: Option<u32>, style: &StyleRefinement) -> AnyElement {
+    (div()
+        .id(id.clone())
+        .test_support()
+        .role(Role::Image)
+        .aria_label(label)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(Space::Xxs)
+        .child(icon)
+        .children(count.map(|count| {
+            Label::new(SharedString::from(count.to_string()))
+                .id((id, "count"))
+                .typography(Typography::Xs)
+                .muted(true)
+        })))
+    .refine_style(style)
+    .into_any_element()
 }
 
 /// One check of a change: its state, its name, a detail ("2m 14s"), and what to do about it.

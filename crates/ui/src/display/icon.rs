@@ -2,11 +2,11 @@
 
 use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon as KitIcon, StyledExt as _};
+use gpui_kit::component::{Icon as KitIcon, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
-use crate::tokens::Space;
+use crate::tokens::{Space, Tone};
 
 /// How big an [`Icon`] is, by the text beside it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -30,25 +30,8 @@ impl IconSize {
     }
 }
 
-/// The colour of an [`Icon`], by what it says.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum IconTone {
-    /// The text's colour.
-    #[default]
-    Default,
-    /// Says less: beside secondary text.
-    Muted,
-    /// The accent.
-    Primary,
-    /// Something done or passing.
-    Success,
-    /// Something to watch.
-    Warning,
-    /// Something wrong.
-    Danger,
-    /// Something to know.
-    Info,
-}
+/// The colour of an [`Icon`], by what it says: the interface's one [`Tone`].
+pub type IconTone = Tone;
 
 /// An icon on its own, at a size from the tokens and in a colour that says something: the ⓘ before
 /// a connection's problem, a feed's kind on its row.
@@ -103,16 +86,7 @@ impl Icon {
 impl RenderOnce for Icon {
     fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
-        let theme = cx.theme();
-        let color = match self.tone {
-            IconTone::Default => theme.foreground,
-            IconTone::Muted => theme.muted_foreground,
-            IconTone::Primary => theme.primary,
-            IconTone::Success => theme.success,
-            IconTone::Warning => theme.warning,
-            IconTone::Danger => theme.danger,
-            IconTone::Info => theme.info,
-        };
+        let color = self.tone.color(cx);
         let side = self.size.space();
         let icon = div()
             .flex_shrink_0()

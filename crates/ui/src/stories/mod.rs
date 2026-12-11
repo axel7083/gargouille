@@ -25,6 +25,7 @@ mod finish_review;
 mod forms;
 mod frame;
 mod item_panel;
+mod item_rows;
 mod items;
 mod live;
 mod navigation;
@@ -71,6 +72,7 @@ pub fn stories() -> Vec<Story> {
     stories.extend(overlays::stories());
     stories.extend(navigation::stories());
     stories.extend(items::stories());
+    stories.extend(item_rows::stories());
     stories.extend(panel::stories());
     stories.extend(frame::stories());
     stories.extend(item_panel::stories());

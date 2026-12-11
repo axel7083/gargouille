@@ -59,9 +59,10 @@ pub use items::{
     SessionRow, SourceMark, StateTag, TimelineEvent, Trace, TraceLine, WhatWasWrong, WhatWasWrongLabels, tool_icon,
 };
 pub use navigation::{
-    AppFrame, Breadcrumb, Collapsible, Document, DocumentHead, GroupedList, ListBox, ListGroup, ListOption, ListScroll,
-    PanelHeader, Rail, RailItem, Resizable, SidePanel, SidePanelWidth, Sidebar, SidebarGroup, SidebarItem, StatusBar,
-    Tab, TabBar, TabVariant, TitleBar, Toolbar, ViewSwitch, WindowControlLabels,
+    AppFrame, Breadcrumb, Choice, ChosenChange, Collapsible, Document, DocumentHead, GroupedList, ListBox, ListGroup,
+    ListOption, ListScroll, OptionFocus, PanelHeader, Rail, RailItem, Resizable, SelectionBar, SidePanel,
+    SidePanelWidth, Sidebar, SidebarGroup, SidebarItem, StatusBar, Tab, TabBar, TabVariant, TitleBar, Toolbar,
+    ViewSwitch, WindowControlLabels,
 };
 pub use overlays::{
     AlertDialog, ContextMenu, Dialog, DropdownMenu, HoverCard, Menu, MenuItem, Notification, Popover, PopoverDismiss,

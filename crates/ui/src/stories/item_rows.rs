@@ -14,8 +14,12 @@ use super::Story;
 use super::fake::{checks_status, comments_label, item_menu};
 use crate::samples;
 use crate::theme::ActiveSurfaces as _;
+use crate::tokens::ControlSize;
 use crate::tokens::{Space, Tone};
-use crate::{CheckState, CommentCount, GroupedList, ItemRow, ListGroup, PanelHeader, RelativeTime, SidePanel};
+use crate::{
+    Button, ButtonVariant, CheckState, CommentCount, DropdownMenu, GroupedList, IconName, ItemRow, ListGroup, Menu,
+    MenuItem, PanelHeader, RelativeTime, SelectionBar, SidePanel,
+};
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
@@ -42,6 +46,25 @@ pub(super) fn stories() -> Vec<Story> {
             name: "item-rows-facts-narrow",
             size: panel_size(420., 500.),
             render: inbox,
+        },
+        Story {
+            component: "SelectionBar",
+            name: "inbox-multi-select",
+            size: panel_size(600., 500.),
+            render: inbox_chosen,
+        },
+        Story {
+            component: "SelectionBar",
+            name: "inbox-multi-select-narrow",
+            size: panel_size(420., 500.),
+            render: inbox_chosen,
+        },
+        // The side panel's default width: the primary action's label shortened.
+        Story {
+            component: "SelectionBar",
+            name: "inbox-multi-select-side",
+            size: panel_size(320., 500.),
+            render: inbox_chosen,
         },
     ]
 }
@@ -216,8 +239,65 @@ fn row(group: &'static str, at: usize, real: &Real) -> ItemRow {
         .context_menu(item_menu)
 }
 
-/// The inbox's side panel, an island on the canvas.
-fn panel() -> AnyElement {
+/// The rows chosen in the inbox, by key (their reference): the two re-reviews of
+/// podman-desktop and the e2e draft.
+const CHOSEN: [&str; 3] = [
+    "podman-desktop/podman-desktop#20501",
+    "podman-desktop/podman-desktop#20514",
+    "podman-desktop/podman-desktop#20517",
+];
+
+/// The keys of `rows`: their references.
+fn keys(rows: &[Real]) -> Vec<gpui_kit::SharedString> {
+    rows.iter().map(|row| row.0.into()).collect()
+}
+
+/// Where Move to… moves them: the inbox's groups.
+fn move_menu(_: &mut Window, _: &mut App) -> Menu {
+    Menu::new()
+        .item(MenuItem::new("Needs you"))
+        .item(MenuItem::new("For your information"))
+        .separator()
+        .item(MenuItem::new("Dismissed"))
+}
+
+/// What to do with the rows chosen: how many, and the actions, the primary one last.
+fn bar() -> SelectionBar {
+    SelectionBar::new("selection", "3 selected")
+        .on_clear("Clear selection", |_, _, _| {})
+        .action(DropdownMenu::new(
+            Button::new("selection-move", "Move to…").size(ControlSize::Md),
+            move_menu,
+        ))
+        .action(
+            Button::new("selection-done", "Done")
+                .leading_icon(IconName::CircleCheck)
+                .size(ControlSize::Md),
+        )
+        .primary(
+            Button::new("selection-start", "Start a session with 3 items")
+                .leading_icon(IconName::MessageSquarePlus)
+                .variant(ButtonVariant::Primary)
+                .size(ControlSize::Md),
+        )
+}
+
+/// The inbox's side panel, an island on the canvas; with `chosen`, those rows chosen and the
+/// bar over the list's foot.
+fn panel(chosen: Option<(&gpui_kit::FocusHandle, &[&str])>) -> AnyElement {
+    let mut list = GroupedList::new("inbox-list", "Inbox");
+    if let Some((focus, chosen)) = chosen {
+        list = list
+            .keys(focus, Some((0, 2)), |_, _, _| {})
+            .multi_select(
+                chosen
+                    .iter()
+                    .map(|key| gpui_kit::SharedString::from(*key))
+                    .collect::<Vec<_>>(),
+                |_, _, _| {},
+            )
+            .selection_bar(bar());
+    }
     div()
         .size_full()
         .flex()
@@ -227,20 +307,21 @@ fn panel() -> AnyElement {
                 .flex_1()
                 .header(PanelHeader::new("inbox-header", "Inbox").count(43))
                 .child(
-                    GroupedList::new("inbox-list", "Inbox")
-                        .group(
-                            ListGroup::new("needs", "Needs you")
-                                .count(31)
-                                .open(true)
-                                .rows(NEEDS.len(), |at, _, _| row("needs", at, &NEEDS[at])),
-                        )
-                        .group(
-                            ListGroup::new("fyi", "For your information")
-                                .count(12)
-                                .open(true)
-                                .rows(FYI.len(), |at, _, _| row("fyi", at, &FYI[at])),
-                        )
-                        .group(ListGroup::new("dismissed", "Dismissed").count(48)),
+                    list.group(
+                        ListGroup::new("needs", "Needs you")
+                            .count(31)
+                            .open(true)
+                            .row_keys(keys(&NEEDS))
+                            .rows(NEEDS.len(), |at, _, _| row("needs", at, &NEEDS[at])),
+                    )
+                    .group(
+                        ListGroup::new("fyi", "For your information")
+                            .count(12)
+                            .open(true)
+                            .row_keys(keys(&FYI))
+                            .rows(FYI.len(), |at, _, _| row("fyi", at, &FYI[at])),
+                    )
+                    .group(ListGroup::new("dismissed", "Dismissed").count(48)),
                 ),
         )
         .into_any_element()
@@ -251,7 +332,20 @@ fn inbox(_: &mut Window, cx: &mut App) -> AnyElement {
     div()
         .size_full()
         .bg(cx.surfaces().canvas)
-        .child(panel())
+        .child(panel(None))
+        .into_any_element()
+}
+
+/// The inbox with three rows chosen and the bar over its foot; the third row stays open.
+fn inbox_chosen(window: &mut Window, cx: &mut App) -> AnyElement {
+    let focus = window
+        .use_keyed_state("inbox-focus", cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
+    div()
+        .size_full()
+        .bg(cx.surfaces().canvas)
+        .child(panel(Some((&focus, &CHOSEN))))
         .into_any_element()
 }
 

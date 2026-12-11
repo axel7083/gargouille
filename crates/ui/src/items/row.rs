@@ -14,7 +14,7 @@ use gpui_kit::component::tooltip::Tooltip;
 
 use super::{ChecksStatus, CommentCount, ItemIcon, ItemMark, RelativeTime};
 use crate::tokens::{ActiveDensity as _, ControlSize, Row, Space, Tone, Typography, TypographyExt as _, Width};
-use crate::{Avatar, Item, ItemSize, Label, ListOption, Menu};
+use crate::{Avatar, Choice, Item, ItemSize, ItemVariant, Label, ListOption, Menu, OptionFocus};
 
 /// Whether a row is selected, and the keys of its list on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,14 +22,37 @@ pub(super) enum Selection {
     None,
     Selected,
     Highlighted,
+    /// The keys are on it, but it is not selected: in a list where several can be chosen.
+    Focused,
 }
 
 impl Selection {
+    /// Whether it is selected: tinted.
+    pub(super) fn is_selected(self) -> bool {
+        matches!(self, Self::Selected | Self::Highlighted)
+    }
+
+    /// Whether the keys are on it: its focus ring.
+    pub(super) fn is_highlighted(self) -> bool {
+        matches!(self, Self::Highlighted | Self::Focused)
+    }
+
+    /// As a list where several can be chosen says ([`ListOption::choice`]).
+    pub(super) fn chosen(chosen: bool, focused: bool) -> Self {
+        match (chosen, focused) {
+            (true, true) => Self::Highlighted,
+            (true, false) => Self::Selected,
+            (false, true) => Self::Focused,
+            (false, false) => Self::None,
+        }
+    }
+
     /// Selected or not; a highlighted row stays highlighted while selected.
     pub(super) fn selected(self, selected: bool) -> Self {
         match (selected, self) {
             (false, _) => Self::None,
             (true, Self::None) => Self::Selected,
+            (true, Self::Focused) => Self::Highlighted,
             (true, selection) => selection,
         }
     }
@@ -39,6 +62,7 @@ impl Selection {
         match (highlighted, self) {
             (true, _) => Self::Highlighted,
             (false, Self::Highlighted) => Self::Selected,
+            (false, Self::Focused) => Self::None,
             (false, selection) => selection,
         }
     }
@@ -79,6 +103,8 @@ pub struct ItemRow {
     trailing: Vec<AnyElement>,
     unread: bool,
     selection: Selection,
+    /// What a list where several are chosen said of it.
+    choice: Option<Choice>,
     muted: bool,
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
@@ -113,6 +139,7 @@ impl ItemRow {
             trailing: Vec::new(),
             unread: false,
             selection: Selection::None,
+            choice: None,
             muted: false,
             on_click: None,
             menu: None,
@@ -391,9 +418,7 @@ impl RenderOnce for ItemRow {
         // to what it says.
         let mark = match self.source.take() {
             Some(source) => ItemMark::new(self.item_type, self.state, source)
-                .when(self.selection != Selection::None, |mark| {
-                    mark.on(cx.theme().list_active)
-                })
+                .when(self.selection.is_selected(), |mark| mark.on(cx.theme().list_active))
                 .into_any_element(),
             None => ItemIcon::new(self.item_type, self.state).into_any_element(),
         };
@@ -441,8 +466,14 @@ impl RenderOnce for ItemRow {
             .size(ItemSize::Xs)
             .option()
             .label(name)
-            .selected(self.selection != Selection::None)
-            .highlighted(self.selection == Selection::Highlighted)
+            .selected(self.selection.is_selected())
+            .highlighted(self.selection.is_highlighted())
+            // Where several are chosen: only the one the keys are on offers its menu, and the
+            // one open, not chosen, keeps a quieter mark.
+            .when_some(self.choice, |row, choice| {
+                row.offers_menu(choice.focus != OptionFocus::Elsewhere)
+                    .when(choice.open, |row| row.variant(ItemVariant::Outline))
+            })
             .media(mark)
             .title_element(first)
             .description_element(second)
@@ -492,6 +523,12 @@ impl std::fmt::Debug for ItemRow {
 impl ListOption for ItemRow {
     fn position(mut self, position: usize, count: usize) -> Self {
         self.position = Some((position, count));
+        self
+    }
+
+    fn choice(mut self, choice: Choice) -> Self {
+        self.selection = Selection::chosen(choice.chosen, choice.focus == OptionFocus::Shown);
+        self.choice = Some(choice);
         self
     }
 }

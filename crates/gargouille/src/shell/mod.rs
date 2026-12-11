@@ -1625,10 +1625,36 @@ impl Shell {
     }
 
     fn render_center(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let document = if let Some(tab) = self.tabs.active() {
+            self.render_open(tab, cx)
+        } else {
+            // Nothing open: no tabs, so no head (nor its rule); what to do instead.
+            let start = cx.listener(|shell, _: &ClickEvent, window, cx| shell.new_session(window, cx));
+            Document::new("document", text("center.label")).child(
+                Empty::new("center-none", IconName::Inbox, text("center.none.title"))
+                    .description(text("center.none.description"))
+                    .action(
+                        Button::new("center-none-start", text("session.new.title"))
+                            .leading_icon(IconName::Plus)
+                            .on_click(start),
+                    ),
+            )
+        };
+        div()
+            .id("center")
+            .test_support()
+            .role(Role::Main)
+            .aria_label(text("center.label"))
+            .size_full()
+            .child(document)
+    }
+
+    /// The open tab `active`'s document, under its head: the tabs, where it lives.
+    fn render_open(&self, active: &OpenTab, cx: &mut Context<Self>) -> Document {
         let mut head = DocumentHead::new("head", self.render_tabs(cx));
         let engine = Arc::clone(self.bridge.read(cx).engine());
-        let document = match self.tabs.active() {
-            Some(OpenTab::Item(tab)) => {
+        let document = match active {
+            OpenTab::Item(tab) => {
                 let key = &tab.key;
                 if let Some(source) = self.source(key) {
                     // Tickets live on a host, not in a container.
@@ -1656,7 +1682,7 @@ impl Shell {
                 };
                 self.with_margin(Document::new("document", name).child(column), &shown, cx)
             }
-            Some(OpenTab::Session(tab)) => {
+            OpenTab::Session(tab) => {
                 let name = session_tab_name(&engine, &tab.conversation.model, cx);
                 let first: Vec<Listed> = tab
                     .home
@@ -1679,12 +1705,12 @@ impl Shell {
                 let document = Document::new("document", name).child(tab.conversation.panel.clone());
                 self.with_margin(document, &shown, cx)
             }
-            Some(OpenTab::View(tab)) => {
+            OpenTab::View(tab) => {
                 head = self.view_head(head, tab, cx);
                 self.view_document(tab, cx)
             }
             // A review takes the width: its files at its left, its changes beside them.
-            Some(OpenTab::Review(tab)) => {
+            OpenTab::Review(tab) => {
                 let key = &tab.key;
                 if let Some(source) = self.source(key) {
                     head = head.part(SourceMark::new("head-source", source), key.path().to_owned());
@@ -1697,40 +1723,16 @@ impl Shell {
                     .child(tab.page.clone())
             }
             // A settings page lays itself out: it takes the width, no margin.
-            Some(OpenTab::Settings(tab)) => Document::new("document", tab.name(self.settings.read(cx)))
+            OpenTab::Settings(tab) => Document::new("document", tab.name(self.settings.read(cx)))
                 .wide(true)
                 .child(tab.view().clone()),
-            // Nothing open: what to do instead.
-            None => {
-                let start = cx.listener(|shell, _: &ClickEvent, window, cx| shell.new_session(window, cx));
-                Document::new("document", text("center.label")).child(
-                    Empty::new("center-none", IconName::Inbox, text("center.none.title"))
-                        .description(text("center.none.description"))
-                        .action(
-                            Button::new("center-none-start", text("center.none.start"))
-                                .leading_icon(IconName::Plus)
-                                .on_click(start),
-                        ),
-                )
-            }
         };
         // Its session's agent, folder, state and actions, after where its item lives, as the
         // frame's mockups show them.
-        if let Some(conversation) = self.tabs.active().and_then(OpenTab::conversation) {
+        if let Some(conversation) = active.conversation() {
             head = conversation.panel.update(cx, |panel, cx| panel.head(head, cx));
         }
-        div()
-            .id("center")
-            .test_support()
-            .role(Role::Main)
-            .aria_label(text("center.label"))
-            .size_full()
-            // No tabs, no head: nor its rule.
-            .child(if self.tabs.is_empty() {
-                document
-            } else {
-                document.head(head)
-            })
+        document.head(head)
     }
 
     /// What view `id` is called, as listed.

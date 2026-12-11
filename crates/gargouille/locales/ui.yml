@@ -334,8 +334,6 @@ center.none.title:
   en: Nothing open
 center.none.description:
   en: Open an item from the Inbox or a view, or start a session with an agent.
-center.none.start:
-  en: New session
 details.linked:
   en: Linked
 details.linked.none:

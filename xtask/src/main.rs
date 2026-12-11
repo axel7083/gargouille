@@ -57,13 +57,13 @@ commands:
   check-docs
   check-deps
   check-ui
-  visual [--container] [--shard k/n] [cargo test arguments]
+  visual [--container] [--shard k/n] [cargo test arguments] | visual --prune
   flatpak
   flatpak-repo pull | add | bundle | verify | site …
   package [--profile P] [--features F] [--formats F]
   smoke [cargo build arguments | --packaged [--profile P] [--features F]]
   update-e2e
-  bless [--container | --from-run <CI run id>]
+  bless [--container [story filters] | --from-run <CI run id>]
   release install-packager | check-package | sign | verify | manifest …
   set-version <version> <date>
   record-agent --out <file> --scenario <name> [--folder <dir>] [--resume <session id>] -- <agent command> [args]";
@@ -75,6 +75,7 @@ fn main() -> ExitCode {
         ["check-docs"] => check_docs(),
         ["check-deps"] => check_deps(),
         ["check-ui"] => workspace_root().and_then(|root| ui_check::check_ui(&root)),
+        ["visual", "--prune"] => visual::prune_target_volumes(),
         ["visual", args @ ..] if args.contains(&"--container") => {
             let args: Vec<&str> = args.iter().copied().filter(|arg| *arg != "--container").collect();
             visual::visual_in_container(&args)
@@ -89,7 +90,7 @@ fn main() -> ExitCode {
         ["smoke", args @ ..] => smoke::smoke(args),
         ["update-e2e"] => update_e2e::update_e2e(),
         ["bless"] => visual::bless(None),
-        ["bless", "--container"] => visual::bless_in_container(),
+        ["bless", "--container", filters @ ..] => visual::bless_in_container(filters),
         ["bless", "--from-run", run] => visual::bless(Some(run)),
         ["set-version", version, date] => version::set_version(version, date),
         ["record-agent", args @ ..] => record_agent::record_agent(args),

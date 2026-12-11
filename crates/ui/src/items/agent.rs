@@ -138,6 +138,16 @@ impl Brief {
         }
     }
 
+    /// A brief being written: a [`PendingBrief`], the placeholder its card shows until the
+    /// agent answers.
+    pub fn pending(id: impl Into<ElementId>, label: impl Into<SharedString>) -> PendingBrief {
+        PendingBrief {
+            style: StyleRefinement::default(),
+            id: id.into(),
+            label: label.into(),
+        }
+    }
+
     /// Who may see it and who wrote it, at its foot ("Only visible to you · written by
     /// claude/haiku").
     #[must_use]
@@ -203,8 +213,7 @@ impl RenderOnce for Brief {
     fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
-        let surfaces = cx.surfaces();
-        let accent = surfaces.agent_border;
+        let accent = cx.surfaces().agent_border;
         let has_actions = !self.actions.is_empty();
         let actions = self
             .actions
@@ -223,19 +232,10 @@ impl RenderOnce for Brief {
                     None => button,
                 }
             });
-        (div()
-            .id(self.id.clone())
+        (card(self.id.clone(), cx)
             .test_support()
             .role(Role::Article)
             .aria_label(self.headline.clone())
-            .flex()
-            .flex_col()
-            .gap(Space::Sm)
-            .p(Space::Md)
-            .rounded(Radius::Lg.get(cx))
-            .bg(surfaces.agent)
-            .border_1()
-            .border_color(accent)
             .child(
                 div()
                     .flex()
@@ -274,6 +274,64 @@ impl RenderOnce for Brief {
 }
 
 impl Styled for Brief {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+/// The card a brief is written on, and its placeholder too: in the agent's colours.
+fn card(id: ElementId, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let surfaces = cx.surfaces();
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .gap(Space::Sm)
+        .p(Space::Md)
+        .rounded(Radius::Lg.get(cx))
+        .bg(surfaces.agent)
+        .border_1()
+        .border_color(surfaces.agent_border)
+}
+
+/// A brief being written, made with [`Brief::pending`]: the brief's card saying its label
+/// ("Writing the brief…") over two lines still loading, about as tall as a short brief, with no
+/// actions. A `Status` named by its label; its lines stay still with reduced motion.
+#[derive(Debug, IntoElement)]
+pub struct PendingBrief {
+    style: StyleRefinement,
+    id: ElementId,
+    label: SharedString,
+}
+
+impl RenderOnce for PendingBrief {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let accent = cx.surfaces().agent_border;
+        let id = self.id;
+        (card(id.clone(), cx)
+            .test_support()
+            .role(Role::Status)
+            .aria_label(self.label.clone())
+            // Its first line where the brief's is: the agent's mark, then what is happening.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xs)
+                    .child(Icon::new(IconName::Sparkles).text_color(accent))
+                    .child(Label::secondary(self.label).id((id.clone(), "label"))),
+            )
+            .child(crate::Skeleton::text(Typography::Md).id((id.clone(), "line-1")))
+            .child(
+                div()
+                    .w(gpui_kit::relative(0.6))
+                    .child(crate::Skeleton::text(Typography::Md).id((id, "line-2"))),
+            ))
+        .refine_style(&self.style)
+    }
+}
+
+impl Styled for PendingBrief {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
     }

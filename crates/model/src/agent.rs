@@ -189,6 +189,15 @@ pub enum Update {
     PermissionRequested(PermissionRequest),
     /// The agent asks the user a question (a form); it waits until answered or closed.
     QuestionAsked(Question),
+    /// The user answered a permission request or a question: told once the answer is accepted and
+    /// before it is sent, so before [`Update::RequestClosed`] and anything the agent says after
+    /// reading it. A request closed otherwise (cancelled, withdrawn, stopped) is not answered.
+    RequestAnswered {
+        /// The request.
+        id: RequestId,
+        /// The user's answer.
+        answer: RequestAnswer,
+    },
     /// A permission request or a question is no longer waiting: the app stops showing it.
     RequestClosed {
         /// The request.
@@ -203,6 +212,15 @@ pub enum Update {
     /// Anything else (modes, which are not used; non-text content; updates of a later version…):
     /// not shown yet.
     Other,
+}
+
+/// The user's answer to a permission request or to a question.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RequestAnswer {
+    /// To a permission request.
+    Permission(PermissionAnswer),
+    /// To a question.
+    Question(QuestionAnswer),
 }
 
 /// A chunk of a message.

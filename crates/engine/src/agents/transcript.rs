@@ -57,10 +57,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use gargouille_model::Timestamp;
-use gargouille_model::agent::{
-    MessageRole, Patch, PermissionAnswer, PromptContent, QuestionAnswer, RequestId, SessionKey, SessionState, ToolCall,
-    Update,
-};
+use gargouille_model::agent::{MessageRole, Patch, PromptContent, SessionKey, SessionState, ToolCall, Update};
 use gargouille_store::{Commit, Store, TERMINAL_OUTPUT_KEPT};
 use tokio::sync::{Notify, broadcast, oneshot};
 
@@ -138,10 +135,6 @@ enum Record {
     },
     /// The user's prompt, shared with what is sent to the agent.
     UserMessage(SessionKey, Arc<[PromptContent]>, Timestamp),
-    /// The user's answer to a permission request.
-    PermissionAnswer(SessionKey, RequestId, PermissionAnswer, Timestamp),
-    /// The user's answer to a question.
-    QuestionAnswer(SessionKey, RequestId, QuestionAnswer, Timestamp),
 }
 
 impl Record {
@@ -154,9 +147,7 @@ impl Record {
             | Self::SessionMessage(session, ..)
             | Self::TerminalOutput { session, .. }
             | Self::Subagent { parent: session, .. }
-            | Self::UserMessage(session, ..)
-            | Self::PermissionAnswer(session, ..)
-            | Self::QuestionAnswer(session, ..) => *session,
+            | Self::UserMessage(session, ..) => *session,
         }
     }
 
@@ -758,14 +749,6 @@ impl Queue {
         self.send(Record::UserMessage(session, prompt, Timestamp::now()));
     }
 
-    pub(crate) fn permission_answer(&self, session: SessionKey, request: RequestId, answer: PermissionAnswer) {
-        self.send(Record::PermissionAnswer(session, request, answer, Timestamp::now()));
-    }
-
-    pub(crate) fn question_answer(&self, session: SessionKey, request: RequestId, answer: QuestionAnswer) {
-        self.send(Record::QuestionAnswer(session, request, answer, Timestamp::now()));
-    }
-
     /// Resolves once everything queued before is written (or the writer stopped), at once: it
     /// does not wait for the writer's window.
     pub(crate) async fn flush(&self) {
@@ -1052,12 +1035,6 @@ fn apply(
                 writer.append_compaction_summary(*session, id, pieces, *at)?;
             }
             Record::UserMessage(session, prompt, at) => writer.add_user_prompt(*session, prompt, *at)?,
-            Record::PermissionAnswer(session, request, answer, at) => {
-                writer.record_permission_answer(*session, *request, answer, *at)?;
-            }
-            Record::QuestionAnswer(session, request, answer, at) => {
-                writer.record_question_answer(*session, *request, answer, *at)?;
-            }
         }
     }
     Ok(())
@@ -1066,8 +1043,8 @@ fn apply(
 #[cfg(test)]
 mod tests {
     use gargouille_model::agent::{
-        Cost, Entry, MessageChunk, Patch, Plan, PlanEntry, PlanPriority, PlanStatus, SessionId, SessionState,
-        SessionStatus, SummaryContent, ToolContent, ToolKind, ToolStatus, Update,
+        Cost, Entry, MessageChunk, Patch, Plan, PlanEntry, PlanPriority, PlanStatus, RequestId, SessionId,
+        SessionState, SessionStatus, SummaryContent, ToolContent, ToolKind, ToolStatus, Update,
     };
     use gargouille_store::NewSession;
 

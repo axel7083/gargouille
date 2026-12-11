@@ -44,11 +44,11 @@ use std::path::{Path, PathBuf};
 use gargouille_model::agent::{
     BackgroundWork, CloseReason, Command, CompactionStatus, ConfigOption, Cost, Entry, Location, MAX_BLOCK_BYTES,
     MAX_PROMPT_BYTES, MessageRole, Patch, PermissionAnswer, PermissionCommand, PermissionOption, PermissionRequest,
-    Plan, PromptBlock, PromptContent, Question, QuestionAnswer, RequestId, ResourceBody, SessionAbout, SessionContent,
-    SessionId, SessionKey, SessionMessage, SessionState, SessionStatus, SessionSummary, Subagent, SubagentCapabilities,
-    SubagentState, SubagentUpdate, SummaryContent, SystemPromptSent, Terminal, TerminalCapabilities, TerminalUpdate,
-    ToolCall, ToolCallContent, ToolCapabilities, ToolContent, ToolKind, ToolStatus, Transcript, TranscriptEntry,
-    Update, Usage, Window,
+    Plan, PromptBlock, PromptContent, Question, QuestionAnswer, RequestAnswer, RequestId, ResourceBody, SessionAbout,
+    SessionContent, SessionId, SessionKey, SessionMessage, SessionState, SessionStatus, SessionSummary, Subagent,
+    SubagentCapabilities, SubagentState, SubagentUpdate, SummaryContent, SystemPromptSent, Terminal,
+    TerminalCapabilities, TerminalUpdate, ToolCall, ToolCallContent, ToolCapabilities, ToolContent, ToolKind,
+    ToolStatus, Transcript, TranscriptEntry, Update, Usage, Window,
 };
 use gargouille_model::{ItemKey, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -1195,6 +1195,10 @@ impl Writer<'_> {
             Update::Background(listed) => self.background_listed(key, listed.as_deref()),
             Update::Terminal(update) => self.terminal_patched(key, update, now),
             Update::TerminalOutput { id, data } => self.terminal_appended(key, id, 0, &[data.as_bytes()], now),
+            Update::RequestAnswered { id, answer } => match answer {
+                RequestAnswer::Permission(answer) => self.record_permission_answer(key, *id, answer, now),
+                RequestAnswer::Question(answer) => self.record_question_answer(key, *id, answer, now),
+            },
             Update::RequestClosed { id, why } => {
                 // A permission request or a question: never both.
                 if !self.patch_request(key, "permission", *id, now, |entry| close_request(entry, *why))? {
@@ -1466,6 +1470,7 @@ impl Writer<'_> {
             | Update::Notice { .. }
             | Update::PermissionRequested(_)
             | Update::QuestionAsked(_)
+            | Update::RequestAnswered { .. }
             | Update::RequestClosed { .. }
             | Update::Subagent(_)
             | Update::SessionMessage(_)

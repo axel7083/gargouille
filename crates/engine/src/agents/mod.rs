@@ -78,15 +78,8 @@ pub(crate) struct Sessions {
     generation: AtomicU64,
 }
 
-/// Each request's agent, set once it initialised (a request may arrive before), and its stored
-/// session, if any.
-type Routes = HashMap<RequestId, Route>;
-
-#[derive(Clone)]
-struct Route {
-    agent: Agent,
-    session: Option<SessionKey>,
-}
+/// Each request's agent, set once it initialised (a request may arrive before).
+type Routes = HashMap<RequestId, Agent>;
 
 type Agent = Arc<OnceLock<Weak<Connection>>>;
 
@@ -118,21 +111,16 @@ impl Sessions {
         self.lock().len()
     }
 
-    /// The agent request `id` waits on, and its stored session.
-    fn asking(&self, id: RequestId) -> Result<(Arc<Connection>, Option<SessionKey>)> {
-        let route = self
+    /// The agent request `id` waits on.
+    fn asking(&self, id: RequestId) -> Result<Arc<Connection>> {
+        let agent = self
             .requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&id)
             .cloned()
             .ok_or(Error::UnknownRequest(id))?;
-        let connection = route
-            .agent
-            .get()
-            .and_then(Weak::upgrade)
-            .ok_or(Error::UnknownRequest(id))?;
-        Ok((connection, route.session))
+        agent.get().and_then(Weak::upgrade).ok_or(Error::UnknownRequest(id))
     }
 }
 
@@ -561,10 +549,7 @@ impl Publish {
     /// Routes a request `update` asks back to its agent, and gives `update` to every listener.
     fn send(&self, session: Option<SessionKey>, update: Arc<Update>) {
         let mut routes = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
-        let route = || Route {
-            agent: Arc::clone(&self.this),
-            session,
-        };
+        let route = || Arc::clone(&self.this);
         match &*update {
             Update::PermissionRequested(request) => {
                 routes.insert(request.id, route());
@@ -1244,30 +1229,15 @@ pub(crate) async fn import(shared: &Shared, agent: String, session: AgentSession
     .await
 }
 
-/// Answers permission request `id`: the answer is written to its session's transcript once the
-/// agent's connection accepts it and before it is sent, so in order before the request's close and
-/// whatever the agent says after reading it.
+/// Answers permission request `id`: its connection tells the answer as an event, written to the
+/// transcript as everything it tells is, in order.
 pub(crate) fn answer_permission(shared: &Shared, id: RequestId, answer: PermissionAnswer) -> Result<()> {
-    let (connection, session) = shared.sessions.asking(id)?;
-    let kept = answer.clone();
-    connection.answer_permission_noting(id, answer, || {
-        if let Some(session) = session {
-            shared.transcripts.permission_answer(session, id, kept);
-        }
-    })?;
-    Ok(())
+    Ok(shared.sessions.asking(id)?.answer_permission(id, answer)?)
 }
 
-/// Answers question `id`, written as [`answer_permission`] writes its answer.
+/// Answers question `id`, as [`answer_permission`].
 pub(crate) fn answer_question(shared: &Shared, id: RequestId, answer: QuestionAnswer) -> Result<()> {
-    let (connection, session) = shared.sessions.asking(id)?;
-    let kept = answer.clone();
-    connection.answer_question_noting(id, answer, || {
-        if let Some(session) = session {
-            shared.transcripts.question_answer(session, id, kept);
-        }
-    })?;
-    Ok(())
+    Ok(shared.sessions.asking(id)?.answer_question(id, answer)?)
 }
 
 /// How many agent events the channel keeps for a listener that is behind: past them it lags

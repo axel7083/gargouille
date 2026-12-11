@@ -128,6 +128,10 @@ fn without_ids(update: Update) -> Update {
             Update::QuestionAsked(question)
         }
         Update::RequestClosed { why, .. } => Update::RequestClosed { id: RequestId(0), why },
+        Update::RequestAnswered { answer, .. } => Update::RequestAnswered {
+            id: RequestId(0),
+            answer,
+        },
         update => update,
     }
 }
@@ -159,7 +163,12 @@ async fn a_recorded_session_replays_with_the_same_updates() {
     let _ = std::fs::remove_file(&file);
 
     assert!(live.len() > 10, "{live:?}");
-    for asked in ["PermissionRequested", "QuestionAsked", "RequestClosed"] {
+    for asked in [
+        "PermissionRequested",
+        "QuestionAsked",
+        "RequestAnswered",
+        "RequestClosed",
+    ] {
         assert!(format!("{live:?}").contains(asked), "{asked} in {live:?}");
     }
     assert_eq!(replayed, live);

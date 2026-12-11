@@ -227,6 +227,28 @@ fn the_answer_to_a_permission_request_is_kept_in_the_transcript() {
     };
     block_on(engine.answer_permission(request.id, PermissionAnswer::Selected("allow-always".into()))).unwrap();
     block_on(turn).unwrap();
+    // The answer goes the way of everything the agent tells, before the request's close and the
+    // agent's reply to it: written in that order.
+    let mut told = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        match &*event.update {
+            Update::RequestAnswered { id, answer } if *id == request.id => told.push(format!("answered {answer:?}")),
+            Update::RequestClosed { id, why } if *id == request.id => told.push(format!("closed {why:?}")),
+            Update::Message(chunk) if chunk.role == gargouille_model::agent::MessageRole::Agent => {
+                told.push("said".into());
+            }
+            _ => {}
+        }
+    }
+    told.dedup();
+    assert_eq!(
+        told,
+        [
+            r#"answered Permission(Selected("allow-always"))"#,
+            "closed Answered",
+            "said"
+        ]
+    );
 
     let entries: Vec<Entry> = transcript(&engine, key)
         .entries

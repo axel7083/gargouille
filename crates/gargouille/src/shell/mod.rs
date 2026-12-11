@@ -935,15 +935,7 @@ impl Shell {
 
     /// Shows in item `key`'s tab the latest session about it, when it shows none.
     fn show_latest(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
-        let latest = self
-            .bridge
-            .read(cx)
-            .sessions()
-            .read(cx)
-            .rows()
-            .iter()
-            .find(|row| row.about.as_ref() == Some(key))
-            .map(|row| row.key);
+        let latest = self.bridge.read(cx).sessions().read(cx).latest_about(key);
         let Some(latest) = latest else { return };
         let free = self.item_tab(key).is_some_and(|tab| tab.conversation.is_none());
         if free {
@@ -980,43 +972,54 @@ impl Shell {
     /// the user left out are not.
     fn reads(tab: &ItemTab, cx: &App) -> Vec<ItemKey> {
         let linked = tab.model.read(cx).view().map_or_default(crate::item::links);
-        std::iter::once(tab.key.clone())
-            .chain(linked.into_iter().map(|(key, _)| key))
-            .filter(|key| !tab.start.left_out.contains(key))
-            .fold(Vec::new(), |mut keys, key| {
-                if !keys.contains(&key) {
-                    keys.push(key);
-                }
-                keys
-            })
+        reads_of(&tab.key, linked, &tab.start.left_out)
     }
 
-    /// Sends `prompt`, the first message, in item `key`'s conversation, with the items the agent
-    /// reads (and those it mentions): links to their pages, and the items themselves when the
-    /// agent takes them ([`Engine::item_context`](gargouille_engine::Engine::item_context)); the
-    /// start's field is emptied.
-    fn send_written(&mut self, key: &ItemKey, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
-        let engine = Arc::clone(self.bridge.read(cx).engine());
-        let Some(tab) = self.item_tab(key) else { return };
-        if tab.conversation.is_none() {
-            return;
+    /// The items a first message about item `key` gives the agent: those its tab says it reads
+    /// ([`Shell::reads`]), or, its tab closed, the item and the items it links.
+    fn first_items(&self, key: &ItemKey, cx: &App) -> Vec<ItemKey> {
+        let tab = self.tabs.iter().find_map(|tab| match tab {
+            OpenTab::Item(tab) if &tab.key == key => Some(tab.as_ref()),
+            _ => None,
+        });
+        if let Some(tab) = tab {
+            return Self::reads(tab, cx);
         }
-        let input = tab.start.composer.read(cx).input().clone();
-        input.update(cx, |input, cx| input.set_value("", window, cx));
-        let Some(tab) = self.item_tab(key) else { return };
-        let Some(conversation) = tab.conversation.as_ref() else {
+        let model = self.bridge.read(cx).item_model(key);
+        let linked = model.map_or_default(|model| model.read(cx).view().map_or_default(crate::item::links));
+        reads_of(key, linked, &[])
+    }
+
+    /// Sends `prompt`, the first message of session `session` about item `key`, in the tab
+    /// showing the session, with the items the agent reads ([`Shell::first_items`], and those it
+    /// mentions): links to their pages, and the items themselves when the agent takes them
+    /// ([`Engine::item_context`](gargouille_engine::Engine::item_context)); the item's start
+    /// field, where it was written, is emptied.
+    fn send_written(
+        &mut self,
+        session: SessionKey,
+        key: &ItemKey,
+        prompt: Prompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.session_panel(session).cloned() else {
+            tracing::warn!(%session, "no tab shows the session its first message goes to");
             return;
         };
-        let mut items = Self::reads(tab, cx);
+        if let Some(tab) = self.item_tab(key) {
+            let input = tab.start.composer.read(cx).input().clone();
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        let mut items = self.first_items(key, cx);
         for item in &prompt.items {
             if !items.contains(item) {
                 items.push(item.clone());
             }
         }
-        let (panel, session) = (conversation.panel.clone(), conversation.key);
         // Each item's page, and the item itself when the agent takes embedded context; the panel
         // holds the message (and what is written meanwhile) until they are read.
-        let context = engine.item_context(session, items);
+        let context = Arc::clone(self.bridge.read(cx).engine()).item_context(session, items);
         panel.update(cx, |panel, cx| panel.send_first(prompt.text, context, cx));
     }
 
@@ -1031,7 +1034,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match (first, item) {
-            (First::Written(prompt), Some(item)) => self.send_written(item, prompt, window, cx),
+            (First::Written(prompt), Some(item)) => self.send_written(session, item, prompt, window, cx),
             (First::Written(_), None) => tracing::warn!("a first message written about no item"),
             (First::Review(review), _) => self.send_review(session, review, true, cx),
         }
@@ -1041,15 +1044,7 @@ impl Shell {
     /// per item: the latest about it), its tab brought forward; without one, the form starting
     /// one about the item opens (the default agent chosen), and they go once it started.
     pub fn send_to_agent(&mut self, review: SendToAgent, window: &mut Window, cx: &mut Context<Self>) {
-        let latest = self
-            .bridge
-            .read(cx)
-            .sessions()
-            .read(cx)
-            .rows()
-            .iter()
-            .find(|row| row.about.as_ref() == Some(&review.item))
-            .map(|row| row.key);
+        let latest = self.bridge.read(cx).sessions().read(cx).latest_about(&review.item);
         if let Some(session) = latest {
             self.show_session(session, window, cx);
             self.send_review(session, review, false, cx);
@@ -1059,15 +1054,16 @@ impl Shell {
         }
     }
 
-    /// Sends `review`'s comments to session `session`'s agent, through its tab's panel, with the
-    /// item itself (as a first message about it gives it) when `with_item`.
+    /// Sends `review`'s comments to session `session`'s agent, through its tab's panel (as its
+    /// composer would: once a prompt may go), with the items a first message gives
+    /// ([`Shell::first_items`]) when `with_item`.
     fn send_review(&mut self, session: SessionKey, review: SendToAgent, with_item: bool, cx: &mut Context<Self>) {
         let Some(panel) = self.session_panel(session).cloned() else {
             tracing::warn!(%session, "no tab shows the session the review comments go to");
             return;
         };
         let engine = Arc::clone(self.bridge.read(cx).engine());
-        let item = with_item.then(|| engine.item_context(session, vec![review.item.clone()]));
+        let item = with_item.then(|| engine.item_context(session, self.first_items(&review.item, cx)));
         let prompt = engine.review_prompt(session, review.item, review.comments, review.files);
         panel.update(cx, |panel, cx| {
             panel.send_when_ready(
@@ -1075,7 +1071,7 @@ impl Shell {
                     let mut blocks = prompt.await?;
                     if let Some(item) = item {
                         blocks.extend(item.await.unwrap_or_else(|error| {
-                            tracing::warn!("the review comments go without their item: {error}");
+                            tracing::warn!("the review comments go without their items: {error}");
                             Vec::new()
                         }));
                     }
@@ -1114,14 +1110,14 @@ impl Shell {
                 .find(|row| row.key == key)
                 .and_then(|row| row.about.clone());
             about.filter(|item| {
-                let latest = sessions.rows().iter().find(|row| row.about.as_ref() == Some(item));
+                let latest = sessions.latest_about(item);
                 let showing = self.tabs.iter().find_map(|tab| match tab {
                     OpenTab::Item(tab) if &tab.key == item => Some(tab.conversation.as_ref().map(|shown| shown.key)),
                     _ => None,
                 });
                 match showing {
                     Some(showing) => showing.is_none(),
-                    None => latest.is_some_and(|latest| latest.key == key),
+                    None => latest == Some(key),
                 }
             })
         };
@@ -2134,6 +2130,19 @@ struct Shown<'a> {
     /// Its conversation, whose links and details the margin shows.
     conversation: Option<&'a Conversation>,
     page: &'a Page,
+}
+
+/// Item `key`, then the items it links (`linked`), but those `left_out`, each once.
+fn reads_of(key: &ItemKey, linked: Vec<(ItemKey, SharedString)>, left_out: &[ItemKey]) -> Vec<ItemKey> {
+    std::iter::once(key.clone())
+        .chain(linked.into_iter().map(|(key, _)| key))
+        .filter(|key| !left_out.contains(key))
+        .fold(Vec::new(), |mut keys, key| {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+            keys
+        })
 }
 
 impl Render for Shell {

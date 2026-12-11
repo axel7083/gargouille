@@ -1641,7 +1641,11 @@ session.background.other_detail:
 session.waiting:
   en: "%{agent} waits for your answer above"
 session.preparing:
-  en: Reading the items for your first message…
+  en: Preparing your message…
+session.queued:
+  en: Your message goes once the agent is ready…
+session.already_waiting:
+  en: A message already waits to go to the agent; send this one once it went.
 session.detached:
   en: This session is detached from its agent. Resume it to write.
 session.closed:
@@ -2105,7 +2109,7 @@ review.diff.comment_file.tooltip:
 review.cancel:
   en: Cancel
 review.send.button:
-  en: Send to agent
+  en: Send to agent…
 review.send.title:
   en: Send comments to the agent
 review.send.description:
@@ -2115,7 +2119,7 @@ review.send.comments:
 review.send.all:
   en: All unresolved
 review.send.thread:
-  en: "%{file}, %{at} · %{author}: %{text}"
+  en: "%{path}, %{at} · %{author}: %{text}"
 review.send.resolved:
   en: "%{comment} (resolved)"
 review.send.none:

@@ -42,22 +42,22 @@ const MIN_ITEM_BYTES: usize = 1024;
 const MAX_DESCRIPTION_BYTES: usize = 8 * 1024;
 
 /// How many of the most recent comments are given.
-const MAX_COMMENTS: usize = 10;
+pub(crate) const MAX_COMMENTS: usize = 10;
 
 /// The most of a comment given (2 KiB).
-const MAX_COMMENT_BYTES: usize = 2 * 1024;
+pub(crate) const MAX_COMMENT_BYTES: usize = 2 * 1024;
 
 /// The most of a review's summary given (1 KiB).
 const MAX_REVIEW_BYTES: usize = 1024;
 
 /// The most of a title, the fields, the labels or the failing checks given (each).
-const MAX_SHORT_BYTES: usize = 2 * 1024;
+pub(crate) const MAX_SHORT_BYTES: usize = 2 * 1024;
 
 /// The most of a name (an author, a reviewer) given, in a fence's attribute.
 const MAX_NAME_BYTES: usize = 100;
 
 /// What is kept free at the end of an item's text for saying what was left out.
-const NOTE_BYTES: usize = 120;
+pub(crate) const NOTE_BYTES: usize = 120;
 
 /// The blocks giving session `session`'s agent `items`, in order: for each item stored with a web
 /// page ([`is_web_url`]), a link to it, then, when the agent takes embedded context and room is

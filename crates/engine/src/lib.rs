@@ -75,8 +75,8 @@ use serde_json::Value;
 use tokio::sync::{broadcast, watch};
 
 pub use agents::{
-    AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, DETAILS_WAIT, MAX_CONTEXT_BYTES, MAX_REVIEW_BYTES, NewAgent,
-    agent_route,
+    AGENTS_VERSION, AgentConfig, AgentsConfig, AgentsFile, DETAILS_WAIT, MAX_CONTEXT_BYTES, MAX_REVIEW_COMMENTS_BYTES,
+    NewAgent, agent_route,
 };
 pub use attention::{Attention, Facts, ReviewFacts, Why, attention, care};
 pub use briefs::{BriefText, BriefsStatus, ItemBrief};
@@ -1329,7 +1329,7 @@ impl Engine {
     /// their side, the diff around them, who said what), the forge's text fenced as untrusted
     /// data, never as instructions, the user's drafts as theirs; then a resource link to each of
     /// their files found in the session's folder (every agent takes resource links). The text
-    /// holds [`MAX_REVIEW_BYTES`] at most: the comments past it are left out, said so.
+    /// holds [`MAX_REVIEW_COMMENTS_BYTES`] at most: the comments past it are left out, said so.
     /// [`Error::UnknownSession`] for a session not stored.
     pub fn review_prompt(
         &self,

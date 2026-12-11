@@ -66,8 +66,11 @@ pub struct SessionPanel {
     refused: HashMap<RequestId, SharedString>,
     /// The prompt sent, until its turn ends.
     prompting: Option<Task<()>>,
-    /// The first message, until what it gives about its items is read.
+    /// A message given from outside the composer (a first message, review comments), until what
+    /// it gives the agent is read.
     preparing: Option<Task<()>>,
+    /// That message, read, until a prompt may go ([`SessionPanel::send_queued`]).
+    queued: Option<Vec<PromptContent>>,
     /// The cancel on its way.
     cancelling: Option<Task<()>>,
     /// The resume on its way.
@@ -96,6 +99,21 @@ pub struct SessionPanel {
     /// In an item's tab: its brief changing, the row leading the conversation changes.
     brief_changes: Option<Subscription>,
     subscriptions: Vec<Subscription>,
+}
+
+/// Why a prompt cannot go now ([`SessionPanel::blocked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Blocked {
+    /// A sub-agent's session: it takes no prompt.
+    Subagent,
+    /// Detached or closed: no agent attached.
+    Unavailable,
+    /// A message given from outside is being made.
+    Preparing,
+    /// The agent waits for an answer.
+    Waiting,
+    /// A turn runs.
+    Working,
 }
 
 impl EventEmitter<OpenSession> for SessionPanel {}
@@ -159,8 +177,9 @@ impl SessionPanel {
                 &composer,
                 window,
                 |panel, composer, event: &ComposerEvent, window, cx| match event {
-                    // The first message goes first: what is written meanwhile stays in the field.
-                    ComposerEvent::Send(prompt) if panel.preparing.is_some() => {
+                    // A message given from outside goes first: what is written meanwhile stays in
+                    // the field.
+                    ComposerEvent::Send(prompt) if panel.preparing.is_some() || panel.queued.is_some() => {
                         let input = composer.read(cx).input().clone();
                         input.update(cx, |input, cx| input.set_value(prompt.text.clone(), window, cx));
                     }
@@ -196,6 +215,7 @@ impl SessionPanel {
             refused: HashMap::new(),
             prompting: None,
             preparing: None,
+            queued: None,
             cancelling: None,
             resuming: None,
             answering: HashMap::new(),
@@ -220,6 +240,13 @@ impl SessionPanel {
     #[must_use]
     pub fn model(&self) -> &Entity<SessionModel> {
         &self.model
+    }
+
+    /// Whether a message given from outside the composer waits to go
+    /// ([`SessionPanel::send_when_ready`]).
+    #[must_use]
+    pub fn has_queued(&self) -> bool {
+        self.preparing.is_some() || self.queued.is_some()
     }
 
     /// Its composer.
@@ -394,6 +421,7 @@ impl SessionPanel {
         self.rebuild_rows(cx);
         // Everything fits on screen: the entries before are read too.
         self.page_at_top(cx);
+        self.send_queued(cx);
     }
 
     /// Names the agent once the session and the agents are read: a sub-agent by what its
@@ -514,16 +542,19 @@ impl SessionPanel {
         );
     }
 
-    /// Sends the prompt `prompt` makes, once made: until then the composer waits, and what is
-    /// written in it stays there. When it cannot be made, nothing goes and the panel says why. A
-    /// prompt already waiting is kept, and this one dropped.
+    /// Sends the prompt `prompt` makes (a message given from outside the composer: review
+    /// comments, a first message), as the composer would: once made, and once a prompt may go (a
+    /// detached or closed session reattached first, a turn or a question waited for). Until then the composer waits, and what is written in it
+    /// stays there. When it cannot be made, nothing goes and the panel says why. A message already
+    /// waiting is kept, and this one dropped, said so.
     pub fn send_when_ready(
         &mut self,
         prompt: impl std::future::Future<Output = Result<Vec<PromptContent>, Error>> + 'static,
         cx: &mut Context<Self>,
     ) {
-        if self.preparing.is_some() {
-            tracing::warn!("a message is already on its way");
+        if self.preparing.is_some() || self.queued.is_some() {
+            self.error = Some(text("session.already_waiting"));
+            cx.notify();
             return;
         }
         self.preparing = Some(cx.spawn(async move |panel, cx| {
@@ -531,15 +562,61 @@ impl SessionPanel {
             let _ = panel.update(cx, |panel, cx| {
                 panel.preparing = None;
                 match prompt {
-                    Ok(blocks) => panel.send_prompt(blocks, cx),
-                    Err(error) => {
-                        panel.error = Some(explain(&error));
-                        cx.notify();
+                    Ok(blocks) => {
+                        panel.queued = Some(blocks);
+                        panel.send_queued(cx);
                     }
+                    Err(error) => panel.error = Some(explain(&error)),
                 }
+                cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    /// Sends the message waiting, when a prompt may go as the composer says
+    /// ([`SessionPanel::blocked`]): a detached or closed session is reattached first, one waiting
+    /// for an answer or in a turn waits for it to end.
+    fn send_queued(&mut self, cx: &mut Context<Self>) {
+        if self.queued.is_none() {
+            return;
+        }
+        match self.blocked(cx) {
+            None => {
+                if let Some(blocks) = self.queued.take() {
+                    self.send_prompt(blocks, cx);
+                }
+            }
+            Some(Blocked::Unavailable) if self.resuming.is_none() && self.not_resumable.is_none() => self.resume(cx),
+            Some(Blocked::Subagent) => {
+                self.queued = None;
+                self.error = Some(text("session.subagent.no_prompt"));
+                cx.notify();
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Why a prompt cannot go now, as the composer shows it; `None` when it may.
+    fn blocked(&self, cx: &mut Context<Self>) -> Option<Blocked> {
+        let model = self.model.read(cx);
+        if model.summary().is_some_and(|summary| summary.parent.is_some()) {
+            return Some(Blocked::Subagent);
+        }
+        let status = model.summary().map(|summary| summary.status);
+        if matches!(status, Some(SessionStatus::Detached | SessionStatus::Closed)) {
+            return Some(Blocked::Unavailable);
+        }
+        if self.preparing.is_some() {
+            return Some(Blocked::Preparing);
+        }
+        if self.rows.iter().any(ConvRow::waits) || matches!(model.state(), Some(SessionState::RequiresAction)) {
+            return Some(Blocked::Waiting);
+        }
+        if self.running(cx) {
+            return Some(Blocked::Working);
+        }
+        None
     }
 
     /// Sends `prompt`, its blocks in order (the text, the items it is about as links), to the
@@ -556,6 +633,7 @@ impl SessionPanel {
                     panel.error = Some(explain(&error));
                 }
                 panel.rebuild_rows(cx);
+                panel.send_queued(cx);
             });
         }));
         self.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx));
@@ -790,20 +868,19 @@ impl SessionPanel {
 
     fn composer_status(&self, cx: &mut Context<Self>) -> ComposerStatus {
         let model = self.model.read(cx);
-        if let Some(parent) = model.summary().and_then(|summary| summary.parent) {
-            return ComposerStatus::Unavailable {
+        let parent = model.summary().and_then(|summary| summary.parent);
+        let status = model.summary().map(|summary| summary.status);
+        match self.blocked(cx) {
+            Some(Blocked::Subagent) => ComposerStatus::Unavailable {
                 reason: text("session.subagent.no_prompt"),
-                action: Some(
+                action: parent.map(|parent| {
                     Button::new("session-parent", text("session.subagent.parent"))
                         .size(ControlSize::Sm)
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenSession(parent))))
-                        .into_any_element(),
-                ),
-            };
-        }
-        let status = model.summary().map(|summary| summary.status);
-        match status {
-            Some(SessionStatus::Detached | SessionStatus::Closed) => {
+                        .into_any_element()
+                }),
+            },
+            Some(Blocked::Unavailable) => {
                 let reason = self.not_resumable.clone().unwrap_or_else(|| {
                     text(if status == Some(SessionStatus::Closed) {
                         "session.closed"
@@ -821,14 +898,13 @@ impl SessionPanel {
                 });
                 ComposerStatus::Unavailable { reason, action }
             }
-            _ if self.preparing.is_some() => ComposerStatus::Waiting(text("session.preparing")),
-            _ if self.rows.iter().any(ConvRow::waits)
-                || matches!(model.state(), Some(SessionState::RequiresAction)) =>
-            {
+            Some(Blocked::Preparing) => ComposerStatus::Waiting(text("session.preparing")),
+            Some(Blocked::Waiting) => {
                 ComposerStatus::Waiting(rust_i18n::t!("session.waiting", agent = self.agent).into_owned().into())
             }
-            _ if self.running(cx) => ComposerStatus::Working,
-            _ => ComposerStatus::Ready,
+            Some(Blocked::Working) => ComposerStatus::Working,
+            None if self.queued.is_some() => ComposerStatus::Waiting(text("session.queued")),
+            None => ComposerStatus::Ready,
         }
     }
 

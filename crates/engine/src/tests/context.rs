@@ -382,7 +382,7 @@ fn review_comments_reach_the_agent_cited_fenced_with_links_to_their_files() {
     let text = first[0]["text"].as_str().unwrap();
     for said in [
         "acme/widget#1",
-        "`src/lib.rs`, line 2 (new side: after the change)",
+        "## Comment 1: line 2 (new side: after the change), in the file",
         "+fn b() -> u8 { 1 }",
         "author=\"person1\"",
         "Why `u8`?",

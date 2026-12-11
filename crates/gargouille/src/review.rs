@@ -61,6 +61,15 @@ enum Picked {
     Draft(i64),
 }
 
+/// What "Send to agent" picked.
+#[derive(Debug, Default)]
+struct Sending {
+    /// The comments picked: kept once sent, to send again when sending failed.
+    picked: HashSet<Picked>,
+    /// It was asked to send nothing: it says to pick a comment.
+    nothing: bool,
+}
+
 /// A comment that can be sent to the agent: what it is, whether it is resolved (a draft is not),
 /// and how the list names it.
 struct Pickable {
@@ -107,8 +116,8 @@ pub struct ReviewPage {
     next_write: u64,
     /// How the last write went, when it failed.
     said: Option<SharedString>,
-    /// The comments picked to send to the agent, while "Send to agent" is open.
-    picked: HashSet<Picked>,
+    /// What "Send to agent" picked.
+    sending: Sending,
     _model: Subscription,
     _tree: Subscription,
     /// Puts the change in the order of the files at the left when they are shown otherwise.
@@ -186,7 +195,7 @@ impl ReviewPage {
             writes: HashMap::new(),
             next_write: 0,
             said: None,
-            picked: HashSet::new(),
+            sending: Sending::default(),
             _model: observe,
             _tree: heard,
             _tree_mode: tree_mode,
@@ -534,15 +543,22 @@ impl ReviewPage {
         pickable
     }
 
-    /// Opens "Send to agent": the threads and drafts to pick, every unresolved one picked to
-    /// start with; sending closes it and gives the shell those picked.
+    /// Opens "Send to agent": the threads and drafts to pick, those picked last time still picked
+    /// (sending failed, or more to send), else every unresolved one; sending closes it and gives
+    /// the shell those picked.
     fn open_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.picked = self
-            .pickable(cx)
-            .into_iter()
-            .filter(|pickable| !pickable.resolved)
-            .map(|pickable| pickable.picked)
-            .collect();
+        let pickable = self.pickable(cx);
+        self.sending
+            .picked
+            .retain(|picked| pickable.iter().any(|pickable| &pickable.picked == picked));
+        if self.sending.picked.is_empty() {
+            self.sending.picked = pickable
+                .into_iter()
+                .filter(|pickable| !pickable.resolved)
+                .map(|pickable| pickable.picked)
+                .collect();
+        }
+        self.sending.nothing = false;
         let page = cx.entity().downgrade();
         open_dialog(window, cx, move |_, _| {
             let (body, send) = (page.clone(), page.clone());
@@ -551,11 +567,18 @@ impl ReviewPage {
                 .body(move |_, cx| send_form(&body, cx))
                 .action(text("review.cancel"), false, |_, _, _| {})
                 .checked_action(text("review.send.send"), true, move |_, window, cx| {
-                    let picked = send.upgrade().is_some_and(|page| !page.read(cx).picked.is_empty());
+                    let picked = send
+                        .upgrade()
+                        .is_some_and(|page| !page.read(cx).sending.picked.is_empty());
                     if picked {
                         // The dialog closes before the shell opens what it opens (a session's form).
                         close_dialog(window, cx);
                         let _ = send.update(cx, |page, cx| page.send(cx));
+                    } else {
+                        let _ = send.update(cx, |page, cx| {
+                            page.sending.nothing = true;
+                            cx.notify();
+                        });
                     }
                     false
                 })
@@ -564,17 +587,19 @@ impl ReviewPage {
 
     /// Picks comment `picked`, or leaves it out.
     fn pick(&mut self, picked: Picked, on: bool, cx: &mut Context<Self>) {
+        self.sending.nothing = false;
         if on {
-            self.picked.insert(picked);
+            self.sending.picked.insert(picked);
         } else {
-            self.picked.remove(&picked);
+            self.sending.picked.remove(&picked);
         }
         cx.notify();
     }
 
     /// Picks every unresolved comment, or none.
     fn pick_unresolved(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.picked = if on {
+        self.sending.nothing = false;
+        self.sending.picked = if on {
             self.pickable(cx)
                 .into_iter()
                 .filter(|pickable| !pickable.resolved)
@@ -588,7 +613,7 @@ impl ReviewPage {
 
     /// Gives the shell the comments picked, with the files they are on.
     fn send(&mut self, cx: &mut Context<Self>) {
-        let picked = std::mem::take(&mut self.picked);
+        let picked = &self.sending.picked;
         let Some(files) = &self.shown else { return };
         let threads = files
             .changes
@@ -852,12 +877,13 @@ impl ReviewPage {
     }
 }
 
-/// How "Send to agent" names a comment: where it is, who started it, how it starts.
+/// How "Send to agent" names a comment: where it is (its path: two files may share a name), who
+/// started it, how it starts.
 fn pickable_label(path: &str, side: Side, start: Option<u32>, line: Option<u32>, author: &str, body: &str) -> String {
     let text = body.lines().next().unwrap_or_default();
     rust_i18n::t!(
         "review.send.thread",
-        file = file_name(path),
+        path = path,
         at = lines_said(side, start, line),
         author = author,
         text = text
@@ -877,14 +903,22 @@ fn send_form(page: &WeakEntity<ReviewPage>, cx: &mut App) -> AnyElement {
         .filter(|pickable| !pickable.resolved)
         .map(|pickable| &pickable.picked)
         .collect();
-    let all = !unresolved.is_empty() && unresolved.iter().all(|picked| state.picked.contains(*picked));
+    let picked = unresolved
+        .iter()
+        .filter(|picked| state.sending.picked.contains(**picked))
+        .count();
     let toggle_all = page.clone();
-    let all = Checkbox::new("review-send-all", text("review.send.all"))
-        .checked(all)
-        .disabled(unresolved.is_empty())
-        .on_change(move |on, _, cx| {
-            let _ = toggle_all.update(cx, |page, cx| page.pick_unresolved(*on, cx));
-        });
+    let all = Checkbox::new("review-send-all", text("review.send.all"));
+    // All of them, none, or some.
+    let all = match picked {
+        0 => all.checked(false),
+        some if some == unresolved.len() => all.checked(true),
+        _ => all.indeterminate(),
+    }
+    .disabled(unresolved.is_empty())
+    .on_change(move |on, _, cx| {
+        let _ = toggle_all.update(cx, |page, cx| page.pick_unresolved(*on, cx));
+    });
     let rows = pickable.into_iter().map(|pickable| {
         let id = match &pickable.picked {
             Picked::Thread(id) => format!("review-send-thread-{id}"),
@@ -892,7 +926,7 @@ fn send_form(page: &WeakEntity<ReviewPage>, cx: &mut App) -> AnyElement {
         };
         let (page, choice) = (page.clone(), pickable.picked.clone());
         Checkbox::new(ElementId::Name(id.into()), pickable.label)
-            .checked(state.picked.contains(&pickable.picked))
+            .checked(state.sending.picked.contains(&pickable.picked))
             .on_change(move |on, _, cx| {
                 let _ = page.update(cx, |page, cx| page.pick(choice.clone(), *on, cx));
             })
@@ -907,7 +941,7 @@ fn send_form(page: &WeakEntity<ReviewPage>, cx: &mut App) -> AnyElement {
         .child(all)
         .child(Separator::horizontal())
         .children(rows);
-    let none = state.picked.is_empty();
+    let none = state.sending.picked.is_empty() && state.sending.nothing;
     Form::new("review-send-form", text("review.send.title"))
         .field(
             Field::new("review-send-comments", text("review.send.comments"))

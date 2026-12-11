@@ -62,7 +62,7 @@ pub use config::{AGENTS_VERSION, AgentConfig, AgentsConfig};
 pub(crate) use context::item_context;
 pub use context::{DETAILS_WAIT, MAX_CONTEXT_BYTES};
 pub use file::{AgentsFile, NewAgent};
-pub use review::MAX_REVIEW_BYTES;
+pub use review::MAX_REVIEW_COMMENTS_BYTES;
 pub use route::agent_route;
 pub(crate) use route::users as provider_users;
 pub(crate) use transcript::Queue;

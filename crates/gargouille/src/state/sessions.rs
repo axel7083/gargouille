@@ -147,6 +147,15 @@ impl SessionList {
         &self.rows
     }
 
+    /// The session of item `item`: the latest about it (one session per item).
+    #[must_use]
+    pub fn latest_about(&self, item: &ItemKey) -> Option<SessionKey> {
+        self.rows
+            .iter()
+            .find(|row| row.about.as_ref() == Some(item))
+            .map(|row| row.key)
+    }
+
     /// The session `key`, as stored.
     #[must_use]
     pub fn summary(&self, key: SessionKey) -> Option<&SessionSummary> {

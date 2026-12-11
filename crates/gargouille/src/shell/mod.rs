@@ -1700,10 +1700,19 @@ impl Shell {
             Some(OpenTab::Settings(tab)) => Document::new("document", tab.name(self.settings.read(cx)))
                 .wide(true)
                 .child(tab.view().clone()),
-            None => Document::new("document", text("center.label")).child(
-                Empty::new("center-none", IconName::Inbox, text("center.none.title"))
-                    .description(text("center.none.description")),
-            ),
+            // Nothing open: what to do instead.
+            None => {
+                let start = cx.listener(|shell, _: &ClickEvent, window, cx| shell.new_session(window, cx));
+                Document::new("document", text("center.label")).child(
+                    Empty::new("center-none", IconName::Inbox, text("center.none.title"))
+                        .description(text("center.none.description"))
+                        .action(
+                            Button::new("center-none-start", text("center.none.start"))
+                                .leading_icon(IconName::Plus)
+                                .on_click(start),
+                        ),
+                )
+            }
         };
         // Its session's agent, folder, state and actions, after where its item lives, as the
         // frame's mockups show them.
@@ -1716,7 +1725,12 @@ impl Shell {
             .role(Role::Main)
             .aria_label(text("center.label"))
             .size_full()
-            .child(document.head(head))
+            // No tabs, no head: nor its rule.
+            .child(if self.tabs.is_empty() {
+                document
+            } else {
+                document.head(head)
+            })
     }
 
     /// What view `id` is called, as listed.

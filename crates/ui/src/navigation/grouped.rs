@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
@@ -5,12 +6,14 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, Entity, FocusHandle, SharedString, Window, div};
 
 use crate::tokens::Space;
-use crate::{Collapsible, ListBox, ListOption};
+use crate::{Collapsible, ListBox, ListOption, SelectionBar};
 
 type ToggleHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 type SelectHandler = Rc<dyn Fn(&(usize, usize), &mut Window, &mut App)>;
-/// Builds a group's row at a place, given its place among the list's options and their count.
-type RowBuilder = Rc<dyn Fn(usize, (usize, usize), &mut Window, &mut App) -> AnyElement>;
+type ChooseHandler = Rc<dyn Fn(&[SharedString], &mut Window, &mut App)>;
+/// Builds a group's row at a place, given its place among the list's options and their count,
+/// and, where several can be chosen, whether it is chosen and focused ([`ListOption::choice`]).
+type RowBuilder = Rc<dyn Fn(usize, (usize, usize), Option<(bool, bool)>, &mut Window, &mut App) -> AnyElement>;
 type TrailingBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 /// What a [`GroupedList`] needs to move a selection by the keyboard.
@@ -29,6 +32,7 @@ pub struct ListGroup {
     trailing: Option<TrailingBuilder>,
     rows: usize,
     build: Option<RowBuilder>,
+    keys: Option<Rc<[SharedString]>>,
     on_toggle: Option<ToggleHandler>,
 }
 
@@ -43,6 +47,7 @@ impl ListGroup {
             trailing: None,
             rows: 0,
             build: None,
+            keys: None,
             on_toggle: None,
         }
     }
@@ -79,9 +84,23 @@ impl ListGroup {
         build: impl Fn(usize, &mut Window, &mut App) -> R + 'static,
     ) -> Self {
         self.rows = count;
-        self.build = Some(Rc::new(move |at, (position, of), window, cx| {
-            build(at, window, cx).position(position, of).into_any_element()
+        self.build = Some(Rc::new(move |at, (position, of), choice, window, cx| {
+            let row = build(at, window, cx).position(position, of);
+            match choice {
+                Some((chosen, focused)) => row.choice(chosen, focused),
+                None => row,
+            }
+            .into_any_element()
         }));
+        self
+    }
+
+    /// What each of its rows is, by place: what a multi-selection holds
+    /// ([`GroupedList::multi_select`]), the same key for the same row from one frame to the next
+    /// (an item's), so that it stays chosen as rows come, go or move.
+    #[must_use]
+    pub fn row_keys(mut self, keys: impl Into<Rc<[SharedString]>>) -> Self {
+        self.keys = Some(keys.into());
         self
     }
 
@@ -139,6 +158,8 @@ pub struct GroupedList {
     label: SharedString,
     groups: Vec<ListGroup>,
     keys: Option<Keys>,
+    multi: Option<(Rc<[SharedString]>, ChooseHandler)>,
+    bar: Option<SelectionBar>,
 }
 
 impl GroupedList {
@@ -150,6 +171,8 @@ impl GroupedList {
             label: label.into(),
             groups: Vec::new(),
             keys: None,
+            multi: None,
+            bar: None,
         }
     }
 
@@ -177,6 +200,30 @@ impl GroupedList {
         });
         self
     }
+
+    /// Lets several rows be chosen at once ([`ListBox::multi_select`], with [`keys`](Self::keys)):
+    /// `chosen` are their keys ([`ListGroup::row_keys`]), its owner's; `on_change` is given the
+    /// keys chosen once a click or a key changes them, in the list's order. A key chosen in a
+    /// folded group stays chosen; clearing clears it too. The row selected ([`keys`](Self::keys))
+    /// stays the one open, and counts as chosen while none is. While some are, the rows show
+    /// which ([`ListOption::choice`]), and the focus apart from them.
+    #[must_use]
+    pub fn multi_select(
+        mut self,
+        chosen: impl Into<Rc<[SharedString]>>,
+        on_change: impl Fn(&[SharedString], &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.multi = Some((chosen.into(), Rc::new(on_change)));
+        self
+    }
+
+    /// What to do with the rows chosen ([`GroupedList::multi_select`]): floating over its foot
+    /// while two or more are, with room under its last row to scroll it above the bar.
+    #[must_use]
+    pub fn selection_bar(mut self, bar: SelectionBar) -> Self {
+        self.bar = Some(bar);
+        self
+    }
 }
 
 /// A row of a [`GroupedList`], its groups flattened: a group's title, or one of its rows (an
@@ -187,6 +234,8 @@ enum Line {
     Title(usize),
     /// A row of a group: the group's place, the row's in it, and its place among the options.
     Row { group: usize, at: usize, option: usize },
+    /// The room under the last row for a [`SelectionBar`] over the list's foot.
+    Room,
 }
 
 /// The groups' rows, in order: each group's title, then its rows when it is open.
@@ -221,6 +270,7 @@ fn keys(lines: &[Line]) -> Rc<[u64]> {
         .map(|line| match *line {
             Line::Title(group) => (group as u64) << 32,
             Line::Row { group, at, .. } => ((group as u64) << 32) | (at as u64 + 1),
+            Line::Room => u64::MAX,
         })
         .collect()
 }
@@ -233,7 +283,7 @@ fn options(lines: &[Line]) -> (Vec<usize>, Vec<(usize, usize)>) {
         .enumerate()
         .filter_map(|(line, row)| match *row {
             Line::Row { group, at, .. } => Some((line, (group, at))),
-            Line::Title(_) => None,
+            Line::Title(_) | Line::Room => None,
         })
         .unzip()
 }
@@ -262,12 +312,42 @@ impl RenderOnce for GroupedList {
             }));
         }
         let shape: Vec<(bool, usize)> = self.groups.iter().map(|group| (group.open, group.shown())).collect();
-        let lines: Rc<[Line]> = lines(&shape).into();
+        let mut lines = lines(&shape);
         let (rows, places) = options(&lines);
         let total = places.len();
+        // The selected row's place among the options: past the rows of the open groups before it.
+        let selected = self.keys.as_ref().and_then(|keys| {
+            let (group, at) = keys.selected?;
+            let (open, rows) = *shape.get(group)?;
+            (open && at < rows).then(|| shape[..group].iter().map(|(_, rows)| rows).sum::<usize>() + at)
+        });
+        // Several can be chosen: each option's key, those chosen, and where the keys are, read as
+        // the rows draw, after the list has drawn.
+        let chosen = match (self.multi.take(), &self.keys) {
+            (Some((chosen, on_change)), Some(keys)) => Some(RowsChosen::new(
+                chosen,
+                on_change,
+                &places,
+                &self.groups,
+                super::list_box::cursor(&self.id, window, cx),
+                keys.focus.clone(),
+            )),
+            _ => None,
+        };
+        // The bar while two or more are chosen, and room for it under the last row: as tall as
+        // the bar and the room around it.
+        let bar = self
+            .bar
+            .take()
+            .filter(|_| chosen.as_ref().is_some_and(|chosen| chosen.chosen.len() >= 2));
+        let room = gpui_kit::Rems(SelectionBar::height().0 + 2. * Space::Sm.rems().0);
+        if bar.is_some() {
+            lines.push(Line::Room);
+        }
+        let lines: Rc<[Line]> = lines.into();
         let groups: Rc<[ListGroup]> = self.groups.into();
         let draw = {
-            let lines = lines.clone();
+            let (lines, chosen) = (lines.clone(), chosen.clone());
             move |line: usize, window: &mut Window, cx: &mut App| match lines[line] {
                 // The room between groups, and between rows, the list's own; its sides in each
                 // line, so that a row's focus ring is not cut at the list's edge.
@@ -277,10 +357,13 @@ impl RenderOnce for GroupedList {
                     .child(groups[group].header(window, cx))
                     .into_any_element(),
                 Line::Row { group, at, option } => {
+                    let choice = chosen
+                        .as_ref()
+                        .map(|chosen| chosen.choice(option, selected, window, cx));
                     let row = groups[group]
                         .build
                         .as_ref()
-                        .map(|build| build(at, (option + 1, total), window, cx));
+                        .map(|build| build(at, (option + 1, total), choice, window, cx));
                     // Under its group's id, as when the group held its rows: what is in a row
                     // is found in its group.
                     div()
@@ -290,6 +373,7 @@ impl RenderOnce for GroupedList {
                         .children(row)
                         .into_any_element()
                 }
+                Line::Room => div().h(room).into_any_element(),
             }
         };
         // It fills the room it is given, drawing what shows of it.
@@ -299,15 +383,11 @@ impl RenderOnce for GroupedList {
             .flex_col()
             .rows(lines.len(), draw)
             .row_keys(keys(&lines))
-            .options(rows);
+            .options(rows)
+            // A row the keys bring into view stays above the bar.
+            .when(bar.is_some(), |list| list.scroll_padding_bottom(room));
         if let Some(keys) = self.keys {
             let on_select = keys.on_select;
-            // The selected row's place among the options: past the rows of the open groups
-            // before it.
-            let selected = keys.selected.and_then(|(group, at)| {
-                let (open, rows) = *shape.get(group)?;
-                (open && at < rows).then(|| shape[..group].iter().map(|(_, rows)| rows).sum::<usize>() + at)
-            });
             list = list
                 .focus(&keys.focus)
                 .selected(selected)
@@ -316,9 +396,111 @@ impl RenderOnce for GroupedList {
                         on_select(place, window, cx);
                     }
                 });
+            if let Some(chosen) = chosen {
+                list = chosen.attach(list);
+            }
         }
-        list.style().refine(&style);
-        list
+        over_foot(list, bar, &style)
+    }
+}
+
+/// `list`, with `bar` over its foot if any (the list keeps its height, the bar covers what
+/// scrolls under it), styled as its owner said.
+fn over_foot(mut list: ListBox, bar: Option<SelectionBar>, style: &StyleRefinement) -> AnyElement {
+    let Some(bar) = bar else {
+        list.style().refine(style);
+        return list.into_any_element();
+    };
+    let mut frame = div()
+        .relative()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(list.flex_1().min_h_0())
+        .child(
+            div()
+                .absolute()
+                .left(Space::Sm)
+                .right(Space::Sm)
+                .bottom(Space::Sm)
+                .child(bar),
+        );
+    frame.style().refine(style);
+    frame.into_any_element()
+}
+
+/// The rows chosen in a [`GroupedList`] where several can be ([`GroupedList::multi_select`]):
+/// its owner's keys, each option's key, and where the keys are.
+#[derive(Clone)]
+struct RowsChosen {
+    chosen: Rc<[SharedString]>,
+    set: Rc<HashSet<SharedString>>,
+    /// Each option's key, by place among the options, if its group gave it one.
+    keys: Rc<[Option<SharedString>]>,
+    on_change: ChooseHandler,
+    cursor: Entity<super::list_box::Cursor>,
+    focus: FocusHandle,
+}
+
+impl RowsChosen {
+    /// The keys `chosen` among the rows at `places` of `groups`; `cursor` where the list's keys
+    /// are, `focus` its focus handle.
+    fn new(
+        chosen: Rc<[SharedString]>,
+        on_change: ChooseHandler,
+        places: &[(usize, usize)],
+        groups: &[ListGroup],
+        cursor: Entity<super::list_box::Cursor>,
+        focus: FocusHandle,
+    ) -> Self {
+        let keys = places
+            .iter()
+            .map(|&(group, at)| groups[group].keys.as_ref().and_then(|keys| keys.get(at).cloned()))
+            .collect();
+        Self {
+            set: Rc::new(chosen.iter().cloned().collect()),
+            chosen,
+            keys,
+            on_change,
+            cursor,
+            focus,
+        }
+    }
+
+    /// Whether the option at `option` is chosen (the one `selected` while none is), and whether
+    /// the keys are on it.
+    fn choice(&self, option: usize, selected: Option<usize>, window: &Window, cx: &App) -> (bool, bool) {
+        let chosen = if self.set.is_empty() {
+            selected == Some(option)
+        } else {
+            self.keys
+                .get(option)
+                .and_then(Option::as_ref)
+                .is_some_and(|key| self.set.contains(key))
+        };
+        let focused = ListBox::shows_focus(&self.focus, window) && self.cursor.read(cx).focus() == Some(option);
+        (chosen, focused)
+    }
+
+    /// Lets `list` choose its options by place, told back to its owner as keys in the list's
+    /// order; those of folded groups stay, unless all are cleared.
+    fn attach(self, list: ListBox) -> ListBox {
+        let shown: HashSet<SharedString> = self.keys.iter().flatten().cloned().collect();
+        let at: Vec<usize> = self
+            .keys
+            .iter()
+            .enumerate()
+            .filter(|(_, key)| key.as_ref().is_some_and(|key| self.set.contains(key)))
+            .map(|(at, _)| at)
+            .collect();
+        let (chosen, keys, on_change) = (self.chosen, self.keys, self.on_change);
+        list.cursor(self.cursor).multi_select(at, move |at, window, cx| {
+            let mut next: Vec<SharedString> = at.iter().filter_map(|at| keys.get(*at).cloned().flatten()).collect();
+            if !next.is_empty() {
+                next.extend(chosen.iter().filter(|key| !shown.contains(*key)).cloned());
+            }
+            on_change(&next, window, cx);
+        })
     }
 }
 

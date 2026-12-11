@@ -22,14 +22,37 @@ pub(super) enum Selection {
     None,
     Selected,
     Highlighted,
+    /// The keys are on it, but it is not selected: in a list where several can be chosen.
+    Focused,
 }
 
 impl Selection {
+    /// Whether it is selected: tinted.
+    pub(super) fn is_selected(self) -> bool {
+        matches!(self, Self::Selected | Self::Highlighted)
+    }
+
+    /// Whether the keys are on it: its focus ring.
+    pub(super) fn is_highlighted(self) -> bool {
+        matches!(self, Self::Highlighted | Self::Focused)
+    }
+
+    /// As a list where several can be chosen says ([`ListOption::choice`]).
+    pub(super) fn chosen(chosen: bool, focused: bool) -> Self {
+        match (chosen, focused) {
+            (true, true) => Self::Highlighted,
+            (true, false) => Self::Selected,
+            (false, true) => Self::Focused,
+            (false, false) => Self::None,
+        }
+    }
+
     /// Selected or not; a highlighted row stays highlighted while selected.
     pub(super) fn selected(self, selected: bool) -> Self {
         match (selected, self) {
             (false, _) => Self::None,
             (true, Self::None) => Self::Selected,
+            (true, Self::Focused) => Self::Highlighted,
             (true, selection) => selection,
         }
     }
@@ -39,6 +62,7 @@ impl Selection {
         match (highlighted, self) {
             (true, _) => Self::Highlighted,
             (false, Self::Highlighted) => Self::Selected,
+            (false, Self::Focused) => Self::None,
             (false, selection) => selection,
         }
     }
@@ -391,9 +415,7 @@ impl RenderOnce for ItemRow {
         // to what it says.
         let mark = match self.source.take() {
             Some(source) => ItemMark::new(self.item_type, self.state, source)
-                .when(self.selection != Selection::None, |mark| {
-                    mark.on(cx.theme().list_active)
-                })
+                .when(self.selection.is_selected(), |mark| mark.on(cx.theme().list_active))
                 .into_any_element(),
             None => ItemIcon::new(self.item_type, self.state).into_any_element(),
         };
@@ -441,8 +463,8 @@ impl RenderOnce for ItemRow {
             .size(ItemSize::Xs)
             .option()
             .label(name)
-            .selected(self.selection != Selection::None)
-            .highlighted(self.selection == Selection::Highlighted)
+            .selected(self.selection.is_selected())
+            .highlighted(self.selection.is_highlighted())
             .media(mark)
             .title_element(first)
             .description_element(second)
@@ -492,6 +514,11 @@ impl std::fmt::Debug for ItemRow {
 impl ListOption for ItemRow {
     fn position(mut self, position: usize, count: usize) -> Self {
         self.position = Some((position, count));
+        self
+    }
+
+    fn choice(mut self, chosen: bool, focused: bool) -> Self {
+        self.selection = Selection::chosen(chosen, focused);
         self
     }
 }

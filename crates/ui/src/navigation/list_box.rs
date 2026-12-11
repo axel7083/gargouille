@@ -13,10 +13,11 @@ use gpui_kit::{
 use gpui_kit::component::menu::ShowContextMenu;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
-use crate::keyboard::{self, Move};
+use crate::keyboard::{self, Along, Move};
 use crate::tokens::{Radius, Space};
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
+type ChooseHandler = Rc<dyn Fn(&[usize], &mut Window, &mut App)>;
 type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool>;
 type RowBuilder = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
 
@@ -117,6 +118,62 @@ pub struct ListBox {
     row_height: Option<Pixels>,
     scrollbar: Option<ScrollbarMode>,
     tree: bool,
+    multi: Option<Multi>,
+    cursor: Option<gpui_kit::Entity<Cursor>>,
+    scroll_padding: Option<gpui_kit::Rems>,
+}
+
+/// The options chosen in a list where several can be ([`ListBox::multi_select`]): its owner's.
+struct Multi {
+    chosen: Rc<[usize]>,
+    on_change: ChooseHandler,
+}
+
+/// Where the keys are in a list where several options can be chosen: the option focused, apart
+/// from the one selected, and where a range starts. The list's own, kept between frames.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Cursor {
+    focus: Option<usize>,
+    anchor: Option<usize>,
+    /// The option selected as the list last drew: when its owner selects another (a click), the
+    /// focus goes there.
+    selected: Option<usize>,
+}
+
+impl Cursor {
+    /// The option focused: the one selected until the keys move apart from it.
+    pub(crate) fn focus(&self) -> Option<usize> {
+        self.focus.or(self.selected)
+    }
+
+    /// Where a range starts: the last option toggled or reached without Shift.
+    fn anchor(&self) -> Option<usize> {
+        self.anchor.or_else(|| self.focus())
+    }
+}
+
+/// The options chosen once `at` is toggled among `chosen`, or among the one `selected` when none
+/// is chosen yet (the row open counts as chosen), in order.
+fn toggled(chosen: &[usize], selected: Option<usize>, at: usize) -> Vec<usize> {
+    let mut next: Vec<usize> = if chosen.is_empty() {
+        selected.into_iter().collect()
+    } else {
+        chosen.to_vec()
+    };
+    match next.iter().position(|option| *option == at) {
+        Some(found) => {
+            next.remove(found);
+        }
+        None => next.push(at),
+    }
+    next.sort_unstable();
+    next.dedup();
+    next
+}
+
+/// The options from `from` to `to`, either way, in order.
+fn range(from: usize, to: usize) -> Vec<usize> {
+    (from.min(to)..=from.max(to)).collect()
 }
 
 /// The scroll of a virtual [`ListBox`]: kept by the list, or by its owner to bring a row into
@@ -208,10 +265,19 @@ impl ListScroll {
     /// if they share one), `selected` the one selected: holds as many rows, those in view
     /// staying where they are, and brings into view what was asked. Whether it needs another
     /// frame: the list was not laid out yet.
-    fn prepare(&self, count: usize, keys: Option<&Rc<[u64]>>, height: Option<Pixels>, selected: Option<usize>) -> bool {
+    /// `padding` is the room at the bottom a row brought into view stays above (what covers
+    /// the list's foot).
+    fn prepare(
+        &self,
+        count: usize,
+        keys: Option<&Rc<[u64]>>,
+        height: Option<Pixels>,
+        selected: Option<usize>,
+        padding: Pixels,
+    ) -> bool {
         self.follow(count, keys);
         // Before the estimate, which drops the measures `bring` reads.
-        let reveal = self.bring(count, height, selected);
+        let reveal = self.bring(count, height, selected, padding);
         let measure = self.estimate(count, height);
         measure || reveal
     }
@@ -289,7 +355,7 @@ impl ListScroll {
     /// Brings into view the row asked for, if any. Once the list is laid out, where a row goes
     /// is known as it is asked: at the top when it is above or not measured yet, just enough
     /// when it is measured below. Whether it needs another frame: the list is not laid out yet.
-    fn bring(&self, count: usize, height: Option<Pixels>, selected: Option<usize>) -> bool {
+    fn bring(&self, count: usize, height: Option<Pixels>, selected: Option<usize>, padding: Pixels) -> bool {
         let Some(pending) = self.reveal.take() else {
             return false;
         };
@@ -300,7 +366,7 @@ impl ListScroll {
         let Some(row) = row.filter(|row| *row < count) else {
             return false;
         };
-        let viewport = self.rows.viewport_bounds();
+        let mut viewport = self.rows.viewport_bounds();
         if viewport.size.height <= Pixels::ZERO {
             // Not laid out yet: the next frame knows where it is.
             if pending.tries >= TRIES {
@@ -312,6 +378,8 @@ impl ListScroll {
             }));
             return true;
         }
+        // What covers its foot is not in view.
+        viewport.size.height = (viewport.size.height - padding).max(Pixels::ZERO);
         let top = self.rows.logical_scroll_top();
         if let Some(height) = height {
             // All of one height: where it is needs no measure.
@@ -407,6 +475,18 @@ pub trait ListOption: IntoElement {
     /// Its place among the list's options, from 1, of `count`.
     #[must_use]
     fn position(self, position: usize, count: usize) -> Self;
+
+    /// In a list where several can be chosen ([`ListBox::multi_select`]): whether it is among
+    /// those chosen (selected), and whether the keys are on it (highlighted, without the tint
+    /// when not chosen); over what its owner said. An option that cannot show it keeps its look.
+    #[must_use]
+    fn choice(self, chosen: bool, focused: bool) -> Self
+    where
+        Self: Sized,
+    {
+        let _ = (chosen, focused);
+        self
+    }
 }
 
 impl ListBox {
@@ -429,6 +509,9 @@ impl ListBox {
             row_height: None,
             scrollbar: None,
             tree: false,
+            multi: None,
+            cursor: None,
+            scroll_padding: None,
         }
     }
 
@@ -536,12 +619,58 @@ impl ListBox {
         self
     }
 
+    /// Lets several of its options be chosen at once, as the WAI-ARIA listbox's
+    /// multi-selection: `chosen` are their places, its owner's; `on_change` is given those chosen
+    /// once a click or a key changes them, in order. The option [`selected`](ListBox::selected)
+    /// stays the one the plain keys and clicks select (the item open), and counts as chosen while
+    /// none is.
+    ///
+    /// The list then keeps a focus of its own, apart from the option selected: Shift with Up, Down, Home or End chooses the options from
+    /// where it started to where it goes, Ctrl/Cmd with them moves the focus alone, Ctrl/Cmd+Space
+    /// toggles the option focused, Escape clears; Ctrl/Cmd+click toggles an option, Shift+click
+    /// chooses a range. A plain key or click selects an option as usual and clears those chosen.
+    /// For a virtual list ([`ListBox::rows`]).
+    #[must_use]
+    pub fn multi_select(
+        mut self,
+        chosen: impl Into<Rc<[usize]>>,
+        on_change: impl Fn(&[usize], &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.multi = Some(Multi {
+            chosen: chosen.into(),
+            on_change: Rc::new(on_change),
+        });
+        self
+    }
+
+    /// Keeps where the keys are in `cursor`, its owner's, rather than in its own
+    /// state: for an owner that draws its rows to read it as they draw.
+    #[must_use]
+    pub(crate) fn cursor(mut self, cursor: gpui_kit::Entity<Cursor>) -> Self {
+        self.cursor = Some(cursor);
+        self
+    }
+
+    /// The room at its foot that something covers (a [`SelectionBar`](crate::SelectionBar)): a
+    /// row the keys bring into view stays above it.
+    #[must_use]
+    pub(crate) fn scroll_padding_bottom(mut self, padding: gpui_kit::Rems) -> Self {
+        self.scroll_padding = Some(padding);
+        self
+    }
+
     /// Whether the option selected shows the focus ring: the list has the focus, from the
     /// keyboard.
     #[must_use]
     pub fn shows_focus(focus: &FocusHandle, window: &Window) -> bool {
         focus.is_focused(window) && window.last_input_was_keyboard()
     }
+}
+
+/// The keys' place in the list `id` where several options can be chosen, kept by whoever calls
+/// it, in their element's scope.
+pub(crate) fn cursor(id: &ElementId, window: &mut Window, cx: &mut App) -> gpui_kit::Entity<Cursor> {
+    window.use_keyed_state((id.clone(), "cursor"), cx, |_, _| Cursor::default())
 }
 
 /// The place a key down selects among `count` options, from `selected`, if it selects one: the
@@ -556,6 +685,37 @@ pub(crate) fn target(event: &gpui_kit::KeyDownEvent, count: usize, selected: Opt
         Some(Move::First) => Some(0),
         Some(Move::Last) => Some(last),
         None => selected.filter(|_| keyboard::activates(event)),
+    }
+}
+
+impl ListBox {
+    /// The scroll of its `rows` (`options` those that are, by place), ready to draw: as many
+    /// rows, and what was asked brought into view, from `at` the option the keys are on.
+    fn scroll_for(
+        &mut self,
+        rows: usize,
+        options: Option<&[usize]>,
+        at: Option<usize>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> ListScroll {
+        let scroll = self.scroll.take().unwrap_or_else(|| {
+            window
+                .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| ListScroll::default())
+                .read(cx)
+                .clone()
+        });
+        let row = at.and_then(|at| match options {
+            Some(options) => options.get(at.min(options.len().checked_sub(1)?)).copied(),
+            None => Some(at.min(rows.checked_sub(1)?)),
+        });
+        let padding = self
+            .scroll_padding
+            .map_or(Pixels::ZERO, |padding| padding.to_pixels(window.rem_size()));
+        if scroll.prepare(rows, self.keys.as_ref(), self.row_height, row, padding) {
+            window.request_animation_frame();
+        }
+        scroll
     }
 }
 
@@ -574,15 +734,26 @@ impl RenderOnce for ListBox {
             (None, Some((rows, _))) => *rows,
             (None, None) => self.count,
         };
-        let (selected, on_select, on_key) = (self.selected, self.on_select, self.on_key);
+        let (selected, on_select, on_key) = (self.selected, self.on_select.take(), self.on_key.take());
         let scrollbar = self.scrollbar;
+        // Several can be chosen: the keys' own place.
+        let own = self.cursor.take();
+        let choosing = self.multi.take().map(|multi| {
+            let cursor = own.unwrap_or_else(|| cursor(&self.id, window, cx));
+            Choosing::new(multi, cursor, selected, cx)
+        });
+        // The option the keys go on from: the one focused, the one selected unless several can be
+        // chosen.
+        let at = choosing
+            .as_ref()
+            .map_or(selected, |choosing| choosing.cursor.read(cx).focus());
         let focused = self
             .focus
             .as_ref()
             .filter(|focus| focus.is_focused(window))
             .map(FocusHandle::downgrade);
         // Nothing selected, no option shows the focus: the list does.
-        let ring = selected.is_none() && focused.is_some() && window.last_input_was_keyboard();
+        let ring = at.is_none() && focused.is_some() && window.last_input_was_keyboard();
         // Its selected option offers its menu again as it draws, after this.
         let menus = cx.default_global::<OptionMenus>();
         if let Some(list) = &focused {
@@ -590,30 +761,31 @@ impl RenderOnce for ListBox {
         }
         menus.drawing.clone_from(&focused);
         // A virtual list: its rows' scroll, which brings the one selected into view.
-        let rows = self.rows.map(|(rows, build)| {
-            let scroll = self.scroll.take().unwrap_or_else(|| {
-                window
-                    .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| ListScroll::default())
-                    .read(cx)
-                    .clone()
-            });
-            let row = selected.and_then(|at| match &options {
-                Some(options) => options.get(at.min(options.len().checked_sub(1)?)).copied(),
-                None => Some(at.min(rows.checked_sub(1)?)),
-            });
-            if scroll.prepare(rows, self.keys.as_ref(), self.row_height, row) {
-                window.request_animation_frame();
-            }
+        let rows = self.rows.take().map(|(rows, build)| {
+            let scroll = self.scroll_for(rows, options.as_deref(), at, window, cx);
             (scroll, build)
         });
         let reveal = rows.as_ref().map(|(scroll, _)| scroll.clone());
+        let keyed = choosing.clone();
+        let clicked = choosing.zip(self.focus.clone());
+        let lines = options.clone();
         (div()
             .id(self.id)
             .test_support()
             .role(if self.tree { Role::Tree } else { Role::ListBox })
             .aria_label(self.label)
             .when_some(self.focus, |list, focus| {
-                let (keys, click, menu) = (focus.clone(), focus.clone(), focus.clone());
+                let (click, menu) = (focus.clone(), focus.clone());
+                let keys = ListKeys {
+                    focus: focus.clone(),
+                    count,
+                    selected,
+                    at,
+                    on_select,
+                    on_key,
+                    choosing: keyed,
+                    reveal,
+                };
                 list.track_focus(&focus.tab_stop(true))
                     // A click in it gives it the focus: the arrows go on from the row clicked.
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&click, cx))
@@ -624,27 +796,7 @@ impl RenderOnce for ListBox {
                             cx.propagate();
                         }
                     })
-                    .on_key_down(move |event, window, cx| {
-                        // Only its own keys: a control in it (a group's header) keeps its arrows.
-                        if !keys.is_focused(window) {
-                            return;
-                        }
-                        let took = on_key.as_ref().is_some_and(|handler| handler(event, window, cx))
-                            || match (target(event, count, selected), &on_select) {
-                                (Some(at), Some(handler)) => {
-                                    handler(&at, window, cx);
-                                    true
-                                }
-                                _ => false,
-                            };
-                        if took {
-                            cx.stop_propagation();
-                            // The selection the key leaves, in view as the list draws again.
-                            if let Some(scroll) = &reveal {
-                                scroll.ask(Reveal::Selected);
-                            }
-                        }
-                    })
+                    .on_key_down(move |event, window, cx| keys.handle(event, window, cx))
             })
             .when(ring, |list| {
                 list.rounded(Radius::Md.get(cx)).focus_ring_style(window, cx)
@@ -661,7 +813,18 @@ impl RenderOnce for ListBox {
                             // Its rows draw after every list's render: each offers its menu to its
                             // own list ([`offer_menu`]), not to the last one rendered.
                             cx.default_global::<OptionMenus>().drawing.clone_from(&focused);
-                            build(row, window, cx)
+                            let drawn = build(row, window, cx);
+                            // Several can be chosen: its clicks with Shift or Ctrl/Cmd choose.
+                            match &clicked {
+                                Some((choosing, list)) => {
+                                    let option = match &lines {
+                                        Some(lines) => lines.binary_search(&row).ok(),
+                                        None => Some(row),
+                                    };
+                                    choosing.clicks(drawn, option, selected, list)
+                                }
+                                None => drawn,
+                            }
                         })
                         .size_full()
                         .min_h_0()
@@ -678,6 +841,188 @@ impl RenderOnce for ListBox {
                 None => list.children(self.children),
             }))
         .refine_style(&style)
+    }
+}
+
+/// What a [`ListBox`]'s keys do, as it drew.
+struct ListKeys {
+    focus: FocusHandle,
+    count: usize,
+    selected: Option<usize>,
+    /// The option the keys go on from.
+    at: Option<usize>,
+    on_select: Option<SelectHandler>,
+    on_key: Option<KeyHandler>,
+    choosing: Option<Choosing>,
+    reveal: Option<ListScroll>,
+}
+
+impl ListKeys {
+    /// A key down in the list: its owner's keys, then choosing several, then the plain keys.
+    fn handle(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+        // Only its own keys: a control in it (a group's header) keeps its arrows.
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        let took = self.on_key.as_ref().is_some_and(|handler| handler(event, window, cx))
+            || self
+                .choosing
+                .as_ref()
+                .is_some_and(|choosing| choosing.key(event, self.count, self.selected, window, cx))
+            || match (target(event, self.count, self.at), &self.on_select) {
+                (Some(to), Some(handler)) => {
+                    handler(&to, window, cx);
+                    if let Some(choosing) = &self.choosing {
+                        choosing.selected_one(to, window, cx);
+                    }
+                    true
+                }
+                _ => false,
+            };
+        if took {
+            cx.stop_propagation();
+            // The selection the key leaves, in view as the list draws again.
+            if let Some(scroll) = &self.reveal {
+                scroll.ask(Reveal::Selected);
+            }
+        }
+    }
+}
+
+/// A list where several options can be chosen, as it draws: its owner's options chosen, and
+/// where its keys are.
+#[derive(Clone)]
+struct Choosing {
+    multi: Rc<Multi>,
+    cursor: gpui_kit::Entity<Cursor>,
+}
+
+impl Choosing {
+    /// Its owner's `multi`, the keys at `cursor`, which go to the option `selected` when its owner
+    /// selects another (a click on a row).
+    fn new(multi: Multi, cursor: gpui_kit::Entity<Cursor>, selected: Option<usize>, cx: &mut App) -> Self {
+        cursor.update(cx, |cursor, _| {
+            if cursor.selected != selected {
+                *cursor = Cursor {
+                    selected,
+                    ..Cursor::default()
+                };
+            }
+        });
+        Self {
+            multi: Rc::new(multi),
+            cursor,
+        }
+    }
+
+    /// Tells its owner the options now chosen.
+    fn change(&self, chosen: &[usize], window: &mut Window, cx: &mut App) {
+        (self.multi.on_change)(chosen, window, cx);
+    }
+
+    /// Moves the keys to `focus`, a range starting at `anchor`.
+    fn go(&self, focus: usize, anchor: usize, cx: &mut App) {
+        self.cursor.update(cx, |cursor, cx| {
+            cursor.focus = Some(focus);
+            cursor.anchor = Some(anchor);
+            cx.notify();
+        });
+    }
+
+    /// A key down, before the plain keys, among `count` options, `selected` the one selected:
+    /// whether it took it.
+    fn key(
+        &self,
+        event: &KeyDownEvent,
+        count: usize,
+        selected: Option<usize>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let now = *self.cursor.read(cx);
+        if keyboard::cancels(event) {
+            if self.multi.chosen.is_empty() {
+                return false;
+            }
+            self.change(&[], window, cx);
+            return true;
+        }
+        if keyboard::toggles(event, cx) {
+            let Some(at) = now.focus() else {
+                return false;
+            };
+            self.go(at, at, cx);
+            self.change(&toggled(&self.multi.chosen, selected, at), window, cx);
+            return true;
+        }
+        let Some((step, along)) = keyboard::moves_along(event, cx) else {
+            return false;
+        };
+        if count == 0 {
+            return false;
+        }
+        let to = match (now.focus(), step) {
+            (Some(at), step) => step.from(at, count),
+            // Nothing focused yet: End goes to the last, the others to the first.
+            (None, Move::Last) => count - 1,
+            (None, _) => 0,
+        };
+        let anchor = now.anchor().unwrap_or(to);
+        self.go(to, anchor, cx);
+        if along == Along::Extend {
+            self.change(&range(anchor, to), window, cx);
+        }
+        true
+    }
+
+    /// A plain key selected the option `at`: those chosen are cleared, and the keys go on from it.
+    fn selected_one(&self, at: usize, window: &mut Window, cx: &mut App) {
+        self.go(at, at, cx);
+        if !self.multi.chosen.is_empty() {
+            self.change(&[], window, cx);
+        }
+    }
+
+    /// The row `drawn` of the option at `option`, if it is one, its mouse downs seen before its
+    /// own click: Shift chooses a range, Ctrl/Cmd toggles it (and the row's click is not told,
+    /// the focus going to the `list`); a plain click leaves the row's click to select it, and
+    /// clears those chosen.
+    fn clicks(
+        &self,
+        drawn: AnyElement,
+        option: Option<usize>,
+        selected: Option<usize>,
+        list: &FocusHandle,
+    ) -> AnyElement {
+        let Some(option) = option else {
+            return drawn;
+        };
+        let (choosing, list) = (self.clone(), list.clone());
+        div()
+            .capture_any_mouse_down(move |event, window, cx| {
+                if event.button != MouseButton::Left {
+                    return;
+                }
+                let now = *choosing.cursor.read(cx);
+                let next = if event.modifiers == gpui_kit::Modifiers::shift() {
+                    let anchor = now.anchor().unwrap_or(option);
+                    choosing.go(option, anchor, cx);
+                    range(anchor, option)
+                } else if event.modifiers == gpui_kit::Modifiers::secondary_key(cx) {
+                    choosing.go(option, option, cx);
+                    toggled(&choosing.multi.chosen, selected, option)
+                } else {
+                    if !event.modifiers.modified() {
+                        choosing.selected_one(option, window, cx);
+                    }
+                    return;
+                };
+                cx.stop_propagation();
+                window.focus(&list, cx);
+                choosing.change(&next, window, cx);
+            })
+            .child(drawn)
+            .into_any_element()
     }
 }
 

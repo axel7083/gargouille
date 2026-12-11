@@ -80,6 +80,11 @@ required-features = ["test-support"]
 name = "lists"
 required-features = ["test-support"]
 
+# Several rows chosen at once, and the bar that acts on them.
+[[test]]
+name = "multi_select"
+required-features = ["test-support"]
+
 # The theme's colours, by role, for what the app draws.
 [[test]]
 name = "theme"

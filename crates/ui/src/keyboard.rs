@@ -170,6 +170,47 @@ fn along(event: &KeyDownEvent, previous: &str, next: &str) -> Option<Move> {
     }
 }
 
+/// What a move with a modifier does in a list where several can be chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Along {
+    /// Shift: the rows chosen run from where it started to where it goes.
+    Extend,
+    /// The secondary key (Ctrl, Cmd): only the focus moves, the rows chosen stay.
+    Focus,
+}
+
+/// The move a key down asks of a list where several can be chosen, with Shift or the secondary
+/// key alone, if it is one.
+pub(crate) fn moves_along(event: &KeyDownEvent, cx: &App) -> Option<(Move, Along)> {
+    let modifiers = &event.keystroke.modifiers;
+    let along = if *modifiers == gpui_kit::Modifiers::shift() {
+        Along::Extend
+    } else if *modifiers == gpui_kit::Modifiers::secondary_key(cx) {
+        Along::Focus
+    } else {
+        return None;
+    };
+    let unmodified = KeyDownEvent {
+        keystroke: gpui_kit::Keystroke {
+            modifiers: gpui_kit::Modifiers::none(),
+            ..event.keystroke.clone()
+        },
+        ..event.clone()
+    };
+    moves(&unmodified).map(|step| (step, along))
+}
+
+/// Whether a key down toggles the focused row of a list where several can be chosen: the
+/// secondary key (Ctrl, Cmd) and Space.
+pub(crate) fn toggles(event: &KeyDownEvent, cx: &App) -> bool {
+    event.keystroke.key == "space" && event.keystroke.modifiers == gpui_kit::Modifiers::secondary_key(cx)
+}
+
+/// Whether a key down is Escape, unmodified.
+pub(crate) fn cancels(event: &KeyDownEvent) -> bool {
+    pressed(event, &["escape"])
+}
+
 impl Move {
     /// The place it goes to among `count`, from `at`.
     pub(crate) fn from(self, at: usize, count: usize) -> usize {

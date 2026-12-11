@@ -154,8 +154,8 @@ impl RenderOnce for SessionRow {
             .size(ItemSize::Xs)
             .option()
             .label(name)
-            .selected(self.selection != Selection::None)
-            .highlighted(self.selection == Selection::Highlighted)
+            .selected(self.selection.is_selected())
+            .highlighted(self.selection.is_highlighted())
             .media(about)
             .title_element(title)
             .when_some(self.last, |row, last| {

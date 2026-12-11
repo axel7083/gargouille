@@ -119,7 +119,9 @@ a failed shard uploads both as its `visual-images-<k>` artifact.
 ### Changing a component
 
 1. Change it, then `cargo xtask bless --container`: it draws every story in the visual container
-   (below) and copies the images that differ into `tests/goldens/`.
+   (below) and copies the images that differ into `tests/goldens/`. Name stories to draw only
+   those (`cargo xtask bless --container tabs-menu tag`, matched as `cargo test` filters) when the
+   change can't reach the others; a change to tokens or the theme reaches every story.
 2. Look at the changed goldens (`git status`, an image viewer) and commit them with the change: a
    changed golden is reviewed like code. CI's `visual` then passes on the first push.
 

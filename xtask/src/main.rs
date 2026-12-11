@@ -63,7 +63,7 @@ commands:
   package [--profile P] [--features F] [--formats F]
   smoke [cargo build arguments | --packaged [--profile P] [--features F]]
   update-e2e
-  bless [--container | --from-run <CI run id>]
+  bless [--container [story filters] | --from-run <CI run id>]
   release install-packager | check-package | sign | verify | manifest …
   set-version <version> <date>
   record-agent --out <file> --scenario <name> [--folder <dir>] [--resume <session id>] -- <agent command> [args]";
@@ -89,7 +89,7 @@ fn main() -> ExitCode {
         ["smoke", args @ ..] => smoke::smoke(args),
         ["update-e2e"] => update_e2e::update_e2e(),
         ["bless"] => visual::bless(None),
-        ["bless", "--container"] => visual::bless_in_container(),
+        ["bless", "--container", filters @ ..] => visual::bless_in_container(filters),
         ["bless", "--from-run", run] => visual::bless(Some(run)),
         ["set-version", version, date] => version::set_version(version, date),
         ["record-agent", args @ ..] => record_agent::record_agent(args),

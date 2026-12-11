@@ -220,6 +220,7 @@ pub(crate) struct JobStep {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Comment {
+    pub id: u64,
     pub user: Option<User>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub body: String,

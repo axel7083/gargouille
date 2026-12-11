@@ -9,8 +9,8 @@
 mod actions;
 mod sections;
 
-use gargouille_engine::{BriefOutcome, Engine, ItemView, Origin};
-use gargouille_model::{Action, CommentFold, ItemState, ItemType, Section, SourceIdentity, Timestamp};
+use gargouille_engine::{BriefOutcome, CommentFold, Engine, ItemView, Origin};
+use gargouille_model::{Action, ItemState, ItemType, Section, SourceIdentity, Timestamp};
 use gargouille_ui::tokens::{ControlSize, Space};
 use gargouille_ui::{
     Alert, AlertDialog, AlertVariant, Brief, Button, ButtonVariant, Checkbox, CommentEditor, CommentEditorEvent,
@@ -1286,7 +1286,6 @@ impl ItemPanel {
         )
     }
 
-    /// What a comment's Reply does: its words quoted in the editor, its author mentioned.
     /// Keeps a comment folded or opened through the engine: the item, read again, draws it so.
     fn fold_handler(cx: &mut Context<Self>) -> sections::FoldHandler {
         let panel = cx.entity().downgrade();
@@ -1308,6 +1307,7 @@ impl ItemPanel {
         })
     }
 
+    /// What a comment's Reply does: its words quoted in the editor, its author mentioned.
     fn reply_handler(cx: &mut Context<Self>) -> sections::ReplyHandler {
         let panel = cx.entity().downgrade();
         std::rc::Rc::new(

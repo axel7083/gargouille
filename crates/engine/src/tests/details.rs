@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
-use gargouille_model::{Care, CommentFold, Fact, ItemState, Reason, Review, ReviewState, Section, Timestamp};
+use gargouille_model::{Care, Fact, ItemState, Reason, Review, ReviewState, Section, Timestamp};
 use gargouille_source::{Error as SourceError, Fetched, Quota};
 
 use super::{Script, TempDir, entry, key, poll, start_idle};
-use crate::{Engine, InboxQuery, Origin, Why};
+use crate::{Changed, CommentFold, Engine, InboxQuery, Origin, Why};
 
 const CHECKS_EVERY: Duration = Duration::from_mins(10);
 
@@ -595,7 +595,7 @@ fn reviews_read_before_the_item_changed_do_not_decide() {
 }
 
 #[test]
-fn the_comments_folded_or_opened_are_read_with_their_item_and_told_as_its_state() {
+fn the_comments_folded_or_opened_are_read_with_their_item_and_told_as_its_discussion_only() {
     let dir = TempDir::new();
     let (script, engine) = engine(&dir);
     script
@@ -609,18 +609,19 @@ fn the_comments_folded_or_opened_are_read_with_their_item_and_told_as_its_state(
 
     let mut changes = engine.changes();
     let opened = CommentFold {
-        author: "codecov[bot]".into(),
-        at: Timestamp(50),
+        comment: "2048".into(),
         folded: false,
     };
     block_on(engine.set_comment_folded(key(1), opened.clone())).unwrap();
     let commit = block_on(changes.recv()).unwrap();
-    assert!(
+    assert_eq!(
         commit
             .changes
             .iter()
-            .any(|change| change.entity == gargouille_store::Entity::ItemState && change.key == key(1).to_string()),
-        "its open views read it again"
+            .map(|change| (change.entity, change.key.clone()))
+            .collect::<Vec<_>>(),
+        [(Changed::Discussion, key(1).to_string())],
+        "only what shows its discussion reads it again: not the inbox, the views or searches"
     );
     assert_eq!(folds(&engine), [opened]);
 }

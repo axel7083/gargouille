@@ -1270,12 +1270,14 @@ fn pull_request_details() -> Vec<Section> {
         ),
         Section::Discussion(vec![
             Comment {
+                id: "101".into(),
                 author: "grace".into(),
                 author_is_bot: false,
                 body: "Can the cache be dropped on each round?".into(),
                 at: Timestamp(1000),
             },
             Comment {
+                id: "102".into(),
                 author: "ci-bot".into(),
                 author_is_bot: true,
                 body: "Coverage: 87%".into(),
@@ -1652,7 +1654,7 @@ fn a_bots_comment_starts_folded_and_what_the_user_folds_or_opens_is_kept(cx: &mu
         (Some("Fold grace's comment".to_owned()), Some(true), true)
     );
 
-    // The user opens the bot's and folds grace's: kept as the item's state, and read back.
+    // The user opens the bot's and folds grace's: kept as the item's discussion, and read back.
     cx.update_window(window, |_, window, cx| {
         window.click(child_of("comment-1", "toggle"), cx);
     })
@@ -1680,6 +1682,7 @@ fn details_with_comment(comment: &str) -> Vec<Section> {
         .map(|section| match section {
             Section::Discussion(mut comments) => {
                 comments.push(gargouille_model::Comment {
+                    id: "103".into(),
                     author: "alan".into(),
                     author_is_bot: false,
                     body: comment.into(),
@@ -2985,6 +2988,7 @@ fn closing_links() -> Vec<Section> {
             key: key(2),
         }]),
         Section::Discussion(vec![gargouille_model::Comment {
+            id: "201".into(),
             author: "grace".into(),
             author_is_bot: false,
             body: "It crashes on start.\nEvery time.".into(),
@@ -3349,6 +3353,7 @@ fn a_description_and_its_comments_read_as_safe_markdown(cx: &mut TestAppContext)
                 .into(),
         ),
         Section::Discussion(vec![gargouille_model::Comment {
+            id: "301".into(),
             author: "grace".into(),
             author_is_bot: false,
             body: "Can it be **dropped** on each round, as in https://example.com/acme/widget/pull/2?".into(),
@@ -14742,6 +14747,7 @@ fn review_changes() -> gargouille_model::Changes {
             outdated: false,
             resolved: false,
             comments: vec![Comment {
+                id: "401".into(),
                 author: "ada".into(),
                 author_is_bot: false,
                 body: "Why `u8`?".into(),
@@ -15444,6 +15450,7 @@ fn a_viewed_file_opened_from_the_tree_unfolds(cx: &mut TestAppContext) {
         outdated: false,
         resolved: false,
         comments: vec![gargouille_model::Comment {
+            id: "501".into(),
             author: "ada".into(),
             author_is_bot: false,
             body: "Why?".into(),

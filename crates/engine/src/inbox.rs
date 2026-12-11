@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
-use gargouille_model::{Action, Care, CommentFold, Item, ItemKey, Reason, Reviews, Section, Timestamp};
-use gargouille_store::{BriefRow, EntryRow, Store};
+use gargouille_model::{Action, Care, Item, ItemKey, Reason, Reviews, Section, Timestamp};
+use gargouille_store::{BriefRow, CommentFold, EntryRow, Store};
 
 use crate::attention::{self, Facts, ReviewFacts, Why};
 use crate::briefs::ItemBrief;
@@ -139,7 +139,7 @@ pub struct ItemView {
     pub fetched_at: Option<Timestamp>,
     /// What a click may do on it at its source.
     pub actions: Vec<Action>,
-    /// The comments the user folded or opened.
+    /// The comments the user folded or opened, by id.
     pub folds: Vec<CommentFold>,
 }
 

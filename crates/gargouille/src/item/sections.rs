@@ -6,11 +6,11 @@
 //! is never fetched, HTML is the text written, an item it names is a live chip. Nothing in it is
 //! followed or run.
 
-use gargouille_engine::Engine;
+use gargouille_engine::{CommentFold, Engine};
 use gargouille_model::{
-    ApprovalRule, ApprovalRuleKind, ChangeSize, Check, CheckConclusion, CheckStatus, Comment, CommentFold, Fact,
-    ItemKey, ItemRef, ItemState, ItemType, Link, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation,
-    Review, Reviews, RuleState, Section, Timestamp,
+    ApprovalRule, ApprovalRuleKind, ChangeSize, Check, CheckConclusion, CheckStatus, Comment, Fact, ItemKey, ItemRef,
+    ItemState, ItemType, Link, MergeRequirement, MergeRule, MergeStatus, Mergeability, Relation, Review, Reviews,
+    RuleState, Section, Timestamp,
 };
 use gargouille_ui::theme::ActiveColors as _;
 use gargouille_ui::tokens::{ControlSize, Space, Typography, TypographyExt as _};
@@ -130,6 +130,8 @@ pub(crate) struct ReviewShown {
 /// A comment, as a [`gargouille_ui::Comment`] takes it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CommentShown {
+    /// Its source's id: what folding or opening it names.
+    pub(crate) id: String,
     pub(crate) author: SharedString,
     pub(crate) bot: bool,
     /// Drawn folded to one line: as the user left it, else a bot's.
@@ -583,9 +585,10 @@ pub(crate) fn web_url(url: &str) -> Option<SharedString> {
 fn comment_shown(comment: &Comment, home: &ItemKey, folds: &[CommentFold], now: Timestamp) -> CommentShown {
     let folded = folds
         .iter()
-        .find(|fold| fold.author == comment.author && fold.at == comment.at)
+        .find(|fold| fold.comment == comment.id)
         .map_or(comment.author_is_bot, |fold| fold.folded);
     CommentShown {
+        id: comment.id.clone(),
         author: comment.author.clone().into(),
         bot: comment.author_is_bot,
         folded,
@@ -956,14 +959,13 @@ pub(crate) fn render_discussion(
             .folded(comment.folded)
             .excerpt(comment.excerpt.clone());
         if let Some(fold) = fold.cloned() {
-            let (author, at) = (comment.author.to_string(), comment.at);
+            let (author, id) = (comment.author.to_string(), comment.id.clone());
             view = view.on_fold(
                 rust_i18n::t!("comment.show", author = author.as_str()).into_owned(),
                 rust_i18n::t!("comment.fold", author = author.as_str()).into_owned(),
                 move |folded, window, cx| {
                     let fold_now = CommentFold {
-                        author: author.clone(),
-                        at,
+                        comment: id.clone(),
                         folded: *folded,
                     };
                     fold(fold_now, window, cx);
@@ -1334,28 +1336,40 @@ mod tests {
     #[test]
     fn a_bots_comment_starts_folded_until_the_user_says_otherwise() {
         let home = ItemKey::issue("fake", "example.com", "acme/widget", 1);
-        let said = |author: &str, bot: bool, at: i64| Comment {
+        // Two of the same bot in the same second (two workflows after one push): told apart by
+        // their ids.
+        let said = |id: &str, author: &str, bot: bool| Comment {
+            id: id.into(),
             author: author.into(),
             author_is_bot: bot,
             body: "**Coverage**: 87%\n\nMore below.".into(),
-            at: Timestamp(at),
+            at: Timestamp(1),
         };
-        let fold = |author: &str, at: i64, folded: bool| CommentFold {
-            author: author.into(),
-            at: Timestamp(at),
+        let fold = |comment: &str, folded: bool| CommentFold {
+            comment: comment.into(),
             folded,
         };
         let folded =
             |comment: &Comment, folds: &[CommentFold]| comment_shown(comment, &home, folds, Timestamp(9)).folded;
-        let (bot, person) = (said("codecov[bot]", true, 1), said("ada", false, 2));
+        let (bot, other_bot, person) = (
+            said("11", "codecov[bot]", true),
+            said("12", "codecov[bot]", true),
+            said("13", "ada", false),
+        );
         assert!(folded(&bot, &[]), "a bot's starts folded");
         assert!(!folded(&person, &[]), "a person's starts open");
-        let folds = [fold("codecov[bot]", 1, false), fold("ada", 2, true)];
+        let folds = [fold("11", false), fold("13", true)];
         assert!(!folded(&bot, &folds), "opened by the user");
         assert!(folded(&person, &folds), "folded by the user");
-        // Another comment by the same author, or at the same time by another, is not that one.
-        assert!(folded(&said("codecov[bot]", true, 3), &folds));
-        assert!(!folded(&said("grace", false, 2), &folds));
+        assert!(
+            folded(&other_bot, &folds),
+            "the same author's at the same time is another comment"
+        );
+        assert_eq!(
+            comment_shown(&bot, &home, &[], Timestamp(9)).id,
+            "11",
+            "what a fold names"
+        );
         assert_eq!(
             comment_shown(&bot, &home, &[], Timestamp(9)).excerpt,
             "Coverage: 87%",
@@ -1369,6 +1383,7 @@ mod tests {
         let home = ItemKey::issue("fake", "example.com", "acme/widget", 1);
         let comment = comment_shown(
             &Comment {
+                id: "1".into(),
                 author: "ci-bot".into(),
                 author_is_bot: true,
                 body: format!("\n \n**bold** [link](https://example.com)\n{long}"),

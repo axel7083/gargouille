@@ -342,6 +342,7 @@ fn comments(notes: Vec<api::Note>) -> Vec<Comment> {
         .filter(|note| !note.system)
         .take(COMMENTS)
         .map(|note| Comment {
+            id: note.id.to_string(),
             author_is_bot: note.author.bot,
             author: note.author.username,
             body: note.body,

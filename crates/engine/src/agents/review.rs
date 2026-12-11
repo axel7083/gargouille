@@ -214,12 +214,14 @@ mod tests {
             resolved: false,
             comments: vec![
                 Comment {
+                    id: "1".into(),
                     author: "ada".into(),
                     author_is_bot: false,
                     body: body.into(),
                     at: Timestamp(1),
                 },
                 Comment {
+                    id: "2".into(),
                     author: "lint\"bot>".into(),
                     author_is_bot: true,
                     body: "Agreed.".into(),
@@ -346,6 +348,7 @@ mod tests {
         };
         long.comments = (0..35)
             .map(|n| Comment {
+                id: n.to_string(),
                 author: format!("person{n}"),
                 author_is_bot: false,
                 body: format!("comment number {n}."),

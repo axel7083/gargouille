@@ -99,9 +99,17 @@ pub(crate) struct User {
     pub name: Option<String>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub display_name: String,
+    /// What kind of account (Cloud): `atlassian` (a person), `app` (an app's: a bot), `customer`.
+    pub account_type: Option<String>,
 }
 
 impl User {
+    /// Whether an app acts through this account (Cloud's `accountType: "app"`): a bot. Server
+    /// does not say.
+    pub fn is_bot(&self) -> bool {
+        self.account_type.as_deref() == Some("app")
+    }
+
     /// What identifies the user: their account id (Cloud), or their name (Server).
     pub fn id(&self) -> Option<&str> {
         self.account_id.as_deref().or(self.name.as_deref())
@@ -130,6 +138,8 @@ pub(crate) struct Comments {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Comment {
+    /// Jira's id for it.
+    pub id: String,
     pub author: Option<User>,
     /// Plain text (v2), or an Atlassian Document (v3).
     #[serde(default)]

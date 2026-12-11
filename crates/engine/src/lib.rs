@@ -67,7 +67,7 @@ use gargouille_model::agent::{
     SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, TranscriptEntry, Window,
 };
 use gargouille_model::{
-    Action, Care, ChangeRange, Changes, CommentFold, Item, ItemKey, NewReviewDraft, ReviewDraft, Timestamp, Verdict,
+    Action, Care, ChangeRange, Changes, Item, ItemKey, NewReviewDraft, ReviewDraft, Timestamp, Verdict,
 };
 use gargouille_source::{Account, Auth, ConnectionConfig, Connector, Quota, Receipt, SourceKind};
 use gargouille_store::Store;
@@ -89,7 +89,9 @@ pub use gargouille_llm::{
 pub use gargouille_model::agent::AgentFailure;
 /// Finding the items a text names.
 pub use gargouille_source::{Container, Found, ReferenceContext, SourceHost};
-pub use gargouille_store::{Change, Commit, Entity as Changed, LlmCallRow, NewPrice, Origin, OutcomeRow, SpendRow};
+pub use gargouille_store::{
+    Change, CommentFold, Commit, Entity as Changed, LlmCallRow, NewPrice, Origin, OutcomeRow, SpendRow,
+};
 pub use git::{GitOptions, REPOSITORIES_FRESH};
 pub use handle::Handle;
 pub use inbox::{InboxQuery, InboxRow, ItemView};
@@ -1007,7 +1009,8 @@ impl Engine {
     }
 
     /// Keeps that the user folded or opened one of `key`'s comments ([`ItemView::folds`]). The
-    /// change is published as its item's state.
+    /// change is published as the item's discussion ([`Changed::Discussion`]): only what shows
+    /// it reads it again, not the inbox, the views or searches.
     pub fn set_comment_folded(&self, key: ItemKey, fold: CommentFold) -> Handle<()> {
         self.spawn(move |shared| {
             Box::pin(async move {

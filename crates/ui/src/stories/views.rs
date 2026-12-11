@@ -969,6 +969,37 @@ const FEEDS: [(SourceIdentity, &str, bool); 5] = [
     (samples::JIRA, "issues.apache.org · Kafka Streams (JQL)", false),
 ];
 
+/// A view's filters, each removable, and a button adding one.
+fn filters(key: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(Space::Xs)
+        .children(
+            [
+                (
+                    "f-repo",
+                    "Project: gitlab-org/cli",
+                    "Remove the filter: project is gitlab-org/cli",
+                ),
+                ("f-type", "Merge requests", "Remove the filter: merge requests"),
+                ("f-state", "Open or draft", "Remove the filter: open or draft"),
+            ]
+            .map(|(id, text, remove)| {
+                Tag::new(eid(key, id), text)
+                    .size(ControlSize::Sm)
+                    .on_remove(remove, |_, _, _| {})
+            }),
+        )
+        .child(
+            Button::new(eid(key, "f-add"), "Filter")
+                .leading_icon(IconName::Plus)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+        )
+}
+
 /// The fields of a view: its sources, what it keeps, how it groups and shows, where it goes.
 fn view_fields(window: &mut Window, cx: &mut App, key: &'static str) -> Div {
     let name = window.use_keyed_state(eid(key, "name"), cx, |window, cx| {
@@ -1010,20 +1041,7 @@ fn view_fields(window: &mut Window, cx: &mut App, key: &'static str) -> Div {
                     .child(SourceMark::new(eid(key, &format!("feed-mark-{index}")), *source)),
             )
         });
-    let filters = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(Space::Xs)
-        .child(Tag::new(eid(key, "f-repo"), "Project: gitlab-org/cli").size(ControlSize::Sm))
-        .child(Tag::new(eid(key, "f-type"), "Merge requests").size(ControlSize::Sm))
-        .child(Tag::new(eid(key, "f-state"), "Open or draft").size(ControlSize::Sm))
-        .child(
-            Button::new(eid(key, "f-add"), "Filter")
-                .leading_icon(IconName::Plus)
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm),
-        );
+    let filters = filters(key);
     column()
         .gap(Space::Lg)
         .child(Field::new(eid(key, "name-field"), "Name").control(Input::new(eid(key, "name-input"), &name, "Name")))

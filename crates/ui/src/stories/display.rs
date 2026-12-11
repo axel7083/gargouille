@@ -98,6 +98,12 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             component: "Tag",
+            name: "tags-removable",
+            size: size(rems(40.), rems(3.)),
+            render: tags_removable,
+        },
+        Story {
+            component: "Tag",
             name: "tag-sizes",
             size: size(rems(20.), rems(3.)),
             render: tag_sizes,
@@ -191,6 +197,26 @@ fn labels(_: &mut Window, _: &mut App) -> AnyElement {
                 .font_weight(FontWeight::MEDIUM),
         )
         .child(Label::new("acme/widget#42").typography(Typography::Mono))
+        .into_any_element()
+}
+
+/// Tags the user can remove: a filter at each size, and one variant.
+fn tags_removable(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(Space::Sm)
+        .child(
+            Tag::new("removable-sm", "State: open")
+                .size(ControlSize::Sm)
+                .on_remove("Remove the filter: state is open", |_, _, _| {}),
+        )
+        .child(Tag::new("removable-md", "Label: bug").on_remove("Remove the filter: label is bug", |_, _, _| {}))
+        .child(
+            Tag::new("removable-info", "Assigned to me")
+                .variant(TagVariant::Info)
+                .on_remove("Remove the filter: assigned to me", |_, _, _| {}),
+        )
         .into_any_element()
 }
 

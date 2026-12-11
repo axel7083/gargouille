@@ -193,6 +193,12 @@ pub(crate) fn deletes(event: &KeyDownEvent) -> bool {
     }
 }
 
+/// Whether `event` removes what has the focus (a tag): Backspace or Delete, once, without a
+/// modifier.
+pub(crate) fn removes(event: &KeyDownEvent) -> bool {
+    pressed(event, &["backspace", "delete"])
+}
+
 fn pressed(event: &KeyDownEvent, keys: &[&str]) -> bool {
     let keystroke = &event.keystroke;
     !event.is_held && !keystroke.modifiers.modified() && keys.contains(&keystroke.key.as_str())

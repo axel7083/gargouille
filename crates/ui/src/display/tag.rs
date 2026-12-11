@@ -1,11 +1,17 @@
 use gpui_kit::StyleRefinement;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::tag::Tag as KitTag;
+use gpui_kit::component::{Sizable as _, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
+use std::rc::Rc;
 
-use crate::tokens::{ActiveDensity as _, ControlSize};
+use gpui_kit::assets::IconName;
+use gpui_kit::{App, ClickEvent, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
+
+use crate::tokens::{ActiveDensity as _, ControlSize, Space};
+use crate::{Button, ButtonVariant, keyboard};
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// What a [`Tag`] looks like, by what it says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -31,13 +37,24 @@ pub enum TagVariant {
 ///
 /// Follows [shadcn-svelte's badge](https://www.shadcn-svelte.com/docs/components/badge); gpui-kit
 /// calls it a tag, and its `Badge` is a count on top of something ([`Badge`](crate::Badge)).
-#[derive(Debug, IntoElement)]
+#[derive(IntoElement)]
 pub struct Tag {
     style: StyleRefinement,
     id: ElementId,
     label: SharedString,
     variant: TagVariant,
     size: Option<ControlSize>,
+    on_remove: Option<(SharedString, ClickHandler)>,
+}
+
+impl std::fmt::Debug for Tag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tag")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("variant", &self.variant)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Tag {
@@ -49,7 +66,24 @@ impl Tag {
             label: label.into(),
             variant: TagVariant::default(),
             size: None,
+            on_remove: None,
         }
+    }
+
+    /// A × button at its end, `{id}-remove`, named `label` (its tooltip too: "Remove the filter:
+    /// state is open"), and what removing it does. Reached with Tab; Enter, Space, Backspace or
+    /// Delete on it removes the tag. The keyboard's removal passes a default `ClickEvent`.
+    ///
+    /// The owner removes the tag, and the focus with it: it should move the focus to the next
+    /// tag's × (the previous one's for the last), so the keyboard keeps its place.
+    #[must_use]
+    pub fn on_remove(
+        mut self,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_remove = Some((label.into(), Rc::new(handler)));
+        self
     }
 
     /// What it looks like.
@@ -81,14 +115,65 @@ impl RenderOnce for Tag {
             TagVariant::Warning => KitTag::warning(),
             TagVariant::Info => KitTag::info(),
         };
+        let remove = self.on_remove.map(|(label, handler)| Remove {
+            id: ElementId::Name(format!("{}-remove", self.id).into()),
+            label,
+            handler,
+        });
+        let has_remove = remove.is_some();
         (div()
             .id(self.id)
             .test_support()
             .role(Role::Label)
             .aria_label(self.label.clone())
             .flex()
-            .child(tag.with_size(size).child(self.label)))
+            .child(
+                tag.with_size(size)
+                    .when(has_remove, |tag| tag.pr_0().gap(Space::Xxs))
+                    .child(self.label)
+                    .children(remove),
+            ))
         .refine_style(&style)
+    }
+}
+
+/// A tag's ×, drawn inside gpui-kit's tag: it takes the tag's text as it finds it, its line
+/// and its colour, so a removable tag is as tall as a plain one and the × is in the tag's colour
+/// at every size and variant, with no copy of the kit's numbers.
+#[derive(IntoElement)]
+struct Remove {
+    id: ElementId,
+    label: SharedString,
+    handler: ClickHandler,
+}
+
+impl RenderOnce for Remove {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let text = window.text_style();
+        // The line as the text lays it out: not `line_height_in_pixels`, which rounds it.
+        let line = text.line_height.to_pixels(text.font_size, window.rem_size());
+        let on_key = self.handler.clone();
+        let handler = self.handler;
+        div()
+            // Backspace or Delete on the focused button removes it too, as in a field of tags.
+            .on_key_down(move |event, window, cx| {
+                if keyboard::removes(event) {
+                    cx.stop_propagation();
+                    on_key(&ClickEvent::default(), window, cx);
+                }
+            })
+            .child(
+                Button::icon(self.id, IconName::Close, self.label)
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(move |event, window, cx| handler(event, window, cx))
+                    .into_kit(ControlSize::Sm)
+                    // A line square; gpui-kit draws the icon of a button that size at three
+                    // quarters of it, inside the line.
+                    .with_size(Size::Size(line))
+                    .h(line)
+                    .w(line)
+                    .text_color(text.color),
+            )
     }
 }
 

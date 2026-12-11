@@ -634,3 +634,89 @@ fn a_pending_brief_says_so_once(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// A key down and up: gpui-kit's button acts as the key comes up.
+fn press(cx: &mut gpui_kit::VisualTestContext, key: &'static str) {
+    let keystroke = gpui_kit::Keystroke::parse(key).expect("a keystroke");
+    cx.simulate_event(gpui_kit::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+}
+
+struct Removable {
+    removed: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl Render for Removable {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let removed = self.removed.clone();
+        div()
+            .child(gargouille_ui::Tag::new("filter", "State: open").on_remove(
+                "Remove the filter: state is open",
+                move |_, _, _| {
+                    removed.set(removed.get() + 1);
+                },
+            ))
+            .child(gargouille_ui::Tag::new("plain", "State: open"))
+            .child(
+                gargouille_ui::Tag::new("small", "Open")
+                    .size(gargouille_ui::tokens::ControlSize::Sm)
+                    .on_remove("Remove", |_, _, _| {}),
+            )
+            .child(gargouille_ui::Tag::new("small-plain", "Open").size(gargouille_ui::tokens::ControlSize::Sm))
+    }
+}
+
+#[gpui_kit::test]
+fn a_tag_is_removed_by_its_button_and_from_the_keyboard(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let removed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = removed.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| Removable { removed: count });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let button = window.find("filter-remove");
+        assert_eq!(button.role(), Some(Role::Button));
+        assert_eq!(button.label(), Some("Remove the filter: state is open"));
+        window.click("filter-remove", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(removed.get(), 1, "a click removes it");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("filter-remove").focused(), Some(true), "Tab reaches it");
+    });
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    assert_eq!(removed.get(), 2, "Backspace removes it");
+    cx.simulate_keystrokes("delete");
+    cx.run_until_parked();
+    assert_eq!(removed.get(), 3, "Delete removes it");
+    press(cx, "enter");
+    assert_eq!(removed.get(), 4, "Enter removes it");
+    press(cx, "space");
+    cx.run_until_parked();
+    assert_eq!(removed.get(), 5, "Space removes it");
+    cx.simulate_keystrokes("ctrl-backspace");
+    cx.run_until_parked();
+    assert_eq!(removed.get(), 5, "a modified Backspace does not");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let height = |id: &'static str| window.find(id).bounds().size.height;
+        assert_eq!(
+            height("filter"),
+            height("plain"),
+            "a removable tag is as tall as a plain one"
+        );
+        assert_eq!(height("small"), height("small-plain"), "at each size");
+    });
+}

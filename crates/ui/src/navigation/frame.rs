@@ -363,6 +363,7 @@ pub struct SidePanel {
     id: ElementId,
     label: SharedString,
     header: Option<PanelHeader>,
+    notice: Option<AnyElement>,
     children: Vec<AnyElement>,
 }
 
@@ -374,6 +375,7 @@ impl SidePanel {
             id: id.into(),
             label: label.into(),
             header: None,
+            notice: None,
             children: Vec::new(),
         }
     }
@@ -382,6 +384,14 @@ impl SidePanel {
     #[must_use]
     pub fn header(mut self, header: PanelHeader) -> Self {
         self.header = Some(header);
+        self
+    }
+
+    /// A line under its header, at the header's inset and outside the list's scroll: a
+    /// [`Hint`](crate::Hint) about how the panel's list is shown.
+    #[must_use]
+    pub fn notice(mut self, notice: impl IntoElement) -> Self {
+        self.notice = Some(notice.into_any_element());
         self
     }
 }
@@ -412,14 +422,22 @@ impl RenderOnce for SidePanel {
             .min_w_0()
             .min_h_0()
             .child(
-                Island::new(self.id, self.label).size_full().children(header).child(
-                    div()
-                        .id(content)
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .children(self.children),
-                ),
+                Island::new(self.id, self.label)
+                    .size_full()
+                    .children(header)
+                    // The header's inset, so the notice's icon lines up with its title.
+                    .children(
+                        self.notice
+                            .map(|notice| div().px(super::panel::INSET).py(Space::Xs).child(notice)),
+                    )
+                    .child(
+                        div()
+                            .id(content)
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .children(self.children),
+                    ),
             )
             .size_full())
         .refine_style(&style)

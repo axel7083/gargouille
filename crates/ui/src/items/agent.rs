@@ -18,7 +18,7 @@ use gpui_kit::component::message::{
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
-use crate::{Button, ButtonVariant, Label};
+use crate::{Button, ButtonVariant, Hint, Label};
 
 /// What an agent is doing about something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,7 +232,7 @@ impl RenderOnce for Brief {
                     None => button,
                 }
             });
-        (card(self.id.clone(), cx)
+        (card(self.id.clone(), Tone::Agent, cx)
             .test_support()
             .role(Role::Article)
             .aria_label(self.headline.clone())
@@ -279,19 +279,33 @@ impl Styled for Brief {
     }
 }
 
-/// The card a brief is written on, and its placeholder too: in the agent's colours.
-fn card(id: ElementId, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let surfaces = cx.surfaces();
-    div()
+/// How a brief's card is coloured: what an agent wrote, or what stands in its place.
+#[derive(Clone, Copy)]
+enum Tone {
+    /// The agent's colours: a brief, or one being written.
+    Agent,
+    /// No colour: nothing an agent wrote, as while briefs are off.
+    Neutral,
+}
+
+/// The card a brief is written on, and whatever shows in its place: one inset, radius and
+/// border for all of them, so the page's top block doesn't move as one replaces another.
+fn card(id: ElementId, tone: Tone, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let card = div()
         .id(id)
         .flex()
         .flex_col()
         .gap(Space::Sm)
         .p(Space::Md)
         .rounded(Radius::Lg.get(cx))
-        .bg(surfaces.agent)
-        .border_1()
-        .border_color(surfaces.agent_border)
+        .border_1();
+    match tone {
+        Tone::Agent => {
+            let surfaces = cx.surfaces();
+            card.bg(surfaces.agent).border_color(surfaces.agent_border)
+        }
+        Tone::Neutral => card.border_color(cx.theme().border),
+    }
 }
 
 /// A brief being written, made with [`Brief::pending`]: the brief's card saying its label
@@ -308,7 +322,7 @@ impl RenderOnce for PendingBrief {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let accent = cx.surfaces().agent_border;
         let id = self.id;
-        (card(id.clone(), cx)
+        (card(id.clone(), Tone::Agent, cx)
             .test_support()
             .role(Role::Status)
             .aria_label(self.label.clone())
@@ -332,6 +346,74 @@ impl RenderOnce for PendingBrief {
 }
 
 impl Styled for PendingBrief {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+/// What shows where a [`Brief`] would, while briefs are off (no model chosen): the brief's card
+/// without its colour, saying so as a [`Hint`] does, a button to the settings that turn them on,
+/// and a close its owner remembers. A `Status` named by its text. Made with [`Brief::off`].
+#[derive(Debug, IntoElement)]
+pub struct BriefOff {
+    id: ElementId,
+    text: SharedString,
+    hint: Hint,
+    style: StyleRefinement,
+}
+
+impl Brief {
+    /// Briefs are off: `text` says so and how to turn them on, translated by its owner ("Briefs
+    /// are off: choose a model in Settings › AI providers").
+    pub fn off(id: impl Into<ElementId>, text: impl Into<SharedString>) -> BriefOff {
+        let id = id.into();
+        let text = text.into();
+        BriefOff {
+            hint: Hint::new(id.clone(), text.clone()).icon(IconName::Sparkles),
+            id,
+            text,
+            style: StyleRefinement::default(),
+        }
+    }
+}
+
+impl BriefOff {
+    /// A button named `label` ("Open settings"), `{id}-action`, opening the settings.
+    #[must_use]
+    pub fn on_settings(
+        mut self,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.hint = self.hint.on_action(label, handler);
+        self
+    }
+
+    /// A × button named `label` ("Dismiss"), `{id}-close`: the owner stops showing it, and
+    /// remembers.
+    #[must_use]
+    pub fn on_close(
+        mut self,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.hint = self.hint.on_close(label, handler);
+        self
+    }
+}
+
+impl RenderOnce for BriefOff {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        (card(self.id, Tone::Neutral, cx)
+            .test_support()
+            .role(Role::Status)
+            .aria_label(self.text)
+            .child(self.hint.into_line(cx)))
+        .refine_style(&self.style)
+    }
+}
+
+impl Styled for BriefOff {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
     }

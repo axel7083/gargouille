@@ -625,3 +625,123 @@ fn the_keyboard_stays_on_a_comments_fold_button(cx: &mut TestAppContext) {
     tab(cx);
     focused(cx, "after".into(), "folded, Tab goes past it: no hidden action");
 }
+
+/// Every place a person's picture shows, each given the same file on this computer once there
+/// is one, and an avatar whose file is missing.
+struct Pictures {
+    file: Option<std::path::PathBuf>,
+}
+
+impl Render for Pictures {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let file: Option<std::sync::Arc<std::path::Path>> = self.file.as_deref().map(Into::into);
+        let missing: Option<std::sync::Arc<std::path::Path>> =
+            self.file.as_ref().map(|file| file.with_file_name("missing.png").into());
+        let src = |avatar: gargouille_ui::Avatar, file: &Option<std::sync::Arc<std::path::Path>>| match file {
+            Some(file) => avatar.src(file.clone()),
+            None => avatar,
+        };
+        let reviewer = gargouille_ui::Reviewer::new(
+            "reviewer",
+            "Ada Lovelace",
+            gargouille_ui::ReviewState::Approved,
+            "approved",
+        );
+        let comment = gargouille_ui::Comment::new("comment", "Grace Hopper");
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(
+                gargouille_ui::ItemHeader::new(
+                    "head",
+                    ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
+                    "podman-desktop/podman-desktop#20522",
+                    "chore(deps): bump tar from 8.1.4 to 8.1.5",
+                )
+                .author("dependabot[bot]", file.clone())
+                .byline(Label::new("dependabot[bot] wants to merge 1 commit into main")),
+            )
+            .child(match &file {
+                Some(file) => reviewer.avatar(file.clone()),
+                None => reviewer,
+            })
+            .child(match &file {
+                Some(file) => comment.avatar(file.clone()),
+                None => comment,
+            })
+            .child(
+                gargouille_ui::AvatarGroup::new("group", "Participants")
+                    .child(src(gargouille_ui::Avatar::new("member", "Kathryn Yetter"), &file)),
+            )
+            .child(src(gargouille_ui::Avatar::new("lost", "Mary Somerville"), &missing))
+    }
+}
+
+#[gpui_kit::test]
+fn avatars_show_a_local_file_and_their_initials_until_then(cx: &mut TestAppContext) {
+    init(cx);
+    // A 2×2 picture, written in full before it is given.
+    let dir = std::env::temp_dir().join(format!("gargouille-avatars-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a temporary folder");
+    let file = dir.join("picture.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 40, 40, 255]))
+        .save(&file)
+        .expect("a PNG written");
+    let (pictures, cx) = cx.add_window_view(|_, _| Pictures { file: None });
+
+    // Whether each avatar paints its initials: their tinted disc, inside its circle (a picture
+    // is a sprite, not a quad). The group holds one avatar.
+    let avatars = [
+        ElementId::from((ElementId::from("head"), "author-avatar")),
+        ElementId::from((ElementId::from("reviewer"), "avatar")),
+        ElementId::from((ElementId::from("comment"), "avatar")),
+        ElementId::from("group"),
+        ElementId::from("lost"),
+    ];
+    let initials = |window: &mut Window| -> Vec<bool> {
+        let painted = window.painted_quads();
+        avatars
+            .iter()
+            .map(|id| {
+                let circle = window.find(id.clone()).bounds().scale(window.scale_factor());
+                painted
+                    .iter()
+                    .any(|quad| circle.contains(&quad.bounds.center()) && quad.bounds.size.width < circle.size.width)
+            })
+            .collect()
+    };
+
+    // Given the file, not read yet: every avatar shows its initials.
+    cx.update(|window, cx| {
+        pictures.update(cx, |pictures, cx| {
+            pictures.file = Some(file.clone());
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+        assert_eq!(initials(window), [true; 5], "the initials until the picture is read");
+    });
+
+    // Read and decoded: each avatar given the file draws the picture instead (gpui-kit paints a
+    // picture it is given; its own tests count the sprites); the missing file keeps the initials.
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert_eq!(
+            initials(window),
+            [false, false, false, false, true],
+            "the picture, but where the file is missing"
+        );
+
+        // The author's avatar is only for the eye: the byline names them.
+        let author = window.find((ElementId::from("head"), "author-avatar"));
+        assert_eq!((author.role(), author.label()), (None, None));
+        let lost = window.find("lost");
+        assert_eq!(
+            (lost.role(), lost.label()),
+            (Some(gpui_kit::Role::Image), Some("Mary Somerville"))
+        );
+    });
+    std::fs::remove_dir_all(&dir).ok();
+}

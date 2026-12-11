@@ -57,6 +57,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: item_headers,
         },
         Story {
+            component: "ItemHeader",
+            name: "item-header-author-avatar",
+            size: size(rems(32.), rems(16.)),
+            render: item_header_author_avatar,
+        },
+        Story {
             component: "LinkedItems",
             name: "linked-items-section",
             size: size(rems(32.), rems(16.)),
@@ -304,6 +310,54 @@ pub(super) fn forge_color(hue: f32) -> Hsla {
         l: 0.5,
         a: 1.,
     }
+}
+
+/// Who opened it, by their small avatar at the start of the byline: real public pull requests
+/// of podman-desktop. dependabot\[bot\]'s picture (its public avatar, a file the app keeps) is
+/// loaded; the other author's is not there, so their initials show.
+fn item_header_author_avatar(_: &mut Window, _: &mut App) -> AnyElement {
+    let dependabot: &std::path::Path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/stories/data/dependabot.png").as_ref();
+    column()
+        .w(Width::Margin)
+        .gap(Space::Xl)
+        .child(
+            ItemHeader::new(
+                "header-dependabot",
+                ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
+                "podman-desktop/podman-desktop#20522",
+                "chore(deps): bump tar from 8.1.4 to 8.1.5",
+            )
+            .on_reference(|_, _, _| {})
+            .author("dependabot[bot]", Some(dependabot.into()))
+            .byline(
+                line()
+                    .child(person("header-dependabot-name", "dependabot[bot]"))
+                    .child(Label::secondary("wants to merge 1 commit into"))
+                    .child(branch("header-dependabot-base", "main"))
+                    .child(Label::secondary("· 7 hours ago")),
+            ),
+        )
+        .child(
+            ItemHeader::new(
+                "header-author",
+                ItemMark::new(ItemType::PullRequest, ItemState::Open, samples::GITHUB),
+                "podman-desktop/podman-desktop#20504",
+                "fix(renderer): refresh containers when the start request completes",
+            )
+            .on_reference(|_, _, _| {})
+            .author(
+                "DeviceDidWhat",
+                Some(std::path::Path::new("/nonexistent/gargouille/avatars/DeviceDidWhat.png").into()),
+            )
+            .byline(
+                line()
+                    .child(person("header-author-name", "DeviceDidWhat"))
+                    .child(Label::secondary("wants to merge 2 commits into"))
+                    .child(branch("header-author-base", "main"))
+                    .child(Label::secondary("· 1 day ago")),
+            ),
+        )
+        .into_any_element()
 }
 
 fn item_headers(_: &mut Window, _: &mut App) -> AnyElement {

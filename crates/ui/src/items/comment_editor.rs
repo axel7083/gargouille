@@ -43,8 +43,8 @@ pub struct Person {
     pub handle: SharedString,
     /// Their name.
     pub name: SharedString,
-    /// Their picture's URL.
-    pub avatar: Option<SharedString>,
+    /// Their picture, a file on this computer: see [`Avatar::src`].
+    pub avatar: Option<std::sync::Arc<std::path::Path>>,
 }
 
 impl Person {

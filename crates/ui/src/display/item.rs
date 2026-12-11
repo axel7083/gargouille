@@ -70,6 +70,7 @@ pub struct Item {
     description: Option<AnyElement>,
     actions: Vec<AnyElement>,
     actions_on_hover: bool,
+    hover_actions: Vec<HoverAction>,
     header: Option<AnyElement>,
     footer: Option<AnyElement>,
     on_click: Option<ClickHandler>,
@@ -117,6 +118,7 @@ impl Item {
             description: None,
             actions: Vec::new(),
             actions_on_hover: false,
+            hover_actions: Vec::new(),
             header: None,
             footer: None,
             on_click: None,
@@ -202,6 +204,18 @@ impl Item {
     #[must_use]
     pub fn actions_on_hover(mut self, on_hover: bool) -> Self {
         self.actions_on_hover = on_hover;
+        self
+    }
+
+    /// A button (or a button's menu) at its end, after its [actions](Item::action), shown only
+    /// while the pointer is over it, the focus is in it, the keys of its list are on it or its
+    /// menu is open: "Open in the browser", ⋯. The place it takes is kept, so nothing moves.
+    /// Tab reaches it from the row the keyboard is on, and only from there (a row the keyboard
+    /// can't be on keeps it in the Tab order); Enter or Space on it are its own. Repeat for
+    /// several.
+    #[must_use]
+    pub fn hover_action(mut self, action: impl Into<HoverAction>) -> Self {
+        self.hover_actions.push(action.into());
         self
     }
 
@@ -317,12 +331,67 @@ impl Item {
         let stop = (self.on_click.is_some() && !grouped).then(|| keyboard::tab_stop(id, window, cx));
         let within = match &stop {
             Some((focus, _)) => Some(focus.clone()),
-            None => (self.actions_on_hover && !self.actions.is_empty()).then(|| {
-                let within = window.use_keyed_state((id.clone(), "within"), cx, |_, cx| cx.focus_handle());
-                within.read(cx).clone()
-            }),
+            None => self.has_quiet_actions().then(|| focus_within(id, window, cx)),
         };
         (stop, within)
+    }
+
+    /// Its actions at the end of its row, `hover` ones after the others, quiet until the row
+    /// (its hover `group`) is hovered or `focused`; all of them quiet with `all_quiet`
+    /// ([`Item::actions_on_hover`]). Their place is kept either way.
+    fn actions(
+        id: &ElementId,
+        group: &SharedString,
+        (focused, reachable): (bool, bool),
+        all_quiet: bool,
+        actions: Vec<AnyElement>,
+        hover: Vec<HoverAction>,
+    ) -> Option<impl IntoElement> {
+        if actions.is_empty() && hover.is_empty() {
+            return None;
+        }
+        // Out of the Tab order where the keyboard is not: one row's, not every row's.
+        let hover: Vec<AnyElement> = hover.into_iter().map(|action| action.draw(reachable)).collect();
+        // All quiet: the whole part is, its actions in one.
+        let (shown, quiet) = if all_quiet {
+            (actions.into_iter().chain(hover).collect(), Vec::new())
+        } else {
+            (actions, hover)
+        };
+        let quiet = (!quiet.is_empty()).then(|| {
+            keyboard::quiet_until_hovered(
+                div()
+                    .id((id.clone(), "hover-actions"))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(Space::Xs),
+                group.clone(),
+                focused,
+            )
+            .children(quiet)
+        });
+        Some(
+            div()
+                .id((id.clone(), "actions"))
+                .test_support()
+                // A click on an action is the action's: it doesn't open the row too.
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(Space::Xs)
+                .when(all_quiet, |actions| {
+                    keyboard::quiet_until_hovered(actions, group.clone(), focused)
+                })
+                .children(shown)
+                .children(quiet),
+        )
+    }
+
+    /// Whether some of its actions show only on hover and focus.
+    fn has_quiet_actions(&self) -> bool {
+        (self.actions_on_hover && !self.actions.is_empty()) || !self.hover_actions.is_empty()
     }
 
     /// What it is to assistive technology: an option of its group, a link or a button, or a
@@ -362,24 +431,26 @@ impl RenderOnce for Item {
 
         let (stop, within) = self.focus(&id, grouped, window, cx);
         let content = Self::content(&id, self.size, self.title, self.title_text, self.description);
-        let show_actions = !self.actions_on_hover
+        let (menu_open, opened) = crate::overlays::menu_state(&id, self.menu.is_some(), window, cx);
+        // Hover shows its quiet actions; so do the focus in it, the keys of its list on it and
+        // its open menu.
+        let focused = self.place.highlighted()
+            || opened
             || within
                 .as_ref()
                 .is_some_and(|within| within.contains_focused(window, cx));
+        // Its hover actions are tab stops where the keyboard is: on it, or in it. A row the
+        // keyboard can't be on (no click, alone) keeps them in the Tab order.
+        let reachable = focused || (!grouped && stop.is_none());
         let group: SharedString = format!("item-{id}").into();
-        let actions = (!self.actions.is_empty()).then(|| {
-            div()
-                .id((id.clone(), "actions"))
-                .test_support()
-                // A click on an action is the action's: it doesn't open the row too.
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(Space::Xs)
-                .map(|actions| keyboard::quiet_until_hovered(actions, group.clone(), show_actions))
-                .children(self.actions)
-        });
+        let actions = Self::actions(
+            &id,
+            &group,
+            (focused, reachable),
+            self.actions_on_hover,
+            std::mem::take(&mut self.actions),
+            std::mem::take(&mut self.hover_actions),
+        );
 
         let row = div()
             .flex()
@@ -447,7 +518,7 @@ impl RenderOnce for Item {
             .refine_style(&style);
         // The selected option of a list offers its menu to it, from the keyboard or a click.
         let offers = matches!(self.place, Place::Option { .. }) && (self.selected || self.place.highlighted());
-        Self::with_menu(id, name, item, self.menu, offers, window, cx)
+        Self::with_menu(id, name, item, self.menu.zip(menu_open), offers, window, cx)
     }
 }
 
@@ -458,15 +529,16 @@ impl Item {
         id: ElementId,
         name: SharedString,
         item: impl IntoElement,
-        menu: Option<MenuBuilder>,
+        menu: Option<(MenuBuilder, Entity<bool>)>,
         offers: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let Some(menu) = menu else {
+        let Some((menu, open)) = menu else {
             return item.into_any_element();
         };
-        let trigger = ContextMenu::new((id.clone(), "menu"), name, item, move |window, cx| menu(window, cx));
+        let trigger =
+            ContextMenu::new((id.clone(), "menu"), name, item, move |window, cx| menu(window, cx)).tracks(open);
         if !offers {
             return trigger.into_any_element();
         }
@@ -475,6 +547,53 @@ impl Item {
         crate::navigation::offer_menu(&keys, cx);
         trigger.keys(keys).into_any_element()
     }
+}
+
+/// A button, or a button's menu, at the end of an [`Item`] shown only on hover and where the
+/// keyboard is ([`Item::hover_action`]): only these can leave the Tab order while hidden.
+pub struct HoverAction(HoverKind);
+
+enum HoverKind {
+    Button(crate::Button),
+    Menu(crate::DropdownMenu),
+}
+
+impl HoverAction {
+    /// Drawn, a tab stop or not.
+    fn draw(self, tab_stop: bool) -> AnyElement {
+        match self.0 {
+            HoverKind::Button(button) => button.tab_stop(tab_stop).into_any_element(),
+            HoverKind::Menu(menu) => menu.tab_stop(tab_stop).into_any_element(),
+        }
+    }
+}
+
+impl From<crate::Button> for HoverAction {
+    fn from(button: crate::Button) -> Self {
+        Self(HoverKind::Button(button))
+    }
+}
+
+impl From<crate::DropdownMenu> for HoverAction {
+    fn from(menu: crate::DropdownMenu) -> Self {
+        Self(HoverKind::Menu(menu))
+    }
+}
+
+impl std::fmt::Debug for HoverAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            HoverKind::Button(button) => f.debug_tuple("HoverAction").field(button).finish(),
+            HoverKind::Menu(menu) => f.debug_tuple("HoverAction").field(menu).finish(),
+        }
+    }
+}
+
+/// The focus handle of the item `id` that holds the focus of its controls, so its quiet actions
+/// show while the focus is in it: kept with it.
+fn focus_within(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+    let within = window.use_keyed_state((id.clone(), "within"), cx, |_, cx| cx.focus_handle());
+    within.read(cx).clone()
 }
 
 impl Styled for Item {

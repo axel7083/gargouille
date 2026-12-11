@@ -11,6 +11,7 @@ use std::sync::Arc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::prelude::*;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Context, HeadlessAppContext, Render, Window, div};
 use image::{Rgba, RgbaImage};
 
@@ -37,7 +38,8 @@ pub fn headless_app() -> HeadlessAppContext {
     cx
 }
 
-/// Draws `story` in `mode` at its size and returns the pixels.
+/// Draws `story` in `mode` at its size, the pointer on the element it names
+/// ([`pointer`](crate::stories::pointer)), and returns the pixels.
 ///
 /// # Errors
 ///
@@ -56,6 +58,20 @@ pub fn render_story(cx: &mut HeadlessAppContext, story: &Story, mode: ThemeMode)
         })?
         .into();
     cx.run_until_parked();
+    if let Some(element) = crate::stories::pointer(story.name) {
+        cx.update_window(handle, |_, window, cx| {
+            let position = window.find(element).bounds().center();
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers: gpui_kit::Modifiers::default(),
+                }),
+                cx,
+            );
+        })?;
+        cx.run_until_parked();
+    }
     let image = cx.capture_screenshot(handle);
     cx.update_window(handle, |_, window, _| window.remove_window())?;
     image

@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use crate::keyboard;
-use crate::overlays::{MenuBuilder, opens_menu};
+use crate::overlays::{MenuBuilder, menu_state, opens_menu};
 use crate::theme::ActiveSurfaces as _;
 use crate::tokens::{ActiveDensity as _, ControlSize, Radius, Space, Typography, TypographyExt as _};
 use crate::{Label, Menu};
@@ -328,14 +328,6 @@ fn drawn_tabs(bar: TabBar, style: &StyleRefinement, window: &mut Window, cx: &mu
         .child(strip(&bar_id, tabs, &strip_state, variant, cx))
         .children(bar.trailing)
         .refine_style(style)
-}
-
-/// Whether the menu of the tab `id` is open, kept with it, if it `has` one: while it is, the
-/// tab it acts on shows it.
-fn menu_state(id: &ElementId, has: bool, window: &mut Window, cx: &mut App) -> (Option<Entity<bool>>, bool) {
-    let open = has.then(|| window.use_keyed_state((id.clone(), "menu-open"), cx, |_, _| false));
-    let opened = open.as_ref().is_some_and(|open| *open.read(cx));
-    (open, opened)
 }
 
 /// What goes before a tab's label: its `leading` element, if any, instead of its `icon`, in

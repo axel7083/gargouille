@@ -49,6 +49,18 @@ pub struct Story {
     pub render: fn(&mut Window, &mut App) -> AnyElement,
 }
 
+/// The stories drawn with the pointer resting on an element, by its id, at its centre: over what
+/// shows on hover. Every other story has the pointer outside.
+const POINTERS: &[(&str, &str)] = &[("linked-items-hover", "hover-20063")];
+
+/// The id of the element the pointer rests on while the story `name` is captured, if any.
+#[must_use]
+pub fn pointer(name: &str) -> Option<&'static str> {
+    POINTERS
+        .iter()
+        .find_map(|(story, element)| (*story == name).then_some(*element))
+}
+
 /// All stories, in the order the gallery shows them.
 #[must_use]
 pub fn stories() -> Vec<Story> {
@@ -238,6 +250,14 @@ mod tests {
     use std::collections::{BTreeSet, HashSet};
 
     use super::*;
+
+    #[test]
+    fn every_pointer_is_on_a_story() {
+        let names: Vec<&str> = stories().iter().map(|story| story.name).collect();
+        for (story, _) in POINTERS {
+            assert!(names.contains(story), "no story {story}");
+        }
+    }
 
     /// What has stories besides the elements: the tokens, the menu every menu is built from, and
     /// what opens over the window.

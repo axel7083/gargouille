@@ -1055,3 +1055,226 @@ fn the_answer_is_sent_from_the_keyboard(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// Two linked items between two buttons, each with its checks always shown and "Open in the
+/// browser" shown on hover and focus; a click on a row or on the button is counted.
+struct Hovered {
+    opened: std::rc::Rc<std::cell::Cell<usize>>,
+    browsed: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl Render for Hovered {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mark = || {
+            gargouille_ui::ItemMark::new(
+                gargouille_model::ItemType::PullRequest,
+                gargouille_model::ItemState::Open,
+                gargouille_ui::samples::GITHUB,
+            )
+        };
+        let row = |id: &'static str, reference: &'static str| {
+            let (opened, browsed) = (self.opened.clone(), self.browsed.clone());
+            gargouille_ui::LinkedItem::new(id, mark(), reference, "Bump tar from 8.1.4 to 8.1.5")
+                .on_click(move |_, _, _| opened.set(opened.get() + 1))
+                .action(gargouille_ui::Label::new("Checks passed").id(format!("{id}-checks")))
+                .hover_action(
+                    gargouille_ui::Button::icon(
+                        format!("{id}-browse"),
+                        IconName::ExternalLink,
+                        format!("Open {reference} in the browser"),
+                    )
+                    .on_click(move |_, _, _| browsed.set(browsed.get() + 1)),
+                )
+                .context_menu(|_, _| gargouille_ui::Menu::new().item(gargouille_ui::MenuItem::new("Open in a new tab")))
+                .hover_action(gargouille_ui::DropdownMenu::new(
+                    gargouille_ui::Button::icon(
+                        format!("{id}-more"),
+                        IconName::Ellipsis,
+                        format!("More on {reference}"),
+                    ),
+                    |_, _| gargouille_ui::Menu::new().item(gargouille_ui::MenuItem::new("Copy link")),
+                ))
+        };
+        div()
+            .size_full()
+            // Away from the window's corner, where the pointer rests: not hovered.
+            .pt(gargouille_ui::tokens::Space::Xxl)
+            .child(gargouille_ui::Button::new("before", "Before"))
+            .child(
+                gargouille_ui::ItemGroup::new("linked", "Linked items")
+                    .item(row("first", "podman-desktop/podman-desktop#20522"))
+                    .item(row("second", "podman-desktop/podman-desktop#20523")),
+            )
+            .child(gargouille_ui::Button::new("after", "After"))
+    }
+}
+
+/// Two rows with hover actions in a window, and the counts of their clicks: rows opened,
+/// "Open in the browser" pressed.
+fn hovered(
+    cx: &mut TestAppContext,
+) -> (
+    &mut gpui_kit::VisualTestContext,
+    std::rc::Rc<std::cell::Cell<usize>>,
+    std::rc::Rc<std::cell::Cell<usize>>,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (opened, browsed) = (std::rc::Rc::default(), std::rc::Rc::<std::cell::Cell<usize>>::default());
+    let (_, window) = cx.add_window_view(|_, _| Hovered {
+        opened: std::rc::Rc::clone(&opened),
+        browsed: browsed.clone(),
+    });
+    (window, opened, browsed)
+}
+
+/// Whether the hover actions of `row` show (their place is there either way).
+fn shown(cx: &mut gpui_kit::VisualTestContext, row: &'static str) -> bool {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find((gpui_kit::ElementId::from(row), "hover-actions")).visible()
+    })
+}
+
+/// Tab, from where the focus is.
+fn tab(cx: &mut gpui_kit::VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.focus_next(cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Whether the element `id` has the focus.
+fn focused(cx: &mut gpui_kit::VisualTestContext, id: &'static str) -> bool {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).focused() == Some(true)
+    })
+}
+
+#[gpui_kit::test]
+fn a_linked_items_hover_action_shows_on_hover_in_the_room_kept(cx: &mut TestAppContext) {
+    let (cx, _, _) = hovered(cx);
+    let first = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("first").bounds()
+    });
+    let width = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("first-browse").bounds().size.width
+    });
+    assert!(!shown(cx, "first"), "hidden at rest");
+    assert!(
+        cx.update(|window, _| window.find((gpui_kit::ElementId::from("first"), "actions")).visible()),
+        "its other actions always show"
+    );
+
+    // Hover shows it, in the room kept for it: nothing moves.
+    cx.simulate_mouse_move(first.center(), None, gpui_kit::Modifiers::default());
+    assert!(shown(cx, "first"), "hover shows it");
+    assert!(!shown(cx, "second"), "only on the row hovered");
+    let after = cx.update(|window, cx| {
+        window.render_frame(cx);
+        (
+            window.find("first").bounds(),
+            window.find("first-browse").bounds().size.width,
+        )
+    });
+    assert_eq!(after, (first, width), "no layout shift");
+    cx.simulate_mouse_move(gpui_kit::Point::default(), None, gpui_kit::Modifiers::default());
+    assert!(!shown(cx, "first"), "hidden again when the pointer leaves");
+}
+
+#[gpui_kit::test]
+fn tab_reaches_the_hover_actions_of_the_row_the_keyboard_is_on_only(cx: &mut TestAppContext) {
+    let (cx, opened, browsed) = hovered(cx);
+    // The keyboard: Tab to the list (its first row), Down to the second; that row's buttons
+    // show and are the only ones Tab stops on: Tab goes to them, not to the first row's.
+    // Enter on one is its own: the row does not open.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.focus_next(cx);
+        window.render_frame(cx);
+        window.focus_next(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("linked").focused(), Some(true), "Tab reaches the list");
+    });
+    gargouille_ui::test_support::press(cx, "down");
+    assert!(shown(cx, "second"), "the keyboard on the second row shows its buttons");
+    assert!(!shown(cx, "first"), "and no more the first's");
+    tab(cx);
+    assert!(focused(cx, "second-browse"), "Tab goes to the row the keys are on");
+    assert!(shown(cx, "second"), "the focus on it keeps them shown");
+    tab(cx);
+    assert!(focused(cx, "second-more"), "then its menu");
+    tab(cx);
+    assert!(focused(cx, "after"), "then out: no hidden stop of another row");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.focus_prev(cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        focused(cx, "linked"),
+        "Shift+Tab comes back to the list, its keys on the row"
+    );
+    tab(cx);
+    assert!(focused(cx, "second-browse"), "and Tab into that row again");
+    gargouille_ui::test_support::press(cx, "enter");
+    assert_eq!(
+        (browsed.get(), opened.get()),
+        (1, 0),
+        "Enter is the button's, not the row's"
+    );
+}
+
+#[gpui_kit::test]
+fn a_rows_open_menu_keeps_its_hover_actions_shown(cx: &mut TestAppContext) {
+    let (cx, _, _) = hovered(cx);
+    // Its right-click menu open, they stay, the pointer gone: nothing else holds them.
+    cx.update(|window, cx| window.blur(cx));
+    assert!(!shown(cx, "first"), "no focus, no pointer: hidden");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.right_click("first", cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_move(gpui_kit::Point::default(), None, gpui_kit::Modifiers::default());
+    assert!(entry_shows(cx, "Open in a new tab"), "the row's menu is open");
+    assert!(shown(cx, "first"), "its right-click menu open, they stay");
+    cx.simulate_keystrokes("escape");
+    assert!(!entry_shows(cx, "Open in a new tab"), "Escape closes it");
+    assert!(focused(cx, "first"), "the focus back on the row");
+    assert!(shown(cx, "first"), "which keeps them shown");
+
+    // Its own menu open, they stay, the pointer gone: nothing else holds them.
+    cx.update(|window, cx| window.blur(cx));
+    assert!(!shown(cx, "first"), "no focus, no pointer: hidden");
+    let more = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("first-more").bounds().center()
+    });
+    cx.simulate_click(more, gpui_kit::Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(gpui_kit::Point::default(), None, gpui_kit::Modifiers::default());
+    assert!(entry_shows(cx, "Copy link"), "the ⋯ menu is open");
+    assert!(shown(cx, "first"), "its ⋯ menu open, they stay");
+}
+
+/// Whether the menu entry `label` is drawn.
+fn entry_shows(cx: &mut gpui_kit::VisualTestContext, label: &str) -> bool {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_label(label)
+            .iter()
+            .any(|entry| entry.role() == Some(Role::MenuItem))
+    })
+}

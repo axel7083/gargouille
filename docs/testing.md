@@ -107,7 +107,9 @@ What makes an image reproducible:
   and its vector width is fixed (`LP_NATIVE_VECTOR_WIDTH=256`). It needs `libLLVM.so.22.1`.
 - **The fonts:** Inter (Regular, Medium, SemiBold), JetBrains Mono and Gargouille Emoji (a
   subset of Noto Color Emoji), bundled in `crates/ui/assets/fonts` (SIL Open Font License).
-- **The rest:** the versions in `Cargo.lock`, no motion, the story's fixed size.
+- **The rest:** the versions in `Cargo.lock`, no motion, the story's fixed size, and the
+  pointer outside the window, unless `stories::pointer` rests it on an element of the story (by
+  its id) to show what hover shows.
 
 The comparison allows a difference of 2 per colour channel, and up to 16 pixels beyond it
 (`TOLERANCE` in `visual.rs`). On a mismatch, the rendered image goes to

@@ -294,6 +294,14 @@ impl DropdownMenu {
     }
 }
 
+impl DropdownMenu {
+    /// Whether Tab stops on its button ([`Button::tab_stop`]).
+    pub(crate) fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.trigger = self.trigger.tab_stop(tab_stop);
+        self
+    }
+}
+
 impl RenderOnce for DropdownMenu {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = self.trigger.size_or(cx.density().size());
@@ -325,6 +333,7 @@ pub struct ContextMenu {
     child: AnyElement,
     menu: MenuBuilder,
     keys: Option<FocusHandle>,
+    open: Option<Entity<bool>>,
 }
 
 impl ContextMenu {
@@ -341,6 +350,7 @@ impl ContextMenu {
             child: child.into_any_element(),
             menu: Rc::new(menu),
             keys: None,
+            open: None,
         }
     }
 
@@ -350,11 +360,17 @@ impl ContextMenu {
         self.keys = Some(focus);
         self
     }
+
+    /// Keeps whether its menu is open in `open` ([`menu_state`]), for what it wraps to show it.
+    pub(crate) fn tracks(mut self, open: Entity<bool>) -> Self {
+        self.open = Some(open);
+        self
+    }
 }
 
 impl RenderOnce for ContextMenu {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let menu = self.menu;
+        let (menu, open) = (self.menu, self.open);
         div()
             .id(self.id)
             .test_support()
@@ -362,7 +378,7 @@ impl RenderOnce for ContextMenu {
             .aria_label(self.label)
             .when_some(self.keys, |trigger, focus| trigger.track_focus(&focus))
             .child(self.child)
-            .context_menu(move |popup, window, cx| menu(window, cx).fill(popup, window, cx))
+            .context_menu(move |popup, window, cx| context_popup(&menu, open.as_ref(), popup, window, cx))
     }
 }
 
@@ -384,16 +400,35 @@ where
     E: ParentElement + Styled + InteractiveElement + IntoElement + 'static,
 {
     let open = open.clone();
-    trigger.context_menu(move |popup, window, cx| {
-        set_open(&open, true, cx);
-        // Dismissed (Escape, a click outside, an item chosen) or gone, it is closed.
+    trigger.context_menu(move |popup, window, cx| context_popup(&menu, Some(&open), popup, window, cx))
+}
+
+/// The popup of a context menu, `menu` building its entries; open in `open` until it is
+/// dismissed (Escape, a click outside, an item chosen) or gone.
+fn context_popup(
+    menu: &MenuBuilder,
+    open: Option<&Entity<bool>>,
+    popup: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    if let Some(open) = open {
+        set_open(open, true, cx);
         let closed = open.clone();
         cx.subscribe_self(move |_, _: &gpui_kit::DismissEvent, cx| set_open(&closed, false, cx))
             .detach();
         let closed = open.clone();
         cx.on_release(move |_, cx| set_open(&closed, false, cx)).detach();
-        menu(window, cx).fill(popup, window, cx)
-    })
+    }
+    menu(window, cx).fill(popup, window, cx)
+}
+
+/// Whether the menu of the element `id` is open, kept with it, if it `has` one: while it is,
+/// the element it acts on shows it.
+pub(crate) fn menu_state(id: &ElementId, has: bool, window: &mut Window, cx: &mut App) -> (Option<Entity<bool>>, bool) {
+    let open = has.then(|| window.use_keyed_state((id.clone(), "menu-open"), cx, |_, _| false));
+    let opened = open.as_ref().is_some_and(|open| *open.read(cx));
+    (open, opened)
 }
 
 fn set_open(open: &Entity<bool>, value: bool, cx: &mut App) {

@@ -735,12 +735,12 @@ impl Render for Off {
             .child(
                 gargouille_ui::Brief::off("off", "Briefs are off: choose a model in Settings › AI providers")
                     .on_settings("Open settings", click("settings"))
-                    .on_dismiss("Dismiss", click("dismiss")),
+                    .on_close("Dismiss", click("close")),
             )
             .child(
                 gargouille_ui::Hint::new("hint", "Sorted by your rules only")
-                    .action("Open settings", click("hint-settings"))
-                    .on_dismiss("Dismiss", click("hint-dismiss")),
+                    .on_action("Open settings", click("hint-settings"))
+                    .on_close("Dismiss", click("hint-close")),
             )
     }
 }
@@ -764,14 +764,89 @@ fn briefs_off_and_the_rules_only_hint_say_so_and_act(cx: &mut TestAppContext) {
         );
         assert_eq!(window.find("hint").role(), Some(Role::Status));
         assert_eq!(window.find("off-action").role(), Some(Role::Button));
-        assert_eq!(window.find("off-dismiss").label(), Some("Dismiss"));
-        for id in ["off-action", "off-dismiss", "hint-action", "hint-dismiss"] {
+        assert_eq!(window.find("off-close").label(), Some("Dismiss"));
+        assert_eq!(
+            window
+                .find_all_by_label("Briefs are off: choose a model in Settings › AI providers")
+                .len(),
+            1,
+            "named once, on the card: the hint inside is not a second status"
+        );
+        for id in ["off-action", "off-close", "hint-action", "hint-close"] {
             window.click(id, cx);
         }
     });
     cx.run_until_parked();
-    assert_eq!(
-        *clicks.borrow(),
-        ["settings", "dismiss", "hint-settings", "hint-dismiss"]
+    assert_eq!(*clicks.borrow(), ["settings", "close", "hint-settings", "hint-close"]);
+}
+
+/// A hint with the issue's wording, at `width`, as the first thing under a side panel's header.
+struct Notice(gargouille_ui::tokens::Width);
+
+impl Render for Notice {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(self.0)
+            .h(gargouille_ui::tokens::Typography::Md.lines(20))
+            .child(
+                gargouille_ui::SidePanel::new("inbox", "Inbox")
+                    .header(gargouille_ui::PanelHeader::new("inbox-header", "Inbox"))
+                    .notice(
+                        gargouille_ui::Hint::new(
+                            "hint",
+                            "Sorted by your rules only: choose a model in Settings › AI providers",
+                        )
+                        .on_action("Open settings", |_, _, _| {})
+                        .on_close("Dismiss", |_, _, _| {}),
+                    ),
+            )
+    }
+}
+
+/// The bounds of the hint's icon, text, action and close, and of the panel's title.
+fn notice_at(cx: &mut TestAppContext, width: gargouille_ui::tokens::Width) -> [gpui_kit::Bounds<gpui_kit::Pixels>; 5] {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        gargouille_ui::theme::set_mode(ThemeMode::Light, cx);
+    });
+    let (_, cx) = cx.add_window_view(move |_, _| Notice(width));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        [
+            window.find((gpui_kit::ElementId::from("hint"), "icon")).bounds(),
+            window.find((gpui_kit::ElementId::from("hint"), "text")).bounds(),
+            window.find("hint-action").bounds(),
+            window.find("hint-close").bounds(),
+            window
+                .find((gpui_kit::ElementId::from("inbox-header"), "title"))
+                .bounds(),
+        ]
+    })
+}
+
+#[gpui_kit::test]
+fn a_narrow_hint_gives_its_text_the_width_and_puts_its_action_under_it(cx: &mut TestAppContext) {
+    let [icon, text, action, close, title] = notice_at(cx, gargouille_ui::tokens::Width::Side);
+    assert!(
+        action.top() >= text.bottom(),
+        "the action goes under the text: {action:?} {text:?}"
     );
+    assert_eq!(icon.top(), text.top(), "the icon on the text's first line");
+    assert!(close.top() <= text.top(), "the close stays on the first line");
+    assert_eq!(
+        icon.left(),
+        title.left(),
+        "one leading edge for the panel's title and its notice"
+    );
+}
+
+#[gpui_kit::test]
+fn a_wide_hint_is_one_line(cx: &mut TestAppContext) {
+    let [icon, text, action, _, _] = notice_at(cx, gargouille_ui::tokens::Width::Page);
+    assert!(action.left() >= text.right(), "the action beside the text");
+    assert!(
+        action.top() <= text.top() && action.bottom() >= text.bottom(),
+        "on one line"
+    );
+    assert_eq!(icon.top(), text.top());
 }

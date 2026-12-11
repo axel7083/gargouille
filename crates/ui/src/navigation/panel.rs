@@ -11,6 +11,10 @@ use gpui_kit::{
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _};
 use crate::{Button, ButtonVariant, ISLAND_GROUP, Label};
 
+/// The inset of a side panel's header, and of what sits under it ([`SidePanel::notice`](crate::SidePanel::notice)):
+/// one leading edge for the panel's title and its notice.
+pub(crate) const INSET: Space = Space::Md;
+
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// The head of a panel: its title and count, then its actions and a button to collapse it.
@@ -100,7 +104,7 @@ impl RenderOnce for PanelHeader {
             .flex()
             .items_center()
             .gap(Space::Xs)
-            .px(Space::Md)
+            .px(INSET)
             .child(
                 Label::new(self.title)
                     .id((self.id.clone(), "title"))

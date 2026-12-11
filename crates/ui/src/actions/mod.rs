@@ -6,6 +6,7 @@ mod kbd;
 mod link;
 mod toggle;
 
+pub(crate) use button::ClickHandler;
 pub use button::{Button, ButtonVariant};
 pub use button_group::ButtonGroup;
 pub use kbd::Kbd;

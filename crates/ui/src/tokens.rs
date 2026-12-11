@@ -348,6 +348,13 @@ impl ControlSize {
         }
     }
 
+    /// The space above a control's line of text, inside its height: where a text beside the
+    /// control, in the same step, starts to sit on the control's line.
+    #[must_use]
+    pub fn text_inset(self) -> Rems {
+        rems((self.height().0 - self.typography().line_height().0) / 2.)
+    }
+
     /// gpui-kit's size for what a control draws inside it: its icon stays the same size from
     /// `Md` up, only the control grows.
     #[must_use]

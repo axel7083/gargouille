@@ -144,7 +144,7 @@ fn agent_stories() -> Vec<Story> {
         Story {
             component: "BriefOff",
             name: "brief-off",
-            size: size(rems(36.), rems(5.)),
+            size: size(rems(36.), rems(6.5)),
             render: brief_off,
         },
         Story {
@@ -546,7 +546,7 @@ fn brief(_: &mut Window, _: &mut App) -> AnyElement {
 fn brief_off(_: &mut Window, _: &mut App) -> AnyElement {
     Brief::off("brief-off", "Briefs are off: choose a model in Settings › AI providers")
         .on_settings("Open settings", |_, _, _| {})
-        .on_dismiss("Dismiss", |_, _, _| {})
+        .on_close("Dismiss", |_, _, _| {})
         .into_any_element()
 }
 
@@ -561,16 +561,14 @@ fn inbox_rules_only_hint(_: &mut Window, _: &mut App) -> AnyElement {
             &[("inbox-filter", IconName::ListFilter, "Filter")],
             false,
         ))
-        .child(
+        .notice(
             crate::Hint::new(
                 "inbox-rules-only",
                 "Sorted by your rules only: choose a model in Settings › AI providers",
             )
             .icon(IconName::Sparkles)
-            .action("Open settings", |_, _, _| {})
-            .on_dismiss("Dismiss", |_, _, _| {})
-            .px(Space::Sm)
-            .py(Space::Xs),
+            .on_action("Open settings", |_, _, _| {})
+            .on_close("Dismiss", |_, _, _| {}),
         )
         .child(super::fake::triage(true))
         .into_any_element()

@@ -42,6 +42,12 @@ pub(super) fn stories() -> Vec<Story> {
             render: tabs_menu,
         },
         Story {
+            component: "SidebarItem",
+            name: "sidebar-menu",
+            size: size(rems(36.), rems(27.)),
+            render: sidebar_menu,
+        },
+        Story {
             component: "ViewSwitch",
             name: "view-switch",
             size: size(rems(28.), rems(6.5)),
@@ -280,6 +286,87 @@ fn tabs_many(_: &mut Window, _: &mut App) -> AnyElement {
                 .size(ControlSize::Sm),
         )
         .into_any_element()
+}
+
+/// The Views place's list, a view's menu open as a right click shows it: the built-in views,
+/// the user's searches of podman-desktop/podman-desktop (real and public, their counts as
+/// GitHub gave them), github.com's default views.
+fn sidebar_menu(window: &mut Window, cx: &mut App) -> AnyElement {
+    let view = |id: &'static str, icon, label: &'static str, count: usize| {
+        let entry = SidebarItem::new(id, label)
+            .icon(icon)
+            .count(count)
+            .active(id == "menu-built-in-reviews")
+            .on_click(|_, _, _| {})
+            .context_menu(view_menu);
+        // "Bugs" is the one whose menu is open.
+        if id == "menu-bugs" { entry.drawn_open() } else { entry }
+    };
+    let list = GroupedList::new("menu-views-list", "Views")
+        .group(fake::rows_of(
+            ListGroup::new("menu-built-in", "Built in").open(true),
+            move || {
+                vec![
+                    view("menu-built-in-reviews", IconName::Eye, "Review requests", 0),
+                    view("menu-built-in-authored", IconName::GitPullRequest, "Authored by me", 0),
+                    view("menu-built-in-assigned", IconName::ListChecks, "Assigned to me", 0),
+                ]
+            },
+        ))
+        .group(fake::rows_of(
+            ListGroup::new("menu-podman-desktop", "podman-desktop").open(true),
+            move || {
+                vec![
+                    view("menu-bugs", IconName::ListFilter, "Bugs", 17),
+                    view("menu-good-first", IconName::ListFilter, "Good first issues", 2),
+                    view("menu-help", IconName::ListFilter, "Help wanted", 1),
+                ]
+            },
+        ))
+        .group(fake::rows_of(
+            ListGroup::new("menu-github", "github.com").open(true),
+            move || {
+                vec![
+                    view("menu-github-mine", IconName::ListFilter, "Open PRs I wrote", 0),
+                    view(
+                        "menu-github-review",
+                        IconName::ListFilter,
+                        "Open PRs I'm asked to review",
+                        0,
+                    ),
+                ]
+            },
+        ));
+    div()
+        .relative()
+        .size_full()
+        .child(
+            div().w(crate::tokens::Width::Side).h_full().child(
+                SidePanel::new("menu-views", "Views")
+                    .header(super::frame::panel("menu-views-header", "Views", None, &[], false))
+                    .child(list),
+            ),
+        )
+        // Where a right click on "Bugs" opens it, at the pointer.
+        .child(
+            div()
+                .absolute()
+                .top(rems(14.))
+                .left(rems(6.5))
+                .w(rems(13.))
+                .child(view_menu(window, cx).preview(window, cx)),
+        )
+        .into_any_element()
+}
+
+/// A view's menu: what the user can do with it.
+fn view_menu(_: &mut Window, _: &mut App) -> crate::Menu {
+    crate::Menu::new()
+        .item(crate::MenuItem::new("Edit view…"))
+        .item(crate::MenuItem::new("Duplicate"))
+        .item(crate::MenuItem::new("Hide this view"))
+        .separator()
+        .item(crate::MenuItem::new("Delete view…").destructive())
 }
 
 /// A tab's menu, open on the second tab, as a right click shows it.

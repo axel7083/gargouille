@@ -193,6 +193,19 @@ pub(crate) fn deletes(event: &KeyDownEvent) -> bool {
     }
 }
 
+/// Whether `event` sends what is being written in a form (a comment, an answer): Ctrl+Enter, or
+/// Cmd+Enter on macOS. Plain Enter starts a line.
+pub(crate) fn sends(event: &KeyDownEvent, cx: &App) -> bool {
+    event.keystroke.key == "enter" && event.keystroke.modifiers.secondary(cx)
+}
+
+/// The shortcut of [`sends`] on this platform, to show beside the button it presses.
+pub(crate) fn send_shortcut(cx: &App) -> gpui_kit::Keystroke {
+    let mut keystroke = gpui_kit::Keystroke::parse("enter").expect("a valid keystroke");
+    keystroke.modifiers = gpui_kit::Modifiers::secondary_key(cx);
+    keystroke
+}
+
 /// Whether `event` removes what has the focus (a tag): Backspace or Delete, once, without a
 /// modifier.
 pub(crate) fn removes(event: &KeyDownEvent) -> bool {

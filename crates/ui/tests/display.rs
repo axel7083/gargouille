@@ -981,4 +981,77 @@ fn the_question_is_reached_from_the_keyboard(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!(asked(cx), None, "Escape closes it");
+    let down_focused = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(part("brief", "down")).focused()
+        })
+    };
+    assert_eq!(down_focused(cx), Some(true), "the focus is back on 👎");
+}
+
+#[gpui_kit::test]
+fn the_answer_is_sent_from_the_keyboard(cx: &mut TestAppContext) {
+    let (view, cx) = rated(cx);
+    let told = cx.read(|cx| view.read(cx).told.clone());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.focus_next(cx);
+        window.render_frame(cx);
+        window.focus_next(cx);
+    });
+    press(cx, "enter");
+    cx.simulate_input("  It missed the rename\n");
+    let field_focused = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find_by_label("What was wrong").focused()
+        })
+    };
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    assert_eq!(
+        field_focused(cx),
+        Some(false),
+        "Shift+Tab leaves the field, nothing indented"
+    );
+    let field = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find_by_label("What was wrong").bounds().center()
+    });
+    cx.simulate_click(field, gpui_kit::Modifiers::none());
+    assert_eq!(field_focused(cx), Some(true));
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(part("brief", "wrong-skip")).focused(),
+            Some(true),
+            "Tab leaves the field for Skip"
+        );
+    });
+    // Ctrl+Enter, or Cmd+Enter on macOS.
+    let mut send = gpui_kit::Keystroke::parse("enter").expect("a keystroke");
+    send.modifiers = cx.update(|_, cx| gpui_kit::Modifiers::secondary_key(cx));
+    cx.simulate_event(gpui_kit::KeyDownEvent {
+        keystroke: send,
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        *told.borrow(),
+        ["down", "sent: It missed the rename"],
+        "Ctrl+Enter sends it, trimmed"
+    );
+    assert_eq!(asked(cx), None, "sent, it closes");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(part("brief", "down")).focused(),
+            Some(true),
+            "the focus is back on 👎"
+        );
+    });
 }

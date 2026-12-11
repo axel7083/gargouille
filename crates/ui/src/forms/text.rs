@@ -4,11 +4,12 @@ use gpui_kit::StyleRefinement;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::input::{
-    InlineTokenContext, Input as KitInput, InputState, Textarea as KitTextarea, TextareaState,
+    IndentInline, InlineTokenContext, Input as KitInput, InputState, OutdentInline, Textarea as KitTextarea,
+    TextareaState,
 };
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window};
+use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window, div};
 
 use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 
@@ -135,6 +136,7 @@ pub struct Textarea {
     bare: bool,
     size: Option<ControlSize>,
     token: Option<TokenRenderer>,
+    prose: bool,
 }
 
 type TokenRenderer = Rc<dyn Fn(&InlineTokenContext, &mut Window, &mut App) -> AnyElement>;
@@ -151,7 +153,16 @@ impl Textarea {
             bare: false,
             size: None,
             token: None,
+            prose: false,
         }
+    }
+
+    /// Prose, not code (an answer, a summary): Tab and Shift+Tab move the focus on and back, as
+    /// in any form, instead of indenting the text.
+    #[must_use]
+    pub fn prose(mut self, prose: bool) -> Self {
+        self.prose = prose;
+        self
     }
 
     /// Without its border and background: inside something that draws them, a composer.
@@ -201,11 +212,26 @@ impl RenderOnce for Textarea {
             .appearance(!self.bare)
             .with_size(size.content())
             .typography(size.typography());
-        (match self.token {
+        let textarea = match self.token {
             Some(render) => textarea.token(move |token, window, cx| render(token, window, cx)),
             None => textarea,
-        })
-        .refine_style(&style)
+        };
+        if !self.prose {
+            return textarea.refine_style(&style).into_any_element();
+        }
+        // The field's Tab indents; prose leaves it to the form, before the field sees it.
+        div()
+            .capture_action(|_: &IndentInline, window, cx| {
+                cx.stop_propagation();
+                window.focus_next(cx);
+            })
+            .capture_action(|_: &OutdentInline, window, cx| {
+                cx.stop_propagation();
+                window.focus_prev(cx);
+            })
+            .child(textarea.size_full())
+            .refine_style(&style)
+            .into_any_element()
     }
 }
 

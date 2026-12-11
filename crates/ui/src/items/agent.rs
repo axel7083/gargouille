@@ -19,7 +19,7 @@ use gpui_kit::component::message::{
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 
 use crate::tokens::{ControlSize, Radius, Space, Typography, TypographyExt as _, Width};
-use crate::{Button, ButtonVariant, Hint, Label, Popover, PopoverDismiss, PopoverSide, Textarea, TextareaState};
+use crate::{Button, ButtonVariant, Hint, Kbd, Label, Popover, PopoverDismiss, PopoverSide, Textarea, TextareaState};
 
 /// What an agent is doing about something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,7 +179,9 @@ impl Brief {
     }
 
     /// 👎 also asks what was wrong ([`WhatWasWrong`]), in a popover at its button. The 👎 itself
-    /// is still the rating's `on_down`, at the click: answered or skipped, it counts.
+    /// is still the rating's `on_down`, as the question opens: answered or skipped, it counts.
+    /// It opens from a click or from Enter or Space, so `on_down`'s `ClickEvent` is then a
+    /// default one, with no position or modifiers.
     #[must_use]
     pub fn what_was_wrong(mut self, ask: WhatWasWrong) -> Self {
         self.what_was_wrong = Some(ask);
@@ -484,6 +486,7 @@ fn footer(
 }
 
 type SendHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The words of the question a brief's 👎 asks, translated by its owner.
 #[derive(Debug, Clone)]
@@ -499,9 +502,10 @@ pub struct WhatWasWrongLabels {
 }
 
 /// What a brief's 👎 asks ([`Brief::what_was_wrong`]): a popover at the button, with a field
-/// (its state kept by the owner, who clears it), Send, which gives its text to `on_send` and
-/// closes, and Skip, which closes. Send waits for something written. The field has the focus
-/// when it opens; Escape or a click outside closes it.
+/// (its state kept by the owner, who clears it), Send, which gives `on_send` its text, trimmed,
+/// and closes, and Skip, which closes. Send waits for something written; Ctrl+Enter (Cmd+Enter
+/// on macOS) sends too. The field has the focus when it opens, and Tab leaves it for Skip and
+/// Send; Escape or a click outside closes it, and the focus goes back to 👎.
 pub struct WhatWasWrong {
     field: Entity<TextareaState>,
     labels: WhatWasWrongLabels,
@@ -524,7 +528,8 @@ impl WhatWasWrong {
         }
     }
 
-    /// Opens it when first drawn.
+    /// Opens it when first drawn, as a story shows it. Not a way to reopen it: opened so, the 👎
+    /// does not count and the field does not take the focus (only the user's 👎 does both).
     #[must_use]
     pub fn default_open(mut self, open: bool) -> Self {
         self.default_open = open;
@@ -555,22 +560,30 @@ impl WhatWasWrong {
         .into_any_element()
     }
 
-    /// The question, its field, Send and Skip.
+    /// The question, its field, Send and Skip. Ctrl+Enter (Cmd+Enter on macOS) sends too, as
+    /// Send shows; Tab leaves the field for Skip and Send.
     fn form(&self, id: &ElementId, dismiss: &PopoverDismiss, cx: &App) -> AnyElement {
         let part = |part: &'static str| -> ElementId { (id.clone(), part).into() };
-        let text = self.field.read(cx).value();
-        let send = {
+        let blank = self.field.read(cx).value().trim().is_empty();
+        // What Send does, from its button or its shortcut: the answer, trimmed, and it closes.
+        let send: Action = {
             let (on_send, dismiss, field) = (self.on_send.clone(), dismiss.clone(), self.field.clone());
-            Button::new(part("wrong-send"), self.labels.send.clone())
-                .variant(ButtonVariant::Primary)
-                .size(ControlSize::Sm)
-                .disabled(text.trim().is_empty())
-                .on_click(move |_, window, cx| {
-                    let text = field.read(cx).value();
-                    on_send(&text, window, cx);
-                    dismiss.dismiss(window, cx);
-                })
+            Rc::new(move |window, cx| {
+                let text = field.read(cx).value();
+                let text = text.trim();
+                if text.is_empty() {
+                    return;
+                }
+                on_send(&SharedString::from(text.to_owned()), window, cx);
+                dismiss.dismiss(window, cx);
+            })
         };
+        let on_key = send.clone();
+        let button = Button::new(part("wrong-send"), self.labels.send.clone())
+            .variant(ButtonVariant::Primary)
+            .size(ControlSize::Sm)
+            .disabled(blank)
+            .on_click(move |_, window, cx| send(window, cx));
         let skip = {
             let dismiss = dismiss.clone();
             Button::new(part("wrong-skip"), self.labels.skip.clone())
@@ -583,6 +596,12 @@ impl WhatWasWrong {
             .test_support()
             .role(Role::Form)
             .aria_label(self.labels.title.clone())
+            .capture_key_down(move |event, window, cx| {
+                if keyboard::sends(event, cx) {
+                    cx.stop_propagation();
+                    on_key(window, cx);
+                }
+            })
             .w(Width::Dock)
             .flex()
             .flex_col()
@@ -592,12 +611,18 @@ impl WhatWasWrong {
                     .id(part("wrong-title"))
                     .font_weight(FontWeight::MEDIUM),
             )
-            .child(Textarea::new(
-                part("wrong-field"),
-                &self.field,
-                self.labels.field.clone(),
-            ))
-            .child(div().flex().justify_end().gap(Space::Sm).child(skip).child(send))
+            .child(Textarea::new(part("wrong-field"), &self.field, self.labels.field.clone()).prose(true))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(Space::Sm)
+                    .child(skip)
+                    // Its shortcut beside Send, the button it presses.
+                    .child(Kbd::new(part("wrong-send-key"), keyboard::send_shortcut(cx)))
+                    .child(button),
+            )
             .into_any_element()
     }
 }

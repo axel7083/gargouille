@@ -295,8 +295,7 @@ files (`sources.toml` is the connections, `agents.toml` the agents).
 A session about an item starts in git from the item when Gargouille's git reaches its
 repository: in a worktree at a pull or merge request's head, at the default branch, or in the
 clone itself; the folder given is the user's clone. It starts from its first message in its
-tab, from a view's "Start a session", or, in its tab while that shows a session, from "Work on
-this with an agent" in the item's head. A session started from the Agents place works in its
+tab or from a view's "Start a session". A session started from the Agents place works in its
 folder, without git. Its changes, its push and the pull or merge requests it opened are in its
 tab and its details.
 

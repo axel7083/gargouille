@@ -11713,10 +11713,11 @@ fn a_new_session_clones_its_repository_on_demand(cx: &mut TestAppContext) {
         forge.run(&forge.bare(), &["rev-parse", "refs/pull/1/head"])
     );
 
-    // Next time, from its head (its tab shows the session): found.
-    wait_until(cx, window, |window, _| window.try_find("item-work").is_some());
-    cx.update_window(window, |_, window, cx| window.click("item-work", cx))
-        .unwrap();
+    // Next time, its conversation starting again once the session is deleted (the clone stays):
+    // found.
+    futures::executor::block_on(engine(cx, &workspace).delete_session(key)).unwrap();
+    wait_until(cx, window, |window, _| window.try_find("start-composer").is_some());
+    write_first_message(cx, window, "hello again");
     wait_until(cx, window, |window, _| {
         window.try_find("new-session-repository").is_some()
     });
@@ -12341,12 +12342,11 @@ fn an_item_tab_is_a_page_its_conversation_in_the_column_the_item_in_the_margin(c
     .unwrap();
 }
 
-/// An item's head offers a session about it only where none starts beside it: not while its
-/// tab's column is where its conversation starts, nor for a linked item chosen in the margin (its
-/// reference opens its tab), nor in a session's tab; in its tab showing a session, it starts
-/// another.
+/// An item's head never offers a session about it: its conversation starts in its tab's column,
+/// a linked item chosen in the margin opens in its own tab, a session's tab is one already, and
+/// a tab showing a session has its composer.
 #[gpui_kit::test]
-fn an_items_head_starts_a_session_only_where_none_starts_beside_it(cx: &mut TestAppContext) {
+fn an_items_head_never_starts_a_session(cx: &mut TestAppContext) {
     let (dir, window, workspace) = open_items(&[1])(cx);
     wait_until(cx, window, |window, cx| {
         let shell = workspace.read(cx).shell().unwrap().read(cx);
@@ -12371,22 +12371,23 @@ fn an_items_head_starts_a_session_only_where_none_starts_beside_it(cx: &mut Test
     .unwrap();
     cx.update_window(window, |_, window, cx| window.click(link_of(1), cx))
         .unwrap();
-    // Its tab shows a session: another starts from its head.
+    // Its tab shows a session: still nothing in its head.
     write_first_message(cx, window, "what does it fix?");
     start_in_form(cx, window, &dir.0);
     let session = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
         .unwrap();
-    wait_until(cx, window, |window, _| window.try_find("item-work").is_some());
-    cx.update_window(window, |_, window, cx| {
-        assert!(in_margin(window, &"item-work".into()));
-        window.click("item-work", cx);
+    wait_until(cx, window, |window, _| {
+        painted(window).contains("Hello, world") && in_margin(window, &"item-header".into())
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("start").is_none(), "the column shows the session");
+        assert!(
+            window.try_find("item-work").is_none(),
+            "not while its tab shows a session"
+        );
     })
     .unwrap();
-    wait_until(cx, window, |window, _| {
-        window.try_find("new-session-folder-input").is_some()
-    });
-    cancel_form(cx, window);
     // The session in a tab of its own, the item in its margin: it is a session already.
     cx.simulate_keystrokes(window, &format!("{SECONDARY}-w"));
     assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
@@ -13241,8 +13242,6 @@ fn a_deleted_sessions_item_starts_again_with_an_empty_composer(cx: &mut TestAppC
     write_first_message(cx, window, "already sent");
     start_in_form(cx, window, &dir.0);
     wait_until(cx, window, |window, _| painted(window).contains("Hello, world"));
-    // While its tab shows the session, another starts from the item's head.
-    wait_until(cx, window, |window, _| window.try_find("item-work").is_some());
     let session = cx
         .update(|cx| workspace.read(cx).shell().unwrap().read(cx).active_session())
         .unwrap();
@@ -13253,10 +13252,6 @@ fn a_deleted_sessions_item_starts_again_with_an_empty_composer(cx: &mut TestAppC
             value_in(window, "start-composer"),
             "",
             "the message sent is not there again"
-        );
-        assert!(
-            window.try_find("item-work").is_none(),
-            "its conversation starts in the column again: not from its head"
         );
     })
     .unwrap();

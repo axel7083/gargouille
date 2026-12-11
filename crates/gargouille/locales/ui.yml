@@ -410,8 +410,6 @@ item.reopen:
   en: Not done
 item.open:
   en: Open in the browser
-item.work:
-  en: Work on this with an agent
 item.review:
   en: Review code
 item.changes:

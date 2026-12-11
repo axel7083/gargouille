@@ -14,6 +14,7 @@
 //! thread.
 
 mod briefs;
+mod folds;
 mod llm_calls;
 mod read;
 mod repositories;
@@ -67,6 +68,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../sql/user/0011.sql"),
     include_str!("../sql/user/0012.sql"),
     include_str!("../sql/user/0013.sql"),
+    include_str!("../sql/user/0014.sql"),
 ];
 const READERS: usize = 3;
 

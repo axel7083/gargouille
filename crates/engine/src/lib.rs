@@ -67,7 +67,7 @@ use gargouille_model::agent::{
     SessionSummary, StartOptions, StopReason, ToolCallContent, Transcript, TranscriptEntry, Window,
 };
 use gargouille_model::{
-    Action, Care, ChangeRange, Changes, Item, ItemKey, NewReviewDraft, ReviewDraft, Timestamp, Verdict,
+    Action, Care, ChangeRange, Changes, CommentFold, Item, ItemKey, NewReviewDraft, ReviewDraft, Timestamp, Verdict,
 };
 use gargouille_source::{Account, Auth, ConnectionConfig, Connector, Quota, Receipt, SourceKind};
 use gargouille_store::Store;
@@ -1002,6 +1002,20 @@ impl Engine {
                     w.set_file_viewed(&key, &path, version.as_deref(), Timestamp::now())
                 })
                 .await
+            })
+        })
+    }
+
+    /// Keeps that the user folded or opened one of `key`'s comments ([`ItemView::folds`]). The
+    /// change is published as its item's state.
+    pub fn set_comment_folded(&self, key: ItemKey, fold: CommentFold) -> Handle<()> {
+        self.spawn(move |shared| {
+            Box::pin(async move {
+                let ((), commit) = shared
+                    .store(move |store| store.write(|w| w.set_comment_folded(&key, &fold)))
+                    .await?;
+                shared.publish(commit);
+                Ok(())
             })
         })
     }

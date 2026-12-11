@@ -383,6 +383,18 @@ pub struct Comment {
     pub at: Timestamp,
 }
 
+/// The user folded or opened one of an item's comments, known by who wrote it and when (a
+/// comment has no id of its own across sources). Without one, a bot's comment starts folded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentFold {
+    /// Who wrote it.
+    pub author: String,
+    /// When.
+    pub at: Timestamp,
+    /// Folded, or open.
+    pub folded: bool,
+}
+
 /// A related item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {

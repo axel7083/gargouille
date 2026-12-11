@@ -1613,6 +1613,66 @@ fn a_comment_from_the_editor_is_posted_and_the_editor_empties(cx: &mut TestAppCo
     wait_until(cx, window, |window, _| comment_written(window).as_deref() == Some(""));
 }
 
+#[gpui_kit::test]
+fn a_bots_comment_starts_folded_and_what_the_user_folds_or_opens_is_kept(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = vec![entry(1, Reason::ReviewRequested)];
+    *fake.details.lock().unwrap() = Some(pull_request_details());
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(1)).is_some());
+    cx.update_window(window, |_, window, cx| window.click(row_id(1), cx))
+        .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("comment-1").is_some());
+    let shown = |cx: &mut TestAppContext, comment: &str| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let toggle = window.find(child_of(comment, "toggle"));
+            (
+                toggle.label().map(str::to_owned),
+                toggle.expanded(),
+                window.try_find(format!("{comment}-body")).is_some(),
+            )
+        })
+        .unwrap()
+    };
+    // ci-bot's comment is one line, its first words; grace's reads whole.
+    assert_eq!(
+        shown(cx, "comment-1"),
+        (Some("Show ci-bot's comment".to_owned()), Some(false), false)
+    );
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            written_by(window, child_of("comment-1", "excerpt")).as_deref(),
+            Some("Coverage: 87%")
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        shown(cx, "comment-0"),
+        (Some("Fold grace's comment".to_owned()), Some(true), true)
+    );
+
+    // The user opens the bot's and folds grace's: kept as the item's state, and read back.
+    cx.update_window(window, |_, window, cx| {
+        window.click(child_of("comment-1", "toggle"), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("comment-1-body").is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.click(child_of("comment-0", "toggle"), cx);
+    })
+    .unwrap();
+    wait_until(cx, window, |window, _| window.try_find("comment-0-body").is_none());
+    assert_eq!(
+        shown(cx, "comment-1"),
+        (Some("Fold ci-bot's comment".to_owned()), Some(true), true)
+    );
+    assert_eq!(
+        shown(cx, "comment-0"),
+        (Some("Show grace's comment".to_owned()), Some(false), false)
+    );
+}
+
 /// [`actionable_details`], `comment` said last.
 fn details_with_comment(comment: &str) -> Vec<Section> {
     actionable_details()

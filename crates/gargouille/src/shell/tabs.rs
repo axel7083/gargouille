@@ -78,6 +78,31 @@ impl<T> Tabs<T> {
         Some(closed)
     }
 
+    /// Closes every tab but the one at `index`, each as [`close`](Self::close) does: the one
+    /// kept is then the active one. Nothing closes when there is no tab at `index`.
+    pub(crate) fn close_others(&mut self, index: usize) -> Vec<T> {
+        if index >= self.tabs.len() {
+            return Vec::new();
+        }
+        let after = self.close_to_the_right(index);
+        // From the end, so that the indices left to close stay where they are.
+        let mut closed: Vec<T> = (0..index).rev().filter_map(|before| self.close(before)).collect();
+        closed.reverse();
+        closed.extend(after);
+        closed
+    }
+
+    /// Closes the tabs after the one at `index`, each as [`close`](Self::close) does: the
+    /// active one among them leaves the one at `index` active.
+    pub(crate) fn close_to_the_right(&mut self, index: usize) -> Vec<T> {
+        let mut closed: Vec<T> = (index + 1..self.tabs.len())
+            .rev()
+            .filter_map(|after| self.close(after))
+            .collect();
+        closed.reverse();
+        closed
+    }
+
     /// The tabs, in order, and where the active one is.
     pub(crate) fn into_parts(self) -> (Vec<T>, Option<usize>) {
         (self.tabs, self.active)
@@ -136,6 +161,35 @@ mod tests {
         open.activate(0);
         open.close(1);
         assert_eq!(open.active(), Some(&"b"));
+    }
+
+    #[test]
+    fn closing_the_others_keeps_one_tab_active() {
+        let mut open = tabs(&["a", "b", "c"]);
+        assert_eq!(open.close_others(1), ["a", "c"]);
+        assert_eq!(open.into_parts(), (vec!["b"], Some(0)), "the one kept, active");
+        let mut alone = tabs(&["a"]);
+        assert_eq!(alone.close_others(0), Vec::<&str>::new());
+        assert_eq!(alone.close_others(1), Vec::<&str>::new(), "no tab there: none closed");
+        assert_eq!(alone.into_parts(), (vec!["a"], Some(0)));
+    }
+
+    #[test]
+    fn closing_the_tabs_to_the_right_keeps_the_active_one_or_the_one_kept() {
+        let mut open = tabs(&["a", "b", "c", "d"]);
+        open.activate(0);
+        assert_eq!(open.close_to_the_right(1), ["c", "d"]);
+        assert_eq!(open.into_parts(), (vec!["a", "b"], Some(0)), "the active one stays");
+        let mut open = tabs(&["a", "b", "c", "d"]);
+        assert_eq!(open.close_to_the_right(1), ["c", "d"]);
+        assert_eq!(
+            open.into_parts(),
+            (vec!["a", "b"], Some(1)),
+            "the active one closed: the one kept"
+        );
+        let mut open = tabs(&["a", "b"]);
+        assert_eq!(open.close_to_the_right(1), Vec::<&str>::new(), "none to the right");
+        assert_eq!(open.close_to_the_right(5), Vec::<&str>::new());
     }
 
     #[test]

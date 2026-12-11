@@ -5395,6 +5395,90 @@ fn an_item_opens_in_one_tab_and_its_tab_closes(cx: &mut TestAppContext) {
     assert!(bound, "closing and moving through tabs have shortcuts");
 }
 
+/// A tab's menu (a right click, or Shift+F10 on the focused tab) closes it, the others, or those
+/// to its right, as its close button does; an entry with no tab to close is disabled.
+#[gpui_kit::test]
+fn a_tabs_menu_closes_it_the_others_or_those_to_its_right(cx: &mut TestAppContext) {
+    let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));
+    *fake.entries.lock().unwrap() = (1..=4).map(|number| entry(number, Reason::Mention)).collect();
+    let window = open(cx, setup(&dir, &fake, SOURCES));
+    wait_until(cx, window, |window, _| window.try_find(row_id(4)).is_some());
+    for number in 1..=4 {
+        click(cx, window, row_id(number));
+    }
+    let name = |number: u64| format!("acme/widget#{number}");
+    let all = |cx: &mut TestAppContext| {
+        entries(&[
+            ("Close", true),
+            ("Close other tabs", true),
+            ("Close tabs to the right", true),
+        ]) == check_menu(cx, window, "tabs-tab-1")
+    };
+
+    // The last tab has none to its right.
+    assert_eq!(
+        check_menu(cx, window, "tabs-tab-3"),
+        entries(&[
+            ("Close", true),
+            ("Close other tabs", true),
+            ("Close tabs to the right", false)
+        ])
+    );
+    assert!(all(cx), "a tab in the middle can close either side");
+
+    // Closing those to the right of the second closes the active one: the second becomes active,
+    // and the list follows it.
+    choose(cx, window, "Close tabs to the right");
+    assert_eq!(tabs(cx, window), [(name(1), false), (name(2), true)]);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find(row_id(2)).selected(),
+            Some(true),
+            "the list follows the tab"
+        );
+    })
+    .unwrap();
+
+    // The keyboard: Shift+F10 on the focused tab gives the same menu; the others close.
+    click(cx, window, row_id(3));
+    click(cx, window, "tabs-tab-1");
+    assert_eq!(tabs(cx, window), [(name(1), false), (name(2), true), (name(3), false)]);
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    tab_to(cx, window, &"tabs-tab-1".into());
+    cx.simulate_keystrokes(window, "shift-f10");
+    wait_until(cx, window, |window, _| !menu_entries(window).is_empty());
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            menu_entries(window),
+            entries(&[
+                ("Close", true),
+                ("Close other tabs", true),
+                ("Close tabs to the right", true)
+            ])
+        );
+    })
+    .unwrap();
+    choose(cx, window, "Close other tabs");
+    assert_eq!(tabs(cx, window), [(name(2), true)]);
+
+    // Alone, it has no other tab to close; Close closes it.
+    assert_eq!(
+        check_menu(cx, window, "tabs-tab-0"),
+        entries(&[
+            ("Close", true),
+            ("Close other tabs", false),
+            ("Close tabs to the right", false)
+        ])
+    );
+    choose(cx, window, "Close");
+    assert_eq!(tabs(cx, window), Vec::<(String, bool)>::new());
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("center-none").is_some(), "nothing open");
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn the_keyboard_moves_through_places_and_tabs(cx: &mut TestAppContext) {
     let (dir, fake) = (TempDir::new(), Arc::new(Fake::default()));

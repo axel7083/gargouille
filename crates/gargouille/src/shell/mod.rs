@@ -1325,6 +1325,20 @@ impl Shell {
         }
     }
 
+    /// Closes every tab but the one at `index`, each as its close button does.
+    pub fn close_others(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.tabs.close_others(index).is_empty() {
+            self.follow_active(cx);
+        }
+    }
+
+    /// Closes the tabs to the right of the one at `index`, each as its close button does.
+    pub fn close_to_the_right(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.tabs.close_to_the_right(index).is_empty() {
+            self.follow_active(cx);
+        }
+    }
+
     /// Closes the active tab.
     pub fn close_active(&mut self, cx: &mut Context<Self>) {
         if let Some(index) = self.tabs.active_index() {
@@ -1475,8 +1489,9 @@ impl Shell {
         }
     }
 
-    /// The open tabs, each with its mark or icon and its close button.
+    /// The open tabs, each with its mark or icon, its close button and its menu.
     fn render_tabs(&self, cx: &mut Context<Self>) -> TabBar {
+        let count = self.tabs.iter().count();
         let mut bar = TabBar::new("tabs", text("tabs.label"))
             .variant(TabVariant::Editor)
             .selected(self.tabs.active_index().unwrap_or_default())
@@ -1523,7 +1538,7 @@ impl Shell {
                     tab.tab(settings).on_close(close, on_close)
                 }
             };
-            bar = bar.tab(view);
+            bar = bar.tab(view.context_menu(tab_menu(cx.weak_entity(), index, count)));
         }
         bar
     }
@@ -2074,6 +2089,27 @@ fn session_tab_name(engine: &gargouille_engine::Engine, model: &Entity<SessionMo
         None => rust_i18n::t!("session.title.untitled", number = model.key().0)
             .into_owned()
             .into(),
+    }
+}
+
+/// The menu of the tab at `index`, of `count`: Close, Close other tabs, Close tabs to the right,
+/// each closing as its close button does; an entry with no tab to close is disabled.
+fn tab_menu(shell: WeakEntity<Shell>, index: usize, count: usize) -> impl Fn(&mut Window, &mut App) -> Menu {
+    move |_, _| {
+        let entry = |label: &str, enabled: bool, close: fn(&mut Shell, usize, &mut Context<Shell>)| {
+            let shell = shell.clone();
+            MenuItem::new(text(label)).disabled(!enabled).on_click(move |_, _, cx| {
+                let _ = shell.update(cx, |shell, cx| close(shell, index, cx));
+            })
+        };
+        Menu::new()
+            .item(entry("tabs.menu.close", true, Shell::close))
+            .item(entry("tabs.menu.close_others", count > 1, Shell::close_others))
+            .item(entry(
+                "tabs.menu.close_to_the_right",
+                index + 1 < count,
+                Shell::close_to_the_right,
+            ))
     }
 }
 

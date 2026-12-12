@@ -56,7 +56,8 @@ pub struct InboxRow {
     /// now.
     pub comments: Option<u32>,
     /// The local file of its author's picture, once kept ([`Item::author_avatar`]); their
-    /// initials until then. Only the lists' reads give it (the inbox's and a view's).
+    /// initials until then. Only the lists' reads give it (the inbox's and a view's), and ask for
+    /// it when it is not kept yet.
     pub author_picture: Option<std::path::PathBuf>,
 }
 
@@ -145,8 +146,8 @@ pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<Vec<Inbo
     Ok(rows)
 }
 
-/// `rows` given the local files of their authors' pictures kept (none read here: an item's are
-/// read once it is opened).
+/// `rows` given the local files of their authors' pictures kept. Those not kept are asked for:
+/// read in the background, a [`Changed::Avatars`](crate::Changed::Avatars) saying when (#600).
 pub(crate) async fn with_pictures<'a>(shared: &Shared, rows: impl Iterator<Item = &'a mut InboxRow>) {
     let mut rows: Vec<&mut InboxRow> = rows.filter(|row| row.item.author_avatar.is_some()).collect();
     let urls: Vec<String> = rows
@@ -158,10 +159,18 @@ pub(crate) async fn with_pictures<'a>(shared: &Shared, rows: impl Iterator<Item 
     if urls.is_empty() {
         return;
     }
-    let kept = shared.avatars.cached(&urls).await;
+    let now = Timestamp::now();
+    let kept = shared.avatars.cached_at(&urls, now).await;
+    let mut missing = Vec::new();
     for row in &mut rows {
         row.author_picture = row.item.author_avatar.as_ref().and_then(|url| kept.get(url)).cloned();
+        if row.author_picture.is_none()
+            && let Some(url) = &row.item.author_avatar
+        {
+            missing.push((row.item.connection.clone(), row.item.key.clone(), url.clone()));
+        }
     }
+    shared.avatars.want(missing, now);
 }
 
 /// One item, as the item panel shows it.
@@ -180,7 +189,8 @@ pub struct ItemView {
     /// The pictures of its people kept on disk (local files), by the URL their source names
     /// ([`Item::author_avatar`], [`Review::avatar`](gargouille_model::Review::avatar),
     /// [`Comment::avatar`](gargouille_model::Comment::avatar)); read in the background once it is
-    /// opened ([`crate::Engine::refresh_details`]). A person without one shows their initials.
+    /// opened ([`crate::Engine::refresh_details`]), its author's once a list shows its row. A person
+    /// without one shows their initials.
     pub avatars: HashMap<String, PathBuf>,
 }
 

@@ -77,6 +77,8 @@ struct Script {
     changes_read: Mutex<Vec<(ItemKey, gargouille_model::ChangeRange)>>,
     /// What the hosts of people's pictures answer (read without credentials).
     pictures: Arc<gargouille_source::replay::Replay>,
+    /// What the connection's own host (`example.com`) answers for a picture: read with its token.
+    own_pictures: WithToken,
 }
 
 /// Reaches the hosts of people's pictures: their recorded answers, whatever the host (without
@@ -89,6 +91,22 @@ impl gargouille_source::http::Fetch for Pictures {
         request: gargouille_source::http::Request,
     ) -> BoxFuture<'_, gargouille_source::Result<gargouille_source::http::Response>> {
         gargouille_source::http::Transport::send(self.0.as_ref(), request)
+    }
+}
+
+/// The connection's transport: every request with its token (a marker in tests).
+#[derive(Default)]
+struct WithToken(gargouille_source::replay::Replay);
+
+/// The marker [`WithToken`] sends as the connection's token.
+const TOKEN_MARKER: &str = "Bearer connection-token";
+
+impl gargouille_source::http::Transport for WithToken {
+    fn send(
+        &self,
+        request: gargouille_source::http::Request,
+    ) -> BoxFuture<'_, gargouille_source::Result<gargouille_source::http::Response>> {
+        gargouille_source::http::Transport::send(&self.0, request.header("authorization", TOKEN_MARKER))
     }
 }
 
@@ -187,6 +205,14 @@ impl SourceKind for FakeKind {
 }
 
 impl Connector for FakeConnector {
+    fn picture<'a>(
+        &'a self,
+        url: &'a str,
+        etag: Option<&'a str>,
+    ) -> Option<BoxFuture<'a, gargouille_source::Result<gargouille_source::http::Response>>> {
+        gargouille_source::http::picture(&self.0.own_pictures, "example.com", url, etag)
+    }
+
     fn account(&self) -> BoxFuture<'_, gargouille_source::Result<Account>> {
         // Its read token says which: `write-token` can act, any other only reads.
         let token = self.1.clone().unwrap_or_default();
@@ -1685,12 +1711,14 @@ fn an_opened_items_people_pictures_are_kept_and_given_to_its_view() {
     let engine = start_idle(&dir, &script);
     futures::executor::block_on(engine.sync_once()).unwrap();
     let view = futures::executor::block_on(engine.item(key(1))).unwrap().unwrap();
-    assert!(view.avatars.is_empty(), "nothing read before the item is opened");
+    assert!(view.avatars.is_empty(), "nothing read before it is opened or listed");
     let rows = futures::executor::block_on(engine.inbox(InboxQuery::default())).unwrap();
     assert_eq!(rows[0].author_picture, None, "its row: initials until it is kept");
 
     let mut changes = engine.changes();
     futures::executor::block_on(engine.refresh_details(key(1))).unwrap();
+    // Each picture is told once kept (its row's may come first, from the list): the item's view
+    // has both after the change that told the last.
     let avatars = loop {
         let commit = futures::executor::block_on(changes.recv()).unwrap();
         if commit
@@ -1698,10 +1726,13 @@ fn an_opened_items_people_pictures_are_kept_and_given_to_its_view() {
             .iter()
             .any(|change| change.entity == crate::Changed::Avatars && change.key == key(1).to_string())
         {
-            break futures::executor::block_on(engine.item(key(1)))
+            let avatars = futures::executor::block_on(engine.item(key(1)))
                 .unwrap()
                 .unwrap()
                 .avatars;
+            if avatars.len() == 2 {
+                break avatars;
+            }
         }
     };
 
@@ -1709,13 +1740,142 @@ fn an_opened_items_people_pictures_are_kept_and_given_to_its_view() {
     let author = &avatars["https://avatars.example.com/u/1"];
     assert!(author.starts_with(dir.0.join("avatars")));
     assert!(std::fs::read(author).unwrap().ends_with(b"1"));
-    assert_eq!(script.pictures.sent().len(), 2, "each picture read once");
+    assert_eq!(
+        script.pictures.sent().len(),
+        2,
+        "each picture read once, by the list or the opened item"
+    );
 
     // The lists' rows draw their author's picture once it is kept.
     let rows = futures::executor::block_on(engine.inbox(InboxQuery::default())).unwrap();
     assert_eq!(rows[0].author_picture.as_ref(), Some(author), "the inbox's row");
     let rows = futures::executor::block_on(engine.view(crate::ViewId::ReviewRequests)).unwrap();
     assert_eq!(rows[0].row.author_picture.as_ref(), Some(author), "a view's row");
+}
+
+/// The rows a list returns have their authors' pictures read, each once, without any item
+/// being opened (#600): the inbox's rows and a view's draw them, and a change says when.
+#[test]
+fn a_rows_author_picture_is_read_without_opening_its_item() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let mut entries = vec![
+        entry(1, Reason::ReviewRequested, Timestamp(300)),
+        entry(2, Reason::ReviewRequested, Timestamp(200)),
+        entry(3, Reason::ReviewRequested, Timestamp(100)),
+    ];
+    entries[0].item.author_avatar = Some("https://avatars.example.com/u/1".into());
+    entries[1].item.author_avatar = Some("https://avatars.example.com/u/1".into());
+    entries[2].item.author_avatar = Some("https://avatars.example.com/u/2".into());
+    script.polls.lock().unwrap().push_back(Ok(poll(entries, "e1")));
+    let png = |tag: &str| gargouille_source::http::Response {
+        status: 200,
+        headers: Vec::new(),
+        body: [b"\x89PNG\r\n\x1a\n".as_slice(), tag.as_bytes()].concat(),
+    };
+    script
+        .pictures
+        .on(gargouille_source::http::Method::Get, "/u/1", png("1"))
+        .on(gargouille_source::http::Method::Get, "/u/2", png("2"));
+    let engine = start_idle(&dir, &script);
+    futures::executor::block_on(engine.sync_once()).unwrap();
+    assert!(
+        script.pictures.sent().is_empty(),
+        "a sync alone reads no picture: a list does"
+    );
+    let mut changes = engine.changes();
+
+    let rows = inbox(&engine, InboxQuery::default());
+    assert!(
+        rows.iter().all(|row| row.author_picture.is_none()),
+        "initials until kept"
+    );
+
+    let mut told = std::collections::HashSet::new();
+    eventually(|| {
+        while let Ok(commit) = changes.try_recv() {
+            told.extend(
+                commit
+                    .changes
+                    .iter()
+                    .filter(|change| change.entity == crate::Changed::Avatars)
+                    .map(|change| change.key.clone()),
+            );
+        }
+        (1..=3).all(|number| told.contains(&key(number).to_string()))
+    });
+    assert_eq!(script.pictures.sent().len(), 2, "each author's picture read once");
+    let rows = inbox(&engine, InboxQuery::default());
+    for row in &rows {
+        let picture = row
+            .author_picture
+            .as_ref()
+            .expect("the inbox's row draws its author's picture");
+        assert!(picture.starts_with(dir.0.join("avatars")));
+    }
+    let view = futures::executor::block_on(engine.view(crate::ViewId::ReviewRequests)).unwrap();
+    assert!(
+        view.iter().all(|row| row.row.author_picture.is_some()),
+        "a view's rows too"
+    );
+    assert!(script.details_read.lock().unwrap().is_empty(), "no item opened");
+    assert_eq!(script.pictures.sent().len(), 2, "a kept picture is not read twice");
+}
+
+/// The pictures a list asks for go with the connection's token to its own host only: another
+/// host's are read without credentials (#600).
+#[test]
+fn a_lists_pictures_take_the_token_only_to_the_connections_own_host() {
+    let dir = TempDir::new();
+    let script = Arc::new(Script::default());
+    let mut entries = vec![
+        entry(1, Reason::ReviewRequested, Timestamp(200)),
+        entry(2, Reason::ReviewRequested, Timestamp(100)),
+    ];
+    entries[0].item.author_avatar = Some("https://example.com/uploads/avatar/1.png".into());
+    entries[1].item.author_avatar = Some("https://avatars.example.net/u/2".into());
+    script.polls.lock().unwrap().push_back(Ok(poll(entries, "e1")));
+    let png = gargouille_source::http::Response {
+        status: 200,
+        headers: Vec::new(),
+        body: b"\x89PNG\r\n\x1a\n1".to_vec(),
+    };
+    script.own_pictures.0.on(
+        gargouille_source::http::Method::Get,
+        "/uploads/avatar/1.png",
+        png.clone(),
+    );
+    script.pictures.on(gargouille_source::http::Method::Get, "/u/2", png);
+    let engine = start_idle(&dir, &script);
+    futures::executor::block_on(engine.sync_once()).unwrap();
+
+    let _ = inbox(&engine, InboxQuery::default());
+    eventually(|| {
+        inbox(&engine, InboxQuery::default())
+            .iter()
+            .all(|row| row.author_picture.is_some())
+    });
+
+    let own = script.own_pictures.0.sent();
+    assert_eq!(own.len(), 1);
+    assert_eq!(
+        own[0].path, "https://example.com/uploads/avatar/1.png",
+        "its own host's"
+    );
+    assert!(
+        own[0]
+            .headers
+            .iter()
+            .any(|(name, value)| name == "authorization" && value == TOKEN_MARKER),
+        "with the connection's token"
+    );
+    let elsewhere = script.pictures.sent();
+    assert_eq!(elsewhere.len(), 1);
+    assert_eq!(elsewhere[0].path, "https://avatars.example.net/u/2", "another host's");
+    assert!(
+        elsewhere[0].headers.iter().all(|(name, _)| name != "authorization"),
+        "without credentials"
+    );
 }
 
 /// An opened item whose details cannot be read again (offline) still gets the pictures of the

@@ -4,17 +4,19 @@ use gpui_kit::StyleRefinement;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClickEvent, ElementId, Entity, Role, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{App, ClickEvent, ElementId, Entity, EntityId, Role, SharedString, TestSupportExt as _, Window, div};
 
-use super::key_value::row_id;
+use super::key_value::Focus;
+use super::parts::{add_button, add_focus, row_id, tool};
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
-use crate::{Button, ButtonVariant, IconName, Input, Label};
+use crate::{IconName, Input, Label};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type RowHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type MoveHandler = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
 
-/// One argument of an [`ArgumentList`], in an [`InputState`] its owner keeps.
+/// One argument of an [`ArgumentList`], in an [`InputState`] its owner keeps: its identity, so
+/// its parts keep their ids, and their focus, as it moves.
 #[derive(Debug)]
 pub struct ArgumentRow {
     state: Entity<InputState>,
@@ -31,6 +33,12 @@ impl ArgumentRow {
             note: None,
             removable: true,
         }
+    }
+
+    /// The key in the ids of its parts (`{list}-{key}-{part}`): its state's entity.
+    #[must_use]
+    pub fn key(&self) -> EntityId {
+        self.state.entity_id()
     }
 
     /// A quiet word beside it: where it comes from, what it does ("Built in").
@@ -52,7 +60,8 @@ impl ArgumentRow {
 ///
 /// One field per argument, numbered; beside each, move up, move down and remove, then its note;
 /// an add under them, then the line they make (`preview`). Alt+Up and Alt+Down move the argument
-/// being edited, the focus staying in it.
+/// being edited, the focus staying in it; a move button keeps its argument as it moves; removed,
+/// an argument gives the focus to the next one, else the previous one, else the add button.
 ///
 /// A list named by its label, each argument a list item; its field is named by the label and its
 /// place ("Arguments 1"). Its owner keeps the arguments' states and reorders them when told: each
@@ -142,18 +151,11 @@ impl ArgumentList {
     }
 }
 
-/// A small ghost button with an icon, its label as its name and tooltip.
-fn tool(id: ElementId, icon: IconName, label: SharedString) -> Button {
-    Button::icon(id, icon, label)
-        .variant(ButtonVariant::Ghost)
-        .size(ControlSize::Sm)
-}
-
 impl ArgumentList {
     /// The move up and move down buttons of the argument `index` of `count`.
-    fn move_buttons(&self, index: usize, count: usize) -> Option<gpui_kit::Div> {
+    fn move_buttons(&self, index: usize, key: EntityId, count: usize) -> Option<gpui_kit::Div> {
         let (up, down, handler) = self.moves.as_ref()?;
-        let part = |name: &str| row_id(&self.id, index, Some(name));
+        let part = |name: &str| row_id(&self.id, key, Some(name));
         let (to_up, to_down) = (handler.clone(), handler.clone());
         Some(
             div()
@@ -198,12 +200,14 @@ fn move_by_keys(
 }
 
 impl RenderOnce for ArgumentList {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
         let muted = cx.theme().muted_foreground;
         let id = self.id.clone();
+        let add_focus = self.add.as_ref().map(|_| add_focus(&id, window, cx));
         let rows = std::mem::take(&mut self.rows);
         let count = rows.len();
+        let fields: Vec<_> = rows.iter().map(|row| row.state.clone()).collect();
         let mut list = div()
             .id(id.clone())
             .test_support()
@@ -213,18 +217,22 @@ impl RenderOnce for ArgumentList {
             .flex_col()
             .gap(Space::Xs);
         for (index, row) in rows.into_iter().enumerate() {
-            let part = |name: &str| row_id(&id, index, Some(name));
+            let key = row.key();
+            let part = |name: &str| row_id(&id, key, Some(name));
             let place = index + 1;
-            let moves = self.move_buttons(index, count);
+            let moves = self.move_buttons(index, key, count);
             let keys = self.moves.as_ref().map(|(_, _, handler)| handler.clone());
+            let after = Focus::after_removing(index, &fields, add_focus.as_ref());
             let remove = self.remove.as_ref().filter(|_| row.removable).map(|(label, handler)| {
                 let handler = handler.clone();
-                tool(part("remove"), IconName::Trash, label.clone())
-                    .on_click(move |_, window, cx| handler(index, window, cx))
+                tool(part("remove"), IconName::Trash, label.clone()).on_click(move |_, window, cx| {
+                    handler(index, window, cx);
+                    after.give(window, cx);
+                })
             });
             list = list.child(
                 div()
-                    .id(row_id(&id, index, None))
+                    .id(row_id(&id, key, None))
                     .test_support()
                     .role(Role::ListItem)
                     .flex()
@@ -268,14 +276,8 @@ impl RenderOnce for ArgumentList {
                     })),
             );
         }
-        let add = self.add.map(|(label, handler)| {
-            div().flex().child(
-                Button::new(ElementId::Name(format!("{id}-add").into()), label)
-                    .leading_icon(IconName::Plus)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .on_click(move |event, window, cx| handler(event, window, cx)),
-            )
+        let add = self.add.zip(add_focus).map(|((label, handler), focus)| {
+            add_button(&id, label, &focus, move |event, window, cx| handler(event, window, cx))
         });
         let preview = self.preview.map(|line| {
             Label::new(line)

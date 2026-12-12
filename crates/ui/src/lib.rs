@@ -33,7 +33,8 @@ pub use card::Card;
 pub use display::{
     Alert, AlertVariant, Avatar, AvatarGroup, Badge, Change, ChangeCounts, DescriptionList, Diff, DiffStat, Empty,
     Hint, HoverAction, Icon, IconSize, IconTone, Item, ItemGroup, ItemSize, ItemVariant, Label, Markdown, Progress,
-    SecretValue, Separator, Skeleton, Spinner, Tag, TagVariant, change, line_changes, patch_rows, unified_patch,
+    SecretLabels, SecretValue, Separator, Skeleton, Spinner, Tag, TagVariant, change, line_changes, patch_rows,
+    unified_patch,
 };
 pub use forms::typeahead;
 pub use forms::{

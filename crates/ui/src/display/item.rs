@@ -225,7 +225,12 @@ impl Item {
                 .id((self.id.clone(), "value-text"))
                 .min_w_0()
                 .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-                .child(Label::new(value).typography(Typography::Mono).truncate())
+                .child(
+                    Label::new(value)
+                        .id((self.id.clone(), "value-label"))
+                        .typography(Typography::Mono)
+                        .truncate(),
+                )
                 .into_any_element(),
         );
         self

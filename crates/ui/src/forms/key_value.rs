@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
@@ -5,29 +6,22 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, ElementId, Entity, FontWeight, Hsla, Role, SharedString, TestSupportExt as _, Window, div,
+    App, ClickEvent, ElementId, Entity, EntityId, FocusHandle, FontWeight, Hsla, Role, SharedString,
+    TestSupportExt as _, Window, div,
 };
 
+use super::field::error_text;
+use super::parts::{add_button, add_focus, row_id, tool};
 use crate::tokens::{ControlSize, Space, Typography, TypographyExt as _, Width};
-use crate::{Button, ButtonVariant, IconName, Input, Label};
+use crate::{IconName, Input, Label, SecretLabels};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type RowHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-/// The id of a part of a list's row: `{list}-{index}-{part}`, or the row's own with no part.
-pub(crate) fn row_id(list: &ElementId, index: usize, part: Option<&str>) -> ElementId {
-    match part {
-        Some(part) => ElementId::Name(format!("{list}-{index}-{part}").into()),
-        None => ElementId::Name(format!("{list}-{index}").into()),
-    }
-}
-
 /// One row of a [`KeyValueList`]: a name and a value, each in an [`InputState`] its owner keeps.
+/// The value's state is the row's identity: its parts keep their ids, and their focus, as rows
+/// move.
 #[derive(Debug)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "a builder's independent switches, one method each"
-)]
 pub struct KeyValueRow {
     name: Entity<InputState>,
     value: Entity<InputState>,
@@ -36,7 +30,7 @@ pub struct KeyValueRow {
     modified: bool,
     fixed_name: bool,
     removable: bool,
-    secret: bool,
+    secret: Option<SecretLabels>,
     name_error: Option<SharedString>,
     value_error: Option<SharedString>,
 }
@@ -53,10 +47,16 @@ impl KeyValueRow {
             modified: false,
             fixed_name: false,
             removable: true,
-            secret: false,
+            secret: None,
             name_error: None,
             value_error: None,
         }
+    }
+
+    /// The key in the ids of its parts (`{list}-{key}-{part}`): its value state's entity.
+    #[must_use]
+    pub fn key(&self) -> EntityId {
+        self.value.entity_id()
     }
 
     /// One line under it, saying what it does ("Turns on Claude Code's todo tools").
@@ -81,7 +81,8 @@ impl KeyValueRow {
         self
     }
 
-    /// Whether its name is given, not chosen (a built-in one): shown, not edited, and never removed.
+    /// Whether its name is given, not chosen (a built-in one): read only (still focused, selected
+    /// and copied), and never removed.
     #[must_use]
     pub fn fixed_name(mut self, fixed: bool) -> Self {
         self.fixed_name = fixed;
@@ -95,11 +96,11 @@ impl KeyValueRow {
         self
     }
 
-    /// Whether its value is a secret: a button shows and hides it (its owner masks its state with
-    /// [`InputState::masked`] to start with).
+    /// Its value is a secret: masked by the list until the user shows it with its button, which
+    /// says `labels`, and masked again when hidden, whatever its state said before.
     #[must_use]
-    pub fn secret(mut self, secret: bool) -> Self {
-        self.secret = secret;
+    pub fn secret(mut self, labels: SecretLabels) -> Self {
+        self.secret = Some(labels);
         self
     }
 
@@ -116,18 +117,29 @@ impl KeyValueRow {
         self.value_error = Some(error.into());
         self
     }
+
+    /// The field the focus goes to in it: its name, unless the name is given.
+    fn first_field(&self) -> Entity<InputState> {
+        if self.fixed_name {
+            self.value.clone()
+        } else {
+            self.name.clone()
+        }
+    }
 }
 
 /// Names and their values, one pair a row, edited: environment variables, headers, labels.
 ///
 /// Column heads over a name field and a value field per row; under a row its note and origin, or
 /// what is wrong; at its end, reset (a row that was [`modified`](KeyValueRow::modified)) or
-/// remove; an add under the rows. A secret value has a button that shows and hides it.
+/// remove; an add under the rows. A secret value is masked until its button shows it.
 ///
 /// Follows shadcn-svelte's field group, rows of [Input](https://www.shadcn-svelte.com/docs/components/input)s.
-/// A group named by its label, each row a group named by its name; every field and button is a
-/// tab stop, in reading order. Its owner keeps the rows' states and changes the rows when told:
-/// each handler is given the row's index.
+/// A group named by its label, each row a group named by its name that says what is wrong with it
+/// (an alert as it appears); every field and button is a tab stop, in reading order. Removed, a
+/// row gives the focus to the next row, else the previous one, else the add button; reset, to its
+/// value. Its owner keeps the rows' states and changes the rows when told: each handler is given
+/// the row's index.
 #[derive(IntoElement)]
 pub struct KeyValueList {
     style: StyleRefinement,
@@ -139,7 +151,6 @@ pub struct KeyValueList {
     add: Option<(SharedString, ClickHandler)>,
     remove: Option<(SharedString, RowHandler)>,
     reset: Option<(SharedString, RowHandler)>,
-    reveal: Option<(SharedString, SharedString)>,
 }
 
 impl KeyValueList {
@@ -160,7 +171,6 @@ impl KeyValueList {
             add: None,
             remove: None,
             reset: None,
-            reveal: None,
         }
     }
 
@@ -189,7 +199,7 @@ impl KeyValueList {
         self
     }
 
-    /// A remove button on each removable row, `{id}-{index}-remove`, named `label` ("Remove").
+    /// A remove button on each removable row, `{id}-{key}-remove`, named `label` ("Remove").
     #[must_use]
     pub fn on_remove(
         mut self,
@@ -200,7 +210,7 @@ impl KeyValueList {
         self
     }
 
-    /// A reset button on each modified row, `{id}-{index}-reset`, named `label` ("Reset to the
+    /// A reset button on each modified row, `{id}-{key}-reset`, named `label` ("Reset to the
     /// built-in").
     #[must_use]
     pub fn on_reset(
@@ -209,13 +219,6 @@ impl KeyValueList {
         handler: impl Fn(usize, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.reset = Some((label.into(), Rc::new(handler)));
-        self
-    }
-
-    /// The names of a secret value's button, `{id}-{index}-reveal`, while hidden and while shown.
-    #[must_use]
-    pub fn reveal_labels(mut self, show: impl Into<SharedString>, hide: impl Into<SharedString>) -> Self {
-        self.reveal = Some((show.into(), hide.into()));
         self
     }
 }
@@ -227,64 +230,98 @@ struct Tones {
     danger: Hsla,
 }
 
+/// The rows a list shows the secret of, by key: kept with the list.
+type Shown = Entity<BTreeSet<EntityId>>;
+
 impl KeyValueList {
-    /// The value's field of the row `index`, with its show and hide button when it is a secret.
-    fn value_field(&self, index: usize, row: &KeyValueRow, cx: &App) -> Input {
+    /// The value's field of a row; a secret masked unless shown, with its button.
+    fn value_field(&self, row: &KeyValueRow, shown: &Shown, window: &mut Window, cx: &mut App) -> Input {
+        let key = row.key();
         let field = Input::new(
-            row_id(&self.id, index, Some("value")),
+            row_id(&self.id, key, Some("value")),
             &row.value,
             self.value_head.clone(),
         )
         .typography(Typography::Mono)
         .invalid(row.value_error.is_some())
         .flex_1();
-        let Some((show, hide)) = self.reveal.as_ref().filter(|_| row.secret) else {
+        let Some(labels) = &row.secret else {
             return field;
         };
-        let masked = row.value.read(cx).presentation().is_masked();
-        let state = row.value.clone();
+        let visible = shown.read(cx).contains(&key);
+        // The list owns the mask: a secret row never draws its value unless shown.
+        if row.value.read(cx).presentation().is_masked() == visible {
+            row.value.update(cx, |state, cx| state.set_masked(!visible, window, cx));
+        }
+        let (shown, state) = (shown.clone(), row.value.clone());
         field.trailing(
-            Button::icon(
-                row_id(&self.id, index, Some("reveal")),
-                if masked { IconName::Eye } else { IconName::EyeOff },
-                if masked { show.clone() } else { hide.clone() },
+            tool(
+                row_id(&self.id, key, Some("reveal")),
+                if visible { IconName::EyeOff } else { IconName::Eye },
+                if visible {
+                    labels.hide.clone()
+                } else {
+                    labels.show.clone()
+                },
             )
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm)
             .on_click(move |_, window, cx| {
-                state.update(cx, |state, cx| state.set_masked(!masked, window, cx));
+                shown.update(cx, |shown, cx| {
+                    if !shown.remove(&key) {
+                        shown.insert(key);
+                    }
+                    cx.notify();
+                });
+                state.update(cx, |state, cx| state.set_masked(visible, window, cx));
             }),
         )
     }
 
-    /// The button at the end of the row `index`: reset once it was modified, else remove when
-    /// it can go.
-    fn button(&self, index: usize, row: &KeyValueRow) -> Option<Button> {
-        let (part, icon, (label, handler)) = match (&self.reset, &self.remove) {
-            (Some(reset), _) if row.modified => ("reset", IconName::Undo2, reset),
-            (_, Some(remove)) if row.removable && !row.fixed_name => ("remove", IconName::Trash, remove),
-            _ => return None,
-        };
+    /// The button at the end of the row `index`: reset once it was modified (the focus then on
+    /// its value), else remove when it can go (the focus then on `after`).
+    fn button(&self, index: usize, row: &KeyValueRow, after: Focus) -> Option<crate::Button> {
+        let key = row.key();
+        if let (Some((label, handler)), true) = (&self.reset, row.modified) {
+            let (handler, value) = (handler.clone(), row.value.clone());
+            return Some(
+                tool(row_id(&self.id, key, Some("reset")), IconName::Undo2, label.clone()).on_click(
+                    move |_, window, cx| {
+                        handler(index, window, cx);
+                        value.update(cx, |value, cx| value.focus(window, cx));
+                    },
+                ),
+            );
+        }
+        let (label, handler) = self.remove.as_ref().filter(|_| row.removable && !row.fixed_name)?;
         let handler = handler.clone();
         Some(
-            Button::icon(row_id(&self.id, index, Some(part)), icon, label.clone())
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
-                .on_click(move |_, window, cx| handler(index, window, cx)),
+            tool(row_id(&self.id, key, Some("remove")), IconName::Trash, label.clone()).on_click(
+                move |_, window, cx| {
+                    handler(index, window, cx);
+                    after.give(window, cx);
+                },
+            ),
         )
     }
 
-    /// What is said under the row `index`: what is wrong, or its note and origin.
-    fn under(&self, index: usize, row: &KeyValueRow, tones: &Tones) -> Option<gpui_kit::Div> {
-        let part = |name: &str| row_id(&self.id, index, Some(name));
-        if let Some(error) = row.name_error.clone().or_else(|| row.value_error.clone()) {
+    /// What is said under a row: what is wrong with each field, or its note and origin.
+    fn under(&self, row: &KeyValueRow, tones: &Tones) -> Option<gpui_kit::Div> {
+        let key = row.key();
+        let part = |name: &str| row_id(&self.id, key, Some(name));
+        if row.name_error.is_some() || row.value_error.is_some() {
             return Some(
-                div().child(
-                    Label::new(error)
-                        .id(part("error"))
-                        .typography(Typography::Sm)
-                        .text_color(tones.danger),
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(
+                        row.name_error
+                            .clone()
+                            .map(|error| error_text(part("name-error"), error, tones.danger)),
+                    )
+                    .children(
+                        row.value_error
+                            .clone()
+                            .map(|error| error_text(part("value-error"), error, tones.danger)),
+                    ),
             );
         }
         if row.note.is_none() && row.origin.is_none() {
@@ -316,8 +353,38 @@ impl KeyValueList {
     }
 }
 
+/// Where the focus goes once a row is removed: a field of another row, or the add button.
+#[derive(Clone)]
+pub(crate) enum Focus {
+    Field(Entity<InputState>),
+    Handle(FocusHandle),
+    Nowhere,
+}
+
+impl Focus {
+    /// Gives it the focus.
+    pub(crate) fn give(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Field(field) => field.update(cx, |field, cx| field.focus(window, cx)),
+            Self::Handle(handle) => window.focus(handle, cx),
+            Self::Nowhere => {}
+        }
+    }
+
+    /// Where the focus goes from the row `index` of `fields` (each row's first field) once it is
+    /// removed: the next row, else the previous one, else `add`.
+    pub(crate) fn after_removing(index: usize, fields: &[Entity<InputState>], add: Option<&FocusHandle>) -> Self {
+        fields
+            .get(index + 1)
+            .or_else(|| index.checked_sub(1).and_then(|previous| fields.get(previous)))
+            .map(|field| Self::Field(field.clone()))
+            .or_else(|| add.map(|add| Self::Handle(add.clone())))
+            .unwrap_or(Self::Nowhere)
+    }
+}
+
 impl RenderOnce for KeyValueList {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
         let theme = cx.theme();
         let tones = Tones {
@@ -326,6 +393,8 @@ impl RenderOnce for KeyValueList {
             danger: theme.danger,
         };
         let id = self.id.clone();
+        let shown: Shown = window.use_keyed_state((id.clone(), "shown"), cx, |_, _| BTreeSet::new());
+        let add_focus = self.add.as_ref().map(|_| add_focus(&id, window, cx));
         let head = |text: SharedString| {
             Label::new(text)
                 .typography(Typography::Sm)
@@ -339,6 +408,7 @@ impl RenderOnce for KeyValueList {
             // The place of the row's button.
             .child(div().w(ControlSize::Sm.height()).flex_none());
         let rows = std::mem::take(&mut self.rows);
+        let fields: Vec<_> = rows.iter().map(KeyValueRow::first_field).collect();
         let mut list = div()
             .id(id.clone())
             .test_support()
@@ -349,17 +419,20 @@ impl RenderOnce for KeyValueList {
             .gap(Space::Sm)
             .child(heads);
         for (index, row) in rows.iter().enumerate() {
-            let part = |name: &str| row_id(&id, index, Some(name));
+            let key = row.key();
             let name = row.name.read(cx).value();
-            let value_field = self.value_field(index, row, cx);
-            let button = self.button(index, row);
-            let under = self.under(index, row, &tones);
+            let value_field = self.value_field(row, &shown, window, cx);
+            let button = self.button(index, row, Focus::after_removing(index, &fields, add_focus.as_ref()));
+            let errors: Vec<SharedString> = row.name_error.iter().chain(&row.value_error).cloned().collect();
+            let under = self.under(row, &tones);
             list = list.child(
                 div()
-                    .id(row_id(&id, index, None))
+                    .id(row_id(&id, key, None))
                     .test_support()
                     .role(Role::Group)
                     .aria_label(name)
+                    // What is wrong is read as the focus enters the row, not by its colour alone.
+                    .when(!errors.is_empty(), |group| group.aria_description(errors.join(" ")))
                     .flex()
                     .flex_col()
                     .gap(Space::Xxs)
@@ -369,9 +442,9 @@ impl RenderOnce for KeyValueList {
                             .items_center()
                             .gap(Space::Sm)
                             .child(
-                                Input::new(part("name"), &row.name, self.name_head.clone())
+                                Input::new(row_id(&id, key, Some("name")), &row.name, self.name_head.clone())
                                     .typography(Typography::Mono)
-                                    .disabled(row.fixed_name)
+                                    .readonly(row.fixed_name)
                                     .invalid(row.name_error.is_some())
                                     .w(Width::RowTitle)
                                     .flex_none(),
@@ -389,14 +462,8 @@ impl RenderOnce for KeyValueList {
                     .children(under),
             );
         }
-        let add = self.add.map(|(label, handler)| {
-            div().flex().child(
-                Button::new(ElementId::Name(format!("{id}-add").into()), label)
-                    .leading_icon(IconName::Plus)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .on_click(move |event, window, cx| handler(event, window, cx)),
-            )
+        let add = self.add.zip(add_focus).map(|((label, handler), focus)| {
+            add_button(&id, label, &focus, move |event, window, cx| handler(event, window, cx))
         });
         list.children(add).refine_style(&style)
     }

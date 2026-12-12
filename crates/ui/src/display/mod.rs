@@ -33,7 +33,7 @@ pub use item::{HoverAction, Item, ItemGroup, ItemSize, ItemVariant};
 pub use label::Label;
 pub use markdown::Markdown;
 pub use progress::Progress;
-pub use secret::SecretValue;
+pub use secret::{SecretLabels, SecretValue};
 pub use separator::Separator;
 pub use skeleton::Skeleton;
 pub use spinner::Spinner;

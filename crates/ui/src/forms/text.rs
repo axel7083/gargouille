@@ -18,11 +18,11 @@ use crate::tokens::{ActiveDensity as _, ControlSize, TypographyExt as _};
 /// Follows [shadcn-svelte's input](https://www.shadcn-svelte.com/docs/components/input) and
 /// [input group](https://www.shadcn-svelte.com/docs/components/input-group) (an icon before, an
 /// element after). Its text, placeholder and events live in an [`InputState`].
-#[derive(IntoElement)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "a builder's independent switches, one method each"
 )]
+#[derive(IntoElement)]
 pub struct Input {
     style: StyleRefinement,
     state: Entity<InputState>,
@@ -34,6 +34,7 @@ pub struct Input {
     disabled: bool,
     bare: bool,
     invalid: bool,
+    readonly: bool,
     size: Option<ControlSize>,
 }
 
@@ -52,6 +53,7 @@ impl Input {
             disabled: false,
             bare: false,
             invalid: false,
+            readonly: false,
             size: None,
         }
     }
@@ -98,6 +100,14 @@ impl Input {
         self
     }
 
+    /// Whether its value can be read, focused, selected and copied but not changed: a value that
+    /// is given. Unlike [`Input::disabled`], it keeps its look and its tab stop.
+    #[must_use]
+    pub fn readonly(mut self, readonly: bool) -> Self {
+        self.readonly = readonly;
+        self
+    }
+
     /// Whether its value is wrong: its border in the danger colour (the focus ring still shows
     /// over it). What is wrong is said beside it, by its [`Field`](crate::Field)'s error.
     #[must_use]
@@ -118,6 +128,7 @@ impl RenderOnce for Input {
             .with_size(size.content())
             .cleanable(self.cleanable)
             .disabled(self.disabled)
+            .readonly(self.readonly)
             .appearance(!self.bare)
             .h(size.height())
             .typography(size.typography());

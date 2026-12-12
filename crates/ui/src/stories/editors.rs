@@ -15,7 +15,7 @@ use super::fake::{column, tool};
 use crate::tokens::{Radius, Space, Width};
 use crate::{
     ArgumentList, ArgumentRow, Field, IconName, Input, InputState, Item, ItemGroup, ItemSize, KeyValueList,
-    KeyValueRow, Label, SecretValue,
+    KeyValueRow, Label, SecretLabels, SecretValue,
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -51,6 +51,11 @@ pub(super) fn stories() -> Vec<Story> {
             render: item_values,
         },
     ]
+}
+
+/// What a secret's controls say.
+fn labels() -> SecretLabels {
+    SecretLabels::new("Show the value", "Hide the value", "Hidden")
 }
 
 fn state(
@@ -124,7 +129,7 @@ fn key_value_list(window: &mut Window, cx: &mut App) -> AnyElement {
                 .row(KeyValueRow::new(&rows[2].0, &rows[2].1).origin("Added by you"))
                 .row(
                     KeyValueRow::new(&rows[3].0, &rows[3].1)
-                        .secret(true)
+                        .secret(labels())
                         .origin("Secret, kept in the system keychain"),
                 )
                 .row(
@@ -133,8 +138,7 @@ fn key_value_list(window: &mut Window, cx: &mut App) -> AnyElement {
                 )
                 .on_add("Add a variable", |_, _, _| {})
                 .on_remove("Remove", |_, _, _| {})
-                .on_reset("Reset to the built-in", |_, _, _| {})
-                .reveal_labels("Show the value", "Hide the value"),
+                .on_reset("Reset to the built-in", |_, _, _| {}),
         )
         .into_any_element()
 }
@@ -162,23 +166,15 @@ fn secret_values(_: &mut Window, _: &mut App) -> AnyElement {
     column()
         .gap(Space::Sm)
         .child(
-            SecretValue::new(
-                "hidden",
-                "FAKE-KEY-FOR-THE-STORY-0000",
-                "Show the value",
-                "Hide the value",
-            )
-            .label("ANTHROPIC_API_KEY"),
+            SecretValue::new("hidden", labels())
+                .label("ANTHROPIC_API_KEY")
+                .on_toggle(|_, _, _| {}),
         )
         .child(
-            SecretValue::new(
-                "shown",
-                "FAKE-KEY-FOR-THE-STORY-0000",
-                "Show the value",
-                "Hide the value",
-            )
-            .label("ANTHROPIC_API_KEY")
-            .revealed(true),
+            SecretValue::new("shown", labels())
+                .label("ANTHROPIC_API_KEY")
+                .value(Some("FAKE-KEY-FOR-THE-STORY-0000".into()))
+                .on_toggle(|_, _, _| {}),
         )
         .into_any_element()
 }
@@ -209,13 +205,9 @@ fn item_values(_: &mut Window, cx: &mut App) -> AnyElement {
                 .title("ANTHROPIC_API_KEY")
                 .description("Secret, kept in the system keychain")
                 .value_element(
-                    SecretValue::new(
-                        "value-secret",
-                        "FAKE-KEY-FOR-THE-STORY-0000",
-                        "Show the value",
-                        "Hide the value",
-                    )
-                    .label("ANTHROPIC_API_KEY"),
+                    SecretValue::new("value-secret", labels())
+                        .label("ANTHROPIC_API_KEY")
+                        .on_toggle(|_, _, _| {}),
                 )
                 .action(tool("value-key-more", IconName::Ellipsis, "More")),
         )

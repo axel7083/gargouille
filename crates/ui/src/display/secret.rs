@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::StyleRefinement;
 use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::label::Label as KitLabel;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ElementId, Role, SharedString, TestSupportExt as _, Window, div};
 
@@ -10,44 +11,59 @@ use crate::{Button, ButtonVariant, IconName, Label};
 
 type ToggleHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
-/// What a hidden value shows: always as long, so its length is not told either.
-const MASK: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
+/// What a hidden value shows, masked: always as long, so its length is not told either.
+const MASK_LENGTH: usize = 8;
+
+/// What a secret's controls say, translated: its button while the value is hidden (`show`) and
+/// while it shows (`hide`), and what assistive technology hears of a hidden value (`hidden`).
+#[derive(Debug, Clone)]
+pub struct SecretLabels {
+    /// The button's name while the value is hidden: "Show the value".
+    pub show: SharedString,
+    /// The button's name while the value shows: "Hide the value".
+    pub hide: SharedString,
+    /// What a hidden value is said to be: "Hidden".
+    pub hidden: SharedString,
+}
+
+impl SecretLabels {
+    /// The labels of a secret's controls.
+    pub fn new(show: impl Into<SharedString>, hide: impl Into<SharedString>, hidden: impl Into<SharedString>) -> Self {
+        Self {
+            show: show.into(),
+            hide: hide.into(),
+            hidden: hidden.into(),
+        }
+    }
+}
 
 /// A value kept from sight until asked for: a key, a token. Dots of a fixed length, then a button
-/// that shows it (an eye) and hides it again.
+/// that asks to show it (an eye) and to hide it again.
 ///
-/// Follows the reveal button of shadcn-svelte's password input. A group named by its value's
-/// name; the button is a tab stop, named by what it does ("Show the value", "Hide the value").
-/// Without [`SecretValue::on_toggle`] it keeps its own state, starting from
-/// [`SecretValue::revealed`]; with it, its owner keeps it.
+/// Follows the reveal button of shadcn-svelte's password input. Its owner keeps the state and the
+/// value: it gives the value ([`SecretValue::value`]) only once it was asked for, so a secret is
+/// read (from the keychain) only when the user asks to see it, and dropped when hidden again. A
+/// group named by its value's name; hidden, the dots stay out of the accessibility tree and the
+/// group says it is hidden; the button is a tab stop named by what it does.
 #[derive(IntoElement)]
 pub struct SecretValue {
     style: StyleRefinement,
     id: ElementId,
-    value: SharedString,
-    show: SharedString,
-    hide: SharedString,
+    labels: SecretLabels,
     label: Option<SharedString>,
-    revealed: bool,
+    value: Option<SharedString>,
     on_toggle: Option<ToggleHandler>,
 }
 
 impl SecretValue {
-    /// `value`, hidden; its button named `show` while hidden, `hide` while shown (translated).
-    pub fn new(
-        id: impl Into<ElementId>,
-        value: impl Into<SharedString>,
-        show: impl Into<SharedString>,
-        hide: impl Into<SharedString>,
-    ) -> Self {
+    /// A hidden value, its controls saying `labels`.
+    pub fn new(id: impl Into<ElementId>, labels: SecretLabels) -> Self {
         Self {
             style: StyleRefinement::default(),
             id: id.into(),
-            value: value.into(),
-            show: show.into(),
-            hide: hide.into(),
+            labels,
             label: None,
-            revealed: false,
+            value: None,
             on_toggle: None,
         }
     }
@@ -59,14 +75,15 @@ impl SecretValue {
         self
     }
 
-    /// Whether it shows: where its own state starts, or its owner's state.
+    /// The value, given only once the user asked to see it: it shows while given.
     #[must_use]
-    pub fn revealed(mut self, revealed: bool) -> Self {
-        self.revealed = revealed;
+    pub fn value(mut self, value: Option<SharedString>) -> Self {
+        self.value = value;
         self
     }
 
-    /// What its button does, given whether the value is to show: its owner keeps the state.
+    /// Its button, and what it does, given whether the value is asked to show: its owner reads the
+    /// value then, and drops it when asked to hide it. Without it, no button.
     #[must_use]
     pub fn on_toggle(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Rc::new(handler));
@@ -75,48 +92,52 @@ impl SecretValue {
 }
 
 impl RenderOnce for SecretValue {
-    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
         let id = self.id;
-        let start = self.revealed;
-        // Without an owner, its own state, kept with it.
-        let own = self
-            .on_toggle
-            .is_none()
-            .then(|| window.use_keyed_state((id.clone(), "revealed"), cx, move |_, _| start));
-        let revealed = own.as_ref().map_or(self.revealed, |own| *own.read(cx));
-        let handler = self.on_toggle;
-        let toggle = Button::icon(
-            (id.clone(), "toggle"),
-            if revealed { IconName::EyeOff } else { IconName::Eye },
-            if revealed { self.hide } else { self.show },
-        )
-        .variant(ButtonVariant::Ghost)
-        .size(ControlSize::Sm)
-        .on_click(move |_, window, cx| match (&handler, &own) {
-            (Some(handler), _) => handler(&!revealed, window, cx),
-            (None, Some(own)) => own.update(cx, |shown, cx| {
-                *shown = !*shown;
-                cx.notify();
-            }),
-            (None, None) => {}
+        let shown = self.value.is_some();
+        let toggle = self.on_toggle.map(|handler| {
+            Button::icon(
+                (id.clone(), "toggle"),
+                if shown { IconName::EyeOff } else { IconName::Eye },
+                if shown {
+                    self.labels.hide.clone()
+                } else {
+                    self.labels.show.clone()
+                },
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .on_click(move |_, window, cx| handler(&!shown, window, cx))
         });
+        let value = match self.value {
+            Some(value) => Label::new(value)
+                .id((id.clone(), "value"))
+                .typography(Typography::Mono)
+                .truncate()
+                .into_any_element(),
+            // Masked, the dots are kept out of the accessibility tree: the group says it is hidden.
+            None => div()
+                .typography(Typography::Mono)
+                .child(
+                    KitLabel::new("x".repeat(MASK_LENGTH))
+                        .id((id.clone(), "value"))
+                        .masked(true),
+                )
+                .into_any_element(),
+        };
         (div()
-            .id(id.clone())
+            .id(id)
             .test_support()
             .role(Role::Group)
             .when_some(self.label, |group, label| group.aria_label(label))
+            .when(!shown, |group| group.aria_description(self.labels.hidden))
             .flex()
             .items_center()
             .gap(Space::Xs)
             .min_w_0()
-            .child(
-                Label::new(if revealed { self.value } else { MASK.into() })
-                    .id((id, "value"))
-                    .typography(Typography::Mono)
-                    .truncate(),
-            )
-            .child(toggle))
+            .child(value)
+            .children(toggle))
         .refine_style(&style)
     }
 }
@@ -132,7 +153,7 @@ impl std::fmt::Debug for SecretValue {
         // Never the value.
         f.debug_struct("SecretValue")
             .field("id", &self.id)
-            .field("revealed", &self.revealed)
+            .field("shown", &self.value.is_some())
             .finish_non_exhaustive()
     }
 }

@@ -4,6 +4,7 @@ mod arguments;
 mod choice;
 mod field;
 mod key_value;
+mod parts;
 mod select;
 mod text;
 pub mod typeahead;

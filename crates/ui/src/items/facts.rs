@@ -7,19 +7,21 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ElementId, FontWeight, Hsla, Role, SharedString, TestSupportExt as _, Window, div};
 
 use crate::Label;
+use crate::overlays::Tip;
 use crate::tokens::{ActiveDensity as _, Radius, Row, Space, Typography, TypographyExt as _};
 
 /// A label of an item, as its forge colours it: a dot of its colour and its name, quiet enough
 /// to sit on every row.
 ///
-/// It is never wider than its line: a longer name is cut with an ellipsis, and said whole as its
-/// accessible name and in a tooltip.
+/// It is never wider than its line: a longer name is cut with an ellipsis, said whole as its
+/// accessible name and, while cut, in a tooltip (`{id}-tip`).
 #[derive(Debug, IntoElement)]
 pub struct LabelTag {
     style: StyleRefinement,
     id: ElementId,
     name: SharedString,
     color: Hsla,
+    keyboard: bool,
 }
 
 impl LabelTag {
@@ -30,19 +32,46 @@ impl LabelTag {
             id: id.into(),
             name: name.into(),
             color,
+            keyboard: false,
         }
+    }
+
+    /// Whether the keyboard is on what holds it (a row, a card): a cut name's tooltip then shows
+    /// as it does under the pointer, the label taking no focus of its own.
+    #[must_use]
+    pub fn keyboard(mut self, on: bool) -> Self {
+        self.keyboard = on;
+        self
     }
 }
 
 impl RenderOnce for LabelTag {
-    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = std::mem::take(&mut self.style);
 
         let theme = cx.theme();
         let (border, fg) = (theme.border, theme.muted_foreground);
-        let full = self.name.clone();
+        // The whole name's width on one line: its box drawn narrower, the name is cut and its
+        // tooltip says it.
+        let font_size = Typography::Xs.size().to_pixels(window.rem_size());
+        let run = window.text_style().to_run(self.name.len());
+        let whole = window
+            .text_system()
+            .shape_line(self.name.clone(), font_size, &[run], None)
+            .width;
+        let name = div().id((self.id.clone(), "name-box")).min_w_0().child(
+            Label::new(self.name.clone())
+                .id((self.id.clone(), "name"))
+                .typography(Typography::Xs)
+                .text_color(fg)
+                .truncate(),
+        );
+        let name = Tip::new(self.id.clone(), self.name.clone())
+            .when_narrower_than(whole)
+            .keyboard(self.keyboard)
+            .wrap(name, window, cx);
         // Never shrunk by its neighbours, never wider than its line: a name longer than the line
-        // is cut with an ellipsis, its dot whole, and said whole in a tooltip.
+        // is cut with an ellipsis, its dot whole.
         (div()
             .id(self.id.clone())
             .test_support()
@@ -58,16 +87,8 @@ impl RenderOnce for LabelTag {
             .rounded(Radius::Full.get(cx))
             .border_1()
             .border_color(border)
-            .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
             .child(div().flex_shrink_0().size(Space::Sm).rounded_full().bg(self.color))
-            .child(
-                Label::new(self.name)
-                    .id((self.id, "name"))
-                    .typography(Typography::Xs)
-                    .text_color(fg)
-                    .min_w_0()
-                    .truncate(),
-            ))
+            .child(name))
         .refine_style(&style)
     }
 }

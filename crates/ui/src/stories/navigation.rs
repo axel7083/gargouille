@@ -137,6 +137,13 @@ pub(super) fn stories() -> Vec<Story> {
             size: size(rems(30.), rems(7.)),
             render: panel_header_status,
         },
+        // The pointer resting on the collapse button: its tooltip says its keys.
+        Story {
+            component: "PanelHeader",
+            name: "panel-header-collapse-shortcut",
+            size: size(rems(24.), rems(7.)),
+            render: panel_header_collapse_shortcut,
+        },
         Story {
             component: "Rail",
             name: "rail",
@@ -682,6 +689,33 @@ fn panel_header_status(_: &mut Window, _: &mut App) -> AnyElement {
         .gap(Space::Sm)
         .child(Island::new("status-at-rest", "At rest").child(header("status-rest", false)))
         .child(Island::new("status-hovered", "Hovered").child(header("status-hover", true)))
+        .into_any_element()
+}
+
+gpui_kit::actions!(
+    stories,
+    [
+        /// Hides the story's panel: bound to Ctrl+B for the stories ([`super::bind_keys`]), as the
+        /// app binds its own.
+        HidePanel
+    ]
+);
+
+/// The key context the stories' keys are bound in.
+pub(super) const STORY_KEYS: &str = "Story";
+
+/// The collapse button, the pointer resting on it: its tooltip names it, then the keys that do
+/// the same.
+fn panel_header_collapse_shortcut(_: &mut Window, _: &mut App) -> AnyElement {
+    div()
+        .w(crate::tokens::Width::Side)
+        .child(
+            PanelHeader::new("collapse-keys", "Inbox")
+                .count(5)
+                .on_collapse("Hide the inbox", |_, _, _| {})
+                .collapse_shortcut(&HidePanel, Some(STORY_KEYS))
+                .show_actions(true),
+        )
         .into_any_element()
 }
 

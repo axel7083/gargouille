@@ -61,10 +61,29 @@ pub struct Button {
     loading: bool,
     selected: bool,
     tooltip: Option<SharedString>,
+    shortcut: Option<Shortcut>,
     on_click: Option<ClickHandler>,
     tab_order: TabOrder,
     focus: Option<FocusHandle>,
     style: StyleRefinement,
+}
+
+/// The action a [`Button`]'s keys run, and the key context they are bound in: the keys its
+/// tooltip shows.
+#[derive(Clone)]
+pub(crate) struct Shortcut {
+    action: Rc<dyn gpui_kit::Action>,
+    context: Option<SharedString>,
+}
+
+impl Shortcut {
+    /// The keys bound to `action` in `context`.
+    pub(crate) fn new(action: &dyn gpui_kit::Action, context: Option<&str>) -> Self {
+        Self {
+            action: Rc::from(action.boxed_clone()),
+            context: context.map(|context| context.to_owned().into()),
+        }
+    }
 }
 
 /// Whether Tab stops on a [`Button`].
@@ -87,6 +106,7 @@ impl Button {
             loading: false,
             selected: false,
             tooltip: None,
+            shortcut: None,
             on_click: None,
             tab_order: TabOrder::In,
             focus: None,
@@ -147,6 +167,23 @@ impl Button {
     #[must_use]
     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
         self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    /// The keys that do what it does, shown after its tooltip ("Hide the inbox  Ctrl+B"): those
+    /// the keymap binds to `action` in `context` (its key context, as bound), in each platform's
+    /// own symbols. A rebinding shows without more. A button with a label shows it as its
+    /// tooltip, then the keys.
+    #[must_use]
+    pub fn shortcut(mut self, action: &dyn gpui_kit::Action, context: Option<&str>) -> Self {
+        self.shortcut = Some(Shortcut::new(action, context));
+        self
+    }
+
+    /// [`Button::shortcut`], from a [`Shortcut`] its owner keeps.
+    #[must_use]
+    pub(crate) fn with_shortcut(mut self, shortcut: Option<Shortcut>) -> Self {
+        self.shortcut = shortcut;
         self
     }
 
@@ -217,7 +254,9 @@ impl Button {
             ButtonVariant::Link => KitVariant::Link,
         };
         let icon_only = matches!(self.icon, Icon::Alone(_));
-        let tooltip = self.tooltip.or_else(|| icon_only.then(|| self.label.clone()));
+        let tooltip = self
+            .tooltip
+            .or_else(|| (icon_only || self.shortcut.is_some()).then(|| self.label.clone()));
         let mut button = KitButton::new(self.id)
             .with_variant(variant)
             .with_size(size.content())
@@ -237,8 +276,12 @@ impl Button {
             Icon::Leading(icon) => button = button.icon(icon).label(self.label),
             Icon::Alone(icon) => button = button.icon(icon),
         }
-        if let Some(tooltip) = tooltip {
-            button = button.tooltip(tooltip);
+        match (tooltip, &self.shortcut) {
+            (Some(tooltip), Some(Shortcut { action, context })) => {
+                button = button.tooltip_with_action(tooltip, action.as_ref(), context.as_deref());
+            }
+            (Some(tooltip), None) => button = button.tooltip(tooltip),
+            (None, _) => {}
         }
         if let Some(handler) = self.on_click {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));

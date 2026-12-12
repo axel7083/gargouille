@@ -1,7 +1,8 @@
 //! The items linked to what a tab shows, on top of its page's margin: the item the tab is about
 //! first, the items it links, then those a session's turns opened or pushed (offered in a section
 //! of their own, each linked or dismissed by the user, never linked by itself) and those linked
-//! to the session. Choosing one shows it under the list, which does not move.
+//! to the session. Choosing one shows it under the list, which does not move. A row opens its
+//! item in the browser and has its menu on hover and focus.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,7 +10,9 @@ use std::sync::Arc;
 use gargouille_engine::Engine;
 use gargouille_model::agent::{LinkFound, LinkState, SessionKey, SessionLink};
 use gargouille_model::{ItemKey, ItemState, SourceIdentity};
-use gargouille_ui::{Button, ButtonVariant, IconName, ItemMark, LinkedItem, LinkedItems, tokens::ControlSize};
+use gargouille_ui::{
+    Button, ButtonVariant, DropdownMenu, IconName, ItemMark, LinkedItem, LinkedItems, tokens::ControlSize,
+};
 use gpui_kit::{App, ElementId, Entity, SharedString, Window};
 
 use super::{kind_of, run};
@@ -71,47 +74,66 @@ fn over(state: ItemState) -> bool {
 
 impl Margin<'_> {
     /// The row of `key`: its mark, reference and title as known (`otherwise` when its title is
-    /// not), and whether it is over.
+    /// not), and whether it is over. Chosen when it is shown, a click shows it. On hover and
+    /// focus, it opens its item in the browser (when it has a page on the web) and has its menu
+    /// (⋯, the same as a right click), which opens it in a tab.
     fn row(&self, key: &ItemKey, source: SourceIdentity, otherwise: SharedString, cx: &App) -> (LinkedItem, bool) {
         let known = self.live.item(key).map(|item| item.read(cx).clone());
         let (item_type, state, title) = match known {
             Some(item) => (item.item_type, item.state, item.title),
             None => (kind_of(key), ItemState::Unknown, otherwise),
         };
-        let id = ElementId::Name(format!("link-{key}").into());
-        let row = LinkedItem::new(
-            id,
-            ItemMark::new(item_type, state, source),
-            self.engine.reference(key),
-            title,
-        );
-        (row, over(state))
-    }
-
-    /// `row` of `key`: chosen when it is shown, a click shows it; its menu opens it in a tab.
-    fn choosable(&self, row: LinkedItem, key: &ItemKey) -> LinkedItem {
+        let id: SharedString = format!("link-{key}").into();
+        let reference: SharedString = self.engine.reference(key).into();
         let (choose, chosen) = (Rc::clone(self.choose), key.clone());
-        let row = row
-            .selected(self.chosen == Some(key))
-            .on_click(move |_, window, cx| choose(&chosen, window, cx));
-        let Some((group, done)) = self.live.place(key) else {
-            return row;
-        };
+        let mut row = LinkedItem::new(
+            ElementId::Name(id.clone()),
+            ItemMark::new(item_type, state, source),
+            reference.clone(),
+            title,
+        )
+        .selected(self.chosen == Some(key))
+        .on_click(move |_, window, cx| choose(&chosen, window, cx));
+        // Only a page on the web opens: never what another scheme would start.
+        if let Some(url) = self.live.web_url(key) {
+            row = row.hover_action(
+                Button::icon(
+                    (ElementId::Name(id.clone()), "browse"),
+                    IconName::ExternalLink,
+                    rust_i18n::t!("details.linked.browse", item = reference.as_str()).into_owned(),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+            );
+        }
+        // The inbox's group, when it holds the item: one only linked is in none, as a view's.
+        let (group, done) = self
+            .live
+            .place(key)
+            .map_or((None, false), |(group, done)| (Some(group), done));
         let (engine, open, menu_key) = (Arc::clone(self.engine), Rc::clone(self.open), key.clone());
         let agent = self.live.agent_sorted();
-        row.context_menu(move |_, _| {
+        let menu = Rc::new(move |_: &mut Window, _: &mut App| {
             let (open, opened) = (Rc::clone(&open), menu_key.clone());
-            item_menu(
-                &engine,
-                menu_key.clone(),
-                Some(group),
-                done,
-                agent,
-                move |window, cx| {
-                    open(&opened, window, cx);
-                },
-            )
-        })
+            item_menu(&engine, menu_key.clone(), group, done, agent, move |window, cx| {
+                open(&opened, window, cx);
+            })
+        });
+        let more = Rc::clone(&menu);
+        let row = row
+            .hover_action(DropdownMenu::new(
+                Button::icon(
+                    (ElementId::Name(id), "more"),
+                    IconName::Ellipsis,
+                    rust_i18n::t!("details.linked.more", item = reference.as_str()).into_owned(),
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm),
+                move |window, cx| more(window, cx),
+            ))
+            .context_menu(move |window, cx| menu(window, cx));
+        (row, over(state))
     }
 
     /// The list: `first` (the tab's item, those it links), then `session`'s linked items, those
@@ -139,7 +161,7 @@ impl Margin<'_> {
                 Some(relation) => row.relation(relation.clone()),
                 None => row,
             };
-            if is_over { &mut done } else { &mut going }.push(self.choosable(row, &item.key));
+            if is_over { &mut done } else { &mut going }.push(row);
         }
         let mut offered = LinkedItems::new("linked-offered", text("session.link.offered"));
         let mut any_offered = false;
@@ -158,7 +180,7 @@ impl Margin<'_> {
                 (LinkState::Linked, _) if !listed.contains(&&link.item) => {
                     listed.push(&link.item);
                     let (row, is_over) = self.row(&link.item, source, found_said(link.found), cx);
-                    if is_over { &mut done } else { &mut going }.push(self.choosable(row, &link.item));
+                    if is_over { &mut done } else { &mut going }.push(row);
                 }
                 _ => {}
             }

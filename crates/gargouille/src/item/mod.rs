@@ -1304,7 +1304,8 @@ impl ItemPanel {
         )
     }
 
-    /// The header's More menu: `actions`, then copying the item's link.
+    /// The header's More menu: `actions`, then opening the item in the browser and copying its
+    /// link.
     fn more_menu(&self, url: Option<SharedString>, actions: Vec<ActionShown>, cx: &mut Context<Self>) -> DropdownMenu {
         let panel = cx.entity().downgrade();
         let writing = self.writing.is_some();
@@ -1328,9 +1329,19 @@ impl ItemPanel {
                 });
                 match url.clone() {
                     Some(url) => {
-                        menu.item(MenuItem::new(text("item.copy_link")).icon(IconName::Copy).on_click(
-                            move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.to_string())),
-                        ))
+                        let browsed = url.clone();
+                        menu.item(
+                            MenuItem::new(text("item.open"))
+                                .icon(IconName::ExternalLink)
+                                .on_click(move |_, _, cx| cx.open_url(&browsed)),
+                        )
+                        .item(
+                            MenuItem::new(text("item.copy_link"))
+                                .icon(IconName::Copy)
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                                }),
+                        )
                     }
                     None => menu,
                 }
@@ -1393,8 +1404,9 @@ impl ItemPanel {
             let key = self.model.read(cx).key().clone();
             header = header.on_reference(move |_, window, cx| handler(&key, window, cx));
         }
-        // Only a page on the web opens: never what another scheme would start.
-        if let Some(url) = shown.url.clone() {
+        // Only a page on the web opens: never what another scheme would start. In the margin,
+        // its linked row and its More menu open it; a preview has no menu.
+        if preview && let Some(url) = shown.url.clone() {
             header = header.tool(
                 Button::icon("item-open", IconName::ExternalLink, text("item.open"))
                     .variant(ButtonVariant::Ghost)

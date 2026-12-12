@@ -340,6 +340,10 @@ details.linked.none:
   en: Nothing linked yet
 details.linked.done:
   en: Merged or closed
+details.linked.browse:
+  en: "Open %{item} in the browser"
+details.linked.more:
+  en: "More on %{item}"
 margin.label:
   en: "Linked to %{item}"
 start.label:

@@ -62,6 +62,19 @@ use crate::{Entity, Error, Reader, Result, Writer};
 /// server running for hours) has its oldest bytes dropped.
 pub const TERMINAL_OUTPUT_KEPT: usize = 256 * 1024;
 
+/// What the user did on an item, not told to the session's agent yet
+/// ([`Reader::item_events_to_tell`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UntoldEvent {
+    /// Its place in the transcript: [`Writer::mark_item_events_told`] marks it told, with those
+    /// before.
+    pub seq: i64,
+    /// When the user did it.
+    pub at: Timestamp,
+    /// What they did.
+    pub event: ItemEvent,
+}
+
 /// A session to store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewSession<'a> {
@@ -167,12 +180,9 @@ pub(crate) mod sql {
     /// The sessions without a parent linking an item, in order.
     pub(crate) const LINKING: &str = "SELECT l.session FROM session_links l JOIN sessions s ON s.id = l.session
          WHERE l.item = ?1 AND l.state = 'linked' AND s.parent IS NULL ORDER BY l.session";
-    /// What the user did on items since their last prompt in a session, in order.
-    pub(crate) const EVENTS_TO_TELL: &str = "SELECT at, content FROM session_entries
-         WHERE session = ?1 AND kind = 'item_event' AND seq > coalesce(
-           (SELECT seq FROM session_entries WHERE session = ?1 AND kind = 'message' AND role = 'user'
-            ORDER BY seq DESC LIMIT 1), 0)
-         ORDER BY seq";
+    /// What the user did on items that no prompt the agent took told yet, in a session, in order.
+    pub(crate) const EVENTS_TO_TELL: &str = "SELECT seq, at, content FROM session_entries
+         WHERE session = ?1 AND kind = 'item_event' AND told = 0 ORDER BY seq";
     /// Requests still waiting, in every session.
     pub(crate) const WAITING: &str = "SELECT session, seq, content FROM session_entries WHERE waiting = 1";
     /// A tool call's body.
@@ -971,6 +981,23 @@ impl Writer<'_> {
         if self.has_session(key)? {
             self.insert_entry(key, None, &Entry::ItemEvent(event.clone()), now)?;
         }
+        Ok(())
+    }
+
+    /// Session `key`'s item events up to entry `through` (an [`UntoldEvent::seq`]) were told to
+    /// its agent: a prompt carrying them was taken. Not a change of its transcript, which does
+    /// not show it.
+    ///
+    /// # Errors
+    ///
+    /// When a statement fails.
+    pub fn mark_item_events_told(&mut self, key: SessionKey, through: i64) -> Result<()> {
+        self.transaction
+            .prepare_cached(
+                "UPDATE session_entries SET told = 1
+                 WHERE session = ?1 AND kind = 'item_event' AND told = 0 AND seq <= ?2",
+            )?
+            .execute(params![key.0, through])?;
         Ok(())
     }
 
@@ -2326,24 +2353,31 @@ impl Reader<'_> {
         Ok(told.into_iter().map(SessionKey).collect())
     }
 
-    /// What the user did on items since their last prompt in session `key` (since it started,
-    /// before any), in order, each with when: what its agent is told with their next prompt.
+    /// What the user did on items in session `key` that no prompt its agent took told yet
+    /// ([`Writer::mark_item_events_told`]), in order, each with when: what its agent is told with
+    /// the user's next prompt.
     ///
     /// # Errors
     ///
     /// When the query fails, or an entry is corrupt.
-    pub fn item_events_to_tell(&self, key: SessionKey) -> Result<Vec<(Timestamp, ItemEvent)>> {
-        let rows: Vec<(i64, String)> = self
+    pub fn item_events_to_tell(&self, key: SessionKey) -> Result<Vec<UntoldEvent>> {
+        let rows: Vec<(i64, i64, String)> = self
             .connection
             .prepare_cached(sql::EVENTS_TO_TELL)?
-            .query_map([key.0], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map([key.0], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
         rows.into_iter()
-            .filter_map(|(at, content)| match from_json(&content, "session_entries.content") {
-                Ok(Entry::ItemEvent(event)) => Some(Ok((Timestamp(at), event))),
-                Ok(_) => None,
-                Err(error) => Some(Err(error)),
-            })
+            .filter_map(
+                |(seq, at, content)| match from_json(&content, "session_entries.content") {
+                    Ok(Entry::ItemEvent(event)) => Some(Ok(UntoldEvent {
+                        seq,
+                        at: Timestamp(at),
+                        event,
+                    })),
+                    Ok(_) => None,
+                    Err(error) => Some(Err(error)),
+                },
+            )
             .collect()
     }
 

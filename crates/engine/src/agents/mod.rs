@@ -986,7 +986,9 @@ pub(crate) async fn prompt_support(shared: &Shared, key: SessionKey) -> Result<P
 /// transcript and the agent: no payload is copied. What the user did on items since their last
 /// prompt goes before its text ([`events::note`]): read and the user's words queued at once,
 /// while no event is queued ([`events::Telling`]), so that each event is either in this note and
-/// before the user's words, or after them and in the next one.
+/// before the user's words, or after them and in the next one. The events noted count as told
+/// once the agent took the prompt ([`mark_told`]): a prompt that failed, or that it refused, leaves
+/// them to the next one.
 pub(crate) async fn prompt(shared: &Arc<Shared>, key: SessionKey, prompt: Vec<PromptContent>) -> Result<StopReason> {
     let running = running(shared, key).await?;
     let support = running.connection.report().prompt;
@@ -1016,11 +1018,27 @@ pub(crate) async fn prompt(shared: &Arc<Shared>, key: SessionKey, prompt: Vec<Pr
         .connection
         .prompt(&running.agent_session, sent.as_deref().unwrap_or(&prompt))
         .await;
+    if let (Ok(stop), Some(through)) = (&stop, events.last().map(|event| event.seq)) {
+        mark_told(shared, key, *stop, through).await;
+    }
     shared.transcripts.flush().await;
     // The turn ended (the agent idle, or gone): its worktree snapshotted, what it opened or
     // pushed offered for linking, in the background.
     crate::git::turn_ended(shared, key, turn).await;
     Ok(stop?)
+}
+
+/// Session `key`'s turn ended with `stop`, its prompt having noted the item events up to entry
+/// `through`: told, unless the agent refused the prompt (ACP: the prompt is then left out of the
+/// session's context, the note with it). Not marked when the store fails: told again with the
+/// next prompt rather than never.
+async fn mark_told(shared: &Shared, key: SessionKey, stop: StopReason, through: i64) {
+    if stop == StopReason::Refusal {
+        return;
+    }
+    if let Err(error) = written(shared, move |w| w.mark_item_events_told(key, through)).await {
+        tracing::warn!(session = %key, "the item events told to the agent are not marked told: {error}");
+    }
 }
 
 /// Sets config option `id` of `session`, then remembers it for its agent's next sessions.

@@ -34,7 +34,7 @@ pub use briefs::{BriefRow, NewBrief, OutcomeRow, WrittenRow};
 pub use folds::CommentFold;
 pub use llm_calls::{LlmCallRow, NewLlmCall, NewPrice, SpendRow};
 pub use read::{ConnectionRow, Details, EntryRow, FeedRow, Reader, Tier, UserState, WriteRow};
-pub use sessions::{NewSession, TERMINAL_OUTPUT_KEPT};
+pub use sessions::{NewSession, TERMINAL_OUTPUT_KEPT, UntoldEvent};
 pub use views::{NewView, StoredView};
 pub use write::{FeedCursor, Origin, StillFailing, Writer};
 
@@ -73,6 +73,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../sql/user/0015.sql"),
     include_str!("../sql/user/0016.sql"),
     include_str!("../sql/user/0017.sql"),
+    include_str!("../sql/user/0018.sql"),
 ];
 const READERS: usize = 3;
 

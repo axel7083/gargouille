@@ -1,6 +1,7 @@
 //! The fake agent, built with the same SDK as the client; the tests also run it in-process.
 //!
-//! Its answer depends on the prompt:
+//! Its answer depends on the prompt (the words after its last `\n\n---\n\n`, what the client
+//! sets before them aside: a session's instructions, a note):
 //! - `wait`: nothing until the turn is cancelled, then says `late` and ends `Cancelled`;
 //! - `permission`: asks to edit a file (with its locations, a text and a diff; one option of each
 //!   kind), then says the outcome (`cancelled` or `selected <id>`);
@@ -26,6 +27,7 @@
 //!   ([`content_said`]): a text's text, a link's fields, an image's, audio's or resource's MIME
 //!   type, size and a hash of its bytes ([`fnv`], of the base64 decoded);
 //! - `fail`: answers the prompt with an error;
+//! - `refusal`: ends `Refusal`;
 //! - `crash`: writes 50 lines to its standard error and exits with status 3, as a process only
 //!   ([`Options::exits`]); answers with an error otherwise;
 //! - `crash-on-cancel`: the same, once it said `going down` and the turn is cancelled: a crash
@@ -1178,6 +1180,15 @@ fn sign_in_changed(
     }
 }
 
+/// The words of `prompt` that choose its turn: its first block's text after its last
+/// `\n\n---\n\n` (what the client sets before the user's words aside).
+fn users_words(prompt: &[ContentBlock]) -> String {
+    match prompt.first() {
+        Some(ContentBlock::Text(text)) => text.text.rsplit("\n\n---\n\n").next().unwrap_or_default().to_owned(),
+        _ => String::new(),
+    }
+}
+
 /// Any other turn: how it ends, `None` for an error.
 async fn scripted_turn(
     cx: &ConnectionTo<Client>,
@@ -1187,10 +1198,7 @@ async fn scripted_turn(
 ) -> agent_client_protocol::Result<Option<StopReason>> {
     let (cancelled, client) = (&asked.cancelled, asked.client.as_ref());
     let session = request.session_id;
-    let prompt = match request.prompt.first() {
-        Some(ContentBlock::Text(text)) => text.text.clone(),
-        _ => String::new(),
-    };
+    let prompt = users_words(&request.prompt);
     let say = |update: SessionUpdate| cx.send_notification(SessionNotification::new(session.clone(), update));
     match prompt.as_str() {
         "wait" => {
@@ -1206,6 +1214,7 @@ async fn scripted_turn(
             crash();
         }
         "fail" | "crash" | "crash-on-cancel" => return Ok(None),
+        "refusal" => return Ok(Some(StopReason::Refusal)),
         "future" => {
             let update = serde_json::json!({
                 "sessionId": session.0,

@@ -144,7 +144,7 @@ async fn give(shared: &Shared, session: SessionKey, items: Vec<ItemKey>, budget:
     let mut views = Vec::new();
     let mut unreadable = Vec::new();
     for key in items {
-        match crate::inbox::item(shared, key.clone()).await {
+        match crate::round::item(shared, key.clone()).await {
             Ok(Some(view)) if is_web_url(&view.row.item.url) => views.push((key, view)),
             Ok(_) => unreadable.push(gargouille_source::reference(&shared.kinds, &key)),
             Err(error) => {
@@ -263,7 +263,7 @@ async fn read_details(shared: &Shared, views: &mut [(ItemKey, crate::ItemView)])
         tracing::debug!("the details take too long, what is stored goes");
     }
     for (key, view) in views.iter_mut().filter(|(_, view)| view.sections.is_none()) {
-        if let Ok(Some(read)) = crate::inbox::item(shared, key.clone()).await {
+        if let Ok(Some(read)) = crate::round::item(shared, key.clone()).await {
             *view = read;
         }
     }

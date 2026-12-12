@@ -2549,6 +2549,7 @@ dependencies = [
  "gargouille-platform",
  "gargouille-source",
  "gargouille-store",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

@@ -88,6 +88,33 @@ fn a_new_store_starts_at_revision_zero_and_reopens() {
     assert_eq!(revision(&store), Revision(0));
 }
 
+/// What one read reads is one state of the store: a write committed between two of its queries
+/// is not seen by the second (#675).
+#[test]
+fn a_read_sees_one_state_of_the_store_whatever_is_written_meanwhile() {
+    let dir = TempDir::new();
+    let store = open(&dir.db());
+    store
+        .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 100), Reason::Mention)], true))
+        .unwrap();
+    let (before, after) = store
+        .read(|r| {
+            let before = (r.revision()?, r.item(&key(1))?.map(|item| item.updated_at));
+            store
+                .write(|w| w.put_feed("notifications", "github", &[entry(item(1, 200), Reason::Mention)], true))
+                .unwrap();
+            let after = (r.revision()?, r.item(&key(1))?.map(|item| item.updated_at));
+            Ok((before, after))
+        })
+        .unwrap();
+    assert_eq!(after, before, "the write is not seen by the read it happened in");
+    assert_eq!(
+        store.read(|r| r.item(&key(1))).unwrap().map(|item| item.updated_at),
+        Some(Timestamp(200)),
+        "the next read sees it"
+    );
+}
+
 #[test]
 fn the_cache_survives_a_reopen() {
     let dir = TempDir::new();

@@ -84,6 +84,8 @@ pub struct ViewModel {
     items: Vec<ViewItem>,
     loaded: bool,
     error: Option<SharedString>,
+    /// The store's revision what it keeps was read at.
+    pub(super) read_at: super::ReadAt,
 }
 
 impl ViewModel {
@@ -93,6 +95,7 @@ impl ViewModel {
             items: Vec::new(),
             loaded: false,
             error: None,
+            read_at: super::ReadAt::default(),
         }
     }
 

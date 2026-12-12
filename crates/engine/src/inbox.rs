@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use gargouille_model::{Action, Care, ChecksSummary, DetailCounts, Item, ItemKey, Reason, Reviews, Section, Timestamp};
-use gargouille_store::{BriefRow, CommentFold, EntryRow, Store};
+use gargouille_store::{BriefRow, CommentFold, Details, EntryRow, Reader, Store, UserState};
 
 use crate::attention::{self, Facts, ReviewFacts, Why};
 use crate::briefs::{self, ItemBrief};
@@ -107,18 +107,24 @@ impl Known {
         store: &Store,
         logins: HashMap<String, String>,
     ) -> gargouille_store::Result<(Vec<EntryRow>, Self)> {
-        store.read(|r| {
-            Ok((
-                r.entries()?,
-                Self {
-                    reviews: r.reviews()?,
-                    logins,
-                    briefs: r.latest_briefs()?,
-                    shown: r.shown_briefs()?,
-                    counts: r.detail_counts()?,
-                },
-            ))
-        })
+        store.read(|r| Self::read_in(r, logins))
+    }
+
+    /// The same, as `r` reads them: in a read of more ([`crate::round`]).
+    pub(crate) fn read_in(
+        r: &Reader<'_>,
+        logins: HashMap<String, String>,
+    ) -> gargouille_store::Result<(Vec<EntryRow>, Self)> {
+        Ok((
+            r.entries()?,
+            Self {
+                reviews: r.reviews()?,
+                logins,
+                briefs: r.latest_briefs()?,
+                shown: r.shown_briefs()?,
+                counts: r.detail_counts()?,
+            },
+        ))
     }
 }
 
@@ -144,10 +150,16 @@ pub(crate) fn events_only(entries: Vec<EntryRow>, events: &HashSet<String>) -> V
         .collect()
 }
 
-pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<InboxList> {
-    let sorting = briefs::Sorting::read(shared).await;
-    let (entries, known) = event_entries(shared).await?;
-    let (held, mut rows): (Vec<InboxRow>, Vec<InboxRow>) = merge(entries, &known)
+/// What the inbox lists of `query`, of the event feeds' `entries` and what is `known` with them,
+/// as `sorting` holds them back; their pictures still to be found ([`with_pictures`]).
+pub(crate) fn list(
+    shared: &Shared,
+    query: &InboxQuery,
+    sorting: &briefs::Sorting,
+    entries: Vec<EntryRow>,
+    known: &Known,
+) -> InboxList {
+    let (held, rows): (Vec<InboxRow>, Vec<InboxRow>) = merge(entries, known)
         .into_iter()
         .filter(|row| query.include_done || !row.done)
         .filter(|row| query.care.is_none_or(|care| care == row.care))
@@ -157,13 +169,12 @@ pub(crate) async fn query(shared: &Shared, query: InboxQuery) -> Result<InboxLis
                     .search
                     .matches(row, &gargouille_source::reference(&shared.kinds, &row.item.key))
         })
-        .partition(|row| sorting.holds_back(row, &known));
-    with_pictures(shared, rows.iter_mut()).await;
-    Ok(InboxList {
+        .partition(|row| sorting.holds_back(row, known));
+    InboxList {
         rows,
         sorting: held.len(),
         briefs_on: sorting.on(),
-    })
+    }
 }
 
 /// `rows` given the local files of their authors' pictures kept. Those not kept are asked for:
@@ -214,31 +225,52 @@ pub struct ItemView {
     pub avatars: HashMap<String, PathBuf>,
 }
 
-pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<ItemView>> {
-    let lookup = key.clone();
-    let logins = shared.logins.all();
-    let ((entries, known), details, folds, lone) = shared
-        .store(move |store| {
-            let entries = Known::read(store, logins)?;
-            let details = store.read(|r| r.details(&lookup))?;
-            let folds = store.read(|r| r.comment_folds(&lookup))?;
-            let lone = if entries.0.iter().any(|entry| entry.row.item.key == lookup) {
-                None
-            } else {
-                store.read(|r| match r.item(&lookup)? {
-                    Some(item) => Ok(Some((item, r.user_state(&lookup)?))),
-                    None => Ok(None),
-                })?
-            };
-            Ok((entries, details, folds, lone))
+/// What the store holds of an item besides the feeds' entries, for its panel.
+#[derive(Debug)]
+pub(crate) struct StoredItem {
+    details: Option<Details>,
+    folds: Vec<CommentFold>,
+    /// The item and what the user decided of it, when no feed lists it.
+    lone: Option<(Item, UserState)>,
+}
+
+impl StoredItem {
+    /// What `r` reads of `key`, among the feeds' `entries`.
+    pub(crate) fn read_in(r: &Reader<'_>, key: &ItemKey, entries: &[EntryRow]) -> gargouille_store::Result<Self> {
+        let lone = if entries.iter().any(|entry| entry.row.item.key == *key) {
+            None
+        } else {
+            match r.item(key)? {
+                Some(item) => Some((item, r.user_state(key)?)),
+                None => None,
+            }
+        };
+        Ok(Self {
+            details: r.details(key)?,
+            folds: r.comment_folds(key)?,
+            lone,
         })
-        .await?;
-    let entries = entries.into_iter().filter(|entry| entry.row.item.key == key).collect();
+    }
+}
+
+/// Item `key` as its panel shows it, of the feeds' `entries`, what is `known` with them, and what
+/// is `stored` of it, all read together; `None` when it is not stored.
+pub(crate) async fn item_view(
+    shared: &Shared,
+    key: &ItemKey,
+    entries: &[EntryRow],
+    known: &Known,
+    stored: StoredItem,
+) -> Option<ItemView> {
+    let StoredItem { details, folds, lone } = stored;
+    let entries = entries
+        .iter()
+        .filter(|entry| entry.row.item.key == *key)
+        .cloned()
+        .collect();
     // An item no feed lists (read by its key): shown as it is stored, by the same rules.
-    let lone = lone.and_then(|(item, state)| lone_row(item, state, &known));
-    let Some(row) = merge(entries, &known).into_iter().next().or(lone) else {
-        return Ok(None);
-    };
+    let lone = lone.and_then(|(item, state)| lone_row(item, state, known));
+    let row = merge(entries, known).into_iter().next().or(lone)?;
     let sections = details.as_ref().map(|details| details.sections.clone());
     let actions = shared.connector(&row.item.connection).map_or_else(
         |_| Vec::new(),
@@ -248,19 +280,19 @@ pub(crate) async fn item(shared: &Shared, key: ItemKey) -> Result<Option<ItemVie
         .avatars
         .cached(&crate::avatars::of(&row.item, sections.as_deref().unwrap_or_default()))
         .await;
-    Ok(Some(ItemView {
+    Some(ItemView {
         row,
         sections,
         fetched_at: details.map(|details| details.fetched_at),
         actions,
         folds,
         avatars,
-    }))
+    })
 }
 
 /// The row of `item`, stored but in no feed: the rules read it as an entry with no reason, read,
 /// in no feed.
-fn lone_row(item: Item, state: gargouille_store::UserState, known: &Known) -> Option<InboxRow> {
+fn lone_row(item: Item, state: UserState, known: &Known) -> Option<InboxRow> {
     let entry = EntryRow {
         feed: String::new(),
         row: gargouille_store::FeedRow {

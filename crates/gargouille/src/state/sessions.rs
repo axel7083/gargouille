@@ -674,6 +674,13 @@ impl SessionModel {
         cx.notify();
     }
 
+    /// A read of its window failed: why, until one does not (a first read is tried again next
+    /// round).
+    pub(super) fn read_failed(&mut self, error: SharedString, cx: &mut Context<Self>) {
+        self.error = Some(error);
+        cx.notify();
+    }
+
     /// The entries from `from` on, read after a change: they replace those it holds from there
     /// (an entry removed is gone).
     pub(super) fn apply_from(
@@ -796,14 +803,4 @@ pub fn subagent_state(state: &SubagentState) -> SessionState {
         },
         SubagentState::Unknown | SubagentState::Other { .. } => SessionState::Unknown,
     }
-}
-
-/// Whether `listed` names a tool call or a terminal, whose entries are read with it.
-#[must_use]
-pub(super) fn names_entries(listed: Option<&[BackgroundWork]>) -> bool {
-    listed.is_some_and(|listed| {
-        listed
-            .iter()
-            .any(|work| matches!(work, BackgroundWork::ToolCall(_) | BackgroundWork::Terminal(_)))
-    })
 }

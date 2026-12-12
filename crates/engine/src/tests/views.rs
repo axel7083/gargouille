@@ -33,7 +33,7 @@ name = "Roadmap"
 "#;
 
 /// An engine on [`SOURCES`] that reads no feed: the tests store what the feeds said.
-fn start(dir: &TempDir) -> Engine {
+pub(super) fn start(dir: &TempDir) -> Engine {
     Engine::start(EngineOptions {
         database: dir.0.join("gargouille.db"),
         sources: SourcesConfig::parse(SOURCES).unwrap(),
@@ -52,7 +52,7 @@ fn start(dir: &TempDir) -> Engine {
 }
 
 /// Stores `entries` as what feed `feed` holds now.
-fn put(engine: &Engine, feed: &str, entries: &[FeedEntry]) {
+pub(super) fn put(engine: &Engine, feed: &str, entries: &[FeedEntry]) {
     engine
         .shared
         .store

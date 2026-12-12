@@ -195,10 +195,15 @@ fn cards(feed: &str, entries: &[EntryRow], rows: &HashMap<ItemKey, InboxRow>) ->
 }
 
 /// The views with their counts: the built-in ones, then each list feed's (a board's too).
-pub(crate) async fn list(shared: &Shared) -> Result<Vec<ViewInfo>> {
-    let (entries, known) = inbox::entries(shared).await?;
-    let rows = merge(entries.clone(), &known);
-    let why = reasons(&entries);
+/// The views with their counts, of the feeds' `entries`, `rows` (those entries merged per item)
+/// and the views the user made (`saved`), all read together.
+pub(crate) fn list_of(
+    shared: &Shared,
+    entries: &[EntryRow],
+    rows: &[InboxRow],
+    saved: &[(i64, ViewDefinition)],
+) -> Vec<ViewInfo> {
+    let why = reasons(entries);
     let mut views: Vec<ViewInfo> = ViewId::BUILT_IN
         .into_iter()
         .map(|id| {
@@ -227,55 +232,55 @@ pub(crate) async fn list(shared: &Shared) -> Result<Vec<ViewInfo>> {
             count,
         });
     }
-    let cards = Cards::new(shared, &entries);
-    for (id, definition) in saved(shared).await? {
-        let count = kept(&definition, &cards, &rows).count();
+    let cards = Cards::new(shared, entries);
+    for (id, definition) in saved {
+        let count = kept(definition, &cards, rows).count();
         views.push(ViewInfo {
-            id: ViewId::Saved(id),
+            id: ViewId::Saved(*id),
             feed: None,
             missing_feeds: cards.missing(&definition.query),
-            saved: Some(definition),
+            saved: Some(definition.clone()),
             count,
             default_view: None,
         });
     }
-    Ok(views)
+    views
 }
 
 /// What view `id` keeps, in its order: the newest first for a built-in view and a list, the
 /// board's order for a board. A list or a board that is not configured as such keeps nothing.
-pub(crate) async fn rows(shared: &Shared, id: ViewId) -> Result<Vec<ViewRow>> {
-    let mut rows = rows_kept(shared, id).await?;
-    inbox::with_pictures(shared, rows.iter_mut().map(|row| &mut row.row)).await;
-    Ok(rows)
-}
-
-/// The items view `id` keeps.
-async fn rows_kept(shared: &Shared, id: ViewId) -> Result<Vec<ViewRow>> {
-    let (entries, known) = inbox::entries(shared).await?;
-    let merged = merge(entries.clone(), &known);
-    if let ViewId::Saved(saved_id) = &id {
-        let Some((_, definition)) = saved(shared).await?.into_iter().find(|(id, _)| id == saved_id) else {
-            return Ok(Vec::new());
+/// Of the feeds' `entries`, `merged` (those entries merged per item)
+/// and the views the user made (`saved`), all read together; their pictures still to be found
+/// ([`inbox::with_pictures`]).
+pub(crate) fn rows_of(
+    shared: &Shared,
+    id: &ViewId,
+    entries: &[EntryRow],
+    merged: Vec<InboxRow>,
+    saved: &[(i64, ViewDefinition)],
+) -> Vec<ViewRow> {
+    if let ViewId::Saved(saved_id) = id {
+        let Some((_, definition)) = saved.iter().find(|(id, _)| id == saved_id) else {
+            return Vec::new();
         };
-        return Ok(kept_rows(&definition, &Cards::new(shared, &entries), &merged));
+        return kept_rows(definition, &Cards::new(shared, entries), &merged);
     }
     if let Some(feed) = id.feed() {
-        if !lists(shared).iter().any(|(list, _)| *list == id) {
-            return Ok(Vec::new());
+        if !lists(shared).iter().any(|(list, _)| list == id) {
+            return Vec::new();
         }
         let rows = merged.into_iter().map(|row| (row.item.key.clone(), row)).collect();
-        return Ok(match id {
-            ViewId::Board(_) => cards(feed, &entries, &rows),
-            _ => listed(feed, &entries, &rows),
-        });
+        return match id {
+            ViewId::Board(_) => cards(feed, entries, &rows),
+            _ => listed(feed, entries, &rows),
+        };
     }
-    let why = reasons(&entries);
-    Ok(merged
+    let why = reasons(entries);
+    merged
         .into_iter()
-        .filter(|row| keeps(&id, row, why.get(&row.item.key)))
+        .filter(|row| keeps(id, row, why.get(&row.item.key)))
         .map(|row| ViewRow { row, card: None })
-        .collect())
+        .collect()
 }
 
 /// What a view of the user's keeps: an item passes when each filter given lets it (any of a
@@ -475,11 +480,10 @@ pub struct ViewChoices {
     pub columns: Vec<String>,
 }
 
-/// The views the user made, in the order they were made; one that does not read is left out
-/// (and said in the log).
-async fn saved(shared: &Shared) -> Result<Vec<(i64, ViewDefinition)>> {
-    let stored: Vec<StoredView> = shared.store(|store| store.read(|r| r.views())).await?;
-    Ok(stored
+/// What the views the user made (`stored`) are, in the order they were made; one that does not
+/// read is left out (and said in the log).
+pub(crate) fn definitions(stored: Vec<StoredView>) -> Vec<(i64, ViewDefinition)> {
+    stored
         .into_iter()
         .filter_map(
             |view| match ViewDefinition::from_stored(&view.name, &view.place, &view.definition) {
@@ -490,7 +494,7 @@ async fn saved(shared: &Shared) -> Result<Vec<(i64, ViewDefinition)>> {
                 }
             },
         )
-        .collect())
+        .collect()
 }
 
 /// Whether `row`, with its `card`, passes `query`.

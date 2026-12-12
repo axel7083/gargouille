@@ -248,7 +248,8 @@ const FYI: [Real; 3] = [
 
 /// Where an item is, as its row draws it: `podman-desktop#20501`, its owner only where another
 /// owner's repository of the same name is in the inbox (`podman-desktop/e2e#747`,
-/// `efficientgo/e2e#81`). The app decides it the same way over its whole list.
+/// `efficientgo/e2e#81`). Only these GitHub samples are abbreviated here: in the app, an item's
+/// source writes its short form.
 fn reference_label(reference: &str) -> String {
     let repository = |reference: &'static str| reference.split_once('#').map_or(reference, |(repo, _)| repo);
     let name = |repository: &str| {

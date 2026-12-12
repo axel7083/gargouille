@@ -389,3 +389,27 @@ fn a_reason_in_any_tone_reads_on_a_chosen_row(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui_kit::test]
+fn in_the_side_panel_at_its_default_width_a_row_keeps_where_it_is_and_why(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| InPanel(Width::Side));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(shows(window, "second", part("reference")));
+        assert!(shows(window, "second", part("reason")));
+        assert!(!shows(window, "second", part("brief")), "the brief gives way first");
+        // Where it is whole, then why, then the time: nothing overlaps.
+        let (reference, reason, time) = (
+            window.find(part("reference")).bounds(),
+            window.find(part("reason")).bounds(),
+            window.find("row-time").bounds(),
+        );
+        assert!(reference.right() < reason.left(), "{reference:?} {reason:?}");
+        assert!(reason.right() <= time.left(), "{reason:?} {time:?}");
+        assert!(
+            reason.size.width > reference.size.width / 4.,
+            "the reason still reads: {reason:?}"
+        );
+    });
+}

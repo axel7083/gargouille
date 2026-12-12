@@ -180,9 +180,10 @@ impl ItemRow {
         self
     }
 
-    /// Where it is, as its second line draws it: `widget#42` where the list has a single
-    /// `widget`, `acme/widget#42` where two owners' share the name (the list knows, the row
-    /// doesn't). Its accessible name and tooltip keep the full [`reference`](Self::reference).
+    /// Where it is, as its second line draws it: a shorter form of its
+    /// [`reference`](Self::reference) that is still unique in its list, written by its source
+    /// (`widget#42`, `KEY-7`); the row draws it as given. Its accessible name and tooltip keep the
+    /// full reference.
     #[must_use]
     pub fn reference_label(mut self, label: impl Into<SharedString>) -> Self {
         self.reference_label = Some(label.into());
@@ -307,7 +308,7 @@ impl ItemRow {
             self.pending.clone(),
             self.reason.as_ref().map(|(reason, _)| reason.clone()),
             self.author.as_ref().map(|(name, _)| name.clone()),
-            self.reference.clone(),
+            self.reference.clone().or_else(|| self.reference_label.clone()),
             self.checks.as_ref().map(ChecksStatus::label),
             comments.map(|(_, label)| label.clone()),
             self.time.as_ref().map(RelativeTime::full),
@@ -324,7 +325,7 @@ impl ItemRow {
     /// the agent said nothing, as rows did before they had facts.
     fn lead(&mut self, cx: &App) -> Option<gpui_kit::Div> {
         let id = self.id.clone();
-        let reference = self.reference_label.take().or_else(|| self.reference.clone());
+        let reference = self.reference_label.clone().or_else(|| self.reference.clone());
         let has_reference = reference.is_some();
         let muted = |text: SharedString, at: &'static str| {
             Label::new(text)
@@ -340,7 +341,10 @@ impl ItemRow {
                     .items_center()
                     .min_w_0()
                     .children(reference.map(|reference| muted(reference, "reference")))
-                    .when(has_reference, |lead| lead.child(muted(" · ".into(), "reference-dot")))
+                    // The same separator as before the brief: a small gap, then the dot.
+                    .when(has_reference, |lead| {
+                        lead.child(muted("· ".into(), "reference-dot").ml(Space::Xs))
+                    })
                     .child(
                         // Never wider than the room left: truncated where even it doesn't fit.
                         Label::new(reason)
@@ -373,9 +377,10 @@ impl ItemRow {
             .id((id.clone(), "title"))
             .flex_1()
             .min_w_0()
-            .when_some(self.reference.clone(), |title, reference| {
-                title.tooltip(move |window, cx| Tooltip::new(reference.clone()).build(window, cx))
-            })
+            .when_some(
+                self.reference.clone().or_else(|| self.reference_label.clone()),
+                |title, reference| title.tooltip(move |window, cx| Tooltip::new(reference.clone()).build(window, cx)),
+            )
             .child(
                 Label::new(self.title.clone())
                     .id((id, "title-text"))
